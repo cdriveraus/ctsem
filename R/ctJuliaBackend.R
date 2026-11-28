@@ -7714,13 +7714,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "form (estonly, certify = FALSE or intoverstates = FALSE).")
     model_spec$penalty$passes <- smoothpasses
   }
-  # A variational fit climbs on to the maximum of the log likelihood it
-  # reports, the random-effects check's integral: rounds of a linear term set
-  # by the check's slope against the bound's at the certified point, each a
-  # certified stage handed the exact Hessian there
-  # (`.ctVariationalScoreRounds()`). The term goes on the specification, so
-  # every objective built for the fit carries it. Not where every unit's
-  # integrand is Gaussian, whose bound is the integral, nor without the check.
+  # A variational fit climbs on to the refined objective's maximum, every
+  # unit's effects by quadrature: rounds of a linear term set by that
+  # objective's slope at the certified point, each a certified stage handed
+  # the exact Hessian there (`.ctVariationalScoreRounds()`), and the fit
+  # reports that objective's integral at its end. The term goes on the
+  # specification, so every objective built for the fit carries it. Not where
+  # every unit's integrand is Gaussian, whose bound is the integral, nor
+  # without the random-effects check, which turns the integral off.
   variationalrounds <- NULL
   if (.ctBackendVariational(model_spec) && certifying && !is.null(correction) &&
       !isTRUE(model_spec$laplace$quadratic) &&
@@ -7738,12 +7739,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     tilted <- .ctVariationalScoreRounds(model_spec, result, correction, tiltstage,
       cores)
     if (!is.null(tilted)) {
-      result <- tilted$result
-      correction <- tilted$correction
-      before <- model_spec
-      model_spec$laplace$variational$tilt <- tilted$tilt
-      .ctJuliaVariationalRekey(before, model_spec)
-      variationalrounds <- tilted[c("rounds", "steps", "resolved", "floored", "tilt")]
+      if (tilted$rounds > 0L) {
+        result <- tilted$result
+        correction <- tilted$correction
+        before <- model_spec
+        model_spec$laplace$variational$tilt <- tilted$tilt
+        .ctJuliaVariationalRekey(before, model_spec)
+      }
+      variationalrounds <- tilted[c("rounds", "steps", "worst", "tilt", "quadrature")]
     }
   }
   # The engine maximises the log posterior, so its `maximum_loglik` is the log
@@ -8056,9 +8059,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # likelihood is discretised, which prediction and the Kalman routes read
     # too, and it would be there whether or not anything had been optimised.
     substeps = substeps,
-    # A variational fit's rounds to the maximum of its reported log
-    # likelihood: how many, the step the check implied before each and
-    # after the last, and the linear term they set.
+    # A variational fit's rounds to the refined objective's maximum: how
+    # many, the step that objective's slope implied before each and after the
+    # last, the linear term they set, and that objective's integral at the
+    # end, which the fit reports.
     variational = if (!is.null(variationalrounds)) list(rounds = variationalrounds),
     args = list(backend = "julia",
       optimcontrol = optimcontrol, cores = cores, priors = priors,

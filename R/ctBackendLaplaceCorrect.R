@@ -890,51 +890,68 @@
   as.numeric(r$unit_loglik)
 }
 
-# A variational fit's estimate moved to the maximum of the log likelihood it
-# reports (`.ctVariationalLoglik()`, the random-effects check's integral, a
-# unit floored at its bound where the draws miss its mass). At the certified
-# point that integral's slope against the bound's, from the check's per-unit
-# gradients, is where the two disagree; it is added to a linear term the objective carries
-# (`ctsem_variational_tilt!`), mixed over the last three rounds (Anderson,
-# scaled by the curvature's widths), and a certified stage (`stage(from,
-# hessian, previous)`) climbs bound plus term from the point, handed the exact Hessian
-# there, which a linear term leaves exact. Rounds go on while the step the
-# check implies on that Hessian is resolved over `bar` standard errors, its
-# size less twice its noise over the seeds, up to `rounds`. Only the part of
-# the check's gradient along directions the curvature trusts enters the term
-# (`.ctLaplaceContinueBasis()`): along a direction without curvature a linear
-# term has no maximum to move the fit to.
+# A variational fit's estimate moved to the maximum of the refined objective:
+# every unit's random effects by quadrature, each unit's rule placed at its
+# mode and curvature at every evaluation (`ctsem_laplace_placed`, the refined
+# fit's objective), built once at the variational estimate with every unit on
+# its rule. At the certified point that objective's slope is where it and the
+# bound disagree; it is added to a linear term the variational objective
+# carries (`ctsem_variational_tilt!`), mixed over the last three rounds
+# (Anderson, scaled by the curvature's widths), and a certified stage
+# (`stage(from, hessian, previous)`) climbs bound plus term from the point,
+# handed the exact Hessian there, which a linear term leaves exact. Rounds go
+# on while the step the slope implies on that Hessian is `bar` standard errors
+# or more, up to `rounds`. Only the slope's part along directions the
+# curvature trusts enters the term (`.ctLaplaceContinueBasis()`): along a
+# direction without curvature a linear term has no maximum to move the fit to.
 #
-# Driven by the refined objective's gradient instead, the rounds reached the
-# refined fit's maximum in two rounds on gN1 and wideb, on 3 of its gradients
-# against the refined climb's 20 and 42
-# (review/DESIGN-unit-bound-2026-11-26.md, 6j). The check's gradient is the
-# one the fit already makes for its log likelihood, and the integral it
-# differentiates is the one the fit reports.
+# On gN1 and wideb the rounds reached the refined fit's maximum in two rounds,
+# 0.0003 and 0.005 nats short on the refined objective, on 3 of its gradients
+# against the refined climb's 20 and 42; on gD3 and gA14, where the bound's
+# maximum was already within a fiftieth of a nat, they lost nothing. Driven by
+# the random-effects check's slope instead, they climbed the check's frozen
+# draws and ended 0.01-0.03 nats lower on those two
+# (review/DESIGN-unit-bound-2026-11-26.md, 6j).
 #
-# Returns NULL where no round was taken, else the last stage's `result` and
-# `correction`, the term, and each round's step.
+# Returns NULL where the refined objective could not be built, else the
+# rounds taken, the last stage's `result` and `correction` where any was, the
+# term, each round's step, and the refined objective's integral and error at
+# the end (`quadrature`), which the fit reports (`.ctVariationalLoglik()`).
 .ctVariationalScoreRounds <- function(model_spec, result, correction, stage, cores,
-  draws = 128L, seeds = 1:4, bar = 0.05, rounds = 6L, mix = 3L) {
+  bar = 0.05, rounds = 6L, mix = 3L, control = .ctLaplaceContinueDefaults) {
   hessian <- correction$hessian
   if (!is.matrix(hessian) || !all(is.finite(hessian))) return(NULL)
-  spec <- structure(model_spec, class = c("ctJuliaModel", "ctFitModel"))
-  objective <- .ctJuliaObjective(spec)
-  module <- .ctJuliaModule(model_spec$project)
   npar <- nrow(hessian)
-  tilt <- rep(0, npar)
+  module <- .ctJuliaModule(model_spec$project)
+  handle <- function(spec) structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  objective <- .ctJuliaObjective(handle(model_spec))
   # Zeros for none: an empty vector does not cross the bridge.
   settilt <- function(value) .ctJuliaCall("ContinuousTimeSEM.ctsem_variational_tilt!",
     objective, .ctJuliaNumericVector(value))
-  unitbounds <- function(x) as.numeric(.ctJuliaGet(.ctJuliaCall(
-    "ContinuousTimeSEM.ctsem_variational_evaluate", objective, .ctJuliaNumericVector(x),
-    gradient = FALSE, keep = FALSE))$unit_loglik)
+  x <- as.numeric(result$minimizer)[seq_len(npar)]
+  # The refined objective, on the Laplace objective the bound is built on.
+  plain <- model_spec
+  plain$laplace$variational <- NULL
+  placed <- tryCatch({
+    cont <- .ctBackendWithMaxChunks(cores, do.call(module$ctsem_laplace_continuation,
+      c(list(.ctJuliaObjective(handle(plain)), .ctJuliaNumericVector(x)),
+        .ctLaplaceContinuationArgs(control, force = seq_len(.ctJuliaUnits(plain))))))
+    module$ctsem_laplace_placed(cont)
+  }, error = function(e) NULL)
+  if (is.null(placed)) return(NULL)
+  at <- function(x) {
+    r <- .ctJuliaGet(.ctBackendWithMaxChunks(cores, module$ctsem_laplace_placed_evaluate(
+      placed, .ctJuliaNumericVector(x), gradient = TRUE)))
+    list(value = as.numeric(r$value), slope = as.numeric(r$gradient)[seq_len(npar)])
+  }
+  tilt <- rep(0, npar)
   scaled_tilt <- list()
   scaled_residual <- list()
-  record <- list()
+  steps <- numeric()
+  worst <- NA_integer_
   taken <- 0L
+  kept <- NULL
   repeat {
-    x <- as.numeric(result$minimizer)[seq_len(npar)]
     basis <- .ctLaplaceContinueBasis(hessian)
     if (is.null(basis)) break
     B <- basis$basis
@@ -943,33 +960,30 @@
     width[held] <- 1
     project <- B %*% t(B)
     project[held, ] <- 0
-    r <- .ctJuliaGet(.ctBackendWithMaxChunks(cores, module$ctsem_laplace_check(
-      objective, .ctJuliaNumericVector(x), draws = as.integer(draws),
-      seeds = .ctJuliaVector(as.integer(seeds)), unit_scores = TRUE,
-      expansion = FALSE)))
-    G <- matrix(as.numeric(r$gradient), nrow = npar)
-    scored <- apply(G, 2L, function(g) all(is.finite(g)))
-    if (sum(scored) < 2L) break
-    # The integral the fit reports takes a unit's bound where its draws miss
-    # mass (`.ctLaplaceFloored()`), so the slope climbed is that integral's:
-    # such a unit's is the bound's. On test-julia-variational.R's two-signed
-    # loading the check's own maximum lay where its draws missed most.
-    nunits <- length(as.numeric(r$laplace_unit))
-    checked <- matrix(as.numeric(r$check_unit), nrow = nunits)
-    floored <- .ctLaplaceFloored(r, scored, rowMeans(checked[, scored, drop = FALSE]),
-      unitbounds(x))
-    units <- matrix(as.numeric(r$unit_gradient), nrow = nunits)
-    slope <- colSums(units[!floored, , drop = FALSE]) - tilt
-    # The step that slope takes on the curvature, in its widths, and its noise
-    # over the seeds.
+    here <- tryCatch(at(x), error = function(e) list(value = NA_real_, slope = NA_real_))
+    slope <- here$slope
+    # A round that lowered the refined objective is taken back, and the
+    # rounds end: its term had no maximum to move the fit to, or the
+    # objective's rules served the point it left better than this one.
+    if (!is.null(kept) && !(isTRUE(here$value >= kept$value - 1e-3) &&
+        all(is.finite(slope)))) {
+      result <- kept$result
+      correction <- kept$correction
+      x <- kept$x
+      hessian <- kept$hessian
+      tilt <- kept$tilt
+      settilt(tilt)
+      taken <- taken - 1L
+      break
+    }
+    if (!all(is.finite(slope))) break
+    # At the certified point the bound plus term has no slope, so the refined
+    # objective's is where the two disagree; the step it takes on the
+    # curvature, in its widths.
     shift <- as.numeric(project %*% slope) / width
-    Z <- (project %*% G[, scored, drop = FALSE]) / width
-    noise <- apply(Z, 1L, stats::sd) / sqrt(ncol(Z))
-    record[[length(record) + 1L]] <- list(max_shift = max(abs(shift)),
-      resolved = max(abs(shift) - 2 * noise), floored = sum(floored), at = x)
-    if (max(abs(shift) - 2 * noise) < bar || taken >= rounds) break
-    # The gradient the trusted part of that step answers to, and the fixed
-    # point's map, tilt -> tilt + residual, mixed.
+    steps <- c(steps, max(abs(shift)))
+    worst <- which.max(abs(shift))
+    if (max(abs(shift)) < bar || taken >= rounds) break
     information <- -(hessian + t(hessian)) / 2
     residual <- as.numeric(information %*% (project %*% slope))
     k <- length(scaled_residual) + 1L
@@ -987,6 +1001,8 @@
       if (all(is.finite(gamma))) proposed <- proposed - (dC + dR) %*% gamma
     }
     previous <- tilt
+    kept <- list(result = result, correction = correction, x = x, hessian = hessian,
+      tilt = tilt, value = here$value)
     tilt <- as.numeric(proposed) / width
     tilt[held] <- 0
     settilt(tilt)
@@ -999,18 +1015,23 @@
     }
     correction <- next_correction
     result <- correction$result
+    x <- as.numeric(result$minimizer)[seq_len(npar)]
     if (is.matrix(correction$hessian) && all(is.finite(correction$hessian)))
       hessian <- correction$hessian
     taken <- taken + 1L
   }
-  if (taken == 0L) {
-    settilt(rep(0, npar))
-    return(NULL)
-  }
-  list(result = result, correction = correction, tilt = tilt, rounds = taken,
-    steps = vapply(record, function(s) s$max_shift, numeric(1)),
-    resolved = vapply(record, function(s) s$resolved, numeric(1)),
-    floored = vapply(record, function(s) s$floored, numeric(1)))
+  if (taken == 0L) settilt(rep(0, npar))
+  quadrature <- tryCatch({
+    q <- .ctJuliaGet(.ctBackendWithMaxChunks(cores,
+      module$ctsem_laplace_placed_quadrature(placed, .ctJuliaNumericVector(x))))
+    e <- .ctJuliaGet(module$ctsem_laplace_placed_error(placed))
+    list(at = x, value = as.numeric(q$value), units = as.numeric(q$unit_loglik),
+      subjects = as.numeric(q$subject_loglik),
+      error = .ctLaplaceIntegrationError(e))
+  }, error = function(e) NULL)
+  list(rounds = taken, result = if (taken > 0L) result,
+    correction = if (taken > 0L) correction, tilt = if (taken > 0L) tilt,
+    steps = steps, worst = worst, quadrature = quadrature)
 }
 
 # A variational fit's log likelihood (`intoverpop = 'variational'`): the
@@ -1027,6 +1048,36 @@
 # over its bar (`.ctVariationalShiftMessage()`).
 .ctVariationalLoglik <- function(fit, cores, draws = 128L, seeds = 1:4,
   quiet = FALSE) {
+  # Where the fit's rounds left the refined objective's integral at this
+  # estimate (`.ctVariationalScoreRounds()`), that, the integral the estimate
+  # maximises, with its error as a refined fit states it: the draws' part as
+  # the standard error, the rules' and the screen's as the bound. The step
+  # its slope implied after the last round is kept beside it.
+  rounds <- fit$variational$rounds
+  quadrature <- rounds$quadrature
+  if (!is.null(quadrature) && length(quadrature$at) == length(fit$estimate$raw) &&
+      isTRUE(max(abs(quadrature$at - fit$estimate$raw)) < 1e-10) &&
+      all(is.finite(quadrature$units))) {
+    bound <- as.numeric(fit$estimate$loglik)
+    value <- sum(quadrature$units)
+    fit$estimate$loglik_lowerbound <- bound
+    fit$estimate$loglik <- value
+    if (!is.null(fit$estimate$logposterior))
+      fit$estimate$logposterior <- as.numeric(fit$estimate$logposterior) + value - bound
+    fit$estimate$loglik_se <- as.numeric(quadrature$error$draws)
+    fit$estimate$loglik_bound <- sum(as.numeric(quadrature$error[c("nodes", "residual")]),
+      na.rm = TRUE)
+    if (length(quadrature$subjects) == length(fit$estimate$subject_loglik))
+      fit$estimate$subject_loglik <- quadrature$subjects
+    fit$estimate$loglik_method <- "variational"
+    last <- rounds$steps[length(rounds$steps)]
+    if (isTRUE(last >= .ctLaplaceContinueDefaults$material)) {
+      said <- .ctVariationalShiftMessage(last, .ctBackendRawParameterNames(fit,
+        length(fit$estimate$raw))[rounds$worst])
+      if (!quiet) if (last >= 1) warning(said, call. = FALSE) else message(said)
+    }
+    return(fit)
+  }
   check <- .ctBackendWithMaxChunks(cores, .ctLaplaceShiftCheck(fit, draws = draws,
     seeds = seeds, shiftless = TRUE, carriers = FALSE,
     floor = .ctVariationalUnitBounds(fit)))

@@ -98,16 +98,17 @@ test_that("on a nonlinear model the bound lies below the reported log likelihood
   e <- vf$estimate
   expect_identical(e$loglik_method, "variational")
   expect_true(is.finite(e$loglik) && is.finite(e$loglik_lowerbound))
-  expect_lte(e$loglik_lowerbound, e$loglik + 4 * e$loglik_se)
+  expect_lte(e$loglik_lowerbound, e$loglik + 4 * e$loglik_se + e$loglik_bound)
   expect_equal(ctsem:::.ctFitOptimisedLoglik(vf), e$loglik_lowerbound)
   # The refined fit integrates every flagged unit numerically; the variational
   # estimate lies within a fifth of a standard error of it.
   expect_lt(max(abs(vf$estimate$raw - qf$estimate$raw) / qf$estimate$se), 0.2)
   expect_equal(e$loglik, qf$estimate$loglik, tolerance = 0.1)
-  # The check's step from the estimate towards the integral's maximum, in the
-  # bound's standard errors: small where the estimate is the refined fit's.
-  expect_true(vf$variational$check$status %in% c("passed", "unresolved", "flagged"))
-  expect_lt(vf$variational$check$max_shift, 0.2)
+  # The step the refined objective's slope implies from the estimate, in the
+  # bound's standard errors, after the fit's rounds: under their bar.
+  steps <- vf$variational$rounds$steps
+  expect_lt(steps[length(steps)], 0.05)
+  expect_false(is.null(vf$variational$rounds$quadrature))
 })
 
 test_that("a variational fit's interval check and 'checked' run", {
@@ -302,6 +303,36 @@ test_that("persons in studies with a random drift: the bound lies below the inte
   expect_lte(e$loglik_lowerbound, e$loglik + 4 * e$loglik_se + e$loglik_bound)
 })
 
+test_that("a variational fit climbs on to the maximum of the log likelihood it reports", {
+  skip_on_cran()
+  skip_without_julia()
+  # Persons in studies with a random drift, where the bound's slope and the
+  # integral's differ at the bound's maximum: rounds of a linear term from the
+  # check's slope (`.ctVariationalScoreRounds()`) move the estimate to where
+  # the reported integral is highest, which is where the refined fit ends.
+  vf <- .vf_nested_fit(TRUE, "variational")
+  qf <- .vf_nested_fit(TRUE, "quadrature")
+  set.seed(1)
+  bf <- suppressWarnings(suppressMessages(ctFit(.vf_nested_data(), .vf_nested_model(TRUE),
+    backend = "julia", intoverpop = "variational", cores = 2,
+    optimcontrol = list(checks = FALSE))))
+  ro <- vf$variational$rounds
+  expect_gte(ro$rounds, 1L)
+  expect_lt(ro$steps[length(ro$steps)], ro$steps[1])
+  expect_equal(vf$model_spec$laplace$variational$tilt, ro$tilt)
+  expect_null(bf$variational$rounds)
+  se <- qf$estimate$se[seq_along(qf$estimate$raw)]
+  apart <- function(f) max(abs(f$estimate$raw - qf$estimate$raw) / se)
+  expect_lt(apart(vf), apart(bf))
+  expect_lt(apart(vf), 0.2)
+  # The bound is still what the fit reports beside the integral, and the log
+  # posterior leaves the term out.
+  expect_lte(vf$estimate$loglik_lowerbound, vf$estimate$loglik + 4 * vf$estimate$loglik_se +
+    vf$estimate$loglik_bound)
+  expect_equal(vf$estimate$logposterior - vf$estimate$loglik,
+    bf$estimate$logposterior - bf$estimate$loglik, tolerance = 0.5)
+})
+
 test_that("a variational fit's subject effects are its approximations' means", {
   skip_on_cran()
   skip_without_julia()
@@ -380,9 +411,12 @@ test_that("a variational fit's subject effects are its approximations' means", {
 test_that("a variational fit keeps its approximations, and a stage that reads it holds them", {
   skip_on_cran()
   skip_without_julia()
+  # The bound's own maximum, without the rounds the random-effects check
+  # drives (tested above), so the line and the holds read the bound alone.
   set.seed(1)
   vf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
-    backend = "julia", intoverpop = "variational", cores = 2)))
+    backend = "julia", intoverpop = "variational", cores = 2,
+    optimcontrol = list(checks = FALSE))))
   e <- vf$estimate
   modes <- ctsem:::.ctJuliaFitModes(vf)
   expect_identical(modes$units, 1:12)
@@ -417,9 +451,14 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   invisible(ctsem:::.ctJuliaObjective(vf))
   invisible(value(c(-e$raw[1], e$raw[2])))
   expect_equal(value(e$raw), at, tolerance = 1e-6)
-  # The reported integral is at least the bound wherever the draws, centred on
-  # one of Laplace's maxima, would have missed the other's mass.
-  expect_gte(e$loglik, e$loglik_lowerbound - 3 * e$loglik_se)
+  # The random-effects check's integral, where no rounds left the refined
+  # objective's (`.ctVariationalLoglik()`), is at least the bound wherever its
+  # draws, centred on one of Laplace's maxima, would have missed the other's
+  # mass: unfloored, it came out 3.7 nats under the bound here.
+  checked <- ctsem:::.ctVariationalLoglik(vf, cores = 2L, quiet = TRUE)
+  expect_identical(checked$estimate$loglik_method, "variational")
+  expect_gte(checked$estimate$loglik, checked$estimate$loglik_lowerbound -
+    3 * checked$estimate$loglik_se)
 })
 
 test_that("intoverpop = 'variational' is refused where it cannot apply", {
