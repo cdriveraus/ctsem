@@ -254,8 +254,11 @@ function ctsem_laplace_correction(V::CTSEMVariational, values::AbstractVector,
     H = Symmetric((hessian .+ transpose(hessian)) ./ 2)
     delta, dropped = _correction_step(H, gap)
     quadrature = ctsem_laplace_quadrature(V.laplace, theta; nodes=nodes).value
+    # The bound without the linear term a fit's rounds set, which is no part
+    # of it (`ctsem_variational_tilt!`).
+    bound = b.value - _vf_tilt_value!(nothing, V, theta)
     return (delta=delta, corrected=theta .+ delta, gap_gradient=gap,
-        quadrature=quadrature, laplace=b.value, gap=quadrature - b.value,
+        quadrature=quadrature, laplace=bound, gap=quadrature - bound,
         nodes=Int(nodes), dropped_directions=dropped)
 end
 
