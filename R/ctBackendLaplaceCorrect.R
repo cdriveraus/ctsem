@@ -910,8 +910,8 @@
 # against the refined climb's 20 and 42; on gD3 and gA14, where the bound's
 # maximum was already within a fiftieth of a nat, they lost nothing. Driven by
 # the random-effects check's slope instead, they climbed the check's frozen
-# draws and ended 0.01-0.03 nats lower on those two
-# (review/DESIGN-unit-bound-2026-11-26.md, 6j).
+# draws and ended about 0.03 nats lower on those two
+# (review/DESIGN-unit-bound-2026-11-26.md, 6k).
 #
 # Returns NULL where the refined objective could not be built, else the
 # rounds taken, the last stage's `result` and `correction` where any was, the
