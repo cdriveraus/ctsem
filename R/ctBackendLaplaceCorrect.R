@@ -408,19 +408,8 @@
     laplace_units
   unit_gap <- rowMeans(checked[, scored, drop = FALSE]) - laplace_units
   unit_gap[expanded] <- expansion[expanded]
-  floored <- rep(FALSE, length(laplace_units))
-  if (length(floor) == length(laplace_units)) {
-    # Each unit's error: its seeds' spread, or their own replicate error where
-    # that is larger; on an expanded unit the expansion's bound.
-    drawn_se <- matrix(as.numeric(r$check_se), nrow = length(laplace_units))
-    spread <- apply(checked[, scored, drop = FALSE], 1L, stats::sd) / sqrt(sum(scored))
-    replicate <- sqrt(rowMeans(drawn_se[, scored, drop = FALSE]^2) / sum(scored))
-    unit_se <- pmax(spread, replicate, na.rm = TRUE)
-    unit_se[expanded] <- as.numeric(r$expansion_bound)[expanded]
-    floored <- is.finite(floor) & is.finite(unit_se) &
-      laplace_units + unit_gap < floor - 3 * unit_se
-    unit_gap[floored] <- floor[floored] - laplace_units[floored]
-  }
+  floored <- .ctLaplaceFloored(r, scored, laplace_units + unit_gap, floor, expanded)
+  unit_gap[floored] <- floor[floored] - laplace_units[floored]
   drawn <- !expanded & !floored
   gaps <- colSums(checked[drawn, scored, drop = FALSE]) - sum(laplace_units[drawn])
   list(laplace_units = laplace_units,
@@ -429,6 +418,23 @@
     gap_bound = sum(as.numeric(r$expansion_bound)[expanded & !floored]),
     expanded = sum(expanded & !floored), expanded_units = which(expanded & !floored),
     floored = which(floored), unit_gap = unit_gap)
+}
+
+# Which units of the check `r` (`ctsem_laplace_check`, seeds `scored`) take
+# their bound `floor`: those whose integral `value` is below it by more than
+# three of their own errors, the seeds' spread or the draws' replicate error
+# where that is larger, and on a unit the expansion integrates (`expanded`) its
+# bound. None where `floor` is not one a unit.
+.ctLaplaceFloored <- function(r, scored, value, floor, expanded = NULL) {
+  n <- length(value)
+  if (length(floor) != n) return(rep(FALSE, n))
+  checked <- matrix(as.numeric(r$check_unit), nrow = n)
+  drawn_se <- matrix(as.numeric(r$check_se), nrow = n)
+  spread <- apply(checked[, scored, drop = FALSE], 1L, stats::sd) / sqrt(sum(scored))
+  replicate <- sqrt(rowMeans(drawn_se[, scored, drop = FALSE]^2) / sum(scored))
+  unit_se <- pmax(spread, replicate, na.rm = TRUE)
+  if (length(expanded) == n) unit_se[expanded] <- as.numeric(r$expansion_bound)[expanded]
+  is.finite(floor) & is.finite(unit_se) & value < floor - 3 * unit_se
 }
 
 # The smallest eigenvalue of a unit's curvature in its effects, relative to the
@@ -882,6 +888,129 @@
     gradient = FALSE, keep = FALSE)), error = function(e) NULL)
   if (is.null(r)) return(NULL)
   as.numeric(r$unit_loglik)
+}
+
+# A variational fit's estimate moved to the maximum of the log likelihood it
+# reports (`.ctVariationalLoglik()`, the random-effects check's integral, a
+# unit floored at its bound where the draws miss its mass). At the certified
+# point that integral's slope against the bound's, from the check's per-unit
+# gradients, is where the two disagree; it is added to a linear term the objective carries
+# (`ctsem_variational_tilt!`), mixed over the last three rounds (Anderson,
+# scaled by the curvature's widths), and a certified stage (`stage(from,
+# hessian, previous)`) climbs bound plus term from the point, handed the exact Hessian
+# there, which a linear term leaves exact. Rounds go on while the step the
+# check implies on that Hessian is resolved over `bar` standard errors, its
+# size less twice its noise over the seeds, up to `rounds`. Only the part of
+# the check's gradient along directions the curvature trusts enters the term
+# (`.ctLaplaceContinueBasis()`): along a direction without curvature a linear
+# term has no maximum to move the fit to.
+#
+# Driven by the refined objective's gradient instead, the rounds reached the
+# refined fit's maximum in two rounds on gN1 and wideb, on 3 of its gradients
+# against the refined climb's 20 and 42
+# (review/DESIGN-unit-bound-2026-11-26.md, 6j). The check's gradient is the
+# one the fit already makes for its log likelihood, and the integral it
+# differentiates is the one the fit reports.
+#
+# Returns NULL where no round was taken, else the last stage's `result` and
+# `correction`, the term, and each round's step.
+.ctVariationalScoreRounds <- function(model_spec, result, correction, stage, cores,
+  draws = 128L, seeds = 1:4, bar = 0.05, rounds = 6L, mix = 3L) {
+  hessian <- correction$hessian
+  if (!is.matrix(hessian) || !all(is.finite(hessian))) return(NULL)
+  spec <- structure(model_spec, class = c("ctJuliaModel", "ctFitModel"))
+  objective <- .ctJuliaObjective(spec)
+  module <- .ctJuliaModule(model_spec$project)
+  npar <- nrow(hessian)
+  tilt <- rep(0, npar)
+  # Zeros for none: an empty vector does not cross the bridge.
+  settilt <- function(value) .ctJuliaCall("ContinuousTimeSEM.ctsem_variational_tilt!",
+    objective, .ctJuliaNumericVector(value))
+  unitbounds <- function(x) as.numeric(.ctJuliaGet(.ctJuliaCall(
+    "ContinuousTimeSEM.ctsem_variational_evaluate", objective, .ctJuliaNumericVector(x),
+    gradient = FALSE, keep = FALSE))$unit_loglik)
+  scaled_tilt <- list()
+  scaled_residual <- list()
+  record <- list()
+  taken <- 0L
+  repeat {
+    x <- as.numeric(result$minimizer)[seq_len(npar)]
+    basis <- .ctLaplaceContinueBasis(hessian)
+    if (is.null(basis)) break
+    B <- basis$basis
+    width <- sqrt(rowSums(B^2))
+    held <- !is.finite(width) | width <= 1e-8 * max(width[is.finite(width)], 0)
+    width[held] <- 1
+    project <- B %*% t(B)
+    project[held, ] <- 0
+    r <- .ctJuliaGet(.ctBackendWithMaxChunks(cores, module$ctsem_laplace_check(
+      objective, .ctJuliaNumericVector(x), draws = as.integer(draws),
+      seeds = .ctJuliaVector(as.integer(seeds)), unit_scores = TRUE,
+      expansion = FALSE)))
+    G <- matrix(as.numeric(r$gradient), nrow = npar)
+    scored <- apply(G, 2L, function(g) all(is.finite(g)))
+    if (sum(scored) < 2L) break
+    # The integral the fit reports takes a unit's bound where its draws miss
+    # mass (`.ctLaplaceFloored()`), so the slope climbed is that integral's:
+    # such a unit's is the bound's. On test-julia-variational.R's two-signed
+    # loading the check's own maximum lay where its draws missed most.
+    nunits <- length(as.numeric(r$laplace_unit))
+    checked <- matrix(as.numeric(r$check_unit), nrow = nunits)
+    floored <- .ctLaplaceFloored(r, scored, rowMeans(checked[, scored, drop = FALSE]),
+      unitbounds(x))
+    units <- matrix(as.numeric(r$unit_gradient), nrow = nunits)
+    slope <- colSums(units[!floored, , drop = FALSE]) - tilt
+    # The step that slope takes on the curvature, in its widths, and its noise
+    # over the seeds.
+    shift <- as.numeric(project %*% slope) / width
+    Z <- (project %*% G[, scored, drop = FALSE]) / width
+    noise <- apply(Z, 1L, stats::sd) / sqrt(ncol(Z))
+    record[[length(record) + 1L]] <- list(max_shift = max(abs(shift)),
+      resolved = max(abs(shift) - 2 * noise), floored = sum(floored), at = x)
+    if (max(abs(shift) - 2 * noise) < bar || taken >= rounds) break
+    # The gradient the trusted part of that step answers to, and the fixed
+    # point's map, tilt -> tilt + residual, mixed.
+    information <- -(hessian + t(hessian)) / 2
+    residual <- as.numeric(information %*% (project %*% slope))
+    k <- length(scaled_residual) + 1L
+    scaled_tilt[[k]] <- tilt * width
+    scaled_residual[[k]] <- residual * width
+    proposed <- scaled_tilt[[k]] + scaled_residual[[k]]
+    use <- max(1L, k - mix + 1L):k
+    if (length(use) > 1L) {
+      dR <- do.call(cbind, lapply(use[-1L], function(j) scaled_residual[[j]] -
+        scaled_residual[[j - 1L]]))
+      dC <- do.call(cbind, lapply(use[-1L], function(j) scaled_tilt[[j]] -
+        scaled_tilt[[j - 1L]]))
+      gamma <- tryCatch(qr.solve(dR, scaled_residual[[k]]),
+        error = function(e) rep(0, ncol(dR)))
+      if (all(is.finite(gamma))) proposed <- proposed - (dC + dR) %*% gamma
+    }
+    previous <- tilt
+    tilt <- as.numeric(proposed) / width
+    tilt[held] <- 0
+    settilt(tilt)
+    next_correction <- tryCatch(stage(x, hessian, result), error = function(e) NULL)
+    if (is.null(next_correction$result) ||
+        !all(is.finite(as.numeric(next_correction$result$minimizer)))) {
+      tilt <- previous
+      settilt(tilt)
+      break
+    }
+    correction <- next_correction
+    result <- correction$result
+    if (is.matrix(correction$hessian) && all(is.finite(correction$hessian)))
+      hessian <- correction$hessian
+    taken <- taken + 1L
+  }
+  if (taken == 0L) {
+    settilt(rep(0, npar))
+    return(NULL)
+  }
+  list(result = result, correction = correction, tilt = tilt, rounds = taken,
+    steps = vapply(record, function(s) s$max_shift, numeric(1)),
+    resolved = vapply(record, function(s) s$resolved, numeric(1)),
+    floored = vapply(record, function(s) s$floored, numeric(1)))
 }
 
 # A variational fit's log likelihood (`intoverpop = 'variational'`): the

@@ -351,10 +351,15 @@
   # defaults do both -- was integrated more coarsely than the fit. Preparation's
   # messages are about fitting these rows -- a population rank too high for two
   # subjects -- and a prediction fits nothing, so they are not passed on.
-  prepared <- .ctBackendAsModel(.ctJuliaCarryFit(suppressMessages(
+  prepared <- .ctJuliaCarryFit(suppressMessages(
     .ctJuliaPrepare(dat, model, project = spec$project,
       intoverpop = .ctBackendIntOverPop(spec),
-      laplacecontrol = spec$laplace$inner)), spec, .ctFitRawEstimate(fit)))
+      laplacecontrol = spec$laplace$inner)), spec, .ctFitRawEstimate(fit))
+  # A variational fit's route too (`.ctFitReplaceData()`), so its readers take
+  # the effects from the fit's approximations rather than Laplace's layer.
+  if (!is.null(spec$laplace$variational) && !is.null(prepared$laplace))
+    prepared$laplace$variational <- spec$laplace$variational
+  prepared <- .ctBackendAsModel(prepared)
   if (withhold) attr(prepared, "reportManifest") <- reported
 
   # A Laplace fit's random effects are conditional modes, and a mode is only
@@ -1223,6 +1228,14 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   # `nsubsteps = 'auto'` is a count per fitted row, and goes only with those
   # rows: ctPredictTIP()'s pseudo-subjects are none of them.
   prepared$priors <- spec$priors
+  # And the route: a variational fit's data put under it are integrated by
+  # the bound as the fit's were, with its linear term, which is the fit's
+  # correction of the bound's slope as the priors are its own; prepared as a
+  # Laplace specification, ctLOO's folds, prediction for new data and
+  # ctFitUpdate(refit = FALSE) read Laplace's terms and modes under a
+  # variational estimate.
+  if (!is.null(spec$laplace$variational) && !is.null(prepared$laplace))
+    prepared$laplace$variational <- spec$laplace$variational
   fit$model_spec <- .ctJuliaCarryFit(prepared, spec, .ctFitRawEstimate(fit))
   fit
 }

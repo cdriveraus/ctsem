@@ -213,8 +213,12 @@ test_that("leave-one-out and the score tests read a variational fit's bound", {
   training <- vf$model_spec$data
   training[training$id == unique(training$id)[3], "Y1"] <- NA
   tf <- ctsem:::.ctFitReplaceData(vf, training)
+  # Other data under the fit are integrated by the bound as its own were
+  # (`.ctFitReplaceData()`): such a subject's approximation is the prior, its
+  # bound zero to the rule's error.
+  expect_true(ctsem:::.ctBackendVariational(tf$model_spec))
   emptied <- ctsem:::.ctBackendUnitTerms(tf$model_spec, est, subjects = 3L)
-  expect_equal(emptied$unit_loglik[3, 1], 0, tolerance = 1e-8)
+  expect_equal(emptied$unit_loglik[3, 1], 0, tolerance = 1e-4)
   l <- suppressWarnings(suppressMessages(ctLOO(vf, folds = 4, cores = 2,
     casewiseApproximation = TRUE)))
   expect_true(all(is.finite(l$outsampleLogLikSubject)))
@@ -383,7 +387,6 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   modes <- ctsem:::.ctJuliaFitModes(vf)
   expect_identical(modes$units, 1:12)
   spec <- structure(vf$model_spec, class = c("ctJuliaModel", "ctFitModel"))
-  V <- ctsem:::.ctJuliaObjective(spec)
   value <- function(x) as.numeric(ctJuliaEvaluate(spec, x, gradient = FALSE,
     cores = 1L)$value)
   at <- value(e$raw)
@@ -395,12 +398,12 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   expect_identical(out, back)
   bend <- abs(diff(out, differences = 2))
   expect_lt(max(bend), 2 * stats::median(bend))
-  # An objective that has forgotten them (as a new session's has), read first
-  # at the mirrored loading, follows other optima; the fit's held
-  # approximations give the fit's value back.
-  reset <- function() invisible(ctsem:::.ctJuliaCall(
-    "ContinuousTimeSEM.ctsem_variational_reset!", V))
-  reset()
+  # An objective built from the specification alone, as a reader that is
+  # handed no fit builds it in a new session, read first at the mirrored
+  # loading, follows other optima; the fit's held approximations give the
+  # fit's value back.
+  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
+  cache$objectives <- new.env(parent = emptyenv())
   invisible(value(c(-e$raw[1], e$raw[2])))
   held <- local({
     expect_identical(ctsem:::.ctJuliaHoldModes(spec, modes), 12L)
@@ -410,7 +413,6 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   # An objective built for the stored fit, as a new session builds it, starts
   # from the fit's approximations, so read first at the mirrored loading it
   # still gives the fit's value at the estimate.
-  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
   cache$objectives <- new.env(parent = emptyenv())
   invisible(ctsem:::.ctJuliaObjective(vf))
   invisible(value(c(-e$raw[1], e$raw[2])))

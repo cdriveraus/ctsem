@@ -81,7 +81,7 @@ Laplace objective underneath), which integrates nested units block by block.
 export ctsem_variational, ctsem_variational_info, ctsem_variational_reset!,
     ctsem_variational_choose!, ctsem_set_variational_predict!,
     ctsem_variational_snapshot, ctsem_variational_restore!,
-    ctsem_variational_tolerance!, ctsem_variational_start!
+    ctsem_variational_tolerance!, ctsem_variational_start!, ctsem_variational_tilt!
 
 # ---- the shaped family (one block, at most three coordinates) ----------------------
 
@@ -1094,12 +1094,16 @@ mutable struct CTSEMVariational{L} <: CTSEMOptimisable
     dlam::Any
     theta_acc::Vector{Float64}
     theta_trial::Vector{Float64}
+    # A linear term in the free parameters (`ctsem_variational_tilt!`), empty
+    # for none: the bound plus `tilt'theta` is what a fit maximises once its
+    # rounds have moved it to the maximum of the log likelihood it reports.
+    tilt::Vector{Float64}
 end
 
 """
     ctsem_variational(laplace; family = "auto", rule = "auto", seed = 1,
         tol = 1e-8, kappa = 1e-3, quasi = 10, refresh = 5.0, maxit = 50,
-        need = 0.05)
+        need = 0.05, tilt = Float64[])
 
 The variational objective over `laplace`'s units. `family = "auto"`: the
 Gaussian family on each unit's block tree (`_vf_tree_layout`), except a unit
@@ -1111,11 +1115,13 @@ it largest gain first until what the rest would gain together is under
 estimate by about 0.05 of one, half the random-effects check's bar. "gauss" for the Gaussian
 family everywhere; "skew" or "bend" for the shaped family on units of one
 block and at most three coordinates (Gaussian elsewhere). `rule` = "product"
-or "rot" fixes the Gaussian members' rule.
+or "rot" fixes the Gaussian members' rule. `tilt`: the linear term a fit's
+rounds set (`ctsem_variational_tilt!`), from the specification.
 """
 function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractString="auto",
     rule::AbstractString="auto", seed::Integer=1, tol::Real=1e-8, kappa::Real=1e-3,
-    quasi::Integer=10, refresh::Real=5.0, maxit::Integer=50, need::Real=0.05)
+    quasi::Integer=10, refresh::Real=5.0, maxit::Integer=50, need::Real=0.05,
+    tilt::AbstractVector{<:Real}=Float64[])
     family in ("auto", "gauss", "skew", "bend") ||
         throw(ArgumentError("family: auto, gauss, skew or bend"))
     rule in ("auto", "product", "rot") || throw(ArgumentError("rule: auto, product or rot"))
@@ -1141,7 +1147,7 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
         [Matrix{Float64}[] for _ in layouts], false, false, false, Float64(tol),
         Float64(kappa), Int(quasi), Float64(refresh), Int(maxit), fill(NaN, n), 0, 0, 0, 0,
         0, 0, 0, zeros(Int, length(_VF_GAVE_WAY)), nothing, pending, Float64(need), (copy(layouts), copy(pending)), nothing,
-        Float64[], Float64[])
+        Float64[], Float64[], collect(Float64, tilt))
 end
 
 function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64},
@@ -1271,8 +1277,10 @@ function _vf_evaluate(V::CTSEMVariational, values::AbstractVector, gradient::Boo
     gp = zeros(nx)
     _ctsem_log_prior_gradient!(gp, laplace.objective, ctx.theta)
     G = GE .* transpose(wts)
-    return (value=sum(wts[U] * unit[U] for U in us; init=0.0) + prior,
-        gradient=(vec(sum(G; dims=2)) .+ gp)[1:npar], unit_loglik=unit,
+    gradient = (vec(sum(G; dims=2)) .+ gp)[1:npar]
+    tilt = _vf_tilt_value!(gradient, V, values)
+    return (value=sum(wts[U] * unit[U] for U in us; init=0.0) + prior + tilt,
+        gradient=gradient, unit_loglik=unit,
         unit_gradient=units ? G[1:npar, :] : zeros(npar, 0), converged=true)
 end
 
@@ -1286,7 +1294,34 @@ _coreset_units(V::CTSEMVariational) = length(V.layouts)
 _laplace_unit_weight(V::CTSEMVariational, U::Integer) = _laplace_unit_weight(V.laplace, U)
 _laplace_coreset(V::CTSEMVariational, units::AbstractVector, weights::AbstractVector) =
     _laplace_coreset(V.laplace, units, weights)
-_ctsem_screen_prior(V::CTSEMVariational, x::AbstractVector) = _ctsem_screen_prior(V.laplace, x)
+# The prior's term and the linear term's, which sit outside the units.
+_ctsem_screen_prior(V::CTSEMVariational, x::AbstractVector) =
+    _ctsem_screen_prior(V.laplace, x) + _vf_tilt_value!(nothing, V, x)
+
+"""
+    ctsem_variational_tilt!(V, tilt)
+
+Sets the linear term in the free parameters that the objective adds to the
+bound (empty for none). A variational fit's rounds set it
+(`.ctVariationalScoreRounds()`): where the random-effects check's integral and
+the bound differ in slope at the estimate, the fit maximises the bound plus
+`tilt'theta` with `tilt` the difference, so that it ends where the integral
+the fit reports is highest. The term is linear, so the Hessian, the inner
+solves and L-BFGS's curvature pairs are those of the bound.
+"""
+function ctsem_variational_tilt!(V::CTSEMVariational, tilt::AbstractVector)
+    V.tilt = collect(Float64, tilt)
+    return nothing
+end
+
+# The linear term at `x` (the free parameters), added to `gradient` where one
+# is given; zero where there is none.
+function _vf_tilt_value!(gradient, V::CTSEMVariational, x::AbstractVector)
+    tl = V.tilt
+    (isempty(tl) || length(x) < length(tl)) && return 0.0
+    gradient === nothing || (view(gradient, eachindex(tl)) .+= tl)
+    return dot(tl, view(x, eachindex(tl)))
+end
 
 function _laplace_coreset_try(V::CTSEMVariational, x::Vector{Float64}, gradient::Bool,
     coreset::Union{Nothing,CTSEMCoreset}; scores::Union{Nothing,Matrix{Float64}}=nothing)
@@ -1408,9 +1443,9 @@ _VFOne(V::CTSEMVariational, U::Int, lay::CTSEMVLayout) = _VFOne(V.laplace,
 """
     ctsem_variational_reset!(V)
 
-Forgets every unit's approximation, held curvature and family choice, so the
-next optimisation starts each unit from the prior on its starting family: a
-new fit on an objective R had cached.
+Forgets every unit's approximation, held curvature and family choice, and the
+linear term, so the next optimisation starts each unit from the prior on its
+starting family: a new fit on an objective R had cached.
 """
 function ctsem_variational_reset!(V::CTSEMVariational)
     layouts, pending = V.start
@@ -1429,6 +1464,7 @@ function ctsem_variational_reset!(V::CTSEMVariational)
     V.dlam = nothing
     V.theta_acc = Float64[]
     V.theta_trial = Float64[]
+    V.tilt = Float64[]
     V.evaluations = V.gradient_passes = V.curvature_passes = V.curvature_formed = 0
     V.exact_iterations = V.exact_capped = V.held_steps = 0
     fill!(V.fallbacks, 0)
