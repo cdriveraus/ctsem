@@ -379,6 +379,41 @@ test_that("a variational fit's subject effects are its approximations' means", {
   expect_false(is.null(ex))
 })
 
+test_that("a variational fit's predictions from earlier rows are its approximations'", {
+  skip_on_cran()
+  skip_without_julia()
+  vf <- .vf_fit("nonlinear", "variational")
+  est <- as.numeric(vf$estimate$raw)
+  xx <- ctsem:::.ctJuliaNumericVector(est)
+  V <- ctsem:::.ctJuliaObjective(vf)
+  module <- ctsem:::.ctJuliaModule(vf$model_spec$project)
+  seq <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_sequential(V, xx))
+  lap <- ctsem:::.ctJuliaCall("getfield", V, ctsem:::.ctJuliaEval(":laplace"))
+  lseq <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_sequential(lap, xx))
+  subject <- as.integer(seq$subject)
+  last <- vapply(split(seq_along(subject), subject), max, integer(1))
+  # A subject's rows sum to its unit's bound, as a Laplace fit's rows sum to
+  # its Laplace term.
+  bound <- as.numeric(ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_evaluate(V,
+    xx))$unit_loglik)
+  expect_equal(as.numeric(tapply(seq$llrow, subject, sum)), bound, tolerance = 1e-6)
+  # Given the whole record, the effect is the mean of the fit's approximation,
+  # which shifts the subject's own drift: the two solve it from different
+  # starts to the bound's tolerance, which leaves the mean 1e-4 sds or so apart.
+  sv <- as.matrix(ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_subject_values(V,
+    xx, ti_effects = FALSE)))
+  drift <- match("drift", ctsem:::.ctBackendRawParameterNames(vf, length(est)))
+  sd <- sqrt(seq$effectcov[2, last, 1, 1])
+  expect_lt(max(abs(seq$effect[2, last, 1] - (sv[, drift] - est[drift])) / sd), 1e-3)
+  # The mean is not the mode Laplace's rows take: a median of 0.05 posterior
+  # sds apart and more on these short records.
+  expect_gt(stats::median(abs(seq$effect[2, last, 1] - lseq$effect[2, last, 1]) / sd),
+    0.05)
+  expect_true(all(is.finite(seq$y[1, , 1])) && all(seq$ycov[1, , 1, 1] > 0))
+  said <- capture_messages(ctKalman(vf, subjects = 1:2))
+  expect_true(any(grepl("^Variational fit: predicted", said)))
+})
+
 # A person-specific loading whose sign the data barely say: each person's
 # posterior has two maxima, one each side of zero (test-julia-laplace-modes.R's
 # sign fixture), so each unit's bound has an optimum near each.

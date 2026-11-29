@@ -1959,15 +1959,43 @@ unit's coordinates as a Laplace objective's modes are, and its effects at the
 standard normal `z`. The Gaussian tree family's mean is its `m`; a shaped
 family's is taken through its map on a product rule of 9 nodes a coordinate.
 """
-function _vf_unit_mean(lay::CTSEMVLayout, lam::AbstractVector)
-    lay.shaped === nothing && return collect(Float64, lam[lay.im])
+_vf_unit_mean(lay::CTSEMVLayout, lam::AbstractVector) = first(_vf_unit_moments(lay, lam))
+
+"""The mean and covariance of a unit's approximation: the Gaussian tree
+family's in closed form, `u = m + R z` with `R` the scales on its diagonal and
+the rows' loadings off it (`_vf_unit_draw`); the shaped family's through its
+map on the same product rule as the mean."""
+function _vf_unit_moments(lay::CTSEMVLayout, lam::AbstractVector)
+    if lay.shaped === nothing
+        d = lay.d
+        R = zeros(Float64, d, d)
+        for i in 1:d
+            R[i, i] = exp(lam[lay.ild[i]])
+            for t in eachindex(lay.rowp[i])
+                R[i, lay.rowc[i][t]] += lam[lay.rowp[i][t]]
+            end
+        end
+        C = zeros(Float64, d, d)
+        _ctsem_mulNT!(C, R, R)
+        return collect(Float64, lam[lay.im]), C
+    end
     f = lay.shaped
     Z, w = _vf_rule_product(f.d, 9)
     m = zeros(f.d)
+    C = zeros(f.d, f.d)
     for k in axes(Z, 2)
-        m .+= w[k] .* _vf_map_generic(f, lam, view(Z, :, k))[1]
+        u = _vf_map_generic(f, lam, view(Z, :, k))[1]
+        for b in 1:f.d
+            m[b] += w[k] * u[b]
+            for a in 1:f.d
+                C[a, b] += w[k] * u[a] * u[b]
+            end
+        end
     end
-    return m
+    for b in 1:f.d, a in 1:f.d
+        C[a, b] -= m[a] * m[b]
+    end
+    return m, C
 end
 
 function _vf_unit_draw(lay::CTSEMVLayout, lam::AbstractVector, z::AbstractVector)
@@ -2118,6 +2146,117 @@ function ctsem_kalman(V::CTSEMVariational, values::AbstractVector; from_level::I
         subject_values=subject_values, kwargs...)
 end
 
+"""
+    ctsem_laplace_sequential(V::CTSEMVariational, values; compact = false)
+
+The Laplace objective's predictions from each subject's earlier rows
+(laplace_sequential.jl), with the subject's effects at their approximation
+given those rows: the unit's approximation fitted on the truncated record by
+the fit's own inner Newton (`_vf_solve`), started from the one a row earlier,
+and its mean and covariance in place of the mode and the inverse curvature.
+The deviations the filter integrates sit at their conditional modes given that
+mean (`_vf_sequential_joint`). Each row's log predictive density is the
+difference of the unit's bounds with and without it, so a subject's rows sum
+to its bound in the objective.
+"""
+ctsem_laplace_sequential(V::CTSEMVariational, values::AbstractVector;
+    compact::Bool=false) = _laplace_sequential_run(V, V.laplace, values, compact)
+
+function _laplace_sequential_prep(V::CTSEMVariational, theta::Vector{Float64})
+    spec = V.laplace.spec
+    return _VCtx(theta, [Matrix{Float64}(M) for M in _laplace_popchols(theta, spec)],
+        _laplace_level_chol_derivatives(theta, spec),
+        [_laplace_level_positions(spec, l) for l in eachindex(spec.levels)])
+end
+
+function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
+    theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
+    ::Type{S}, ctx::_VCtx) where {S}
+    laplace = V.laplace
+    laplace.units.dims[U] == 0 &&
+        return _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
+    c = _laplace_sequential_shared(laplace, U, theta, S)
+    so = laplace.objective.subject_objectives[c.i]
+    saved = _laplace_unit_saved(laplace, U, so)
+    full = saved.full
+    T = size(full.data, 2)
+    lay = V.layouts[U]
+    d = laplace.units.dims[U]
+    aws = _laplace_workspace!(laplace, Float64, length(theta))
+    # The prior, N(0, I): where the approximation of the empty record is.
+    lam = zeros(Float64, lay.p)
+    prevterm = 0.0
+    try
+        for t in 0:T
+            items = Int[]
+            dhat = Float64[]
+            if t == 0
+                u = zeros(Float64, d)
+                Sigma = Matrix{Float64}(LinearAlgebra.I, d, d)
+            else
+                _laplace_truncate!(so, full, t)
+                s = _vf_solve(V, U, ctx, lam)
+                isfinite(s.e.B) || continue
+                lam = s.lam
+                out.llrow[offset + t] = s.e.B - prevterm
+                prevterm = s.e.B
+                u, Sigma = _vf_unit_moments(lay, lam)
+                if c.hybrid
+                    modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
+                    modes === nothing && continue
+                    items = modes.items[1]
+                    dhat = modes.dhat[1]
+                    Sigma = _vf_sequential_joint(laplace, U, theta, Ls, u, modes, Sigma)
+                end
+            end
+            _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
+                t, T, u, items, dhat, Sigma)
+        end
+    finally
+        _laplace_unit_restore!(laplace, U, so, saved)
+    end
+    return nothing
+end
+
+"""
+The joint covariance of a unit's effects, `C` about their mean `u`, and the
+observed deviations its filter integrates (`modes`, at their conditional modes
+given `u`), ordered `u` then the deviations. Given the effects each deviation
+is normal about its mode with precision `A`, the joint curvature's block over
+the deviations, and the mode moves with the effects by `G = -A^-1 M_du`, so
+the deviations' covariance is `A^-1 + G C G'` and their covariance with the
+effects `G C`.
+"""
+function _vf_sequential_joint(laplace::CTSEMLaplaceObjective, U::Integer,
+    theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, u::Vector{Float64}, modes,
+    C::Matrix{Float64})
+    d = length(u)
+    dhat = modes.dhat[1]
+    q = length(dhat)
+    q == 0 && return C
+    Mj = Matrix{Float64}(_hybrid_joint_curvature(laplace, U, theta, Ls, vcat(u, dhat),
+        _hybrid_layout(d, modes.q)).diag[1])
+    Ainv = _laplace_sequential_inverse(view(Mj, (d + 1):(d + q), (d + 1):(d + q)))
+    G = zeros(Float64, q, d)
+    @inbounds for b in 1:d, a in 1:q, e in 1:q
+        G[a, b] -= Ainv[a, e] * Mj[d + e, b]
+    end
+    GC = zeros(Float64, q, d)
+    _ctsem_mul!(GC, G, C)
+    out = zeros(Float64, d + q, d + q)
+    out[1:d, 1:d] .= C
+    GCG = zeros(Float64, q, q)
+    _ctsem_mulNT!(GCG, GC, G)
+    @inbounds for b in 1:d, a in 1:q
+        out[d + a, b] = GC[a, b]
+        out[b, d + a] = GC[a, b]
+    end
+    @inbounds for b in 1:q, a in 1:q
+        out[d + a, d + b] = Ainv[a, b] + GCG[a, b]
+    end
+    return out
+end
+
 # One draw of `ctsem_kalman_subject_matrices` on a variational fit's objective.
 function _kalman_draw_subject_matrices(V::CTSEMVariational, draws::AbstractMatrix,
     d::Integer, subject_values, from_level::Integer)
@@ -2129,14 +2268,15 @@ function _kalman_draw_subject_matrices(V::CTSEMVariational, draws::AbstractMatri
 end
 
 # The plans made before a fit (substeps, relinearisation), generation, the
-# predictions from each subject's earlier rows, and the random-effects check
-# whose integral a variational fit reports, take the Laplace objective the
-# bound is built on. Each subject's effects and the Kalman pass at them are
-# the approximations' (above). What reads the objective's value per unit or
+# mixture predictive from each subject's earlier rows (importance-sampled,
+# whatever the proposal), and the random-effects check whose integral a
+# variational fit reports, take the Laplace objective the bound is built on.
+# Each subject's effects, the Kalman pass at them and the sequential
+# predictions are the approximations' (above). What reads the objective's value per unit or
 # per row -- LOO's unit terms, the score tests' Hessian columns and row
 # scores -- reads the bound (variational_readers.jl); the joint samplers take
 # the Laplace objective's joint target.
-for f in (:ctsem_laplace_subject_values, :ctsem_laplace_sequential,
+for f in (:ctsem_laplace_subject_values,
     :ctsem_laplace_sequential_mixture, :ctsem_laplace_population_deviations,
     :ctsem_laplace_deviation_layout, :ctsem_parameter_layout,
     :ctsem_state_dependent_cells, :ctsem_laplace_conditioning,
