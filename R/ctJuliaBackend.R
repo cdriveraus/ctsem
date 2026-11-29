@@ -2633,8 +2633,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # likelihood is exactly quadratic in them, and the filter integrates them in
 # closed form, in continuous or discrete time; Laplace runs over what is left.
 # So the model must also be linear and Gaussian: every indicator Gaussian, no
-# cell referencing a state, and no calculation that could carry the
-# deviations into a covariance or gain (`.ctJuliaHybridCalcsOk`). An initial mean the model
+# cell referencing a state, and no calculation reading a state; and an
+# effect's own cell must be one no calculation reads or writes, or the
+# calculation could carry its deviations into a covariance or gain
+# (`.ctJuliaCalcCells()`). An initial mean the model
 # replaces by a stationary moment is no initial mean, so a T0MEANS effect
 # stays in the layer there; and that moment, `-A^-1 b` over the stationary
 # closure, moves with every continuous intercept in the closure, which the
@@ -2664,7 +2666,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   own <- if (block) seq_along(lv$re_index) else which(as.integer(lv$unique_index) > 0L)
   if (!length(own)) return(NULL)
   fold <- length(model$manifesttype) > 0L && any(as.integer(model$manifesttype) != 0L)
-  if (!.ctJuliaHybridCalcsOk(model)) return(NULL)
+  calc <- .ctJuliaCalcCells(model)
+  if (calc$state) return(NULL)
   if ("stateref" %in% names(setup) && any(as.integer(setup$stateref) > 0L)) return(NULL)
   values <- as.data.frame(model$modelmats$matvalues)
   base <- .ctMatricesList()$base
@@ -2692,6 +2695,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     if (!all(as.integer(setup$transform[rows]) == 0L) ||
         length(unique(as.integer(setup$row[rows]))) != 1L ||
         length(unique(as.integer(setup$col[rows]))) != 1L) next
+    if (sprintf("%s[%d,%d]", names(kinds)[k], as.integer(setup$row[rows[1]]),
+        as.integer(setup$col[rows[1]])) %in% calc$cells) next
     sl <- as.numeric(values$meanscale[rows]) * as.numeric(values$multiplier[rows])
     if (!all(is.finite(sl)) || any(abs(sl - sl[1]) > 0)) next
     effect <- c(effect, p)
@@ -2778,16 +2783,6 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   x
 }
 
-# Whether the model's calculations leave the filter linear and Gaussian with
-# covariances and gains that do not depend on the integrated deviations, as
-# the hybrid needs (`.ctJuliaLaplaceHybrid`). The deviations enter only through
-# MANIFESTMEANS, T0MEANS and CINT, and the state estimates through the
-# residual, so a calculation is out when it reads a state (gains through the
-# state) or one of those vectors, or is itself a cell of one. Anything else
-# -- a measurement error written
-# in parameters and a time dependent predictor, say, as for a study's known
-# response rounding -- is a fixed matrix for each row, and the filter integrates
-# the deviations exactly through it.
 # Whether every unit's inner problem is a concave quadratic in its effects, so
 # that it has exactly one maximum and the engine's mode probes
 # (`_laplace_probe_modes`), which look for a better one, cannot find anything.
@@ -2894,13 +2889,27 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   TRUE
 }
 
-.ctJuliaHybridCalcsOk <- function(model) {
+# What the model's calculations touch, for the hybrid (`.ctJuliaLaplaceHybrid`):
+# whether any reads a state, and every model cell any reads or writes, as
+# `MATRIX[row,col]`. The integrated deviations enter only through their own
+# mean cells, and the state estimates through the residual. So a calculation
+# reading a state carries them into the gains, and the hybrid is off; one
+# reading or writing an effect's own cell carries them elsewhere, and that
+# effect stays a coordinate. Any other calculation is a fixed matrix for each
+# row given the unit's coordinates, through which the filter integrates them
+# exactly: a measurement error written in parameters and a time dependent
+# predictor, as for a study's known response rounding, or an intercept written
+# from the drift diagonal (`driftScaled = 'CINT'`). Until 2026-11-29 any
+# calculation reading or writing a mean vector switched the hybrid off for
+# the whole model, so drift-scaled intercepts took it from random
+# MANIFESTMEANS intercepts they never touched.
+.ctJuliaCalcCells <- function(model) {
   calcs <- unlist(model$modelmats$calcs)
-  if (!length(calcs)) return(TRUE)
-  lhs <- sub("=.*$", "", calcs)
+  if (!length(calcs)) return(list(state = FALSE, cells = character()))
   rhs <- sub("^[^=]*=", "", calcs)
-  means <- "\\b(MANIFESTMEANS|T0MEANS|CINT|TDPREDEFFECT)\\["
-  !any(grepl("state[", rhs, fixed = TRUE) | grepl(means, rhs) | grepl(means, lhs))
+  ref <- "\\b[A-Z][A-Z0-9]*\\[\\s*[0-9]+\\s*,\\s*[0-9]+\\s*\\]"
+  cells <- unique(gsub("\\s+", "", unlist(regmatches(calcs, gregexpr(ref, calcs)))))
+  list(state = any(grepl("state[", rhs, fixed = TRUE)), cells = cells)
 }
 
 # Which random effects cannot reach which groups' data: a matrix of (level,
