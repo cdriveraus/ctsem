@@ -1302,12 +1302,12 @@ _ctsem_screen_prior(V::CTSEMVariational, x::AbstractVector) =
     ctsem_variational_tilt!(V, tilt)
 
 Sets the linear term in the free parameters that the objective adds to the
-bound (empty for none). A variational fit's rounds set it
-(`.ctVariationalScoreRounds()`): where the random-effects check's integral and
-the bound differ in slope at the estimate, the fit maximises the bound plus
-`tilt'theta` with `tilt` the difference, so that it ends where the integral
-the fit reports is highest. The term is linear, so the Hessian, the inner
-solves and L-BFGS's curvature pairs are those of the bound.
+bound (empty for none). A variational fit sets it
+(`.ctVariationalScoreRounds()`) to the bound's slope, taken back, where a climb
+of the refined objective ended, so that the bound plus `tilt'theta` is
+stationary where the integral the fit reports is highest. The term is linear,
+so the Hessian, the inner solves and L-BFGS's curvature pairs are those of the
+bound.
 """
 function ctsem_variational_tilt!(V::CTSEMVariational, tilt::AbstractVector)
     V.tilt = collect(Float64, tilt)

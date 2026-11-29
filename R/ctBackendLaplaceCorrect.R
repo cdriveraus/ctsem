@@ -894,38 +894,43 @@
 # every unit's random effects by quadrature, each unit's rule placed at its
 # mode and curvature at every evaluation (`ctsem_laplace_placed`, the refined
 # fit's objective), built once at the variational estimate with every unit on
-# its rule. At the certified point that objective's slope is where it and the
-# bound disagree; it is added to a linear term the variational objective
-# carries (`ctsem_variational_tilt!`), mixed over the last three rounds
-# (Anderson, scaled by the curvature's widths), and a certified stage
-# (`stage(from, hessian, previous)`) climbs bound plus term from the point,
-# handed the exact Hessian there, which a linear term leaves exact. Rounds go
-# on while the step the slope implies on that Hessian is `bar` standard errors
-# or more, up to `rounds`; where they do not halve it, or a round lowers the
-# refined objective, that objective is climbed itself from there, the term set
-# so the bound plus term is stationary at its end, and the rounds go on from
-# there (`climbed`, once). Only the
-# slope's part along directions the curvature trusts enters the term
+# its rule, and its rules then chosen for the estimate's slope, as a refined
+# fit chooses them before its climb (`ctsem_laplace_placed_rules!`). Where the
+# step that objective's slope implies on the bound's Hessian is `bar` standard
+# errors or more, the refined objective is climbed from the certified point
+# (L-BFGS, its metric the bound's covariance), the bound's slope at the
+# climb's end, taken back, becomes a linear term the variational objective
+# carries (`ctsem_variational_tilt!`), so that bound plus term is stationary
+# there, and a certified stage (`stage(from, hessian, previous)`) forms the
+# Hessian there, which a linear term leaves exact. Up to `rounds` times. Only
+# the slope along directions the curvature trusts enters the term
 # (`.ctLaplaceContinueBasis()`): along a direction without curvature a linear
 # term has no maximum to move the fit to.
 #
-# On gN1 and wideb the rounds reached the refined fit's maximum in two rounds,
-# 0.0003 and 0.005 nats short on the refined objective, on 3 of its gradients
-# against the refined climb's 20 and 42; on gD3 and gA14, where the bound's
-# maximum was already within a fiftieth of a nat, they lost nothing. Driven by
-# the random-effects check's slope instead, they climbed the check's frozen
-# draws and ended about 0.03 nats lower on those two
-# (review/DESIGN-unit-bound-2026-11-26.md, 6k).
+# Before this, rounds set the term from the refined slope at each certified
+# point, Anderson-mixed, and a certified stage climbed bound plus term after
+# each. They need the bound's curvature to model the refined objective's,
+# which on the sign fixture it does not: the refined slope moved against the
+# bound's prediction (ratio -0.04), and after five rounds the fit was 2 nats
+# below the integral's maximum. On the four bench cells the climb took 3-5
+# iterations and one certified stage, ended 0.000-0.008 se from the refined
+# objective's maximum by its own slope against the rounds' 0.008-0.042, in the
+# same or less time (scripts/vgq-2026-11/vclimb_compare.R; on the
+# continuation's rules, chosen for the value, two of the four reported
+# integrals 0.1-0.2 nats from their refined fits' and now within 0.03).
 #
 # Returns NULL where the refined objective could not be built, else the
-# rounds taken (the climb counted as one), the last stage's `result` and
-# `correction` where any was, the term, each round's step, along each move the ratio of the refined
-# objective's change in slope to the bound's prediction (`curvature`), the
-# units whose rules the choice raised, and the refined objective's integral
-# and error at the end (`quadrature`), which the fit reports
-# (`.ctVariationalLoglik()`), its `se` from the slope check.
+# climbs taken, the last stage's `result` and `correction` where any was, the
+# term, the step before and after each climb, along each climb's move the
+# ratio of the refined objective's change in slope to the bound's prediction
+# (`curvature`: one where the bound's Hessian, which gives the fit's standard
+# errors, models the refined objective there), the units whose rules the
+# choice raised, the last climb's iterations and how far its stage moved from
+# its end (`climb`), and the refined objective's integral and error at the end
+# (`quadrature`), which the fit reports (`.ctVariationalLoglik()`), its `se`
+# from the slope check.
 .ctVariationalScoreRounds <- function(model_spec, result, correction, stage, cores,
-  bar = 0.05, rounds = 6L, mix = 3L, control = .ctLaplaceContinueDefaults,
+  bar = 0.05, rounds = 3L, control = .ctLaplaceContinueDefaults,
   tol = .ctBackendDefaultGapTol()) {
   hessian <- correction$hessian
   if (!is.matrix(hessian) || !all(is.finite(hessian))) return(NULL)
@@ -947,10 +952,6 @@
     module$ctsem_laplace_placed(cont)
   }, error = function(e) NULL)
   if (is.null(placed)) return(NULL)
-  # Each unit on the rules the estimate needs, as a refined fit chooses them
-  # before its climb (`ctsem_laplace_placed_rules!`): the continuation's
-  # rules were chosen for the integral's value, and the rounds move the fit
-  # by its slope.
   chosen <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores, .ctJuliaCall(
     "ContinuousTimeSEM.ctsem_laplace_placed_rules!", placed, .ctJuliaNumericVector(x),
     hessian))), error = function(e) NULL)
@@ -959,180 +960,78 @@
       placed, .ctJuliaNumericVector(x), gradient = TRUE)))
     list(value = as.numeric(r$value), slope = as.numeric(r$gradient)[seq_len(npar)])
   }
-  # The curvature's widths and the directions it trusts at `hessian`, and
-  # the step the refined objective's slope at `x` implies on it, in those
-  # widths.
-  geometry <- function(hessian) {
+  tilt <- rep(0, npar)
+  steps <- numeric()
+  curvature <- numeric()
+  worst <- NA_integer_
+  taken <- 0L
+  climb <- NULL
+  before <- NULL
+  repeat {
     basis <- .ctLaplaceContinueBasis(hessian)
-    if (is.null(basis)) return(NULL)
+    if (is.null(basis)) break
     B <- basis$basis
     width <- sqrt(rowSums(B^2))
     held <- !is.finite(width) | width <= 1e-8 * max(width[is.finite(width)], 0)
     width[held] <- 1
     project <- B %*% t(B)
     project[held, ] <- 0
-    list(width = width, held = held, project = project)
-  }
-  measure <- function(x, shape) {
     here <- tryCatch(at(x), error = function(e) list(value = NA_real_, slope = NA_real_))
-    here$shift <- if (all(is.finite(here$slope)))
-      as.numeric(shape$project %*% here$slope) / shape$width else NA_real_
-    here
-  }
-  tilt <- rep(0, npar)
-  scaled_tilt <- list()
-  scaled_residual <- list()
-  steps <- numeric()
-  # Along each round's move, the refined objective's change in slope against
-  # the change the bound's curvature predicted: one where the bound's Hessian
-  # models the refined objective there.
-  curvature <- numeric()
-  before <- NULL
-  worst <- NA_integer_
-  taken <- 0L
-  kept <- NULL
-  # Where the rounds stop converging, the refined objective's own climb from
-  # where they stopped (L-BFGS, on its rules as they stand), and the term set
-  # so that the bound plus term is stationary at its end: the bound's slope
-  # there taken back, along the directions the curvature trusts. A certified
-  # stage from there forms the Hessian, and the rounds go on from it. Once.
-  climbs <- 0L
-  climb <- NULL
-  first <- 1L
-  repeat {
-    shape <- geometry(hessian)
-    if (is.null(shape)) break
-    here <- measure(x, shape)
     slope <- here$slope
-    stalled <- FALSE
-    # A round that lowered the refined objective is taken back: its term had
-    # no maximum to move the fit to, or the objective's rules served the
-    # point it left better than this one.
-    if (!is.null(kept) && !(isTRUE(here$value >= kept$value - 1e-3) &&
-        all(is.finite(slope)))) {
-      result <- kept$result
-      correction <- kept$correction
-      x <- kept$x
-      hessian <- kept$hessian
-      tilt <- kept$tilt
-      settilt(tilt)
-      taken <- taken - 1L
-      if (climbs > 0L) break
-      shape <- geometry(hessian)
-      if (is.null(shape)) break
-      stalled <- TRUE
-    } else {
-      if (!all(is.finite(slope))) break
-      if (!is.null(before)) {
-        move <- x - before$x
-        predicted <- sum(move * as.numeric(before$hessian %*% move))
-        curvature <- c(curvature, if (abs(predicted) > 0)
-          sum(move * (slope - before$slope)) / predicted else NA_real_)
-      }
-      before <- list(x = x, slope = slope, hessian = hessian)
-      # At the certified point the bound plus term has no slope, so the
-      # refined objective's is where the two disagree; the step it takes on
-      # the curvature, in its widths.
-      steps <- c(steps, max(abs(here$shift)))
-      worst <- which.max(abs(here$shift))
-      k <- length(steps)
-      if (steps[k] < bar || taken >= rounds) break
-      # Rounds that do not halve the step are not converging: the bound's
-      # curvature is a poor model of the refined objective along the way. On
-      # the sign fixture six rounds left the step at 0.87 se, the bound's
-      # maximum 7 nats below the integral's.
-      stalled <- k > first && steps[k] > steps[k - 1L] / 2
-      if (stalled && climbs > 0L) break
+    if (!all(is.finite(slope))) break
+    if (!is.null(before)) {
+      move <- x - before$x
+      predicted <- sum(move * as.numeric(before$hessian %*% move))
+      curvature <- c(curvature, if (abs(predicted) > 0)
+        sum(move * (slope - before$slope)) / predicted else NA_real_)
     }
-    if (stalled) {
-      # Its metric the bound's covariance: on wideb, from L-BFGS's own first
-      # steps its gap rule stopped after two iterations with a step of 0.08 se
-      # left.
-      climbargs <- list(placed, .ctJuliaNumericVector(x), maxiter = 1000L,
-        gap_tol = tol, converge_tol = tol, newton = FALSE)
-      inverse <- .ctBackendResumeInverse(list(hessian = hessian))
-      if (!is.null(inverse)) climbargs$lbfgs_inverse <- inverse
-      up <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores,
-        do.call(module$ctsem_laplace_placed_optimize, climbargs))),
-        error = function(e) NULL)
-      xs <- as.numeric(up$minimizer)[seq_len(npar)]
-      if (length(xs) != npar || !all(is.finite(xs))) break
-      previous <- tilt
-      settilt(rep(0, npar))
-      g <- tryCatch(as.numeric(.ctJuliaGet(.ctBackendWithMaxChunks(cores,
-        module$ctsem_variational_evaluate(objective, .ctJuliaNumericVector(xs),
-          gradient = TRUE, keep = FALSE)))$gradient)[seq_len(npar)],
-        error = function(e) NULL)
-      if (length(g) != npar || !all(is.finite(g))) {
-        tilt <- previous
-        settilt(tilt)
-        break
-      }
-      tilt <- -g
-      tilt[shape$held] <- 0
-      settilt(tilt)
-      next_correction <- tryCatch(stage(xs, NULL, result), error = function(e) NULL)
-      if (is.null(next_correction$result) ||
-          !all(is.finite(as.numeric(next_correction$result$minimizer)))) {
-        tilt <- previous
-        settilt(tilt)
-        break
-      }
-      correction <- next_correction
-      result <- correction$result
-      x <- as.numeric(result$minimizer)[seq_len(npar)]
-      if (is.matrix(correction$hessian) && all(is.finite(correction$hessian)))
-        hessian <- correction$hessian
-      taken <- taken + 1L
-      climbs <- climbs + 1L
-      climb <- list(from = length(steps), iterations = as.integer(up$iterations),
-        converged = isTRUE(up$converged), stop = as.character(.ctJuliaOr(up$stop_reason,
-          NA_character_)), moved = max(abs(x - xs) / shape$width))
-      # The rounds go on from the climb's end with a history of their own.
-      scaled_tilt <- list()
-      scaled_residual <- list()
-      kept <- NULL
-      before <- NULL
-      first <- length(steps) + 1L
-      next
-    }
-    information <- -(hessian + t(hessian)) / 2
-    residual <- as.numeric(information %*% (shape$project %*% slope))
-    j <- length(scaled_residual) + 1L
-    scaled_tilt[[j]] <- tilt * shape$width
-    scaled_residual[[j]] <- residual * shape$width
-    proposed <- scaled_tilt[[j]] + scaled_residual[[j]]
-    use <- max(1L, j - mix + 1L):j
-    if (length(use) > 1L) {
-      dR <- do.call(cbind, lapply(use[-1L], function(i) scaled_residual[[i]] -
-        scaled_residual[[i - 1L]]))
-      dC <- do.call(cbind, lapply(use[-1L], function(i) scaled_tilt[[i]] -
-        scaled_tilt[[i - 1L]]))
-      gamma <- tryCatch(qr.solve(dR, scaled_residual[[j]]),
-        error = function(e) rep(0, ncol(dR)))
-      if (all(is.finite(gamma))) proposed <- proposed - (dC + dR) %*% gamma
-    }
+    # At the certified point the bound plus term has no slope, so the refined
+    # objective's is where the two disagree; the step it takes on the
+    # curvature, in its widths.
+    shift <- as.numeric(project %*% slope) / width
+    steps <- c(steps, max(abs(shift)))
+    worst <- which.max(abs(shift))
+    if (max(abs(shift)) < bar || taken >= rounds) break
+    climbargs <- list(placed, .ctJuliaNumericVector(x), maxiter = 1000L,
+      gap_tol = tol, converge_tol = tol, newton = FALSE)
+    inverse <- .ctBackendResumeInverse(list(hessian = hessian))
+    if (!is.null(inverse)) climbargs$lbfgs_inverse <- inverse
+    up <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores,
+      do.call(module$ctsem_laplace_placed_optimize, climbargs))),
+      error = function(e) NULL)
+    xs <- as.numeric(up$minimizer)[seq_len(npar)]
+    if (length(xs) != npar || !all(is.finite(xs))) break
     previous <- tilt
-    kept <- list(result = result, correction = correction, x = x, hessian = hessian,
-      tilt = tilt, value = here$value)
-    tilt <- as.numeric(proposed) / shape$width
-    tilt[shape$held] <- 0
+    settilt(rep(0, npar))
+    g <- tryCatch(as.numeric(.ctJuliaGet(.ctBackendWithMaxChunks(cores,
+      module$ctsem_variational_evaluate(objective, .ctJuliaNumericVector(xs),
+        gradient = TRUE, keep = FALSE)))$gradient)[seq_len(npar)],
+      error = function(e) NULL)
+    if (length(g) != npar || !all(is.finite(g))) {
+      settilt(previous)
+      break
+    }
+    tilt <- -g
+    tilt[held] <- 0
     settilt(tilt)
-    next_correction <- tryCatch(stage(x, hessian, result), error = function(e) NULL)
+    next_correction <- tryCatch(stage(xs, NULL, result), error = function(e) NULL)
     if (is.null(next_correction$result) ||
         !all(is.finite(as.numeric(next_correction$result$minimizer)))) {
       tilt <- previous
       settilt(tilt)
       break
     }
+    before <- list(x = x, slope = slope, hessian = hessian)
     correction <- next_correction
     result <- correction$result
     x <- as.numeric(result$minimizer)[seq_len(npar)]
     if (is.matrix(correction$hessian) && all(is.finite(correction$hessian)))
       hessian <- correction$hessian
     taken <- taken + 1L
+    climb <- list(iterations = as.integer(up$iterations), converged = isTRUE(up$converged),
+      stop = as.character(.ctJuliaOr(up$stop_reason, NA_character_)),
+      moved = max(abs(x - xs) / width))
   }
-  climbed <- climbs > 0L
   if (taken == 0L) settilt(rep(0, npar))
   # How far the rules' error can move the estimate, in its standard errors, as
   # a refined fit's slope check states it at its end; at the start's point the
@@ -1152,8 +1051,7 @@
   list(rounds = taken, result = if (taken > 0L) result,
     correction = if (taken > 0L) correction, tilt = if (taken > 0L) tilt,
     steps = steps, curvature = curvature, worst = worst, quadrature = quadrature,
-    raised = as.integer(.ctJuliaOr(chosen$raised, NA_integer_)), climbed = climbed,
-    climb = climb)
+    raised = as.integer(.ctJuliaOr(chosen$raised, NA_integer_)), climb = climb)
 }
 
 # A variational fit's log likelihood (`intoverpop = 'variational'`): the

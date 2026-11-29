@@ -307,9 +307,10 @@ test_that("a variational fit climbs on to the maximum of the log likelihood it r
   skip_on_cran()
   skip_without_julia()
   # Persons in studies with a random drift, where the bound's slope and the
-  # integral's differ at the bound's maximum: rounds of a linear term from the
-  # check's slope (`.ctVariationalScoreRounds()`) move the estimate to where
-  # the reported integral is highest, which is where the refined fit ends.
+  # integral's differ at the bound's maximum: the refined objective climbed
+  # and a linear term set to hold the bound there
+  # (`.ctVariationalScoreRounds()`) move the estimate to where the reported
+  # integral is highest, which is where the refined fit ends.
   vf <- .vf_nested_fit(TRUE, "variational")
   qf <- .vf_nested_fit(TRUE, "quadrature")
   set.seed(1)
@@ -496,14 +497,14 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
     3 * checked$estimate$loglik_se)
 })
 
-test_that("a variational fit whose rounds do not converge climbs the refined objective", {
+test_that("a variational fit ends at the integral's maximum where the bound's is far from it", {
   skip_on_cran()
   skip_without_julia()
   # The bound's maximum here has a wide spread of loadings, 7 nats below the
   # integral's, where every person shares one sign and the bound is the
   # integral. Along the way the bound's curvature is a poor model of the
-  # refined objective, the rounds stop halving their step, and the refined
-  # objective is climbed from where they stopped.
+  # refined objective: rounds of a term set from the refined slope at each
+  # certified point stalled 2 nats short.
   set.seed(1)
   vf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
     backend = "julia", intoverpop = "variational", cores = 2)))
@@ -511,7 +512,7 @@ test_that("a variational fit whose rounds do not converge climbs the refined obj
   qf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
     backend = "julia", intoverpop = "quadrature", cores = 2)))
   ro <- vf$variational$rounds
-  expect_true(isTRUE(ro$climbed))
+  expect_gte(ro$rounds, 1L)
   expect_lt(ro$steps[length(ro$steps)], 0.05)
   expect_lt(abs(vf$estimate$loglik - qf$estimate$loglik), 0.01)
   expect_lt(abs(vf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
