@@ -209,7 +209,7 @@ function _laplace_posterior_nodes_unit!(points, weights, logmarginal,
         logmarginal, laplace, U, theta, Ls, mode, factorization, nodes, aws)
     tree = _quadrature_children(blocks)
     context = (children=tree.children, nodes=nodes, mode=mode,
-        factors=factorization.factors)
+        factors=factorization.factors, reach=false)
     terms = fill(-Inf, size(weights, 2))
     sink = function (j, z, term)
         terms[j] = term

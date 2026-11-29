@@ -275,8 +275,8 @@ function _continuation_block_functions(laplace::CTSEMLaplaceObjective, U::Intege
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, b::Integer,
     u::Vector{Float64}, aws)
     block = laplace.units.blocks[U][b]
-    k = block.size
-    columns = (block.offset + 1):(block.offset + k)
+    columns = _laplace_block_columns(laplace, U, b)
+    k = length(columns)
     members = block.members
     base = copy(u)
     value_gradient = function (z)
@@ -480,7 +480,7 @@ function _continuation_draw!(D::_ContinuationDraws, laplace::CTSEMLaplaceObjecti
     path::Vector{Int})
     m > 0 || return D
     block = laplace.units.blocks[U][b]
-    columns = (block.offset + 1):(block.offset + block.size)
+    columns = _laplace_block_columns(laplace, U, b)
     kids = context.children[b]
     k = length(c.mu)
     R = _CONTINUATION_REPLICATES
@@ -853,8 +853,8 @@ function _continuation_importance_rule(laplace::CTSEMLaplaceObjective, U::Intege
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, b::Integer,
     u::Vector{Float64}, context, aws, opts, path::Vector{Int}=Int[])
     block = laplace.units.blocks[U][b]
-    k = block.size
-    columns = (block.offset + 1):(block.offset + k)
+    columns = _laplace_block_columns(laplace, U, b)
+    k = length(columns)
     leaf = isempty(context.children[b])
     floor = Float64(opts.draws_floor)
     # A t only at the top of a unit. A block beneath another takes small
@@ -979,8 +979,8 @@ function _continuation_block_rule(laplace::CTSEMLaplaceObjective, U::Integer,
     u::Vector{Float64}, context, aws, opts)
     blocks = laplace.units.blocks[U]
     block = blocks[b]
-    k = block.size
-    columns = (block.offset + 1):(block.offset + k)
+    columns = _laplace_block_columns(laplace, U, b)
+    k = length(columns)
     kids = context.children[b]
     leaf = isempty(kids)
     rule = if leaf
@@ -1864,7 +1864,7 @@ function _continuation_node_sum(o::CTSEMLaplaceContinuation, U::Integer,
     u::Vector{Float64}, aws, scratch, want_gradient::Bool, range::UnitRange{Int})
     laplace = o.laplace
     block = laplace.units.blocks[U][rule.block]
-    columns = (block.offset + 1):(block.offset + block.size)
+    columns = _laplace_block_columns(laplace, U, rule.block)
     leaf = isempty(rule.children)
     npar = length(theta)
     peak = -Inf
@@ -2567,7 +2567,7 @@ function _continuation_node_terms!(terms::Vector{Float64}, o::CTSEMLaplaceContin
     u::Vector{Float64}, aws, scratch, range::UnitRange{Int})
     laplace = o.laplace
     block = laplace.units.blocks[U][rule.block]
-    columns = (block.offset + 1):(block.offset + block.size)
+    columns = _laplace_block_columns(laplace, U, rule.block)
     leaf = isempty(rule.children)
     for j in range
         @inbounds for (t, c) in enumerate(columns); u[c] = rule.points[t, j]; end
