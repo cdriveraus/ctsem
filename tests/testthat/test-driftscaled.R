@@ -168,3 +168,46 @@ test_that("a drift-scaled random intercept keeps the Laplace units concave quadr
     expect_equal(a$gradient, b$gradient, tolerance = 1e-10)
   }
 })
+
+test_that("a drift-scaled intercept leaves random manifest intercepts to the filter", {
+  skip_without_julia()
+  # Its calculations write CINT from the drift, which carries no manifest
+  # intercept's deviations into a covariance or gain, so the filter still
+  # integrates them (`.ctJuliaCalcCells()`). A calculation reading the
+  # intercept's own cell keeps it a coordinate.
+  d <- .ds_data()
+  build <- function(scaled, varying, t0 = matrix(0)) {
+    m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
+      n.manifest = 2, manifestNames = c("y1", "y2"), latentNames = "eta1",
+      LAMBDA = matrix(1, 2, 1), MANIFESTMEANS = matrix(c("mm1", "0"), 2, 1),
+      CINT = matrix("cint"), T0MEANS = t0,
+      MANIFESTVAR = matrix(c("mvar", "0", "0", "mvar"), 2, 2), driftScaled = scaled)))
+    m$pars$indvarying <- m$pars$param %in% varying
+    suppressWarnings(suppressMessages(ctFit(d, m, backend = "julia",
+      intoverpop = "laplace", fit = FALSE)))
+  }
+  both <- build("CINT", c("mm1", "drift_eta1"))
+  expect_identical(as.integer(both$laplace$hybrid$kind), 1L)
+  expect_identical(ctsem:::.ctLaplaceTerm(both), "twostep")
+  touched <- build("CINT", c("mm1", "drift_eta1"), t0 = matrix("MANIFESTMEANS[1,1]"))
+  expect_null(touched$laplace$hybrid)
+  # The intercept alone: every unit Gaussian in it, so the filter's integral
+  # and the layer's Laplace term are both exact, and the same.
+  spec <- build("CINT", "mm1")
+  expect_false(is.null(spec$laplace$hybrid))
+  layer <- local({
+    withr::local_options(ctsem.laplace.hybrid = FALSE)
+    build("CINT", "mm1")
+  })
+  expect_null(layer$laplace$hybrid)
+  handles <- lapply(list(spec, layer), function(s)
+    structure(s, class = c("ctJuliaModel", "ctFitModel")))
+  set.seed(3)
+  for (i in 1:2) {
+    x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.3)
+    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
+    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    expect_equal(a$value, b$value, tolerance = 1e-8)
+    expect_equal(a$gradient, b$gradient, tolerance = 1e-6)
+  }
+})
