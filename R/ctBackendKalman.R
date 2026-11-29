@@ -105,16 +105,19 @@
   # Validates the name here rather than leaving a bad one to error further in,
   # where the message would be about a level index.
   from <- .ctBackendLaplaceLevel(spec, randomEffects)
+  variational <- .ctBackendVariational(spec)
+  kind <- if (variational) "Variational fit: " else "Laplace fit: "
   if (.ctBackendSequentialApplies(spec, from)) {
-    message("Laplace fit: predicted and updated trajectories condition on each ",
-      "subject's earlier data only (random effects at their posterior given ",
+    message(kind, "predicted and updated trajectories condition on each ",
+      "subject's earlier data only (random effects at their ",
+      if (variational) "approximation" else "posterior", " given ",
       "it); smoothed ones on the whole record.")
     return(invisible(NULL))
   }
   # A Laplace fit's effects are conditional modes; a 'none' fit samples them,
   # and calling a draw a mode would be a different claim about the same number.
   sampled <- identical(.ctBackendIntOverPop(spec), "none")
-  message(if (sampled) "Sampled random effects: " else "Laplace fit: ",
+  message(if (sampled) "Sampled random effects: " else kind,
     "trajectories are conditional on random effects ",
     if (sampled) "drawn for each subject" else
       "estimated from each subject's whole record",
@@ -482,8 +485,9 @@
 #'   With one level of random effects, left in, the predicted and updated
 #'   passes take each subject's effects at their posterior given its rows up
 #'   to each row (`ctsem_laplace_sequential`), and the smoothed pass at their
-#'   mode given its whole record. Otherwise every pass takes the whole-record
-#'   modes. A message says which once per call.
+#'   mode given its whole record. On a variational fit both take the mean and
+#'   covariance of the fitted approximation instead. Otherwise every pass
+#'   takes the whole-record modes. A message says which once per call.
 #'
 #'   The whole-record modes are the ones the fit arrived at, and they stay
 #'   fixed however this call changes the rows being filtered. Selecting

@@ -123,6 +123,17 @@ effects shared with the other members.
 """
 function ctsem_laplace_sequential(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     compact::Bool=false)
+    return _laplace_sequential_run(laplace, laplace, values, compact)
+end
+
+"""
+The rows of `ctsem_laplace_sequential` for an objective `obj` built on
+`laplace`, the Laplace objective itself or a variational one: each unit's by
+`_laplace_sequential_unit!(out, obj, ...)`, which dispatches on `obj`, with
+what `_laplace_sequential_prep(obj, theta)` makes once for every unit.
+"""
+function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
+    values::AbstractVector, compact::Bool)
     theta = _laplace_extend(laplace, collect(Float64, values))
     units = laplace.units
     all(length(m) == 1 for m in units.members) || throw(ArgumentError(
@@ -151,41 +162,48 @@ function ctsem_laplace_sequential(laplace::CTSEMLaplaceObjective, values::Abstra
         out.subject[(first_row[i] + 1):(first_row[i] + r)] .= i
     end
     S = _laplace_curvature_dual(laplace)
+    prep = _laplace_sequential_prep(obj, theta)
     _laplace_ensure_pool!(laplace)
     _laplace_parallel(laplace, eachindex(units.members)) do U
-        _laplace_sequential_unit!(out, laplace, U, theta, Ls,
-            first_row[units.members[U][1]], S)
+        _laplace_sequential_unit!(out, obj, U, theta, Ls,
+            first_row[units.members[U][1]], S, prep)
         return true
     end
     return compact ? _ctsem_kalman_compact(out) : out
 end
 
-function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
-    theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
-    ::Type{S}) where {S}
-    laplace.units.dims[U] == 0 &&
-        return _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
-    spec = laplace.spec
-    units = laplace.units
-    i = units.members[U][1]
-    so = laplace.objective.subject_objectives[i]
-    saved = _laplace_unit_saved(laplace, U, so)
-    full = saved.full
-    T = size(full.data, 2)
+_laplace_sequential_prep(::CTSEMLaplaceObjective, theta::Vector{Float64}) = nothing
+
+"""What every row of unit `U`'s sequential pass shares: its subject, the map
+from the filter's integrated items to the effects, the passes' width and the
+filter's sizes."""
+function _laplace_sequential_shared(laplace::CTSEMLaplaceObjective, U::Integer,
+    theta::Vector{Float64}, ::Type{S}) where {S}
     sp = laplace.objective.params
     hyb = sp.hybrid
     hybrid = _hybrid_on(hyb)
-    lv = spec.levels[1]
-    B = hybrid ? _hybrid_dev_map(hyb, lv, theta) : zeros(0, 0)
+    lv = laplace.spec.levels[1]
+    ews = _laplace_workspace!(laplace, Float64, length(theta)).ekf_ws
+    return (i=laplace.units.members[U][1], hyb=hyb, hybrid=hybrid, lv=lv,
+        B=hybrid ? _hybrid_dev_map(hyb, lv, theta) : zeros(0, 0),
+        W=ForwardDiff.npartials(S), n=ews.state_dim, m=ews.manifest_dim,
+        nall=length(sp.mutables))
+end
+
+function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
+    theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
+    ::Type{S}, prep=nothing) where {S}
+    laplace.units.dims[U] == 0 &&
+        return _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
+    units = laplace.units
+    c = _laplace_sequential_shared(laplace, U, theta, S)
+    so = laplace.objective.subject_objectives[c.i]
+    saved = _laplace_unit_saved(laplace, U, so)
+    full = saved.full
+    T = size(full.data, 2)
     blocks = units.blocks[U]
     d = length(saved.mode)
-    npar = length(theta)
-    W = ForwardDiff.npartials(S)
-    aws = _laplace_workspace!(laplace, Float64, npar)
-    ews = _laplace_workspace!(laplace, Float64, length(theta)).ekf_ws
-    n = ews.state_dim
-    m = ews.manifest_dim
-    nall = length(sp.mutables)
+    aws = _laplace_workspace!(laplace, Float64, length(theta))
     prevterm = 0.0
     try
         for t in 0:T
@@ -208,7 +226,7 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 term = _laplace_unit_term(laplace, U, theta, Ls, u, aws)
                 out.llrow[offset + t] = term - prevterm
                 prevterm = term
-                if hybrid
+                if c.hybrid
                     modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
                     modes === nothing && continue
                     items = modes.items[1]
@@ -224,64 +242,85 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 end
                 Sigma = _laplace_sequential_inverse(Mj)
             end
-            # One plug-in pass over rows 1:tt, seeded in the effects, gives row
-            # t's updated values and row t+1's predicted ones, both given rows
-            # 1:t. Its coordinates: `u`, then every hybrid item, each at its
-            # posterior mean given rows 1:t -- zero, with the prior's unit
-            # variance, for one not observed by then, which a prediction of
-            # that item still carries.
-            tt = min(t + 1, T)
-            _laplace_truncate!(so, full, tt)
-            pass_items = hybrid ? collect(1:_hybrid_items(hyb)) : Int[]
-            D = d + length(pass_items)
-            z0 = zeros(Float64, D)
-            SigmaP = zeros(Float64, D, D)
-            z0[1:d] .= u
-            known = zeros(Int, length(pass_items))
-            for (c, k) in enumerate(pass_items)
-                j = findfirst(==(k), items)
-                if j === nothing
-                    SigmaP[d + c, d + c] = 1.0
-                else
-                    known[c] = j
-                    z0[d + c] = dhat[j]
-                end
-            end
-            # The covariance's blocks over `u` and the known items, from `Sigma`
-            # (ordered `u`, then `items`).
-            for a in 1:D, b in 1:D
-                ia = a <= d ? a : (known[a - d] == 0 ? 0 : d + known[a - d])
-                ib = b <= d ? b : (known[b - d] == 0 ? 0 : d + known[b - d])
-                (ia == 0 || ib == 0) && continue
-                SigmaP[a, b] = Sigma[ia, ib]
-            end
-            _laplace_sequential_effects!(out, offset, t, T, Ls[1], B,
-                pass_items, z0, SigmaP, d, D)
-            traces = CTSEMKalmanTrace{S}[]
-            for pass in 1:max(cld(D, W), 1)
-                zd = [_laplace_sequential_seed(S, z0[a], a, (pass - 1) * W) for a in 1:D]
-                ud = S[zd[a] for a in 1:d]
-                x = _laplace_member_values(theta, spec, Ls, ud, units.offsets[U][1])
-                for (c, k) in enumerate(pass_items), p in axes(B, 1)
-                    b = B[p, k]
-                    iszero(b) || (x[lv.re_index[p]] += b * zd[d + c])
-                end
-                trace = CTSEMKalmanTrace(S, n, m, tt, 1, nall)
-                trace.offset = 0
-                trace.current_subject = 1
-                _laplace_sequential_pass!(trace, laplace, theta, i, x,
-                    clamp(D - (pass - 1) * W, 0, W)) || break
-                push!(traces, trace)
-            end
-            length(traces) == max(cld(D, W), 1) || continue
-            t >= 1 && _laplace_sequential_record!(out, 2, offset + t, traces, W, t,
-                SigmaP, D)
-            t + 1 <= T && _laplace_sequential_record!(out, 1, offset + t + 1, traces, W,
-                t + 1, SigmaP, D)
+            _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
+                t, T, u, items, dhat, Sigma)
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)
     end
+    return nothing
+end
+
+"""
+Row `t`'s updated values and row `t + 1`'s predicted ones, both given rows
+`1:t`, from the effects' posterior given those rows: centred at `u` and the
+observed hybrid items' conditional modes `dhat` (the items `items`), with
+joint covariance `Sigma`, ordered `u` then `items`. `c` is
+`_laplace_sequential_shared`'s, `so` the subject's record and `full` its
+every row.
+"""
+function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integer,
+    theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer, ::Type{S},
+    c, so, full, t::Integer, T::Integer, u::AbstractVector, items::AbstractVector,
+    dhat::AbstractVector, Sigma::AbstractMatrix) where {S}
+    spec = laplace.spec
+    d = length(u)
+    W = c.W
+    B = c.B
+    lv = c.lv
+    # One plug-in pass over rows 1:tt, seeded in the effects, gives row t's
+    # updated values and row t+1's predicted ones, both given rows 1:t. Its
+    # coordinates: `u`, then every hybrid item, each at its posterior mean
+    # given rows 1:t -- zero, with the prior's unit variance, for one not
+    # observed by then, which a prediction of that item still carries.
+    tt = min(t + 1, T)
+    _laplace_truncate!(so, full, tt)
+    pass_items = c.hybrid ? collect(1:_hybrid_items(c.hyb)) : Int[]
+    D = d + length(pass_items)
+    z0 = zeros(Float64, D)
+    SigmaP = zeros(Float64, D, D)
+    z0[1:d] .= u
+    known = zeros(Int, length(pass_items))
+    for (ci, k) in enumerate(pass_items)
+        j = findfirst(==(k), items)
+        if j === nothing
+            SigmaP[d + ci, d + ci] = 1.0
+        else
+            known[ci] = j
+            z0[d + ci] = dhat[j]
+        end
+    end
+    # The covariance's blocks over `u` and the known items, from `Sigma`
+    # (ordered `u`, then `items`).
+    for a in 1:D, b in 1:D
+        ia = a <= d ? a : (known[a - d] == 0 ? 0 : d + known[a - d])
+        ib = b <= d ? b : (known[b - d] == 0 ? 0 : d + known[b - d])
+        (ia == 0 || ib == 0) && continue
+        SigmaP[a, b] = Sigma[ia, ib]
+    end
+    _laplace_sequential_effects!(out, offset, t, T, Ls[1], B,
+        pass_items, z0, SigmaP, d, D)
+    traces = CTSEMKalmanTrace{S}[]
+    for pass in 1:max(cld(D, W), 1)
+        zd = [_laplace_sequential_seed(S, z0[a], a, (pass - 1) * W) for a in 1:D]
+        ud = S[zd[a] for a in 1:d]
+        x = _laplace_member_values(theta, spec, Ls, ud, laplace.units.offsets[U][1])
+        for (ci, k) in enumerate(pass_items), p in axes(B, 1)
+            b = B[p, k]
+            iszero(b) || (x[lv.re_index[p]] += b * zd[d + ci])
+        end
+        trace = CTSEMKalmanTrace(S, c.n, c.m, tt, 1, c.nall)
+        trace.offset = 0
+        trace.current_subject = 1
+        _laplace_sequential_pass!(trace, laplace, theta, c.i, x,
+            clamp(D - (pass - 1) * W, 0, W)) || break
+        push!(traces, trace)
+    end
+    length(traces) == max(cld(D, W), 1) || return nothing
+    t >= 1 && _laplace_sequential_record!(out, 2, offset + t, traces, W, t,
+        SigmaP, D)
+    t + 1 <= T && _laplace_sequential_record!(out, 1, offset + t + 1, traces, W,
+        t + 1, SigmaP, D)
     return nothing
 end
 
