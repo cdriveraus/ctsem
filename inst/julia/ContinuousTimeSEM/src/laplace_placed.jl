@@ -332,9 +332,26 @@ end
 
 """`A * x`, by the engine's kernel."""
 function _placed_mv(A::AbstractMatrix{Float64}, x::AbstractVector{Float64})
+    # `_ctsem_mulvec!` reads `x[1:size(A, 2)]` unchecked.
+    size(A, 2) == length(x) || throw(DimensionMismatch(string("a ", size(A, 1), " x ",
+        size(A, 2), " matrix times a vector of ", length(x))))
     y = zeros(size(A, 1))
     _ctsem_mulvec!(y, A, x)
     return y
+end
+
+"""A leaf's vector over its rule's coordinates, `at` their places in the block,
+as one over the whole block, zero elsewhere: a rule over the coordinates a
+unit's data reach (`_laplace_block_columns`) leaves the others at the prior,
+and the level's root reads the whole block. Multiplied by the root as it
+stood, the reached coordinates' vector read entries past its end, which on the
+affect pilot's units put NaN in the refined objective's sweeps."""
+function _placed_level(w::AbstractVector{Float64}, at::AbstractVector{Int}, n::Int)
+    z = zeros(n)
+    @inbounds for (t, c) in enumerate(at)
+        z[c] = w[t]
+    end
+    return z
 end
 
 """Scatter a level-space vector `w` (one entry per effect of level `l`) onto
@@ -669,6 +686,7 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
     Mbar = _placed_mbar(sc, B, k; logdet=gamma)
     all(isfinite, Mbar) || return failure
     L = Ls[l]
+    at = columns .- block.offset
     offsets = units.offsets[U][first(members)]
     dir = zeros(npar)
     # The integrand's own derivatives: with deviations the filter integrates,
@@ -687,8 +705,8 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
             chunk = picked[first_:min(first_ + _CTSEM_JET_WIDTH - 1, length(picked))]
             D = zeros(npar, length(chunk))
             for (col, r) in enumerate(chunk)
-                _placed_scatter!(dir, spec, l, _placed_mv(L,
-                    sqrt(abs(E.values[r])) .* E.vectors[:, r]))
+                _placed_scatter!(dir, spec, l, _placed_mv(L, _placed_level(
+                    sqrt(abs(E.values[r])) .* E.vectors[:, r], at, block.size)))
                 D[:, col] .= dir
             end
             pass = _laplace_unit_jet_gradient(laplace, U, theta, Ls, u, members, D,
@@ -721,10 +739,11 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
     # H along L v and along L Mbar's columns, from seeded sweeps at the mode.
     ndir = 1 + k
     Dm = zeros(npar, ndir)
-    _placed_scatter!(dir, spec, l, _placed_mv(L, v))
+    _placed_scatter!(dir, spec, l, _placed_mv(L, _placed_level(v, at, block.size)))
     Dm[:, 1] .= dir
     for q in 1:k
-        _placed_scatter!(dir, spec, l, _placed_mv(L, Mbar[:, q]))
+        _placed_scatter!(dir, spec, l, _placed_mv(L, _placed_level(Mbar[:, q], at,
+            block.size)))
         Dm[:, 1 + q] .= dir
     end
     HD = _placed_sweep!(g, have_g, laplace, U, theta, Ls, u, members, Dm, mode)
