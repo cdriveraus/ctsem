@@ -520,6 +520,46 @@ test_that("a variational fit ends at the integral's maximum where the bound's is
   expect_identical(ro$quadrature$error$se_from, "slope")
 })
 
+test_that("the check's draws on a variational fit take each unit's approximation as a proposal", {
+  skip_on_cran()
+  skip_without_julia()
+  # Fit-free, the nonlinear drift model. A unit handed an approximation of its
+  # posterior draws from it beside Laplace's normal; every other unit's draws
+  # are as they were, to the last digit, and the unit's integral is the same
+  # to its error. The check on the variational objective hands every unit its
+  # own approximation.
+  spec <- suppressWarnings(suppressMessages(ctFit(.vf_nonlinear_data(),
+    .vf_nonlinear_model(), backend = "julia", intoverpop = "variational",
+    fit = FALSE)))
+  handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  V <- ctsem:::.ctJuliaObjective(handle)
+  set.seed(2)
+  x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
+  ctsem:::.ctJuliaEval(paste(
+    "function _vf_test_proposals(V, x)",
+    "  C = ContinuousTimeSEM; xs = collect(Float64, x)",
+    "  C.ctsem_variational_evaluate(V, xs)",
+    "  one = Dict(1 => C._vf_unit_moments(V.layouts[1], V.lam[1]))",
+    "  kw = (seeds=1:2, expansion=false, unit_scores=false)",
+    "  a = C.ctsem_laplace_check(V.laplace, xs; kw...)",
+    "  b = C.ctsem_laplace_check(V.laplace, xs; proposals=one, kw...)",
+    "  v = C.ctsem_laplace_check(V, xs; kw...)",
+    "  (a=a.check_unit, b=b.check_unit, v=v.check_unit, ase=a.check_se,",
+    "    bse=b.check_se, vse=v.check_se)",
+    "end", sep = "\n"))
+  r <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall("Main._vf_test_proposals", V,
+    ctsem:::.ctJuliaNumericVector(x)))
+  a <- as.matrix(r$a); b <- as.matrix(r$b); v <- as.matrix(r$v)
+  expect_equal(b[-1, ], a[-1, ], tolerance = 0)
+  expect_false(isTRUE(all.equal(b[1, ], a[1, ], tolerance = 0)))
+  se <- function(s) sqrt(mean(as.matrix(s)[1, ]^2) / ncol(a))
+  expect_lt(abs(mean(b[1, ]) - mean(a[1, ])), 4 * sqrt(se(r$ase)^2 + se(r$bse)^2))
+  expect_true(all(rowSums(abs(v - a)) > 0))
+  total <- function(m, s) c(sum(rowMeans(m)), sqrt(sum(rowMeans(as.matrix(s)^2)) / ncol(m)))
+  ta <- total(a, r$ase); tv <- total(v, r$vse)
+  expect_lt(abs(tv[1] - ta[1]), 4 * sqrt(ta[2]^2 + tv[2]^2))
+})
+
 test_that("a unit's nodes span only the coordinates its data reach", {
   skip_on_cran()
   skip_without_julia()
