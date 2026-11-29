@@ -7715,10 +7715,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     model_spec$penalty$passes <- smoothpasses
   }
   # A variational fit climbs on to the refined objective's maximum, every
-  # unit's effects by quadrature: rounds of a linear term set by that
-  # objective's slope at the certified point, each a certified stage handed
-  # the exact Hessian there (`.ctVariationalScoreRounds()`), and the fit
-  # reports that objective's integral at its end. The term goes on the
+  # unit's effects by quadrature: that objective climbed from the certified
+  # point, a linear term set so the bound plus term is stationary at the
+  # climb's end, and a certified stage there (`.ctVariationalScoreRounds()`);
+  # the fit reports that objective's integral at its end. The term goes on the
   # specification, so every objective built for the fit carries it. Not where
   # every unit's integrand is Gaussian, whose bound is the integral, nor
   # without the random-effects check, which turns the integral off.
@@ -7737,7 +7737,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       correct(.ctJuliaAddRunCounts(stage, previous))
     }
     tilted <- .ctVariationalScoreRounds(model_spec, result, correction, tiltstage,
-      cores)
+      cores, tol = .ctBackendConvergeTol(optimcontrol))
     if (!is.null(tilted)) {
       if (tilted$rounds > 0L) {
         result <- tilted$result
@@ -7746,7 +7746,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         model_spec$laplace$variational$tilt <- tilted$tilt
         .ctJuliaVariationalRekey(before, model_spec)
       }
-      variationalrounds <- tilted[c("rounds", "steps", "worst", "tilt", "quadrature")]
+      variationalrounds <- tilted[c("rounds", "steps", "curvature", "worst", "tilt",
+        "quadrature", "raised", "climb")]
     }
   }
   # The engine maximises the log posterior, so its `maximum_loglik` is the log
@@ -8059,10 +8060,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # likelihood is discretised, which prediction and the Kalman routes read
     # too, and it would be there whether or not anything had been optimised.
     substeps = substeps,
-    # A variational fit's rounds to the refined objective's maximum: how
-    # many, the step that objective's slope implied before each and after the
-    # last, the linear term they set, and that objective's integral at the
-    # end, which the fit reports.
+    # A variational fit's climbs to the refined objective's maximum
+    # (`.ctVariationalScoreRounds()`): how many, the step that objective's
+    # slope implied before each and after the last, the linear term they set,
+    # and that objective's integral at the end, which the fit reports.
     variational = if (!is.null(variationalrounds)) list(rounds = variationalrounds),
     args = list(backend = "julia",
       optimcontrol = optimcontrol, cores = cores, priors = priors,

@@ -307,9 +307,10 @@ test_that("a variational fit climbs on to the maximum of the log likelihood it r
   skip_on_cran()
   skip_without_julia()
   # Persons in studies with a random drift, where the bound's slope and the
-  # integral's differ at the bound's maximum: rounds of a linear term from the
-  # check's slope (`.ctVariationalScoreRounds()`) move the estimate to where
-  # the reported integral is highest, which is where the refined fit ends.
+  # integral's differ at the bound's maximum: the refined objective climbed
+  # and a linear term set to hold the bound there
+  # (`.ctVariationalScoreRounds()`) move the estimate to where the reported
+  # integral is highest, which is where the refined fit ends.
   vf <- .vf_nested_fit(TRUE, "variational")
   qf <- .vf_nested_fit(TRUE, "quadrature")
   set.seed(1)
@@ -494,6 +495,75 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   expect_identical(checked$estimate$loglik_method, "variational")
   expect_gte(checked$estimate$loglik, checked$estimate$loglik_lowerbound -
     3 * checked$estimate$loglik_se)
+})
+
+test_that("a variational fit ends at the integral's maximum where the bound's is far from it", {
+  skip_on_cran()
+  skip_without_julia()
+  # The bound's maximum here has a wide spread of loadings, 7 nats below the
+  # integral's, where every person shares one sign and the bound is the
+  # integral. Along the way the bound's curvature is a poor model of the
+  # refined objective: rounds of a term set from the refined slope at each
+  # certified point stalled 2 nats short.
+  set.seed(1)
+  vf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "variational", cores = 2)))
+  set.seed(1)
+  qf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "quadrature", cores = 2)))
+  ro <- vf$variational$rounds
+  expect_gte(ro$rounds, 1L)
+  expect_lt(ro$steps[length(ro$steps)], 0.05)
+  expect_lt(abs(vf$estimate$loglik - qf$estimate$loglik), 0.01)
+  expect_lt(abs(vf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
+  # The rules' error in the estimate is read from their slope.
+  expect_identical(ro$quadrature$error$se_from, "slope")
+})
+
+test_that("a unit's nodes span only the coordinates its data reach", {
+  skip_on_cran()
+  skip_without_julia()
+  # Two binary items with an intercept each, the second never answered by six
+  # people: their second coordinate reaches nothing, and on the product rule
+  # the bound over the first alone is the bound over both.
+  set.seed(5)
+  data <- do.call(rbind, lapply(1:16, function(i) {
+    eta <- as.numeric(stats::arima.sim(list(ar = 0.6), 8))
+    b <- stats::rnorm(2, 0, 0.8)
+    y2 <- stats::rbinom(8, 1, stats::plogis(eta + b[2]))
+    if (i <= 6) y2[] <- NA
+    data.frame(id = i, time = 0:7, Y1 = stats::rbinom(8, 1, stats::plogis(eta + b[1])),
+      Y2 = y2)
+  }))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = "eta1", LAMBDA = matrix(1, 2, 1),
+    manifesttype = c(1, 1), MANIFESTMEANS = matrix(c("mm1", "mm2"), 2, 1),
+    MANIFESTVAR = matrix(0, 2, 2), T0MEANS = matrix(0), CINT = matrix(0), silent = TRUE)))
+  model$pars$indvarying <- model$pars$param %in% c("mm1", "mm2")
+  spec <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    intoverpop = "variational", fit = FALSE)))
+  spec <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  invisible(ctsem:::.ctJuliaModule(spec$project))
+  set.seed(2)
+  x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
+  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
+  read <- function(prune) {
+    ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", prune)
+    on.exit(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", TRUE))
+    cache$objectives <- new.env(parent = emptyenv())
+    info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
+      "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(spec)))
+    r <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)
+    list(nodes = as.numeric(info$nodes), value = as.numeric(r$value),
+      gradient = as.numeric(r$gradient))
+  }
+  all <- read(FALSE)
+  reached <- read(TRUE)
+  cache$objectives <- new.env(parent = emptyenv())
+  expect_identical(all$nodes, rep(9, 16))
+  expect_identical(reached$nodes, c(rep(3, 6), rep(9, 10)))
+  expect_equal(reached$value, all$value, tolerance = 1e-8)
+  expect_equal(reached$gradient, all$gradient, tolerance = 1e-6)
 })
 
 test_that("intoverpop = 'variational' is refused where it cannot apply", {

@@ -98,7 +98,7 @@ using LinearAlgebra
 export ctsem_laplace_placed, ctsem_laplace_placed_evaluate, ctsem_laplace_placed_check,
     ctsem_laplace_placed_hessian, ctsem_laplace_placed_info,
     ctsem_laplace_placed_optimize, ctsem_laplace_placed_quadrature,
-    ctsem_laplace_placed_error
+    ctsem_laplace_placed_error, ctsem_laplace_placed_rules!, ctsem_laplace_placed_slope
 
 """
     CTSEMLaplacePlaced
@@ -2301,6 +2301,53 @@ function _placed_raise!(P::CTSEMLaplacePlaced, values::AbstractVector,
     return length(units)
 end
 
+# Each unit on the cheapest rule its share of the estimate's error allows at
+# `x` on the curvature `H` (`_placed_choose!`), then the whole checked as a
+# climb's end checks it, on the gradients the choice formed, and the units it
+# names raised: the units raised, and the check's sd (`NaN` where it did not
+# read every flagged unit).
+function _placed_rules!(P::CTSEMLaplacePlaced, x::Vector{Float64}, H::Matrix{Float64},
+    bar::Float64, kwargs)
+    known = Dict{Int,Tuple{Vector{Float64},Vector{Float64}}}()
+    raised = _placed_choose!(P, x, H; known=known, bar=bar,
+        progress=_placed_stage_progress(kwargs, "Refined fit, choosing rules"))
+    ctsem_laplace_placed_evaluate(P, x; gradient=false)
+    check = _placed_slope_check(P, x, H; known=known, bar=bar,
+        progress=_placed_stage_progress(kwargs, "Refined fit, slope check"))
+    steep = Int[U for U in check.units if _placed_finer(P.cont.unit_rules[U]) !== nothing]
+    isempty(steep) || (raised += _placed_raise!(P, x, steep; times=check.doublings))
+    return (raised=raised, slope_sd=check.complete ? check.sd : NaN)
+end
+
+"""
+    ctsem_laplace_placed_rules!(P, values, hessian; slope_bar=_PLACED_SLOPE_BAR)
+    ctsem_laplace_placed_slope(P, values, hessian; slope_bar=_PLACED_SLOPE_BAR)
+
+For a caller that moves another objective by this one's slope, as a
+variational fit's rounds move the bound (R's `.ctVariationalScoreRounds()`):
+the rules a refined fit chooses before its climb, at `values` on the curvature
+`hessian` (`_placed_rules!`; the units raised and the check's sd), and the
+slope check a climb's end makes (`_placed_slope_check`: how far the rules'
+error can move an estimate at `values`, in its standard errors, `NaN` where
+it did not read every flagged unit, and the units carrying more than
+`slope_bar`). Read on the rules the continuation chose for the value, the
+slope the rounds climbed by was as good as those rules' gradients happened to
+be.
+"""
+ctsem_laplace_placed_rules!(P::CTSEMLaplacePlaced, values::AbstractVector,
+    hessian::AbstractMatrix; slope_bar::Real=_PLACED_SLOPE_BAR) =
+    _placed_rules!(P, collect(Float64, values), Matrix{Float64}(hessian),
+        Float64(slope_bar), NamedTuple())
+
+function ctsem_laplace_placed_slope(P::CTSEMLaplacePlaced, values::AbstractVector,
+    hessian::AbstractMatrix; slope_bar::Real=_PLACED_SLOPE_BAR)
+    x = collect(Float64, values)
+    ctsem_laplace_placed_evaluate(P, x; gradient=false)
+    check = _placed_slope_check(P, x, Matrix{Float64}(hessian); bar=Float64(slope_bar))
+    return (sd=check.complete ? check.sd : NaN, units=length(check.units),
+        complete=check.complete)
+end
+
 """
     ctsem_laplace_placed_optimize(P, start; drift=0.5, replacements=8,
         slope_bar=_PLACED_SLOPE_BAR, kwargs...)
@@ -2347,21 +2394,9 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
     ratio = Float64(drift)
     slope = NaN
     if hessian !== nothing
-        # Each unit on the cheapest rule its share of the estimate's error
-        # allows, then the whole checked as it will be at the end, on the
-        # gradients the choice formed.
-        H0 = Matrix{Float64}(hessian)
-        known = Dict{Int,Tuple{Vector{Float64},Vector{Float64}}}()
-        raised += _placed_choose!(P, x, H0; known=known, bar=bar,
-            progress=_placed_stage_progress(kwargs, "Refined fit, choosing rules"))
-        ctsem_laplace_placed_evaluate(P, x; gradient=false)
-        check = _placed_slope_check(P, x, H0; known=known, bar=bar,
-            progress=_placed_stage_progress(kwargs, "Refined fit, slope check"))
-        empty!(known)
-        slope = check.complete ? check.sd : NaN
-        steep = Int[U for U in check.units if
-            _placed_finer(P.cont.unit_rules[U]) !== nothing]
-        isempty(steep) || (raised += _placed_raise!(P, x, steep; times=check.doublings))
+        chosen = _placed_rules!(P, x, Matrix{Float64}(hessian), bar, kwargs)
+        raised += chosen.raised
+        slope = chosen.slope_sd
     end
     try
         while true
@@ -2378,7 +2413,7 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
             stopped = string(get(res, :stop_reason, "")) == "stopped"
             steep = Int[]
             doublings = 0
-            if !drifted && isempty(rough) && !stopped
+            if !drifted && isempty(rough) && !stopped && res.hessian isa AbstractMatrix
                 check = _placed_slope_check(P, x, res.hessian; bar=bar,
                     progress=_placed_stage_progress(kwargs, "Refined fit, slope check"))
                 slope = check.complete ? check.sd : NaN

@@ -474,7 +474,14 @@ end
 """The Gaussian family on unit `U`'s block tree. Parameters by block (the
 unit's blocks, innermost first): each coordinate's mean, then log diagonal,
 the block's own strict lower triangle by column, then its rows' entries on
-each ancestor's coordinates."""
+each ancestor's coordinates.
+
+A member's chain and nodes take only the coordinates the unit's data reach
+(`_laplace_active_columns`). No member's term reads the others, so their
+parameters enter the prior and entropy terms alone, whose maximum is the
+prior, where every solve starts: the bound is the one over every coordinate,
+on a rule over fewer. A person who answers few of a study's items holds a
+coordinate for each item's own offset, and each took a node pair a member."""
 function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, seed::Int)
     blocks = laplace.units.blocks[U]
     d = laplace.units.dims[U]
@@ -517,17 +524,23 @@ function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, s
         append!(plocal, 1:(at - start))
     end
     members = _VFMember[]
-    for (mm, chain) in enumerate(_vf_chains(laplace, U))
+    act = _laplace_active_columns(laplace, U)
+    isactive = fill(act === nothing, d)
+    act === nothing || (isactive[act] .= true)
+    for (mm, whole) in enumerate(_vf_chains(laplace, U))
+        chain = Int[c for c in whole if isactive[c]]
+        pos = Dict(c => a for (a, c) in enumerate(chain))
         plist = Int[]
         for i in chain
             push!(plist, im[i], ild[i])
-            append!(plist, rowp[i])
+            for t in eachindex(rowp[i])
+                haskey(pos, rowc[i][t]) && push!(plist, rowp[i][t])
+            end
         end
         sort!(plist)
         local_of(q) = searchsortedfirst(plist, q)
-        pos = Dict(c => a for (a, c) in enumerate(chain))
-        jrow = [[(pos[rowc[i][t]], local_of(rowp[i][t])) for t in eachindex(rowp[i])]
-                for i in chain]
+        jrow = [Tuple{Int,Int}[(pos[rowc[i][t]], local_of(rowp[i][t]))
+                 for t in eachindex(rowp[i]) if haskey(pos, rowc[i][t])] for i in chain]
         Z, w = _vf_gauss_rule(length(chain), rule, Int(hash((seed, U, mm)) >> 2))
         push!(members, _VFMember(mm, chain, plist, [local_of(im[i]) for i in chain],
             [local_of(ild[i]) for i in chain], jrow, Z, w))
@@ -1302,12 +1315,12 @@ _ctsem_screen_prior(V::CTSEMVariational, x::AbstractVector) =
     ctsem_variational_tilt!(V, tilt)
 
 Sets the linear term in the free parameters that the objective adds to the
-bound (empty for none). A variational fit's rounds set it
-(`.ctVariationalScoreRounds()`): where the random-effects check's integral and
-the bound differ in slope at the estimate, the fit maximises the bound plus
-`tilt'theta` with `tilt` the difference, so that it ends where the integral
-the fit reports is highest. The term is linear, so the Hessian, the inner
-solves and L-BFGS's curvature pairs are those of the bound.
+bound (empty for none). A variational fit sets it
+(`.ctVariationalScoreRounds()`) to the bound's slope, taken back, where a climb
+of the refined objective ended, so that the bound plus `tilt'theta` is
+stationary where the integral the fit reports is highest. The term is linear,
+so the Hessian, the inner solves and L-BFGS's curvature pairs are those of the
+bound.
 """
 function ctsem_variational_tilt!(V::CTSEMVariational, tilt::AbstractVector)
     V.tilt = collect(Float64, tilt)

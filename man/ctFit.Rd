@@ -128,7 +128,7 @@ a lower bound on the likelihood, which the fit maximises. The approximation
 is a normal distribution, with skew and bending added for subjects with up
 to three random effects. The fit then moves the estimate to the maximum of
 the likelihood with every subject's random effects integrated by
-quadrature, using the bound's curvature, and reports that likelihood. The
+quadrature, and reports that likelihood. The
 bound is kept in \code{loglik_lowerbound}. Without the random-effects check
 (\code{optimcontrol$checks}) the estimate maximises the bound and the bound
 is reported. Subject-level parameters and Kalman output are taken from the
