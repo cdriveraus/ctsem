@@ -477,14 +477,25 @@ the block's own strict lower triangle by column, then its rows' entries on
 each ancestor's coordinates.
 
 A member's chain and nodes take only the coordinates the unit's data reach
-(`_laplace_active_columns`). No member's term reads the others, so their
-parameters enter the prior and entropy terms alone, whose maximum is the
-prior, where every solve starts: the bound is the one over every coordinate,
-on a rule over fewer. A person who answers few of a study's items holds a
-coordinate for each item's own offset, and each took a node pair a member."""
-function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, seed::Int)
+(`_laplace_active_columns`). No member's term reads the others, so the
+family's best choice for them is the prior, and with `reach` they hold no
+parameters (`im`, `ild` 0 and no rows): the approximation is the prior there,
+and the bound the one over every coordinate, on a rule over fewer and with
+fewer parameters. A person who answers few of a study's items holds a
+coordinate for each item's own offset; on the affect pilot (48 coordinates, a
+median of 17 reached) the parameters were 1,224 a unit, one block, which every
+inner Newton step assembled and factored though the members read 170.
+Without `reach` the others keep parameters, which only the prior and entropy
+terms read: the layout of a unit that may take the bending family, whose
+first parameters are this family's (`_ctsem_take_search_modes!`)."""
+function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, seed::Int;
+    reach::Bool=true)
     blocks = laplace.units.blocks[U]
     d = laplace.units.dims[U]
+    act = _laplace_active_columns(laplace, U)
+    isactive = fill(act === nothing, d)
+    act === nothing || (isactive[act] .= true)
+    held = reach ? isactive : fill(true, d)
     im = zeros(Int, d)
     ild = zeros(Int, d)
     rowp = [Int[] for _ in 1:d]
@@ -498,14 +509,17 @@ function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, s
         coords = (blk.offset + 1):(blk.offset + blk.size)
         k = blk.size
         for i in coords
+            held[i] || continue
             at += 1
             im[i] = at
         end
         for i in coords
+            held[i] || continue
             at += 1
             ild[i] = at
         end
         for jl in 1:k, il in (jl + 1):k
+            (held[coords[il]] && held[coords[jl]]) || continue
             at += 1
             push!(rowp[coords[il]], at)
             push!(rowc[coords[il]], coords[jl])
@@ -513,6 +527,7 @@ function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, s
         for a in blk.ancestors
             ab = blocks[a]
             for i in coords, j in (ab.offset + 1):(ab.offset + ab.size)
+                (held[i] && held[j]) || continue
                 at += 1
                 push!(rowp[i], at)
                 push!(rowc[i], j)
@@ -524,9 +539,6 @@ function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, s
         append!(plocal, 1:(at - start))
     end
     members = _VFMember[]
-    act = _laplace_active_columns(laplace, U)
-    isactive = fill(act === nothing, d)
-    act === nothing || (isactive[act] .= true)
     for (mm, whole) in enumerate(_vf_chains(laplace, U))
         chain = Int[c for c in whole if isactive[c]]
         pos = Dict(c => a for (a, c) in enumerate(chain))
@@ -621,11 +633,13 @@ function _vf_prior_entropy(lay::CTSEMVLayout, lam::Vector{Float64}, kappa::Float
         hessian && (Hneg .= (Hneg .+ transpose(Hneg)) ./ 2)
         return (B=B, g=g, Hneg=Hneg)
     end
-    B = lay.d / 2
+    B = 0.0
     g = zeros(lay.p)
     Hneg = zeros(lay.p)
     for i in 1:lay.d
         q = lay.im[i]
+        q == 0 && continue
+        B += 0.5
         B -= lam[q]^2 / 2
         g[q] = -lam[q]
         Hneg[q] = 1.0
@@ -888,7 +902,7 @@ function _vf_finite_start(V, U::Int, ctx::_VCtx)
     _vf_finite_at_zero(V, U, ctx) || return nothing
     for s in 1:12
         lam = zeros(lay.p)
-        ild = lay.shaped === nothing ? lay.ild : lay.shaped.ild
+        ild = lay.shaped === nothing ? filter(>(0), lay.ild) : lay.shaped.ild
         lam[ild] .= -s * log(2.0)
         e = _vf_unit_terms(V, U, ctx, lam, false)
         isfinite(e.B) && return lam
@@ -1146,13 +1160,13 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
         d = laplace.units.dims[U]
         oneblock = length(laplace.units.blocks[U]) == 1 && 1 <= d <= 3
         shaped = oneblock && (family in ("skew", "bend") || (family == "auto" && d == 1))
+        pending[U] = family == "auto" && oneblock && d >= 2
         lay = if shaped
             f = CTSEMVFamily(d, true; bend=family == "bend")
             _vf_shaped_layout(laplace, U, f, d == 1 ? 7 : 5)
         else
-            _vf_tree_layout(laplace, U, Symbol(rule), Int(seed))
+            _vf_tree_layout(laplace, U, Symbol(rule), Int(seed); reach=!pending[U])
         end
-        pending[U] = family == "auto" && oneblock && d >= 2
         push!(layouts, lay)
     end
     return CTSEMVariational(laplace, layouts, [zeros(l.p) for l in layouts],
@@ -1983,14 +1997,14 @@ function _vf_unit_moments(lay::CTSEMVLayout, lam::AbstractVector)
         d = lay.d
         R = zeros(Float64, d, d)
         for i in 1:d
-            R[i, i] = exp(lam[lay.ild[i]])
+            R[i, i] = lay.ild[i] == 0 ? 1.0 : exp(lam[lay.ild[i]])
             for t in eachindex(lay.rowp[i])
                 R[i, lay.rowc[i][t]] += lam[lay.rowp[i][t]]
             end
         end
         C = zeros(Float64, d, d)
         _ctsem_mulNT!(C, R, R)
-        return collect(Float64, lam[lay.im]), C
+        return Float64[q == 0 ? 0.0 : lam[q] for q in lay.im], C
     end
     f = lay.shaped
     Z, w = _vf_rule_product(f.d, 9)
@@ -2013,7 +2027,8 @@ end
 
 function _vf_unit_draw(lay::CTSEMVLayout, lam::AbstractVector, z::AbstractVector)
     lay.shaped === nothing || return collect(Float64, _vf_map_generic(lay.shaped, lam, z)[1])
-    u = lam[lay.im] .+ exp.(lam[lay.ild]) .* z
+    u = Float64[(lay.im[i] == 0 ? 0.0 : lam[lay.im[i]]) +
+        (lay.ild[i] == 0 ? 1.0 : exp(lam[lay.ild[i]])) * z[i] for i in 1:lay.d]
     for i in 1:lay.d, t in eachindex(lay.rowp[i])
         u[i] += lam[lay.rowp[i][t]] * z[lay.rowc[i][t]]
     end

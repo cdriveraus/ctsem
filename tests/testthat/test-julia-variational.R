@@ -525,7 +525,9 @@ test_that("a unit's nodes span only the coordinates its data reach", {
   skip_without_julia()
   # Two binary items with an intercept each, the second never answered by six
   # people: their second coordinate reaches nothing, and on the product rule
-  # the bound over the first alone is the bound over both.
+  # the bound over the first alone is the bound over both. On the Gaussian
+  # family throughout (no unit offered the bending family) that coordinate
+  # holds no parameters either.
   set.seed(5)
   data <- do.call(rbind, lapply(1:16, function(i) {
     eta <- as.numeric(stats::arima.sim(list(ar = 0.6), 8))
@@ -547,6 +549,66 @@ test_that("a unit's nodes span only the coordinates its data reach", {
   set.seed(2)
   x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
   cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
+  read <- function(prune, family = "auto") {
+    ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", prune)
+    on.exit(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", TRUE))
+    cache$objectives <- new.env(parent = emptyenv())
+    s <- spec
+    s$laplace$variational$family <- family
+    info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
+      "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(s)))
+    r <- ctJuliaEvaluate(s, x, gradient = TRUE, cores = 1L)
+    list(nodes = as.numeric(info$nodes), parameters = as.numeric(info$parameters),
+      value = as.numeric(r$value), gradient = as.numeric(r$gradient))
+  }
+  all <- read(FALSE)
+  reached <- read(TRUE)
+  gauss_all <- read(FALSE, "gauss")
+  gauss_reached <- read(TRUE, "gauss")
+  cache$objectives <- new.env(parent = emptyenv())
+  expect_identical(all$nodes, rep(9, 16))
+  expect_identical(reached$nodes, c(rep(3, 6), rep(9, 10)))
+  expect_identical(reached$parameters, rep(5, 16))
+  expect_equal(reached$value, all$value, tolerance = 1e-8)
+  expect_equal(reached$gradient, all$gradient, tolerance = 1e-6)
+  expect_identical(gauss_all$parameters, rep(5, 16))
+  expect_identical(gauss_reached$parameters, c(rep(2, 6), rep(5, 10)))
+  expect_identical(gauss_reached$nodes, reached$nodes)
+  expect_equal(gauss_reached$value, gauss_all$value, tolerance = 1e-8)
+  expect_equal(gauss_reached$gradient, gauss_all$gradient, tolerance = 1e-6)
+})
+
+test_that("a nested unit holds parameters only for the coordinates its data reach", {
+  skip_on_cran()
+  skip_without_julia()
+  # Studies of four persons answering two binary items, an intercept for each
+  # at both levels: two persons a study never answer the second, and in the
+  # fourth study nobody does. Each study's parameters lose the unreached
+  # persons' second coordinates and their rows, and the fourth study its own
+  # second coordinate too; on the product rule the bound is the same.
+  set.seed(6)
+  data <- do.call(rbind, lapply(1:16, function(i) {
+    s <- (i - 1L) %/% 4L + 1L
+    eta <- as.numeric(stats::arima.sim(list(ar = 0.6), 8))
+    b <- stats::rnorm(2, 0, 0.8)
+    y2 <- stats::rbinom(8, 1, stats::plogis(eta + b[2]))
+    if (s == 4L || (i - 1L) %% 4L < 2L) y2[] <- NA
+    data.frame(id = i, study = s, time = 0:7,
+      Y1 = stats::rbinom(8, 1, stats::plogis(eta + b[1])), Y2 = y2)
+  }))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct", id = c("id", "study"),
+    manifestNames = c("Y1", "Y2"), latentNames = "eta1", LAMBDA = matrix(1, 2, 1),
+    manifesttype = c(1, 1), MANIFESTMEANS = matrix(c("mm1", "mm2"), 2, 1),
+    MANIFESTVAR = matrix(0, 2, 2), T0MEANS = matrix(0), CINT = matrix(0), silent = TRUE)))
+  model$pars$indvarying <- model$pars$param %in% c("mm1", "mm2")
+  spec <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    intoverpop = "variational", fit = FALSE)))
+  spec <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  spec$laplace$variational$rule <- "product"
+  invisible(ctsem:::.ctJuliaModule(spec$project))
+  set.seed(2)
+  x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
+  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
   read <- function(prune) {
     ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", prune)
     on.exit(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", TRUE))
@@ -554,14 +616,14 @@ test_that("a unit's nodes span only the coordinates its data reach", {
     info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(spec)))
     r <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)
-    list(nodes = as.numeric(info$nodes), value = as.numeric(r$value),
+    list(parameters = as.numeric(info$parameters), value = as.numeric(r$value),
       gradient = as.numeric(r$gradient))
   }
   all <- read(FALSE)
   reached <- read(TRUE)
   cache$objectives <- new.env(parent = emptyenv())
-  expect_identical(all$nodes, rep(9, 16))
-  expect_identical(reached$nodes, c(rep(3, 6), rep(9, 10)))
+  expect_identical(all$parameters, rep(41, 4))
+  expect_identical(reached$parameters, c(31, 31, 31, 14))
   expect_equal(reached$value, all$value, tolerance = 1e-8)
   expect_equal(reached$gradient, all$gradient, tolerance = 1e-6)
 })
