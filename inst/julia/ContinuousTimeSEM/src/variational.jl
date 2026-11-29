@@ -2201,8 +2201,13 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
     ::Type{S}, ctx::_VCtx) where {S}
     laplace = V.laplace
-    laplace.units.dims[U] == 0 &&
-        return _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
+    # Folded initial means (`_hybrid_fold!`) as the Laplace path takes them; a
+    # unit with no coordinate has nothing for the bound to approximate.
+    fold = _hybrid_folds(laplace)
+    if laplace.units.dims[U] == 0
+        return fold ? _laplace_sequential_unit!(out, laplace, U, theta, Ls, offset, S) :
+            _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
+    end
     c = _laplace_sequential_shared(laplace, U, theta, S)
     so = laplace.objective.subject_objectives[c.i]
     saved = _laplace_unit_saved(laplace, U, so)
@@ -2214,13 +2219,18 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
     # The prior, N(0, I): where the approximation of the empty record is.
     lam = zeros(Float64, lay.p)
     prevterm = 0.0
+    prevmodes = nothing
     try
         for t in 0:T
             items = Int[]
             dhat = Float64[]
+            foldcov = zeros(Float64, 0, 0)
             if t == 0
                 u = zeros(Float64, d)
                 Sigma = Matrix{Float64}(LinearAlgebra.I, d, d)
+                if fold
+                    items, dhat, foldcov = _laplace_sequential_fold_prior(c.hyb)
+                end
             else
                 _laplace_truncate!(so, full, t)
                 s = _vf_solve(V, U, ctx, lam)
@@ -2229,7 +2239,15 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
                 out.llrow[offset + t] = s.e.B - prevterm
                 prevterm = s.e.B
                 u, Sigma = _vf_unit_moments(lay, lam)
-                if c.hybrid
+                if fold
+                    modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws;
+                        previous=prevmodes)
+                    modes === nothing && continue
+                    prevmodes = modes
+                    items = modes.items[1]
+                    dhat = modes.dhat[1]
+                    foldcov = _laplace_sequential_inverse(modes.A[1])
+                elseif c.hybrid
                     modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
                     modes === nothing && continue
                     items = modes.items[1]
@@ -2238,7 +2256,7 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
                 end
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
-                t, T, u, items, dhat, Sigma)
+                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov)
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)

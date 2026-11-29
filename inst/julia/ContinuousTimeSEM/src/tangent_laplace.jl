@@ -494,8 +494,12 @@ deviations the filter integrates off: `true` where the pass came out finite,
 `false` where not.
 """
 function _tan_laplace_trace!(trace::CTSEMKalmanTrace, laplace::CTSEMLaplaceObjective,
-    values::AbstractVector{Float64}, i::Int, xw::Vector, nl::Int)
-    ctx = _tan_laplace_context(laplace, values, _HYBRID_OFF)
+    values::AbstractVector{Float64}, i::Int, xw::Vector, nl::Int,
+    mode::Int=_HYBRID_OFF)
+    ctx = _tan_laplace_context(laplace, values, mode)
+    # The factor of the deviations it integrates, which the curvature's passes
+    # load for themselves (`_tan_laplace_hybrid!`).
+    mode == _HYBRID_OFF || _tan_laplace_hybrid!(ctx, values) || return false
     st = _tan_laplace_trace_sweep!(trace, ctx, laplace.objective, i, xw, nl)::Int
     st == _TAN_REFUSED && throw(ArgumentError(_TAN_NOT_JACOBIAN))
     return st == _TAN_OK

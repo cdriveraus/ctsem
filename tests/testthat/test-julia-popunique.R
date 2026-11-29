@@ -1607,6 +1607,10 @@ test_that("initial means alone are folded as the augmented route integrates them
   expect_equal(fl$estimate$loglik, fa$estimate$loglik, tolerance = 1e-4)
   sds <- function(fit) sqrt(diag(ctSummaryMatrices(fit)$estimate$popcov))
   expect_equal(sds(fl), sds(fa), tolerance = 1e-2)
+  # Its predictions from earlier rows, the binary item's a probability.
+  k <- quiet(ctKalman(fl, subjects = 1:3))
+  p <- k$value[k$Element == "yprior" & k$Row == "B2"]
+  expect_true(length(p) > 0 && all(is.finite(p) & p > 0 & p < 1))
 })
 
 test_that("a fold's deviations are reported at their modes given the coordinates", {
@@ -1677,4 +1681,63 @@ test_that("a fold's deviations are reported at their modes given the coordinates
   expect_lt(fw$dmode, 1e-6)
   expect_lt(fw$dA, 1e-3)
   expect_lte(fw$again, fw$rd + 2)
+})
+
+test_that("a fold's predictions from earlier rows integrate the starts as its term does", {
+  skip_without_julia()
+  skip_on_cran()
+  # The sequential predictive takes folded starts as the two-step term does:
+  # the passes integrate them, and the coordinates' uncertainty comes from the
+  # term's own curvature (laplace_sequential.jl). The joint curvature a
+  # Gaussian hybrid's rows read is not the sweeps' beside a categorical item,
+  # and asked for, it stopped ctKalman on such a fit ("the hand-coded second
+  # order does not take integrated deviations beside categorical indicators").
+  # The importance-sampled predictive integrates the starts in the filter at
+  # each draw of the coordinates: the reference.
+  d <- .pu_fold_data()
+  old <- options(ctsem.laplace.hybrid = TRUE)
+  on.exit(options(old), add = TRUE)
+  handle <- function(s) structure(s, class = c("ctJuliaModel", "ctFitModel"))
+  value <- ctsem:::.ctBackendJuliaValue
+  set.seed(41)
+  check <- function(ind, tol_y, tol_p) {
+    spec <- .pu_spec(d, .pu_fold_model(ind))
+    expect_true(isTRUE(spec$laplace$hybrid$fold))
+    module <- ctsem:::.ctJuliaModule(spec$project)
+    o <- ctsem:::.ctJuliaObjective(handle(spec))
+    x <- rnorm(length(.pu_names(spec)), 0, 0.3)
+    xx <- ctsem:::.ctJuliaNumericVector(x)
+    s <- value(module$ctsem_laplace_sequential(o, xx, compact = TRUE))
+    mx <- value(module$ctsem_laplace_sequential_mixture(o, xx, particles = 4096L,
+      compact = TRUE))
+    # A subject's rows sum to its term in the objective.
+    ut <- ctsem:::.ctBackendUnitTerms(spec, matrix(x, ncol = 1))
+    expect_equal(as.numeric(tapply(s$llrow, s$subject, sum)), as.numeric(ut$unit_loglik),
+      tolerance = 1e-8)
+    expect_true(all(is.finite(s$effect)))
+    y <- matrix(s$y1, ncol = 2)
+    expect_true(all(y[, 2] > 0 & y[, 2] < 1))
+    # The Gaussian item's predicted mean, and the binary item's probability of
+    # the answer given: the reference's from its distribution function bounds,
+    # the binary item coming first in the row.
+    expect_lt(max(abs(y[, 1] - matrix(mx$y1, ncol = 2)[, 1])), tol_y)
+    obs <- matrix(t(spec$manifest_data), ncol = 2)
+    ob <- which(is.finite(obs[, 2]))
+    pm <- (matrix(mx$pitupper, ncol = 2) - matrix(mx$pitlower, ncol = 2))[ob, 2]
+    pl <- ifelse(obs[ob, 2] > 0.5, y[ob, 2], 1 - y[ob, 2])
+    expect_lt(max(abs(pl - pm)), tol_p)
+  }
+  # With no coordinate there is nothing for the delta method to carry: both
+  # are one pass of the filter with the starts integrated.
+  check(c("t0m1", "t0m2"), 1e-8, 1e-5)
+  # The intercepts as coordinates: Laplace and the delta method against the
+  # integral (0.018 and 0.029 when written).
+  check(c("t0m1", "t0m2", "cint1", "cint2"), 0.05, 0.06)
+  # A variational fit's rows take the starts the same way.
+  quiet <- function(x) suppressWarnings(suppressMessages(x))
+  vf <- quiet(ctFit(d, .pu_fold_model(), backend = "julia", intoverpop = "variational",
+    cores = 1, optimcontrol = list(checks = FALSE)))
+  k <- quiet(ctKalman(vf, subjects = 1:3))
+  p <- k$value[k$Element == "yprior" & k$Row == "B2"]
+  expect_true(length(p) > 0 && all(is.finite(p) & p > 0 & p < 1))
 })
