@@ -105,6 +105,16 @@
     hc <- as.numeric(res$hessian)
     hc <- if (length(hc) == npar^2 && all(is.finite(hc)) &&
         isTRUE(as.numeric(res$hessian_distance) <= reuse)) matrix(hc, npar, npar)
+    # Formed away from the end and not negative definite there, it is formed
+    # again at the end. The placed rules' curvature can turn faster than the
+    # reuse distance allows for: on gN1 refined from a variational fit, the
+    # smallest eigenvalue was +1.03 where the finish formed its Hessian and
+    # -3.96 at the end, 0.015 se away, and two standard errors came out zero.
+    formed <- as.numeric(res$hessian_evaluated_at)
+    if (!is.null(hc) && length(formed) == npar && max(abs(formed - x)) > 0) {
+      top <- eigen((hc + t(hc)) / 2, symmetric = TRUE, only.values = TRUE)$values
+      if (isTRUE(top[1L] > 1e-8 * max(abs(top)))) hc <- NULL
+    }
     hessian_at <- if (is.null(hc)) x else as.numeric(res$hessian_evaluated_at)
     record$optimiser <- list(iterations = as.integer(res$iterations),
       f_calls = as.integer(res$f_calls), g_calls = as.integer(res$g_calls),
