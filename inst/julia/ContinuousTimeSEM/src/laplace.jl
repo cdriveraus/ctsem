@@ -1003,6 +1003,32 @@ set was not computed for.
 end
 
 """
+    _laplace_block_columns(laplace, U, b; reach = true)
+
+Block `b`'s coordinates in unit `U`'s numbering that a rule over the block
+integrates: on a unit of one block, with `reach`, only those the unit's data
+reach (`_laplace_active_columns`); otherwise all of them. An unreached
+coordinate's integrand is the prior's, decoupled from the rest, so it
+integrates to one and a rule's points along it only add noise and cost: the
+random-effects check's draws, the refinement's rules and their choice
+(`_rule_default`, `_rule_sets`) all read the block through this. On the affect
+pilot a unit has 48 coordinates and a median of 17 reached. A nested unit's
+blocks keep every coordinate: their rules eliminate over the whole block.
+"""
+function _laplace_block_columns(laplace::CTSEMLaplaceObjective, U::Integer, b::Integer;
+    reach::Bool=true)
+    block = laplace.units.blocks[U][b]
+    full = (block.offset + 1):(block.offset + block.size)
+    (reach && length(laplace.units.blocks[U]) == 1) || return collect(full)
+    act = _laplace_active_columns(laplace, U)
+    act === nothing && return collect(full)
+    cols = Int[c for c in full if insorted(c, act)]
+    # A block no data reach integrates to one whatever its rule; it keeps its
+    # width rather than a rule in no dimensions.
+    return isempty(cols) ? collect(full) : cols
+end
+
+"""
     ctsem_laplace_objective(objective; re_index, sd_index, cor_index, sd_scale, ...)
 
 Build a `CTSEMLaplaceObjective` from flat index vectors, which is the form the
@@ -3978,18 +4004,18 @@ unit takes the Jacobian over its own coordinates through the same callable
 """
 function _laplace_block_precision(laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, u::Vector{Float64},
-    b::Integer, z::AbstractVector; mode::Int=_HYBRID_PROFILE)
+    b::Integer, z::AbstractVector; mode::Int=_HYBRID_PROFILE, reach::Bool=true)
     blocks = laplace.units.blocks[U]
     block = blocks[b]
-    k = block.size
-    columns = (block.offset + 1):(block.offset + k)
+    columns = _laplace_block_columns(laplace, U, b; reach=reach)
+    k = length(columns)
     work = copy(u)
     @inbounds for (t, c) in enumerate(columns)
         work[c] = z[t]
     end
     length(blocks) == 1 &&
         return Matrix{Float64}(_laplace_unit_curvature(laplace, U, theta, Ls, work;
-            mode=mode).diag[1])
+            mode=mode).diag[1][columns, columns])
     J = _laplace_columns_jacobian(laplace, U, theta, Ls, work, collect(columns),
         block.members, mode, nothing)
     A = Matrix{Float64}(J[columns, 1:k])

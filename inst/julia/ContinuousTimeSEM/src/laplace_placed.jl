@@ -488,7 +488,7 @@ carries no weight. Runs on whichever slot takes the range, with that slot's
 workspace; `u` is its own.
 """
 function _placed_leaf_points!(s::_PlacedSum, laplace::CTSEMLaplaceObjective, U::Int,
-    members, columns::UnitRange{Int}, theta::Vector{Float64}, Ls, dL, positions,
+    members, columns::AbstractVector{Int}, theta::Vector{Float64}, Ls, dL, positions,
     u::Vector{Float64}, pl, scU::AbstractMatrix{Float64}, want_gradient::Bool,
     range::UnitRange{Int})
     spec = laplace.spec
@@ -594,9 +594,9 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
     spec = laplace.spec
     units = laplace.units
     block = units.blocks[U][b]
-    k = block.size
+    columns = _laplace_block_columns(laplace, U, b)
+    k = length(columns)
     l = block.level
-    columns = (block.offset + 1):(block.offset + k)
     members = block.members
     nm = length(members)
     npar = length(theta)
@@ -877,7 +877,7 @@ function _placed_one!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::Int,
     block = blocks[1]
     u = copy(start)
     r = _placed_leaf!(row, zeros(length(theta)), P, U, 1, u,
-        Float64[u[c] for c in (block.offset + 1):(block.offset + block.size)], theta,
+        Float64[u[c] for c in _laplace_block_columns(P.cont.laplace, U, 1)], theta,
         Ls, dL, positions, want_gradient; sets=sets)
     return (ok=r.ok, value=r.value, se=r.se, ess=r.ess, anchor=r.ok ? u : start)
 end

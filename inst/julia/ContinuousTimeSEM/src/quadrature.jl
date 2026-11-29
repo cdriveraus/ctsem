@@ -200,7 +200,9 @@ which is what the adaptive product rule asks for. A caller whose rule asks for
 fewer passes them: a grid is built in full and kept for the session.
 """
 function _quadrature_warm_caches(laplace::CTSEMLaplaceObjective, nodes::Integer,
-    sizes=unique(block.size for blocks in laplace.units.blocks for block in blocks))
+    sizes=unique(vcat([block.size for blocks in laplace.units.blocks for block in blocks],
+        [length(_laplace_block_columns(laplace, U, b)) for U in eachindex(laplace.units.blocks)
+            for b in eachindex(laplace.units.blocks[U])])))
     m = Int(nodes)
     _gauss_hermite(m)
     # `_CTSEM_BINARY_NODES` is what the measurement kernels ask for, and it is
@@ -468,10 +470,10 @@ resolves (`_quadrature_leaf_newton`).
 """
 function _quadrature_leaf_rule!(laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, b::Integer,
-    u::Vector{Float64}, aws; start=nothing)
+    u::Vector{Float64}, aws; start=nothing, reach::Bool=true)
     block = laplace.units.blocks[U][b]
-    k = block.size
-    columns = (block.offset + 1):(block.offset + k)
+    columns = _laplace_block_columns(laplace, U, b; reach=reach)
+    k = length(columns)
     members = block.members
     failure = (ok=false, centre=Float64[], sc=_quadrature_scale_failed(),
         precision=zeros(Float64, 0, 0), gradmax=NaN, stationary=false)
@@ -488,7 +490,7 @@ function _quadrature_leaf_rule!(laplace::CTSEMLaplaceObjective, U::Integer,
             gradient=[result.gradient[c] for c in columns] .- z)
     end
     precision_at = z -> _laplace_block_precision(laplace, U, theta, Ls, u, b, z;
-        mode=_HYBRID_FULL)
+        mode=_HYBRID_FULL, reach=reach)
 
     z0 = start === nothing ? Float64[u[c] for c in columns] : collect(Float64, start)
     here = inner(z0)
@@ -517,8 +519,11 @@ function _quadrature_block(laplace::CTSEMLaplaceObjective, U::Integer,
     u::Vector{Float64}, context, aws; sink=nothing)
     blocks = laplace.units.blocks[U]
     block = blocks[b]
-    k = block.size
-    columns = (block.offset + 1):(block.offset + k)
+    # Every coordinate where the caller needs the full grid (the posterior
+    # nodes, at one width for every unit).
+    reach = get(context, :reach, true)
+    columns = _laplace_block_columns(laplace, U, b; reach=reach)
+    k = length(columns)
     children = context.children[b]
     leaf = isempty(children)
 
@@ -527,7 +532,7 @@ function _quadrature_block(laplace::CTSEMLaplaceObjective, U::Integer,
         # outer node that is this leaf's own last node, an outer point of its
         # own rule, which made the value depend on the order nodes were taken.
         _quadrature_leaf_rule!(laplace, U, theta, Ls, b, u, aws;
-            start=Float64[context.mode[c] for c in columns])
+            start=Float64[context.mode[c] for c in columns], reach=reach)
     else
         # An outer block keeps the joint mode, and takes its scale from the
         # *eliminated* diagonal the block factorization already produced: the

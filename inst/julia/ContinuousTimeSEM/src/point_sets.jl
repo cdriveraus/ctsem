@@ -495,7 +495,7 @@ lattice there otherwise; for a tree of blocks, each block so (`:mixed`).
 function _rule_default(laplace::CTSEMLaplaceObjective, U::Integer, nodes::Integer)
     blocks = laplace.units.blocks[U]
     length(blocks) == 1 || return CTSEMRuleChoice(:mixed, Int(nodes), _LATTICE_START)
-    k = blocks[1].size
+    k = length(_laplace_block_columns(laplace, U, 1))
     return big(nodes)^k <= _LATTICE_SHIFTS * _LATTICE_START ?
         CTSEMRuleChoice(:product, Int(nodes), 0) :
         CTSEMRuleChoice(:lattice, Int(nodes), _LATTICE_START)
@@ -512,7 +512,7 @@ function _rule_sets(laplace::CTSEMLaplaceObjective, U::Integer, choice::CTSEMRul
     blocks = laplace.units.blocks[U]
     sets = Vector{CTSEMPointSet}(undef, length(blocks))
     for (b, block) in enumerate(blocks)
-        k = block.size
+        k = length(_laplace_block_columns(laplace, U, b))
         sets[b] = _rule_block_product(choice, k) ?
             _point_set_product(k, choice.nodes) :
             _point_set_lattice(k, choice.points, _lattice_key(U, b, alt))
@@ -531,10 +531,11 @@ with.
 function _rule_cost(laplace::CTSEMLaplaceObjective, U::Integer, choice::CTSEMRuleChoice)
     blocks = laplace.units.blocks[U]
     isempty(blocks) && return 0.0
-    npts = Float64[_rule_block_product(choice, b.size) ?
-        Float64(choice.nodes)^b.size : Float64(_LATTICE_SHIFTS * (choice.points +
+    widths = [length(_laplace_block_columns(laplace, U, b)) for b in eachindex(blocks)]
+    npts = Float64[_rule_block_product(choice, w) ?
+        Float64(choice.nodes)^w : Float64(_LATTICE_SHIFTS * (choice.points +
             ceil(Int, choice.points * _LATTICE_PRIOR_SHARE / (1 - _LATTICE_PRIOR_SHARE))))
-        for b in blocks]
+        for w in widths]
     tree = _quadrature_children(blocks)
     total = 0.0
     for (b, block) in enumerate(blocks)

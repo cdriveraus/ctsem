@@ -217,6 +217,63 @@ test_that("own variances of items a subject never answers are skipped, exactly",
   }
 })
 
+test_that("the check's draws and the refined rules span only the coordinates a unit's data reach", {
+  skip_without_julia()
+  # Two binary items with an intercept each, the second never answered by six
+  # people: their second coordinate's integrand is the prior. On product rules
+  # the screen and the refined objective are the same over the first
+  # coordinate alone; the check's draws over one dimension instead of two
+  # leave those units' errors smaller and the others' as they were.
+  set.seed(5)
+  data <- do.call(rbind, lapply(1:16, function(i) {
+    eta <- as.numeric(stats::arima.sim(list(ar = 0.6), 8))
+    b <- stats::rnorm(2, 0, 0.8)
+    y2 <- stats::rbinom(8, 1, stats::plogis(eta + b[2]))
+    if (i <= 6) y2[] <- NA
+    data.frame(id = i, time = 0:7, Y1 = stats::rbinom(8, 1, stats::plogis(eta + b[1])),
+      Y2 = y2)
+  }))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = "eta1", LAMBDA = matrix(1, 2, 1),
+    manifesttype = c(1, 1), MANIFESTMEANS = matrix(c("mm1", "mm2"), 2, 1),
+    MANIFESTVAR = matrix(0, 2, 2), T0MEANS = matrix(0), CINT = matrix(0), silent = TRUE)))
+  model$pars$indvarying <- model$pars$param %in% c("mm1", "mm2")
+  spec <- .pu_spec(data, model)
+  handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  module <- ctsem:::.ctJuliaModule(spec$project)
+  num <- function(v) ctsem:::.ctJuliaNumericVector(as.numeric(v))
+  set.seed(2)
+  x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
+  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
+  on.exit({
+    ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_set_laplace_prune!(true)")
+    cache$objectives <- new.env(parent = emptyenv())
+  }, add = TRUE)
+  read <- function(prune) {
+    ctsem:::.ctJuliaEval(sprintf("ContinuousTimeSEM.ctsem_set_laplace_prune!(%s)",
+      tolower(prune)))
+    cache$objectives <- new.env(parent = emptyenv())
+    o <- ctsem:::.ctJuliaObjective(handle)
+    q <- ctsem:::.ctJuliaGet(module$ctsem_laplace_quadrature(o, num(x), nodes = 5L))
+    cont <- do.call(module$ctsem_laplace_continuation, c(list(o, num(x)),
+      ctsem:::.ctLaplaceContinuationArgs(ctsem:::.ctLaplaceContinueDefaults, force = 1:16)))
+    placed <- module$ctsem_laplace_placed(cont)
+    e <- ctsem:::.ctJuliaGet(module$ctsem_laplace_placed_evaluate(placed, num(x),
+      gradient = TRUE))
+    ck <- ctsem:::.ctJuliaGet(module$ctsem_laplace_check(o, num(x), draws = 128L,
+      seeds = ctsem:::.ctJuliaVector(1:4), expansion = FALSE))
+    list(screen = as.numeric(q$value), value = as.numeric(e$value),
+      gradient = as.numeric(e$gradient), se = rowMeans(as.matrix(ck$check_se)))
+  }
+  all <- read(FALSE)
+  reached <- read(TRUE)
+  expect_equal(reached$screen, all$screen, tolerance = 1e-10)
+  expect_equal(reached$value, all$value, tolerance = 1e-10)
+  expect_equal(reached$gradient, all$gradient, tolerance = 1e-8)
+  expect_true(all(reached$se[1:6] < all$se[1:6]))
+  expect_equal(reached$se[7:16], all$se[7:16], tolerance = 1e-12)
+})
+
 test_that("an asymptote reaches its own binary item, not the manifest its row number names", {
   skip_without_julia()
   # Fit-free. ASYMPTOTES row 2 is the second binary indicator, Y3; read as a
