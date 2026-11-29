@@ -496,6 +496,29 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
     3 * checked$estimate$loglik_se)
 })
 
+test_that("a variational fit whose rounds do not converge climbs the refined objective", {
+  skip_on_cran()
+  skip_without_julia()
+  # The bound's maximum here has a wide spread of loadings, 7 nats below the
+  # integral's, where every person shares one sign and the bound is the
+  # integral. Along the way the bound's curvature is a poor model of the
+  # refined objective, the rounds stop halving their step, and the refined
+  # objective is climbed from where they stopped.
+  set.seed(1)
+  vf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "variational", cores = 2)))
+  set.seed(1)
+  qf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "quadrature", cores = 2)))
+  ro <- vf$variational$rounds
+  expect_true(isTRUE(ro$climbed))
+  expect_lt(ro$steps[length(ro$steps)], 0.05)
+  expect_lt(abs(vf$estimate$loglik - qf$estimate$loglik), 0.01)
+  expect_lt(abs(vf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
+  # The rules' error in the estimate is read from their slope.
+  expect_identical(ro$quadrature$error$se_from, "slope")
+})
+
 test_that("intoverpop = 'variational' is refused where it cannot apply", {
   skip_on_cran()
   expect_error(suppressWarnings(suppressMessages(ctFit(.vf_linear_data(5, 3),

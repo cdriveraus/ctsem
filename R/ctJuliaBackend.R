@@ -7737,7 +7737,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       correct(.ctJuliaAddRunCounts(stage, previous))
     }
     tilted <- .ctVariationalScoreRounds(model_spec, result, correction, tiltstage,
-      cores)
+      cores, tol = .ctBackendConvergeTol(optimcontrol))
     if (!is.null(tilted)) {
       if (tilted$rounds > 0L) {
         result <- tilted$result
@@ -7746,7 +7746,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         model_spec$laplace$variational$tilt <- tilted$tilt
         .ctJuliaVariationalRekey(before, model_spec)
       }
-      variationalrounds <- tilted[c("rounds", "steps", "worst", "tilt", "quadrature")]
+      variationalrounds <- tilted[c("rounds", "steps", "curvature", "worst", "tilt",
+        "quadrature", "raised", "climbed", "climb")]
     }
   }
   # The engine maximises the log posterior, so its `maximum_loglik` is the log
