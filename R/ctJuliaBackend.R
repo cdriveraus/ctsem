@@ -2668,6 +2668,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   fold <- length(model$manifesttype) > 0L && any(as.integer(model$manifesttype) != 0L)
   calc <- .ctJuliaCalcCells(model)
   if (calc$state) return(NULL)
+  # Initial means folded beside a non-Gaussian item were built and checked only
+  # where no calculation touches a mean vector, and the second-order sweeps
+  # refuse a fold outside the integral whole: there the test stays the whole
+  # model's. Narrowed by cell beside them, a drift-diffusion model
+  # (`ctModelDDM()`) took a fold its Hessian could not form.
+  if (fold && calc$means) return(NULL)
   if ("stateref" %in% names(setup) && any(as.integer(setup$stateref) > 0L)) return(NULL)
   values <- as.data.frame(model$modelmats$matvalues)
   base <- .ctMatricesList()$base
@@ -2890,8 +2896,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 }
 
 # What the model's calculations touch, for the hybrid (`.ctJuliaLaplaceHybrid`):
-# whether any reads a state, and every model cell any reads or writes, as
-# `MATRIX[row,col]`. The integrated deviations enter only through their own
+# whether any reads a state, whether any reads or writes a mean vector, and
+# every model cell any reads or writes, as `MATRIX[row,col]`. The integrated deviations enter only through their own
 # mean cells, and the state estimates through the residual. So a calculation
 # reading a state carries them into the gains, and the hybrid is off; one
 # reading or writing an effect's own cell carries them elsewhere, and that
@@ -2905,11 +2911,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # MANIFESTMEANS intercepts they never touched.
 .ctJuliaCalcCells <- function(model) {
   calcs <- unlist(model$modelmats$calcs)
-  if (!length(calcs)) return(list(state = FALSE, cells = character()))
+  if (!length(calcs)) return(list(state = FALSE, means = FALSE, cells = character()))
   rhs <- sub("^[^=]*=", "", calcs)
   ref <- "\\b[A-Z][A-Z0-9]*\\[\\s*[0-9]+\\s*,\\s*[0-9]+\\s*\\]"
   cells <- unique(gsub("\\s+", "", unlist(regmatches(calcs, gregexpr(ref, calcs)))))
-  list(state = any(grepl("state[", rhs, fixed = TRUE)), cells = cells)
+  list(state = any(grepl("state[", rhs, fixed = TRUE)),
+    means = any(grepl("^(MANIFESTMEANS|T0MEANS|CINT|TDPREDEFFECT)\\[", cells)),
+    cells = cells)
 }
 
 # Which random effects cannot reach which groups' data: a matrix of (level,
