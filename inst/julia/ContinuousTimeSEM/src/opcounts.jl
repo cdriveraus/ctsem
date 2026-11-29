@@ -55,6 +55,12 @@ one after another, so these are exact at any thread count.
 member's value and gradient at fixed deviations. It is atomic, so exact at any
 thread count.
 
+`choice_points` is the refined fit's rule choice's own work
+(`_placed_choose_unit`): each unit evaluation it makes counted at its rule's
+cost in member evaluations (`_rule_cost`), a value and a value with its
+gradient alike. Its ratio to the chosen rules' cost is what choosing cost
+against one evaluation at them. Atomic too.
+
 A threaded subject loop increments the others racily, so the counts are then
 lower bounds. Read them from a single-threaded run when the exact number
 matters.
@@ -92,6 +98,7 @@ const _CTSEM_OPCOUNT = (
     overshoot_units = Ref(0),
     overshoot_screened = Ref(0),
     fold_passes = Threads.Atomic{Int}(0),
+    choice_points = Threads.Atomic{Int}(0),
 )
 
 """Zero every operation counter."""

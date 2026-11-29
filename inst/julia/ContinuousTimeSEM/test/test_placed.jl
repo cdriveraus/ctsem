@@ -256,6 +256,33 @@ end
     fresh = C._placed_slope_check(Q2, theta, H; bar=0.0)
     @test kept.sd == fresh.sd
     @test kept.units == fresh.units && kept.doublings == fresh.doublings
+    # A unit's choice evaluates each rule once (`_placed_choose_eval!`): a value
+    # and then the same rule with its gradient are two evaluations, a repeat of
+    # either is none, what it keeps is a fresh evaluation's, and other shifts
+    # are another rule.
+    Q3 = _placed_from(laplace, theta)
+    L3 = Q3.cont.laplace
+    V3 = first(Q3.placed)
+    th3 = C._laplace_extend(L3, theta)
+    Ls3 = C._laplace_popchols(th3, L3.spec)
+    dL3 = C._laplace_level_chol_derivatives(th3, L3.spec)
+    pos3 = [C._laplace_level_positions(L3.spec, l) for l in eachindex(L3.spec.levels)]
+    rule3 = C.CTSEMRuleChoice(:lattice, 5, C._LATTICE_START)
+    seen = Dict{Tuple{C.CTSEMRuleChoice,Int},
+        Tuple{Bool,Float64,Float64,Union{Nothing,Vector{Float64}}}}()
+    before = ctsem_opcounts().choice_points
+    ev(alt, grad) = C._placed_choose_eval!(seen, Q3, V3, rule3, alt, grad, th3, Ls3,
+        dL3, pos3)
+    ev(0, false)
+    e2 = ev(0, true)
+    @test ev(0, true) === e2 && ev(0, false) === e2
+    @test ctsem_opcounts().choice_points - before ==
+        2 * round(Int, C._rule_cost(L3, V3, rule3))
+    row = zeros(length(th3))
+    r = C._placed_unit!(row, Q3, V3, th3, Ls3, dL3, pos3, true;
+        sets=C._rule_sets(L3, V3, rule3))
+    @test e2[1] && row == e2[4] && r.value == e2[2]
+    @test ev(1, false)[2] != e2[2]
 end
 
 @testset "the localised Hessian is the difference of the exact gradient" begin

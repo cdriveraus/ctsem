@@ -2172,16 +2172,48 @@ function _placed_choose!(P::CTSEMLaplacePlaced, values::AbstractVector,
     return changed
 end
 
+"""
+    _placed_choose_eval!(seen, P, U, choice, alt, want_gradient, theta, Ls, dL, positions)
+
+Unit `U`'s placed term on `choice` (its lattice shifts `alt`), with its
+gradient where `want_gradient`, for `_placed_choose_unit`: `(ok, value, se,
+row)`, `row` the gradient (unweighted) or `nothing`. At fixed `theta` the term
+depends on the rule and the unit's anchors alone, and the candidates' rules
+overlap -- the rule that measures a lattice is the next lattice candidate,
+a product rule's finer and coarser steps are its neighbours' own -- so each
+evaluation is kept in `seen` and made once: stepped through the pairs
+afresh, a unit evaluated each rule of its climb twice, the measuring one and
+then the candidate, and a choice cost about six times its chosen rules'
+points where once is four.
+"""
+function _placed_choose_eval!(seen::Dict{Tuple{CTSEMRuleChoice,Int},
+        Tuple{Bool,Float64,Float64,Union{Nothing,Vector{Float64}}}},
+    P::CTSEMLaplacePlaced, U::Int, choice::CTSEMRuleChoice, alt::Int,
+    want_gradient::Bool, theta::Vector{Float64}, Ls, dL, positions)
+    key = (choice, alt)
+    hit = get(seen, key, nothing)
+    hit !== nothing && (!want_gradient || hit[4] !== nothing) && return hit
+    laplace = P.cont.laplace
+    row = zeros(length(theta))
+    r = _placed_unit!(row, P, U, theta, Ls, dL, positions, want_gradient;
+        sets=_rule_sets(laplace, U, choice; alt=alt))
+    Threads.atomic_add!(_CTSEM_OPCOUNT.choice_points,
+        round(Int, _rule_cost(laplace, U, choice)))
+    entry = (r.ok, Float64(r.value), Float64(r.se), want_gradient ? row : nothing)
+    seen[key] = entry
+    return entry
+end
+
 """One unit of `_placed_choose!`: the cheapest rule of its families
 (`_continuation_steps`) whose share is within `budget`, by the cost of the
-pair of rules that measures it. Returns `(rule, pair)`, `pair` the unit's
+pair of rules that measures it, each rule evaluated once
+(`_placed_choose_eval!`). Returns `(rule, pair)`, `pair` the unit's
 gradients on that rule and on the one that measured it, or `nothing` where
 no rule met the value's targets and the unit keeps its own."""
 function _placed_choose_unit(P::CTSEMLaplacePlaced, U::Int, theta::Vector{Float64},
     Ls, dL, positions, metric, n::Int, budget::Float64)
     o = P.cont
     laplace = o.laplace
-    npar = length(theta)
     w = _laplace_unit_weight(laplace, U)
     families = _continuation_steps(laplace, U, _continuation_opts(o))
     # Each candidate: the rule, the rule that measures it (itself on other
@@ -2207,28 +2239,26 @@ function _placed_choose_unit(P::CTSEMLaplacePlaced, U::Int, theta::Vector{Float6
     best = o.unit_rules[U]
     bestshare = Inf
     bestpair = nothing
-    a = zeros(npar)
-    b = zeros(npar)
-    scratch = zeros(npar)
+    seen = Dict{Tuple{CTSEMRuleChoice,Int},Tuple{Bool,Float64,Float64,
+        Union{Nothing,Vector{Float64}}}}()
     for (c, m, prev, _) in cands
         lattice = c.family === :lattice
-        sa = _rule_sets(laplace, U, c)
         same = lattice && m == c
-        sb = same ? _rule_sets(laplace, U, m; alt=1) : _rule_sets(laplace, U, m)
         scale = same ? 1 / sqrt(2) : 1.0
-        fill!(a, 0.0)
-        fill!(b, 0.0)
-        ra = _placed_unit!(a, P, U, theta, Ls, dL, positions, true; sets=sa)
-        rb = _placed_unit!(b, P, U, theta, Ls, dL, positions, true; sets=sb)
-        (ra.ok && rb.ok) || continue
+        ra = _placed_choose_eval!(seen, P, U, c, 0, true, theta, Ls, dL, positions)
+        rb = _placed_choose_eval!(seen, P, U, m, same ? 1 : 0, true, theta, Ls, dL,
+            positions)
+        (ra[1] && rb[1]) || continue
+        a = ra[4]::Vector{Float64}
+        b = rb[4]::Vector{Float64}
         if c.family === :product
-            rp = _placed_unit!(scratch, P, U, theta, Ls, dL, positions, false;
-                sets=_rule_sets(laplace, U, prev))
-            rp.ok || continue
-            e = _continuation_product_error([rp.value, ra.value, rb.value], 3)
+            rp = _placed_choose_eval!(seen, P, U, prev, 0, false, theta, Ls, dL,
+                positions)
+            rp[1] || continue
+            e = _continuation_product_error([rp[2], ra[2], rb[2]], 3)
             (e !== nothing && e.coarse <= systematic) || continue
         elseif lattice
-            max(ra.se, same ? 0.0 : abs(ra.value - rb.value)) <= o.draws_se || continue
+            max(ra[3], same ? 0.0 : abs(ra[2] - rb[2])) <= o.draws_se || continue
         end
         d = (w * scale) .* (a[1:n] .- b[1:n])
         share = maximum(abs, (metric.Cinv * d) ./ metric.se)
