@@ -601,6 +601,11 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             _tan_hybrid_closing!(hs, mod.G, mod.wlog, sw.ll)) || return _TAN_INVALID
         isfinite(sw.ll[1]) || return _TAN_INVALID
     end
+    # A pass whose log likelihood is not finite in every tangent and second
+    # part has no derivative to give, and its reverse walk is not run: NaN in
+    # the drift's tangents made the series tables read their own drift as
+    # another one's (`_tan_table_for!` compares by `==`) and throw.
+    all(isfinite, sw.ll) || return _TAN_INVALID
 
     # The reverse walk.
     xbar, Pbar = _tan_zero!(sw.xbar), _tan_zero!(sw.Pbar)

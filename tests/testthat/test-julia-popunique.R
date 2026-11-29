@@ -272,6 +272,49 @@ test_that("the check's draws and the refined rules span only the coordinates a u
   expect_equal(reached$gradient, all$gradient, tolerance = 1e-8)
   expect_true(all(reached$se[1:6] < all$se[1:6]))
   expect_equal(reached$se[7:16], all$se[7:16], tolerance = 1e-12)
+
+  # The affect pilot's shape: a shared dimension beside own variances, the
+  # first item unanswered by the six, so their reached coordinates are the
+  # shared one and the second item's own, with the first item's own between
+  # them. A leaf's vectors over them are placed in the block before the
+  # level's root reads them (`_placed_level`): read as they stood, entries past
+  # their end went into the refined objective's gradient, 8 to 310 off here and
+  # NaN on the pilot. Over two coordinates and three the units take different
+  # rules, so the value agrees to the rules' error, and the gradient is
+  # checked as the value's own.
+  own <- data
+  own[c("Y1", "Y2")] <- data[c("Y2", "Y1")]
+  ospec <- .pu_spec(own, model, poprank = 1, popunique = "MANIFESTMEANS")
+  ohandle <- structure(ospec, class = c("ctJuliaModel", "ctFitModel"))
+  set.seed(3)
+  ox <- stats::rnorm(ctsem:::.ctBackendNpar(ospec), 0, 0.2)
+  placed_at <- function(prune) {
+    ctsem:::.ctJuliaEval(sprintf("ContinuousTimeSEM.ctsem_set_laplace_prune!(%s)",
+      tolower(prune)))
+    cache$objectives <- new.env(parent = emptyenv())
+    o <- ctsem:::.ctJuliaObjective(ohandle)
+    cont <- do.call(module$ctsem_laplace_continuation, c(list(o, num(ox)),
+      ctsem:::.ctLaplaceContinuationArgs(ctsem:::.ctLaplaceContinueDefaults, force = 1:16)))
+    placed <- module$ctsem_laplace_placed(cont)
+    at <- function(v, gradient) ctsem:::.ctJuliaGet(
+      module$ctsem_laplace_placed_evaluate(placed, num(v), gradient = gradient))
+    e <- at(ox, TRUE)
+    info <- ctsem:::.ctJuliaGet(module$ctsem_laplace_placed_info(placed))
+    points <- as.numeric(info$points)[match(1:16, as.integer(info$placed))]
+    list(value = as.numeric(e$value), gradient = as.numeric(e$gradient), points = points,
+      at = at)
+  }
+  oall <- placed_at(FALSE)
+  oreached <- placed_at(TRUE)
+  expect_true(all(oreached$points[1:6] < oall$points[1:6]))
+  expect_equal(oreached$value, oall$value, tolerance = 1e-4)
+  h <- 1e-5
+  differences <- vapply(seq_along(ox), function(j) {
+    step <- replace(numeric(length(ox)), j, h)
+    (as.numeric(oreached$at(ox + step, FALSE)$value) -
+      as.numeric(oreached$at(ox - step, FALSE)$value)) / (2 * h)
+  }, numeric(1))
+  expect_equal(oreached$gradient, differences, tolerance = 1e-5)
 })
 
 test_that("an asymptote reaches its own binary item, not the manifest its row number names", {
