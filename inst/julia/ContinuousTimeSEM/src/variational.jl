@@ -474,7 +474,14 @@ end
 """The Gaussian family on unit `U`'s block tree. Parameters by block (the
 unit's blocks, innermost first): each coordinate's mean, then log diagonal,
 the block's own strict lower triangle by column, then its rows' entries on
-each ancestor's coordinates."""
+each ancestor's coordinates.
+
+A member's chain and nodes take only the coordinates the unit's data reach
+(`_laplace_active_columns`). No member's term reads the others, so their
+parameters enter the prior and entropy terms alone, whose maximum is the
+prior, where every solve starts: the bound is the one over every coordinate,
+on a rule over fewer. A person who answers few of a study's items holds a
+coordinate for each item's own offset, and each took a node pair a member."""
 function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, seed::Int)
     blocks = laplace.units.blocks[U]
     d = laplace.units.dims[U]
@@ -517,17 +524,23 @@ function _vf_tree_layout(laplace::CTSEMLaplaceObjective, U::Int, rule::Symbol, s
         append!(plocal, 1:(at - start))
     end
     members = _VFMember[]
-    for (mm, chain) in enumerate(_vf_chains(laplace, U))
+    act = _laplace_active_columns(laplace, U)
+    isactive = fill(act === nothing, d)
+    act === nothing || (isactive[act] .= true)
+    for (mm, whole) in enumerate(_vf_chains(laplace, U))
+        chain = Int[c for c in whole if isactive[c]]
+        pos = Dict(c => a for (a, c) in enumerate(chain))
         plist = Int[]
         for i in chain
             push!(plist, im[i], ild[i])
-            append!(plist, rowp[i])
+            for t in eachindex(rowp[i])
+                haskey(pos, rowc[i][t]) && push!(plist, rowp[i][t])
+            end
         end
         sort!(plist)
         local_of(q) = searchsortedfirst(plist, q)
-        pos = Dict(c => a for (a, c) in enumerate(chain))
-        jrow = [[(pos[rowc[i][t]], local_of(rowp[i][t])) for t in eachindex(rowp[i])]
-                for i in chain]
+        jrow = [Tuple{Int,Int}[(pos[rowc[i][t]], local_of(rowp[i][t]))
+                 for t in eachindex(rowp[i]) if haskey(pos, rowc[i][t])] for i in chain]
         Z, w = _vf_gauss_rule(length(chain), rule, Int(hash((seed, U, mm)) >> 2))
         push!(members, _VFMember(mm, chain, plist, [local_of(im[i]) for i in chain],
             [local_of(ild[i]) for i in chain], jrow, Z, w))

@@ -520,6 +520,52 @@ test_that("a variational fit ends at the integral's maximum where the bound's is
   expect_identical(ro$quadrature$error$se_from, "slope")
 })
 
+test_that("a unit's nodes span only the coordinates its data reach", {
+  skip_on_cran()
+  skip_without_julia()
+  # Two binary items with an intercept each, the second never answered by six
+  # people: their second coordinate reaches nothing, and on the product rule
+  # the bound over the first alone is the bound over both.
+  set.seed(5)
+  data <- do.call(rbind, lapply(1:16, function(i) {
+    eta <- as.numeric(stats::arima.sim(list(ar = 0.6), 8))
+    b <- stats::rnorm(2, 0, 0.8)
+    y2 <- stats::rbinom(8, 1, stats::plogis(eta + b[2]))
+    if (i <= 6) y2[] <- NA
+    data.frame(id = i, time = 0:7, Y1 = stats::rbinom(8, 1, stats::plogis(eta + b[1])),
+      Y2 = y2)
+  }))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = "eta1", LAMBDA = matrix(1, 2, 1),
+    manifesttype = c(1, 1), MANIFESTMEANS = matrix(c("mm1", "mm2"), 2, 1),
+    MANIFESTVAR = matrix(0, 2, 2), T0MEANS = matrix(0), CINT = matrix(0), silent = TRUE)))
+  model$pars$indvarying <- model$pars$param %in% c("mm1", "mm2")
+  spec <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    intoverpop = "variational", fit = FALSE)))
+  spec <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  invisible(ctsem:::.ctJuliaModule(spec$project))
+  set.seed(2)
+  x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
+  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
+  read <- function(prune) {
+    ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", prune)
+    on.exit(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_laplace_prune!", TRUE))
+    cache$objectives <- new.env(parent = emptyenv())
+    info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
+      "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(spec)))
+    r <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)
+    list(nodes = as.numeric(info$nodes), value = as.numeric(r$value),
+      gradient = as.numeric(r$gradient))
+  }
+  all <- read(FALSE)
+  reached <- read(TRUE)
+  cache$objectives <- new.env(parent = emptyenv())
+  expect_identical(all$nodes, rep(9, 16))
+  expect_identical(reached$nodes, c(rep(3, 6), rep(9, 10)))
+  expect_equal(reached$value, all$value, tolerance = 1e-8)
+  expect_equal(reached$gradient, all$gradient, tolerance = 1e-6)
+})
+
 test_that("intoverpop = 'variational' is refused where it cannot apply", {
   skip_on_cran()
   expect_error(suppressWarnings(suppressMessages(ctFit(.vf_linear_data(5, 3),
