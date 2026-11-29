@@ -19,6 +19,14 @@
 # none of that: its model is linear and Gaussian in the deviations, so one pass
 # gives every row (`_laplace_sequential_filtered!`), where the general path
 # filters every prefix again and costs O(T^2) a subject.
+#
+# Initial means folded into the first state beside a categorical indicator
+# (`_hybrid_fold!`) have no joint curvature with the coordinates (the sweeps
+# take a fold integrated, not at fixed values) and are not linear Gaussian, so
+# the passes integrate them as the two-step term does (`_HYBRID_FULL`), and
+# the effects' uncertainty is the coordinates' alone, from the term's own
+# curvature. Their reported posterior is each member's mode given the
+# coordinates and its curvature (`_hybrid_fold_member_modes`).
 
 # The seeded passes run at the dual type of a unit's curvature sweeps
 # (`_laplace_curvature_dual`), each carrying as many of the coordinates as that
@@ -193,7 +201,8 @@ end
 function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
     ::Type{S}, prep=nothing) where {S}
-    laplace.units.dims[U] == 0 &&
+    fold = _hybrid_folds(laplace)
+    laplace.units.dims[U] == 0 && !fold &&
         return _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
     units = laplace.units
     c = _laplace_sequential_shared(laplace, U, theta, S)
@@ -205,15 +214,20 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
     d = length(saved.mode)
     aws = _laplace_workspace!(laplace, Float64, length(theta))
     prevterm = 0.0
+    prevmodes = nothing
     try
         for t in 0:T
             # The posterior of the effects given rows 1:t: mode, the observed
             # hybrid items' conditional modes, and the joint covariance.
             items = Int[]
             dhat = Float64[]
+            foldcov = zeros(Float64, 0, 0)
             if t == 0
                 u = zeros(Float64, d)
                 Sigma = Matrix{Float64}(LinearAlgebra.I, d, d)
+                if fold
+                    items, dhat, foldcov = _laplace_sequential_fold_prior(c.hyb)
+                end
             else
                 _laplace_truncate!(so, full, t)
                 # Started from the previous row's mode: one more row moves the
@@ -221,12 +235,23 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 # or two. The same values as from the origin where the
                 # posterior has one mode (5e-9 on the pilot-shaped probe), and
                 # the probes still choose among maxima where it has more.
-                _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1)
+                d > 0 && _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1)
                 u = copy(laplace.modes[U])
                 term = _laplace_unit_term(laplace, U, theta, Ls, u, aws)
                 out.llrow[offset + t] = term - prevterm
                 prevterm = term
-                if c.hybrid
+                if fold
+                    modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws;
+                        previous=prevmodes)
+                    modes === nothing && continue
+                    prevmodes = modes
+                    items = modes.items[1]
+                    dhat = modes.dhat[1]
+                    foldcov = _laplace_sequential_inverse(modes.A[1])
+                    # The term's own curvature: the deviations integrated out.
+                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                elseif c.hybrid
                     modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
                     modes === nothing && continue
                     items = modes.items[1]
@@ -243,12 +268,19 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 Sigma = _laplace_sequential_inverse(Mj)
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
-                t, T, u, items, dhat, Sigma)
+                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov)
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)
     end
     return nothing
+end
+
+"""The folded deviations' posterior before any row: every item, at the
+prior's mean and unit variance."""
+function _laplace_sequential_fold_prior(hyb::CTSEMHybrid)
+    q = _hybrid_items(hyb)
+    return (collect(1:q), zeros(Float64, q), Matrix{Float64}(LinearAlgebra.I, q, q))
 end
 
 """
@@ -257,12 +289,16 @@ Row `t`'s updated values and row `t + 1`'s predicted ones, both given rows
 observed hybrid items' conditional modes `dhat` (the items `items`), with
 joint covariance `Sigma`, ordered `u` then `items`. `c` is
 `_laplace_sequential_shared`'s, `so` the subject's record and `full` its
-every row.
+every row. With `fold`, the passes integrate the folded deviations
+(`_HYBRID_FULL`), `Sigma` is the coordinates' alone, and `items`, `dhat` and
+`foldcov` are the deviations' modes given the coordinates and their
+covariance, for the effects' report.
 """
 function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer, ::Type{S},
     c, so, full, t::Integer, T::Integer, u::AbstractVector, items::AbstractVector,
-    dhat::AbstractVector, Sigma::AbstractMatrix) where {S}
+    dhat::AbstractVector, Sigma::AbstractMatrix; fold::Bool=false,
+    foldcov::AbstractMatrix=zeros(Float64, 0, 0)) where {S}
     spec = laplace.spec
     d = length(u)
     W = c.W
@@ -275,7 +311,7 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
     # observed by then, which a prediction of that item still carries.
     tt = min(t + 1, T)
     _laplace_truncate!(so, full, tt)
-    pass_items = c.hybrid ? collect(1:_hybrid_items(c.hyb)) : Int[]
+    pass_items = c.hybrid && !fold ? collect(1:_hybrid_items(c.hyb)) : Int[]
     D = d + length(pass_items)
     z0 = zeros(Float64, D)
     SigmaP = zeros(Float64, D, D)
@@ -298,8 +334,18 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
         (ia == 0 || ib == 0) && continue
         SigmaP[a, b] = Sigma[ia, ib]
     end
-    _laplace_sequential_effects!(out, offset, t, T, Ls[1], B,
-        pass_items, z0, SigmaP, d, D)
+    if fold
+        q = length(items)
+        zf = vcat(collect(Float64, u), collect(Float64, dhat))
+        Sf = zeros(Float64, d + q, d + q)
+        Sf[1:d, 1:d] .= Sigma
+        Sf[(d + 1):(d + q), (d + 1):(d + q)] .= foldcov
+        _laplace_sequential_effects!(out, offset, t, T, Ls[1], B, collect(Int, items),
+            zf, Sf, d, d + q)
+    else
+        _laplace_sequential_effects!(out, offset, t, T, Ls[1], B,
+            pass_items, z0, SigmaP, d, D)
+    end
     traces = CTSEMKalmanTrace{S}[]
     for pass in 1:max(cld(D, W), 1)
         zd = [_laplace_sequential_seed(S, z0[a], a, (pass - 1) * W) for a in 1:D]
@@ -313,7 +359,7 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
         trace.offset = 0
         trace.current_subject = 1
         _laplace_sequential_pass!(trace, laplace, theta, c.i, x,
-            clamp(D - (pass - 1) * W, 0, W)) || break
+            clamp(D - (pass - 1) * W, 0, W), fold ? _HYBRID_FULL : _HYBRID_OFF) || break
         push!(traces, trace)
     end
     length(traces) == max(cld(D, W), 1) || return nothing
@@ -450,12 +496,15 @@ end
 
 """
 One seeded plug-in pass of subject `i` at the duals `x` (`nl` lanes seeded)
-into `trace`, by the hand-coded forward sweep (`_tan_laplace_trace!`). Whether
-it came out finite.
+into `trace`, by the hand-coded forward sweep (`_tan_laplace_trace!`), the
+deviations the filter integrates as `mode` asks (`_HYBRID_OFF`: none, they
+ride in `x`; `_HYBRID_FULL`: a fold's, integrated). Whether it came out
+finite.
 """
 _laplace_sequential_pass!(trace::CTSEMKalmanTrace, laplace::CTSEMLaplaceObjective,
-    theta::Vector{Float64}, i::Integer, x::Vector, nl::Integer) =
-    _tan_laplace_trace!(trace, laplace, theta, Int(i), x, Int(nl))
+    theta::Vector{Float64}, i::Integer, x::Vector, nl::Integer,
+    mode::Integer=_HYBRID_OFF) =
+    _tan_laplace_trace!(trace, laplace, theta, Int(i), x, Int(nl), Int(mode))
 
 """
     _laplace_sequential_effects!(out, offset, t, T, L, B, items, z0, Sigma, d, D)
