@@ -207,6 +207,11 @@ mutable struct CTSEMLaplaceContinuation{L}
     draws_df::Float64
     draws_seed::Int
     points::Dict{Int,Vector{Vector{Float64}}}
+    # Each unit's approximation of its posterior that the caller holds, its
+    # mean and covariance over the unit's coordinates: a variational fit's
+    # (`ctsem_laplace_check` on `CTSEMVariational`), a further component of
+    # the unit's importance proposal (`_continuation_proposal_component`).
+    proposals::Dict{Int,Tuple{Vector{Float64},Matrix{Float64}}}
     centre_se::Vector{Float64}
     # Each flagged unit's rule error at the centre, in nats
     # (`_continuation_node_errors`); `NaN` for an unflagged unit.
@@ -881,6 +886,13 @@ function _continuation_importance_rule(laplace::CTSEMLaplaceObjective, U::Intege
         end
         fns = _continuation_block_functions(laplace, U, theta, Ls, b, u, aws)
         _continuation_add_component!(comps, fns, centre, floor, df)
+        # The caller's approximation of the unit's posterior, at a unit of one
+        # block: a further component beside the one at the mode.
+        prop = get(opts.proposals, Int(U), nothing)
+        if prop !== nothing && length(laplace.units.blocks[U]) == 1
+            c = _continuation_proposal_component(prop, columns, floor, df)
+            c === nothing || push!(comps, c)
+        end
     else
         first = context.outer[b]
         first === nothing && return nothing
@@ -1644,7 +1656,7 @@ end
     ctsem_laplace_continuation(laplace, values; nodes=5, tolerance=0.01,
         draws=0, draws_se=0.05, draws_max=16384, draws_floor=0.25,
         draws_prior=0.2, draws_df=4, draws_seed=20261021, force=nothing,
-        screen=true, draws_all=false)
+        screen=true, draws_all=false, proposals=nothing)
 
 The hybrid objective with its nodes placed at `values`. Every unit is scored by
 the rule there against its Laplace term, the units that differ beyond the
@@ -1657,7 +1669,10 @@ importance rule, per block of its tree, when `draws > 0`, and with
 `draws_all` every unit does. Each unit's known modes (`laplace.known`: the
 modes a fit's jumps and searches saw, which R keeps on the fit's
 specification) are components of its importance proposal
-(`_continuation_known_points!`). `screen = false` scores only the units `force` names, the
+(`_continuation_known_points!`). `proposals`, where given, holds an
+approximation of some units' posteriors, `U => (mean, covariance)` over the
+unit's coordinates, and each is a component of that unit's proposal too
+(`_continuation_proposal_component`). `screen = false` scores only the units `force` names, the
 rest keeping their Laplace terms unscored: what a fit climbing the hybrid
 needs. See the module docstring for the rules and the constants.
 """
@@ -1666,7 +1681,7 @@ function ctsem_laplace_continuation(laplace::CTSEMLaplaceObjective,
     draws::Integer=0, draws_se::Real=0.05,
     draws_max::Integer=16384, draws_floor::Real=0.25, draws_prior::Real=0.2,
     draws_df::Real=4, draws_seed::Integer=20261021, force=nothing,
-    screen::Bool=true, draws_all::Bool=false)
+    screen::Bool=true, draws_all::Bool=false, proposals=nothing)
     nodes >= 3 || throw(ArgumentError("need at least three quadrature nodes"))
     draws_df > 0 || throw(ArgumentError("draws_df must be positive (Inf for Gaussian)"))
     draws_all && draws < 1 && throw(ArgumentError("draws_all needs draws"))
@@ -1681,7 +1696,7 @@ function ctsem_laplace_continuation(laplace::CTSEMLaplaceObjective,
         Bool(draws_all), Int(draws), Float64(draws_se),
         max(Int(draws_max), Int(draws)), Float64(draws_floor), Float64(draws_prior),
         Float64(draws_df), Int(draws_seed), Dict{Int,Vector{Vector{Float64}}}(),
-        zeros(nunits), fill(NaN, nunits),
+        _continuation_proposals(laplace, proposals), zeros(nunits), fill(NaN, nunits),
         fill(false, nunits), Bool(screen), Int[],
         fill(NaN, nunits), fill(NaN, nunits), fill(false, nunits), NaN,
         0, 0, 0, 0, 0, 0.0, 0.0, 0.0,
@@ -1722,13 +1737,50 @@ function _continuation_known_points!(o::CTSEMLaplaceContinuation)
     return o
 end
 
+"""`proposals` (`ctsem_laplace_continuation`) as the continuation keeps them:
+those of a unit's length whose mean and covariance are finite."""
+function _continuation_proposals(laplace::CTSEMLaplaceObjective, proposals)
+    kept = Dict{Int,Tuple{Vector{Float64},Matrix{Float64}}}()
+    proposals === nothing && return kept
+    for (U, (m, C)) in proposals
+        d = laplace.units.dims[U]
+        (length(m) == d && size(C) == (d, d) && all(isfinite, m) && all(isfinite, C)) ||
+            continue
+        kept[Int(U)] = (collect(Float64, m), Matrix{Float64}(C))
+    end
+    return kept
+end
+
+"""
+    _continuation_proposal_component(proposal, columns, floor, df)
+
+The component of a block's proposal at a caller's approximation of the unit's
+posterior (`proposal`, its mean and covariance over the unit's coordinates):
+on the block's `columns`, the covariance's inverse with its eigenvalues
+floored at `floor`, as a component at a mode is shaped
+(`_continuation_importance_component`), on `df` degrees of freedom.
+`nothing` where the covariance is not positive definite. On the affect pilot's
+fit L, 128 draws a unit at each of four seeds from a variational fit's
+approximation alone left the total's spread over the seeds at 1.6 nats, where
+Laplace's normal alone left 3.4 (`scripts/vgq-2026-11/vproposals_pilot.jl`).
+"""
+function _continuation_proposal_component(proposal, columns::AbstractVector{Int},
+    floor::Float64, df::Float64)
+    m, C = proposal
+    S = _laplace_symmetrise(Matrix{Float64}(C[columns, columns]))
+    E = _ctsem_symeig(S)
+    all(v -> isfinite(v) && v > 0, E.values) || return nothing
+    return CTSEMImportanceComponent(Float64[m[c] for c in columns], Matrix(E.vectors),
+        max.(1 ./ E.values, floor), df)
+end
+
 """The options every placement of `o`'s rules reads: the rules' constants,
 which units it places, and the draws and node counts the units keep."""
 _continuation_opts(o::CTSEMLaplaceContinuation) = (nodes=o.nodes,
     draws_all=o.draws_all, draws=o.draws, draws_se=o.draws_se,
     draws_max=o.draws_max, draws_floor=o.draws_floor, draws_prior=o.draws_prior,
     draws_df=o.draws_df, draws_seed=o.draws_seed, points=o.points,
-    only=o.screen ? nothing : Set(o.flagged),
+    proposals=o.proposals, only=o.screen ? nothing : Set(o.flagged),
     draw_units=Set(o.drawn), unit_rules=o.unit_rules)
 
 function _continuation_place!(o::CTSEMLaplaceContinuation, theta::Vector{Float64})
@@ -2599,7 +2651,7 @@ end
 """
     ctsem_laplace_check(laplace, values; draws=128, seeds=1:4, draws_df=4,
         unit_scores=true, expansion=true, expansion_gate=1.0, progress=nothing,
-        against=nothing)
+        against=nothing, proposals=nothing)
 
 The Laplace term checked at `values` on every unit, whatever its width
 (review/PROPOSAL-laplace-check-every-unit-2026-10-27.md): at each seed every
@@ -2615,7 +2667,9 @@ x seeds) its corrected term and that term's replicate standard error;
 with `unit_scores`, `unit_gradient` (units x free parameters) each unit's
 corrected minus Laplace score, averaged over the seeds that scored -- or minus
 `against`'s `gradient` and `scores` (units x free parameters), the objective
-a fit maximised where that is not Laplace's (a variational fit's); and
+a fit maximised where that is not Laplace's (a variational fit's), whose
+approximations of the units' posteriors `proposals` hands to the draws
+(`ctsem_laplace_continuation`); and
 A seed whose rules could not score every unit leaves its columns NaN. With `expansion`, each unit's
 Laplace term with its O(1/n) correction, a bound on that one's error and the
 curvature's smallest eigenvalue (`ctsem_laplace_expansion`; `expansion_term`,
@@ -2629,7 +2683,8 @@ took about five minutes.
 """
 function ctsem_laplace_check(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     draws::Integer=128, seeds=1:4, draws_df::Real=4, unit_scores::Bool=true,
-    expansion::Bool=true, expansion_gate::Real=1.0, progress=nothing, against=nothing)
+    expansion::Bool=true, expansion_gate::Real=1.0, progress=nothing, against=nothing,
+    proposals=nothing)
     draws >= 1 || throw(ArgumentError("draws must be at least one"))
     started = time_ns()
     n = length(values)
@@ -2650,7 +2705,7 @@ function ctsem_laplace_check(laplace::CTSEMLaplaceObjective, values::AbstractVec
         _ctsem_call_hook(progress, j, ns + 1)
         o = ctsem_laplace_continuation(laplace, x; draws=draws, draws_max=draws,
             draws_se=1.0, draws_all=true, tolerance=-1.0, draws_seed=seed,
-            draws_df=draws_df)
+            draws_df=draws_df, proposals=proposals)
         unit_scores && fill!(cscores, 0.0)
         r = _continuation_evaluate(o, theta, true; scores=cscores)
         (r.converged && all(isfinite, r.gradient)) || continue

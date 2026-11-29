@@ -2327,7 +2327,9 @@ than Laplace's. So they are the integral's minus the objective the fit
 maximised, and the step the caller takes from them is the estimate's distance
 from the integral's maximum, as on a Laplace fit. Read against Laplace's, a
 variational fit on the nonlinear test model read 1.7 standard errors from an
-estimate within 0.2 of the refined fit.
+estimate within 0.2 of the refined fit. Each unit's approximation there, its
+mean and covariance (`_vf_unit_moments`), is a component of its draws'
+proposal beside Laplace's normal (`_continuation_proposal_component`).
 """
 function ctsem_laplace_check(V::CTSEMVariational, values::AbstractVector;
     unit_scores::Bool=true, kwargs...)
@@ -2335,11 +2337,13 @@ function ctsem_laplace_check(V::CTSEMVariational, values::AbstractVector;
     kept = (copy(V.lam_trial), copy(V.shares_trial), V.has_trial, copy(V.unit_value),
         copy(V.theta_trial))
     b = ctsem_variational_evaluate(V, x; units=unit_scores)
+    proposals = Dict(U => _vf_unit_moments(V.layouts[U], V.lam_trial[U])
+        for U in eachindex(V.layouts) if isfinite(b.unit_loglik[U]))
     V.lam_trial, V.shares_trial, V.has_trial, V.unit_value, V.theta_trial = kept
     isfinite(b.value) || throw(ErrorException(
         "the variational bound cannot be evaluated where the check was asked for"))
     against = (gradient=b.gradient,
         scores=unit_scores ? Matrix(transpose(b.unit_gradient)) : nothing)
     return ctsem_laplace_check(V.laplace, x; unit_scores=unit_scores, against=against,
-        kwargs...)
+        proposals=proposals, kwargs...)
 end
