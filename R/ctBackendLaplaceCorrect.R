@@ -926,9 +926,13 @@
 # (`curvature`: one where the bound's Hessian, which gives the fit's standard
 # errors, models the refined objective there), the units whose rules the
 # choice raised, the last climb's iterations and how far its stage moved from
-# its end (`climb`), and the refined objective's integral and error at the end
-# (`quadrature`), which the fit reports (`.ctVariationalLoglik()`), its `se`
-# from the slope check.
+# its end (`climb`), the units that took the bending family at each climb's
+# end (`bent`), why the last round was not kept where it was not
+# (`refused`: "saddle" where the bound is not concave at the climb's end,
+# "moved" where the stage left it, "gradient" or "hessian" where either could
+# not be had there), and the refined objective's integral and error at the
+# end (`quadrature`), which the fit reports (`.ctVariationalLoglik()`), its
+# `se` from the slope check.
 .ctVariationalScoreRounds <- function(model_spec, result, correction, stage, cores,
   bar = 0.05, rounds = 3L, control = .ctLaplaceContinueDefaults,
   tol = .ctBackendDefaultGapTol()) {
@@ -967,6 +971,8 @@
   taken <- 0L
   climb <- NULL
   before <- NULL
+  bent <- integer()
+  refused <- NA_character_
   repeat {
     basis <- .ctLaplaceContinueBasis(hessian)
     if (is.null(basis)) break
@@ -1003,22 +1009,65 @@
     if (length(xs) != npar || !all(is.finite(xs))) break
     previous <- tilt
     settilt(rep(0, npar))
+    # Each unit takes the family a run takes where it stops
+    # (`ctsem_variational_choose!`) here, before the term is set: the stage
+    # stops at once, and a unit moved on to the bending family there would
+    # leave the term set for the families before. A round not kept puts the
+    # bound's state back as it was (`.ctJuliaVariationalSnapshot()`), families
+    # included.
+    kept <- .ctJuliaVariationalSnapshot(model_spec)
+    refuse <- function() {
+      settilt(previous)
+      .ctJuliaVariationalRestore(model_spec, kept)
+    }
+    took <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores, .ctJuliaCall(
+      "ContinuousTimeSEM.ctsem_variational_choose!", objective,
+      .ctJuliaNumericVector(xs)))), error = function(e) NULL)
+    bent <- c(bent, as.integer(.ctJuliaOr(took$units, NA_integer_)))
     g <- tryCatch(as.numeric(.ctJuliaGet(.ctBackendWithMaxChunks(cores,
       module$ctsem_variational_evaluate(objective, .ctJuliaNumericVector(xs),
         gradient = TRUE, keep = FALSE)))$gradient)[seq_len(npar)],
       error = function(e) NULL)
     if (length(g) != npar || !all(is.finite(g))) {
-      settilt(previous)
+      refused <- "gradient"
+      refuse()
       break
     }
     tilt <- -g
     tilt[held] <- 0
     settilt(tilt)
-    next_correction <- tryCatch(stage(xs, NULL, result), error = function(e) NULL)
-    if (is.null(next_correction$result) ||
-        !all(is.finite(as.numeric(next_correction$result$minimizer)))) {
+    # The term is linear, so the bound's Hessian here is the bound plus term's,
+    # and the point is a maximum of it only where the bound is concave here.
+    # Where the bound rises along a direction the point is a saddle, which the
+    # stage's finish leaves along that direction: on the hc-wellbeing life
+    # satisfaction fit (8,446 units, the climb's end a median 1.1 and at most
+    # 6.1 of the bound's standard errors from its maximum) the bound rose at
+    # 42 along a direction mostly eta's auto-effect, intercept and diffusion,
+    # and the stage climbed bound plus term 6,000 nats into explosive dynamics
+    # (scripts/vgq-2026-11/vtilt_hess.R, vtilt_stage.R). Nor does the bound's
+    # curvature give standard errors there, so the round is not kept and the
+    # estimate stays the bound's, the step its slope implies reported beside
+    # it (`steps`).
+    curve <- .ctBackendWithMaxChunks(cores, .ctBackendHessianAt(model_spec, xs))
+    split <- if (is.matrix(curve) && all(is.finite(curve)))
+      .ctBackendInformationSplit(curve)
+    if (is.null(split) || any(split$negative)) {
+      refused <- if (is.null(split)) "hessian" else "saddle"
       tilt <- previous
-      settilt(tilt)
+      refuse()
+      break
+    }
+    next_correction <- tryCatch(stage(xs, curve, result), error = function(e) NULL)
+    # The stage holds the bound plus term at its stationary point here; one
+    # that ends a standard error or more from it has climbed the term, not the
+    # integral, and the round is not kept.
+    if (is.null(next_correction$result) ||
+        !all(is.finite(as.numeric(next_correction$result$minimizer))) ||
+        max(abs(as.numeric(next_correction$result$minimizer)[seq_len(npar)] - xs) /
+          width) >= 1) {
+      refused <- "moved"
+      tilt <- previous
+      refuse()
       break
     }
     before <- list(x = x, slope = slope, hessian = hessian)
@@ -1051,7 +1100,8 @@
   list(rounds = taken, result = if (taken > 0L) result,
     correction = if (taken > 0L) correction, tilt = if (taken > 0L) tilt,
     steps = steps, curvature = curvature, worst = worst, quadrature = quadrature,
-    raised = as.integer(.ctJuliaOr(chosen$raised, NA_integer_)), climb = climb)
+    raised = as.integer(.ctJuliaOr(chosen$raised, NA_integer_)), climb = climb,
+    bent = bent, refused = refused)
 }
 
 # A variational fit's log likelihood (`intoverpop = 'variational'`): the
