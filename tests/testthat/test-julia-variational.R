@@ -5,10 +5,10 @@
 # What is pinned here: on a model where every unit's integrand is Gaussian the
 # bound is the integral, so the fit is Laplace's (exact there); on a
 # nonlinear one the fit reports the random-effects check's integral with the
-# bound below it and the check's step from the estimate, its estimates are
-# those of the refined fit, which integrates every unit numerically, and
-# without the check it reports the bound; and the route is refused where it
-# cannot apply.
+# bound below it and the check's step from the estimate, its estimate is the
+# bound's maximum, the refined fit asked for from it ends where ctFit's
+# refined fit does, and without the check it reports the bound; and the route
+# is refused where it cannot apply.
 
 .vf_linear_model <- function() {
   model <- suppressWarnings(suppressMessages(ctModel(
@@ -104,14 +104,10 @@ test_that("on a nonlinear model the bound lies below the reported log likelihood
   # estimate lies within a fifth of a standard error of it.
   expect_lt(max(abs(vf$estimate$raw - qf$estimate$raw) / qf$estimate$se), 0.2)
   expect_equal(e$loglik, qf$estimate$loglik, tolerance = 0.1)
-  # The step the refined objective's slope implies from the estimate, in the
-  # bound's standard errors: under the bar, or where the fit stayed at the
-  # bound's maximum, within twice the rules' error in it (0.078 here when
-  # written, the fit not climbing).
-  ro <- vf$variational$rounds
-  last <- ro$steps[length(ro$steps)]
-  expect_true(last < 0.05 || (!ro$climbed && last < 2 * ro$noise[ro$worst]))
-  expect_false(is.null(ro$quadrature))
+  # The check's step from the estimate towards the integral's maximum, in the
+  # bound's standard errors: small where the estimate is the refined fit's.
+  expect_true(vf$variational$check$status %in% c("passed", "unresolved", "flagged"))
+  expect_lt(vf$variational$check$max_shift, 0.2)
 })
 
 test_that("a variational fit's interval check and 'checked' run", {
@@ -306,40 +302,34 @@ test_that("persons in studies with a random drift: the bound lies below the inte
   expect_lte(e$loglik_lowerbound, e$loglik + 4 * e$loglik_se + e$loglik_bound)
 })
 
-test_that("a variational fit climbs on to the maximum of the log likelihood it reports", {
+test_that("a variational fit stays at the bound's maximum, and the refined fit is asked for", {
   skip_on_cran()
   skip_without_julia()
   # Persons in studies with a random drift, where the bound's slope and the
-  # integral's differ at the bound's maximum: the refined objective climbed
-  # and a linear term set to hold the bound there
-  # (`.ctVariationalScoreRounds()`) move the estimate to where the reported
-  # integral is highest, which is where the refined fit ends.
+  # integral's differ at the bound's maximum. The fit stays there, as one
+  # without the random-effects check does, and reports the check's integral
+  # with the bound below it; ctFitUncertainty(fit, intoverpop = 'quadrature')
+  # moves it to where ctFit's refined fit ends.
   vf <- .vf_nested_fit(TRUE, "variational")
   qf <- .vf_nested_fit(TRUE, "quadrature")
   set.seed(1)
   bf <- suppressWarnings(suppressMessages(ctFit(.vf_nested_data(), .vf_nested_model(TRUE),
     backend = "julia", intoverpop = "variational", cores = 2,
     optimcontrol = list(checks = FALSE))))
-  ro <- vf$variational$rounds
-  # The step on the continuation's rules is clear of their error in it, so
-  # the fit climbs.
-  expect_true(ro$climbed)
-  expect_true(all(is.finite(ro$noise)) && ro$coarse >= 0.05)
-  expect_gte(ro$rounds, 1L)
-  expect_true(is.na(ro$refused))
-  expect_lt(ro$steps[length(ro$steps)], ro$steps[1])
-  expect_equal(vf$model_spec$laplace$variational$tilt, ro$tilt)
-  expect_null(bf$variational$rounds)
   se <- qf$estimate$se[seq_along(qf$estimate$raw)]
-  apart <- function(f) max(abs(f$estimate$raw - qf$estimate$raw) / se)
-  expect_lt(apart(vf), apart(bf))
-  expect_lt(apart(vf), 0.2)
-  # The bound is still what the fit reports beside the integral, and the log
-  # posterior leaves the term out.
+  apart <- function(f, to = qf) max(abs(f$estimate$raw - to$estimate$raw) / se)
+  expect_lt(apart(vf, bf), 0.01)
+  expect_false(is.null(vf$variational$check))
+  expect_equal(vf$estimate$loglik_lowerbound, bf$estimate$loglik, tolerance = 1e-4)
   expect_lte(vf$estimate$loglik_lowerbound, vf$estimate$loglik + 4 * vf$estimate$loglik_se +
     vf$estimate$loglik_bound)
   expect_equal(vf$estimate$logposterior - vf$estimate$loglik,
     bf$estimate$logposterior - bf$estimate$loglik, tolerance = 0.5)
+  rf <- suppressWarnings(suppressMessages(ctFitUncertainty(vf, intoverpop = "quadrature",
+    cores = 2)))
+  expect_identical(rf$estimate$loglik_method, "quadrature")
+  expect_lt(apart(rf), apart(vf))
+  expect_lt(apart(rf), 0.2)
 })
 
 test_that("a variational fit's subject effects are its approximations' means", {
@@ -455,8 +445,8 @@ test_that("a variational fit's predictions from earlier rows are its approximati
 test_that("a variational fit keeps its approximations, and a stage that reads it holds them", {
   skip_on_cran()
   skip_without_julia()
-  # The bound's own maximum, without the rounds the random-effects check
-  # drives (tested above), so the line and the holds read the bound alone.
+  # The bound's own maximum, without the random-effects check, so the line and
+  # the holds read the bound alone.
   set.seed(1)
   vf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
     backend = "julia", intoverpop = "variational", cores = 2,
@@ -495,8 +485,8 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   invisible(ctsem:::.ctJuliaObjective(vf))
   invisible(value(c(-e$raw[1], e$raw[2])))
   expect_equal(value(e$raw), at, tolerance = 1e-6)
-  # The random-effects check's integral, where no rounds left the refined
-  # objective's (`.ctVariationalLoglik()`), is at least the bound wherever its
+  # The random-effects check's integral (`.ctVariationalLoglik()`), which the
+  # fit reports, is at least the bound wherever its
   # draws, centred on one of Laplace's maxima, would have missed the other's
   # mass: unfloored, it came out 3.7 nats under the bound here.
   checked <- ctsem:::.ctVariationalLoglik(vf, cores = 2L, quiet = TRUE)
@@ -505,28 +495,35 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
     3 * checked$estimate$loglik_se)
 })
 
-test_that("a variational fit ends at the integral's maximum where the bound's is far from it", {
+test_that("the refined fit from a variational fit reaches the integral's maximum far from the bound's", {
   skip_on_cran()
   skip_without_julia()
   # The bound's maximum here has a wide spread of loadings, 7 nats below the
   # integral's, where every person shares one sign and the bound is the
-  # integral. Along the way the bound's curvature is a poor model of the
-  # refined objective: rounds of a term set from the refined slope at each
-  # certified point stalled 2 nats short.
+  # integral. The fit stays at the bound's maximum and says the estimate would
+  # move, naming the refined fit; asked for, that ends where ctFit's does.
+  said <- character()
   set.seed(1)
-  vf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
-    backend = "julia", intoverpop = "variational", cores = 2)))
+  vf <- withCallingHandlers(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "variational", cores = 2),
+    warning = function(w) {
+      said <<- c(said, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    },
+    message = function(m) {
+      said <<- c(said, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    })
   set.seed(1)
   qf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
     backend = "julia", intoverpop = "quadrature", cores = 2)))
-  ro <- vf$variational$rounds
-  expect_gte(ro$rounds, 1L)
-  expect_true(is.na(ro$refused))
-  expect_lt(ro$steps[length(ro$steps)], 0.05)
-  expect_lt(abs(vf$estimate$loglik - qf$estimate$loglik), 0.01)
-  expect_lt(abs(vf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
-  # The rules' error in the estimate is read from their slope.
-  expect_identical(ro$quadrature$error$se_from, "slope")
+  expect_identical(vf$variational$check$status, "flagged")
+  expect_true(any(grepl("ctFitUncertainty(fit, intoverpop = 'quadrature')", said,
+    fixed = TRUE)))
+  rf <- suppressWarnings(suppressMessages(ctFitUncertainty(vf, intoverpop = "quadrature",
+    cores = 2)))
+  expect_lt(abs(rf$estimate$loglik - qf$estimate$loglik), 0.01)
+  expect_lt(abs(rf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
 })
 
 test_that("the check's draws on a variational fit take each unit's approximation as a proposal", {
@@ -677,23 +674,13 @@ test_that("a nested unit holds parameters only for the coordinates its data reac
   expect_equal(reached$gradient, all$gradient, tolerance = 1e-6)
 })
 
-# Fit-free: a variational fit stays at the bound's maximum unless some
-# parameter's step on the continuation's rules is past the bar and twice their
-# error in it (`.ctVariationalClimbs()`), as at the affect pilot's width, where
-# the step was about the rules' noise; and what it says then.
-test_that("a variational fit climbs only where the refined step is clear of its noise", {
-  climbs <- ctsem:::.ctVariationalClimbs
-  expect_true(climbs(c(0.3, 0.01), c(0.1, 0.1)))
-  expect_false(climbs(c(1.4, 0.03), c(1.3, 0.02)))
-  expect_true(climbs(c(1.4, 0.07), c(1.3, 0.02)))
-  expect_false(climbs(c(0.04, 0.01), c(0.001, 0.001)))
-  expect_false(climbs(c(0.3, 0.01), c(NaN, 0.1)))
-  expect_false(climbs(c(0.3, 0.01), numeric()))
-  said <- ctsem:::.ctVariationalShiftMessage(1.4, "drift_x", 1.3)
+# Fit-free: what a variational fit the check flagged says.
+test_that("a flagged variational fit names the refined fit", {
+  said <- ctsem:::.ctVariationalShiftMessage(1.4, "drift_x")
   expect_match(said, "a standard error or more")
-  expect_match(said, "integration error of about 1.3", fixed = TRUE)
+  expect_match(said, "(most: drift_x)", fixed = TRUE)
   expect_match(said, "intoverpop = 'quadrature'", fixed = TRUE)
-  expect_false(grepl("integration error", ctsem:::.ctVariationalShiftMessage(0.4, "x")))
+  expect_match(ctsem:::.ctVariationalShiftMessage(0.4, "x"), "about 0.4 standard errors")
 })
 
 test_that("intoverpop = 'variational' is refused where it cannot apply", {

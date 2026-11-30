@@ -849,15 +849,13 @@ T0VARredundancies <- function(ctm) {
 #' approximation of their posterior that is fitted at every step. This gives
 #' a lower bound on the likelihood, which the fit maximises. The approximation
 #' is a normal distribution, with skew and bending added for subjects with up
-#' to three random effects. The fit then computes how far the estimate would
-#' move if every subject's random effects were integrated by quadrature, and
-#' moves it there only where that move is clearly larger than the
-#' integration's own error in it. It reports the likelihood with every
-#' subject's random effects integrated by quadrature at the estimate.
-#' \code{ctFitUncertainty(fit, intoverpop = 'quadrature')} moves the estimate
-#' in any case. The bound is kept in \code{loglik_lowerbound}. Without the random-effects check
-#' (\code{optimcontrol$checks}) the estimate maximises the bound and the bound
-#' is reported. Subject-level parameters and Kalman output are taken from the
+#' to three random effects. The random-effects check (\code{optimcontrol$checks},
+#' on by default) then estimates the likelihood at the estimate, which the fit
+#' reports, and how far the estimate would move if every subject's random
+#' effects were integrated by quadrature.
+#' \code{ctFitUncertainty(fit, intoverpop = 'quadrature')} moves it there. The
+#' bound is kept in \code{loglik_lowerbound}. Without the random-effects check
+#' the bound is reported. Subject-level parameters and Kalman output are taken from the
 #' fitted approximation. Its cost grows faster than Laplace's with the number
 #' of random effects per subject.
 #'
