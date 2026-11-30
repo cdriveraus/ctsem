@@ -298,7 +298,10 @@ parameter, such as \code{fit$estimate$raw} from a julia fit or
 may also be a fit, whose estimates are matched to this model's parameters
 by name, and its population loadings to this model's by effect, so that a
 model extended by a predictor, a smooth or a random effect starts from the
-earlier estimates with the new parameters at or near zero. With
+earlier estimates with the new parameters at or near zero. When the model
+has the same parameters as the fit, the optimiser also starts from the
+fit's curvature, which shortens a refit under other settings, such as a
+variational fit started from a Laplace fit. With
 \code{backend='stan'} and \code{optimize=FALSE}, \code{'optimize'}
 optimises first and starts the chains there.}
 

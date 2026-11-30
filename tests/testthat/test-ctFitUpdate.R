@@ -313,6 +313,44 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
     fit$estimate$raw, refitted$estimate$raw), 2 * ctsem:::.ctBackendGapSe)
 })
 
+test_that("a julia fit started from another takes its curvature as the first metric", {
+  skip_without_julia()
+  fit <- .update_fits()$optimised
+  raw <- as.numeric(fit$estimate$raw)
+  npar <- length(raw)
+  H <- fit$uncertainty$hessian
+  expected <- chol2inv(chol(-(H + t(H)) / 2))
+  expect_equal(ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, npar, raw),
+    expected)
+  # Only at the fit's estimate, from a Hessian taken there, on the same
+  # parameters.
+  expect_null(ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, npar, raw + 0.1))
+  away <- fit
+  away$uncertainty$evaluated_at <- raw + 10 * sqrt(diag(expected))
+  expect_null(ctsem:::.ctJuliaInverseFromFit(away, fit$model_spec, npar, raw))
+  wider <- .update_model()
+  wider$pars$indvarying[match(TRUE, wider$pars$matrix == "T0MEANS")] <- TRUE
+  spec <- .quietly(ctFit(.update_data(), wider, backend = "julia",
+    fit = FALSE))
+  n2 <- ctsem:::.ctBackendNpar(spec)
+  expect_gt(n2, npar)
+  expect_null(ctsem:::.ctJuliaInverseFromFit(fit, spec, n2, numeric(n2)))
+  # What the first stage is handed; the refit itself runs as usual.
+  seen <- list()
+  optimise <- ctsem:::.ctJuliaOptimise
+  testthat::local_mocked_bindings(.ctJuliaOptimise = function(...) {
+    seen[[length(seen) + 1L]] <<- list(...)[["inverse"]]
+    optimise(...)
+  }, .package = "ctsem")
+  refit <- .quietly(ctFit(.update_data(), .update_model(), backend = "julia",
+    cores = 1, priors = "randomCorr", inits = fit,
+    optimcontrol = list(finishsamples = 20)))
+  expect_equal(seen[[1L]], expected)
+  expect_true(refit$optim$converged)
+  expect_lt(ctsem:::.ctBackendHessianDistance(fit$uncertainty$hessian,
+    fit$estimate$raw, refit$estimate$raw), 2 * ctsem:::.ctBackendGapSe)
+})
+
 test_that("a sampled julia fit is updated rather than refitted", {
   skip_without_julia()
   fit <- .update_fits()$sampled

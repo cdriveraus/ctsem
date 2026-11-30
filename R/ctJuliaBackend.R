@@ -1459,6 +1459,31 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   values
 }
 
+# L-BFGS's first metric from another julia fit: the covariance its Hessian
+# implies (`.ctBackendResumeInverse()`), where `start` is that fit's estimate
+# on the same raw parameters, matched by name, and the Hessian is the
+# estimate's (`.ctBackendStoredHessian()`); else NULL. Started without it, a
+# variational fit from a Laplace fit's estimate took 427 iterations to learn
+# the metric that fit's Hessian gives, the two objectives' Hessians being
+# nearly one (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md, part
+# 20). A model with parameters the fit lacks takes none: what its new
+# coordinates' entries should be is not measured.
+.ctJuliaInverseFromFit <- function(old, spec, npar, start) {
+  raw <- as.numeric(.ctFitRawEstimate(old))
+  if (length(raw) != npar || length(start) != npar) return(NULL)
+  oldnames <- .ctBackendRawParameterNames(old, npar)
+  newnames <- .ctBackendRawParameterNames(list(model_spec = spec), npar)
+  index <- match(newnames, oldnames)
+  if (anyNA(index) || anyDuplicated(index)) return(NULL)
+  # A loading carried block by block, or a coordinate left at zero, is not the
+  # fit's estimate, and its curvature not this start's.
+  if (!isTRUE(all.equal(as.numeric(start), raw[index], tolerance = 0)))
+    return(NULL)
+  hessian <- .ctBackendStoredHessian(old, raw)
+  if (is.null(hessian)) return(NULL)
+  .ctBackendResumeInverse(list(hessian = hessian[index, index, drop = FALSE]))
+}
+
 .ctJuliaUnsupported <- function(model, optimize, priors, intoverpop, gendata,
   stanmodeltext, compileArgs, forcerecompile, intoverstates = TRUE,
   optimcontrol = list(), savescores = FALSE, savesubjectmatrices = FALSE,
@@ -7405,13 +7430,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     class = c("ctJuliaModel", "ctFitModel")))
   if (smoothing) .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!",
     heldobjective(model_spec))
+  # Started at another julia fit's estimate, the first stage takes that fit's
+  # curvature as L-BFGS's first metric.
+  handed <- if (is.null(jointobjective) && inherits(inits, "ctFit") &&
+    .ctFitIsJulia(inits)) .ctJuliaInverseFromFit(inits, model_spec, npar, start)
   result <- keepknown(.ctJuliaOptimise(model_spec, start,
     optimcontrol = startcontrol, gradient = gradient, cores = cores,
     verbose = verbose, callback = optimcontrol$callback,
     objective = jointobjective, checkpoint = checkpoint,
     hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
     walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
-    coldstart = coldstart, resume = resume))
+    coldstart = coldstart, resume = resume, inverse = handed))
   optimum <- as.numeric(result$minimizer)[seq_len(npar)]
   # Its modes and Hessian were the first run's; later runs start from their
   # own (`laplace_known`), and form their own.
