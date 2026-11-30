@@ -123,6 +123,7 @@ reference:
   - ctPlotPosterior
   - ctTIpredEffects
   - ctPredictTIP
+  - ctPredictVarying
   - ctDiscretePars
   - ctDiscreteParsPlot
   - summary.ctDiscretePars

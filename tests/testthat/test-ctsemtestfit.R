@@ -7,10 +7,15 @@
 
 # Every way into Julia fails. `startable` says whether Julia counts as
 # installed: FALSE is CRAN, TRUE a machine whose session has not started.
-local_no_julia <- function(startable = FALSE, env = parent.frame()) {
+# `running` is a session without the engine: JuliaConnectoR's own, or one
+# whose engine failed to load.
+local_no_julia <- function(startable = FALSE, running = FALSE,
+    env = parent.frame()) {
   nojulia <- function(...) stop("Julia was asked for.", call. = FALSE)
-  testthat::local_mocked_bindings(.ctJuliaStartable = function(...) startable,
-    .ctJuliaSessionRunning = function(...) FALSE, .ctJuliaModule = nojulia,
+  testthat::local_mocked_bindings(
+    .ctJuliaStartable = function(...) startable || running,
+    .ctJuliaSessionRunning = function(...) running,
+    .ctJuliaEngineLoaded = function(...) FALSE, .ctJuliaModule = nojulia,
     .ctJuliaCall = nojulia, .ctJuliaEval = nojulia, .package = "ctsem",
     .env = env)
 }
@@ -38,6 +43,17 @@ test_that("with Julia installed but not started, the reports do not start it", {
   local_no_julia(startable = TRUE)
   expect_no_error(ctDiscretePars(ctsemtestfit, times = c(0, 1), nsamples = 5))
   expect_no_error(ctExtract(ctsemtestfit, nsamples = 5))
+  expect_no_error(summary(ctsemtestfit))
+})
+
+test_that("with a session running but no engine, the reports do not load it", {
+  # Windows CI: an earlier test left such a session, and ctExtract() loaded
+  # the engine only to set its ceiling, which failed without its packages.
+  local_no_julia(running = TRUE)
+  expect_no_error(ctExtract(ctsemtestfit, nsamples = 5))
+  expect_no_error(ctCalcPerDraw(ctsemtestfit, function(m) m$DRIFT[1, 1],
+    nsamples = 5))
+  expect_no_error(ctDiscretePars(ctsemtestfit, times = c(0, 1), nsamples = 5))
   expect_no_error(summary(ctsemtestfit))
 })
 

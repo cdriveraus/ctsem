@@ -358,6 +358,12 @@
   }, error = function(e) FALSE))
 }
 
+# Is the engine loaded in a live session? A session can run without it.
+.ctJuliaEngineLoaded <- function() {
+  .ctJuliaCheckSession()
+  !is.null(.ct_julia_cache$module)
+}
+
 .ctJuliaCheckAvailable <- function() {
   if (isTRUE(.ctJuliaStartable())) return(invisible(TRUE))
   # Same reasoning as .ctJuliaRequire(): ask, rather than end the session's work
@@ -5383,14 +5389,20 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # that `expr` starts takes it in place of its default (ctJuliaSetup()), and
   # gets back the ceiling it would have had once the region ends. Where Julia
   # is missing, anything in `expr` that needs the engine says so itself.
-  if (!isTRUE(.ctJuliaSessionRunning())) {
+  #
+  # The same holds for a session running without the engine: one
+  # JuliaConnectoR started for other work, or one whose engine failed to
+  # load. Setting the ceiling there loaded the engine, so a stored fit's
+  # ctExtract() on a machine with Julia but not the engine's packages failed
+  # (CI on Windows, 2026-11-27).
+  if (!.ctJuliaEngineLoaded()) {
     chunks <- suppressWarnings(as.integer(chunks)[1L])
     if (is.na(chunks) || chunks < 1L) return(expr)
     outer <- .ct_julia_cache$pending_chunks
     .ct_julia_cache$pending_chunks <- chunks
     on.exit({
       .ct_julia_cache$pending_chunks <- outer
-      if (isTRUE(.ctJuliaSessionRunning())) .ctBackendRestoreMaxChunks(
+      if (.ctJuliaEngineLoaded()) .ctBackendRestoreMaxChunks(
         if (is.null(outer)) .ct_julia_cache$default_chunks else outer)
     }, add = TRUE)
     return(expr)

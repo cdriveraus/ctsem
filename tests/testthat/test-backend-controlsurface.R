@@ -256,7 +256,12 @@ test_that("cores is refused by name on ctKalmanArray and ctSubjectPars for a jul
     "ctSubjectPars\\(cores=\\) is only available for backend='stan'")
   expect_error(ctSubjectPars(stub, cores = 4), "ctFit\\(cores=\\)")
   # Not supplying it must get past the check: the stub then fails further in,
-  # with a message that is not about cores.
+  # with a message that is not about cores. Further in is the engine, which a
+  # stub has no use for; reached, it started Julia on a CRAN-tier run wherever
+  # Julia is installed, and left the session for later tests.
+  nojulia <- function(...) stop("Julia was asked for.", call. = FALSE)
+  testthat::local_mocked_bindings(.ctJuliaModule = nojulia,
+    .ctJuliaCall = nojulia, .ctJuliaEval = nojulia, .package = "ctsem")
   for(call in list(function() ctKalmanArray(stub), function() ctSubjectPars(stub))){
     msg <- tryCatch({call(); ''}, error = function(e) conditionMessage(e))
     expect_false(grepl('cores=', msg, fixed = TRUE))
