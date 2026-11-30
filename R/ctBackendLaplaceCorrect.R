@@ -385,8 +385,9 @@
 # `ctsem_laplace_check`), as Laplace's term plus each unit's gap: on each unit
 # where Laplace's term with its O(1/n) correction has the tighter error
 # (`.ctLaplaceExpanded()`), that, whose bounds `gap_bound` sums; on the rest,
-# the draws, whose seeds `scored` give `gap_se`. Read by the check and by a
-# variational fit's log likelihood (`.ctVariationalLoglik()`).
+# the draws, jackknifed over the seeds `scored` (`.ctSeedJackknife()`), whose
+# spread over them gives `gap_se`. Read by the check and by a variational
+# fit's log likelihood (`.ctVariationalLoglik()`).
 #
 # `floor`, where given, is a lower bound on each unit's integral (a
 # variational fit's bound): a unit whose integral comes out below it by more
@@ -406,18 +407,48 @@
   expanded <- .ctLaplaceExpanded(r, length(laplace_units), scored)
   expansion <- as.numeric(r$expansion_term) + as.numeric(r$expansion_correction) -
     laplace_units
-  unit_gap <- rowMeans(checked[, scored, drop = FALSE]) - laplace_units
+  unit_gap <- .ctSeedJackknife(checked[, scored, drop = FALSE]) - laplace_units
   unit_gap[expanded] <- expansion[expanded]
   floored <- .ctLaplaceFloored(r, scored, laplace_units + unit_gap, floor, expanded)
   unit_gap[floored] <- floor[floored] - laplace_units[floored]
   drawn <- !expanded & !floored
   gaps <- colSums(checked[drawn, scored, drop = FALSE]) - sum(laplace_units[drawn])
   list(laplace_units = laplace_units,
-    gap = sum(unit_gap[!drawn]) + mean(gaps),
+    gap = sum(unit_gap),
     gap_se = stats::sd(gaps) / sqrt(length(gaps)),
     gap_bound = sum(as.numeric(r$expansion_bound)[expanded & !floored]),
     expanded = sum(expanded & !floored), expanded_units = which(expanded & !floored),
     floored = which(floored), unit_gap = unit_gap)
+}
+
+# A unit's integral from its seeds' estimates, `l` (units in rows, one column
+# a seed, each the log of its draws' mean). Each is low by about half its
+# mean's relative variance, with one sign over units, so their mean is low by
+# about half the variance of one seed's total over the seeds, however many
+# seeds there are. On the hc-wellbeing life satisfaction fits (8,446 units,
+# four seeds of 128 draws, against sixteen seeds) that was 12.5 and 8.1 nats
+# (scripts/vgq-2026-11/vcheck_jack.R). The jackknife over the seeds, `R
+# log(mean of all) - (R - 1) mean over seeds of log(mean without it)`, takes
+# off the term of order 1/R: there 0.03 and 0.00, its spread over the seeds
+# the mean's. Never above the largest seed's own estimate: where one seed holds
+# nearly all of a unit's mass the correction is past its expansion. A unit
+# with a seed not finite, or a single seed, keeps the mean.
+.ctSeedJackknife <- function(l) {
+  l <- as.matrix(l)
+  R <- ncol(l)
+  out <- rowMeans(l)
+  if (R < 2L) return(out)
+  ok <- apply(is.finite(l), 1L, all)
+  if (!any(ok)) return(out)
+  x <- l[ok, , drop = FALSE]
+  top <- apply(x, 1L, max)
+  e <- exp(x - top)
+  total <- rowSums(e)
+  pooled <- top + log(total / R)
+  loo <- top + log(pmax(total - e, 0) / (R - 1))
+  jack <- R * pooled - (R - 1) * rowMeans(loo)
+  out[ok] <- ifelse(is.finite(jack), pmin(jack, top), pooled)
+  out
 }
 
 # Which units of the check `r` (`ctsem_laplace_check`, seeds `scored`) take
