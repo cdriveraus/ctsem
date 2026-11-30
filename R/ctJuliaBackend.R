@@ -7764,7 +7764,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         .ctJuliaVariationalRekey(before, model_spec)
       }
       variationalrounds <- tilted[c("rounds", "steps", "curvature", "worst", "tilt",
-        "quadrature", "raised", "climb")]
+        "quadrature", "raised", "climb", "bent", "refused")]
     }
   }
   # The engine maximises the log posterior, so its `maximum_loglik` is the log

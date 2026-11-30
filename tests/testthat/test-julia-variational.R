@@ -319,6 +319,7 @@ test_that("a variational fit climbs on to the maximum of the log likelihood it r
     optimcontrol = list(checks = FALSE))))
   ro <- vf$variational$rounds
   expect_gte(ro$rounds, 1L)
+  expect_true(is.na(ro$refused))
   expect_lt(ro$steps[length(ro$steps)], ro$steps[1])
   expect_equal(vf$model_spec$laplace$variational$tilt, ro$tilt)
   expect_null(bf$variational$rounds)
@@ -513,6 +514,7 @@ test_that("a variational fit ends at the integral's maximum where the bound's is
     backend = "julia", intoverpop = "quadrature", cores = 2)))
   ro <- vf$variational$rounds
   expect_gte(ro$rounds, 1L)
+  expect_true(is.na(ro$refused))
   expect_lt(ro$steps[length(ro$steps)], 0.05)
   expect_lt(abs(vf$estimate$loglik - qf$estimate$loglik), 0.01)
   expect_lt(abs(vf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
