@@ -126,10 +126,13 @@ integrates the random effects of each subject (or group) with an
 approximation of their posterior that is fitted at every step. This gives
 a lower bound on the likelihood, which the fit maximises. The approximation
 is a normal distribution, with skew and bending added for subjects with up
-to three random effects. The fit then moves the estimate to the maximum of
-the likelihood with every subject's random effects integrated by
-quadrature, and reports that likelihood. The
-bound is kept in \code{loglik_lowerbound}. Without the random-effects check
+to three random effects. The fit then computes how far the estimate would
+move if every subject's random effects were integrated by quadrature, and
+moves it there only where that move is clearly larger than the
+integration's own error in it. It reports the likelihood with every
+subject's random effects integrated by quadrature at the estimate.
+\code{ctFitUncertainty(fit, intoverpop = 'quadrature')} moves the estimate
+in any case. The bound is kept in \code{loglik_lowerbound}. Without the random-effects check
 (\code{optimcontrol$checks}) the estimate maximises the bound and the bound
 is reported. Subject-level parameters and Kalman output are taken from the
 fitted approximation. Its cost grows faster than Laplace's with the number

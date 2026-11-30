@@ -105,10 +105,13 @@ test_that("on a nonlinear model the bound lies below the reported log likelihood
   expect_lt(max(abs(vf$estimate$raw - qf$estimate$raw) / qf$estimate$se), 0.2)
   expect_equal(e$loglik, qf$estimate$loglik, tolerance = 0.1)
   # The step the refined objective's slope implies from the estimate, in the
-  # bound's standard errors, after the fit's rounds: under their bar.
-  steps <- vf$variational$rounds$steps
-  expect_lt(steps[length(steps)], 0.05)
-  expect_false(is.null(vf$variational$rounds$quadrature))
+  # bound's standard errors: under the bar, or where the fit stayed at the
+  # bound's maximum, within twice the rules' error in it (0.078 here when
+  # written, the fit not climbing).
+  ro <- vf$variational$rounds
+  last <- ro$steps[length(ro$steps)]
+  expect_true(last < 0.05 || (!ro$climbed && last < 2 * ro$noise[ro$worst]))
+  expect_false(is.null(ro$quadrature))
 })
 
 test_that("a variational fit's interval check and 'checked' run", {
@@ -318,6 +321,10 @@ test_that("a variational fit climbs on to the maximum of the log likelihood it r
     backend = "julia", intoverpop = "variational", cores = 2,
     optimcontrol = list(checks = FALSE))))
   ro <- vf$variational$rounds
+  # The step on the continuation's rules is clear of their error in it, so
+  # the fit climbs.
+  expect_true(ro$climbed)
+  expect_true(all(is.finite(ro$noise)) && ro$coarse >= 0.05)
   expect_gte(ro$rounds, 1L)
   expect_true(is.na(ro$refused))
   expect_lt(ro$steps[length(ro$steps)], ro$steps[1])
@@ -668,6 +675,25 @@ test_that("a nested unit holds parameters only for the coordinates its data reac
   expect_identical(reached$parameters, c(31, 31, 31, 14))
   expect_equal(reached$value, all$value, tolerance = 1e-8)
   expect_equal(reached$gradient, all$gradient, tolerance = 1e-6)
+})
+
+# Fit-free: a variational fit stays at the bound's maximum unless some
+# parameter's step on the continuation's rules is past the bar and twice their
+# error in it (`.ctVariationalClimbs()`), as at the affect pilot's width, where
+# the step was about the rules' noise; and what it says then.
+test_that("a variational fit climbs only where the refined step is clear of its noise", {
+  climbs <- ctsem:::.ctVariationalClimbs
+  expect_true(climbs(c(0.3, 0.01), c(0.1, 0.1)))
+  expect_false(climbs(c(1.4, 0.03), c(1.3, 0.02)))
+  expect_true(climbs(c(1.4, 0.07), c(1.3, 0.02)))
+  expect_false(climbs(c(0.04, 0.01), c(0.001, 0.001)))
+  expect_false(climbs(c(0.3, 0.01), c(NaN, 0.1)))
+  expect_false(climbs(c(0.3, 0.01), numeric()))
+  said <- ctsem:::.ctVariationalShiftMessage(1.4, "drift_x", 1.3)
+  expect_match(said, "a standard error or more")
+  expect_match(said, "integration error of about 1.3", fixed = TRUE)
+  expect_match(said, "intoverpop = 'quadrature'", fixed = TRUE)
+  expect_false(grepl("integration error", ctsem:::.ctVariationalShiftMessage(0.4, "x")))
 })
 
 test_that("intoverpop = 'variational' is refused where it cannot apply", {
