@@ -162,6 +162,35 @@ test_that("the integration error's se is the slope check's where one ran", {
   expect_identical(ctsem:::.ctLaplaceIntegrationError(info)$se_from, "level")
 })
 
+# The check's integral from its seeds (`.ctLaplaceCheckIntegral()`): each
+# seed's log of its draws' mean is low by half its relative variance, so their
+# mean over seeds is low by that, summed over units; the jackknife over the
+# seeds is not. Fit-free: 20,000 units whose integral is 1, four seeds of 128
+# lognormal weights of mean 1 each.
+test_that("the check's integral takes the log's bias off over the seeds", {
+  set.seed(3)
+  n <- 20000L
+  l <- matrix(0, n, 4L)
+  for (s in 1:4) l[, s] <- log(rowMeans(matrix(exp(stats::rnorm(n * 128L) - 0.5), n)))
+  r <- list(laplace_unit = numeric(n), check_unit = l)
+  got <- ctsem:::.ctLaplaceCheckIntegral(r, rep(TRUE, 4L))
+  # The mean of the logs is about n (e - 1) / 256, 134 nats, low; here 146,
+  # where the total's standard error over the seeds is 19 and the
+  # jackknife's -15.
+  expect_lt(sum(rowMeans(l)), -100)
+  expect_lt(abs(got$gap), 2 * got$gap_se)
+  expect_equal(got$gap, sum(got$unit_gap))
+  expect_equal(got$gap_se, stats::sd(colSums(l)) / 2)
+  # One seed holding nearly all of a unit's mass: never above that seed's
+  # estimate; a seed not finite, or one seed alone, keeps the mean.
+  odd <- rbind(c(0, -10, -10, -10), c(0, NaN, -1, -1))
+  j <- ctsem:::.ctSeedJackknife(odd)
+  expect_lte(j[1], 0)
+  expect_gt(j[1], mean(odd[1, ]))
+  expect_true(is.nan(j[2]))
+  expect_equal(ctsem:::.ctSeedJackknife(l[1:3, 1, drop = FALSE]), l[1:3, 1])
+})
+
 # The refined fit's pool is as wide as the call asks (`cores`), whatever
 # width the fit itself ran at: read from `fit$optim$chunks`, a fit made at
 # three cores was refined on three slots at `cores = 16`. Stopped at the
