@@ -910,7 +910,8 @@
 }
 
 # Each unit's bound at a variational fit's estimate, from the approximations
-# the objective holds (the fit's, in the session that fitted), nothing kept;
+# the objective holds (the fit's: `.ctJuliaObjective()` restores them for a
+# stored fit in a new session), nothing kept;
 # NULL for any other fit or where the bound cannot be evaluated.
 .ctVariationalUnitBounds <- function(fit) {
   if (!.ctBackendVariational(fit$model_spec)) return(NULL)
