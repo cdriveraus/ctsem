@@ -5120,9 +5120,6 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     if (!isTRUE(layer)) {
       cached <- .ctJuliaCached(key)
       if (!is.null(cached)) return(cached)
-      # The linear term a fit's rounds set (`.ctVariationalScoreRounds()`), as
-      # a vector whatever its length.
-      if (!is.null(settings$tilt)) settings$tilt <- .ctJuliaNumericVector(settings$tilt)
       module <- .ctJuliaModule(spec$project)
       # The Laplace objective underneath, from the object handed in with the
       # bound dropped: a fit's specification does not carry the class this
@@ -7057,20 +7054,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     algo = "sha256")
 }
 
-# The objective a fit's rounds tilted, filed under the key its specification
-# now has (`after`, carrying the term) rather than the one it had (`before`),
-# so the stages after the rounds read the objective they climbed, with its
-# approximations, curvature pairs and Hessian's derivative.
-.ctJuliaVariationalRekey <- function(before, after) {
-  old <- .ctJuliaVariationalKey(before)
-  new <- .ctJuliaVariationalKey(after)
-  objective <- .ctJuliaCached(old)
-  if (is.null(objective) || identical(old, new)) return(invisible(NULL))
-  .ctJuliaCacheStore(new, objective)
-  rm(list = old, envir = .ct_julia_cache$objectives)
-  invisible(NULL)
-}
-
 # A variational fit starts every unit's approximation from the prior, also
 # where R had cached its objective from an earlier fit; a fit's later stages go
 # on from the approximations the last left.
@@ -7136,10 +7119,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "Free a parameter, or use fit = FALSE to prepare the model without ",
       "fitting it.", call. = FALSE)
   }
-  # A variational fit sets its own linear term (`.ctVariationalScoreRounds()`):
-  # one a specification brought from another fit is dropped.
-  if (!is.null(model_spec$laplace$variational$tilt))
-    model_spec$laplace$variational$tilt <- NULL
   .ctJuliaVariationalReset(model_spec)
   # A checkpoint from an earlier run of this fit is its start, and its modes
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
@@ -7772,42 +7751,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "form (estonly, certify = FALSE or intoverstates = FALSE).")
     model_spec$penalty$passes <- smoothpasses
   }
-  # A variational fit climbs on to the refined objective's maximum, every
-  # unit's effects by quadrature: that objective climbed from the certified
-  # point, a linear term set so the bound plus term is stationary at the
-  # climb's end, and a certified stage there (`.ctVariationalScoreRounds()`);
-  # the fit reports that objective's integral at its end. The term goes on the
-  # specification, so every objective built for the fit carries it. Not where
-  # every unit's integrand is Gaussian, whose bound is the integral, nor
-  # without the random-effects check, which turns the integral off.
-  variationalrounds <- NULL
-  if (.ctBackendVariational(model_spec) && certifying && !is.null(correction) &&
-      !isTRUE(model_spec$laplace$quadratic) &&
-      "randomeffects" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))) {
-    tiltcontrol <- utils::modifyList(optimcontrol, list(batch = FALSE, saem = FALSE,
-      stochastic = FALSE))
-    tiltstage <- function(from, hessian, previous) {
-      stage <- keepknown(.ctJuliaOptimise(model_spec, from,
-        optimcontrol = tiltcontrol, gradient = gradient, cores = cores,
-        verbose = verbose, callback = optimcontrol$callback,
-        hessian = hessian, hessian_at = from, checkpoint = checkpoint,
-        probed = TRUE, pairs = TRUE, resumed = TRUE))
-      correct(.ctJuliaAddRunCounts(stage, previous))
-    }
-    tilted <- .ctVariationalScoreRounds(model_spec, result, correction, tiltstage,
-      cores, tol = .ctBackendConvergeTol(optimcontrol))
-    if (!is.null(tilted)) {
-      if (tilted$rounds > 0L) {
-        result <- tilted$result
-        correction <- tilted$correction
-        before <- model_spec
-        model_spec$laplace$variational$tilt <- tilted$tilt
-        .ctJuliaVariationalRekey(before, model_spec)
-      }
-      variationalrounds <- tilted[c("rounds", "steps", "curvature", "worst", "tilt",
-        "quadrature", "raised", "climb", "bent", "refused", "coarse", "noise", "climbed")]
-    }
-  }
   # The engine maximises the log posterior, so its `maximum_loglik` is the log
   # posterior and the per-subject objectives (which carry no prior term) sum to
   # the log likelihood. Without priors the two are the same number; with them
@@ -8090,11 +8033,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       loglik_weighted = if (length(model_spec$subject_weights) &&
           length(subject_loglik) == length(model_spec$subject_weights))
         sum(model_spec$subject_weights * subject_loglik) else NULL,
-      # Without a variational fit's linear term, which the objective adds
-      # beside the prior (`.ctVariationalScoreRounds()`).
-      logposterior = as.numeric(result$maximum_loglik) -
-        if (is.null(variationalrounds)) 0 else
-          sum(variationalrounds$tilt * minimizer[seq_along(variationalrounds$tilt)]),
+      logposterior = as.numeric(result$maximum_loglik),
       subject_loglik = result$subject_loglik,
       # State-explicit fits only. `states` is the trajectory at the
       # estimate, rows by latents, and `innovations` the standard normal
@@ -8118,11 +8057,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # likelihood is discretised, which prediction and the Kalman routes read
     # too, and it would be there whether or not anything had been optimised.
     substeps = substeps,
-    # A variational fit's climbs to the refined objective's maximum
-    # (`.ctVariationalScoreRounds()`): how many, the step that objective's
-    # slope implied before each and after the last, the linear term they set,
-    # and that objective's integral at the end, which the fit reports.
-    variational = if (!is.null(variationalrounds)) list(rounds = variationalrounds),
     args = list(backend = "julia",
       optimcontrol = optimcontrol, cores = cores, priors = priors,
       intoverpop = intoverpop, intoverstates = isTRUE(intoverstates)))

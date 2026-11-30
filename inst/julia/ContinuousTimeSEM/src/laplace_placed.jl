@@ -98,7 +98,7 @@ using LinearAlgebra
 export ctsem_laplace_placed, ctsem_laplace_placed_evaluate, ctsem_laplace_placed_check,
     ctsem_laplace_placed_hessian, ctsem_laplace_placed_info,
     ctsem_laplace_placed_optimize, ctsem_laplace_placed_quadrature,
-    ctsem_laplace_placed_error, ctsem_laplace_placed_rules!, ctsem_laplace_placed_slope
+    ctsem_laplace_placed_error
 
 """
     CTSEMLaplacePlaced
@@ -1925,8 +1925,7 @@ under `bar`; and how many times their points are to double (or a product
 rule's nodes to step by two) for the whole to come under `bar`, were their
 errors to fall as `n^-0.7`, the slowest rate the lattice showed (at ten
 effects; `point_sets.jl`) -- one to five, and checked again after -- and
-whether it read every flagged unit (`complete`: none on frozen draws); and
-each coordinate's error, of which `sd` is the largest (`measure`).
+whether it read every flagged unit (`complete`: none on frozen draws).
 
 `known` holds, for units whose two gradients the caller has at `values` on
 these rules, the pair (`_placed_choose!`'s, unit => (own, other)), which are
@@ -1952,8 +1951,7 @@ function _placed_slope_check(P::CTSEMLaplacePlaced, values::AbstractVector,
     # Whether every flagged unit's error is read here: not a frozen rule's.
     complete = isempty(P.frozen) && length(units) == length(P.placed)
     metric = isempty(units) ? nothing : _placed_metric(H, n)
-    metric === nothing && return (sd=0.0, units=Int[], doublings=0, complete=false,
-        measure=zeros(length(values)))
+    metric === nothing && return (sd=0.0, units=Int[], doublings=0, complete=false)
     Cinv, se = metric.Cinv, metric.se
     theta = _laplace_extend(laplace, x)
     npar = length(theta)
@@ -1989,8 +1987,7 @@ function _placed_slope_check(P::CTSEMLaplacePlaced, values::AbstractVector,
         _placed_tick!(tick)
         return r
     end
-    ok || return (sd=NaN, units=Int[], doublings=0, complete=false,
-        measure=fill(NaN, n))
+    ok || return (sd=NaN, units=Int[], doublings=0, complete=false)
     contribution = zeros(nu, n)
     for i in 1:nu
         w = _laplace_unit_weight(laplace, units[i])
@@ -2020,7 +2017,7 @@ function _placed_slope_check(P::CTSEMLaplacePlaced, values::AbstractVector,
         need = max(need, log2(share / room) / 0.7)
     end
     return (sd=sd, units=carrying, doublings=isempty(carrying) ? 0 :
-        clamp(ceil(Int, need), 1, 5), complete=complete, measure=total)
+        clamp(ceil(Int, need), 1, 5), complete=complete)
 end
 
 """Per coordinate, the estimate's error from the units `kept` of `contribution`'s
@@ -2369,36 +2366,6 @@ function _placed_rules!(P::CTSEMLaplacePlaced, x::Vector{Float64}, H::Matrix{Flo
     steep = Int[U for U in check.units if _placed_finer(P.cont.unit_rules[U]) !== nothing]
     isempty(steep) || (raised += _placed_raise!(P, x, steep; times=check.doublings))
     return (raised=raised, slope_sd=check.complete ? check.sd : NaN)
-end
-
-"""
-    ctsem_laplace_placed_rules!(P, values, hessian; slope_bar=_PLACED_SLOPE_BAR)
-    ctsem_laplace_placed_slope(P, values, hessian; slope_bar=_PLACED_SLOPE_BAR)
-
-For a caller that moves another objective by this one's slope, as a
-variational fit's rounds move the bound (R's `.ctVariationalScoreRounds()`):
-the rules a refined fit chooses before its climb, at `values` on the curvature
-`hessian` (`_placed_rules!`; the units raised and the check's sd), and the
-slope check a climb's end makes (`_placed_slope_check`: how far the rules'
-error can move an estimate at `values`, in its standard errors, `NaN` where
-it did not read every flagged unit, and the units carrying more than
-`slope_bar`; `partial` and `measure`, the largest and each coordinate's
-over the units it did read). Read on the rules the continuation chose for the value, the
-slope the rounds climbed by was as good as those rules' gradients happened to
-be.
-"""
-ctsem_laplace_placed_rules!(P::CTSEMLaplacePlaced, values::AbstractVector,
-    hessian::AbstractMatrix; slope_bar::Real=_PLACED_SLOPE_BAR) =
-    _placed_rules!(P, collect(Float64, values), Matrix{Float64}(hessian),
-        Float64(slope_bar), NamedTuple())
-
-function ctsem_laplace_placed_slope(P::CTSEMLaplacePlaced, values::AbstractVector,
-    hessian::AbstractMatrix; slope_bar::Real=_PLACED_SLOPE_BAR)
-    x = collect(Float64, values)
-    ctsem_laplace_placed_evaluate(P, x; gradient=false)
-    check = _placed_slope_check(P, x, Matrix{Float64}(hessian); bar=Float64(slope_bar))
-    return (sd=check.complete ? check.sd : NaN, units=length(check.units),
-        complete=check.complete, partial=check.sd, measure=check.measure)
 end
 
 """
