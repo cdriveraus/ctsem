@@ -890,14 +890,35 @@
   as.numeric(r$unit_loglik)
 }
 
-# A variational fit's estimate moved to the maximum of the refined objective:
+# Whether a variational fit climbs the refined objective from the bound's
+# maximum: some parameter's step (`shift`, in standard errors) at least `bar`
+# and at least twice the rules' error in it (`noise`). Not where that error
+# could not be read.
+.ctVariationalClimbs <- function(shift, noise, bar = 0.05) {
+  length(noise) == length(shift) && length(shift) > 0L && all(is.finite(noise)) &&
+    any(abs(shift) >= pmax(bar, 2 * noise))
+}
+
+# A variational fit's estimate against the maximum of the refined objective:
 # every unit's random effects by quadrature, each unit's rule placed at its
 # mode and curvature at every evaluation (`ctsem_laplace_placed`, the refined
 # fit's objective), built once at the variational estimate with every unit on
-# its rule, and its rules then chosen for the estimate's slope, as a refined
-# fit chooses them before its climb (`ctsem_laplace_placed_rules!`). Where the
-# step that objective's slope implies on the bound's Hessian is `bar` standard
-# errors or more, the refined objective is climbed from the certified point
+# the continuation's rule, which meets the value's targets. One value and
+# gradient there gives the step that objective's slope implies on the bound's
+# Hessian (`coarse`). By default the estimate stays at the bound's maximum
+# (Charles, 2026-11-30): only where some parameter's step is `bar` standard
+# errors or more and twice the rules' own error in it or more (the slope
+# check's measure, `ctsem_laplace_placed_slope`; `noise`) are the rules
+# chosen for the slope, as a refined fit chooses them before its climb
+# (`ctsem_laplace_placed_rules!`), and the refined objective climbed; else
+# the fit keeps the bound's estimate and reports that step. On the affect
+# pilot's fit L (830 parameters, 1,324 units) three independent sets of shifts
+# of the continuation's rules put the largest step at 1.4, 3.7 and 1.7 se, an
+# sd of 1.1-1.4 se on the parameters that moved most, and the rules chosen for
+# the slope (2.5 hours at 12 threads) at 2.5, inside that spread: a climb there
+# follows the rules' noise (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md,
+# parts 16 and 19). Where it climbs, the refined objective is climbed from the
+# certified point
 # (L-BFGS, its metric the bound's covariance), the bound's slope at the
 # climb's end, taken back, becomes a linear term the variational objective
 # carries (`ctsem_variational_tilt!`), so that bound plus term is stationary
@@ -921,7 +942,10 @@
 #
 # Returns NULL where the refined objective could not be built, else the
 # climbs taken, the last stage's `result` and `correction` where any was, the
-# term, the step before and after each climb, along each climb's move the
+# term, the step on the continuation's rules and the rules' error in it by
+# parameter (`coarse`, `noise`, NULL where the step was under `bar`), whether
+# the fit climbed (`climbed`), the step before and after each climb (the
+# coarse step alone where it did not), along each climb's move the
 # ratio of the refined objective's change in slope to the bound's prediction
 # (`curvature`: one where the bound's Hessian, which gives the fit's standard
 # errors, models the refined objective there), the units whose rules the
@@ -956,13 +980,23 @@
     module$ctsem_laplace_placed(cont)
   }, error = function(e) NULL)
   if (is.null(placed)) return(NULL)
-  chosen <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores, .ctJuliaCall(
-    "ContinuousTimeSEM.ctsem_laplace_placed_rules!", placed, .ctJuliaNumericVector(x),
-    hessian))), error = function(e) NULL)
   at <- function(x) {
     r <- .ctJuliaGet(.ctBackendWithMaxChunks(cores, module$ctsem_laplace_placed_evaluate(
       placed, .ctJuliaNumericVector(x), gradient = TRUE)))
     list(value = as.numeric(r$value), slope = as.numeric(r$gradient)[seq_len(npar)])
+  }
+  # The directions the curvature trusts, in their widths: the step a slope
+  # implies is `project %*% slope / width`.
+  frame <- function(hessian) {
+    basis <- .ctLaplaceContinueBasis(hessian)
+    if (is.null(basis)) return(NULL)
+    B <- basis$basis
+    width <- sqrt(rowSums(B^2))
+    held <- !is.finite(width) | width <= 1e-8 * max(width[is.finite(width)], 0)
+    width[held] <- 1
+    project <- B %*% t(B)
+    project[held, ] <- 0
+    list(width = width, held = held, project = project)
   }
   tilt <- rep(0, npar)
   steps <- numeric()
@@ -973,15 +1007,39 @@
   before <- NULL
   bent <- integer()
   refused <- NA_character_
-  repeat {
-    basis <- .ctLaplaceContinueBasis(hessian)
-    if (is.null(basis)) break
-    B <- basis$basis
-    width <- sqrt(rowSums(B^2))
-    held <- !is.finite(width) | width <= 1e-8 * max(width[is.finite(width)], 0)
-    width[held] <- 1
-    project <- B %*% t(B)
-    project[held, ] <- 0
+  coarse <- NULL
+  noise <- NULL
+  coarse_sd <- NA_real_
+  climbed <- FALSE
+  chosen <- NULL
+  f0 <- frame(hessian)
+  first <- if (!is.null(f0)) tryCatch(at(x), error = function(e) NULL)
+  if (!is.null(first) && all(is.finite(first$slope))) {
+    shift0 <- as.numeric(f0$project %*% first$slope) / f0$width
+    coarse <- max(abs(shift0))
+    steps <- coarse
+    worst <- which.max(abs(shift0))
+    if (coarse >= bar) {
+      check <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores, .ctJuliaCall(
+        "ContinuousTimeSEM.ctsem_laplace_placed_slope", placed, .ctJuliaNumericVector(x),
+        hessian))), error = function(e) NULL)
+      noise <- as.numeric(check$measure)
+      coarse_sd <- as.numeric(.ctJuliaOr(check$sd, NA_real_))
+      climbed <- .ctVariationalClimbs(shift0, noise, bar)
+    }
+  }
+  if (climbed) {
+    steps <- numeric()
+    chosen <- tryCatch(.ctJuliaGet(.ctBackendWithMaxChunks(cores, .ctJuliaCall(
+      "ContinuousTimeSEM.ctsem_laplace_placed_rules!", placed, .ctJuliaNumericVector(x),
+      hessian))), error = function(e) NULL)
+  }
+  while (climbed) {
+    f <- frame(hessian)
+    if (is.null(f)) break
+    width <- f$width
+    held <- f$held
+    project <- f$project
     here <- tryCatch(at(x), error = function(e) list(value = NA_real_, slope = NA_real_))
     slope <- here$slope
     if (!all(is.finite(slope))) break
@@ -1084,8 +1142,10 @@
   if (taken == 0L) settilt(rep(0, npar))
   # How far the rules' error can move the estimate, in its standard errors, as
   # a refined fit's slope check states it at its end; at the start's point the
-  # choice's own check.
-  slope_sd <- if (taken == 0L) as.numeric(chosen$slope_sd) else
+  # choice's own check, or the continuation's rules' where it did not climb.
+  slope_sd <- if (taken == 0L) {
+    if (climbed) as.numeric(.ctJuliaOr(chosen$slope_sd, NA_real_)) else coarse_sd
+  } else
     tryCatch(as.numeric(.ctJuliaGet(.ctBackendWithMaxChunks(cores, .ctJuliaCall(
       "ContinuousTimeSEM.ctsem_laplace_placed_slope", placed, .ctJuliaNumericVector(x),
       hessian)))$sd), error = function(e) NA_real_)
@@ -1101,7 +1161,7 @@
     correction = if (taken > 0L) correction, tilt = if (taken > 0L) tilt,
     steps = steps, curvature = curvature, worst = worst, quadrature = quadrature,
     raised = as.integer(.ctJuliaOr(chosen$raised, NA_integer_)), climb = climb,
-    bent = bent, refused = refused)
+    bent = bent, refused = refused, coarse = coarse, noise = noise, climbed = climbed)
 }
 
 # A variational fit's log likelihood (`intoverpop = 'variational'`): the
@@ -1141,10 +1201,16 @@
       fit$estimate$subject_loglik <- quadrature$subjects
     fit$estimate$loglik_method <- "variational"
     last <- rounds$steps[length(rounds$steps)]
+    # Where the fit stayed at the bound's maximum, the rules' own error in the
+    # step along its largest coordinate; a step within twice it is said, not
+    # warned of.
+    noise <- if (!isTRUE(rounds$climbed) && length(rounds$noise) >= rounds$worst)
+      rounds$noise[rounds$worst] else NA_real_
     if (isTRUE(last >= .ctLaplaceContinueDefaults$material)) {
       said <- .ctVariationalShiftMessage(last, .ctBackendRawParameterNames(fit,
-        length(fit$estimate$raw))[rounds$worst])
-      if (!quiet) if (last >= 1) warning(said, call. = FALSE) else message(said)
+        length(fit$estimate$raw))[rounds$worst], noise)
+      past <- !is.finite(noise) || last >= 2 * noise
+      if (!quiet) if (last >= 1 && past) warning(said, call. = FALSE) else message(said)
     }
     return(fit)
   }
@@ -1206,14 +1272,17 @@
 
 # What a variational fit the check flagged says: how far correcting the
 # bound's error would move the estimates, by the same step and the same rule
-# for message or warning as a Laplace fit's (`.ctLaplaceShiftMessage()`), and
-# the call that gives intervals to report.
-.ctVariationalShiftMessage <- function(shift, worst) {
+# for message or warning as a Laplace fit's (`.ctLaplaceShiftMessage()`), the
+# integration error in that step where it was measured (`noise`), and the
+# calls that refine the estimate and give intervals to report.
+.ctVariationalShiftMessage <- function(shift, worst, noise = NA_real_) {
   paste0("Correcting for the variational approximation's error would move some ",
     "estimates by ", if (shift < 1) paste0("about ", format(shift, digits = 2),
-      " standard errors") else "a standard error or more", " (most: ", worst,
-    "). ctFitUncertainty(fit, 'sample', intoverpop = 'none') gives intervals ",
-    "to report.")
+      " standard errors") else "a standard error or more", " (most: ", worst, ")",
+    if (is.finite(noise)) paste0(", with an integration error of about ",
+      format(noise, digits = 2), " standard errors in that move"),
+    ". ctFitUncertainty(fit, intoverpop = 'quadrature') refines the estimate, and ",
+    "ctFitUncertainty(fit, 'sample', intoverpop = 'none') gives intervals to report.")
 }
 
 # A variational fit as the Laplace fit its refinement starts from
