@@ -1700,7 +1700,7 @@ test_that("a fold's predictions from earlier rows integrate the starts as its te
   handle <- function(s) structure(s, class = c("ctJuliaModel", "ctFitModel"))
   value <- ctsem:::.ctBackendJuliaValue
   set.seed(41)
-  check <- function(ind, tol_y, tol_p) {
+  check <- function(ind, tol_y, tol_p, tol_pm) {
     spec <- .pu_spec(d, .pu_fold_model(ind))
     expect_true(isTRUE(spec$laplace$hybrid$fold))
     module <- ctsem:::.ctJuliaModule(spec$project)
@@ -1726,13 +1726,17 @@ test_that("a fold's predictions from earlier rows integrate the starts as its te
     pm <- (matrix(mx$pitupper, ncol = 2) - matrix(mx$pitlower, ncol = 2))[ob, 2]
     pl <- ifelse(obs[ob, 2] > 0.5, y[ob, 2], 1 - y[ob, 2])
     expect_lt(max(abs(pl - pm)), tol_p)
+    expect_lt(mean(abs(pl - pm)), tol_pm)
   }
   # With no coordinate there is nothing for the delta method to carry: both
   # are one pass of the filter with the starts integrated.
-  check(c("t0m1", "t0m2"), 1e-8, 1e-5)
+  check(c("t0m1", "t0m2"), 1e-8, 1e-5, 1e-6)
   # The intercepts as coordinates: Laplace and the delta method against the
-  # integral (0.018 and 0.029 when written).
-  check(c("t0m1", "t0m2", "cint1", "cint2"), 0.05, 0.06)
+  # integral. The binary item's probability takes the effects' uncertainty on
+  # its linear predictor (laplace_sequential.jl, _laplace_sequential_response!);
+  # added after the response map, its probabilities were 0.014 from the
+  # integral on average, 0.004 when written.
+  check(c("t0m1", "t0m2", "cint1", "cint2"), 0.05, 0.03, 0.008)
   # A variational fit's rows take the starts the same way.
   quiet <- function(x) suppressWarnings(suppressMessages(x))
   vf <- quiet(ctFit(d, .pu_fold_model(), backend = "julia", intoverpop = "variational",
