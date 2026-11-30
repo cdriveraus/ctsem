@@ -38,10 +38,10 @@ while the engine compiles.
   `ctFitUncertainty(fit, 'sample')` samples the full posterior instead.
 - `intoverpop = 'variational'` (experimental) integrates the random effects
   with an approximation to each subject's posterior that is fitted during the
-  optimisation, then moves the estimate to the maximum of the likelihood with
-  the random effects integrated by quadrature, as `intoverpop = 'quadrature'`
-  estimates it. It suits subjects with a few random effects each, and its
-  cost grows quickly with more.
+  optimisation. Like a Laplace fit, it is checked afterwards, and
+  `ctFitUncertainty(fit, intoverpop = 'quadrature')` refines it. It suits
+  subjects with a few random effects each, and its cost grows quickly with
+  more.
 - Random effects can be at multiple nested levels, such as people within
   couples: `id = c('person', 'couple')`, with each parameter's `indvarying`
   naming the levels it varies at. See the
