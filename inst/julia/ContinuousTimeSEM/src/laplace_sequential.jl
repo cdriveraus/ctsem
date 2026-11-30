@@ -11,7 +11,9 @@
 # deviations its filter integrates (`CTSEMHybrid`) at their conditional
 # posterior given the same rows. The mean is the filter's at the mode, and
 # the uncertainty of the effects is added to the filter's own by the delta
-# method, the Jacobian taken by one dual pass seeded in the effects. Each row's
+# method, the Jacobian taken by one dual pass seeded in the effects -- for a
+# non-Gaussian item on its linear predictor, before the response map
+# (`_laplace_sequential_response!`). Each row's
 # log predictive density is the difference of the subject's Laplace terms with
 # and without it, so a subject's rows sum to its term in the objective.
 #
@@ -355,7 +357,7 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
             b = B[p, k]
             iszero(b) || (x[lv.re_index[p]] += b * zd[d + ci])
         end
-        trace = CTSEMKalmanTrace(S, c.n, c.m, tt, 1, c.nall)
+        trace = _kalman_want_linear!(CTSEMKalmanTrace(S, c.n, c.m, tt, 1, c.nall))
         trace.offset = 0
         trace.current_subject = 1
         _laplace_sequential_pass!(trace, laplace, theta, c.i, x,
@@ -421,7 +423,7 @@ function _laplace_sequential_filtered!(out, laplace::CTSEMLaplaceObjective, U::I
                     iszero(b) || (x[lv.re_index[p]] += b * zc)
                 end
             end
-            trace = CTSEMKalmanTrace(S, n, m, T, 1, length(sp.mutables))
+            trace = _kalman_want_linear!(CTSEMKalmanTrace(S, n, m, T, 1, length(sp.mutables)))
             trace.offset = 0
             trace.current_subject = 1
             _laplace_sequential_pass!(trace, laplace, theta, i, x,
@@ -587,6 +589,54 @@ function _laplace_sequential_record!(out, k::Integer, row::Integer, traces::Vect
             end
             covs[k, row, a, bb] = acc
         end
+    end
+    _laplace_sequential_response!(out, k, row, traces, W, r, Sigma, D, centre)
+    return nothing
+end
+
+"""
+Each non-Gaussian observation's response-scale mean and variance, with the
+effects' uncertainty added on its linear predictor, where they enter (an item
+intercept affinely), and mapped as the filter maps it (`_response_moments`):
+the predictor `N(eta + J centre, s2 + J Sigma J')`, `s2` the filter's own
+variance. Added on the response scale instead, by the delta method above, its
+slope vanishes where the map is flat -- an item at its floor, a binary item
+near certainty -- so effects that could move the person off it added nothing,
+and an answer off the floor read as 20 to 80 predictive sds out. Covariances
+with the other items are zero, as the filter reports them
+(`_kalman_store_response!`).
+"""
+function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Vector,
+    W::Integer, r::Integer, Sigma::AbstractMatrix, D::Integer, centre)
+    trace = traces[1]
+    trace.linearwanted || return nothing
+    p = size(trace.ylin, 3)
+    J = zeros(Float64, D)
+    @inbounds for a in 1:p
+        mean = ForwardDiff.value(trace.ylin[k, r, a])
+        isnan(mean) && continue
+        for b in 1:D
+            pass, lane = _laplace_sequential_lane(b, W)
+            J[b] = ForwardDiff.partials(traces[pass].ylin[k, r, a])[lane]
+        end
+        if centre !== nothing
+            for b in 1:D
+                mean += J[b] * centre[b]
+            end
+        end
+        v = ForwardDiff.value(trace.ylinvar[k, r, a])
+        for b in 1:D, c in 1:D
+            s = Sigma[c, b]
+            iszero(s) || (v += J[c] * s * J[b])
+        end
+        value, variance = _response_moments(mean, v, trace.ykind[a],
+            trace.yextras[k, r, a])
+        for bb in 1:p
+            out.ycov[k, row, a, bb] = 0.0
+            out.ycov[k, row, bb, a] = 0.0
+        end
+        out.y[k, row, a] = value
+        out.ycov[k, row, a, a] = variance
     end
     return nothing
 end

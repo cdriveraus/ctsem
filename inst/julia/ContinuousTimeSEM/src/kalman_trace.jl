@@ -92,6 +92,16 @@ mutable struct CTSEMKalmanTrace{T}
     pitwanted::Bool
     pitlower::Matrix{Float64}
     pitupper::Matrix{Float64}
+    # Each non-Gaussian observation's linear predictor, its variance and its
+    # extras (`thresholds`), before the response map, for every pass: the
+    # sequential predictive adds the effects' uncertainty to that variance and
+    # maps again (`_laplace_sequential_record!`). Filled only when
+    # `linearwanted` (`_kalman_want_linear!`).
+    linearwanted::Bool
+    ylin::Array{T,3}
+    ylinvar::Array{T,3}
+    yextras::Array{Vector{Float64},3}
+    ykind::Vector{Int}
 end
 
 function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
@@ -104,7 +114,20 @@ function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
         [zeros(T, nmanifest, nlatent) for _ in 1:nrows], zeros(Int, nrows),
         [zeros(T, nall) for _ in 1:nsubjects], [zeros(T, nlatent) for _ in 1:nsubjects],
         zeros(T, nall), zeros(T, nmanifest, nmanifest), 0, 0,
-        false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest))
+        false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest),
+        false, zeros(T, 0, 0, 0), zeros(T, 0, 0, 0),
+        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest))
+end
+
+"""Have `trace` keep each non-Gaussian observation's linear predictor, its
+variance and its extras before the response map (`_kalman_store_response!`)."""
+function _kalman_want_linear!(trace::CTSEMKalmanTrace{T}) where {T}
+    trace.linearwanted = true
+    dims = (3, trace.nrows, trace.nmanifest)
+    trace.ylin = fill(T(NaN), dims)
+    trace.ylinvar = fill(T(NaN), dims)
+    trace.yextras = [Float64[] for _ in 1:3, _ in 1:trace.nrows, _ in 1:trace.nmanifest]
+    return trace
 end
 
 # No-ops for the trace types that do not want these, so the primal and adjoint
@@ -339,6 +362,12 @@ function _kalman_store_response_rows!(trace::CTSEMKalmanTrace, kind::Int, row::I
             s2 += pars.Jy[i, a] * inner
         end
         τ = _ordinal_thresholds!(ws, pars, i)
+        if trace.linearwanted
+            trace.ylin[kind, row, i] = ηbar
+            trace.ylinvar[kind, row, i] = s2
+            trace.yextras[kind, row, i] = Float64[_primal(v) for v in τ]
+            trace.ykind[i] = Int(types[i])
+        end
         value, variance = _response_moments(promote(ηbar, s2)..., Int(types[i]),
             τ)
         trace.y[kind, row, i] = value
