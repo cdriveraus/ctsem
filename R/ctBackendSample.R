@@ -1147,7 +1147,8 @@
 # The fit with the check `uncertainty = 'checked'` makes
 # (`.ctOptimNormalCheck()`) where it has a Hessian and no check: the placement
 # of `ctFit(optimize = FALSE)`, which forms only the Hessian, and a fit made
-# with another method. The marginal sampler starts from the posterior the check
+# with another method. Also where the fit's check named directions and made
+# no centre, as `'hessian'`'s does not: DAIS below starts there. The marginal sampler starts from the posterior the check
 # expects (`.ctBackendSampleMetric()`), which the Hessian alone is not. The check
 # costs a few hundred gradients, a small share of a sampler's thousands. On a
 # 75-parameter time series (one subject, six coupled processes) the check took
@@ -1187,7 +1188,9 @@
   }
   previous <- .ctBackendSetMaxChunks(cores)
   on.exit(.ctBackendRestoreMaxChunks(previous), add = TRUE)
-  if (is.null(u$details$normalcheck)) {
+  made <- u$details$normalcheck
+  if (is.null(made) || (is.matrix(made$directions) && ncol(made$directions) > 0L &&
+      is.null(made$centre))) {
     checked <- tryCatch(ctOptimComputeUncertainty(est = as.numeric(fit$estimate$raw),
       standata = .ctBackendDataShape(fit), sm = NULL, lpgFunc = .ctBackendLpgFunc(fit),
       uncertainty = "checked", finishsamples = 2L, cores = cores, matsetup = NA,

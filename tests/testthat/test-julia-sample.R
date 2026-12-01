@@ -1140,6 +1140,9 @@ test_that("the marginal sampler starts from the normal check, made where the fit
   skip_without_julia()
   fit <- .sample_fixture()
   expect_false(is.null(fit$uncertainty$details$normalcheck))
+  # A default fit's check measures no centre, which 'hessian' does not read.
+  expect_null(fit$uncertainty$details$normalcheck$centre)
+  fit$uncertainty$details$normalcheck$centre <- as.numeric(fit$estimate$raw)
   # A fit that has its check keeps it, gaining only DAIS's normal where the
   # check named directions and the fit has no posterior covariance of its own;
   # one without gets 'checked''s; one whose climb took a jump in keeps its
@@ -1149,17 +1152,27 @@ test_that("the marginal sampler starts from the normal check, made where the fit
     fit$uncertainty$details$normalcheck)
   added <- setdiff(names(kept$uncertainty$details), names(fit$uncertainty$details))
   expect_true(all(added %in% "dais"))
-  # A default fit carries the curvature's normal and the check beside it, and
-  # where the check names a direction DAIS is made for the metric, as
-  # 'checked' would have made it.
+  # A check that names a direction and has a centre is kept, and DAIS is
+  # made for the metric from that centre, as 'checked' would have made it.
   named <- fit
   named$uncertainty$details[c("importance_sampling", "dais")] <- NULL
   named$uncertainty$details$normalcheck$directions <-
     diag(length(fit$estimate$raw))[, 1L, drop = FALSE]
   named$uncertainty$details$normalcheck$widths <- 1.5
+  named$uncertainty$details$normalcheck$centre <- as.numeric(fit$estimate$raw)
   set.seed(2)
   daised <- ctsem:::.ctBackendSampleCheck(named)
+  expect_identical(daised$uncertainty$details$normalcheck,
+    named$uncertainty$details$normalcheck)
   expect_identical(ctsem:::.ctBackendMetricSource(daised), "dais")
+  # A default fit's check measures no centre; where it names a direction,
+  # which DAIS would start from the centre, the check is made again with one.
+  centreless <- named
+  centreless$uncertainty$details$normalcheck$centre <- NULL
+  set.seed(3)
+  remade <- ctsem:::.ctBackendSampleCheck(centreless)$uncertainty$details$normalcheck
+  expect_length(remade$centre, length(fit$estimate$raw))
+  expect_gt(remade$centredraws, 0)
   bare <- fit
   bare$uncertainty$details$normalcheck <- NULL
   set.seed(1)

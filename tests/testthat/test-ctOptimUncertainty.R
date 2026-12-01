@@ -193,6 +193,18 @@ test_that("checked leaves the normal of a Gaussian posterior alone", {
     lpg = lpg)
   expect_identical(drawn$draws, 'normal')
   expect_equal(dim(drawn$samples), c(50L, 6L))
+  # Without the centre, as 'hessian' makes the check, it stops at its draws:
+  # one gradient a draw and no reflections.
+  calls <- 0L
+  gradients <- function(X) {
+    calls <<- calls + nrow(X)
+    list(value = -0.5 * rowSums((X %*% P) * X), gradient = -X %*% P)
+  }
+  set.seed(4)
+  bare <- ctsem:::.ctOptimNormalCheck(gradients, rep(0, 6), S, centre = FALSE)
+  expect_null(bare$centre)
+  expect_equal(ncol(bare$directions), 0L)
+  expect_identical(calls, as.integer(bare$draws))
 })
 
 test_that("a proposal covariance that is not finite leaves the Hessian's normal, not a stopped fit", {

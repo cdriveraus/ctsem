@@ -2114,16 +2114,22 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
 # a ring and of a crescent, the two of a skewed variance's funnel, and exactly
 # the five of a five-dimensional shell mixed into thirty parameters.
 #
-# The same draws say where the posterior's mean is (`centre`), which is not
-# the mode wherever the posterior is skewed, however well the normal's widths
-# fit; see `.ctNormalCentre()`. The normal's draws are placed there.
+# With `centre`, the same draws, each with its reflection through the
+# estimate, say where the posterior's mean is (`centre`), which is not the
+# mode wherever the posterior is skewed, however well the normal's widths
+# fit; see `.ctNormalCentre()`. `'checked'` places its normal there. The
+# reflections double the check's gradients and name no direction, so
+# `'hessian'`, which reports the curvature's normal, goes without them: on a
+# refined fit of the hc-wellbeing life satisfaction model they were 4.8 of
+# its 15.8 hours. A marginal sample call that starts DAIS from the centre
+# makes the check again where the fit's has none (`.ctBackendSampleCheck()`).
 #
 # `progress` is a sink (`.ctBackendProgressSink()`): each batch is a gradient a
 # draw, and on a large Laplace fit, where no run anchors the units' modes, the
 # check took hours with nothing on the line (the affect pilot, 2026-11-03).
 .ctOptimNormalCheck <- function(gradients, est, cov, batch = 8L,
   maxdraws = NULL, coverage = c(0.90, 0.99), centrepairs = 32L,
-  progress = NULL) {
+  centre = TRUE, progress = NULL) {
   A <- .ctCovRoot(cov)
   if (is.null(maxdraws)) maxdraws <- as.integer(min(256, max(64, 2 * ncol(A))))
   started <- proc.time()[["elapsed"]]
@@ -2150,7 +2156,8 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
   }
   record <- list(draws = drawn, unusable = unusable, bars = bars,
     directions = matrix(0, length(est), 0L), slope = numeric(), shape = numeric(),
-    widths = numeric(), parameters = integer(), centre = as.numeric(est))
+    widths = numeric(), parameters = integer())
+  if (centre) record$centre <- as.numeric(est)
   if (is.null(found)) return(record)
   flagged <- found$flagged
   Vs <- found$v[, flagged, drop = FALSE]
@@ -2159,6 +2166,13 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
   # precision the centre's step divides by there. A slope of one or more
   # measured no width, and keeps the normal's.
   widths <- ifelse(found$slope[flagged] < 1, 1 / (1 - found$slope[flagged]), 1)
+  record$directions <- A %*% found$v[, flagged, drop = FALSE]
+  # Whose intervals the normal misstates, positionally.
+  record$parameters <- found$parameters
+  record$slope <- found$slope[flagged]
+  record$shape <- found$shape[flagged]
+  record$widths <- widths
+  if (!centre) return(record)
   # The centre's pairs: every draw reflected, and fresh pairs beside them up
   # to `centrepairs`. The step they give is a shift spread thin over many
   # coordinates wherever a covariance is estimated: a population covariance
@@ -2254,12 +2268,6 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
     record$spread <- list(directions = D, widths = spread$widths,
       cov = cov + D %*% (t(D) * (spread$widths - 1)))
   }
-  record$directions <- A %*% found$v[, flagged, drop = FALSE]
-  # Whose intervals the normal misstates, positionally.
-  record$parameters <- found$parameters
-  record$slope <- found$slope[flagged]
-  record$shape <- found$shape[flagged]
-  record$widths <- widths
   record
 }
 
@@ -2725,8 +2733,8 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
     # Where this normal misstates the posterior, from gradients at draws from
     # it; `.ctOptimDrawSamples()` importance samples those directions. See
     # `.ctOptimNormalCheck()`.
-    # `'hessian'` with `control$check` makes the same check and only records
-    # it: the curvature's normal is reported as it is, and the check says
+    # `'hessian'` with `control$check` makes the same check without the
+    # centre's pairs, which it would not read, and only records it: the curvature's normal is reported as it is, and the check says
     # whether the posterior departs from it (a fit's development default,
     # `ctFit()`).
     # It runs after the optimisation, so whatever stops it must not stop the
@@ -2741,7 +2749,8 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
       on.exit(rough(), add = TRUE)
       method_details$normalcheck <- tryCatch(.ctOptimNormalCheck(.ctJuliaOr(
         .ctImisGradient(lpgFunc, est), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
-        est, cov, progress = .ctBackendProgressSink(verbose)),
+        est, cov, centre = uncertainty == 'checked',
+        progress = .ctBackendProgressSink(verbose)),
         error = function(e) {
           warning("The interval check could not be made (", conditionMessage(e),
             "); intervals are from the curvature at the estimate.", call. = FALSE)
