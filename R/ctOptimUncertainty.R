@@ -2173,7 +2173,10 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
   Zf <- matrix(stats::rnorm(fresh * ncol(A)), fresh, ncol(A))
   Zp <- rbind(Z, Zf)
   side <- rbind(Zf, -Zp)
-  say(sprintf("%d draws", drawn + nrow(side)))
+  # One call, which a coreset density judges by its size, so the line says
+  # what it waits for: read as "256 draws", it stood 4.8 hours on a refined
+  # fit of 8,425 units after the draws had taken as long.
+  say(sprintf("%d draws, %d more for the centre", drawn, nrow(side)))
   out <- gradients(sweep(side %*% t(A), 2, est, "+"))
   Rs <- as.matrix(out$gradient) %*% A + side
   ok <- is.finite(out$value) & out$value > -1e99 & rowSums(!is.finite(Rs)) == 0
@@ -2212,6 +2215,8 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
     sel <- utils::head(which(usable), 8L)
     Zs <- Zp[sel, , drop = FALSE]
     at <- function(Zs) sweep(sweep(Zs, 2, step, "+") %*% t(A), 2, est, "+")
+    say(sprintf("%d draws, %d more at the moved centre", drawn + nrow(side),
+      2L * nrow(Zs)))
     op <- gradients(at(Zs))
     om <- gradients(at(-Zs))
     Rpa <- as.matrix(op$gradient) %*% A + Zs
