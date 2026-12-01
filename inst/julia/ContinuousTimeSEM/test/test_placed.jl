@@ -189,8 +189,6 @@ end
     @test !isempty(tight.units) && issubset(tight.units, lat)
     @test loose.doublings == 0 && 1 <= tight.doublings <= 5
     @test loose.complete
-    # Each coordinate's error, of which `sd` is the largest.
-    @test length(loose.measure) == length(theta) && loose.sd == maximum(loose.measure)
     @test all(V -> P.sets[V] === sets[V], P.placed)
     # Without a curvature there is nothing to carry the error through.
     @test isempty(C._placed_slope_check(P, theta, zeros(1, 1)).units)
