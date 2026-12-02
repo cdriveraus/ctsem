@@ -739,8 +739,7 @@ test_that("summary reports transformed values, not the raw parameters", {
   expect_true(all(popmeans[c("diff", "mvar", "t0v"), "mean"] > 0))
   expect_false(isTRUE(all.equal(as.numeric(popmeans[, "mean"]), fit$estimate$raw)))
   # And it is the value the engine actually put in the matrix.
-  expect_equal(popmeans["drift", "mean"],
-    round(ctBackendParMatrices(fit)$DRIFT[1, 1], 3))
+  expect_equal(popmeans["drift", "mean"], ctBackendParMatrices(fit)$DRIFT[1, 1])
 })
 
 test_that("ctSummaryMatrices and ctDiscretePars work on backend fits", {

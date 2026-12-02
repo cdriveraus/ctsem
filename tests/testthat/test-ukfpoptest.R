@@ -143,7 +143,10 @@ skip_on_32bit()
     dtf2=ctFit(datalong = dat,model= dtm2,optimize = TRUE, backend = 'stan')
     s2=summary(dtf2,parmatrices = F,priorcheck = F,residualcov = F)
     
-    test_isclose(s1$loglik,s2$loglik,tol=1e-3)
+    # Two optimisations of one model: 0.0016 apart here, which passed a
+    # tolerance of 1e-3 only while summary() rounded log likelihoods to three
+    # decimals.
+    test_isclose(s1$loglik,s2$loglik,tol=1e-2)
     test_isclose(sort(dtf2$stanfit$rawest),sort(dtf$stanfit$rawest),tol=1e-3) #sorting is an ugly hack! could improve...
     
   })
