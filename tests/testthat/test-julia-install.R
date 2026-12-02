@@ -85,15 +85,31 @@ test_that("a JuliaConnectoR older than the backend runs on is not usable", {
     fixed = TRUE)
 })
 
+# A download for whatever platform runs the test, so the consent paths are
+# reached where ctsem has none (Windows arm64). Nothing is fetched from it.
+local_fake_archive <- function(env = parent.frame()) {
+  testthat::local_mocked_bindings(.ctJuliaArchive = function(...) list(
+    url = "https://example.invalid/julia.tar.gz", ext = "tar.gz", mb = 1,
+    sha256 = NA_character_), .env = env)
+}
+
 test_that("nothing is installed in a session with nobody to ask", {
   skip_if(interactive())
   withr::local_envvar(CTSEM_JULIA_AGREE = "")
+  local_fake_archive()
   # The default is refusal, which is what keeps R CMD check -- and CRAN's own
   # runs -- from reaching the network.
   expect_false(ctsem:::.ctJuliaAgreed(NULL, "prompt"))
   expect_true(ctsem:::.ctJuliaAgreed(TRUE, "prompt"))
   expect_false(ctsem:::.ctJuliaAgreed(FALSE, "prompt"))
   expect_null(ctsem:::.ctJuliaInstallJulia(agree = FALSE))
+})
+
+test_that("a platform with no Julia download says where to get one, before asking", {
+  testthat::local_mocked_bindings(.ctJuliaArchive = function(...) NULL)
+  # agree = FALSE, so a mock that failed to apply cannot start a download.
+  expect_error(ctsem:::.ctJuliaInstallJulia(agree = FALSE),
+    "no Julia download for this platform")
 })
 
 test_that("consent can be given in advance by environment variable", {
@@ -128,6 +144,7 @@ test_that("declining leaves an error that says how to proceed", {
   skip_if(interactive())
   skip_if_not_installed("JuliaConnectoR")
   withr::local_envvar(CTSEM_JULIA_AGREE = "no")
+  local_fake_archive()
   expect_error(ctJuliaInstall(force = TRUE), "needs a Julia installation")
   expect_error(ctJuliaInstall(force = TRUE), "ctJuliaInstall\\(agree = TRUE\\)")
 })
