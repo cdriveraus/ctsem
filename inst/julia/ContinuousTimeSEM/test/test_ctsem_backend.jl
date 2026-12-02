@@ -843,6 +843,34 @@ end
     warm, wpoints = path(2.0; pairs=free.memory)
     warm0, w0points = path(0.0; pairs=free.memory)
     @test wpoints == w0points
+    # A run handed an inverse takes its first step on it. Where that step is
+    # taken whole, nothing is held: with the cap or without, the same path.
+    # Where its full length is refused -- here the identity, the wrong shape
+    # for curvatures from 0.01 to 100, and a target closer than the first
+    # step's unit length -- the run is held from its second step.
+    function hpath(growth, inverse, goal)
+        last = Ref(zeros(8))
+        points = Vector{Vector{Float64}}()
+        fg! = function (F, G, x)
+            G === nothing || (last[] = copy(x); G .= a .* (x .- goal))
+            F === nothing ? nothing : 0.5 * sum(a .* (x .- goal) .^ 2)
+        end
+        cb = state -> (push!(points, copy(last[])); false)
+        r = C._ctsem_lbfgs(fg!, zeros(8); maxiter=300, g_tol=1e-8, growth=growth,
+            inverse=inverse, callback=cb)
+        return r, points
+    end
+    flat = Matrix(1.0I, 8, 8)
+    whole2, wholep2 = hpath(2.0, flat, target)
+    whole0, wholep0 = hpath(0.0, flat, target)
+    @test wholep2 == wholep0
+    near = 0.1 .* target
+    held, heldp = hpath(2.0, flat, near)
+    unheld, unheldp = hpath(0.0, flat, near)
+    @test held.g_converged && unheld.g_converged
+    @test maximum(abs, held.minimizer .- near) < 1e-4
+    @test within(heldp, 2.0)
+    @test !within(unheldp, 2.0)
 end
 
 # A sum over units for the batch test below: unit k's log likelihood is
