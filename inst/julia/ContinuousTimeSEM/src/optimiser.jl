@@ -429,6 +429,14 @@ model settled, and the fit reached the maximum. Over the whole step instead
 of per coordinate it lost AnomAuth S1's spurious start by 8.2 nats; Stan's
 gain-based first trial flipped the reanalysis like the plain run
 (CT-SEM/review/bench/2026-11-22-earlysteps.md).
+A run handed an `inverse` and no pairs takes its first step on it, and is held
+so from its second step where that first step's full length was refused: the
+inverse is then not this objective's curvature, as another fit's need not be
+(a variational fit started from its Laplace fit's, `ctFit(inits = fit)`).
+Unheld, on the hc-wellbeing depressiveness model at 1,000 women, the second
+iteration's first trial went 6.65 raw units out where steps of 0.09-0.25 were
+accepted, and the variational objective took 19 minutes there; held, the fit
+passed in 15 minutes the value the unheld one reached in 30.
 """
 function _ctsem_lbfgs(fg!, x0::AbstractVector; memory::Integer=20,
         pairs::Union{Nothing,CTSEMLBFGSMemory}=nothing,
@@ -519,8 +527,11 @@ function _ctsem_lbfgs(fg!, x0::AbstractVector; memory::Integer=20,
     # is held to `growth` times its longest so far (`reachv`), floored at a
     # tenth of the longest move of any coordinate (`reach`); see the docstring.
     capped = growth > 0 && isempty(M.S) && inverse === nothing
+    # Handed an inverse and no pairs: held from the second step where the
+    # first one's full length was refused (see the docstring).
+    handed = growth > 0 && isempty(M.S) && inverse !== nothing
     reach = 0.0
-    reachv = zeros(capped ? n : 0)
+    reachv = zeros(capped || handed ? n : 0)
     while !stopped && !gconv && iteration < maxiter
         # The local curvature (`CTSEMLocalCurvature`), once the run has spent
         # what it costs: from then on the initial inverse Hessian, in place of
@@ -532,9 +543,10 @@ function _ctsem_lbfgs(fg!, x0::AbstractVector; memory::Integer=20,
                 Pinv = _ctsem_local_build!(local_curvature, x)
                 if Pinv !== nothing
                     inverse = Pinv; Dinv = Pinv; learn = false; B = nothing
-                    # The run has a curvature now, as one handed `inverse`
-                    # does from its start: its steps are no longer held.
+                    # The run has its own objective's curvature now: its
+                    # steps are no longer held.
                     capped = false
+                    handed = false
                 end
             end
         end
@@ -731,6 +743,10 @@ function _ctsem_lbfgs(fg!, x0::AbstractVector; memory::Integer=20,
         # sum would.
         stepgain = informed ? abs(alpha * dphi) / 2 : Inf
         step = xn .- x
+        if handed
+            handed = false
+            capped = k > 0
+        end
         if capped
             @inbounds for i in 1:n
                 a = abs(step[i])

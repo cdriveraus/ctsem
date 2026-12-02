@@ -126,7 +126,9 @@
 #'  \item{\code{initial_alpha}}{Julia. Default 0.1. The length of the first
 #'  trial step, in raw units.}
 #'  \item{\code{lbfgs_growth}}{Julia. Default 2. In each optimisation that
-#'  starts without curvature information, no step moves a parameter more than
+#'  starts without curvature information, or whose starting curvature (from
+#'  \code{inits = fit}) gave a first step that had to be shortened, no step
+#'  after the first moves a parameter more than
 #'  this many times the largest move that parameter has made so far (or a
 #'  tenth of the largest move of any parameter, if that is larger). This keeps
 #'  the first steps short while the rest of the model settles, which can stop
