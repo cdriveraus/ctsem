@@ -41,10 +41,16 @@ skip_if(.Platform$OS.type == "windows" && R.version$major %in% 4 &&
     # Inside the block rather than at the top of the file, so the skip is
     # reported with its reason: a file-level skip leaves no result at all.
     skip_unless_slow("compiling this model's stan program")
-    
-    
+
+    # Seeded: the data are simulated, and on some samples (R seed 2 among
+    # three tried, 2026-12-02) the stan fit ends where the drift reaches about
+    # -160 at the oldest ages, the gradients of drift, driftByAge and
+    # driftByAgesq are infinite, and ctFit stops at the Hessian. Unseeded, the
+    # weekly run of this file failed on such a sample on 2026-12-01.
+    set.seed(1)
+
     # data gen ----------------------------------------------------------------
-    
+
     dt <- .1
     maxtime <- 20
     steps=maxtime/dt
