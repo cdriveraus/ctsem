@@ -505,7 +505,7 @@ With \verb|backend='stan'|, the standard rstan output functions such as summary 
 
 
 \subsection{Oscillating, single subject example - sunspots data}
-To demonstrate fitting more complicated higher order processes and oscillations, we use the sunspots data available within R, which has previously been fit by various authors including \citet{tomasson2013computational}. We have used the same CARMA(2,1) model and obtained similar estimates. For more on CARMA modelling and more detail on this sunspots example, see \citet{oud2018sem}.  
+To demonstrate fitting more complicated higher order processes and oscillations, we use the sunspots data available within R, which has previously been fit by various authors including \citet{tomasson2013computational}. We have used the same CARMA(2,1) model and obtained similar estimates. Because there is only one series, the process starts from its stationary distribution (\verb|stationary=TRUE|) rather than from estimated initial values. For more on CARMA modelling and more detail on this sunspots example, see \citet{oud2018sem}.  
 % There are usually some divergent transitions (indicating a difficulty in the sampling chain and a potential threat to inference) generated in this fit -- alternate parameterisations or an increase in the adapt\_delta control argument to Stan (which defaults to 0.9 in ctsem, with a maximum of 1, though 1 is not recommended...) may help.
 
 <<sunspots,include=TRUE,eval=fits_ok>>=
@@ -529,7 +529,7 @@ ssmodel <- ctModel(type='ct',
   DIFFUSION=c(0, 0, 
     0, "diffusion"))
 #fit
-ssfit <- ctFit(datalong, ssmodel)
+ssfit <- ctFit(datalong, ssmodel, stationary = TRUE)
 
 #output
 summary(ssfit)$popmeans
