@@ -1837,14 +1837,16 @@ end
 
 """A joint point `(theta, x)` reflected into the estimate's signs, in place:
 each flipped loading column, and that dimension's coordinate in every unit
-block of its level."""
-function _jmap_reflect!(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVector)
+block of its level. `every` negates every column, for the check that the joint
+density does not move (`ctsem_sample_map_check`'s `reflect`)."""
+function _jmap_reflect!(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVector;
+    every::Bool=false)
     columns = _jmap_loading_columns(m)
     isempty(columns) && return theta, x
     sampler = m.sampler
     laplace = sampler.laplace
     for (l, q, idx) in columns
-        _jmap_flipped(m, theta, idx) || continue
+        (every || _jmap_flipped(m, theta, idx)) || continue
         for j in idx
             theta[j] = -theta[j]
             j <= length(x) && (x[j] = -x[j])
@@ -2205,8 +2207,8 @@ rows. Each member's score is modelled as
     s = d .* (h - Lam (d .* b) - G shift),   d = exp(-sat(Gam x)),
 
 `x` theta at the row less its mean `theta0`, in the theta coordinates other
-than sampled TI values, or in their leading principal directions where those
-are too many (`_JMAP_SCALE_COEF`). `Gam` by Gauss-Newton from zero on three
+than sampled TI values and reduced-rank loadings, or in their leading
+principal directions where those are too many (`_JMAP_SCALE_COEF`). `Gam` by Gauss-Newton from zero on three
 rows in four, kept only where it predicts the fourth's scores better than
 `Gam = 0`. Returns `(scols, Gam)` with `Gam` on `scols`, or `nothing`.
 """
@@ -2217,8 +2219,14 @@ function _jmap_scale_fit(m::CTSEMJointMap, sub::Vector{Int}, B::Array{Float64,3}
     nsub = length(sub)
     (nP == 0 || nsub == 0 || nr < 8) && return nothing
     laplace = m.sampler.laplace
-    sampled = Set(laplace.objective.ti_missing_parameter)
-    scols = [j for j in 1:m.npar if !(j in sampled) && std(view(thetas, j, :)) > 0]
+    # Not the sampled TI values, which are one subject's each, nor the
+    # reduced-rank loadings, whose sign is free (`_jmap_align!`): a scale read
+    # off a loading would change when a chain's column crosses zero.
+    skip = Set(laplace.objective.ti_missing_parameter)
+    for (_, _, idx) in _jmap_loading_columns(m)
+        union!(skip, idx)
+    end
+    scols = [j for j in 1:m.npar if !(j in skip) && std(view(thetas, j, :)) > 0]
     isempty(scols) && return nothing
     X = thetas[scols, :] .- theta0[scols]
     ns = length(scols)
@@ -3165,9 +3173,21 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
     _, logjac, _ = _jmap_effects(m, theta, xt)
     expected = sum(log, diag(m.Ct)) + ltheta + logjac
     numeric = logabsdet(J)[1]
+    # The loadings' signs: the joint density at the point with every loading
+    # column and its units' coordinates negated (`_jmap_reflect!`), against the
+    # point's own; NaN where the model has no reduced-rank level.
+    th0, x0 = _jmap_point(m, xt)
+    gx = zeros(D)
+    v0 = ctsem_sample_density!(gx, sampler, x0)
+    reflect = if isempty(_jmap_loading_columns(m))
+        NaN
+    else
+        _, x1 = _jmap_reflect!(m, copy(th0), copy(x0); every=true)
+        abs(ctsem_sample_density!(gx, sampler, x1) - v0) / max(abs(v0), 1.0)
+    end
     return (gradient=gerr / max(maximum(abs, g[idx]), 1e-300),
         jacobian=abs(numeric - expected) / max(abs(expected), 1.0), ndim=D,
-        coordinates=D - npar)
+        coordinates=D - npar, reflect=reflect)
 end
 
 export ctsem_sample_map_check

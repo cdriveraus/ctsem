@@ -321,13 +321,15 @@ test_that("NUTS samples the joint posterior through the same runner", {
   map <- ask(intoverpop = "none", sampler = "map", saveEffects = TRUE)
   ref <- do.call(ask, against)
   saem <- ask(intoverpop = "none")
-  # And with a random triangular map on theta (`_JMapTri`), whose log
-  # Jacobian and pullback the learnt one uses.
+  # And with a random triangular map on theta (`_JMapTri`) and random scales
+  # on the members' summaries (`_jmap_scale`), whose log Jacobian and pullback
+  # the learnt ones use.
   checks <- lapply(c(FALSE, TRUE), function(tri)
     ctsem:::.ctJuliaGet(ctsem:::.ctJuliaModule(fit$model_spec$project)$
       ctsem_sample_map_check(ctsem:::.ctJuliaObjective(fit),
         as.numeric(fit$estimate$raw),
-        hessian = ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)), tri = tri)))
+        hessian = ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)), tri = tri,
+        scale = tri)))
   check <- checks[[1]]
   check$gradient <- max(checks[[1]]$gradient, checks[[2]]$gradient)
   check$jacobian <- max(checks[[1]]$jacobian, checks[[2]]$jacobian)
@@ -556,7 +558,7 @@ test_that("the map couples each member to what its subject reads, its own TI val
   module <- ctsem:::.ctJuliaModule(spec$project)
   for (tri in c(FALSE, TRUE)) {
     check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
-      ctsem:::.ctJuliaNumericVector(x), tri = tri))
+      ctsem:::.ctJuliaNumericVector(x), tri = tri, scale = tri))
     expect_gt(check$coordinates, 0L)
     expect_lt(check$gradient, 1e-5)
     expect_lt(check$jacobian, 1e-6)
@@ -578,10 +580,13 @@ test_that("a nested unit's map conditional is built and factored on its blocks",
   module <- ctsem:::.ctJuliaModule(spec$project)
   set.seed(7)
   x <- ctsem:::.ctJuliaNumericVector(rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.1))
-  check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj, x, nu = 20L))
-  expect_gt(check$coordinates, 100L)
-  expect_lt(check$gradient, 1e-7)
-  expect_lt(check$jacobian, 1e-9)
+  for (scale in c(FALSE, TRUE)) {
+    check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj, x, nu = 20L,
+      scale = scale))
+    expect_gt(check$coordinates, 100L)
+    expect_lt(check$gradient, 1e-7)
+    expect_lt(check$jacobian, 1e-9)
+  }
   matched <- ctsem:::.ctJuliaEval(paste(
     "(o, x) -> begin",
     "  C = ContinuousTimeSEM",

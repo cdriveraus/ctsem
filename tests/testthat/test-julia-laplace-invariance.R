@@ -367,3 +367,29 @@ test_that("a reduced level's gradient matches finite differences with its loadin
   expect_equal(analytic[level$load_index], numeric_grad[level$load_index],
     tolerance = 1e-3)
 })
+
+# A reduced-rank level's loadings have a free sign per column: negating a
+# column and that dimension of every unit's coordinates moves no effect, so the
+# joint density is unchanged, which is what lets the learnt map read its draws
+# in the estimate's signs (`_jmap_reflect!`). And the map's change of variables
+# stays exact with the loadings, and with random scales on the members'
+# summaries (`_jmap_scale`).
+test_that("the map is exact on a reduced-rank level, and reflecting its loadings moves nothing", {
+  skip_without_julia()
+  spec <- suppressMessages(ctFit(.invar_poprank_data(), .invar_poprank_model(),
+    backend = "julia", intoverpop = "laplace", poprank = 2, fit = FALSE))
+  level <- spec$laplace$levels[[1]]
+  set.seed(29)
+  raw <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.2)
+  raw[level$load_index] <- c(0.6, -0.5, 0.4, -0.45, 0.55)
+  obj <- ctsem:::.ctJuliaObjective(spec, layer = TRUE)
+  module <- ctsem:::.ctJuliaModule(spec$project)
+  for (scale in c(FALSE, TRUE)) {
+    check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
+      ctsem:::.ctJuliaNumericVector(raw), nu = 20L, scale = scale, tri = scale))
+    expect_gt(check$coordinates, 0L)
+    expect_lt(check$gradient, 1e-6)
+    expect_lt(check$jacobian, 1e-8)
+    expect_lt(check$reflect, 1e-12)
+  }
+})
