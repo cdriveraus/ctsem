@@ -6,8 +6,9 @@
 # runs the same code. Each of the last three carried a partial copy of these
 # steps, and a step added to ctFit reached none of them.
 #
-# `nsubjects` is all it needs of the data: one subject can carry no individual
-# variation. `checks = FALSE` leaves out what is said about the fit rather than
+# `nsubjects` and `manifestsd` are all it needs of the data: one subject can
+# carry no individual variation, and its fixed initial sds are set against the
+# variables' sds (`.ctSingleSubjectT0VAR()`). `checks = FALSE` leaves out what is said about the fit rather than
 # the model -- the estimation messages, and the refusals and warnings about the
 # estimator -- for a caller that fits nothing. Returns the prepared model and
 # what ctFit() reads of the route and rank it resolved.
@@ -17,8 +18,8 @@
   priorscope = if (isTRUE(priors)) 'all' else 'none', stationary = FALSE,
   binomial = FALSE, poprank = 'auto', poprankexplicit = FALSE, popblocks = NULL,
   popunique = NULL, nlcontrol = .ctNlcontrolDefaults(list(), backend),
-  saveComplexPars = FALSE, nsubjects = 2L, checks = TRUE, fit = TRUE,
-  estonly = FALSE) {
+  saveComplexPars = FALSE, nsubjects = 2L, manifestsd = NULL, checks = TRUE,
+  fit = TRUE, estonly = FALSE) {
   ctstanmodel <- model
 
   # Stated population means (ctPar(mean=); R/ctFixedPopMeans.R), converted to
@@ -133,16 +134,6 @@
     message('Individual variation not possible as only 1 subject! indvarying set to FALSE on all parameters')
   }
 
-  if(nsubjects == 1 & any(is.na(ctm$pars$value[ctm$pars$matrix %in% 'T0VAR']))){
-    # is.null(ctm$fixedrawpopmeans) & is.null(ctm$fixedsubpars) & is.null(ctm$forcemultisubject)) {
-    for(ri in 1:nrow(ctm$pars)){
-      if(is.na(ctm$pars$value[ri]) && ctm$pars$matrix[ri] %in% 'T0VAR'){
-        ctm$pars$value[ri] <- ifelse(ctm$pars$row[ri] == ctm$pars$col[ri], 1e-3, 0)
-      }
-    }
-    message('Free T0VAR parameters fixed to diagonal matrix of 0.001 as only 1 subject - consider appropriateness!')
-  }
-
   if(binomial){
     # A warning, as the other two deprecations are. A message is easy to miss,
     # and this one silently changes `intoverstates` and every indicator's type.
@@ -157,6 +148,10 @@
     # -0.279 and a diffusion of 0.8 as 0.681, both intervals containing the
     # truth.
     ctm$manifesttype[] <- 1
+  }
+
+  if(nsubjects == 1 && any(is.na(ctm$pars$value[ctm$pars$matrix %in% 'T0VAR']))){
+    ctm <- .ctSingleSubjectT0VAR(ctm, manifestsd)
   }
 
   if(checks){
@@ -1061,6 +1056,61 @@
 
 # nlcontrol with its defaults filled in, as every fit has it.
 #' @keywords internal
+# One subject has no spread of starting states to estimate: its start is
+# T0MEANS, and T0VAR is a small fixed sd, which the filter needs above zero.
+# 0.001 for most latents. A latent that a continuous or censored variable
+# without measurement error loads on gets a hundredth of that variable's sd
+# (`manifestsd`, from the data): the variable's first observation is then
+# predicted with the T0VAR sd alone. At 0.001 it held one combination of the
+# parameters with a curvature near 1e8 on the manual's sunspots model, past
+# what a Hessian resolves beside the rest, and the interval check and
+# identifiability report misread the weakest directions. The estimate along
+# that combination does not depend on the sd, but its reported sd is the T0VAR
+# sd, so the sd is set against the data's scale: a fixed 0.1 left the two
+# starting values 108 times wider than their own curvature on sunspots
+# (sd 35), which the interval check warns about, and a fixed 1 tripled the
+# starting level's sd on the same data divided by 40 (2026-12-02). A
+# hundredth of the sd matched the exact conditioned fit on both. The other
+# indicator types bring their own noise to the first observation.
+.ctSingleSubjectT0VAR <- function(ctm, manifestsd = NULL) {
+  p <- ctm$pars
+  types <- ctm$manifesttype
+  if (is.null(types)) types <- rep(0, length(ctm$manifestNames))
+  # A MANIFESTVAR diagonal fixed at exactly zero on a continuous or censored
+  # variable.
+  exactvar <- p$matrix %in% 'MANIFESTVAR' & p$row == p$col & is.na(p$param) &
+    suppressWarnings(as.numeric(p$value)) %in% 0
+  exact <- intersect(p$row[exactvar], which(types %in% c(0, 4)))
+  scale <- rep(NA_real_, length(ctm$manifestNames))
+  if (length(manifestsd) == length(scale)) scale <- as.numeric(manifestsd) / 100
+  scale[!is.finite(scale) | scale <= 0] <- 1e-3
+  free <- p$matrix %in% 'T0VAR' & is.na(p$value)
+  diag <- free & p$row == p$col
+  p$value[free] <- 0
+  p$value[diag] <- 1e-3
+  # The latents those variables load on, through any LAMBDA cell not fixed at
+  # zero, each at the largest scale among the variables loading on it.
+  loaded <- p$matrix %in% 'LAMBDA' & p$row %in% exact &
+    !(is.na(p$param) & suppressWarnings(as.numeric(p$value)) %in% 0)
+  for (k in which(diag & p$row %in% p$col[loaded])) {
+    p$value[k] <- max(scale[p$row[loaded & p$col == p$row[k]]])
+  }
+  ctm$pars <- p
+  sds <- stats::setNames(as.numeric(p$value[diag]), ctm$latentNames[p$row[diag]])
+  sds <- sds[order(p$row[diag])]
+  widened <- any(sds != 1e-3)
+  message('Only 1 subject, so free T0VAR parameters are fixed to initial sd',
+    if (widened) paste0('s of ', paste(names(sds), signif(sds, 2), collapse = ', '),
+      '. Latents measured by ', paste(ctm$manifestNames[exact], collapse = ', '),
+      if (length(exact) > 1) ', which have no measurement error, get a hundredth of that variable\'s sd' else
+        ', which has no measurement error, get a hundredth of its sd',
+      ', as a smaller sd makes the first observation fix the start too tightly ',
+      'to estimate') else
+      ' 0.001',
+    '. Set T0VAR in the model to use other values.')
+  ctm
+}
+
 .ctNlcontrolDefaults <- function(nlcontrol, backend) {
   if(is.null(nlcontrol$maxtimestep)) nlcontrol$maxtimestep = 999999
   if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6

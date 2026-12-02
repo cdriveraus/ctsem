@@ -367,3 +367,54 @@ test_that("a Laplace fit with MANIFESTVAR fixed at zero evaluates with random T0
   expect_identical(fit$args$resolved$intoverpop, "laplace")
   expect_true(is.finite(fit$estimate$loglik))
 })
+
+# One subject: free T0VAR cells are fixed, at a hundredth of the variable's sd
+# on the latents a continuous or censored variable without measurement error
+# loads on, and 0.001 elsewhere. At 0.001 such a variable's first observation
+# held one combination of the parameters with a curvature near 1e8 (the
+# manual's sunspots model), and the interval check misread the weakest
+# directions.
+.t0var_single <- function(..., manifestsd = c(Y1 = 20, Y2 = 1, Y3 = 1)) {
+  m <- suppressMessages(ctModel(type = "ct", n.latent = 3, n.manifest = 3,
+    manifestNames = c("Y1", "Y2", "Y3"), latentNames = c("eta1", "eta2", "eta3"),
+    LAMBDA = matrix(c(1, "l12", 0, 0, 1, 0, 0, 0, 1), 3, 3, byrow = TRUE), ...))
+  msg <- character()
+  ctm <- withCallingHandlers(ctsem:::.ctFitModelSetup(m, nsubjects = 1L,
+    manifestsd = manifestsd, checks = FALSE, fit = FALSE)$ctm,
+    message = function(e) { msg <<- c(msg, conditionMessage(e)); invokeRestart("muffleMessage") })
+  p <- ctm$pars[ctm$pars$matrix %in% "T0VAR", ]
+  list(sd = setNames(as.numeric(p$value[p$row == p$col]), ctm$latentNames[p$row[p$row == p$col]]),
+    offdiag = as.numeric(p$value[p$row != p$col]),
+    msg = grep("T0VAR", msg, value = TRUE))
+}
+
+test_that("one subject widens the initial sd only where a variable has no measurement error", {
+  # Y1 has no measurement error and loads on eta1 and eta2.
+  r <- .t0var_single(MANIFESTVAR = diag(c(0, 0.5, 0.5)))
+  expect_equal(r$sd, c(eta1 = 0.2, eta2 = 0.2, eta3 = 0.001))
+  expect_true(all(r$offdiag == 0))
+  expect_match(r$msg, "initial sds of eta1 0.2, eta2 0.2, eta3 0.001", fixed = TRUE)
+  expect_match(r$msg, "Latents measured by Y1, which has no measurement error, get a hundredth of its sd",
+    fixed = TRUE)
+
+  # Two such variables: a latent both load on takes the larger scale.
+  r <- .t0var_single(MANIFESTVAR = diag(c(0, 0, 0.5)))
+  expect_equal(r$sd, c(eta1 = 0.2, eta2 = 0.2, eta3 = 0.001))
+  r <- .t0var_single(MANIFESTVAR = diag(c(0, 0, 0.5)),
+    manifestsd = c(Y1 = 20, Y2 = 50, Y3 = 1))
+  expect_equal(r$sd, c(eta1 = 0.2, eta2 = 0.5, eta3 = 0.001))
+
+  # Every variable with measurement error.
+  r <- .t0var_single(MANIFESTVAR = diag(0.5, 3))
+  expect_equal(r$sd, c(eta1 = 0.001, eta2 = 0.001, eta3 = 0.001))
+  expect_match(r$msg, "initial sd 0.001. Set T0VAR", fixed = TRUE)
+
+  # A binary item brings its own noise to the first observation.
+  r <- .t0var_single(MANIFESTVAR = diag(c(0, 0.5, 0.5)), manifesttype = c(1, 0, 0))
+  expect_equal(r$sd, c(eta1 = 0.001, eta2 = 0.001, eta3 = 0.001))
+
+  # A T0VAR the user fixed is left as it is.
+  r <- .t0var_single(MANIFESTVAR = diag(c(0, 0.5, 0.5)), T0VAR = diag(c(2, 1, 1)))
+  expect_equal(r$sd, c(eta1 = 2, eta2 = 1, eta3 = 1))
+  expect_length(r$msg, 0)
+})
