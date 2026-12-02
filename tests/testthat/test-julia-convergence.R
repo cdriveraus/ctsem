@@ -276,60 +276,39 @@ test_that("a julia fit stopped early does not converge, and says what is left", 
 # The start puts `drift` at raw 8, inside its own transform's flat region:
 # `-log1p_exp(-param)` has a derivative of 3.4e-4 there against 0.5 at zero, so
 # the gradient the optimiser sees in that coordinate is three orders down on
-# what the rest of the model gives it. The fit climbs, stops, and reports that
-# it converged -- at a point its own pullback probe can beat by 215 nats.
+# what the rest of the model gives it. On some samples the fit climbs, stops,
+# and reports that it converged -- at a point its own pullback probe can beat.
 #
-# Whether the corner strands the fit is a property of the sample, and this says
-# so rather than hiding it. Same generating process, `drift` started at raw 8
-# every time, four samples (local machine, 25 subjects x 25 timepoints):
+# Whether the corner strands the fit is a property of the sample and of the
+# optimiser. Same generating process, `drift` started at raw 8, estimates only
+# (`estonly`, `maxiter = 250`), the escape off (overshoot off, no stall window)
+# and on, against a start at raw zero (local, juliaFit e62b2be1, 2026-12-02):
 #
-#   seed 1   -806.0045  ->  -806.0045   no escape taken
-#   seed 2   -792.9143  ->  -792.9143   no escape taken
-#   seed 3   -785.2203  ->  -759.2346   +25.99, one escape
-#   seed 4   -790.4214  ->  -790.4214   escape taken, same optimum
+#   seed 1   -805.8997  ->  -805.8997   no escape taken
+#   seed 2   -818.5961  ->  -792.7865   +25.81, one escape; raw zero -792.7865
+#   seed 3   -754.2261  ->  -754.2261   no escape taken
+#   seed 4   -790.3735  ->  -790.3735   no escape taken
+#   seed 5   -784.9799  ->  -770.1709   +14.81, one escape; raw zero -770.1709
+#   seeds 6-8                           no escape taken
+#
+# (Seed 8 stops 22 nats below the start at raw zero with or without the
+# escape, an `estonly` fit's stopping point; full fits from both starts reach
+# the same certified maximum.)
 #
 # Two things follow. A single-sample assertion of a *gain* is an assertion
-# about the sample: this fixture drew seed 13 through `ctGenerate()` and
-# recorded a 211-nat rescue right up until a change to count sampling moved the
-# data underneath it, on a linear Gaussian generating model. And the escape
-# never loses on any sample, which is by construction -- the loop keeps a
-# resumed stage only on a measured improvement.
+# about the sample: seed 3 stranded the fit by 26 nats until the optimiser
+# stopped stranding it (by 2026-11-17, when the weekly slow tier first ran
+# this red), and before it an earlier fixture lost its 211-nat rescue to a
+# change in how data were generated. And the escape never loses on any sample,
+# which is by construction -- the loop keeps a resumed stage only on a measured
+# improvement.
 #
-# What the escape is worth when a sample does strand the fit is larger than the
-# seed 3 row suggests, and it is not only about the answer. Seed 5, same start:
-#
-#   escape available     164 s   229 iterations  0.72 s/it   -770.1258
-#   escape unavailable  3153 s   437 iterations  7.21 s/it   -974.9147
-#
-# Both report `converged = TRUE`. The second is 204.8 log units short and took
-# nineteen times as long to get there, with 1516 function calls against 437
-# gradients -- a line search thrashing against a curvature model that predicted
-# gains of 1e5 where the step delivered tens.
-#
-# The ten-fold difference in cost per iteration is the part worth keeping in
-# mind, because it is not incidental. A drift raw of 8 is almost no mean
-# reversion, so each subject's trajectory runs away and its conditional mode
-# sits far from the origin -- and the inner Newton solve starts at the origin
-# every time, by design, so that distance is paid on every evaluation. Being
-# stuck in the flat corner makes the fit expensive as well as wrong, and
-# leaving it makes both better at once. Seed 5 is not used as the fixture
-# because its control arm takes fifty minutes.
-#
-# So the invariant is asserted and the demonstration is recorded. Seed 3 is
+# So the invariant is asserted and the demonstration is recorded. Seed 2 is
 # used *because* it is a sample where the corner strands the fit. If the
 # demonstration goes red, re-run the sweep before touching the number: "no
 # sample strands it any more" is a finding about the optimiser, not a stale
-# constant, and it is the second time it has happened here.
-#
-# Twenty-five and twenty-five, and the size is not incidental: the failure this
-# test reproduces lives in this realisation and was not found in any smaller
-# one. Searched, with the prior floor on and off each time -- 10x10, 12x12 and
-# 15x15 over six seeds, and 25x8, 25x10, 25x12, 20x10, 30x8 -- and no unit's
-# curvature is ever floored in any of them. Where a smaller fixture does show
-# the escape firing it fires identically with the floor off, so it is an
-# ordinary local optimum the escape already handled and not this at all.
-# Shrinking the fixture makes the test cheap by deleting what it tests.
-.jconv_flat_data <- function(seed = 3L, nsubjects = 25L, ntimes = 25L) {
+# constant, and it is the third time it has happened here.
+.jconv_flat_data <- function(seed = 2L, nsubjects = 25L, ntimes = 25L) {
   set.seed(seed)
   baseline <- stats::rnorm(nsubjects, 2, 2)
   start <- stats::rnorm(nsubjects, baseline / 2, 1)
@@ -363,21 +342,8 @@ test_that("a julia fit stopped early does not converge, and says what is left", 
 
 test_that("a fit started inside a flat transform gets back out of it", {
   skip_without_julia()
-  # 210 s, against about 2 for everything else in this file, and it is in the
-  # slow tier because no cheaper reproduction exists rather than because nobody
-  # looked. What was searched, with the prior floor on and off each time:
-  # 10x10, 12x12 and 15x15 over six seeds; 25x8, 25x10, 25x12, 20x10 and 30x8;
-  # and both engine fixtures over eight population-scale settings. Not one
-  # floors a unit's curvature. Where a smaller fixture does show the escape
-  # firing it fires with the floor off too -- an ordinary local optimum the
-  # escape already handled, not this. `maxiter` is already bounded below at 250
-  # for the same reason; uncapped this is 1180 s.
-  #
-  # Worth revisiting: a fixture that reaches a near-singular unit curvature
-  # deliberately rather than by luck would make this cheap and would make the
-  # floor testable on demand. See
-  # `CT-SEM/review/LAPLACE-singular-unit-curvature-2026-09-22.md`.
-  skip_unless_slow("the flat-transform escape")
+  # About 8 s for both fits. It was in the slow tier while the stranded fit
+  # took minutes; on seed 2 both stop within 110 iterations.
   data <- .jconv_flat_data()
   model <- .jconv_flat_model()
   # Which raw coordinate `drift` is, without paying for a fit to find out.
@@ -394,41 +360,26 @@ test_that("a fit started inside a flat transform gets back out of it", {
   # test rather than an incidental detail.
   expect_lt((1 / (1 + exp(8))) / 0.5, 1e-3)
 
-  # `maxiter` bounded, and 250 is a measured value rather than a round one.
-  # Under it the fit never reaches the bad point at all: at 60 and at 120 both
-  # configurations escape to -755 and the test passes whether or not the prior
-  # floor is there, which is a test that cannot fail. At 250 the floor-less fit
-  # converges onto the spurious maximum at its own 232nd iteration and stalls
-  # there, which is the thing being tested. Above it nothing changes except the
-  # cost: uncapped, the control fit exhausts 1000 iterations to reach the same
-  # verdict and the test takes 1180 s instead of 170.
+  # `maxiter` bounds a fit that wanders, well above the 71 and 108 iterations
+  # the two take on seed 2.
   fit_from <- function(...) suppressWarnings(suppressMessages(
     ctFit(datalong = data, model = model, backend = "julia", cores = 1,
       verbose = 0, intoverpop = "laplace", inits = inits,
       optimcontrol = list(estonly = TRUE, maxiter = 250L, ...))))
-  # With no escape available this one does not converge, it runs out of
-  # iterations: the prior floor removed the spurious maximum it used to stop
-  # dead on, so nothing stops it early and nothing gets it out either. That is
-  # the control condition working, not a fault, and it is why `maxiter` is
-  # bounded above.
+  # With no escape available this one converges where the corner stranded it.
   stuck <- fit_from(overshoot = "off", stallwindow = 0L)
   free <- fit_from()
 
   expect_true(is.finite(stuck$estimate$loglik))
   expect_true(is.finite(free$estimate$loglik))
-  # The whole claim, in one line: the same model, the same data and the same
-  # starting values land somewhere materially better. 215 nats when measured;
-  # a hundred is the bar, so a change that costs most of the effect fails here
-  # rather than silently halving it.
   # The invariant, true on every sample: the escape cannot lose. The loop keeps
   # a resumed stage only when it measured an improvement, so this holds whether
   # or not this particular sample needed rescuing -- and it is what would catch
   # an escape that started accepting worse points.
   expect_gte(free$estimate$loglik, stuck$estimate$loglik - 1e-6)
-  # And the demonstration, on the sample chosen for it. 29.48 measured; ten is
+  # And the demonstration, on the sample chosen for it. 25.81 measured; ten is
   # the bar, so losing most of the effect fails here rather than passing
-  # quietly. Without the prior floor this is 0.000 and the fit converges,
-  # wrongly, 26.7 nats short -- which is what the floor is for.
+  # quietly.
   expect_gt(free$estimate$loglik - stuck$estimate$loglik, 10)
   # And by the route this is supposed to take, not by luck.
   expect_gte(free$optim$stall_escapes, 1L)
