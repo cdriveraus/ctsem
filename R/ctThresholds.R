@@ -480,8 +480,7 @@ NULL
 #' non-stationary system, and a linearisation wherever DRIFT depends on the
 #' state. Neither version is a diagnostic, so there is none.
 #' @noRd
-.ctThresholdSummary <- function(object, flat, layout,
-  digits = 3, chains = NULL) {
+.ctThresholdSummary <- function(object, flat, layout, chains = NULL) {
   model <- .ctFitModelObject(object)
   ordinal <- which(model$manifesttype %in% 2L)
   if (!length(ordinal)) return(NULL)
@@ -515,6 +514,5 @@ NULL
   }
   if (!length(values)) return(NULL)
 
-  .ctBackendSampleSummary(do.call(cbind, values), digits = digits,
-    chains = chains)
+  .ctBackendSampleSummary(do.call(cbind, values), chains = chains)
 }

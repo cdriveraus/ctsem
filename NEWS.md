@@ -32,6 +32,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - ACF plots fit a precision weighted spline by default, `method='weighted'`. Use `method='quantile'` for the previous plot.
 - Functions that run fits or engine loops use `cores=getOption('mc.cores', 2)` by default, as `ctFit()` does. For `ctOptimUncertainty()`, `ctFitCovCheck()` and `ctKalmanArray()` this is up from one. Use `cores=1` for the previous behaviour.
 - When sampling, `ctFit()` uses `getOption('mc.cores', 2)` cores by default. It used one per chain before. Use `cores='maxneeded'` for the previous behaviour.
+- `summary()` no longer rounds the values it returns, and prints each number to `digits` significant digits, `max(3, getOption('digits') - 3)` by default. It rounded to 3 decimal places before. Use `round(summary(fit)$popmeans, 3)` for the previous values.
 - `uncertainty='is'` samples adaptively, and warns when the Pareto k of its weights exceeds 0.7. Its effective sample size target is now 200. Use `optimcontrol$isESS=100` for the previous target.
 - `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()` and `ctKalmanArray()` select subjects by their ids in the data, as `ctPredict()` does. Use `realid=FALSE` for the previous behaviour.
 - `ctDiscretePars()`'s `observational` is deprecated in favour of `impulseType`. `'unit'` replaces `observational=FALSE` and `'observed'` replaces `observational=TRUE`.

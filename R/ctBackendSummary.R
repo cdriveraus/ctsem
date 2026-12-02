@@ -1326,11 +1326,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # quantities at the optimiser's estimate (one row), is the `50%` of each that
 # `.ctExactMedians()` finds exact, given `raw`, the draws' raw parameters
 # where they are symmetric about the estimate (`.ctFitCentredDraws()`).
-.ctBackendSampleSummary <- function(values, digits = 3, z = FALSE, chains = NULL,
+.ctBackendSampleSummary <- function(values, z = FALSE, chains = NULL,
   at = NULL, raw = NULL) {
   if (nrow(values) < 2L) {
-    out <- data.frame(mean = as.numeric(values[1L, ]), row.names = colnames(values))
-    return(round(out, digits))
+    return(data.frame(mean = as.numeric(values[1L, ]), row.names = colnames(values)))
   }
   probs <- c(.025, .5, .975)
   quantiles <- t(apply(values, 2L, stats::quantile, probs = probs, na.rm = TRUE))
@@ -1362,7 +1361,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # Hessian before inversion. Dividing by zero gave `z` = 2.7e16 for the first
   # and a confident-looking number for the second.
   if (isTRUE(z)) out$z <- ifelse(out$sd > 0, out$mean / out$sd, NA_real_)
-  round(out, digits)
+  out
 }
 
 # Reported quantities the covariance has no width for at all.
@@ -2171,7 +2170,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # Standardised residual covariance -- Stan's `residCovStd`, from the same
 # quantity (the filter's prior errors at the estimate) reached through the
 # backend-neutral accessors.
-.ctBackendResidCovStd <- function(object, digits = 3) {
+.ctBackendResidCovStd <- function(object) {
   errors <- .ctFitPriorErrors(object)
   if (is.null(errors)) return(NULL)
   observed <- .ctFitObservedY(object)
@@ -2181,7 +2180,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     use = "pairwise.complete.obs")
   unavailable <- which(is.na(rescov))
   rescov[unavailable] <- 0
-  out <- round(standardise %*% rescov %*% standardise, digits)
+  out <- standardise %*% rescov %*% standardise
   out[unavailable] <- NA
   manifest <- .ctBackendModel(object)$manifestNames
   dimnames(out) <- list(manifest, manifest)
@@ -2463,7 +2462,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     if (max(named, of) > 1L) "s" else "")
 }
 
-.ctBackendSummary <- function(object, timeinterval = 1, digits = 3, parmatrices = TRUE,
+.ctBackendSummary <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
   residualcov = TRUE, ...) {
   has_posterior <- !is.null(object$estimate$rawposterior)
 
@@ -2495,7 +2494,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   nowidth <- .ctBackendNoWidthCoordinates(object, chains)
 
   if (isTRUE(residualcov)) {
-    residCovStd <- .ctBackendResidCovStd(object, digits = digits)
+    residCovStd <- .ctBackendResidCovStd(object)
     if (!is.null(residCovStd)) {
       out$residCovStd <- residCovStd
       # As a field rather than only an attribute on the matrix: attributes do
@@ -2518,7 +2517,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$randomEffects <- constrained$randomeffectlevels
     for (lv in constrained$randomeffectlevels) {
       if (!is.null(lv$rawpopcorr)) {
-        section <- .ctBackendSampleSummary(lv$rawpopcorr, digits = digits,
+        section <- .ctBackendSampleSummary(lv$rawpopcorr,
           chains = chains, at = atlevel(lv$level, "rawpopcorr"), raw = centred)
         section <- .ctBackendMarkNoWidth(section,
           .ctBackendNoWidthRows(nowidth, rownames(section), "rawcor_", lv$level))
@@ -2530,7 +2529,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     }
   } else if (!is.null(constrained$rawpopcorr)) {
     out$rawpopcorr <- .ctBackendSampleSummary(constrained$rawpopcorr,
-      digits = digits, z = nrow(samples) > 1L, chains = chains,
+      z = nrow(samples) > 1L, chains = chains,
       at = atest$rawpopcorr, raw = centred)
     out$rawpopcorr <- .ctBackendMarkNoWidth(out$rawpopcorr,
       .ctBackendNoWidthRows(nowidth, rownames(out$rawpopcorr), "rawcor_"))
@@ -2552,14 +2551,14 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # not in the way.
 
   if (!is.null(constrained$tipreds)) {
-    out$tipreds <- .ctBackendSampleSummary(constrained$tipreds, digits = digits,
+    out$tipreds <- .ctBackendSampleSummary(constrained$tipreds,
       z = nrow(samples) > 1L, chains = chains, at = atest$tipreds, raw = centred)
     out$tipredsNote <- "Approximate (linearised) effects on the transformed parameters."
   }
   # A smooth term's columns are one effect, and a coefficient of its basis says
   # nothing alone: the term is reported whole (R/ctTIpredSmooth.R), and
   # ctTIpredEffects() draws it.
-  smooths <- .ctTIsmoothSummary(object, digits = digits)
+  smooths <- .ctTIsmoothSummary(object)
   if (!is.null(smooths)) {
     columns <- .ctTIsmoothColumns(.ctBackendModel(object))
     if (!is.null(out$tipreds)) {
@@ -2606,10 +2605,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     d <- data.frame(ctModelUnlist(collapsed$Mean, matnames = names(collapsed$Mean)))
     colnames(d)[colnames(d) %in% "value"] <- "Mean"
     for (name in setdiff(names(collapsed), "Mean")) {
-      d[[name]] <- round(ctModelUnlist(collapsed[[name]], names(collapsed$Mean))$value, digits)
+      d[[name]] <- ctModelUnlist(collapsed[[name]], names(collapsed$Mean))$value
     }
     d$param <- NULL
-    d$Mean <- round(d$Mean, digits)
     d <- .ctSummaryParmatricesRows(d)
     # A model with no PARS still carries a 1x1 PARS matrix, which printed as a
     # row of zeros among the estimates -- a matrix the user never mentioned,
@@ -2646,7 +2644,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   if (length(constrained$randomeffectlevels) > 1L) {
     for (lv in constrained$randomeffectlevels) {
       if (!is.null(lv$popsd)) {
-        section <- .ctBackendSampleSummary(lv$popsd, digits = digits,
+        section <- .ctBackendSampleSummary(lv$popsd,
           chains = chains, at = atlevel(lv$level, "popsd"), raw = centred)
         out[[paste0("popsd.", lv$level)]] <- .ctBackendMarkNoWidth(section,
           .ctBackendNoWidthRows(undetermined, rownames(section), "popsd_",
@@ -2654,7 +2652,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       }
     }
   } else if (!is.null(constrained$popsd)) {
-    out$popsd <- .ctBackendSampleSummary(constrained$popsd, digits = digits,
+    out$popsd <- .ctBackendSampleSummary(constrained$popsd,
       chains = chains, at = atest$popsd, raw = centred)
     out$popsd <- .ctBackendMarkNoWidth(out$popsd,
       .ctBackendNoWidthRows(undetermined, rownames(out$popsd), "popsd_"))
@@ -2696,7 +2694,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     fixed <- fixed[!(.ctBackendParameterNames(fixed) %in% internal), , drop = FALSE]
   }
   out$popmeans <- .ctBackendSampleSummary(
-    .ctBackendPopCellsFromFlat(flat, fixed, layout), digits = digits,
+    .ctBackendPopCellsFromFlat(flat, fixed, layout),
     chains = chains, raw = centred, at = if (!is.null(atest))
       .ctBackendPopCellsFromFlat(atest$flat, fixed, layout))
   # A model parameter's raw coordinate is spelled the same way here as in the
@@ -2718,8 +2716,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # Immediately after the parameters it re-expresses, because the `threshold_`
   # rows above are gaps and are not readable on their own -- which is the whole
   # reason this section exists.
-  thresholds <- .ctThresholdSummary(object, flat, layout, digits = digits,
-    chains = chains)
+  thresholds <- .ctThresholdSummary(object, flat, layout, chains = chains)
   if (!is.null(thresholds)) {
     out$thresholds <- thresholds
     out$thresholdsNote <- paste0("Where each category boundary sits on the ",
@@ -2796,13 +2793,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # would be the most expensive kind of wrong answer here.
   certification <- object$uncertainty$certification
   if (!is.null(certification) && is.finite(certification$gap)) {
-    # As a sentence, not a number. Every numeric element of a summary goes
-    # through `roundSummaryCtStanFitValue()` at `digits` -- three by default --
-    # and a gap worth reporting spans 1e-8 to 1e2, so a converged fit's 1.9e-04
-    # printed as `0`: a measurement turned into a claim of exactness. Fixed
-    # point rounding is the wrong treatment for this quantity rather than the
-    # rounding being wrong, so the exact value stays where it is computed and
-    # the summary says where that is.
+    # As a sentence, with where the exact value is kept. A gap worth reporting
+    # spans 1e-8 to 1e2; when summaries rounded to three decimals, a converged
+    # fit's 1.9e-04 printed as `0`, a measurement turned into a claim of
+    # exactness.
     out$optimgapNote <- paste0(
       "Predicted objective still available at this estimate: ",
       signif(certification$gap, 3), " (joint displacement ",
@@ -2872,10 +2866,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 
   # Matrices become data frames exactly as summary.ctStanFit does, so the shared
   # print method treats a one-manifest residual covariance as a table rather
-  # than as a bare scalar.
+  # than as a bare scalar. Nothing is rounded: `digits` is for the print method.
   out <- lapply(out, function(x) {
     if ("matrix" %in% class(x)) x <- data.frame(x, check.names = FALSE)
-    roundSummaryCtStanFitValue(x, digits = digits)
+    x
   })
   attr(out, "digits") <- digits
   # Two classes, one print method: the sections are named as

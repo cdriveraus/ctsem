@@ -262,17 +262,11 @@ test_that("the trusted subspace uses the same rule the interval check does", {
 })
 
 test_that("a gap is never reported through fixed-point rounding", {
-  # Found end to end: `summary()` rounds every numeric element to `digits`, so
+  # Found end to end: when `summary()` rounded every number to three decimals,
   # a certified fit whose gap was 1.9e-04 reported `optimgap = 0` -- a
-  # measurement turned into a claim of exactness, on the one quantity this
-  # whole mechanism exists to state honestly. A gap worth reporting spans many
-  # orders of magnitude, so it goes out as a sentence and the exact value stays
-  # on the fit.
-  expect_equal(round(1.911e-04, 3), 0)
-  note <- paste0("Predicted objective still available at this estimate: ",
-    signif(1.911e-04, 3))
-  expect_equal(roundSummaryCtStanFitValue(note, digits = 3), note)
-  expect_match(note, "0.000191")
+  # measurement turned into a claim of exactness. Printed now to significant
+  # digits, small numbers keep their digits.
+  expect_equal(trimws(ctsem:::.ctFormatSignif(1.911e-04, 3)), "0.000191")
 })
 
 # --- where a Hessian may be reused -------------------------------------------

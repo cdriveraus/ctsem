@@ -1,9 +1,9 @@
-priorchecker <- function(sf,pars=c('rawpopmeans','rawpopsdbase','tipredeffectparams'),digits=2){
+priorchecker <- function(sf,pars=c('rawpopmeans','rawpopsdbase','tipredeffectparams')){
   e=ctExtract(sf)
   funcs <- c(base::mean,stats::sd)
   pars=unlist(lapply(pars,function(x) if(!is.null(dim(e[[x]]))) x))
-  out=round(do.call(cbind,lapply(funcs, function(fn) do.call(c,
-    lapply(pars, function(obji) apply(e[[obji]],2,fn,na.rm=TRUE)) ))),digits)
+  out=do.call(cbind,lapply(funcs, function(fn) do.call(c,
+    lapply(pars, function(obji) apply(e[[obji]],2,fn,na.rm=TRUE)) )))
   rownames(out)=do.call(c,c(lapply(pars, function(obji) paste0(obji,'_',1:ncol(e[[obji]])))))
   out=data.frame(out,do.call(c,c(lapply(pars, function(obji) 1:ncol(e[[obji]])))))
   out=data.frame(out,do.call(c,c(lapply(pars, function(obji) rep(obji, ncol(e[[obji]]))))),stringsAsFactors = FALSE)
@@ -53,7 +53,7 @@ ctFitgetparnamesfromraw <- function(sf){
 }
 
 
-priorcheckreport <- function(sf, meanlim = 2, sdlim= .2,digits=2){
+priorcheckreport <- function(sf, meanlim = 2, sdlim= .2){
   p=priorchecker(sf)
   ps=sf$setup$popsetup
   p=p[abs(p$mean) > meanlim | p$sd > sdlim,]
@@ -430,7 +430,9 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' or \code{ctJuliaFit}.
 #' @param timeinterval positive numeric indicating time interval to use for discrete time parameter calculations
 #' reported in summary.
-#' @param digits integer denoting number of digits to report.
+#' @param digits Number of significant digits the \code{print} method shows.
+#'   \code{NULL}, the default, shows \code{max(3, getOption("digits") - 3)}.
+#'   The values returned are not rounded.
 #' @param parmatrices if TRUE, also return additional parameter matrices -- can be slow to compute
 #' for large models with many samples.
 #' @param priorcheck Whether or not to use \code{priorchecking} to compare
@@ -439,6 +441,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @param residualcov Whether or not to show standardised residual covariance. Takes a little longer to compute.
 #' @param ... Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.
 #' @return List containing summary items, with a \code{print} method for readable console and knitr output.
+#'   The values are not rounded.
 #'   The parameter tables and \code{parmatrices} give the mean, sd and
 #'   quantiles of each quantity's draws. The \code{50\%} column, the median,
 #'   is the point value. For an optimised fit whose draws come from the normal
@@ -484,7 +487,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @method summary ctStanFit
 #' @export
 
-summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,priorcheck=TRUE,residualcov = TRUE,...){
+summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = TRUE,...){
   
   if(!'ctStanFit' %in% class(object)) stop('Not a ctStanFit object!')
   
@@ -512,7 +515,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
     # rather than recomputed here -- same algorithm, reached through the
     # backend-neutral accessors, and it also carries the conditioning note the
     # julia summary already reports.
-    residCovStd <- .ctBackendResidCovStd(object, digits = digits)
+    residCovStd <- .ctBackendResidCovStd(object)
     if(!is.null(residCovStd)){
       out$residCovStd <- residCovStd
       out$residCovStdConditioning <- attr(residCovStd, 'conditioning')
@@ -535,7 +538,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
       #raw pop distribution params
       dimrawpopcorr <- dim(e$rawpopcorr)
       rawpopcorr= array(e$rawpopcorr,dim=c(dimrawpopcorr[1],1,dimrawpopcorr[2] * dimrawpopcorr[3]))
-      rawpopcorrout <- suppressWarnings(monitor(rawpopcorr, digits_summary=digits,warmup=0,print = FALSE)[lower.tri(diag(nindvarying)),c(monvars,'n_eff','Rhat'),drop=FALSE])
+      rawpopcorrout <- suppressWarnings(monitor(rawpopcorr, warmup=0,print = FALSE)[lower.tri(diag(nindvarying)),c(monvars,'n_eff','Rhat'),drop=FALSE])
       if(optimize) rawpopcorrout <- rawpopcorrout[,-which(colnames(rawpopcorrout) %in% c('n_eff','Rhat')),drop=FALSE]
       
       rownames(rawpopcorrout) <- matrix(paste0('',parnamesiv,'__',rep(parnamesiv,each=length(parnamesiv))),
@@ -544,7 +547,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
       rawpopcorrout <- cbind(rawpopcorrout,rawpopcorrout[,'mean'] / rawpopcorrout[,'sd'])
       colnames(rawpopcorrout)[ncol(rawpopcorrout)] <- 'z'
       
-      out$rawpopcorr = round(rawpopcorrout,digits)
+      out$rawpopcorr = rawpopcorrout
       out$rawpopcorrNote = 'These reflect correlations between the raw / unconstrained parameters.'
     }
   }
@@ -561,7 +564,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
     
     if(!optimize){
       rawtieffect <- rstan::extract(object$stanfit$stanfit,permuted=FALSE,pars='TIPREDEFFECT')
-      tidiags <- suppressWarnings(monitor(rawtieffect,warmup=0,digits_summary = digits,print = FALSE))
+      tidiags <- suppressWarnings(monitor(rawtieffect,warmup=0,print = FALSE))
     }
     
     tieffect <- array(e$linearTIPREDEFFECT,dim=c(dim(e$linearTIPREDEFFECT)[1], 1, length(parnames) * dim(e$linearTIPREDEFFECT)[3]))
@@ -571,7 +574,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
     if(!optimize) tipreds <- cbind(tipreds,tidiags[,c('n_eff','Rhat'),drop=FALSE])
     tipreds <- tipreds[c(object$data$TIPREDEFFECTsetup)>0,,drop=FALSE]
     z = tipreds[,'mean'] / tipreds[,'sd'] 
-    out$tipreds= round(cbind(tipreds,z),digits) #[order(abs(z)),]
+    out$tipreds= cbind(tipreds,z)
     out$tipredsNote = 'Approximate (linearised) effects on the transformed parameters.'
   }
   
@@ -599,10 +602,9 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
     d <- data.frame(ctModelUnlist(Mean,matnames = names(Mean)))
     colnames(d)[colnames(d) %in% 'value'] <- 'Mean'
     lapply(c('sd','2.5%','50%','97.5%'),function(x){
-      d[[x]] <<-round(ctModelUnlist(get(x),names(Mean))$value,digits)
+      d[[x]] <<-ctModelUnlist(get(x),names(Mean))$value
       })
     d$param <- NULL
-    d$Mean <- round(d$Mean,digits)
     rm(sd)
     d <- .ctSummaryParmatricesRows(d)
 
@@ -645,9 +647,9 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
     aic = 2* npars - 2*loglik
   }
   
-  if(!is.null(iter)) out$popsd=round(popsd,digits=digits)
-  
-  out$popmeans=round(popmeans,digits=digits)
+  if(!is.null(iter)) out$popsd=popsd
+
+  out$popmeans=popmeans
   
   free <- ctMatsetupFreePars(as.data.frame(object$setup$matsetup), defining = TRUE)
   allmats <- .ctMatricesList()$all
@@ -675,25 +677,33 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=3,parmatrices=TRUE,prio
     if('matrix' %in% class(x)){
       x <- data.frame(x,check.names=FALSE)
     }
-    x <- roundSummaryCtStanFitValue(x,digits=digits)
     x})
-  
+
   attr(out,'digits') <- digits
   class(out) <- 'summary.ctStanFit'
   return(out)
 }
 
-roundSummaryCtStanFitValue <- function(x,digits){
-  if(is.data.frame(x)){
-    for(col in seq_along(x)){
-      if(is.numeric(x[[col]])) x[[col]] <- round(x[[col]],digits)
-    }
-    return(x)
-  }
-  
-  if(is.numeric(x)) return(round(x,digits))
-  x
+# Each number to `digits` significant digits, as format() gives one number on
+# its own, padded so that a column's decimal points line up. format() over a
+# whole column gives every row the decimals its smallest value needs, so in
+# the system matrices one value near zero gave every row eight decimals.
+.ctFormatSignif <- function(x, digits) {
+  out <- vapply(x, function(v) if (is.na(v) && !is.nan(v)) 'NA' else
+    format(v, digits = digits), character(1), USE.NAMES = FALSE)
+  if (!length(out)) return(out)
+  # Split at the decimal point, or at the exponent of a number without one.
+  point <- regexpr('.', out, fixed = TRUE)
+  exponent <- regexpr('e', out, fixed = TRUE)
+  at <- ifelse(point > 0L, point, ifelse(exponent > 0L, exponent, nchar(out) + 1L))
+  left <- substr(out, 1L, at - 1L)
+  right <- substr(out, at, nchar(out))
+  paste0(format(left, justify = 'right'), format(right, justify = 'left'))
 }
+
+# Quantities read as differences in absolute units rather than relative to
+# their size, printed to fixed decimals as lme4 prints them.
+.ctSummaryObjectiveSections <- c('loglik', 'loglik_weighted', 'logposterior', 'aic')
 
 summaryCtStanFitLabel <- function(x){
   labels <- c(
@@ -745,15 +755,19 @@ summaryCtStanFitLabel <- function(x){
   gsub('([a-z])([A-Z])', '\\1 \\2', x)
 }
 
-printSummaryCtStanFitValue <- function(x,width,row.names,...){
+printSummaryCtStanFitValue <- function(x,width,row.names,digits,...){
   if(is.character(x) && is.null(dim(x))){
     wrapped <- unlist(strwrap(x,width=width),use.names=FALSE)
     if(length(wrapped)) cat(paste(wrapped,collapse='\n'),'\n',sep='')
     return(invisible(x))
   }
-  
+
   if(is.data.frame(x)){
-    print(x,row.names=row.names,...)
+    shown <- x
+    for(col in seq_along(shown)){
+      if(is.numeric(shown[[col]])) shown[[col]] <- .ctFormatSignif(shown[[col]], digits)
+    }
+    print(shown,row.names=row.names,right=TRUE,...)
     return(invisible(x))
   }
   
@@ -769,15 +783,17 @@ summaryCtStanFitIsNote <- function(section){
   grepl('Note$',section)
 }
 
-printSummaryCtStanFitScalar <- function(label,x,width){
+printSummaryCtStanFitScalar <- function(label,x,width,objective=FALSE){
   prefix <- paste0(label,': ')
   if(is.character(x)){
     wrapped <- unlist(strwrap(x,width=width,initial=prefix,exdent=nchar(prefix)),use.names=FALSE)
     if(length(wrapped)) cat(paste(wrapped,collapse='\n'),'\n',sep='')
     return(invisible(x))
   }
-  
-  cat(prefix,format(as.vector(x),trim=TRUE),'\n',sep='')
+
+  shown <- if(objective && is.numeric(x) && is.finite(x)) formatC(as.vector(x), format='f', digits=3) else
+    format(as.vector(x),trim=TRUE)
+  cat(prefix,shown,'\n',sep='')
   invisible(x)
 }
 
@@ -799,6 +815,10 @@ summaryCtStanFitLoglikDuplicatesPosterior <- function(x){
 #' @param width Console width to use for wrapping note text and formatting tables.
 #' @param sections Optional character vector of summary sections to print.
 #' @param row.names Logical. Print row names for data frame sections?
+#' @param digits Number of significant digits for each number in the tables.
+#'   \code{NULL} uses the \code{digits} given to \code{summary()}, or else
+#'   \code{max(3, getOption("digits") - 3)}. Log likelihoods, log posteriors
+#'   and AIC are printed to 3 decimal places.
 #' @param ... Additional arguments passed to \code{\link{print}} for individual sections.
 #' @return Invisibly returns \code{x}.
 #' @examples
@@ -811,8 +831,10 @@ summaryCtStanFitLoglikDuplicatesPosterior <- function(x){
 #' print(s, sections = c('popmeans', 'loglik'))
 #' @method print summary.ctStanFit
 #' @export
-print.summary.ctStanFit <- function(x,width=getOption('width'),sections=names(x),row.names=TRUE,...){
+print.summary.ctStanFit <- function(x,width=getOption('width'),sections=names(x),row.names=TRUE,digits=NULL,...){
   defaultsections <- missing(sections)
+  if(is.null(digits)) digits <- attr(x,'digits')
+  if(is.null(digits)) digits <- max(3L, getOption('digits') - 3L)
   width <- suppressWarnings(as.integer(width)[1])
   if(is.na(width)) width <- getOption('width')
   width <- max(20,width)
@@ -833,14 +855,15 @@ print.summary.ctStanFit <- function(x,width=getOption('width'),sections=names(x)
     label <- summaryCtStanFitLabel(section)
     if(summaryCtStanFitIsScalar(x[[section]])){
       if(summaryCtStanFitIsNote(section)) cat('\n')
-      printSummaryCtStanFitScalar(label,x[[section]],width=width)
+      printSummaryCtStanFitScalar(label,x[[section]],width=width,
+        objective=section %in% .ctSummaryObjectiveSections)
       if(summaryCtStanFitIsNote(section)) {
         cat(paste(rep('-',min(width,72)),collapse=''),'\n',sep='')
       }
       next
     }
     cat('\n',label,'\n',paste(rep('-',nchar(label)),collapse=''),'\n',sep='')
-    printSummaryCtStanFitValue(x[[section]],width=width,row.names=row.names,...)
+    printSummaryCtStanFitValue(x[[section]],width=width,row.names=row.names,digits=digits,...)
   }
   invisible(x)
 }

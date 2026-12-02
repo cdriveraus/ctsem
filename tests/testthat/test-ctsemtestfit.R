@@ -39,6 +39,30 @@ test_that("the example fit's reports need no Julia", {
   expect_no_error(ctNetwork(ctsemtestfit))
 })
 
+test_that("summary returns whole values and prints significant digits", {
+  local_no_julia()
+  s <- summary(ctsemtestfit)
+  expect_true(any(s$popmeans$sd != round(s$popmeans$sd, 3)))
+  sdrow <- function(lines) grep("^drift_eta1 ", lines, value = TRUE)
+  sd <- s$popmeans["drift_eta1", "sd"]
+  four <- capture.output(print(s, sections = "popmeans"))
+  expect_match(sdrow(four), format(sd, digits = 4), fixed = TRUE)
+  three <- capture.output(print(s, sections = "popmeans", digits = 3))
+  expect_match(sdrow(three), format(sd, digits = 3), fixed = TRUE)
+  # digits given to summary() is the print method's default.
+  expect_identical(capture.output(print(summary(ctsemtestfit, digits = 3),
+    sections = "popmeans")), three)
+  expect_identical(capture.output(print(s, sections = "loglik")),
+    paste0("Log likelihood: ", formatC(s$loglik, format = "f", digits = 3)))
+
+  # Each number on its own, the column aligned on its decimal points.
+  shown <- ctsem:::.ctFormatSignif(c(4.559954, -0.06612, 123.456, 1.234e-7, NA), 4)
+  expect_identical(trimws(shown), c("4.56", "-0.06612", "123.5", "1.234e-07", "NA"))
+  expect_length(unique(nchar(shown)), 1L)
+  points <- regexpr(".", shown, fixed = TRUE)
+  expect_length(unique(points[points > 0]), 1L)
+})
+
 test_that("with Julia installed but not started, the reports do not start it", {
   local_no_julia(startable = TRUE)
   expect_no_error(ctDiscretePars(ctsemtestfit, times = c(0, 1), nsamples = 5))

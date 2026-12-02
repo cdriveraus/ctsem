@@ -9,6 +9,7 @@
   width = getOption("width"),
   sections = names(x),
   row.names = TRUE,
+  digits = NULL,
   ...
 )
 }
@@ -20,6 +21,11 @@
 \item{sections}{Optional character vector of summary sections to print.}
 
 \item{row.names}{Logical. Print row names for data frame sections?}
+
+\item{digits}{Number of significant digits for each number in the tables.
+\code{NULL} uses the \code{digits} given to \code{summary()}, or else
+\code{max(3, getOption("digits") - 3)}. Log likelihoods, log posteriors
+and AIC are printed to 3 decimal places.}
 
 \item{...}{Additional arguments passed to \code{\link{print}} for individual sections.}
 }

@@ -558,7 +558,7 @@
 # Wald statistic on the leading `round(edf)` directions of their posterior
 # covariance, against a chi-square on as many. The covariance is the fit's,
 # inverse of the penalised curvature. NULL without smooths.
-.ctTIsmoothSummary <- function(object, digits = 3) {
+.ctTIsmoothSummary <- function(object) {
   penalty <- .ctBackendSpec(object)$penalty
   if (is.null(penalty) || !nrow(penalty)) return(NULL)
   report <- .ctTIsmoothReport(penalty)
@@ -598,7 +598,6 @@
   out <- data.frame(edf = report$edf, sd = report$sd, share = share,
     chisq = test[, 1L], df = test[, 2L], p = test[, 3L])
   rownames(out) <- paste0(report$term, " on ", report$param)
-  out[] <- lapply(out, function(x) round(x, digits))
   out
 }
 

@@ -8,7 +8,7 @@
 \method{summary}{ctJuliaFit}(
   object,
   timeinterval = 1,
-  digits = 3,
+  digits = NULL,
   parmatrices = TRUE,
   priorcheck = TRUE,
   residualcov = TRUE,
@@ -18,7 +18,7 @@
 \method{summary}{ctStanFit}(
   object,
   timeinterval = 1,
-  digits = 3,
+  digits = NULL,
   parmatrices = TRUE,
   priorcheck = TRUE,
   residualcov = TRUE,
@@ -32,7 +32,9 @@ or \code{ctJuliaFit}.}
 \item{timeinterval}{positive numeric indicating time interval to use for discrete time parameter calculations
 reported in summary.}
 
-\item{digits}{integer denoting number of digits to report.}
+\item{digits}{Number of significant digits the \code{print} method shows.
+\code{NULL}, the default, shows \code{max(3, getOption("digits") - 3)}.
+The values returned are not rounded.}
 
 \item{parmatrices}{if TRUE, also return additional parameter matrices -- can be slow to compute
 for large models with many samples.}
@@ -47,6 +49,7 @@ posterior mean and sd to prior mean and sd. \code{backend='stan'} only.
 }
 \value{
 List containing summary items, with a \code{print} method for readable console and knitr output.
+  The values are not rounded.
   The parameter tables and \code{parmatrices} give the mean, sd and
   quantiles of each quantity's draws. The \code{50\%} column, the median,
   is the point value. For an optimised fit whose draws come from the normal
