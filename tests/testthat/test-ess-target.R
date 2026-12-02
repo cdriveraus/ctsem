@@ -32,6 +32,11 @@ test_that("the sampler's budget reaches past the draws asked for only with a tar
   given <- budget(500L, 4L, list(min_ess = 200, max_draws = 900L))
   expect_identical(given$first, 500L)
   expect_identical(given$max_draws, 900L)
+  # A maxDraws below the count asked for caps the first batch too: the engine
+  # runs to the larger of the two.
+  capped <- budget(800L, 4L, list(min_ess = 200, max_draws = 300L))
+  expect_identical(capped$first, 300L)
+  expect_identical(capped$max_draws, 300L)
   # No target (minESS = 0): exactly the count asked for.
   none <- budget(500L, 4L, ctsem:::.ctBackendSampleControl(list(minESS = 0)))
   expect_identical(none$first, 500L)

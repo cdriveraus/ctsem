@@ -678,7 +678,10 @@ parameters outside its effects that its subject reads: `theta[R]`, those every
 subject reads, then `theta[own[s]]`, its subject's own sampled TI predictor
 values (`_jmap_layout`). `P` are the raw positions varying at some level,
 `row` a raw position's row of `P`, `thref` the parameters (extended) the
-couplings are centred at.
+couplings are centred at. The summaries are held in scaled effects `d(theta) .*
+b_s` (`_jmap_scale`): `d = exp(-sat(Gam (theta[scols] - sref)))`, one scale
+per position shared by every member, learnt with the summaries
+(`_jmap_scale_fit`); empty `scols` is `d = 1`.
 """
 struct CTSEMJointMap{S}
     sampler::S
@@ -695,12 +698,66 @@ struct CTSEMJointMap{S}
     theta0::Vector{Float64}
     Ct::Matrix{Float64}
     tri::Union{Nothing,_JMapTri}
+    scols::Vector{Int}
+    Gam::Matrix{Float64}
+    sref::Vector{Float64}
 end
 
 _jmap_with(m::CTSEMJointMap; Lam=m.Lam, h=m.h, G=m.G, theta0=m.theta0, Ct=m.Ct,
-    tri=m.tri) =
+    tri=m.tri, scols=m.scols, Gam=m.Gam, sref=m.sref) =
     CTSEMJointMap(m.sampler, m.npar, m.P, m.row, m.R, m.own, m.members, Lam, h, G,
-        m.thref, theta0, Ct, tri)
+        m.thref, theta0, Ct, tri, scols, Gam, sref)
+
+# The members' summaries scale with theta. A member's likelihood in its raw
+# effects `b_s` is not one Gaussian at every theta: along a direction that
+# rescales the effects -- an ordinal item's latent scale, where the process
+# noise, the thresholds, the intercepts and the effects' spread move together
+# -- its precision in `b_s` falls as the effects' scale grows, while a summary
+# held fixed in `b_s` makes `Q_U` grow with the loadings. Every data-dominated
+# unit's `z_U` then fans out along that one direction: a funnel over all the
+# units, which on the hc-wellbeing life satisfaction model held E-BFMI at 0.05
+# (`review/SAMPLING-map-scale-funnel-2026-12-02.md`). So the summary is held in
+# `d .* b_s`, `d` a scale per position that moves with theta, and learnt from
+# the members' scores at the learning draws.
+
+"""How far a position's scale can move from its reference, in log units: the
+scale saturates there (`sat(x) = c tanh(x / c)`), so the map does not
+extrapolate a scale learnt from the windows' draws."""
+const _JMAP_SCALE_SAT = 2.0
+
+"""Each position's scale `d` at the extended theta `th`, and the saturation's
+`tanh` (for the pullback): `d = 1` without scale coordinates."""
+function _jmap_scale(m::CTSEMJointMap, th::AbstractVector{T}) where {T}
+    nP = length(m.P)
+    d = ones(T, nP)
+    t = zeros(T, nP)
+    isempty(m.scols) && return d, t
+    c = _JMAP_SCALE_SAT
+    @inbounds for a in 1:nP
+        acc = zero(T)
+        for (k, j) in enumerate(m.scols)
+            acc += m.Gam[a, k] * (th[j] - m.sref[k])
+        end
+        t[a] = tanh(acc / c)
+        d[a] = exp(-c * t[a])
+    end
+    return d, t
+end
+
+"""The scales' cotangent `dbar` carried to theta, added into `gtheta`."""
+function _jmap_scale_pullback!(gtheta::AbstractVector, m::CTSEMJointMap,
+    d::AbstractVector, t::AbstractVector, dbar::AbstractVector)
+    isempty(m.scols) && return gtheta
+    @inbounds for a in eachindex(d)
+        # d = exp(-c tanh(acc / c)): dd/dacc = -d (1 - tanh^2).
+        abar = -d[a] * (1 - t[a]^2) * dbar[a]
+        abar == 0 && continue
+        for (k, j) in enumerate(m.scols)
+            gtheta[j] += m.Gam[a, k] * abar
+        end
+    end
+    return gtheta
+end
 
 """Member `s`'s coupled positions, `R` then its own: the columns of `G[s]`."""
 _jmap_coupled(m::CTSEMJointMap, s::Int) = vcat(m.R, m.own[s])
@@ -890,26 +947,31 @@ end
 # throughout: it runs on every leapfrog step of chains that run at once. A unit
 # of nested blocks -- persons in a study -- is built and factored on its blocks
 # (`_jmap_unit_blocked`); a unit of one block in place (`_ctsem_cholesky`,
-# upper).
+# upper). The summaries are in scaled effects: `J_s` and `mu` enter scaled by
+# the positions' scales `ds` (`_jmap_scale`, formed here when not given).
 function _jmap_unit(m::CTSEMJointMap, Ls, mu::AbstractVector{T}, shift::AbstractVector,
-    th::AbstractVector, U::Int) where {T}
+    th::AbstractVector, U::Int, ds=nothing) where {T}
+    ds === nothing && (ds = _jmap_scale(m, th)[1])
+    mus = mu .* ds
     blocks = m.sampler.laplace.units.blocks[U]
     _JMAP_BLOCKS[] && length(blocks) > 1 &&
-        return _jmap_unit_blocked(m, Ls, mu, shift, th, U, blocks)
+        return _jmap_unit_blocked(m, Ls, mus, shift, th, U, blocks, ds)
+    S = eltype(mus)
     d = m.sampler.udims[U]
     nP = length(m.P)
-    Q = Matrix{T}(I, d, d)
-    c = zeros(T, d)
-    J = zeros(T, nP, d)
-    LJ = zeros(T, nP, d)
-    lin = zeros(T, nP)
+    Q = Matrix{S}(I, d, d)
+    c = zeros(S, d)
+    J = zeros(S, nP, d)
+    LJ = zeros(S, nP, d)
+    lin = zeros(S, nP)
     for s in m.members[U]
         _jmap_jacobian!(J, m, Ls, s)
+        _jmap_scale_rows!(J, ds)
         Lam = m.Lam[s]
         _ctsem_mul!(LJ, Lam, J)
         _ctsem_mulTN!(Q, J, LJ, true, true)
         @inbounds for a in 1:nP
-            lin[a] = _jmap_lin(m, s, a, mu, shift, th)
+            lin[a] = _jmap_lin(m, s, a, mus, shift, th)
         end
         @inbounds for q in 1:d, a in 1:nP
             c[q] += J[a, q] * lin[a]
@@ -918,6 +980,14 @@ function _jmap_unit(m::CTSEMJointMap, Ls, mu::AbstractVector{T}, shift::Abstract
     F = _ctsem_cholesky(Q, d)
     F.ok || throw(DomainError(U, "a unit's conditional precision did not factor"))
     return _JMapUnitFactor(F), F \ c
+end
+
+"""`J`'s rows scaled by the positions' scales `ds`."""
+function _jmap_scale_rows!(J::AbstractMatrix, ds::AbstractVector)
+    @inbounds for q in axes(J, 2), a in axes(J, 1)
+        J[a, q] *= ds[a]
+    end
+    return J
 end
 
 """Whether the map builds a nested unit's `Q_U` from its blocks, or densely."""
@@ -1030,10 +1100,11 @@ end
 # storage, each member adding to its own chain's diagonal blocks and couplings,
 # factored by the block elimination, its mean by a block solve. Storage and
 # work are linear in the members, where the dense build was the width squared
-# and its factor the width cubed, at every leapfrog step.
+# and its factor the width cubed, at every leapfrog step. `mu` comes scaled,
+# and `ds` scales each member's `J_s` (`_jmap_unit`).
 function _jmap_unit_blocked(m::CTSEMJointMap, Ls, mu::AbstractVector{T},
     shift::AbstractVector, th::AbstractVector, U::Int,
-    blocks::Vector{CTSEMLaplaceBlock}) where {T}
+    blocks::Vector{CTSEMLaplaceBlock}, ds::AbstractVector) where {T}
     nP = length(m.P)
     Q = CTSEMBlockMatrix(T, blocks)
     for D in Q.diag
@@ -1048,6 +1119,7 @@ function _jmap_unit_blocked(m::CTSEMJointMap, Ls, mu::AbstractVector{T},
         chain, nc = _jmap_member_chain(m, U, s, blocks, blockat)
         Jc = zeros(T, nP, nc)
         _jmap_chain_jacobian!(Jc, m, Ls, chain)
+        _jmap_scale_rows!(Jc, ds)
         LJ = zeros(T, nP, nc)
         _ctsem_mul!(LJ, m.Lam[s], Jc)
         @inbounds for a in 1:nP
@@ -1169,6 +1241,7 @@ function _jmap_unit_adjoint_blocked!(work, m::CTSEMJointMap, Ls, mu,
         chain, nc = _jmap_member_chain(m, U, s, blocks, blockat)
         Jc = zeros(nP, nc)
         _jmap_chain_jacobian!(Jc, m, Ls, chain)
+        _jmap_scale_rows!(Jc, work.ds)
         Lam = m.Lam[s]
         LJ = zeros(nP, nc)
         _ctsem_mul!(LJ, Lam, Jc)
@@ -1218,14 +1291,17 @@ function _jmap_unit_adjoint_blocked!(work, m::CTSEMJointMap, Ls, mu,
                 work.Rbar[b <= nR ? m.R[b] : own[b - nR]] -= acc
             end
         end
-        # The roots' cotangents, where `_jmap_chain_jacobian!` placed each entry.
+        # The roots' cotangents, where `_jmap_chain_jacobian!` placed each entry,
+        # and the scales': `Jb` is the scaled `J_s`'s.
         @inbounds for (l, _, col) in chain
             level = spec.levels[l]
             Lb = work.Lbar[l]
+            L = Ls[l]
             for p in 1:nrandomeffects(level)
                 i = m.row[level.re_index[p]]
                 for q in 1:nlatent(level)
-                    Lb[p, q] += Jb[i, col + q]
+                    Lb[p, q] += work.ds[i] * Jb[i, col + q]
+                    work.dbar[i] += Jb[i, col + q] * L[p, q]
                 end
             end
         end
@@ -1294,6 +1370,7 @@ function _jmap_effects(m::CTSEMJointMap, theta::AbstractVector{T},
     Ls = _laplace_popchols(th, laplace.spec)
     mu = th[m.P]
     shift = th[m.R] .- m.thref[m.R]
+    ds = _jmap_scale(m, th)[1]
     nunits = sampler.nunits
     us = Vector{Vector{T}}(undef, nunits)
     Fs = Vector{_JMapUnitFactor{T}}(undef, nunits)
@@ -1307,7 +1384,7 @@ function _jmap_effects(m::CTSEMJointMap, theta::AbstractVector{T},
                 continue
             end
             unit = try
-                _jmap_unit(m, Ls, mu, shift, th, U)
+                _jmap_unit(m, Ls, mu, shift, th, U, ds)
             catch err
                 _ctsem_must_propagate(err) && rethrow()
                 nothing
@@ -1428,22 +1505,28 @@ function _jmap_theta_adjoint!(gtheta::Vector{Float64}, m::CTSEMJointMap,
     shift = th[m.R] .- m.thref[m.R]
     nP = length(m.P)
     maximum(sampler.udims; init=0) == 0 && return gtheta
+    # The units read `mu` and each `J_s` scaled (`_jmap_unit`): their passes
+    # give the scaled `mu`'s cotangent (`mubar`) and, from the roots' entries,
+    # the scales' (`dbar`).
+    ds, dt = _jmap_scale(m, th)
+    mus = mu .* ds
     # Dense scratch for the units of one block; a nested unit's pass allocates
     # on its blocks (`_jmap_unit_adjoint_blocked!`).
     dmax = maximum((sampler.udims[U] for U in 1:sampler.nunits
         if !_jmap_blocked(Fs[U])); init=0)
     Lbar = [zeros(size(L)) for L in Ls]
     mubar = zeros(nP)
+    dbar = zeros(nP)
     # The couplings' cotangent by raw position: `theta[R]` for every member,
     # and each member's own values.
     cbar = zeros(npar)
     coupled = !isempty(m.R) || any(!isempty, m.own)
     reduction = ReentrantLock()
     _laplace_partition(laplace, sampler.nunits) do mine, _w
-        work = _JMapAdjointWork(nP, coupled ? npar : 0, dmax, Ls)
+        work = _JMapAdjointWork(nP, coupled ? npar : 0, dmax, Ls, ds)
         for U in mine
             sampler.udims[U] == 0 && continue
-            _jmap_unit_adjoint!(work, m, Ls, mu, shift, th, U, Fs[U], us[U], gus[U],
+            _jmap_unit_adjoint!(work, m, Ls, mus, shift, th, U, Fs[U], us[U], gus[U],
                 view(xt, _sample_urange(sampler, U)))
         end
         Base.@lock reduction begin
@@ -1451,14 +1534,17 @@ function _jmap_theta_adjoint!(gtheta::Vector{Float64}, m::CTSEMJointMap,
                 Lbar[l] .+= work.Lbar[l]
             end
             mubar .+= work.mubar
+            dbar .+= work.dbar
             coupled && (cbar .+= work.Rbar)
         end
         return true
     end
     @inbounds for a in 1:nP
         p = m.P[a]
-        p <= npar && (gtheta[p] += mubar[a])
+        p <= npar && (gtheta[p] += ds[a] * mubar[a])
+        dbar[a] += mubar[a] * mu[a]
     end
+    _jmap_scale_pullback!(gtheta, m, ds, dt, dbar)
     coupled && (gtheta .+= cbar)
     dL = _laplace_level_chol_derivatives(th, spec)
     @inbounds for l in eachindex(spec.levels)
@@ -1499,10 +1585,14 @@ struct _JMapAdjointWork
     Lbar::Vector{Matrix{Float64}}
     mubar::Vector{Float64}
     Rbar::Vector{Float64}
+    ds::Vector{Float64}
+    dbar::Vector{Float64}
 end
-_JMapAdjointWork(nP::Int, nR::Int, d::Int, Ls) = _JMapAdjointWork(zeros(d, d), zeros(d, d),
+_JMapAdjointWork(nP::Int, nR::Int, d::Int, Ls, ds::Vector{Float64}=ones(nP)) =
+    _JMapAdjointWork(zeros(d, d), zeros(d, d),
     zeros(d, d), zeros(nP, d), zeros(nP, d), zeros(nP, d), zeros(d), zeros(d), zeros(d),
-    zeros(d), zeros(nP), zeros(nP), [zeros(size(L)) for L in Ls], zeros(nP), zeros(nR))
+    zeros(d), zeros(nP), zeros(nP), [zeros(size(L)) for L in Ls], zeros(nP), zeros(nR),
+    copy(ds), zeros(nP))
 
 # Unit U's reverse pass. Forward (`_jmap_unit`, `_jmap_effects`):
 #
@@ -1523,7 +1613,9 @@ _JMapAdjointWork(nP::Int, nR::Int, d::Int, Ls) = _JMapAdjointWork(zeros(d, d), z
 # `Jbar_s = 2 Lam_s J_s S + lin_s v'`, `linbar_s = J_s v`, so
 # `mubar -= Lam_s linbar_s`, `shiftbar_s -= G_s' linbar_s` (at `R` and the
 # member's own positions), and the levels' roots take `Jbar_s` back at the
-# positions `_jmap_jacobian!` put them.
+# positions `_jmap_jacobian!` put them. `mu` and every `J_s` here are scaled by
+# the positions' scales `work.ds` (`_jmap_unit`), so a root's entry takes
+# `ds_a` times its `Jbar_s` entry and the scale `ds_a` the entry times the root's.
 function _jmap_unit_adjoint!(work::_JMapAdjointWork, m::CTSEMJointMap, Ls, mu, shift,
     th, U::Int, Fu::_JMapUnitFactor{Float64}, u::Vector{Float64}, g::Vector{Float64},
     z::AbstractVector)
@@ -1582,6 +1674,7 @@ function _jmap_unit_adjoint!(work::_JMapAdjointWork, m::CTSEMJointMap, Ls, mu, s
     end
     for s in m.members[U]
         _jmap_jacobian!(J, m, Ls, s)
+        _jmap_scale_rows!(J, work.ds)
         Lam = m.Lam[s]
         _ctsem_mul!(LJ, Lam, J)
         @inbounds for a in 1:nP
@@ -1614,7 +1707,8 @@ function _jmap_unit_adjoint!(work::_JMapAdjointWork, m::CTSEMJointMap, Ls, mu, s
                 work.Rbar[b <= nR ? m.R[b] : own[b - nR]] -= acc
             end
         end
-        # The roots' cotangents, where `_jmap_jacobian!` placed each entry.
+        # The roots' cotangents, where `_jmap_jacobian!` placed each entry,
+        # and the scales'.
         offsets = laplace.units.offsets[U][sampler.flat_member[s]]
         @inbounds for l in eachindex(spec.levels)
             level = spec.levels[l]
@@ -1623,10 +1717,12 @@ function _jmap_unit_adjoint!(work::_JMapAdjointWork, m::CTSEMJointMap, Ls, mu, s
             (k == 0 || r == 0) && continue
             base = offsets[l]
             Lb = work.Lbar[l]
+            L = Ls[l]
             for p in 1:k
                 i = m.row[level.re_index[p]]
                 for q in 1:r
-                    Lb[p, q] += Jb[i, base + q]
+                    Lb[p, q] += work.ds[i] * Jb[i, base + q]
+                    work.dbar[i] += Jb[i, base + q] * L[p, q]
                 end
             end
         end
@@ -1644,10 +1740,11 @@ function _jmap_inverse(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVecto
     Ls = _laplace_popchols(th, laplace.spec)
     mu = th[m.P]
     shift = th[m.R] .- m.thref[m.R]
+    ds = _jmap_scale(m, th)[1]
     for U in 1:sampler.nunits
         r = _sample_urange(sampler, U)
         isempty(r) && continue
-        F, mean = _jmap_unit(m, Ls, mu, shift, th, U)
+        F, mean = _jmap_unit(m, Ls, mu, shift, th, U, ds)
         xt[r] .= _jmap_umul(F, x[r] .- mean)
     end
     return xt
@@ -1667,8 +1764,106 @@ function _jmap_point(m::CTSEMJointMap, xt::AbstractVector)
     return theta, x
 end
 
-_jmap_carry(m::CTSEMJointMap, m2::CTSEMJointMap, xt::AbstractVector) =
-    _jmap_inverse(m2, _jmap_point(m, xt)...)
+# A chain's state carried to map `m2`, reflected first into the loadings' signs
+# at the estimate (`_jmap_reflect!`), so that every chain starts a window in the
+# mode the map is learnt in.
+function _jmap_carry(m::CTSEMJointMap, m2::CTSEMJointMap, xt::AbstractVector)
+    theta, x = _jmap_point(m, xt)
+    _jmap_reflect!(m, theta, x)
+    return _jmap_inverse(m2, theta, x)
+end
+
+################################################################################
+# The loadings' signs
+################################################################################
+#
+# A reduced-rank level's loadings carry no sign constraint: negating a column
+# of `L` and that dimension of every unit's coordinates leaves every effect,
+# and so the joint density, as it was (the loadings' raw prior is symmetric
+# about zero, and the correlation wall reads `L L'`). A weak dimension's column
+# crosses zero within a chain and settles on either side in different chains:
+# on the hc-wellbeing life satisfaction model two of five dimensions were
+# flipped against the estimate in half the draws
+# (`review/SAMPLING-map-scale-funnel-2026-12-02.md`). Read raw, such a column's
+# R-hat never meets its target, its pooled mean is near zero and its spread is
+# the two modes' distance -- which the map's whitening then learnt -- and a
+# chain mean in the other mode sits far from the estimate for the check for a
+# higher maximum. So every reader of the draws reads them reflected into the
+# signs at the estimate (`thref`): a column whose inner product with the
+# estimate's is negative is negated, with the matching unit coordinates where
+# a joint point is reflected.
+
+"""Each reduced-rank level's loadings by dimension: `(level, dimension, theta
+indices)`, the indices those of the free parameters (at most `npar`)."""
+function _jmap_loading_columns(m::CTSEMJointMap)
+    out = Tuple{Int,Int,Vector{Int}}[]
+    for (l, level) in enumerate(m.sampler.laplace.spec.levels)
+        isempty(level.load_index) && continue
+        _, cols = _laplace_loading_entries(level)
+        for q in 1:level.rank
+            idx = [level.load_index[t] for t in eachindex(cols)
+                   if cols[t] == q && level.load_index[t] <= m.npar]
+            isempty(idx) || push!(out, (l, q, idx))
+        end
+    end
+    return out
+end
+
+"""Whether column `idx` of draw `theta` is flipped against the estimate."""
+function _jmap_flipped(m::CTSEMJointMap, theta::AbstractVector, idx::Vector{Int})
+    acc = 0.0
+    @inbounds for j in idx
+        acc += theta[j] * m.thref[j]
+    end
+    return acc < 0
+end
+
+"""The draws of theta (a column each) with every loading column reflected into
+the estimate's signs, in place."""
+function _jmap_align!(m::CTSEMJointMap, Theta::AbstractMatrix,
+    columns=_jmap_loading_columns(m))
+    isempty(columns) && return Theta
+    @inbounds for t in axes(Theta, 2)
+        th = view(Theta, :, t)
+        for (_, _, idx) in columns
+            _jmap_flipped(m, th, idx) || continue
+            for j in idx
+                th[j] = -th[j]
+            end
+        end
+    end
+    return Theta
+end
+
+"""A joint point `(theta, x)` reflected into the estimate's signs, in place:
+each flipped loading column, and that dimension's coordinate in every unit
+block of its level."""
+function _jmap_reflect!(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVector)
+    columns = _jmap_loading_columns(m)
+    isempty(columns) && return theta, x
+    sampler = m.sampler
+    laplace = sampler.laplace
+    for (l, q, idx) in columns
+        _jmap_flipped(m, theta, idx) || continue
+        for j in idx
+            theta[j] = -theta[j]
+            j <= length(x) && (x[j] = -x[j])
+        end
+        for U in 1:sampler.nunits
+            r = _sample_urange(sampler, U)
+            isempty(r) && continue
+            seen = Set{Int}()
+            for s in m.members[U]
+                base = laplace.units.offsets[U][sampler.flat_member[s]][l]
+                i = first(r) - 1 + base + q
+                i in seen && continue
+                push!(seen, i)
+                x[i] = -x[i]
+            end
+        end
+    end
+    return theta, x
+end
 
 ################################################################################
 # The members' scores and summaries
@@ -1702,7 +1897,8 @@ _jmap_stats(m::CTSEMJointMap) = [_JMapStats(length(m.P), size(m.G[s], 2))
 # place: a row is a pass over every subject, and copies of the score at the
 # coupled positions, and of their outer products, were a gigabyte a row on
 # the reanalysis.
-function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls, x, mine)
+function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls, x, mine,
+    store=nothing)
     sampler = m.sampler
     laplace = sampler.laplace
     aws = _laplace_workspace!(laplace, Float64, length(th))
@@ -1724,6 +1920,16 @@ function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls,
         isfinite(v) || continue
         (all(a -> isfinite(gsub[a]), P) && all(a -> isfinite(gsub[a]), R) &&
             all(a -> isfinite(gsub[a]), own)) || continue
+        if store !== nothing && store.col[s] > 0
+            # The scales' rows (`_jmap_refit`): this member's raw effects and
+            # score, in its own column of the row.
+            col = store.col[s]
+            row = store.row[]
+            @inbounds for a in 1:nP
+                store.B[a, col, row] = shifted[P[a]]
+                store.S[a, col, row] = gsub[P[a]]
+            end
+        end
         st = stats[s]
         st.n += 1
         @inbounds for a in 1:nP
@@ -1746,12 +1952,13 @@ function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls,
     return true
 end
 
-function _jmap_scores!(stats, m::CTSEMJointMap, flat::Vector{Int}, x::Vector{Float64})
+function _jmap_scores!(stats, m::CTSEMJointMap, flat::Vector{Int}, x::Vector{Float64};
+    store=nothing)
     laplace = m.sampler.laplace
     th = _laplace_extend(laplace, x[1:m.npar])
     Ls = _laplace_popchols(th, laplace.spec)
-    return _laplace_partition((mine, _w) -> _jmap_scores_range!(stats, m, flat, th, Ls, x, mine),
-        laplace, length(flat))
+    return _laplace_partition((mine, _w) -> _jmap_scores_range!(stats, m, flat, th, Ls, x, mine,
+        store), laplace, length(flat))
 end
 
 # Members `mine` of `flat`: each one's curvature in b_s at its unit's mode
@@ -1887,7 +2094,7 @@ function _jmap_build(sampler::CTSEMSampler, theta0::Vector{Float64},
     S = Symmetric((Matrix{Float64}(cov) .+ transpose(Matrix{Float64}(cov))) ./ 2)
     Ct = Matrix(cholesky(Symmetric(Matrix(S) + 1e-12 * max(tr(S), 1.0) / npar * I)).L)
     m = CTSEMJointMap(sampler, npar, P, row, R, own, members, Lam, h, G, copy(th),
-        copy(theta0), Ct, nothing)
+        copy(theta0), Ct, nothing, Int[], zeros(nP, 0), Float64[])
     # The differences' passes, and about five for the units' mode solves.
     return m, isempty(flat) ? 0 : 2 * nP + 6
 end
@@ -1910,7 +2117,7 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
     pick = n > maxrows ? sort(randperm(rng, n)[1:maxrows]) : collect(1:n)
     W = Wl[:, pick]
     nr = length(pick)
-    thetas = _jmap_thetas(m, W[1:npar, :])
+    thetas = _jmap_align!(m, _jmap_thetas(m, W[1:npar, :]))
     shrunk = _smc_shrunk_cov(Matrix{Float64}(thetas), ones(nr), m.Ct * transpose(m.Ct))
     theta0 = vec(mean(thetas; dims=2))
     S = shrunk.cov
@@ -1919,10 +2126,21 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
     flat = _jmap_flat(m)
     stats = _jmap_stats(m)
     rows = 0
+    # The scales' rows: every row's raw effects and scores of a subset of the
+    # members, as many as `_JMAP_SCALE_WORK` allows at the scales' fit's cost.
+    nsub = nP == 0 ? 0 : min(length(flat), _JMAP_SCALE_MEMBERS,
+        max(50, floor(Int, _JMAP_SCALE_WORK / (max(nr, 1) * nP^3))))
+    sub = nsub == 0 ? Int[] : sort(flat[randperm(rng, length(flat))[1:nsub]])
+    store = (col=zeros(Int, length(m.G)), B=fill(NaN, nP, nsub, nr),
+        S=fill(NaN, nP, nsub, nr), row=Ref(0))
+    for (c, s) in enumerate(sub)
+        store.col[s] = c
+    end
     if nP > 0 && !isempty(flat)
         for t in 1:nr
             _, x = _jmap_point(m, view(W, :, t))
-            _jmap_scores!(stats, m, flat, x)
+            store.row[] = t
+            _jmap_scores!(stats, m, flat, x; store=store)
             _ctsem_call_hook(progress, t, nr)
         end
         rows = nr
@@ -1938,7 +2156,182 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
         Lam[s], h[s], G[s] = upd
         refit += 1
     end
-    return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct), refit, shrunk.lambda, rows
+    m2 = _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct, scols=Int[],
+        Gam=zeros(nP, 0), sref=Float64[])
+    if _JMAP_SCALES[] && nsub > 0 && rows > 0
+        scale = _jmap_scale_fit(m2, sub, store.B, store.S, thetas, theta0)
+        scale === nothing || (m2 = _jmap_with(m2; scols=scale.scols, Gam=scale.Gam,
+            sref=theta0[scale.scols]))
+    end
+    return m2, refit, shrunk.lambda, rows
+end
+
+"""Whether the map learns its positions' scales (`_jmap_scale_fit`): `false`
+holds every summary fixed in the raw effects, the map before 2026-12-02."""
+const _JMAP_SCALES = Ref(true)
+
+"""
+    ctsem_set_map_scales!(on)
+
+Whether the learnt map lets each member's summary scale with theta (`true`,
+the default) or holds it fixed in the raw effects (`false`). Returns the
+previous setting.
+"""
+function ctsem_set_map_scales!(on::Bool)
+    previous = _JMAP_SCALES[]
+    _JMAP_SCALES[] = on
+    return previous
+end
+export ctsem_set_map_scales!
+
+"""The most members whose rows the scales are fitted from, and the work the fit
+may take (multiplications, a Gauss-Newton step's: rows by members by `nP^3`):
+the scales are shared by every member, so a subset fits them."""
+const _JMAP_SCALE_MEMBERS = 1000
+const _JMAP_SCALE_WORK = 2e9
+
+"""The most coefficients the scales hold (`nP` by the directions of theta they
+read): past it they read the draws' leading principal directions alone."""
+const _JMAP_SCALE_COEF = 2000
+
+"""
+    _jmap_scale_fit(m, sub, B, S, thetas, theta0)
+
+The positions' scales for map `m`, whose summaries were just refitted from the
+rows, from members `sub`'s raw effects `B` and scores `S` at the rows
+(`nP` by member by row, NaN where a member was not finite) and theta at the
+rows. Each member's score is modelled as
+
+    s = d .* (h - Lam (d .* b) - G shift),   d = exp(-sat(Gam x)),
+
+`x` theta at the row less its mean `theta0`, in the theta coordinates other
+than sampled TI values, or in their leading principal directions where those
+are too many (`_JMAP_SCALE_COEF`). `Gam` by Gauss-Newton from zero on three
+rows in four, kept only where it predicts the fourth's scores better than
+`Gam = 0`. Returns `(scols, Gam)` with `Gam` on `scols`, or `nothing`.
+"""
+function _jmap_scale_fit(m::CTSEMJointMap, sub::Vector{Int}, B::Array{Float64,3},
+    S::Array{Float64,3}, thetas::AbstractMatrix, theta0::AbstractVector)
+    nP = length(m.P)
+    nr = size(thetas, 2)
+    nsub = length(sub)
+    (nP == 0 || nsub == 0 || nr < 8) && return nothing
+    laplace = m.sampler.laplace
+    sampled = Set(laplace.objective.ti_missing_parameter)
+    scols = [j for j in 1:m.npar if !(j in sampled) && std(view(thetas, j, :)) > 0]
+    isempty(scols) && return nothing
+    X = thetas[scols, :] .- theta0[scols]
+    ns = length(scols)
+    # Directions: the coordinates themselves, or the draws' leading principal
+    # directions where `nP` by them would be too many coefficients.
+    r = min(ns, max(1, _JMAP_SCALE_COEF ÷ nP))
+    V = if r == ns
+        Matrix{Float64}(I, ns, ns)
+    else
+        E = eigen(Symmetric(X * transpose(X) ./ nr))
+        E.vectors[:, sortperm(E.values; rev=true)[1:r]]
+    end
+    Xr = transpose(V) * X
+    nR = length(m.R)
+    # Each member's shift at each row: theta[R] then its own values, less the
+    # couplings' reference.
+    shiftR = thetas[m.R, :] .- m.thref[m.R]
+    train = [i for i in 1:nr if i % 4 != 0]
+    test = [i for i in 1:nr if i % 4 == 0]
+    c = _JMAP_SCALE_SAT
+    lin = zeros(nP)
+    db = zeros(nP)
+    # The rows' squared error at `Gam` (nP by r), and with `acc` the
+    # Gauss-Newton system's sums over `rows`.
+    function sse!(Gr, rows, acc)
+        total = 0.0
+        if acc !== nothing
+            fill!(acc.N, 0.0)
+            fill!(acc.g, 0.0)
+        end
+        M = zeros(nP, nP)
+        gi = zeros(nP)
+        A = zeros(nP, nP)
+        e = zeros(nP)
+        for i in rows
+            x = view(Xr, :, i)
+            delta = Gr * x
+            t = tanh.(delta ./ c)
+            d = exp.(-c .* t)
+            dp = -d .* (1 .- t .^ 2)
+            acc === nothing || (fill!(M, 0.0); fill!(gi, 0.0))
+            for (k, s) in enumerate(sub)
+                b = view(B, :, k, i)
+                any(isnan, b) && continue
+                sv = view(S, :, k, i)
+                Lam = m.Lam[s]
+                Gs = m.G[s]
+                own = m.own[s]
+                db .= d .* b
+                @inbounds for a in 1:nP
+                    acc2 = m.h[s][a]
+                    for q in 1:nP
+                        acc2 -= Lam[a, q] * db[q]
+                    end
+                    for q in 1:nR
+                        acc2 -= Gs[a, q] * shiftR[q, i]
+                    end
+                    for q in eachindex(own)
+                        acc2 -= Gs[a, nR + q] * (thetas[own[q], i] - m.thref[own[q]])
+                    end
+                    lin[a] = acc2
+                    e[a] = sv[a] - d[a] * acc2
+                    total += e[a]^2
+                end
+                acc === nothing && continue
+                @inbounds for q in 1:nP, a in 1:nP
+                    A[a, q] = -d[a] * Lam[a, q] * dp[q] * b[q]
+                end
+                @inbounds for a in 1:nP
+                    A[a, a] += dp[a] * lin[a]
+                end
+                M .+= transpose(A) * A
+                gi .+= transpose(A) * e
+            end
+            acc === nothing && continue
+            acc.N .+= kron(x * transpose(x), M)
+            acc.g .+= kron(x, gi)
+        end
+        return total
+    end
+    nc = nP * r
+    acc = (N=zeros(nc, nc), g=zeros(nc))
+    Gr = zeros(nP, r)
+    base_test = sse!(Gr, test, nothing)
+    current = sse!(Gr, train, acc)
+    (isfinite(current) && isfinite(base_test)) || return nothing
+    for _ in 1:10
+        N = Symmetric(acc.N)
+        rho = 1e-6 * max(tr(N) / nc, 1e-300)
+        step = try
+            reshape(cholesky(Symmetric(acc.N + rho * I)) \ acc.g, nP, r)
+        catch err
+            _ctsem_must_propagate(err) && rethrow()
+            break
+        end
+        alpha = 1.0
+        moved = false
+        for _ in 1:6
+            trial = Gr .+ alpha .* step
+            v = sse!(trial, train, nothing)
+            if isfinite(v) && v < current
+                Gr = trial
+                gain = (current - v) / max(current, 1e-300)
+                current = sse!(Gr, train, acc)
+                moved = gain > 1e-5
+                break
+            end
+            alpha /= 2
+        end
+        moved || break
+    end
+    sse!(Gr, test, nothing) < base_test || return nothing
+    return (scols=scols, Gam=Gr * transpose(V))
 end
 
 """Transitions in a row that moved nothing (divergent, or accepting under
@@ -2316,7 +2709,7 @@ function _jmap_final(m::CTSEMJointMap, counter::Threads.Atomic{Int}, nchains::In
                 progress_sink=progress_sink))
         return nothing
     end
-    run = _sample_until_target(() -> _jmap_thetas(m, _pool_draws(held[], npar)),
+    run = _sample_until_target(() -> _jmap_align!(m, _jmap_thetas(m, _pool_draws(held[], npar))),
         extend!, nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, verbose;
         t0=t0, coordinate=coordinate)
     return (results=held[], ndraws=run.total, trace=run.trace)
@@ -2356,9 +2749,14 @@ function _jmap_start(m::CTSEMJointMap, extra::Int, results::Vector{_ChainResult}
     npar = m.npar
     means = zeros(npar, length(results))
     distance = fill(NaN, length(results))
-    windows = Matrix{Float64}[Matrix{Float64}(view(r.draws, 1:npar, :)) for r in results]
-    for c in eachindex(results)
-        means[:, c] .= vec(sum(_jmap_thetas(m, windows[c]); dims=2)) ./ size(windows[c], 2)
+    # Read in the loadings' signs at the estimate (`_jmap_align!`), in theta's
+    # latent coordinates under the starting map.
+    windows = Matrix{Float64}[]
+    for (c, r) in enumerate(results)
+        thetas = _jmap_align!(m, _jmap_thetas(m, Matrix{Float64}(view(r.draws, 1:npar, :))))
+        means[:, c] .= vec(sum(thetas; dims=2)) ./ size(thetas, 2)
+        push!(windows, reduce(hcat, [_jmap_theta_inverse(m, view(thetas, :, t))
+                                     for t in axes(thetas, 2)]))
     end
     if metric
         within = _jmap_window_distances(windows, collect(Bool, moved))
@@ -2590,7 +2988,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         refit_secs = time() - at
         map_secs = 0.0
         if learn
-            pooled = hcat(pooled, _jmap_thetas(m, Wl[1:npar, :]))
+            pooled = hcat(pooled, _jmap_align!(m, _jmap_thetas(m, Wl[1:npar, :])))
             mapping = _JMapStageReport("mapping", "learning theta's map", verbose,
                 progress_overwrite, progress_sink, progress_callback, learning.logp)
             at = time()
@@ -2646,10 +3044,10 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     ndraws = final.ndraws
 
     # Theta and the natural deviations at every kept draw, in the report
-    # objective's layout.
+    # objective's layout, in the loadings' signs at the estimate.
     reported = _sample_report_effects(laplace, report, sampler, results, nchains,
         ndraws, npar, save_effects, seed, verbose,
-        (c, t) -> _jmap_point(mf, view(results[c].draws, :, t));
+        (c, t) -> _jmap_reflect!(mf, _jmap_point(mf, view(results[c].draws, :, t))...);
         overwrite=progress_overwrite, sink=progress_sink)
     pooled = reported.pooled
     hybrid = reported.hybrid
@@ -2702,18 +3100,20 @@ ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector; kwargs...) =
     ctsem_sample_map(ctsem_laplace_objective(objective), values; kwargs...)
 
 """
-    ctsem_sample_map_check(laplace, values; hessian, cross, seed, nu, h)
+    ctsem_sample_map_check(laplace, values; hessian, cross, seed, nu, h, tri, scale)
 
 The map's exactness at a random latent point, with the map built as
 `ctsem_sample_map` builds it from `values`: the latent density's gradient
 against central differences (in every population coordinate and `nu` effect
 coordinates), and the map's log Jacobian against the log absolute determinant
 of its Jacobian by differences, each as the largest error over the largest
-entry. Both near zero say the change of variables is exact; for tests.
+entry. Both near zero say the change of variables is exact; for tests. `tri`
+puts a random triangular map on theta, `scale` random positions' scales
+(`_jmap_scale`) on the members' summaries.
 """
 function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     hessian::Union{Nothing,AbstractMatrix}=nothing, cross::Bool=true, seed::Integer=1,
-    nu::Integer=6, h::Real=1e-5, tri::Bool=false)
+    nu::Integer=6, h::Real=1e-5, tri::Bool=false, scale::Bool=false)
     sampler = ctsem_sampler(laplace, length(values))
     npar = sampler.npar
     theta0 = collect(Float64, values)[1:npar]
@@ -2735,6 +3135,11 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
         m = _jmap_with(m; tri=_JMapTri(n, par, 0.1 .* randn(rng, n), coef(0.2), coef(0.1),
             pairs(0.1), 0.1 .* randn(rng, n), coef(0.2), 0.2 .* randn(rng, n),
             0.2 .* randn(rng, n)))
+    end
+    if scale && !isempty(m.P)
+        scols = collect(1:npar)
+        m = _jmap_with(m; scols=scols, Gam=0.3 .* randn(rng, length(m.P), npar),
+            sref=theta0 .+ 0.1 .* randn(rng, npar))
     end
     xt = 0.3 .* randn(rng, D)
     d = CTSEMJointMapDensity(m, Threads.Atomic{Int}(0))

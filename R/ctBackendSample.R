@@ -1346,9 +1346,13 @@
   # Not `target`: that name is the sampling target elsewhere in this file, and
   # shadowing it once replaced the target with a number.
   ess_target <- max(.ctJuliaOr(settings$min_ess, 0), .ctJuliaOr(settings$mean_ess, 0))
-  if (!isTRUE(ess_target > 0) || !is.null(settings$max_draws)) {
-    return(list(first = draws, max_draws = settings$max_draws))
+  # A stated `maxDraws` caps the run, the first batch included: the engine runs
+  # to the larger of the two, so a first batch past it was the run's length.
+  if (!is.null(settings$max_draws)) {
+    cap <- max(1L, as.integer(settings$max_draws)[1L])
+    return(list(first = min(draws, cap), max_draws = cap))
   }
+  if (!isTRUE(ess_target > 0)) return(list(first = draws, max_draws = NULL))
   first <- max(50L, ceiling(ess_target / max(1L, as.integer(chains))))
   list(first = max(1L, min(draws, as.integer(first))),
     max_draws = .ctSampleBudgetMultiple * draws)
