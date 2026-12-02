@@ -134,7 +134,11 @@
   }
   q <- qr(V, tol = 1e-6)
   Q <- qr.Q(q)[, seq_len(q$rank), drop = FALSE]
-  out$share <- stats::setNames(pmin(rowSums(Q^2), 1), params)
+  # Rounded, because readers compare a share with a half, and a direction
+  # split evenly between two coordinates gives each exactly that: unrounded,
+  # the two came out 0.49999999999999989 and 0.50000000000000011 on x86, and
+  # the weak-covariance verdict on them differed on Linux arm64.
+  out$share <- stats::setNames(pmin(round(rowSums(Q^2), 10), 1), params)
   out$saturated <- intersect(params,
     unique(unlist(lapply(dirs, function(d) as.character(d$saturated)))))
   out$unread <- setdiff(unique(unlist(lapply(dirs, function(d) {
