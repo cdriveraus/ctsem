@@ -960,15 +960,29 @@ function _vf_solve(V, U::Int, ctx::_VCtx, lam0::Vector{Float64})
         accepted = false
         e1 = e
         lam1 = lam
-        for _ in 1:30
+        # The full step is formed with the curvature, which the next step
+        # needs; a shorter trial on gradient passes alone, and the curvature
+        # formed only at the one accepted. Formed at every trial, a unit
+        # whose steps were cut paid a curvature (nodes times coordinates
+        # lanes) for each rejected trial.
+        for t in 1:30
             lam1 = lam .+ alpha .* D
-            e1 = _vf_unit_terms(V, U, ctx, lam1, true)
+            e1 = _vf_unit_terms(V, U, ctx, lam1, t == 1)
             gp += e1.gpasses
             hp += e1.hpasses
             need = escape ? 1e-12 * max(1.0, abs(e.B)) : 1e-4 * alpha * slope
             if isfinite(e1.B) && e1.B >= e.B + need
-                accepted = true
-                break
+                # A curvature that is not finite rejects the trial, as it did
+                # when every trial formed it.
+                if t > 1
+                    e1 = _vf_unit_terms(V, U, ctx, lam1, true)
+                    gp += e1.gpasses
+                    hp += e1.hpasses
+                end
+                if isfinite(e1.B)
+                    accepted = true
+                    break
+                end
             end
             alpha /= 2
         end
@@ -1121,6 +1135,9 @@ mutable struct CTSEMVariational{L} <: CTSEMOptimisable
     dlam::Any
     theta_acc::Vector{Float64}
     theta_trial::Vector{Float64}
+    # The last evaluation kept as the trial, for the call that asks again at
+    # the same point (`_vf_evaluate`), or `nothing`.
+    last::Any
 end
 
 """
@@ -1168,7 +1185,7 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
         [Matrix{Float64}[] for _ in layouts], false, false, false, Float64(tol),
         Float64(kappa), Int(quasi), Float64(refresh), Int(maxit), fill(NaN, n), 0, 0, 0, 0,
         0, 0, 0, zeros(Int, length(_VF_GAVE_WAY)), nothing, pending, Float64(need), (copy(layouts), copy(pending)), nothing,
-        Float64[], Float64[])
+        Float64[], Float64[], nothing)
 end
 
 function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64},
@@ -1243,6 +1260,17 @@ end
 
 function _vf_evaluate(V::CTSEMVariational, values::AbstractVector, gradient::Bool,
     units::Bool, coreset::Union{Nothing,CTSEMCoreset}, keep::Bool)
+    # Asked again at the point the last evaluation kept, with nothing evaluated
+    # or changed since, the answer is that evaluation's: its value came with
+    # its gradient, whether or not the gradient was asked for. L-BFGS asks for
+    # the gradient at a step it accepted on its value alone, and solving every
+    # unit again from the accepted approximations doubled such a step's cost
+    # (the depressiveness model's 1,000-woman analogue: 25 s twice).
+    reuse = keep && coreset === nothing && !units
+    if reuse && _vf_reusable(V, values)
+        return V.last.r
+    end
+    V.last = nothing
     laplace = V.laplace
     npar = length(values)
     nunits = length(V.layouts)
@@ -1299,10 +1327,21 @@ function _vf_evaluate(V::CTSEMVariational, values::AbstractVector, gradient::Boo
     _ctsem_log_prior_gradient!(gp, laplace.objective, ctx.theta)
     G = GE .* transpose(wts)
     gradient = (vec(sum(G; dims=2)) .+ gp)[1:npar]
-    return (value=sum(wts[U] * unit[U] for U in us; init=0.0) + prior,
+    r = (value=sum(wts[U] * unit[U] for U in us; init=0.0) + prior,
         gradient=gradient, unit_loglik=unit,
         unit_gradient=units ? G[1:npar, :] : zeros(npar, 0), converged=true)
+    reuse && (V.last = (n=V.evaluations, x=collect(Float64, values), tol=V.tol,
+        trial=V.theta_trial, r=r))
+    return r
 end
+
+# Whether the last evaluation answers one at `values`: no evaluation since (any
+# counts one, and a stage that puts its own state back replaces the trial),
+# the same point and tolerance, and the trial it kept still in place. What
+# changes the approximations otherwise forgets it (`V.last = nothing`).
+_vf_reusable(V::CTSEMVariational, values::AbstractVector) = V.last !== nothing &&
+    V.last.n == V.evaluations && V.has_trial && V.last.trial === V.theta_trial &&
+    V.last.tol == V.tol && V.last.x == values
 
 # The overshoot probe's screen (`CTSEMProbeScreen`, laplace_coreset.jl) samples
 # the units' bounds: a few units at a time, with their weights, and every
@@ -1370,6 +1409,7 @@ far from the optimum, and 25 of 60 that bend at the optimum stayed Gaussian
 gD1 none gained more than 0.005, 0.07 in all.
 """
 function _ctsem_take_search_modes!(V::CTSEMVariational, x::AbstractVector, found)
+    V.last = nothing
     todo = findall(V.pending)
     isempty(todo) && return (change=NaN, units=0, joined=0)
     laplace = V.laplace

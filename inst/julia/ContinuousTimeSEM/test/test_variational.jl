@@ -236,6 +236,41 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
               _VF.ctsem_variational_evaluate(V, xt; gradient=false).value atol = 1e-8
     end
 
+    @testset "asked again at the same point, the last evaluation answers" begin
+        # L-BFGS asks for the gradient at a step it accepted on its value
+        # alone. The value's evaluation solved every unit there and has the
+        # gradient, so the second call solves nothing.
+        laplace, values = _fresh_nonlinear()
+        V = ctsem_variational(laplace)
+        _VF.ctsem_variational_evaluate(V, values)
+        x = values .+ 0.05
+        a = _VF.ctsem_variational_evaluate(V, x; gradient=false)
+        n = V.evaluations
+        b = _VF.ctsem_variational_evaluate(V, x; gradient=true)
+        @test V.evaluations == n
+        @test b.value == a.value
+        @test b.gradient == a.gradient
+        # Solved again from the same accepted approximations, the same answer.
+        V.last = nothing
+        c = _VF.ctsem_variational_evaluate(V, x)
+        @test V.evaluations == n + 1
+        @test c.value ≈ a.value atol = 1e-10
+        @test c.gradient ≈ a.gradient atol = 1e-8
+        # Another evaluation between, or a stage that puts its state back,
+        # and the point is solved again.
+        _VF.ctsem_variational_evaluate(V, values .- 0.05)
+        _VF.ctsem_variational_evaluate(V, x)
+        @test V.evaluations == n + 3
+        snap = _VF.ctsem_variational_snapshot(V)
+        _VF.ctsem_variational_restore!(V, snap)
+        _VF.ctsem_variational_evaluate(V, x)
+        @test V.evaluations == n + 4
+        # An evaluation that keeps nothing is not kept either.
+        _VF.ctsem_variational_evaluate(V, x; keep=false)
+        _VF.ctsem_variational_evaluate(V, x)
+        @test V.evaluations == n + 6
+    end
+
     @testset "a stage taken back" begin
         # A run that R does not keep leaves its approximations accepted; the
         # snapshot taken before it puts back the kept stage's, so the
