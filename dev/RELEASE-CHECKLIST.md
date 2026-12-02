@@ -108,6 +108,15 @@ guard is exercised where it has to hold. `julia-tests.yaml` and
 matrix and no longer runs on a development-branch push; it runs on master, on a
 pull request, weekly, and on demand.
 
+**r-universe checks master where our CI does not.** `cdriveraus.r-universe.dev`
+rebuilds master each time it moves and runs R CMD check without Julia on Linux,
+macOS and Windows, x86_64 and arm64, oldrel to devel, with the vignettes built
+from source as CRAN builds them. Read its results before a release: per platform
+in `https://cdriveraus.r-universe.dev/api/packages/ctsem` (`_binaries`, `_jobs`),
+logs by `gh run view --job <id> -R r-universe/cdriveraus --log`. Its first read
+(2026-12-02) found a vignette that failed without Julia and two tests that
+failed on arm64.
+
 **A release needs the vignettes rendered again, then the manual run.** The
 julia vignettes ship pre-rendered (`vignettes/<name>.html` beside a
 `.html.asis` stub), so a check reads whatever was last rendered, not the tree:
@@ -117,6 +126,13 @@ CLAUDE.md), then dispatch `check-standard.yaml` with "Build vignettes" checked,
 which routine runs skip. The website's articles are those same pages, so once
 the release commit is on master, publish the site from it too
 (`Rscript dev/build-site.R --publish`).
+
+**Build the release tarball where Julia is.** `hierarchicalmanual.rnw` is the
+one vignette `R CMD build` runs, and it runs its fits only where
+`ctJuliaStatus()$available` is TRUE; elsewhere its PDF shows their code without
+output, under a line saying the manual was built without Julia. CRAN shows the
+PDF in the tarball, not one it builds, so open `inst/doc/hierarchicalmanual.pdf`
+in the tarball and check its fit figures are there.
 
 ## Numbers and claims
 
