@@ -1371,6 +1371,8 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
     popblocks = popblocks, popunique = popunique, nlcontrol = nlcontrol,
     saveComplexPars = saveComplexPars,
     nsubjects = length(unique(datalong[, ctstanmodel$subjectIDname])),
+    manifestsd = vapply(ctstanmodel$manifestNames, function(v)
+      suppressWarnings(stats::sd(as.numeric(datalong[, v]), na.rm = TRUE)), numeric(1)),
     checks = TRUE, fit = fit, estonly = isTRUE(optimcontrol$estonly))
   ctm <- setup$ctm
   intoverpop <- setup$intoverpop

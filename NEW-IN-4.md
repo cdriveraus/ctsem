@@ -172,6 +172,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |
+| one subject, initial sd of a latent measured without measurement error | 0.001 | a hundredth of the variable's sd | `T0VAR` set in the model |
 
 A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 
