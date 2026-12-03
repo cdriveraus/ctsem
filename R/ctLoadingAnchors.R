@@ -72,7 +72,7 @@
 # `.ctLoadingBlocks()`) for a specification's levels, written into its prior
 # where that prior holds the loadings.
 .ctLoadingPriorRefresh <- function(spec) {
-  if (is.null(spec$priors) || is.null(spec$priors$logabs_index)) return(spec)
+  if (is.null(spec$priors)) return(spec)
   index <- integer(); power <- numeric(); blocks <- list()
   for (level in spec$laplace$levels) {
     if (!length(level$load_index) ||
@@ -80,11 +80,12 @@
     leaders <- .ctLoadingLeaders(level)
     index <- c(index, leaders$index)
     power <- c(power, leaders$power)
-    blocks <- c(blocks, lapply(.ctLoadingBlocks(level), `[[`, "index"))
+    blocks <- c(blocks, Filter(function(M) ncol(M) > 1L,
+      lapply(.ctLoadingBlocks(level), `[[`, "index")))
   }
-  spec$priors$logabs_index <- as.integer(index)
-  spec$priors$logabs_power <- as.numeric(power)
-  spec$priors$loadblocks <- blocks
+  spec$priors$logabs_index <- if (length(index)) as.integer(index)
+  spec$priors$logabs_power <- if (length(index)) as.numeric(power)
+  spec$priors$loadblocks <- if (length(index)) blocks
   spec
 }
 
@@ -163,19 +164,4 @@
   # run kept as further starts are another layout's.
   spec$laplace$known <- NULL
   list(spec = .ctLoadingPriorRefresh(spec), values = out)
-}
-
-# The effects leading each reduced-rank level's dimensions, as said in the
-# summary, or NULL where no level has two or more.
-.ctLoadingAnchorsNote <- function(spec) {
-  out <- character()
-  for (lv in spec$laplace$levels) {
-    if (!length(lv$load_index)) next
-    lead <- unlist(lapply(.ctLoadingBlocks(lv), function(b) if (ncol(b$index) < 2L)
-      character() else as.character(lv$param)[b$rows[seq_len(ncol(b$index))]]))
-    if (!length(lead)) next
-    out <- c(out, paste0("Loadings at level '", lv$name, "' are written with ",
-      paste(lead, collapse = ", "), " leading the shared dimensions in turn."))
-  }
-  if (length(out)) paste(out, collapse = " ") else NULL
 }

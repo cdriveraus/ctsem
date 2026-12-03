@@ -209,26 +209,49 @@
   list(index = as.integer(index), power = as.numeric(power))
 }
 
-# What the summary says about a level's blocks, or NULL when none has any.
+# What the summary says about the structure a reduced-rank level assumes for
+# its random effects, or NULL where every level is full rank: its blocks or its
+# rank, and the effects with a variance of their own. The summary reports the
+# standard deviations and correlations that structure implies, never the
+# loadings, whose dimensions are defined only up to a rotation and are written
+# with whichever effects the fit chose to lead them (R/ctLoadingAnchors.R).
 .ctBackendPopBlocksNote <- function(spec) {
-  levels <- spec$laplace$levels
   out <- character()
-  for (lv in levels) {
-    # A level whose one block is the triangle with anchors chosen for it
-    # (`.ctLoadingAnchorsChoose()`) has no blocks to describe.
-    if (!length(lv$blocks) ||
-        all(vapply(lv$blocks, function(b) isTRUE(b$implicit), logical(1)))) next
-    described <- vapply(lv$blocks, function(b) paste0(b$name, " (",
-      b$rank, " dimension", if (b$rank > 1L) "s", ": ",
-      paste(b$param, collapse = ", "), ")"), character(1))
-    alone <- setdiff(as.character(lv$param),
-      unlist(lapply(lv$blocks, function(b) b$param)))
-    out <- c(out, paste0("Shared dimensions at level '", lv$name, "' come in ",
-      "blocks: ", paste(described, collapse = "; "), ". Effects with no block ",
-      "in common are uncorrelated",
-      if (length(alone)) paste0(", and ", paste(alone, collapse = ", "),
-        if (length(alone) > 1L) " have" else " has",
-        " an own variance alone"), "."))
+  for (lv in spec$laplace$levels) {
+    params <- as.character(lv$param)
+    rank <- as.integer(.ctJuliaOr(lv$rank, length(params)))
+    own <- if (length(lv$unique_index)) params[as.integer(lv$unique_index) > 0L] else
+      character()
+    if (!length(lv$load_index) && !length(own)) next
+    # A level whose one block is the triangle the fit chose effects to lead
+    # (`.ctLoadingAnchorsChoose()`) is a plain reduced rank.
+    blocks <- Filter(function(b) !isTRUE(b$implicit), lv$blocks)
+    list_ <- function(x) paste(x, collapse = ", ")
+    if (length(blocks)) {
+      described <- vapply(blocks, function(b) paste0(b$name, " (",
+        b$rank, " dimension", if (b$rank > 1L) "s", ": ",
+        list_(b$param), ")"), character(1))
+      alone <- setdiff(params, unlist(lapply(blocks, function(b) b$param)))
+      also <- setdiff(own, alone)
+      out <- c(out, paste0("Shared dimensions at level '", lv$name, "' come in ",
+        "blocks: ", paste(described, collapse = "; "), ". Effects with no block ",
+        "in common are uncorrelated",
+        if (length(alone)) paste0(", and ", list_(alone),
+          if (length(alone) > 1L) " have" else " has", " an own variance alone"),
+        if (length(also)) paste0(". ", list_(also), " also ",
+          if (length(also) > 1L) "have own variances" else "has an own variance"),
+        "."))
+    } else if (rank == 0L) {
+      out <- c(out, paste0("Random effects at level '", lv$name, "' are ",
+        "uncorrelated, each with a variance of its own."))
+    } else {
+      out <- c(out, paste0("Random effects at level '", lv$name, "' vary along ",
+        rank, " shared dimension", if (rank > 1L) "s",
+        if (length(own)) paste0(", and ", list_(own), " also ",
+          if (length(own) > 1L) "have variances of their own" else
+            "has a variance of its own") else
+          paste0(", so their correlation matrix has rank ", rank), "."))
+    }
   }
   if (length(out)) paste(out, collapse = " ") else NULL
 }

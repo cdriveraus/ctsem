@@ -676,7 +676,8 @@
       leaders <- .ctLoadingLeaders(level)
       logabs_index <- c(logabs_index, leaders$index)
       logabs_power <- c(logabs_power, leaders$power)
-      loadblocks <- c(loadblocks, lapply(.ctLoadingBlocks(level), `[[`, "index"))
+      loadblocks <- c(loadblocks, Filter(function(M) ncol(M) > 1L,
+        lapply(.ctLoadingBlocks(level), `[[`, "index")))
     }
     # Own variances (`popunique`) take a full-rank sd's transform, and so its
     # prior.
@@ -704,9 +705,16 @@
   if (!is.finite(priormod)) priormod <- 1
   nsubsets <- as.numeric(standata$nsubsets)[1L]
   if (!is.finite(nsubsets) || nsubsets <= 0) nsubsets <- 1
-  list(index = as.integer(index), scale = as.numeric(scale),
-    weight = priormod / nsubsets, logabs_index = as.integer(logabs_index),
-    logabs_power = as.numeric(logabs_power), loadblocks = loadblocks)
+  out <- list(index = as.integer(index), scale = as.numeric(scale),
+    weight = priormod / nsubsets)
+  # The loading triangle's Jacobian and blocks, only where a block has two or
+  # more dimensions: a spec without one is the list it always was.
+  if (length(logabs_index)) {
+    out$logabs_index <- as.integer(logabs_index)
+    out$logabs_power <- as.numeric(logabs_power)
+    out$loadblocks <- loadblocks
+  }
+  out
 }
 
 # The prior families these engines cannot evaluate, refused identically

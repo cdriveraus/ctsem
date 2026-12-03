@@ -186,8 +186,6 @@ test_that("a weakly led triangle is written again on the effects that vary most"
     ctJuliaEvaluate(p, theta, cores = 2)$value, tolerance = 1e-8)
   # A triangle its pivots already lead stays as it is.
   expect_null(ctsem:::.ctLoadingAnchorsChoose(chosen$spec, chosen$values))
-  expect_match(ctsem:::.ctLoadingAnchorsNote(chosen$spec),
-    paste(l2$blocks[[1]]$anchors, collapse = ", "), fixed = TRUE)
 })
 
 test_that("a fit led by an effect that barely varies is written again and redone", {
@@ -215,5 +213,9 @@ test_that("a fit led by an effect that barely varies is written again and redone
   expect_true(all(diag(L[1:2, , drop = FALSE])^2 >=
     ctsem:::.ctLoadingAnchorBar * piv$pivots))
   expect_true(is.finite(fit$estimate$loglik))
-  expect_match(summary(fit)$popsdNote, anchors[1L], fixed = TRUE)
+  # The summary states the rank, and names no loading or leading effect.
+  note <- summary(fit)$popsdNote
+  expect_match(note, "vary along 2 shared dimensions, so their correlation matrix has rank 2",
+    fixed = TRUE)
+  expect_false(grepl("loading|lead", note))
 })
