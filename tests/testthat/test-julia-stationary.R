@@ -298,10 +298,10 @@ test_that("a stationary block beside a settling driver and a clock is conditione
         tolerance = 1e-8)
       Rc <- S[1:2, 3, drop = FALSE] / S[3, 3]
       U <- c(seq_len(ncol(D)) + 3, 3)
-      E <- cbind(D[1:2, , drop = FALSE] - Rc %*% D[3, , drop = FALSE], Rc)
+      E <- unname(cbind(D[1:2, , drop = FALSE] - Rc %*% D[3, , drop = FALSE], Rc))
       expect_equal(P[1:2, 1:2], S[1:2, 1:2] - Rc %*% S[3, 1:2, drop = FALSE] +
         E %*% P[U, U] %*% t(E), tolerance = 1e-8)
-      expect_equal(P[1:2, U], E %*% P[U, U], tolerance = 1e-8)
+      expect_equal(P[1:2, U], unname(E %*% P[U, U]), tolerance = 1e-8)
       expect_equal(as.numeric(get("T0MEANS")), x, tolerance = 1e-8)
       expect_equal(get("T0cov"), P, tolerance = 1e-8)
     }
