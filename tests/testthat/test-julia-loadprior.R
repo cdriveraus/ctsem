@@ -44,12 +44,20 @@
   MANIFESTMEANS = matrix(c(0, "mm2||TRUE", "mm3||TRUE")), T0MEANS = matrix(0),
   T0VAR = matrix(1)))
 
-.lp_prep <- function(data, anchors = NULL, priors = TRUE, rank = 3L) {
-  block <- list(rank = rank, effects = TRUE)
-  if (!is.null(anchors)) block$anchors <- anchors
+.lp_prep <- function(data, priors = TRUE, rank = 3L) {
   suppressMessages(ctFit(data, .lp_model(), backend = "julia",
     intoverpop = "laplace", fit = FALSE, cores = 2, priors = priors,
-    popblocks = list(all = block)))
+    popblocks = list(all = list(rank = rank, effects = TRUE))))
+}
+
+# `spec` with its block led by `anchors`, as the fit writes it when it chooses
+# them (`.ctLoadingAnchorsChoose()`).
+.lp_anchor <- function(spec, anchors) {
+  level <- spec$laplace$levels[[1]]
+  blocks <- ctsem:::.ctLoadingBlockList(level)
+  blocks[[1]]$anchors <- anchors
+  spec$laplace$levels[[1]] <- ctsem:::.ctLoadingRelead(level, blocks)
+  ctsem:::.ctLoadingPriorRefresh(spec)
 }
 
 # The raw vector of spec `to` holding the covariance that `theta` holds in spec
@@ -78,7 +86,7 @@ test_that("the loading prior is the same whichever effects lead the triangle", {
   skip_without_julia()
   data <- .lp_data()
   pa <- .lp_prep(data)
-  pb <- .lp_prep(data, anchors = c("mm3", "mm2", "dr"))
+  pb <- .lp_anchor(pa, c("mm3", "mm2", "dr"))
   la <- pa$laplace$levels[[1]]
   lb <- pb$laplace$levels[[1]]
   # The anchors lead, the rest follow in the level's order.
@@ -101,7 +109,7 @@ test_that("the loading prior is the same whichever effects lead the triangle", {
 
   # The likelihood is the same at the same covariance.
   qa <- .lp_prep(data, priors = FALSE)
-  qb <- .lp_prep(data, anchors = c("mm3", "mm2", "dr"), priors = FALSE)
+  qb <- .lp_anchor(qa, c("mm3", "mm2", "dr"))
   va <- ctJuliaEvaluate(qa, ta, cores = 2)$value
   vb <- ctJuliaEvaluate(qb, tb, cores = 2)$value
   expect_equal(vb, va, tolerance = 1e-8)
@@ -130,7 +138,7 @@ test_that("the loading prior is the same whichever effects lead the triangle", {
 test_that("draws of the loading prior give every effect the same variance", {
   skip_without_julia()
   data <- .lp_data()
-  p <- .lp_prep(data, anchors = c("mm3", "mm2", "dr"))
+  p <- .lp_anchor(.lp_prep(data), c("mm3", "mm2", "dr"))
   level <- p$laplace$levels[[1]]
   block <- ctsem:::.ctLoadingBlocks(level)[[1]]
   set.seed(2)
@@ -144,15 +152,6 @@ test_that("draws of the loading prior give every effect the same variance", {
   # Independent normals on the triangle gave the first anchor mean 1 / 3.
   expect_true(all(abs(colMeans(v) - 1) < 0.06))
   expect_true(all(abs(apply(v, 2, stats::var) - 2 / 3) < 0.12))
-})
-
-test_that("anchors are refused unless they are the block's own effects", {
-  skip_without_julia()
-  data <- .lp_data()
-  expect_error(.lp_prep(data, anchors = c("mm3", "nope")), "anchors")
-  expect_error(.lp_prep(data, anchors = c("mm3", "mm3")), "anchors")
-  expect_error(.lp_prep(data, anchors = c("mm3", "mm2", "dr", "lev"), rank = 2L),
-    "anchors")
 })
 
 test_that("a weakly led triangle is written again on the effects that vary most", {

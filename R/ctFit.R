@@ -781,10 +781,10 @@ T0VARredundancies <- function(ctm) {
 #' item intercepts that do not covary with a latent level, but may covary with
 #' each other and with the dynamics: \code{popblocks = list(level = list(rank
 #' = 1, effects = c('lev', 'DRIFT')), items = list(rank = 2, effects =
-#' c('MANIFESTMEANS', 'DRIFT')))}. The first \code{rank} parameters of a
-#' block, in the order the model lists them, form its basis. Loadings are
-#' reported as \code{poploading_<parameter>_dim<j>}, with the dimensions
-#' numbered across the blocks in order. Requires \code{backend = 'julia'} and
+#' c('MANIFESTMEANS', 'DRIFT')))}. Loadings are reported as
+#' \code{poploading_<parameter>_dim<j>}, with the dimensions numbered across the
+#' blocks in order, and \code{summary()} says which parameters lead each
+#' dimension. Requires \code{backend = 'julia'} and
 #' \code{intoverpop = 'laplace'} or sampling (\code{'none'}), and must be
 #' passed by name.
 #' @param weights Sampling weights, one per subject. Either the name of a

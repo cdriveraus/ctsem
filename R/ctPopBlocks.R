@@ -89,18 +89,10 @@
         level, "' has rank ", rank, " over ", length(param), " effect",
         if (length(param) != 1L) "s", ": its first effects form its basis, so ",
         "the rank can be at most their number.", call. = FALSE)
-      # The effects that lead its dimensions, in order: named here, or chosen
-      # from the fit's estimate where none are (`.ctLoadingAnchorsChoose()`).
-      anchors <- as.character(.ctJuliaOr(blocks[[b]][["anchors"]], character()))
-      if (length(anchors)) {
-        unknown <- setdiff(anchors, param)
-        if (length(unknown) || anyDuplicated(anchors) || length(anchors) > rank) stop(
-          "popblocks: block '", label, "' at level '", level, "' needs anchors ",
-          "that are at most ", rank, " distinct parameters of its own effects (",
-          paste(param, collapse = ", "), ").", call. = FALSE)
-      }
+      # The effects that lead its dimensions: the model's order until the fit
+      # chooses others at its estimate (`.ctLoadingAnchorsChoose()`).
       resolved[[b]] <- list(name = label, rank = as.integer(rank), param = param,
-        anchors = anchors)
+        anchors = character())
     }
     sets <- vapply(resolved, function(x) paste(sort(x$param), collapse = "\r"),
       character(1))

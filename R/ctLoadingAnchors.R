@@ -19,7 +19,11 @@
 # `L L'` (a pivoted Cholesky): the effect with the largest variance leads the
 # first dimension, the one with the most variance left given it the second,
 # and so on, which makes each leading loading as large as the block allows.
-# Blocks whose anchors the model names keep them.
+# Raw loadings are the scale the prior and the samplers work on: a random
+# drift whose spread the data leave to the prior can lead there with the
+# largest loading although its spread on its own scale is the smallest.
+# Nothing here is the user's to set: the choice changes how the parameters are
+# written, not the model.
 
 # The pivot below which a block's leader counts as weak: a quarter of the best
 # pivot at its place, half its loading. Changing the anchors costs a further
@@ -84,10 +88,33 @@
   spec
 }
 
+# `level` with its loading pattern written from `blocks`, each led by its
+# `anchors` (`.ctJuliaBlockPattern()`): the same raw positions, the loadings'
+# effects and dimensions laid out again. NULL where the count of loadings
+# would change, which no choice of leading effects does.
+.ctLoadingRelead <- function(level, blocks) {
+  pattern <- .ctJuliaBlockPattern(blocks, as.character(level$param))
+  if (length(pattern$row) != length(level$load_index)) return(NULL)
+  level$blocks <- blocks
+  level$load_row <- pattern$row
+  level$load_col <- pattern$col
+  level$load_prior <- pattern$prior
+  level
+}
+
+# A level's blocks as the pattern reads them: its own, or for a level without
+# any, one block naming every effect, the triangle it has.
+.ctLoadingBlockList <- function(level) {
+  if (length(level$blocks)) return(level$blocks)
+  list(list(name = "all", rank = as.integer(level$rank),
+    param = as.character(level$param), anchors = character(), implicit = TRUE))
+}
+
 # The specification with its weakly led blocks anchored on their pivots, and
 # `values` written on its triangles; NULL where no block's leaders are weak.
 # A level without blocks becomes one block naming every effect, the triangle it
-# was, with anchors. `values` holds at least the free parameters.
+# was, with anchors. A block already anchored, by this choice earlier in the
+# fit, keeps its anchors. `values` holds at least the free parameters.
 .ctLoadingAnchorsChoose <- function(spec, values) {
   levels <- spec$laplace$levels
   if (!length(levels)) return(NULL)
@@ -97,9 +124,7 @@
   for (l in seq_along(levels)) {
     level <- levels[[l]]
     if (!length(level$load_index)) next
-    blocks <- level$blocks
-    if (!length(blocks)) blocks <- list(list(name = "all", rank = as.integer(level$rank),
-      param = as.character(level$param), anchors = character(), implicit = TRUE))
+    blocks <- .ctLoadingBlockList(level)
     lb <- .ctLoadingBlocks(level)
     if (length(lb) != length(blocks)) next
     names <- as.character(level$param)
@@ -119,12 +144,8 @@
       moved[b] <- TRUE
     }
     if (!any(moved)) next
-    pattern <- .ctJuliaBlockPattern(blocks, names)
-    if (length(pattern$row) != length(level$load_index)) next
-    level$blocks <- blocks
-    level$load_row <- pattern$row
-    level$load_col <- pattern$col
-    level$load_prior <- pattern$prior
+    level <- .ctLoadingRelead(level, blocks)
+    if (is.null(level)) next
     lb2 <- .ctLoadingBlocks(level)
     for (b in which(moved)) {
       M <- lb2[[b]]$index
