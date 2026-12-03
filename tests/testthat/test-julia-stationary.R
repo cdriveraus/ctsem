@@ -177,16 +177,23 @@ test_that("stationary = TRUE is refused where there is no one distribution to st
 .stat_names <- function(spec) as.character(ctsem:::.ctBackendRawParameterNames(
   list(model_spec = spec), ctsem:::.ctBackendNpar(spec)))
 
-test_that("a 'stationary' element takes the joint system's stationary value, and only it", {
+test_that("a 'stationary' element is the stationary distribution given its driver's start", {
+  # a is marked and b, which drives it and settles, starts as written: a
+  # starts at the joint stationary distribution conditioned on b's start,
+  # mean mu_a + R (x_b - mu_b) and variance S_aa - R S_ba + R P_bb R, with
+  # covariance R P_bb with b, R = S_ab / S_bb.
   dat <- .stat_data()
   spec <- suppressMessages(ctFit(dat, .stat_marked(), backend = "julia", fit = FALSE))
   expect_false(isTRUE(spec$stationary))
+  expect_equal(as.logical(spec$t0stationary$given_mean), c(FALSE, TRUE))
+  expect_equal(as.logical(spec$t0stationary$given_cov), c(FALSE, TRUE))
   free <- suppressMessages(ctFit(dat, .stat_marked(T0MEANS = c("t0a", "t0b"),
     T0VAR = matrix(c("t0aa", "t0ab", 0, "t0bb"), 2, 2)), backend = "julia", fit = FALSE))
   nm <- .stat_names(spec)
   nf <- .stat_names(free)
-  # The marked cells are no longer parameters; nothing else changed.
-  expect_setequal(setdiff(nf, nm), c("t0a", "t0aa"))
+  # The marked cells, and a's covariance with b, are no longer parameters;
+  # nothing else changed.
+  expect_setequal(setdiff(nf, nm), c("t0a", "t0aa", "t0ab"))
   set.seed(7)
   rawf <- setNames(stats::rnorm(length(nf), 0, .3), nf)
   raw <- unname(rawf[nm])
@@ -200,17 +207,19 @@ test_that("a 'stationary' element takes the joint system's stationary value, and
   first <- match(unique(k$subject), k$subject)
   for (i in seq_along(first)) {
     get <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ])
-    expected <- .stat_moments(get("DRIFT"), get("CINT"), get("DIFFUSIONcov"))
+    S <- .stat_moments(get("DRIFT"), get("CINT"), get("DIFFUSIONcov"))
     f <- first[i]
-    # a: the joint system's stationary mean and variance.
-    expect_equal(k$eta[1, f, 1], expected$mean[1], tolerance = 1e-8)
-    expect_equal(k$etacov[1, f, 1, 1], expected$cov[1, 1], tolerance = 1e-8)
-    # b as written, and T0VAR's correlation between them.
-    expect_equal(k$eta[1, f, 2], kf$eta[1, f, 2], tolerance = 1e-10)
-    expect_equal(k$etacov[1, f, 2, 2], kf$etacov[1, f, 2, 2], tolerance = 1e-10)
-    expect_equal(k$etacov[1, f, 1, 2] / sqrt(k$etacov[1, f, 1, 1] * k$etacov[1, f, 2, 2]),
-      kf$etacov[1, f, 1, 2] / sqrt(kf$etacov[1, f, 1, 1] * kf$etacov[1, f, 2, 2]),
-      tolerance = 1e-4)
+    # b as written.
+    xb <- kf$eta[1, f, 2]
+    Pbb <- kf$etacov[1, f, 2, 2]
+    expect_equal(k$eta[1, f, 2], xb, tolerance = 1e-10)
+    expect_equal(k$etacov[1, f, 2, 2], Pbb, tolerance = 1e-10)
+    # a: the joint stationary distribution given b's start.
+    R <- S$cov[1, 2] / S$cov[2, 2]
+    expect_equal(k$eta[1, f, 1], S$mean[1] + R * (xb - S$mean[2]), tolerance = 1e-8)
+    expect_equal(k$etacov[1, f, 1, 1], S$cov[1, 1] - R * S$cov[2, 1] + R^2 * Pbb,
+      tolerance = 1e-8)
+    expect_equal(k$etacov[1, f, 1, 2], R * Pbb, tolerance = 1e-8)
     # The summary reports the start the filter used.
     expect_equal(as.numeric(get("T0MEANS")), k$eta[1, f, ], tolerance = 1e-8)
     expect_equal(get("T0cov"), k$etacov[1, f, , ], tolerance = 1e-8)
@@ -222,6 +231,94 @@ test_that("a 'stationary' element takes the joint system's stationary value, and
   forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
+})
+
+test_that("a stationary block beside a settling driver and a clock is conditioned on their starts", {
+  # a and b one marked block, a's mean marked too; z drives a, settles and
+  # carries noise, and starts as written; a clock pair drives a and z. The
+  # block starts at the closure's stationary distribution given the start of
+  # z and the clock: with D the closure's path on the clock (A D - D Om = -B),
+  # k its settled means (A k = D c_clock - c), S its noise's stationary
+  # covariance and R regressions in S, a's mean is k_a + D_a c0 + R (x_G -
+  # k_G - D_G c0) over G = (b, z), and the block's covariance S_BB - R S_zB
+  # + E P_UU E', with E = (D_B - R D_z, R) over U = (clock, z) and R the
+  # block's regression on z. Without the clock the same with D = 0. Worked
+  # out here by Kronecker solves, not by the engine's own.
+  set.seed(5)
+  dat <- do.call(rbind, lapply(1:6, function(i) {
+    time <- cumsum(c(0, stats::rexp(3, 1)))
+    data.frame(id = i, time = time, y1 = stats::rnorm(4), y2 = stats::rnorm(4),
+      y3 = stats::rnorm(4), g = i / 6 - 0.5)
+  }))
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", LAMBDA = diag(3),
+    latentNames = c("a", "b", "z"), manifestNames = c("y1", "y2", "y3"),
+    DRIFT = matrix(c("d11", "d21", 0, "d12", "d22", 0, "d13", 0, "d33"), 3, 3),
+    MANIFESTMEANS = matrix(0, 3, 1), MANIFESTVAR = diag(.3, 3),
+    CINT = matrix(c("c1", "c2", "c3"), 3, 1),
+    T0MEANS = matrix(c("stationary", "t0b", "t0z"), 3, 1),
+    T0VAR = matrix(c("stationary", "stationary", "t0za", 0, "stationary", 0, 0, 0, "t0zz"),
+      3, 3),
+    n.TIpred = 1, TIpredNames = "g", tipredDefault = FALSE, silent = TRUE)))
+  m$pars$indvarying <- FALSE
+  m$pars$g_effect[m$pars$param %in% c("c1", "c3")] <- TRUE
+  cyc <- ctPeriodicPhases(dat, period = 24)
+  for (clock in c(FALSE, TRUE)) {
+    model <- if (clock) ctModelPeriodicComponent(m, 24, indices = c(1, 3)) else m
+    spec <- suppressMessages(ctFit(if (clock) cyc else dat, model, backend = "julia",
+      fit = FALSE))
+    nl <- if (clock) 5 else 3
+    expect_equal(as.logical(spec$t0stationary$given_mean), c(FALSE, TRUE, TRUE,
+      rep(FALSE, nl - 3)))
+    expect_equal(as.logical(spec$t0stationary$given_cov), c(FALSE, FALSE, TRUE,
+      rep(FALSE, nl - 3)))
+    # The block's covariance with z is the conditioning's, not a parameter.
+    expect_false("t0za" %in% .stat_names(spec))
+    set.seed(12)
+    raw <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, .3)
+    objective <- ctsem:::.ctJuliaObjective(spec)
+    k <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_kalman", objective,
+      ctsem:::.ctJuliaNumericVector(raw))
+    first <- match(unique(k$subject), k$subject)
+    for (i in seq_along(first)) {
+      f <- first[i]
+      get <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ])
+      drift <- get("DRIFT")
+      cint <- as.numeric(get("CINT"))
+      A <- drift[1:3, 1:3]
+      D <- if (clock) matrix(solve(kronecker(diag(2), A) - kronecker(t(drift[4:5, 4:5]),
+        diag(3)), -as.numeric(drift[1:3, 4:5])), 3, 2) else matrix(0, 3, 0)
+      c0 <- if (clock) k$eta[1, f, 4:5] else numeric(0)
+      kk <- as.numeric(solve(A, D %*% cint[seq_len(ncol(D)) + 3] - cint[1:3]))
+      S <- .stat_moments(A, rep(0, 3), get("DIFFUSIONcov")[1:3, 1:3])$cov
+      x <- k$eta[1, f, ]
+      P <- k$etacov[1, f, , ]
+      Rm <- S[1, 2:3, drop = FALSE] %*% solve(S[2:3, 2:3])
+      e <- x[2:3] - kk[2:3] - D[2:3, , drop = FALSE] %*% c0
+      expect_equal(x[1], as.numeric(kk[1] + D[1, , drop = FALSE] %*% c0 + Rm %*% e),
+        tolerance = 1e-8)
+      Rc <- S[1:2, 3, drop = FALSE] / S[3, 3]
+      U <- c(seq_len(ncol(D)) + 3, 3)
+      E <- cbind(D[1:2, , drop = FALSE] - Rc %*% D[3, , drop = FALSE], Rc)
+      expect_equal(P[1:2, 1:2], S[1:2, 1:2] - Rc %*% S[3, 1:2, drop = FALSE] +
+        E %*% P[U, U] %*% t(E), tolerance = 1e-8)
+      expect_equal(P[1:2, U], E %*% P[U, U], tolerance = 1e-8)
+      expect_equal(as.numeric(get("T0MEANS")), x, tolerance = 1e-8)
+      expect_equal(get("T0cov"), P, tolerance = 1e-8)
+    }
+    # z's start reaches the block's.
+    expect_gt(min(abs(k$etacov[1, first, 1, 3])), 1e-6)
+
+    adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+      gradient_method = "adjoint")$gradient)
+    forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+      gradient_method = "forward")$gradient)
+    expect_equal(adjoint, forward, tolerance = 1e-9)
+    over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
+      objective, ctsem:::.ctJuliaNumericVector(raw))
+    over_forward <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian_forward",
+      objective, ctsem:::.ctJuliaNumericVector(raw))
+    expect_equal(as.numeric(over_reverse), as.numeric(over_forward), tolerance = 1e-8)
+  }
 })
 
 test_that("every element named is stationary = TRUE, and a named block is the stationary block", {
@@ -311,8 +408,11 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
     noise <- .stat_moments(A, c(0, 0), get("DIFFUSIONcov")[1:2, 1:2])$cov
     expect_equal(k$etacov[1, f, 1:2, 1:2], noise + D %*% Sigma %*% t(D), tolerance = 1e-8)
     expect_equal(k$etacov[1, f, 1:2, 3:4], D %*% Sigma, tolerance = 1e-8)
-    expect_equal(k$eta[1, f, 1], -solve(A, as.numeric(get("CINT"))[1:2])[1] +
-      sum(D[1, ] * k$eta[1, f, 3:4]), tolerance = 1e-8)
+    # a's mean on the clock's path, given b's mean as written.
+    kk <- -solve(A, as.numeric(get("CINT"))[1:2])
+    settled <- kk + as.numeric(D %*% k$eta[1, f, 3:4])
+    expect_equal(k$eta[1, f, 1], settled[1] + noise[1, 2] / noise[2, 2] *
+      (k$eta[1, f, 2] - settled[2]), tolerance = 1e-8)
   }
   # The clock's spread reaches a's start, and its phase a's mean.
   expect_gt(max(abs(k$etacov[1, first, 1, 3:4])), 1e-4)
