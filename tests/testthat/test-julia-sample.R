@@ -569,7 +569,7 @@ test_that("the map couples each member to what its subject reads, its own TI val
   expect_gt(check$coordinates, 0L)
   expect_lt(check$gradient, 1e-5)
   expect_lt(check$jacobian, 1e-6)
-  back <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(ctsem:::.ctJuliaEval(paste(
+  roundtrip <- ctsem:::.ctJuliaEval(paste(
     "(o, x) -> begin",
     "  C = ContinuousTimeSEM",
     "  npar = length(x)",
@@ -579,8 +579,8 @@ test_that("the map couples each member to what its subject reads, its own TI val
     "  xt = 0.4 .* sin.(1.3 .* (1:sampler.ndim))",
     "  theta, u = C._jmap_point(m, xt)",
     "  maximum(abs, C._jmap_inverse(m, theta, u) .- xt)",
-    "end", sep = "\n")), obj, ctsem:::.ctJuliaNumericVector(x)))
-  expect_lt(back, 1e-8)
+    "end", sep = "\n"))
+  expect_lt(as.numeric(roundtrip(obj, ctsem:::.ctJuliaNumericVector(x))), 1e-8)
 })
 
 # A nested unit's conditional precision in the learnt map is built and factored
