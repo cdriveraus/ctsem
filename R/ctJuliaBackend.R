@@ -4811,6 +4811,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     arguments$stationary_block <- V(as.integer(spec$t0stationary$block))
     arguments$stationary_closure <- V(as.integer(spec$t0stationary$closure))
     arguments$stationary_drivers <- V(as.integer(spec$t0stationary$drivers))
+    if (any(spec$t0stationary$given_mean %in% TRUE))
+      arguments$stationary_given_mean <- V(as.integer(spec$t0stationary$given_mean))
+    if (any(spec$t0stationary$given_cov %in% TRUE))
+      arguments$stationary_given_cov <- V(as.integer(spec$t0stationary$given_cov))
   }
   # Transforms compiled per model rather than evaluated as data
   # (`ctFit(forcerecompile = TRUE)`). Here, so a compiled and an interpreted

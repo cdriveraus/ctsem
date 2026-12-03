@@ -1777,7 +1777,11 @@ marked latents only. Beside drivers that never settle (`se.drivers`) it is
 the point on their path at their start: `D z̄ + k`, `z̄` their T0MEANS as they
 stand in `x`, `D` from `_ctsem_stationary_drive!` and `A k = D c_z - c` over
 the closure, `c_z` their CINT (a trend's slope). `k` stays in
-`ws.affine_buffer.s`, where the record reads it. `false` when the closure's
+`ws.affine_buffer.s`, where the record reads it. Beside latents whose T0MEANS
+is as written (`se.given_mean`) the mean is conditioned on theirs: `+ R e`,
+`R` the marked latents' regression on them in the closure's stationary
+distribution (`_ctsem_stationary_regression_row!`) and `e` their T0MEANS less
+their own settled means, `x_g - k_g - D_g z̄`. `false` when the closure's
 drift is singular.
 """
 function _ctsem_stationary_elements_mean!(x, ws, pars, se::CTSEMStationaryElements)
@@ -1790,7 +1794,8 @@ function _ctsem_stationary_elements_mean!(x, ws, pars, se::CTSEMStationaryElemen
     Z = se.drivers
     nz = length(Z)
     nz > 0 && (_ctsem_stationary_drive!(ws, pars, se) || return false)
-    D = ws.stationary_drive.D
+    sd = ws.stationary_drive
+    D = sd.D
     @inbounds for j in 1:naff, i in 1:naff
         ab.intermediate[i, j] = _ctsem_closure_drift(DRIFT, inclosure, i, j)
     end
@@ -1809,10 +1814,32 @@ function _ctsem_stationary_elements_mean!(x, ws, pars, se::CTSEMStationaryElemen
     @inbounds for i in se.means
         isfinite(ab.s[i]) || return false
     end
+    G = se.given_mean
+    ng = length(G)
+    if ng > 0
+        _ctsem_stationary_closure_cov!(ws, pars, se) || return false
+        X = ws.diffusion_buffer.out
+        dyn = ws.diffusion_state_indices
+        _ctsem_stationary_given_factor!(sd.Lm, X, dyn, G) || return false
+        for i in se.means
+            _ctsem_stationary_regression_row!(sd.Rm, i, sd.Lm, X, dyn, G)
+        end
+        @inbounds for g in 1:ng
+            isfinite(ab.s[G[g]]) || return false
+            v = x[G[g]] - ab.s[G[g]]
+            for j in 1:nz
+                v -= D[G[g], j] * x[Z[j]]
+            end
+            sd.em[g] = v
+        end
+    end
     @inbounds for i in se.means
         v = ab.s[i]
         for j in 1:nz
             v += D[i, j] * x[Z[j]]
+        end
+        for g in 1:ng
+            v += sd.Rm[i, g] * sd.em[g]
         end
         x[i] = v
     end
@@ -1820,18 +1847,105 @@ function _ctsem_stationary_elements_mean!(x, ws, pars, se::CTSEMStationaryElemen
 end
 
 """
+    _ctsem_stationary_closure_cov!(ws, pars, se)
+
+The closure's stationary covariance over the diffusion states, into
+`ws.diffusion_buffer.out`: the Lyapunov solve on the closure's drift
+(`_ctsem_closure_drift`, left in `ws.discretization_buffer.input`'s leading
+block) and its noise, none outside it. `false` when it is not a covariance.
+"""
+function _ctsem_stationary_closure_cov!(ws, pars, se::CTSEMStationaryElements)
+    db = ws.diffusion_buffer
+    T = eltype(db.out)
+    dyn = ws.diffusion_state_indices
+    k = length(dyn)
+    inclosure = se.inclosure
+    DRIFT = pars.DRIFT
+    ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION, _ctsem_diffusion_code(ws.sp),
+        ws.state_dim)
+    A = view(ws.discretization_buffer.input, 1:k, 1:k)
+    @inbounds for j in 1:k, i in 1:k
+        A[i, j] = _ctsem_closure_drift(DRIFT, inclosure, dyn[i], dyn[j])
+        db.intermediate[i, j] = (_ctsem_in_closure(inclosure, dyn[i]) &&
+            _ctsem_in_closure(inclosure, dyn[j])) ? ws.bufferQ.out[dyn[i], dyn[j]] :
+            zero(T)
+    end
+    my_lyap!(db.out, A, db.intermediate, ws.lyap_buffer)
+    return _ctsem_semidefinite(db.out, db.intermediate, k)
+end
+
+"""
+    _ctsem_stationary_given_factor!(L, X, dyn, G)
+
+The lower Cholesky factor of the latents `G`'s stationary covariance (`X`
+over the diffusion states `dyn`), its upper triangle zero. `false` where that
+is not positive definite: a latent with no stationary variance, or two that
+move together exactly.
+"""
+function _ctsem_stationary_given_factor!(L, X, dyn, G)
+    ng = length(G)
+    @inbounds for q in 1:ng, p in 1:ng
+        L[p, q] = _ctsem_dyn_entry(X, dyn, G[p], G[q])
+    end
+    _ctsem_lower_chol!(L, ng) || return false
+    @inbounds for q in 2:ng, p in 1:(q - 1)
+        L[p, q] = zero(eltype(L))
+    end
+    return true
+end
+
+"""
+    _ctsem_stationary_regression_row!(R, i, L, X, dyn, G)
+
+Row `i` of the regression on the latents `G` in the stationary distribution
+`X` (over the diffusion states `dyn`): `R[i, :] = X[i, G] X[G, G]^-1`, through
+`X[G, G]`'s factor `L` (`_ctsem_stationary_given_factor!`). Conditioned on
+`G` at `g`, latent `i` has mean `μ_i + R[i, :] (g - μ_G)` and covariance with
+`j` `X[i, j] - R[i, :] X[G, j]`.
+"""
+function _ctsem_stationary_regression_row!(R, i::Int, L, X, dyn, G)
+    @inbounds for g in eachindex(G)
+        R[i, g] = _ctsem_dyn_entry(X, dyn, i, G[g])
+    end
+    _ctsem_chol_solve_row!(R, i, L, length(G))
+    return nothing
+end
+
+"""Row `i` of `R` times `(L L')^-1`, in place: `L y = R[i, :]'`, then `L' r = y`."""
+function _ctsem_chol_solve_row!(R, i::Int, L, ng::Int)
+    @inbounds for g in 1:ng
+        v = R[i, g]
+        for h in 1:(g - 1)
+            v -= L[g, h] * R[i, h]
+        end
+        R[i, g] = v / L[g, g]
+    end
+    @inbounds for g in ng:-1:1
+        v = R[i, g]
+        for h in (g + 1):ng
+            v -= L[h, g] * R[i, h]
+        end
+        R[i, g] = v / L[g, g]
+    end
+    return nothing
+end
+
+"""
     _ctsem_stationary_elements_cov!(P, ws, pars, se)
 
 The marked T0VAR cells at their stationary values, asymDIFFUSION's: each block
 of `se.blocks` has its covariance replaced by the stationary one, solved over
-the closure system as the mean is, through the congruence `P <- M P M'` with
-`M = Lx Lp^-1` on the block's rows, `Lx` and `Lp` the Cholesky factors of the
-stationary block and of `P`'s. The block becomes the stationary one exactly,
-its covariances with every other state are carried along, and `P` stays a
-covariance whatever T0VAR's free cells hold. For a block of one latent this
-scales its row and column, keeping T0VAR's correlations. Beside drivers that
-never settle (`se.drivers`) the blocks then take the part the drivers' own
-start sets (`_ctsem_stationary_drive_cov!`).
+the closure system as the mean is (`_ctsem_stationary_closure_cov!`), through
+the congruence `P <- M P M'` with `M = Lx Lp^-1` on the block's rows, `Lx` and
+`Lp` the Cholesky factors of the stationary block and of `P`'s. The block
+becomes the stationary one exactly, its covariances with every other state
+are carried along, and `P` stays a covariance whatever T0VAR's free cells
+hold. For a block of one latent this scales its row and column, keeping
+T0VAR's correlations. Beside latents whose T0VAR is as written
+(`se.given_cov`) the stationary block is the one conditioned on them,
+`X_BB - R X_GB` (`_ctsem_stationary_regression_row!`); beside them and
+drivers that never settle (`se.drivers`) the blocks then take the part their
+own start sets (`_ctsem_stationary_drive_cov!`).
 
 Scratch: the diffusion and Lyapunov buffers as `_ctsem_stationary!` uses them,
 and `ws.discretization_buffer`, twice the state dimension square: `input`'s
@@ -1845,22 +1959,18 @@ function _ctsem_stationary_elements_cov!(P, ws, pars, se::CTSEMStationaryElement
     T = eltype(P)
     n = ws.state_dim
     dyn = ws.diffusion_state_indices
-    k = length(dyn)
-    inclosure = se.inclosure
-    DRIFT = pars.DRIFT
-    ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION, _ctsem_diffusion_code(ws.sp),
-        ws.state_dim)
-    db = ws.diffusion_buffer
+    _ctsem_stationary_closure_cov!(ws, pars, se) || return false
+    X = ws.diffusion_buffer.out
     buf = ws.discretization_buffer
-    A = view(buf.input, 1:k, 1:k)
-    @inbounds for j in 1:k, i in 1:k
-        A[i, j] = _ctsem_closure_drift(DRIFT, inclosure, dyn[i], dyn[j])
-        db.intermediate[i, j] = (_ctsem_in_closure(inclosure, dyn[i]) &&
-            _ctsem_in_closure(inclosure, dyn[j])) ? ws.bufferQ.out[dyn[i], dyn[j]] :
-            zero(T)
+    sd = ws.stationary_drive
+    G = se.given_cov
+    ng = length(G)
+    if ng > 0
+        _ctsem_stationary_given_factor!(sd.Lc, X, dyn, G) || return false
+        for B in se.blocks, s in B
+            _ctsem_stationary_regression_row!(sd.Rc, s, sd.Lc, X, dyn, G)
+        end
     end
-    my_lyap!(db.out, A, db.intermediate, ws.lyap_buffer)
-    _ctsem_semidefinite(db.out, db.intermediate, k) || return false
 
     Pold = view(buf.input, 1:n, (n + 1):(2n))
     @inbounds for j in 1:n, i in 1:n
@@ -1878,7 +1988,11 @@ function _ctsem_stationary_elements_cov!(P, ws, pars, se::CTSEMStationaryElement
         lp = view(LP, r, r)
         mb = view(M, r, r)
         @inbounds for q in 1:b, p in 1:b
-            lx[p, q] = _ctsem_dyn_entry(db.out, dyn, B[p], B[q])
+            v = _ctsem_dyn_entry(X, dyn, B[p], B[q])
+            for g in 1:ng
+                v -= sd.Rc[B[p], g] * _ctsem_dyn_entry(X, dyn, G[g], B[q])
+            end
+            lx[p, q] = v
             lp[p, q] = Pold[B[p], B[q]]
         end
         _ctsem_lower_chol!(lx, b)
@@ -1914,40 +2028,66 @@ function _ctsem_stationary_elements_cov!(P, ws, pars, se::CTSEMStationaryElement
         end
         o += b
     end
-    isempty(se.drivers) && return true
-    _ctsem_stationary_drive!(ws, pars, se) || return false
+    (isempty(se.drivers) && ng == 0) && return true
+    isempty(se.drivers) || _ctsem_stationary_drive!(ws, pars, se) || return false
     _ctsem_stationary_drive_cov!(P, ws, se)
     return true
 end
 
+"""The latent behind column `u` of `CTSEMStationaryDrive.E`: the drivers first,
+then the latents the blocks are conditioned on."""
+@inline _ctsem_drive_latent(se::CTSEMStationaryElements, u::Int, nz::Int) =
+    @inbounds(u <= nz ? se.drivers[u] : se.given_cov[u - nz])
+
 """
     _ctsem_stationary_drive_cov!(P, ws, se)
 
-The marked blocks' part from the drivers that never settle: each marked
-latent `s` at `x_s + Σ_j D[s, j] z_j` (`_ctsem_stationary_drive!`), so
-`P <- G P G'` with `G = I + E`, `E[s, Z[j]] = D[s, j]`. The blocks' covariances
-with the drivers are placeholders at zero (R's `.ctStationaryElements`), so
-a block becomes its stationary covariance plus `D_s Σ D_s'`, and its
-covariance with the drivers `D_s Σ`, `Σ` their initial covariance as written:
-subjects whose clock starts apart start apart on the cycle it drives. `P`
-before it goes to `ws.stationary_drive.P1`, which the record reads.
+The marked blocks' part from the latents whose start they take as written:
+the drivers that never settle (`_ctsem_stationary_drive!`) and the latents
+they are conditioned on (`se.given_cov`). Each marked latent `s` is
+`Σ_u E[s, u] u₀` plus its own stationary deviation, `E[s, g] = R[s, g]` on a
+given latent and `E[s, j] = D[s, j] - R[s, :] D[G, j]` on a driver, the part
+of the driver's path the given latents do not already carry. So
+`P <- H P H'` with `H = I + E` on the blocks' rows. The blocks' covariances
+with those latents are placeholders at zero (R's `.ctStationaryElements`), so
+a block becomes its stationary covariance plus `E Σ E'`, and its covariance
+with them `E Σ`, `Σ` their initial covariance as written: subjects whose
+clock starts apart start apart on the cycle it drives. `P` before it goes to
+`ws.stationary_drive.P1`, which the record reads, and `E` stays in
+`ws.stationary_drive.E`.
 """
 function _ctsem_stationary_drive_cov!(P, ws, se::CTSEMStationaryElements)
     sd = ws.stationary_drive
     D = sd.D
+    Rc = sd.Rc
+    E = sd.E
     Y = sd.Y
     P1 = sd.P1
-    Z = se.drivers
-    nz = length(Z)
+    G = se.given_cov
+    nz = length(se.drivers)
+    ng = length(G)
+    nu = nz + ng
     n = ws.state_dim
     T = eltype(P)
+    @inbounds for B in se.blocks, s in B
+        for j in 1:nz
+            v = D[s, j]
+            for g in 1:ng
+                v -= Rc[s, g] * D[G[g], j]
+            end
+            E[s, j] = v
+        end
+        for g in 1:ng
+            E[s, nz + g] = Rc[s, g]
+        end
+    end
     @inbounds for j in 1:n, i in 1:n
         P1[i, j] = P[i, j]
     end
     @inbounds for B in se.blocks, s in B, c in 1:n
         v = zero(T)
-        for j in 1:nz
-            v += D[s, j] * P1[Z[j], c]
+        for u in 1:nu
+            v += E[s, u] * P1[_ctsem_drive_latent(se, u, nz), c]
         end
         Y[s, c] = v
     end
@@ -1959,8 +2099,8 @@ function _ctsem_stationary_drive_cov!(P, ws, se::CTSEMStationaryElements)
     end
     @inbounds for B in se.blocks, s in B, B2 in se.blocks, s2 in B2
         v = zero(T)
-        for j in 1:nz
-            v += Y[s, Z[j]] * D[s2, j]
+        for u in 1:nu
+            v += Y[s, _ctsem_drive_latent(se, u, nz)] * E[s2, u]
         end
         P[s, s2] += v
     end

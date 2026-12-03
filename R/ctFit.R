@@ -1021,11 +1021,14 @@ T0VARredundancies <- function(ctm) {
 #' covariance among the latents it joins, named too. The stationary
 #' distribution is computed for the marked latents and the latents that drive
 #' them, so DRIFT, CINT and DIFFUSION need to be fixed within each subject
-#' only for those latents. A driving latent that never settles and has no
-#' noise, such as the clock of \code{\link{ctModelPeriodicComponent}}, keeps
-#' its own initial conditions, and the marked latents start where they would
-#' have settled given them: subjects whose clock starts differently also start
-#' differently on the cycle it drives.
+#' only for those latents. A driving latent whose own initial conditions are
+#' not named keeps them as written, and the marked latents start from the
+#' stationary distribution given that start. For a driving latent that never
+#' settles and has no noise, such as the clock of
+#' \code{\link{ctModelPeriodicComponent}}, the marked latents start where
+#' they would have settled given its start: subjects whose clock starts
+#' differently also start differently on the cycle it drives. A driving latent
+#' that settles and has no noise is taken at its stationary value.
 #' @param forcerecompile logical. For \code{backend='stan'}, recompiles the
 #' stan model regardless of apparent need (for development). For
 #' \code{backend='julia'}, compiles the model's state-dependent matrix cells

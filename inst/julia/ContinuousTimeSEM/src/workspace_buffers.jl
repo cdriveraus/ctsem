@@ -229,7 +229,15 @@ noise (`_ctsem_stationary_drive!`): `D`, how the closure settles onto the
 drivers' path (affine processes by drivers); `K`, `r` and `piv`, the
 Sylvester system that gives it, as one square solve; `Y` and `P1`, the
 marked latents' rows in transit and the initial covariance before the drive,
-which the record reads. Empty for a model without such drivers.
+which the record reads.
+
+Beside latents the marked ones are conditioned on (`given_mean`, `given_cov`
+of `CTSEMStationaryElements`), each set's regression on them (`Rm`, `Rc`,
+affine processes by given latents) and the Cholesky factor of their
+stationary covariance (`Lm`, `Lc`, `_ctsem_stationary_regression!`), the
+means' residuals `em`, and `E`, the marked latents' loadings on the drivers
+and the given latents (`_ctsem_stationary_drive_cov!`); `Rmbar`, `Rcbar` and
+`Ebar` are the reverse pass's. Empty for a model with neither.
 """
 struct CTSEMStationaryDrive{T}
     D::Matrix{T}
@@ -238,13 +246,28 @@ struct CTSEMStationaryDrive{T}
     piv::Vector{Int}
     Y::Matrix{T}
     P1::Matrix{T}
+    Rm::Matrix{T}
+    Lm::Matrix{T}
+    em::Vector{T}
+    Rc::Matrix{T}
+    Lc::Matrix{T}
+    E::Matrix{T}
+    Rmbar::Matrix{T}
+    Rcbar::Matrix{T}
+    Ebar::Matrix{T}
 end
-function CTSEMStationaryDrive{T}(naff::Int, nz::Int, n::Int) where {T}
-    nz == 0 && return CTSEMStationaryDrive{T}(zeros(T, 0, 0), zeros(T, 0, 0), T[],
-        Int[], zeros(T, 0, 0), zeros(T, 0, 0))
+function CTSEMStationaryDrive{T}(naff::Int, nz::Int, n::Int, ngm::Int=0,
+        ngc::Int=0) where {T}
+    (nz == 0 && ngm == 0 && ngc == 0) && return CTSEMStationaryDrive{T}(zeros(T, 0, 0),
+        zeros(T, 0, 0), T[], Int[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
+        zeros(T, 0, 0), T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
+        zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0))
     N = naff * nz
+    nu = nz + ngc
     return CTSEMStationaryDrive{T}(zeros(T, naff, nz), zeros(T, N, N), zeros(T, N),
-        zeros(Int, N), zeros(T, n, n), zeros(T, n, n))
+        zeros(Int, N), zeros(T, n, n), zeros(T, n, n), zeros(T, naff, ngm),
+        zeros(T, ngm, ngm), zeros(T, ngm), zeros(T, naff, ngc), zeros(T, ngc, ngc),
+        zeros(T, naff, nu), zeros(T, naff, ngm), zeros(T, naff, ngc), zeros(T, naff, nu))
 end
 
 """
@@ -551,6 +574,10 @@ function _ctsem_check_stationary(sp::EKFParameters, diffusion_state_indices,
         marked = vcat(se.means, reduce(vcat, se.blocks; init=Int[]))
         any(in(marked), sp.population_indices) && throw(ArgumentError(
             "a stationary initial condition's latent has a random initial mean"))
+        # A latent the marks are conditioned on needs a stationary variance.
+        all(in(diffusion_state_indices), vcat(se.given_mean, se.given_cov)) ||
+            throw(ArgumentError("a latent a stationary start is conditioned on " *
+                "must be one noise reaches"))
         return nothing
     end
     # An individually varying T0MEANS is a population row on a latent itself.
@@ -707,7 +734,9 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zeros(T, length(moment_avg)),
         zeros(T, length(moment_oth)),
         zeros(T, ndvals),
-        CTSEMStationaryDrive{T}(affine_dim, length(sp.stationary_elements.drivers), n),
+        CTSEMStationaryDrive{T}(affine_dim, length(sp.stationary_elements.drivers), n,
+            length(sp.stationary_elements.given_mean),
+            length(sp.stationary_elements.given_cov)),
     )
 end
 

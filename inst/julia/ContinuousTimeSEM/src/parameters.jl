@@ -236,6 +236,12 @@ is the whole of both, and the two are not combined.
     noise (a clock pair, a trait, a trend: R's `.ctStationaryElements`). They
     keep their own initial conditions, and the marked latents start where they
     would have settled given them (`_ctsem_stationary_drive!`).
+  * `given_mean`, `given_cov` -- latents in the closure that noise reaches and
+    whose own T0MEANS, or T0VAR, is as written: drivers of the marked means,
+    or of the blocks, that settle. The marked latents start at the closure's
+    stationary distribution conditioned on those latents' start
+    (`_ctsem_stationary_regression!`), which is the joint stationary one
+    where their start is their own stationary distribution.
 
 Empty, and off, unless R sent the marks (`ekf_from_columns`).
 """
@@ -244,8 +250,11 @@ mutable struct CTSEMStationaryElements
     means::Vector{Int}
     blocks::Vector{Vector{Int}}
     drivers::Vector{Int}
+    given_mean::Vector{Int}
+    given_cov::Vector{Int}
 end
-CTSEMStationaryElements() = CTSEMStationaryElements(Bool[], Int[], Vector{Int}[], Int[])
+CTSEMStationaryElements() = CTSEMStationaryElements(Bool[], Int[], Vector{Int}[], Int[],
+    Int[], Int[])
 _stationary_elements_on(s::CTSEMStationaryElements) = !isempty(s.inclosure)
 # None, for callers that have no model's to pass. Never filled.
 const _CTSEM_NO_STATIONARY_ELEMENTS = CTSEMStationaryElements()

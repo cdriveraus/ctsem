@@ -363,6 +363,16 @@ mutable struct CTSEMStationaryRecord{T}
     P1::Matrix{T}
     zbar::Vector{T}
     cz::Vector{T}
+    # Beside latents the marked ones are conditioned on
+    # (`CTSEMStationaryDrive`): the means' and the blocks' regressions on them
+    # and their factors, the means' residuals, and the blocks' loadings `E`.
+    # Empty without them.
+    Rm::Matrix{T}
+    Lm::Matrix{T}
+    em::Vector{T}
+    Rc::Matrix{T}
+    Lc::Matrix{T}
+    E::Matrix{T}
 end
 
 """
@@ -814,7 +824,8 @@ function _record_stationary!(tape::CTSEMAdjointTape{T}, ws, pars) where {T}
         push!(tape.stationaries, CTSEMStationaryRecord{T}(Matrix{T}(drift),
             Vector{T}(mean), Matrix{T}(X), Matrix{T}(diffusion), zeros(T, 0, 0),
             zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
-            zeros(T, 0, 0), T[], T[]))
+            zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), T[],
+            zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0)))
     end
     _tape_push!(tape, :stationary, index)
     return nothing
@@ -856,11 +867,18 @@ function _record_stationary_elements!(tape::CTSEMAdjointTape{T}, ws, pars) where
         record.M = _tape_fill!(record.M, m)
         record.D = _tape_fill!(record.D, sd.D)
         record.P1 = _tape_fill!(record.P1, sd.P1)
+        record.Rm = _tape_fill!(record.Rm, sd.Rm)
+        record.Lm = _tape_fill!(record.Lm, sd.Lm)
+        record.em = _tape_fill!(record.em, sd.em)
+        record.Rc = _tape_fill!(record.Rc, sd.Rc)
+        record.Lc = _tape_fill!(record.Lc, sd.Lc)
+        record.E = _tape_fill!(record.E, sd.E)
     else
         push!(tape.stationaries, CTSEMStationaryRecord{T}(Matrix{T}(drift),
             Vector{T}(mean), Matrix{T}(X), Matrix{T}(diffusion), Matrix{T}(pold),
             Matrix{T}(lx), Matrix{T}(lp), Matrix{T}(m), Matrix{T}(sd.D),
-            Matrix{T}(sd.P1), T[], T[]))
+            Matrix{T}(sd.P1), T[], T[], Matrix{T}(sd.Rm), Matrix{T}(sd.Lm),
+            Vector{T}(sd.em), Matrix{T}(sd.Rc), Matrix{T}(sd.Lc), Matrix{T}(sd.E)))
         record = tape.stationaries[index]
     end
     # The drivers' initial means and CINT, gathered by hand: a view by an index
@@ -1586,6 +1604,15 @@ Undo `_ctsem_stationary_elements_mean!` and `_ctsem_stationary_elements_cov!`.
     `Lp`'s into `P̄₀`, `Lx`'s into the stationary covariance's cotangent,
     which goes through the Lyapunov pullback as in `_reverse_stationary!`,
     within the closure.
+  * beside drivers and latents the marks are conditioned on, the blocks'
+    part `P = H P1 H'`, `H = I + E` (`_ctsem_stationary_drive_cov!`):
+    `Ē = (P̄ + P̄') H P1` on the blocks' rows and those latents' columns, then
+    `P̄1 = H' P̄ H`; `E` goes back to `D` and the blocks' regression `R`.
+  * the regressions, `R = X_rG W⁻¹`, `W = X_GG`
+    (`_ctsem_regression_pullback_row!`), and the conditioned block,
+    `X_BB - R X_GB`, whose cotangent `C̄` adds `-(C̄ + C̄') R` to `X̄_BG` and
+    `R' C̄ R` to `X̄_GG`: all into the stationary covariance's cotangent, the
+    mean's and the blocks' together, for one Lyapunov pullback.
 """
 function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMStationaryRecord{T}, dyn::AbstractVector{Int}, n::Int, aws,
@@ -1605,18 +1632,48 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     @inbounds for j in 1:nz, i in 1:naff
         Dbar[i, j] = zero(T)
     end
+    # The stationary covariance's cotangent over the diffusion states, which
+    # the means' regression and the blocks add to.
+    X̄ = _rs(sc.kk4, k, k)
+    fill!(X̄, zero(T))
+    Gm = se.given_mean
+    ngm = length(Gm)
     if !isempty(se.means)
         w = _rs(sc.av1, naff)
         At = _rs(sc.aa1, naff, naff)
         fill!(w, zero(T))
+        Rmbar = sd.Rmbar
         @inbounds for i in se.means
             w[i] = x̄[i]
-            # x_i = k_i + D[i, :] z̄: the drivers' initial means take their
-            # share, and D its cotangent.
+            # x_i = k_i + D[i, :] z̄ + R[i, :] e: the drivers' initial means
+            # take their share, D and R their cotangents.
             for j in 1:nz
                 Dbar[i, j] += x̄[i] * record.zbar[j]
                 x̄[Z[j]] += D[i, j] * x̄[i]
             end
+            for g in 1:ngm
+                Rmbar[i, g] = x̄[i] * record.em[g]
+            end
+        end
+        # e_g = x_g - k_g - D[g, :] z̄, with cotangent R[:, g]' x̄.
+        @inbounds for g in 1:ngm
+            eg = zero(T)
+            for i in se.means
+                eg += record.Rm[i, g] * x̄[i]
+            end
+            x̄[Gm[g]] += eg
+            w[Gm[g]] -= eg
+            for j in 1:nz
+                Dbar[Gm[g], j] -= eg * record.zbar[j]
+                x̄[Z[j]] -= D[Gm[g], j] * eg
+            end
+        end
+        if ngm > 0
+            for i in se.means
+                _ctsem_regression_pullback_row!(X̄, Rmbar, i, record.Rm, record.Lm, dyn, Gm)
+            end
+        end
+        @inbounds for i in se.means
             x̄[i] = zero(T)
         end
         @inbounds for j in 1:naff, i in 1:naff
@@ -1637,12 +1694,21 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             end
         end
     end
-    isempty(se.blocks) && return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
-    # The drivers' part, P = G P1 G' with G = I + E, E[s, Z[j]] = D[s, j]:
-    # Ē = (P̄ + P̄') G P1 on the blocks' rows and the drivers' columns, and
-    # P̄1 = G' P̄ G, the drivers' rows and then columns.
-    if nz > 0
+    if isempty(se.blocks)
+        ngm > 0 && _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
+        return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
+    end
+    # The part from the drivers and the latents the blocks are conditioned on,
+    # P = H P1 H' with H = I + E (`_ctsem_stationary_drive_cov!`):
+    # Ē = (P̄ + P̄') H P1 on the blocks' rows and those latents' columns, and
+    # P̄1 = H' P̄ H, their rows and then columns.
+    Gc = se.given_cov
+    ngc = length(Gc)
+    nu = nz + ngc
+    if nu > 0
         P1 = record.P1
+        E = record.E
+        Ebar = sd.Ebar
         H = _rs(sc.nn1, n, n)
         GP = _rs(sc.nn2, n, n)
         @inbounds for j in 1:n, i in 1:n
@@ -1651,31 +1717,47 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         end
         @inbounds for B in se.blocks, s in B, c in 1:n
             v = zero(T)
-            for k in 1:nz
-                v += D[s, k] * P1[Z[k], c]
+            for u in 1:nu
+                v += E[s, u] * P1[_ctsem_drive_latent(se, u, nz), c]
             end
             GP[s, c] += v
         end
-        @inbounds for B in se.blocks, s in B, j in 1:nz
+        @inbounds for B in se.blocks, s in B, u in 1:nu
             v = zero(T)
             for l in 1:n
-                v += H[s, l] * GP[l, Z[j]]
+                v += H[s, l] * GP[l, _ctsem_drive_latent(se, u, nz)]
             end
-            Dbar[s, j] += v
+            Ebar[s, u] = v
         end
-        @inbounds for j in 1:nz, c in 1:n
+        @inbounds for u in 1:nu, c in 1:n
             v = zero(T)
             for B in se.blocks, s in B
-                v += D[s, j] * P̄[s, c]
+                v += E[s, u] * P̄[s, c]
             end
-            P̄[Z[j], c] += v
+            P̄[_ctsem_drive_latent(se, u, nz), c] += v
         end
-        @inbounds for j in 1:nz, q in 1:n
+        @inbounds for u in 1:nu, q in 1:n
             v = zero(T)
             for B in se.blocks, s in B
-                v += P̄[q, s] * D[s, j]
+                v += P̄[q, s] * E[s, u]
             end
-            P̄[q, Z[j]] += v
+            P̄[q, _ctsem_drive_latent(se, u, nz)] += v
+        end
+        # E[s, j] = D[s, j] - R[s, :] D[G, j] on a driver, R[s, g] on a given
+        # latent.
+        Rcbar = sd.Rcbar
+        @inbounds for B in se.blocks, s in B
+            for g in 1:ngc
+                Rcbar[s, g] = Ebar[s, nz + g]
+            end
+            for j in 1:nz
+                e = Ebar[s, j]
+                Dbar[s, j] += e
+                for g in 1:ngc
+                    Dbar[Gc[g], j] -= record.Rc[s, g] * e
+                    Rcbar[s, g] -= e * D[Gc[g], j]
+                end
+            end
         end
     end
 
@@ -1759,8 +1841,6 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     end
     # The factors' pullbacks: Lp's into P̄₀, Lx's into the stationary
     # covariance's cotangent over the diffusion states.
-    X̄ = _rs(sc.kk4, k, k)
-    fill!(X̄, zero(T))
     o = 0
     for B in se.blocks
         b = length(B)
@@ -1795,9 +1875,56 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             (pp === nothing || qq === nothing) && continue
             X̄[pp, qq] += Ab[p, q]
         end
+        # The block conditioned on the given latents, C = X_BB - R X_GB:
+        # X̄_BG -= (C̄ + C̄') R and X̄_GG += R' C̄ R.
+        @inbounds for g in 1:ngc
+            pg = findfirst(==(Gc[g]), dyn)
+            pg === nothing && continue
+            for p in 1:b
+                pp = findfirst(==(B[p]), dyn)
+                pp === nothing && continue
+                v = zero(T)
+                for q in 1:b
+                    v += (Ab[p, q] + Ab[q, p]) * record.Rc[B[q], g]
+                end
+                X̄[pp, pg] -= v
+            end
+            for h in 1:ngc
+                ph = findfirst(==(Gc[h]), dyn)
+                ph === nothing && continue
+                v = zero(T)
+                for p in 1:b, q in 1:b
+                    v += record.Rc[B[p], g] * Ab[p, q] * record.Rc[B[q], h]
+                end
+                X̄[pg, ph] += v
+            end
+        end
         o += b
     end
+    # The blocks' regression on the given latents, from E's cotangent.
+    if ngc > 0
+        for B in se.blocks, s in B
+            _ctsem_regression_pullback_row!(X̄, sd.Rcbar, s, record.Rc, record.Lc, dyn, Gc)
+        end
+    end
+    _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
+    return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
+end
 
+"""
+    _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
+
+Undo `_ctsem_stationary_closure_cov!` from the stationary covariance's
+cotangent `X̄` over the diffusion states: the Lyapunov pullback on the
+closure's drift, its drift's cotangent within the closure and its noise's
+deferred as a prediction's is (`_defer_diffusion!`).
+"""
+function _reverse_stationary_closure_cov!(X̄, θ̄ca, record::CTSEMStationaryRecord{T},
+        dyn::AbstractVector{Int}, n::Int, aws, se::CTSEMStationaryElements) where {T}
+    sc = aws.reverse_scratch
+    k = length(dyn)
+    inclosure = se.inclosure
+    θ̄DRIFT = θ̄ca.DRIFT
     Ad = _rs(sc.kk1, k, k)
     @inbounds for j in 1:k, i in 1:k
         Ad[i, j] = _ctsem_closure_drift(record.DRIFT, inclosure, dyn[i], dyn[j])
@@ -1815,7 +1942,31 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         Qc_bar[dyn[i], dyn[j]] = Q̄d[i, j]
     end
     _defer_diffusion!(aws, record.DIFFUSION, Qc_bar, θ̄ca, n)
-    return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
+    return nothing
+end
+
+"""
+    _ctsem_regression_pullback_row!(X̄, R̄, i, R, L, dyn, G)
+
+Undo row `i` of `_ctsem_stationary_regression_row!`, `R = X_iG W⁻¹` with
+`W = X_GG = L L'`: `T̄ = R̄ W⁻¹` (in place of `R̄`'s row), then `X̄_iG += T̄`
+and `X̄_GG -= R' T̄`, over the diffusion states `dyn`.
+"""
+function _ctsem_regression_pullback_row!(X̄, R̄, i::Int, R, L, dyn, G)
+    ng = length(G)
+    _ctsem_chol_solve_row!(R̄, i, L, ng)
+    p = findfirst(==(i), dyn)
+    @inbounds for g in 1:ng
+        pg = findfirst(==(G[g]), dyn)
+        pg === nothing && continue
+        p === nothing || (X̄[p, pg] += R̄[i, g])
+        for h in 1:ng
+            ph = findfirst(==(G[h]), dyn)
+            ph === nothing && continue
+            X̄[pg, ph] -= R[i, g] * R̄[i, h]
+        end
+    end
+    return nothing
 end
 
 """
