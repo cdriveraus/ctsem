@@ -588,3 +588,52 @@ end
     @test maximum(abs.(vec(mean(X; dims=2)) .- t.m) ./ t.sd) < 0.1
     @test all(0.9 .< vec(std(X; dims=2)) ./ t.sd .< 1.1)
 end
+
+@testset "WALNUTS composes with a coreset's endpoint test" begin
+    # WALNUTS is the proposal on the coreset's density, reversible for it; the
+    # full density's test follows. With the tolerance far too low nearly every
+    # macro step halves, and the draws must be the full posterior's.
+    P = ContinuousTimeSEM
+    t = _surrogate_units(5)
+    full(x) = P.ctsem_evaluate(t.o, x).value
+    for mode in (:deterministic, :randomised)
+        X = Matrix{Float64}(undef, 2, 0)
+        halved = 0
+        proposed = 0
+        n = 0
+        for seed in 1:4
+            d = P._SurrogateDensity(t.o, :adjoint, 2, seed)
+            d.coreset = P.CTSEMCoreset(collect(1:20), fill(2.0, 20))
+            metric = P.ctsem_identity_metric(2)
+            rng = Random.Xoshiro(seed)
+            ws = P._NUTSWorkspace(2, 8)
+            x = copy(t.m); g = zeros(2)
+            logp = d(g, x)
+            eps = P._init_stepsize(d, metric, rng, x, g, logp, ws)
+            da = P._DualAverage(eps, 0.8)
+            for _ in 1:200
+                step = P._nuts_transition!(ws, d, metric, rng, x, g, logp, eps, 8, 1000.0)
+                logp = step.logp
+                eps = P._dual_update!(da, step.accept)
+            end
+            d.lp = full(x)
+            d.lc = logp
+            previous = P.ctsem_set_walnuts!(mode; delta=0.01)
+            res = try
+                P._sample_draws!(d, ws, rng, x, g, logp, P._dual_final(da), metric, 3000, 8,
+                    1000.0, P._ChainReport(), P.CTSEMCallback(nothing))
+            finally
+                P.ctsem_set_walnuts!(previous.mode; delta=previous.delta,
+                    halvings=previous.halvings)
+            end
+            X = hcat(X, res.draws)
+            halved += count(>(0), res.halvings)
+            proposed += d.proposed
+            n += 3000
+        end
+        @test halved / n > 0.5
+        @test proposed > 0
+        @test maximum(abs.(vec(mean(X; dims=2)) .- t.m) ./ t.sd) < 0.1
+        @test all(0.9 .< vec(std(X; dims=2)) ./ t.sd .< 1.1)
+    end
+end

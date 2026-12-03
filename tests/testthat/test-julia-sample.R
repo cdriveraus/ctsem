@@ -1871,6 +1871,28 @@ test_that("a fixed stepsize is what every chain starts from", {
   expect_false(isTRUE(all.equal(moved$sample$stepsize, rep(0.05, 2L))))
 })
 
+test_that("WALNUTS in the kept draws is recorded draw by draw where it is on", {
+  skip_without_julia()
+  fit <- .sample_fixture()
+  control <- list(sampler = "nuts", chains = 2, warmup = 40, draws = 20, minESS = 0,
+    processes = FALSE)
+  off <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = control)))
+  expect_length(off$sample$walnuts_halvings, length(off$sample$accept))
+  expect_true(all(off$sample$walnuts_halvings == 0L))
+  expect_true(all(off$sample$walnuts_halved == 0L))
+
+  # A tolerance far under any step's energy change halves every macro step.
+  .ctJuliaEval("ContinuousTimeSEM.ctsem_set_walnuts!(:randomised; delta = 1e-4); 0")
+  on.exit(.ctJuliaEval("ContinuousTimeSEM.ctsem_set_walnuts!(:off; delta = 1.0); 0"),
+    add = TRUE)
+  on <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = control)))
+  expect_length(on$sample$walnuts_halvings, length(on$sample$accept))
+  expect_gt(mean(on$sample$walnuts_halvings > 0L), 0.9)
+  expect_true(all(on$sample$walnuts_halved <= 2^on$sample$max_depth))
+})
+
 # --- the posterior predictive uses the effect draws, not conditional modes ----
 #
 # `ctsem_generate(laplace, ...)` puts each subject at its conditional mode,

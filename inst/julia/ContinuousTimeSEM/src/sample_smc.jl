@@ -804,7 +804,7 @@ end
 _smc_theta_chains(geo, chains::Vector{_ChainResult}) = [_ChainResult(
     _jmap_thetas(geo, r.draws), r.accept, r.divergent, r.bound, r.depth, r.energy,
     r.stepsize, r.warmup_divergent, r.warmup_used, _jmap_theta(geo, r.x)[1], r.metric,
-    r.target) for r in chains]
+    r.target, r.halvings, r.halved) for r in chains]
 
 """
     ctsem_sample_smc(objective, values; kwargs...)

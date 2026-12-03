@@ -1824,6 +1824,11 @@
     saturated = as.integer(result$nsaturated),
     max_depth = as.integer(result$max_depth),
     stepsize = as.numeric(result$stepsize),
+    # Under WALNUTS in the kept draws (sample_nuts.jl, `_walnuts_leaf!`), each
+    # draw's most halvings of a macro step and the macro steps that halved.
+    # Empty where the sampler does not record them.
+    walnuts_halvings = as.integer(.ctJuliaOr(result[["walnuts_halvings"]], integer())),
+    walnuts_halved = as.integer(.ctJuliaOr(result[["walnuts_halved"]], integer())),
     # The acceptance target each chain's step size was tuned for, after the
     # raises the engine makes on divergences (sample_run.jl, sample_smc.jl);
     # the divergence warning and summary() report it.
