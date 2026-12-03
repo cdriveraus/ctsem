@@ -275,6 +275,20 @@ ctModeltoNumeric <- function(ctmodelobj){
   draws <- matrix(0, nrow = nsamples, ncol = npar)
   draws[, spec$index] <- stats::rnorm(nsamples * length(spec$index)) *
     rep(sdvec, each = nsamples)
+  # A reduced-rank level's loadings under the triangle's Jacobian
+  # (`.ctLoadingLeaders()`): a loading matrix with no zeros, each row at its
+  # prior scale, rotated onto the triangle, its anchors' rows first.
+  for (M in spec$loadblocks) {
+    r <- ncol(M)
+    s <- sdvec[match(M[, 1L], spec$index)]
+    if (r < 2L || anyNA(s)) next
+    for (t in seq_len(nsamples)) {
+      X <- matrix(stats::rnorm(length(M)), nrow(M), r) * s
+      Q <- qr.Q(qr(t(X[seq_len(r), , drop = FALSE])))
+      L <- X %*% Q
+      draws[t, M[M > 0L]] <- L[M > 0L]
+    }
+  }
   draws
 }
 

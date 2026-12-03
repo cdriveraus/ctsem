@@ -89,7 +89,10 @@
         level, "' has rank ", rank, " over ", length(param), " effect",
         if (length(param) != 1L) "s", ": its first effects form its basis, so ",
         "the rank can be at most their number.", call. = FALSE)
-      resolved[[b]] <- list(name = label, rank = as.integer(rank), param = param)
+      # The effects that lead its dimensions: the model's order until the fit
+      # chooses others at its estimate (`.ctLoadingAnchorsChoose()`).
+      resolved[[b]] <- list(name = label, rank = as.integer(rank), param = param,
+        anchors = character())
     }
     sets <- vapply(resolved, function(x) paste(sort(x$param), collapse = "\r"),
       character(1))
@@ -104,13 +107,14 @@
 # A level's loading pattern from its blocks: the effect (`row`, an index into
 # `names`, the level's varying parameters in order) and dimension (`col`) of
 # each loading, dimension by dimension, and each loading's prior scale. Block
-# `b` takes the next `rank` dimensions; its effects in level order, the first
-# `rank` of them its basis: dimension `j` of the block is loaded by its effects
-# from the `j`-th on. With one block naming every effect that is the triangle
-# a level without blocks has, in the same order. The prior scale is
-# `1/sqrt(n)`, `n` the dimensions the loading's effect may load on, which keeps
-# an effect's implied prior variance at 1 as `1/sqrt(rank)` does for the
-# triangle.
+# `b` takes the next `rank` dimensions; its effects with its anchors first and
+# the rest in level order, the first `rank` of them its basis: dimension `j` of
+# the block is loaded by its effects from the `j`-th on. With one block naming
+# every effect and no anchors that is the triangle a level without blocks has,
+# in the same order. The prior scale is `1/sqrt(n)`, `n` the dimensions the
+# loading's effect shares, as `1/sqrt(rank)` is for the triangle: with the
+# triangle's Jacobian (`.ctLoadingLeaders()`) each effect's implied prior
+# variance is then 1 whichever effects lead.
 .ctJuliaBlockPattern <- function(blocks, names) {
   rows <- integer(); cols <- integer()
   span <- numeric(length(names))
@@ -118,6 +122,8 @@
   start <- 0L
   for (b in blocks) {
     members <- which(names %in% b$param)
+    lead <- match(as.character(b$anchors), names)
+    members <- c(lead[!is.na(lead)], setdiff(members, lead))
     if (length(members) < b$rank) stop("Internal error: block '", b$name,
       "' has fewer varying effects at this level than its rank.", call. = FALSE)
     for (j in seq_len(b$rank)) {
@@ -150,23 +156,102 @@
   list(row = rows[seq_len(n)], col = cols[seq_len(n)])
 }
 
-# What the summary says about a level's blocks, or NULL when none has any.
+# A reduced-rank level's loadings as blocks of shared dimensions: for each, its
+# effects (`rows`, positions in the level's order, its anchors first, so row
+# `j` leads dimension `j`) by its dimensions, each entry the loading's raw
+# position (`load_index`) and 0 where the triangle has a zero. A level without
+# blocks is one block of its rank. An empty list for a level with no loadings.
+.ctLoadingBlocks <- function(level) {
+  idx <- as.integer(level$load_index)
+  if (!length(idx)) return(list())
+  e <- .ctJuliaLoadingEntries(level)
+  ranks <- if (length(level$blocks)) vapply(level$blocks,
+    function(b) as.integer(b$rank), integer(1)) else as.integer(level$rank)
+  out <- list()
+  start <- 0L
+  for (r in ranks) {
+    cols <- start + seq_len(r)
+    lead <- vapply(cols, function(cl) e$row[which(e$col == cl)[1L]], integer(1))
+    rows <- c(lead, setdiff(e$row[e$col == cols[1L]], lead))
+    M <- matrix(0L, length(rows), r)
+    for (t in which(e$col %in% cols)) M[match(e$row[t], rows), e$col[t] - start] <- idx[t]
+    out[[length(out) + 1L]] <- list(rows = rows, index = M)
+    start <- start + r
+  }
+  out
+}
+
+# The loading triangle's Jacobian, part of a reduced-rank level's loading prior
+# under `priors = TRUE`: each dimension's leading loading and its power, the
+# block's rank less the dimension's place in it, so that the prior adds
+# `sum power * log|loading|` (`prior_logabs_index` in the engine).
+#
+# The zeros of the triangle remove the rotation `L Q` that leaves `L L'`
+# unchanged. Independent normal loadings on the triangle alone gave the j-th
+# leading effect `j` loadings where the rest have `rank`, so its implied prior
+# variance was `j / rank` of theirs on average, and which effects that shrank
+# was the model's order of parameters. A loading matrix with no zeros and
+# rows `Normal(0, scale)` has an implied prior on `L L'` that depends on no
+# order. Mapped to the triangle and a rotation, its density picks up the
+# Jacobian of that change of variables, `prod |L_jj|^(rank - j)` (the LQ
+# decomposition's, Bartlett's in the square case), and with it the prior on
+# the covariance is that one, whichever effects lead.
+.ctLoadingLeaders <- function(level) {
+  index <- integer()
+  power <- numeric()
+  for (b in .ctLoadingBlocks(level)) {
+    r <- ncol(b$index)
+    for (j in seq_len(r - 1L)) {
+      index <- c(index, b$index[j, j])
+      power <- c(power, r - j)
+    }
+  }
+  list(index = as.integer(index), power = as.numeric(power))
+}
+
+# What the summary says about the structure a reduced-rank level assumes for
+# its random effects, or NULL where every level is full rank: its blocks or its
+# rank, and the effects with a variance of their own. The summary reports the
+# standard deviations and correlations that structure implies, never the
+# loadings, whose dimensions are defined only up to a rotation and are written
+# with whichever effects the fit chose to lead them (R/ctLoadingAnchors.R).
 .ctBackendPopBlocksNote <- function(spec) {
-  levels <- spec$laplace$levels
   out <- character()
-  for (lv in levels) {
-    if (!length(lv$blocks)) next
-    described <- vapply(lv$blocks, function(b) paste0(b$name, " (",
-      b$rank, " dimension", if (b$rank > 1L) "s", ": ",
-      paste(b$param, collapse = ", "), ")"), character(1))
-    alone <- setdiff(as.character(lv$param),
-      unlist(lapply(lv$blocks, function(b) b$param)))
-    out <- c(out, paste0("Shared dimensions at level '", lv$name, "' come in ",
-      "blocks: ", paste(described, collapse = "; "), ". Effects with no block ",
-      "in common are uncorrelated",
-      if (length(alone)) paste0(", and ", paste(alone, collapse = ", "),
-        if (length(alone) > 1L) " have" else " has",
-        " an own variance alone"), "."))
+  for (lv in spec$laplace$levels) {
+    params <- as.character(lv$param)
+    rank <- as.integer(.ctJuliaOr(lv$rank, length(params)))
+    own <- if (length(lv$unique_index)) params[as.integer(lv$unique_index) > 0L] else
+      character()
+    if (!length(lv$load_index) && !length(own)) next
+    # A level whose one block is the triangle the fit chose effects to lead
+    # (`.ctLoadingAnchorsChoose()`) is a plain reduced rank.
+    blocks <- Filter(function(b) !isTRUE(b$implicit), lv$blocks)
+    list_ <- function(x) paste(x, collapse = ", ")
+    if (length(blocks)) {
+      described <- vapply(blocks, function(b) paste0(b$name, " (",
+        b$rank, " dimension", if (b$rank > 1L) "s", ": ",
+        list_(b$param), ")"), character(1))
+      alone <- setdiff(params, unlist(lapply(blocks, function(b) b$param)))
+      also <- setdiff(own, alone)
+      out <- c(out, paste0("Shared dimensions at level '", lv$name, "' come in ",
+        "blocks: ", paste(described, collapse = "; "), ". Effects with no block ",
+        "in common are uncorrelated",
+        if (length(alone)) paste0(", and ", list_(alone),
+          if (length(alone) > 1L) " have" else " has", " an own variance alone"),
+        if (length(also)) paste0(". ", list_(also), " also ",
+          if (length(also) > 1L) "have own variances" else "has an own variance"),
+        "."))
+    } else if (rank == 0L) {
+      out <- c(out, paste0("Random effects at level '", lv$name, "' are ",
+        "uncorrelated, each with a variance of its own."))
+    } else {
+      out <- c(out, paste0("Random effects at level '", lv$name, "' vary along ",
+        rank, " shared dimension", if (rank > 1L) "s",
+        if (length(own)) paste0(", and ", list_(own), " also ",
+          if (length(own) > 1L) "have variances of their own" else
+            "has a variance of its own") else
+          paste0(", so their correlation matrix has rank ", rank), "."))
+    }
   }
   if (length(out)) paste(out, collapse = " ") else NULL
 }
