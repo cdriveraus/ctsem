@@ -18,6 +18,15 @@
 # adds nothing to its covariance, so it need not settle for a stationary
 # covariance (a stationary mean still needs it to).
 #
+# A latent in the closure whose own start is written out -- a driver of the
+# marked latents that settles, with T0MEANS or T0VAR as values, parameters or
+# expressions -- keeps that start, and the marked latents start at the
+# closure's stationary distribution conditioned on it: the regression on it
+# in that distribution carries its start's mean and spread to them, and the
+# rest is the conditional covariance. Where its start is its own stationary
+# distribution this is the joint stationary one. A driver that never settles
+# and carries no noise is the limit of the same thing.
+#
 # Here the marked cells become fixed placeholders the engine writes over --
 # T0MEANS 0, a T0VAR block the identity -- and the model carries the marks for
 # the specification (`.ctJuliaObjectiveInputs`).
@@ -106,8 +115,15 @@
     "noise, so it has no stationary state of its own: give its T0MEANS and T0VAR as ",
     "values or parameters. The latents it drives can still start stationary, on the path ",
     "it sets.", call. = FALSE)
-  closure <- (.ctStationaryClosure(ctm, means) |
-    (.ctStationaryClosure(ctm, variance) & (reached | variance))) & !drivers
+  mclosure <- .ctStationaryClosure(ctm, means) & !drivers
+  vclosure <- .ctStationaryClosure(ctm, variance) & (reached | variance) & !drivers
+  closure <- mclosure | vclosure
+  # The latents in the closure whose start is as written and that noise
+  # reaches: the marked ones are conditioned on them. One that noise does not
+  # reach and that settles has only its fixed point as a stationary state, so
+  # it stays in the solve at that point.
+  given_mean <- mclosure & reached & !means
+  given_cov <- vclosure & !variance
   # No noise reaching a block leaves it no stationary variance.
   if (any(variance) && !any(closure[noisy])) stop("A 'stationary' T0VAR cell takes the ",
     "variance DIFFUSION builds up, and no DIFFUSION reaches ",
@@ -117,13 +133,15 @@
   # The cells become placeholders the engine writes over.
   effects <- grep('_effect$', names(p), value = TRUE)
   levelflags <- grep('^indvarying_', names(p), value = TRUE)
-  # A block's covariances with the drivers are the stationary start's too.
+  # A block's covariances with the drivers, and with the latents it is
+  # conditioned on, are the stationary start's too.
   inside <- p$row <= nl & p$col <= nl
   rb <- block[pmin(p$row, nl)]
   cb <- block[pmin(p$col, nl)]
+  kept <- drivers | given_cov
   t0mark <- mark | (p$matrix %in% 'T0VAR' & p$row != p$col & inside &
-    ((rb > 0L & cb > 0L & rb == cb) | (rb > 0L & drivers[pmin(p$col, nl)]) |
-      (cb > 0L & drivers[pmin(p$row, nl)])))
+    ((rb > 0L & cb > 0L & rb == cb) | (rb > 0L & kept[pmin(p$col, nl)]) |
+      (cb > 0L & kept[pmin(p$row, nl)])))
   p$param[t0mark] <- NA_character_
   p$value[t0mark] <- ifelse(p$matrix[t0mark] %in% 'T0VAR' & p$row[t0mark] == p$col[t0mark],
     1, 0)
@@ -136,7 +154,8 @@
   # `t0stationary` rather than a name starting `stationary`: `$` matches a
   # prefix, so that would answer `model$stationary` on a model without it.
   ctm$t0stationary <- list(means = means, block = as.integer(block),
-    closure = closure, drivers = drivers)
+    closure = closure, drivers = drivers, given_mean = given_mean,
+    given_cov = given_cov)
   ctm
 }
 
