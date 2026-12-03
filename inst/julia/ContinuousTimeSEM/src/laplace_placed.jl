@@ -683,8 +683,46 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
         B .-= BD
         gamma += 1 - gD
     end
+    ok = _placed_leaf_gradient!(row, wv, laplace, U, b, u, theta, Ls, dL, positions,
+        M, sc, fisher, vacc ./ acc, a, B, gamma)
+    ok || return failure
+    return (ok=true, value=value, se=se, ess=ess)
+end
+
+"""
+    _placed_leaf_gradient!(row, wv, laplace, U, b, u, theta, Ls, dL, positions, M, sc,
+        fisher, vfisher, a, B, gamma)
+
+The gradient of a leaf block's placed term in `theta` through its centre and
+scale, the block's ancestors held where `u` has them and its own columns at the
+centre: `M` the unclipped precision there, `sc` its clipped scale
+(`_quadrature_scale`). What the term asks of the centre is `a`, of the scale
+`B` (by the points `y`, `sum w y e'`) and of `log|S|` `gamma`; `fisher` is the
+integrand's own gradient in `theta` at fixed effects, and `vfisher` its
+raw-space counterpart. Into `row` the gradient in `theta`, into `wv` the
+raw-space vector whose loadings give its derivative in an ancestor's effects
+(`_placed_leaf!`). A rule placed at every evaluation (`_placed_leaf!`) and the
+learnt map's units placed at theta (sample_map.jl, `fisher` zero, the joint
+density's gradient carrying it) both take it from here. Returns whether every
+piece was finite.
+"""
+function _placed_leaf_gradient!(row::Vector{Float64}, wv::Vector{Float64},
+    laplace::CTSEMLaplaceObjective, U::Int, b::Int, u::Vector{Float64},
+    theta::Vector{Float64}, Ls, dL, positions, M::Matrix{Float64}, sc,
+    fisher::AbstractVector{Float64}, vfisher::AbstractVector{Float64},
+    a::AbstractVector{Float64}, B::AbstractMatrix{Float64}, gamma::Real)
+    spec = laplace.spec
+    units = laplace.units
+    block = units.blocks[U][b]
+    columns = _laplace_block_columns(laplace, U, b)
+    k = length(columns)
+    l = block.level
+    members = block.members
+    nm = length(members)
+    npar = length(theta)
+    d = units.dims[U]
     Mbar = _placed_mbar(sc, B, k; logdet=gamma)
-    all(isfinite, Mbar) || return failure
+    all(isfinite, Mbar) || return false
     L = Ls[l]
     at = columns .- block.offset
     offsets = units.offsets[U][first(members)]
@@ -711,8 +749,8 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
             end
             pass = _laplace_unit_jet_gradient(laplace, U, theta, Ls, u, members, D,
                 length(chunk); mode=mode)
-            pass.ok || return failure
-            (all(isfinite, pass.dS) && all(isfinite, pass.d0)) || return failure
+            pass.ok || return false
+            (all(isfinite, pass.dS) && all(isfinite, pass.d0)) || return false
             @inbounds for m in 1:nm, t in 1:npar
                 dSnet[t] += sgn * pass.dS[t, m]
                 have_g || (g[t] += pass.d0[t, m])
@@ -730,11 +768,11 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
         FM \ rhs
     else
         EM = _ctsem_symeig(M)
-        all(x -> abs(x) > 1e-12, EM.values) || return failure
+        all(x -> abs(x) > 1e-12, EM.values) || return false
         _placed_mv(EM.vectors, _placed_mv(Matrix(transpose(EM.vectors)), rhs) ./
             EM.values)
     end
-    all(isfinite, v) || return failure
+    all(isfinite, v) || return false
 
     # H along L v and along L Mbar's columns, from seeded sweeps at the mode.
     ndir = 1 + k
@@ -747,7 +785,7 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
         Dm[:, 1 + q] .= dir
     end
     HD = _placed_sweep!(g, have_g, laplace, U, theta, Ls, u, members, Dm, mode)
-    HD === nothing && return failure
+    HD === nothing && return false
 
     # The assembly: Fisher, the centre moving, the scale moving.
     vfull = zeros(d)
@@ -756,7 +794,7 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
     end
     @inbounds for t in 1:npar
         row[t] = fisher[t] + HD[t, 1] - dSnet[t]
-        wv[t] = vacc[t] / acc + HD[t, 1] - dSnet[t]
+        wv[t] = vfisher[t] + HD[t, 1] - dSnet[t]
     end
     Hd = HD[:, 1]
     _laplace_chol_chain!(row, Hd, spec, dL, positions, u, offsets)
@@ -768,8 +806,7 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
         eq[columns[q]] = 1.0
         _laplace_chol_chain!(row, -2 .* HD[:, 1 + q], spec, dL, positions, eq, offsets)
     end
-    (all(isfinite, row) && all(isfinite, wv)) || return failure
-    return (ok=true, value=value, se=se, ess=ess)
+    return all(isfinite, row) && all(isfinite, wv)
 end
 
 """
