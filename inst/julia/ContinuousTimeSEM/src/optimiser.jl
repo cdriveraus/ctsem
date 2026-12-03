@@ -1093,7 +1093,7 @@ function _ctsem_subset_objective(o::CTSEMObjective, idx::AbstractVector{<:Intege
         Int[renumber[o.ti_missing_subject[k]] for k in keep],
         isempty(o.subject_weights) ? Float64[] : o.subject_weights[idx], o.corbound,
         o.penalty_index, o.penalty_precision, o.jacobian_index, o.jacobian_value,
-        o.jacobian_slope, nothing, full)
+        o.jacobian_slope, nothing, full, o.prior_logabs_index, o.prior_logabs_power)
 end
 _ctsem_subset_objective(o, idx) = nothing
 
@@ -3895,6 +3895,11 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
         local Hp = zeros(length(y))
         for k in eachindex(po.prior_index)
             Hp[po.prior_index[k]] -= po.prior_weight / po.prior_scale[k]^2
+        end
+        # The loading triangle's Jacobian, `power log|x|`, diagonal too.
+        for k in eachindex(po.prior_logabs_index)
+            j = po.prior_logabs_index[k]
+            Hp[j] -= po.prior_weight * po.prior_logabs_power[k] / y[j]^2
         end
         local c = _ctsem_batch_nsubjects(objective) / _ctsem_batch_nsubjects(sub)
         -(c .* (Hs .- Diagonal(Hp)) .+ Diagonal(Hp))

@@ -638,6 +638,9 @@
   if (is.na(nparams)) nparams <- 0L
   index <- seq_len(nparams)
   scale <- rep(1, nparams)
+  logabs_index <- integer()
+  logabs_power <- numeric()
+  loadblocks <- list()
 
   for (level in laplace$levels) {
     # Stated entries (index 0) are not parameters and take no prior.
@@ -658,15 +661,22 @@
     # 1, and the same nominal prior would mean something different at every
     # rank. Scaling by `1/sqrt(rank)` keeps the implied population variance at
     # 1 whatever rank was asked for, which is what makes a rank a restriction
-    # on shape rather than an accidental change of scale.
+    # on shape rather than an accidental change of scale. That holds for an
+    # effect with `rank` loadings; the effects leading the triangle have fewer,
+    # and the triangle's Jacobian (`.ctLoadingLeaders()`) makes up for that,
+    # so the prior on the covariance does not depend on which effects lead.
     if (length(level$load_index)) {
       rank <- as.integer(if (is.null(level$rank)) 1L else level$rank)[1L]
       if (!is.finite(rank) || rank < 1L) rank <- 1L
       index <- c(index, as.integer(level$load_index))
       # A level with blocks scales each loading by the dimensions its own
-      # effect may load on (`.ctJuliaBlockPattern()`), the same rule.
+      # effect shares (`.ctJuliaBlockPattern()`), the same rule.
       scale <- c(scale, if (length(level$load_prior) == length(level$load_index))
         as.numeric(level$load_prior) else rep(1 / sqrt(rank), length(level$load_index)))
+      leaders <- .ctLoadingLeaders(level)
+      logabs_index <- c(logabs_index, leaders$index)
+      logabs_power <- c(logabs_power, leaders$power)
+      loadblocks <- c(loadblocks, lapply(.ctLoadingBlocks(level), `[[`, "index"))
     }
     # Own variances (`popunique`) take a full-rank sd's transform, and so its
     # prior.
@@ -695,7 +705,8 @@
   nsubsets <- as.numeric(standata$nsubsets)[1L]
   if (!is.finite(nsubsets) || nsubsets <= 0) nsubsets <- 1
   list(index = as.integer(index), scale = as.numeric(scale),
-    weight = priormod / nsubsets)
+    weight = priormod / nsubsets, logabs_index = as.integer(logabs_index),
+    logabs_power = as.numeric(logabs_power), loadblocks = loadblocks)
 }
 
 # The prior families these engines cannot evaluate, refused identically

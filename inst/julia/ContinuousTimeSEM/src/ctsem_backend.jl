@@ -129,7 +129,33 @@ mutable struct CTSEMObjective{P,O} <: CTSEMOptimisable
     # data's. The same vector as `subject_objectives` where no row was left
     # out.
     full_subjects::O
+    # The loading triangle's Jacobian, part of a reduced-rank level's loading
+    # prior: `power[k] * log|values[index[k]]|` for each dimension's leading
+    # loading, the block's rank less the dimension's place in it (R's
+    # `.ctLoadingLeaders()`), at `prior_weight` with the loadings' normal
+    # prior. With it the prior on a block's covariance `L L'` is that of a
+    # loading matrix with no zeros, each row `Normal(0, scale)`: the same
+    # whatever effects lead the triangle, where the normal alone shrank the
+    # first effects' variances (to `j / rank` of the others' on average for
+    # the j-th). The zeros remove the rotation `L Q`, and the change of
+    # variables from a full matrix to the triangle and a rotation has Jacobian
+    # `prod |L_jj|^(r - j)` (the LQ decomposition's, Bartlett's in the square
+    # case). Empty for none.
+    prior_logabs_index::Vector{Int}
+    prior_logabs_power::Vector{Float64}
 end
+
+# Without the loading triangle's Jacobian.
+CTSEMObjective(params, subject_objectives, adjoint_ws, prior_index, prior_scale,
+    prior_weight, ti_missing_parameter, ti_missing_mu, ti_missing_sigma,
+    ti_missing_subject, subject_weights, corbound::Vector{CTSEMCorBound},
+    penalty_index, penalty_precision, jacobian_index, jacobian_value, jacobian_slope,
+    unit_sum, full_subjects) =
+    CTSEMObjective(params, subject_objectives, adjoint_ws, prior_index, prior_scale,
+        prior_weight, ti_missing_parameter, ti_missing_mu, ti_missing_sigma,
+        ti_missing_subject, subject_weights, corbound, penalty_index, penalty_precision,
+        jacobian_index, jacobian_value, jacobian_slope, unit_sum, full_subjects, Int[],
+        Float64[])
 
 # Without its unit-sum view, which is built when first asked for, and with
 # every row of each subject in the likelihood.
@@ -157,7 +183,8 @@ function _ctsem_full_rows(o::CTSEMObjective)
         o.prior_scale, o.prior_weight, o.ti_missing_parameter, o.ti_missing_mu,
         o.ti_missing_sigma, o.ti_missing_subject, o.subject_weights, o.corbound,
         o.penalty_index, o.penalty_precision, o.jacobian_index, o.jacobian_value,
-        o.jacobian_slope, nothing, o.full_subjects)
+        o.jacobian_slope, nothing, o.full_subjects, o.prior_logabs_index,
+        o.prior_logabs_power)
 end
 
 CTSEMObjective(params, subject_objectives) =
@@ -233,6 +260,12 @@ function _ctsem_log_prior(objective::CTSEMObjective, values::AbstractVector{T}) 
         scaled = values[objective.prior_index[k]] / objective.prior_scale[k]
         total += -0.5 * scaled * scaled - 0.5 * log(2 * pi)
     end
+    # The loading triangle's Jacobian (`prior_logabs_index`): minus infinity
+    # where a leading loading is zero, which no full matrix's triangle has.
+    @inbounds for k in eachindex(objective.prior_logabs_index)
+        total += objective.prior_logabs_power[k] *
+            log(abs(values[objective.prior_logabs_index[k]]))
+    end
     return weight * total + cells
 end
 
@@ -259,7 +292,10 @@ end
 """The prior's precision on each raw parameter, as a vector (zero where a
 parameter has no prior): minus the Hessian of `_ctsem_log_prior`. The
 natural-scale prior's curvature is not in it: no objective that carries that
-prior is optimised, and the uncertainty methods add its curvature themselves."""
+prior is optimised, and the uncertainty methods add its curvature themselves.
+Nor is the loading triangle's Jacobian's, `power / x^2`, which depends on the
+point: the readers here want a whitening or a metric, and the Laplace route's
+Hessian differences the prior's gradient (`_laplace_prior_column`)."""
 function _ctsem_prior_precision(objective::CTSEMObjective, npar::Integer)
     prec = zeros(npar)
     for j in eachindex(objective.prior_index)
@@ -299,6 +335,10 @@ function _ctsem_log_prior_gradient!(gradient::AbstractVector{T},
         idx = objective.prior_index[k]
         scale = objective.prior_scale[k]
         gradient[idx] -= scale_weight * values[idx] / (scale * scale)
+    end
+    @inbounds for k in eachindex(objective.prior_logabs_index)
+        idx = objective.prior_logabs_index[k]
+        gradient[idx] += scale_weight * objective.prior_logabs_power[k] / values[idx]
     end
     return gradient
 end
@@ -838,6 +878,7 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     tdpred_data::AbstractMatrix=zeros(eltype(data), 0, size(data, 2)),
     tipred_data::AbstractMatrix=zeros(eltype(data), length(subject_starts), 0),
     max_timestep=Inf; prior_index=Int[], prior_scale=Float64[],
+    prior_logabs_index=Int[], prior_logabs_power=Float64[],
     prior_weight::Real=1.0,
     # One entry per missing/sampled TI predictor cell, parallel arrays, empty
     # for every model with none (the overwhelmingly common case). `subject`
@@ -926,6 +967,8 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     end
     length(prior_index) == length(prior_scale) ||
         throw(DimensionMismatch("prior index and scale vectors must have equal length"))
+    length(prior_logabs_index) == length(prior_logabs_power) ||
+        throw(DimensionMismatch("prior_logabs index and power vectors must have equal length"))
     return CTSEMObjective(params, objects, nothing, Int.(prior_index),
         Float64.(prior_scale), Float64(prior_weight), Int.(ti_missing_parameter),
         Float64.(ti_missing_mu), Float64.(ti_missing_sigma), Int.(ti_missing_subject),
@@ -934,7 +977,7 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
             corbound_zero),
         Int.(penalty_index), Float64.(penalty_precision), Int.(jacobian_index),
         _ctsem_natural_exprs(jacobian_value), _ctsem_natural_exprs(jacobian_slope),
-        nothing, full)
+        nothing, full, Int.(prior_logabs_index), Float64.(prior_logabs_power))
 end
 
 """The natural-scale prior's expressions, from the text R writes: each in the
@@ -990,6 +1033,7 @@ ctsem_objective(params::EKFParameters, subject_starts, timesteps, data,
     tdpred_data=zeros(eltype(data), 0, size(data, 2)),
     tipred_data=zeros(eltype(data), length(subject_starts), 0), max_timestep=Inf;
     prior_index=Int[], prior_scale=Float64[], prior_weight::Real=1.0,
+    prior_logabs_index=Int[], prior_logabs_power=Float64[],
     ti_missing_subject=Int[], ti_missing_predictor=Int[], ti_missing_parameter=Int[],
     ti_missing_mu=Float64[], ti_missing_sigma=Float64[], subject_weights=Float64[],
     corbound_k=Int[], corbound_code=Int[], corbound_index=Int[], corbound_fixed=Float64[],
@@ -998,7 +1042,8 @@ ctsem_objective(params::EKFParameters, subject_starts, timesteps, data,
     jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[]) =
     CTSEMObjective(params, subject_starts, timesteps, data, tdpred_data, tipred_data,
         max_timestep; prior_index=prior_index, prior_scale=prior_scale,
-        prior_weight=prior_weight, ti_missing_subject=ti_missing_subject,
+        prior_weight=prior_weight, prior_logabs_index=prior_logabs_index,
+        prior_logabs_power=prior_logabs_power, ti_missing_subject=ti_missing_subject,
         ti_missing_predictor=ti_missing_predictor, ti_missing_parameter=ti_missing_parameter,
         ti_missing_mu=ti_missing_mu, ti_missing_sigma=ti_missing_sigma,
         subject_weights=subject_weights, corbound_k=corbound_k, corbound_code=corbound_code,

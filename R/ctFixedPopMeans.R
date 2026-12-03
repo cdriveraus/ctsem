@@ -168,7 +168,14 @@
   if (NROW(x[["random_effects"]])) {
     x$random_effects$parameter <- remap(x$random_effects$parameter)
   }
-  if (!is.null(x[["priors"]])) x$priors$index <- remap(x$priors$index)
+  if (!is.null(x[["priors"]])) {
+    x$priors$index <- remap(x$priors$index)
+    if (length(x$priors$logabs_index)) x$priors$logabs_index <- remap(x$priors$logabs_index)
+    x$priors$loadblocks <- lapply(x$priors$loadblocks, function(M) {
+      M[M > 0L] <- remap(M[M > 0L])
+      M
+    })
+  }
   if (NROW(x[["penalty"]])) {
     x$penalty$parameter <- remap(x$penalty$parameter)
     x$penalty$linear <- remap(x$penalty$linear)

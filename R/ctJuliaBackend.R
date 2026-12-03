@@ -4904,6 +4904,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     objective_args$prior_index <- V(spec$priors$index)
     objective_args$prior_scale <- V(spec$priors$scale)
     objective_args$prior_weight <- spec$priors$weight
+    # The loading triangle's Jacobian (`.ctLoadingLeaders()`), omitted, not
+    # sent empty, without a reduced-rank level of rank 2 or more.
+    if (length(spec$priors$logabs_index)) {
+      objective_args$prior_logabs_index <- V(as.integer(spec$priors$logabs_index))
+      objective_args$prior_logabs_power <- V(as.numeric(spec$priors$logabs_power))
+    }
   }
   # Sampling weights (R/ctWeights.R); omitted, not sent empty, without them.
   if (length(spec$subject_weights)) {
@@ -7454,6 +7460,20 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     model_spec <- .ctJuliaRelinPlan(model_spec, optimum, cores = cores)
     moved <- moved || !identical(model_spec$relinsteps, before)
   }
+  # A reduced-rank level's triangle led by effects that barely vary there is
+  # written again with the effects that vary most leading, from the optimum
+  # (R/ctLoadingAnchors.R): the same covariance, so the refit starts where the
+  # optimum is under maximum likelihood and beside it under priors, whose mode
+  # in the loadings moves with how they are written.
+  reanchored <- FALSE
+  if (is.null(jointobjective)) {
+    anchored <- .ctLoadingAnchorsChoose(model_spec, optimum)
+    if (!is.null(anchored)) {
+      model_spec <- anchored$spec
+      optimum <- anchored$values[seq_len(npar)]
+      moved <- reanchored <- TRUE
+    }
+  }
   if (moved) {
     restart <- if (is.null(jointobjective)) optimum else c(optimum, numeric(nstate))
     first <- result
@@ -7813,6 +7833,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   }
   optim_run <- list(
     converged = isTRUE(result$converged),
+    # Whether a reduced-rank level's triangle was written again on other
+    # leading effects at the first optimum and the fit redone from there
+    # (R/ctLoadingAnchors.R).
+    reanchored = reanchored,
     # The parameters run off where the likelihood is flat in them, which
     # `ctFitFlatRetry()` refits from the other end of their range.
     flatretry_parameters = flatretry_parameters,

@@ -42,6 +42,7 @@
 "test-julia-fixedpopmeans.R","laplace","core"
 "test-julia-popblocks.R","laplace","core"
 "test-julia-popunique.R","laplace","core"
+"test-julia-loadprior.R","laplace","core"
 "test-julia-tangent-hessian.R","laplace","core"
 "test-julia-variational.R","laplace","core"
 "test-laplace-slot-bands.R","laplace","core"
