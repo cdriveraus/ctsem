@@ -360,11 +360,20 @@ _fresh_placed_sign() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE, [1], [2],
     # The best at full weight takes the whole term, whatever lies below it.
     s = C._laplace_mode_shares([1.0, 1.0, 0.4], [0.0, -1.17, -3.0])
     @test s.pi == [1.0, 0.0, 0.0]
-    # What no fade claims stays with the best, so one below it holds at most
-    # its own fade: two maxima both all but faded out are the best one's term,
-    # not a ratio of two numbers near zero.
-    s = C._laplace_mode_shares([4e-4, 3e-4], [-10.825, -11.158])
-    @test s.pi[2] <= 3e-4 && sum(s.pi) ≈ 1
+    # What no fade claims is shared in proportion to the claims, so a maximum
+    # whose fade is zero holds nothing and losing it leaves the term where it
+    # was. The affect pilot's nostable fit, unit 145: the best by term at a
+    # fold (fade 0) beside two maxima a shallow valley parts. Left with the
+    # best, the remainder 0.23 moved 0.155 nats when the solve lost it.
+    t = [-612.55356, -611.87553, -612.69286]
+    f = [0.5697, 0.0, 0.4747]
+    s = C._laplace_mode_shares(f, t)
+    @test s.pi[2] == 0 && sum(s.pi) ≈ 1
+    lost = C._laplace_mode_shares(f[[1, 3]], t[[1, 3]])
+    @test sum(s.pi .* t) ≈ sum(lost.pi .* t[[1, 3]]) atol=1e-12
+    # Nothing claimed: the best takes the term.
+    s = C._laplace_mode_shares([0.0, 0.0], [-10.825, -11.158])
+    @test s.pi == [1.0, 0.0] && s.claimed == 0
     @test C._laplace_mode_shares([0.3], [0.0]).pi == [1.0]
     # A faded one hands the rest down the ranking, and where the values ranked
     # are the values combined, a tie in the ranking moves nothing.
