@@ -635,10 +635,11 @@ end
 # tests and biased progressive sampling are NUTS's. Where every macro step
 # keeps its energy within `delta` in one step, a transition is NUTS's, gradient
 # for gradient and draw for draw under the deterministic choice. Used in the
-# kept draws only (`_sample_draws!`) and off by default (`ctsem_set_walnuts!`).
+# kept draws only (`_sample_draws!`), deterministic at a `delta` of 1 by default
+# (`ctsem_set_walnuts!`; `:off` is the oracle).
 
 """WALNUTS in the kept draws: 0 off, 1 deterministic, 2 randomised."""
-const _WALNUTS = Ref(0)
+const _WALNUTS = Ref(1)
 
 """The most an energy may vary over a macro step's iterates (nats)."""
 const _WALNUTS_DELTA = Ref(1.0)
@@ -662,7 +663,8 @@ const _WALNUTS_COUNTS = (:gradients, :macro, :halvings, :halved, :zero)
 WALNUTS in the kept draws (`_walnuts_leaf!`): `:off`, `:deterministic` or
 `:randomised`, with the most the energy may vary over a macro step (`delta`,
 nats) and the most halvings a macro step searches. Returns the previous
-settings. For measurement; off by default.
+settings. Deterministic at a `delta` of 1 and 5 halvings by default; `:off`
+is plain NUTS, the oracle.
 """
 function ctsem_set_walnuts!(mode::Symbol; delta::Real=_WALNUTS_DELTA[],
     halvings::Integer=_WALNUTS_HALVINGS[])
