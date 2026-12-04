@@ -7,11 +7,14 @@ Choosing how many prediction substeps each observation interval needs.
 
 Between two observations the filter forms the discrete-time system from the
 continuous one -- `exp(JAx h)`, the intercept and the process covariance -- with
-`JAx`, `DRIFT` and `CINT` frozen at the state where the interval starts. For a
-linear model that is exact at any `h`. For a state-dependent model it is
-exponential Rosenbrock-Euler on the mean and the linearised recursion on the
-covariance, and its error grows with how much the drift's linearisation changes
-across the step. Splitting the interval into substeps re-linearises at each one.
+`JAx`, `DRIFT` and `CINT` frozen at one state. For a linear model that is exact
+at any `h`. For a state-dependent model its error grows with how much the
+drift's linearisation changes across the step. Frozen where the step starts,
+the single step, that is exponential Rosenbrock-Euler on the mean and the
+linearised recursion on the covariance, first order in `h`; frozen at the
+midpoint moments the single step over `h / 2` finds, the midpoint step that
+runs wherever a Jacobian reads the state (`_ekf_midpoint_substep!`), second
+order. Splitting the interval into substeps re-linearises at each one.
 
 `maxtimestep` bounds every step by one global number, which is either wasted
 work (linear elements, slow dynamics) or not enough (fast nonlinear ones), and
@@ -35,7 +38,9 @@ state's own predicted standard deviation `sqrt(P_predict[i,i])`: a linearisation
 error far inside the uncertainty the filter already carries for that state
 cannot move the likelihood. The indicator for a row is the largest such ratio
 over its substeps and states, and a row is refined while its indicator exceeds
-`tol`, by the factor the `h^2` scaling of the error predicts.
+`tol`, by the factor the `h^2` scaling of the error predicts. The midpoint step
+takes the defect against its own model, about the midpoint, at both ends of
+the step (`_record_midpoint_defect!`): `h^3`, and a cube root.
 
 # Frozen, not adaptive
 

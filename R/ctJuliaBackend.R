@@ -5843,8 +5843,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # beside the indicator's mesh at `tol`, by default `.ctSubstepStartTol`, which
 # adds steps where an interval's linearisation alone needs them. The floor
 # carries the refinement because the error that moves the estimates is the
-# step's first-order error in the moments, accumulated over every interval,
-# which halves with each doubling; tightened a quarter a level as well, the
+# step's error in the moments, accumulated over every interval, which falls
+# fourfold with each doubling once the substeps are fine (the midpoint step,
+# `_ekf_midpoint_substep!`; twofold for the single step it replaced,
+# `ctsem_set_midpoint!(false)`); tightened a quarter a level as well, the
 # indicator quadrupled the substeps a level on a cubic drift (1.6, 8.3, 34
 # a row). Kept on the spec, so that prediction and new data under a fit
 # choose their meshes as the fit's was chosen.
@@ -7708,11 +7710,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # optimum by 0.42 se against a fixed fine step, and a fit 16 times finer
     # ended 2.6-3.2 se away: the coarse mesh damped the cubic, which where
     # weaker needed fewer steps. The levels carry a floor of substeps on every
-    # interval because the step is first order in the moments, whose error
-    # accumulates over every interval: there 8 substeps an interval left 0.40
-    # se, where the indicator's mesh left 1.25 se at 13 a row; and with the
-    # floor the error halves a level, so the move to the next level is half
-    # the coarser level's error.
+    # interval because the step's error in the moments accumulates over every
+    # interval: with the single step, first order, 8 substeps an interval left
+    # 0.40 se, where the indicator's mesh left 1.25 se at 13 a row. The
+    # midpoint step (`_ekf_midpoint_substep!`) is second order, 0.20 se at 2
+    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). With the
+    # floor the error falls at least by half a level, so the coarser level's
+    # error is taken as twice the move to the next: the single step's, and
+    # the midpoint step's at the coarsest levels, where its error fell 1.9-fold
+    # from 1 substep to 2. Once it falls fourfold the error is 4/3 of the
+    # move, and twice the move overstates it by half.
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     roughcontrol <- function(first) utils::modifyList(if (first) startcontrol else
       utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
@@ -7766,7 +7773,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
       # The coarser level's error, from the move to the next, which carries
-      # half of it.
+      # at least half of it.
       shift <- 2 * .ctJuliaSubstepMove(point, moved, curvature)
       substeps$shift <- shift
       if (is.finite(shift) && shift <= model_spec$substeps$target) break
