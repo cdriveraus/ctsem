@@ -803,6 +803,28 @@ test_that("ctExtract returns pop_* arrays sized by the posterior", {
   expect_equal(dim(ctExtract(uncertain, nsamples = 25)$pop_DRIFT), c(25L, 1L, 1L))
 })
 
+test_that("a draw whose population covariance does not factor is left out", {
+  skip_without_julia()
+  # A normal approximation's draw far past the correlation bound: its
+  # covariance is positive definite in exact arithmetic and rounds to singular.
+  # One such draw in 1000 stopped ctPredictTIP() on the dynamic systems
+  # tutorial's fit, at correlation coordinates of 11.
+  fit <- ctsemtestfit
+  draws <- ctsem:::.ctBackendRawSamples(fit)[1:4, , drop = FALSE]
+  draws[2, grep("^rawcor_", ctsem:::.ctFitRawParNames(fit))] <- 40
+  fit$estimate$rawposterior <- draws
+
+  extract <- evaluate_promise(ctExtract(fit, subjectMatrices = TRUE))
+  expect_true(any(grepl("25% of samples inadmissable", extract$messages)))
+  expect_equal(unname(extract$result$rawpars), unname(draws[-2, ]))
+  expect_equal(dim(extract$result$subj_DRIFT)[1], 3L)
+
+  pars <- evaluate_promise(ctSubjectPars(fit, pointest = FALSE))
+  expect_true(any(grepl("25% of samples inadmissable", pars$messages)))
+  expect_equal(dim(pars$result)[1], 3L)
+  expect_true(all(is.finite(pars$result)))
+})
+
 test_that("the Stan summary path is unchanged by the shared refactor", {
   skip_without_julia()
   # ctSummaryMatrices.ctStanFit and ctDiscretePars now route through shared
