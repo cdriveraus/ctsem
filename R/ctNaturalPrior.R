@@ -63,8 +63,8 @@
   value <- Deriv::Simplify(value)
   d <- slope(value)
   dd <- slope(d)
-  back <- function(e) gsub("x__natural", paste0("param[", k, "]"), deparse1(e,
-    width.cutoff = 500L), fixed = TRUE)
+  back <- function(e) .ctJuliaText(gsub("x__natural", paste0("param[", k, "]"),
+    deparse1(e, width.cutoff = 500L), fixed = TRUE))
   list(value = back(value), slope = back(d), curvature = back(dd))
 }
 

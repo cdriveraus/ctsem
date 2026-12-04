@@ -126,9 +126,8 @@ _dual_final(da::_DualAverage) = exp(da.logepsbar)
 ################################################################################
 
 """
-Warmup iterations excluded from the metric estimate, and from the divergence
-rate that raises `target_accept`. Stan's `init_buffer`, and a constant here
-because `_run_chain` has to agree with `_adapt_windows` about where the first
+Warmup iterations excluded from the metric estimate. Stan's `init_buffer`, and
+a constant here because `_run_chain` has to agree with `_adapt_windows` about where the first
 window starts -- it did not, see the note on `window_draws` there.
 """
 const _ADAPT_INIT_BUFFER = 75

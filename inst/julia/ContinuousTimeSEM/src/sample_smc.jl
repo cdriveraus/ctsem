@@ -598,23 +598,6 @@ function _smc_next_step(step::Float64, accept::Float64, target::Float64)
 end
 
 """
-    _smc_final_target(target, ndivergent)
-
-The acceptance target the final chains' step is set for, from the stages'
-`target` and how many stages' moves diverged: one raise (`_accept_raised`,
-sample_run.jl) for each such stage and one more, since the final chains have
-no warmup to raise it in. One divergent stage takes the default 0.8 to 0.95,
-four or more to the cap of 0.99; none leaves it.
-"""
-function _smc_final_target(target::Float64, ndivergent::Int)
-    ndivergent > 0 || return target
-    for _ in 0:ndivergent
-        target = _accept_raised(target)
-    end
-    return target
-end
-
-"""
     _smc_logdensity(objective, coreset, gradient_method)
 
 The log density and its gradient as a `(g, x)` closure, writing the gradient
@@ -1150,18 +1133,13 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     # Each chain's particle, and the chains.
     start = Int[]
     held = Ref(_ChainResult[])
-    # Where stages' moves diverged, the final chains run at the step for a
-    # raised target (`_smc_final_target`), read off the last stage's
-    # acceptance as the stages' own steps are (`_smc_next_step`). They have no
-    # warmup in which to find it, and on the ctsem book's N = 1 wearable model
-    # they ran 20-51 divergent transitions at the default target and none at
-    # 0.95, at seven seeds. The stages keep the target they were given:
-    # raised there, each later stage's fixed count of moves went less far, and
-    # on an off-centre Gaussian the stages' log constant ended 3.3 nats out
-    # (test_smc.jl).
-    final_target = _smc_final_target(tacc, count(st -> st.divergent > 0, stages))
-    final_step = final_target == tacc ? step :
-        _smc_next_step(stages[end].step, stages[end].accept, final_target)
+    # The final chains run at the step the last stage's moves set for the
+    # stages' target, and split it where it is too long (WALNUTS,
+    # `_walnuts_leaf!`). Under plain NUTS they once ran at the step for a
+    # target raised after every stage whose moves diverged; WALNUTS made that
+    # unnecessary (review/SAMPLING-kept-stalls-2026-12-03.md, "SMC").
+    final_target = tacc
+    final_step = step
     final_metric = metric
     # The final chains run in the last stage's coordinates; every reader of
     # their draws reads them in theta (`_smc_theta_chains`).
@@ -1270,8 +1248,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         end
     end
 
-    draws, accept, divergent = pooled.draws, pooled.accept, pooled.divergent
-    bound, depth, energy = pooled.bound, pooled.depth, pooled.energy
+    draws = pooled.draws
     # The chains' effective sizes times the share the correction keeps, which
     # is what the corrected draws carry and what the targets counted; no
     # R-hat (see the file comment).
@@ -1286,16 +1263,17 @@ function ctsem_sample_smc(objective, values::AbstractVector;
             wk = exp.(lw .- mx)
             idx = _smc_systematic(wk, Random.Xoshiro(hash((UInt64(seed), :final))))
             draws = draws[:, idx]
-            accept = accept[idx]
-            divergent = divergent[idx]
-            bound = bound[idx]
-            depth = depth[idx]
-            energy = energy[idx]
         end
         final_correction < 0.5 * expected_kept && @warn "the final chains' coreset kept $(round(100 * final_correction; digits=0))% of the draws' effective size after the correction to the full density, against $(round(100 * expected_kept; digits=0))% expected; coreset = false would give more"
     end
-    corrected_pool = (draws=draws, accept=accept, divergent=divergent, bound=bound,
-        depth=depth, energy=energy)
+    # The correction resamples the draws alone. Acceptance, divergences, tree
+    # depth, energy and the WALNUTS record are the chains' transitions as they
+    # ran: resampled with the draws, a divergent transition was dropped or
+    # counted twice, and the energy's sequence, which E-BFMI reads, was
+    # shuffled. No reader pairs them with a draw.
+    corrected_pool = (draws=draws, accept=pooled.accept, divergent=pooled.divergent,
+        bound=pooled.bound, depth=pooled.depth, energy=pooled.energy,
+        halvings=pooled.halvings, halved=pooled.halved)
     return merge(_sample_result(corrected_pool; nchains=nch, ndraws=nper, npar=npar,
         ndim=npar, maxdepth=mdepth, stepsize=fill(final_step, nch),
         target_accept=fill(final_target, nch),

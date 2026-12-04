@@ -51,10 +51,12 @@ are returned, for parameters that had random effects specified.}
 
 \item{indvarstates}{if TRUE, do not remove indvarying states from output}
 
-\item{removeObs}{Logical or integer. If TRUE, observations (but not covariates)
-are set to NA, so only expectations based on parameters and covariates are returned. If a positive integer N, 
-every N observations are retained while others are set NA for computing model expectations -- useful for observing prediction performance
-forward further in time than one observation.}
+\item{removeObs}{Logical or integer. \code{FALSE} keeps all observations and
+\code{TRUE} withholds all of them. A positive integer N keeps the first observed
+occasion and every Nth occasion thereafter, separately for each subject.
+An occasion counts if at least one manifest variable is observed. Interpolated
+rows and rows with predictors only do not count. Withheld values remain in
+the output for comparison and covariates are retained.}
 
 \item{realid}{If TRUE (the default), subjects are read as the ids in the data,
 and integers that are not ids there are read as ctsem's numbering of the
