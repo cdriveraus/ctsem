@@ -66,6 +66,13 @@ BENCH_VARIANTS <- list(
   # read by a tenth of the units or fewer, the two run the same code.
   nolocal = list(optimcontrol = list(lbfgs_local = FALSE)),
   nocoreset = list(optimcontrol = list(coreset = FALSE)),
+  # Progressive batching off (`optimcontrol$batch`): a cold start with 80 or
+  # more units otherwise begins L-BFGS on max(20, N/32) of them and grows the
+  # subset as the gradient's spread requires (`_ctsem_batch_plan`). Paired
+  # with `default`, and with `nocoreset` so the two devices are separated
+  # (CT-SEM/review/bench/2026-12-batching.md, grids/batching.txt).
+  nobatch = list(optimcontrol = list(batch = FALSE)),
+  nobatch_nocoreset = list(optimcontrol = list(batch = FALSE, coreset = FALSE)),
   # The score outer product's model off (`lbfgs_scores`), the default since
   # it was measured to help resumes and refits: whether it still pays once the
   # anchored inner solve made Laplace iterations cheap.
