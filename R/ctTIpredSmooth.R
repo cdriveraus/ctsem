@@ -209,7 +209,7 @@
 # (`.ctTIImpute()`: their other predictors and smooth covariates, their data's
 # means and sds with `includeOutcome`, and their group), as a missing linear
 # predictor is held at its imputed value when optimising.
-.ctTIsmoothData <- function(model, data, includeOutcome = TRUE) {
+.ctTIsmoothData <- function(model, data, includeOutcome = FALSE) {
   smooths <- model$TIsmooths
   if (!length(smooths)) return(list(model = model, data = data))
   ids <- data[[model$subjectIDname]]

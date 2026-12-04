@@ -171,6 +171,7 @@ reference:
   contents:
   - ctGenerate
   - ctGenerateFromFit
+  - ctPower
 - title: Julia engine
   contents:
   - ctJuliaInstall
