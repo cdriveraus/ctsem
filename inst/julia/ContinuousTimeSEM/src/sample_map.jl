@@ -50,10 +50,10 @@ chains' draws pooled over the chains that moved: theta's centre and `C` from
 their covariance shrunk toward the last (`_smc_shrunk_cov`), each member's
 summary by least squares of its scores on `b_s` in the directions its draws
 span, the last summary kept in the others. Score matching is exact for a
-Gaussian conditional from a few draws. A window's draws are warm-up, so a
-chain that stalls within one finds its step size again where it stands
-(`_ChainRetune`); a chain that stopped over a window restarts from a draw of
-those that moved; one check window under the final map does the same
+Gaussian conditional from a few draws. A window's chains each settle a step
+and then all draw at the median of them, splitting it where it is too long
+(WALNUTS, `_jmap_window_chains`); a chain that stopped over a window restarts
+from a draw of those that moved; one check window under the final map does the same
 without a refit; the kept draws all come after the last refit, under one map,
 and stop by the rule every sampler stops by (`_sample_until_target`), judged
 on theta.
@@ -2041,14 +2041,6 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
     return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct), refit, shrunk.lambda, rows
 end
 
-"""Transitions in a row that moved nothing (divergent, or accepting under
-`_STALL_ACCEPT` on average) before a learning window's chain finds its step
-size again (`_ChainRetune`). At a step size tuned to accept 0.8 on average,
-five in a row are rare enough that a retune of a moving chain costs little
-more than its few leapfrogs and settle; each stalled transition on the
-reanalysis cost about 4.5 minutes."""
-const _JMAP_STALL = 5
-
 """Which chains moved over their last window: one whose draws spread, in
 theta's latent coordinates, under a tenth of the pooled spread in most of them
 has stopped. All stopped reads as all moving: there is then none to restart
@@ -2061,14 +2053,51 @@ function _jmap_moved(results::Vector{_ChainResult}, npar::Int)
     return moved
 end
 
-"""The chains' step sizes over a window, smallest and largest, and the deepest
-of their mean tree depths: a window lasts as long as its slowest chain, and on
-a simulated analogue of the hc-wellbeing reanalysis three chains finished a
-window 15 minutes after the first."""
-function _jmap_chain_spread(results::Vector{_ChainResult})
-    steps = [r.stepsize for r in results]
+"""The step sizes a window's chains settled, smallest and largest, and the
+deepest of their mean tree depths over the window's draws: a window lasts as
+long as its slowest chain, and on a simulated analogue of the hc-wellbeing
+reanalysis three chains finished a window 15 minutes after the first."""
+function _jmap_chain_spread(results::Vector{_ChainResult}, settled::Vector{Float64})
     depth = maximum(r -> isempty(r.depth) ? 0.0 : sum(r.depth) / length(r.depth), results)
-    return (step_min=minimum(steps), step_max=maximum(steps), depth_max=Float64(depth))
+    return (step_min=minimum(settled), step_max=maximum(settled), depth_max=Float64(depth))
+end
+
+"""
+    _jmap_window_chains(nchains, parallel, seed, centre, metric, nsettle, ndraws, ...)
+
+A learning window's chains: each settles a step (plain NUTS, `_run_chain`'s
+warm-up), and all then draw at the median of the settled steps, WALNUTS
+splitting it where it is too long for where a chain stands (`_sample_draws!`).
+Returns the chains and the steps they settled.
+
+Each chain at its own settled step, as until 2026-12-04, the steps came out up
+to thirty times apart and the window waited on the chain at the smallest; a
+chain whose step was too long for where it went stalled until a retune found
+its step again (`_ChainRetune`, which never fired at the shared step in 20
+runs). A shared step under plain NUTS learnt two to three times faster and
+left the kept draws diverging; under WALNUTS neither: over ten seeds of gN1 and
+mvmix it learnt in 1.05-1.08 times the gradients, within the seeds' spread,
+with kept draws as good (review/SAMPLING-walnuts-2026-12-03.md).
+"""
+function _jmap_window_chains(nchains::Int, parallel::Bool, seed::Integer,
+    centre::Vector{Float64}, metric::CTSEMMetric, nsettle::Int, ndraws::Int,
+    maxdepth::Int, target_accept::Float64, maxdelta::Float64, init_scale::Float64,
+    adapt_metric::Bool, adapt, density_for; init_eps::Float64=0.0, starts=nothing,
+    chain_callback=nothing)
+    settled = _sample_chains(nchains, parallel, seed, centre, metric, nsettle, 0,
+        maxdepth, target_accept, maxdelta, init_scale, adapt_metric, adapt, density_for;
+        init_eps=init_eps, starts=starts, chain_callback=chain_callback)
+    steps = [r.stepsize for r in settled]
+    shared = median(steps)
+    held = [_ChainResult(r.draws, r.accept, r.divergent, r.bound, r.depth, r.energy,
+        shared, r.warmup_divergent, r.warmup_used, r.x, r.metric, r.target, r.halvings,
+        r.halved) for r in settled]
+    drawn = _run_chains(nchains, parallel, seed + 7, 0, ndraws,
+        (c, rng, reporter, watcher) -> _run_chain(density_for(c), held[c].x,
+            held[c].metric, rng, 0, ndraws, maxdepth, target_accept, maxdelta, 0.0,
+            false, nothing; resume=held[c], progress=reporter, callback=watcher);
+        chain_callback=chain_callback)
+    return _merge_chains(held, drawn), steps
 end
 
 """Each chain's start under `m2`: a chain that moved goes on from its last
@@ -2273,7 +2302,7 @@ end
 ################################################################################
 
 """
-    _JMapLearnReport(reporter, callback, offset, nwarmup, total, logp, retuned)
+    _JMapLearnReport(reporter, callback, offset, nwarmup, total, logp)
 
 The learning windows' progress, reported as one phase counted over the whole
 schedule (`total` iterations a chain). It is the callback every chain of each
@@ -2294,10 +2323,8 @@ ends when its last chain does, and chain 1 alone, as it reported until
 simulated analogue of the hc-wellbeing reanalysis while three chains finished
 window 2, and on the reanalysis itself hours that read as a silent refit.
 Beside it the line gives the log density of the chain furthest behind, the
-window's divergences over every chain, each chain's iterations into the
-window where they differ, and the step sizes retuned where a chain stalled
-(`retuned`, `_ChainRetune`), which no log density shows of a chain that is
-not the one printed.
+window's divergences over every chain, and each chain's iterations into the
+window where they differ.
 """
 mutable struct _JMapLearnReport
     reporter::CTSEMProgress
@@ -2306,7 +2333,6 @@ mutable struct _JMapLearnReport
     nwarmup::Int
     total::Int
     logp::Float64
-    retuned::Threads.Atomic{Int}
     at::Vector{Int}
     lps::Vector{Float64}
     divs::Vector{Int}
@@ -2315,8 +2341,7 @@ end
 
 _JMapLearnReport(reporter::CTSEMProgress, callback::CTSEMCallback, total::Int,
     nchains::Int) = _JMapLearnReport(reporter, callback, 0, 0, total, NaN,
-        Threads.Atomic{Int}(0), zeros(Int, nchains), fill(NaN, nchains),
-        zeros(Int, nchains), ReentrantLock())
+        zeros(Int, nchains), fill(NaN, nchains), zeros(Int, nchains), ReentrantLock())
 
 """A window's start: every chain at the schedule's `offset`, none diverged."""
 function _jmap_learn_window!(r::_JMapLearnReport, nwarmup::Int)
@@ -2335,13 +2360,11 @@ function (r::_JMapLearnReport)(c::Int, phase, iteration, total, logp, divergent)
         k = argmin(r.at)
         r.logp = r.lps[k]
         div = sum(r.divs)
-        n = r.retuned[]
         lag = maximum(r.at) > minimum(r.at)
         # Printed once the chain shown has finished a transition.
         !isnan(r.logp) && _due(r.reporter) && _progress_line(r.reporter, at, r.total,
             @sprintf("logp %11.2f", r.logp), @sprintf("div %d", div),
-            lag ? "chains " * join(r.at .- r.offset, " ") : "",
-            n > 0 ? @sprintf("retuned %d", n) : "")
+            lag ? "chains " * join(r.at .- r.offset, " ") : "")
         _invoke_callback(r.callback, "learning", at, r.total, r.logp, div)
     end
     return nothing
@@ -2652,10 +2675,6 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         CTSEMCallback(progress_callback; every=0.0), nlearn, nchains)
     watch = (verbose || progress_callback !== nothing) ?
         (c -> _JMapChainWatch(learning, c)) : nothing
-    # Every window's draws are warm-up, so a chain that stalls in one finds its
-    # step size again where it stands (`_ChainRetune`).
-    retune = _ChainRetune(_JMAP_STALL, Int(nsettle), Float64(target_accept),
-        learning.retuned)
     pooled = zeros(npar, 0)
     # The first window, where the call is asked for that alone or goes on from
     # one (`CTSEMMapStart`).
@@ -2670,13 +2689,15 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     for (w, nw) in enumerate(windows)
         mw = m
         _jmap_learn_window!(learning, w == 1 ? nwarmup : Int(nsettle))
-        before = learning.retuned[]
-        results = (w == 1 && resume !== nothing) ? resume.results :
-            _sample_chains(nchains, parallel, seed + 101 * w, centre, metric,
+        # A first window handed over (`CTSEMMapStart`) keeps no settled steps,
+        # only the one they shared.
+        results, settled = (w == 1 && resume !== nothing) ?
+            (resume.results, [r.stepsize for r in resume.results]) :
+            _jmap_window_chains(nchains, parallel, seed + 101 * w, centre, metric,
             w == 1 ? nwarmup : Int(nsettle), Int(nw), Int(maxdepth), Float64(target_accept),
             Float64(maxdelta), Float64(init_scale), adapt_metric, adapt,
             c -> CTSEMJointMapDensity(mw, counter); init_eps=eps, starts=starts,
-            chain_callback=watch, retune=retune)
+            chain_callback=watch)
         learning.offset += learning.nwarmup + Int(nw)
         moved = _jmap_moved(results, npar)
         if w == 1 && first_only
@@ -2706,15 +2727,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         extra += rows
         starts = _jmap_restarts(m, m2, results, moved, Wl, rng)
         eps = median([r.stepsize for r in results[moved]])
-        retuned = learning.retuned[] - before
-        spread = _jmap_chain_spread(results)
+        spread = _jmap_chain_spread(results, settled)
         push!(windowlog, (window=Int(nw), stopped=count(!, moved), refit=refit,
-            shrink=lambda, stepsize=eps, retuned=retuned, refit_secs=refit_secs,
-            map_secs=map_secs, spread...))
+            shrink=lambda, stepsize=eps, refit_secs=refit_secs, map_secs=map_secs,
+            spread...))
         verbose && println(_console(), "  map window ", w, " of ", length(windows), ": ",
-            nw, " draws a chain, ", count(!, moved), " chain(s) restarted, ",
-            retuned > 0 ? string(retuned, " step size(s) retuned, ") : "", refit,
-            " summaries refitted, step ", round(eps; sigdigits=3), " (chains ",
+            nw, " draws a chain, ", count(!, moved), " chain(s) restarted, ", refit,
+            " summaries refitted, step ", round(eps; sigdigits=3), " (settled ",
             round(spread.step_min; sigdigits=3), " to ", round(spread.step_max; sigdigits=3),
             ", tree depth up to ", round(spread.depth_max; digits=1), " on average)")
         m = m2
@@ -2722,18 +2741,18 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     if checking
         mc = m
         _jmap_learn_window!(learning, Int(nsettle))
-        before = learning.retuned[]
-        results = _sample_chains(nchains, parallel, seed + 997, centre, metric, Int(nsettle),
-            Int(ncheck), Int(maxdepth), Float64(target_accept), Float64(maxdelta), 0.0,
-            adapt_metric, adapt, c -> CTSEMJointMapDensity(mc, counter); init_eps=eps,
-            starts=starts, chain_callback=watch, retune=retune)
+        results, settled = _jmap_window_chains(nchains, parallel, seed + 997, centre,
+            metric, Int(nsettle), Int(ncheck), Int(maxdepth), Float64(target_accept),
+            Float64(maxdelta), 0.0, adapt_metric, adapt,
+            c -> CTSEMJointMapDensity(mc, counter); init_eps=eps, starts=starts,
+            chain_callback=watch)
         moved = _jmap_moved(results, npar)
         Wl = _pool_draws(results[moved], D)
         starts = _jmap_restarts(m, m, results, moved, Wl, rng)
         eps = median([r.stepsize for r in results[moved]])
         push!(windowlog, (window=0, stopped=count(!, moved), refit=0, shrink=NaN,
-            stepsize=eps, retuned=learning.retuned[] - before, refit_secs=0.0,
-            map_secs=0.0, _jmap_chain_spread(results)...))
+            stepsize=eps, refit_secs=0.0, map_secs=0.0,
+            _jmap_chain_spread(results, settled)...))
     end
     _progress_done(learning.reporter, @sprintf("%d iterations a chain", learning.total))
     learned = time() - t0 + (resume === nothing ? 0.0 : resume.secs)
