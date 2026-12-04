@@ -976,7 +976,10 @@ if(verbose > 1) print("b");
     
       syprior[o] =  LAMBDA[o] * state[1:nlatent]' + MANIFESTMEANS[o,1]; //compute new change
       if(statei==0) sypred=syprior;//store expected value for predictor in case of binary or ordinal transform
-      if(size(o1)) syprior[o1] = to_vector(inv_logit(to_array_1d(syprior[o1])));
+      if(size(o1)) { //a named copy: StanHeaders 2.39 wraps a temporary argument in a Holder, which Eigen 5 cannot assign under AVX
+        vector[size(o1)] syprior1 = syprior[o1];
+        syprior[o1] = inv_logit(syprior1);
+      }
       // baseline store; FD overwrite columns directly
       if(statei==0) sy0[o] = syprior[o];
       if(statei > 0) Jy[o,statei] = (syprior[o] - sy0[o]) / Jstep;
@@ -1057,9 +1060,12 @@ err[od] = Y[rowi,od] - syprior[od]; // prediction error
     if(si==0 || //on either pop pars only
     (  (sum(whenmat[3,])+sum(whenmat[4,])+statedep[3]+statedep[4]) > 0 && savesubjectmatrices) ){ // or for each subject
   
-      asymDIFFUSIONcov[ derrind, derrind ] = 
-        to_matrix( (add_diag( -sqkron_prod(JAx[ derrind, derrind ], JAx[ derrind, derrind ]),1)) \  
-          to_vector(DIFFUSIONcov[ derrind, derrind ]), ndiffusion, ndiffusion);
+      { //named before negating, as for the binary transform in the filter
+        matrix[ndiffusion*ndiffusion, ndiffusion*ndiffusion] JAxkron = sqkron_prod(JAx[ derrind, derrind ], JAx[ derrind, derrind ]);
+        asymDIFFUSIONcov[ derrind, derrind ] =
+          to_matrix( (add_diag( -JAxkron,1)) \
+            to_vector(DIFFUSIONcov[ derrind, derrind ]), ndiffusion, ndiffusion);
+      }
     }
   }
       
@@ -1211,7 +1217,11 @@ model{
     } //end nparams loop
   
   if(nindvarying){
-    popcov = crossprod(x) /(rows(x)-1);
+    { //both operands named, as for the binary transform in the filter; popcov /= n would be copied by stanc, a temporary again
+      matrix[cols(x), cols(x)] xcross = crossprod(x);
+      real xdf = rows(x) - 1.0;
+      popcov = xcross / xdf;
+    }
     popsd = sqrt(diagonal(popcov));
   }
   }
