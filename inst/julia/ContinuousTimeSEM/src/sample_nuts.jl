@@ -633,8 +633,11 @@ end
 # biased progressive sampling are NUTS's. Where every macro step keeps its
 # energy within `delta` in one step, a transition is NUTS's, gradient for
 # gradient and draw for draw. The kept draws take it (`_sample_draws!` without a
-# retune), at a `delta` of 1; warm-up and the map's learning windows tune their
-# step on plain NUTS. `ctsem_set_walnuts!(false)` is plain NUTS, the oracle.
+# retune), at a `delta` of 1: the map's, marginal NUTS's and SMC's final
+# chains'. Warm-up and the map's learning windows tune their step on plain
+# NUTS, and SMC's moves stay plain, since the next stage's step is set from
+# their acceptance, which splitting keeps high. `ctsem_set_walnuts!(false)` is
+# plain NUTS, the oracle.
 # The paper's randomised choice (R2P) was measured beside it on the map
 # sampler's replays and was the least efficient kernel on every model
 # (review/SAMPLING-walnuts-2026-12-03.md).

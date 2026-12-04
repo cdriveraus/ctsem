@@ -291,13 +291,14 @@ const _STALL_ACCEPT = 0.05
 
 """
     _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, metric, ndraws,
-                   maxdepth, maxdelta, progress, callback; retune)
+                   maxdepth, maxdelta, progress, callback; retune, walnuts)
 
 The post-warmup draw loop: `ndraws` NUTS transitions at a fixed step size and
 metric, recording the draw and its diagnostics; with `retune` (a learning
 window's draws, `_ChainRetune`), the step size found again where the chain
 stalls. Without one (kept draws) the transitions are WALNUTS's where it is on
-(`ctsem_set_walnuts!`). The step size the loop ended on comes back as `eps`.
+(`ctsem_set_walnuts!`) and `walnuts` does not turn it off, as SMC's moves do.
+The step size the loop ended on comes back as `eps`.
 
 One loop rather than two. `_run_chain`'s sampling phase and the whole body of
 `_continue_chain` were line-for-line the same -- same `_nuts_transition!` call,
@@ -315,7 +316,7 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     x::Vector{Float64}, g::Vector{Float64}, logp::Float64, eps::Float64,
     metric::CTSEMMetric, ndraws::Int, maxdepth::Int, maxdelta::Float64,
     progress::_ChainReport, callback::CTSEMCallback;
-    retune::Union{Nothing,_ChainRetune}=nothing)
+    retune::Union{Nothing,_ChainRetune}=nothing, walnuts::Bool=true)
 
     _chain_begin!(progress, false)
     ndim = length(x)
@@ -331,7 +332,7 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     # keep NUTS's and retune. On a coreset WALNUTS is the proposal on the
     # coreset's density, reversible for it, and the full density's test
     # follows (`_surrogate_correct!`).
-    ws.walnuts[] = _WALNUTS[] && retune === nothing
+    ws.walnuts[] = walnuts && _WALNUTS[] && retune === nothing
     # Transitions in a row that moved nothing, and the retune under way.
     stalled = 0
     tuning = 0
@@ -626,9 +627,10 @@ function _continue_chain(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     x::Vector{Float64}, g::Vector{Float64}, logp::Float64, eps::Float64,
     metric::CTSEMMetric, ndraws::Int, maxdepth::Int, maxdelta::Float64,
     progress::_ChainReport=_ChainReport(),
-    callback::CTSEMCallback=CTSEMCallback(nothing); target::Float64=NaN)
+    callback::CTSEMCallback=CTSEMCallback(nothing); target::Float64=NaN,
+    walnuts::Bool=true)
     sampled = _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, metric,
-        ndraws, maxdepth, maxdelta, progress, callback)
+        ndraws, maxdepth, maxdelta, progress, callback; walnuts=walnuts)
     return _ChainResult(sampled.draws, sampled.accept, sampled.divergent,
         sampled.bound, sampled.depth, sampled.energy, eps, 0, 0, copy(x), metric,
         target, sampled.halvings, sampled.halved)
