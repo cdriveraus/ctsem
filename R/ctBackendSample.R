@@ -2104,12 +2104,12 @@
   paste0(", at target_accept ", paste(range, collapse = "-"))
 }
 
-# What to try after divergent transitions. The engine already raises the
-# target where warmup or SMC's stages diverge, up to 0.99 (sample_run.jl's
-# `_ACCEPT_MAX`), so the next step up is named; past 0.99 shorter steps buy
-# little and the geometry wants a change of model or priors. So too where the
-# kept draws split their steps (WALNUTS): there a divergent step is one that
-# diverged at a 32nd of its length, so its draw records halvings.
+# What to try after divergent transitions. Where the kept draws split their
+# steps (WALNUTS), a divergent step is one that diverged at a 32nd of its
+# length, so its draw records halvings, and a higher target barely shortens
+# it: priors or a change of model. So too past a target of 0.99, where shorter
+# steps buy little. Otherwise (plain NUTS, by `ctsem_set_walnuts!(false)`, or
+# a sampler whose steps are not split) the next target up is named.
 #' @keywords internal
 .ctSampleDivergentRemedy <- function(diagnostics) {
   target <- suppressWarnings(max(as.numeric(diagnostics$target_accept), na.rm = TRUE))
