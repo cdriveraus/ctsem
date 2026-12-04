@@ -4197,6 +4197,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   spec$tipred_data[cbind(cells$subject, cells$predictor)] <- .ctJuliaTIMissingPlaceholder
   spec$ti_missing <- rbind(spec$ti_missing, cells)
   spec["ti_imputed"] <- list(NULL)
+  # Nothing is integrated now (`.ctJuliaTIIntegrated()`), so a unit's
+  # integrand is Gaussian wherever its effects' is.
+  if (!is.null(spec$laplace$quadratic_effects))
+    spec$laplace$quadratic <- isTRUE(spec$laplace$quadratic_effects)
   spec
 }
 
@@ -4221,6 +4225,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # Laplace route where a unit holds a coordinate): their likelihood's curvature
 # and their coupling to the effects that read them, not their prior's alone.
 # The prior's diagonal stands in only where those columns cannot be had.
+# A fit that integrated the values (`.ctJuliaTIIntegrated()`) holds no
+# Hessian conditional on them -- its curvature integrated them out -- so the
+# values start at their posterior modes given the estimate and the whole
+# Hessian is taken at that point: the integrated curvature beside conditional
+# columns made a metric the chains could not move on (R-hat 2 on the TI
+# effects of a 40-person fit that mixed at 1.006 from an imputed start).
 .ctJuliaTIMissingSampleFit <- function(fit) {
   cells <- fit$model_spec$ti_imputed
   if (!NROW(cells)) return(fit)
@@ -4228,9 +4238,24 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (npar != .ctBackendNpar(fit$model_spec)) {
     stop("The fit's estimate does not match its specification.", call. = FALSE)
   }
+  tiint <- .ctJuliaTIIntegrated(fit$model_spec)
+  start <- cells$mu
+  if (!is.null(tiint)) {
+    module <- .ctJuliaModule(fit$model_spec$project)
+    values <- as.matrix(.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
+      .ctJuliaObjective(fit), .ctJuliaNumericVector(as.numeric(fit$estimate$raw)),
+      ti_effects = FALSE)))
+    start <- values[cbind(tiint$cells$subject, tiint$position)]
+  }
   fit$model_spec <- .ctJuliaTIMissingSampled(fit$model_spec)
-  fit$estimate$raw <- c(as.numeric(fit$estimate$raw), cells$mu)
+  fit$estimate$raw <- c(as.numeric(fit$estimate$raw), start)
   H <- fit$uncertainty$hessian
+  if (!is.null(H) && !is.null(tiint)) {
+    full <- .ctBackendHessianColumns(fit$model_spec, fit$estimate$raw,
+      seq_along(fit$estimate$raw))
+    fit$uncertainty$hessian <- if (all(is.finite(full))) (full + t(full)) / 2 else NULL
+    return(fit)
+  }
   if (!is.null(H)) {
     k <- nrow(cells)
     cols <- npar + seq_len(k)
