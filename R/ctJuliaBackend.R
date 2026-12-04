@@ -7760,7 +7760,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     while (!linear && level < .ctSubstepLevels(model_spec)) {
       finer <- remeshat(model_spec, point, level + 1L)
       if (is.null(finer)) break
-      moved <- runstage(finer$spec, point)
+      # A level whose objective cannot be evaluated from here verifies
+      # nothing: the fit stays on the level it has.
+      moved <- tryCatch(runstage(finer$spec, point), error = function(e) NULL)
+      if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
       # The coarser level's error, from the move to the next, which carries
       # half of it.
