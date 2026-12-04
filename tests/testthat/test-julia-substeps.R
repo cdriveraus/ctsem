@@ -190,7 +190,7 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   dat <- .substep_data(nonlinear = TRUE)
   auto <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
     cores = 1, inits = c(0.1, -0.2), verbose = 0,
-    nlcontrol = list(nsubsteps = "auto", substeptol = 0.02)))
+    nlcontrol = list(nsubsteps = "auto")))
   s <- auto$substeps
   expect_true(s$finite)
   expect_gt(s$refined, 0L)

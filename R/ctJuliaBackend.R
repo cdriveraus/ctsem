@@ -5946,9 +5946,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     spec$max_timestep <- fitted$max_timestep[rows]
     return(spec)
   }
-  # At the indicator tolerance the fit's mesh met its target with, not the
-  # one a fit starts from.
+  # At the level the fit's mesh met its target at (`.ctSubstepLevel()`), not
+  # the one a fit starts from.
   if (!is.null(fitted$substeps$tol)) spec$substeps$tol <- fitted$substeps$tol
+  if (!is.null(fitted$substeps$uniform)) spec$substeps$uniform <- fitted$substeps$uniform
   .ctJuliaAutoSubsteps(spec, values)$spec
 }
 
