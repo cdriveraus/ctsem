@@ -4632,7 +4632,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_effects = ti_effects,
     # Smooth terms' penalties, one row per (term, target), with each
     # smoothing parameter (R/ctTIpredSmooth.R); NULL without smooths.
-    penalty = .ctTIsmoothPenalty(model, ti_effects, parameter_table),
+    penalty = .ctSmoothPenalty(model, ti_effects, parameter_table),
     # TI effects fixed to a value (`.ctJuliaTIFixed()`); NULL when there are
     # none, so every other specification is as it was.
     ti_fixed = if (nrow(ti_fixed)) ti_fixed else NULL,

@@ -1329,6 +1329,20 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
     datalong <- smoothed$data
   }
 
+  # Smooth terms of states and time dependent predictors, s() in a cell: their
+  # bases, placed by a fit of the model with every term at zero where the
+  # model has none yet, and kept on the model the fit stores
+  # (R/ctStateSmooth.R). That fit is where the full one starts.
+  if(.ctStateSmoothHas(ctstanmodel)){
+    if(!backend %in% 'julia') stop("Smooth terms, s(), need backend='julia'.",
+      call.=FALSE)
+    ctstanmodel <- .ctStateSmoothPlace(ctstanmodel, datalong, cores = cores,
+      intoverpop = intoverpop, priors = priors)
+    pilot <- attr(ctstanmodel, "pilot")
+    attr(ctstanmodel, "pilot") <- NULL
+    if(is.null(inits) && !is.null(pilot)) inits <- pilot
+  }
+
   datalong <- .ctFitDataCheck(datalong, ctstanmodel)
   if(isTRUE(sameInitialTimes)) datalong <- .ctSameInitialTimes(datalong, ctstanmodel)
 
@@ -1564,6 +1578,10 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
         !is.null(juliafit$model_spec$penalty))
       juliafit$modelbase$TIsmooths <- .ctTIsmoothKeepLambda(ctstanmodel$TIsmooths,
         juliafit$model_spec$penalty)
+    if(length(ctstanmodel$statesmooths) && is.list(juliafit$model_spec) &&
+        !is.null(juliafit$model_spec$penalty))
+      juliafit$modelbase$statesmooths <- .ctStateSmoothKeepLambda(
+        ctstanmodel$statesmooths, juliafit$model_spec$penalty)
     # `$data`/`$standata` mean the same thing on both backends: `$standata` is
     # the prepared data with the 99999 missing-value sentinel intact, `$data`
     # is the same thing with that sentinel replaced by `NA` (see

@@ -297,7 +297,7 @@
       rows[[length(rows) + 1L]] <- data.frame(term = paste0("s(", s$covariate, ")"),
         covariate = s$covariate, parameter = parameter, param = label,
         m = sum(take), lambda = if (is.null(start)) .ctTIsmoothLambdaStart else
-          as.numeric(start), stringsAsFactors = FALSE)
+          as.numeric(start), kind = "ti", stringsAsFactors = FALSE)
       rows[[length(rows)]]$index <- list(as.integer(ti_effects$coefficient[take]))
       rows[[length(rows)]]$predictors <- list(as.integer(ti_effects$predictor[take]))
       line <- predictor %in% s$linear & as.integer(ti_effects$parameter) == parameter
@@ -309,6 +309,28 @@
   out <- do.call(rbind, rows)
   out$group <- seq_len(nrow(out))
   out
+}
+
+# Every penalty row of a specification: the TI smooths' and the s() terms'
+# (R/ctStateSmooth.R), `group` numbering them. NULL without either.
+.ctSmoothPenalty <- function(model, ti_effects, table) {
+  rows <- list(.ctTIsmoothPenalty(model, ti_effects, table),
+    .ctStateSmoothPenalty(model, table))
+  rows <- rows[!vapply(rows, is.null, logical(1))]
+  if (!length(rows)) return(NULL)
+  rows <- lapply(rows, function(r) {
+    r$group <- NULL
+    r
+  })
+  out <- do.call(rbind, rows)
+  out$group <- seq_len(nrow(out))
+  out
+}
+
+# Which smooth each penalty row is: 'ti' or 'state'; a penalty from before
+# s() terms has TI smooths alone.
+.ctSmoothKind <- function(penalty) {
+  if (is.null(penalty$kind)) rep("ti", nrow(penalty)) else as.character(penalty$kind)
 }
 
 # The engine's penalty vectors from the table: one entry per coefficient.
@@ -547,9 +569,14 @@
       length(penalty$index[[g]]) - penalty$lambda[g] *
         sum(diag(V)[penalty$index[[g]]]), numeric(1))
   }
-  data.frame(term = penalty$term, param = penalty$param, k = penalty$m + 2L,
-    lambda = penalty$lambda, sd = 1 / sqrt(penalty$lambda),
-    edf = if (is.null(edf)) NA_real_ else edf + 1, stringsAsFactors = FALSE)
+  # A TI smooth's line is a coefficient of its own, unpenalised; an s() term
+  # has none.
+  ti <- .ctSmoothKind(penalty) %in% "ti"
+  data.frame(term = penalty$term, param = penalty$param,
+    k = penalty$m + ifelse(ti, 2L, 0L), lambda = penalty$lambda,
+    sd = 1 / sqrt(penalty$lambda),
+    edf = if (is.null(edf)) NA_real_ else edf + ifelse(ti, 1, 0),
+    stringsAsFactors = FALSE)
 }
 
 # The summary's table of smooth terms: per term and target, the effective
@@ -582,7 +609,9 @@
   spec <- .ctBackendSpec(object)
   popcov <- tryCatch(.ctBackendRawPopCov(object, matrix(raw, nrow = 1L)),
     error = function(e) NULL)
+  kind <- .ctSmoothKind(penalty)
   share <- vapply(seq_len(nrow(penalty)), function(g) {
+    if (!kind[g] %in% "ti") return(NA_real_)
     j <- c(penalty$linear[g], penalty$index[[g]])
     k <- c(penalty$linearpredictor[g], penalty$predictors[[g]])
     keep <- !is.na(j) & !is.na(k)
@@ -597,7 +626,8 @@
   }, numeric(1))
   out <- data.frame(edf = report$edf, sd = report$sd, share = share,
     chisq = test[, 1L], df = test[, 2L], p = test[, 3L])
-  rownames(out) <- paste0(report$term, " on ", report$param)
+  rownames(out) <- paste0(report$term, ifelse(kind %in% "ti", " on ", " in "),
+    report$param)
   out
 }
 
