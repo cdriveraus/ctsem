@@ -4076,7 +4076,7 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
             verbose && println(_console(), label, ": the objective jumped by ",
                 jump.excess, " along the last search direction, between steps of ",
                 jump.alpha_lo, " and ", jump.alpha_hi, "; unit(s) ", named.units,
-                " moved with where their inner solve stopped")
+                " changed by more than their curvature explains")
         end
     end
     # Why L-BFGS stopped, in one word, since the finish depends on it and the
@@ -4180,7 +4180,7 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
                 took = _ctsem_take_jump_modes!(objective, minimizer, jumped_units[], found)
                 took && progress && _ctsem_mode_note(reporter, label, string(
                     "the objective jumped at unit(s) ", join(jumped_units[].units, ", "),
-                    " (a term moved with where its inner solve stopped); their modes ",
+                    " (a term changed by more than its curvature explains); their modes ",
                     "there are kept as starts and the run goes on"))
             elseif stop_reason in ("gap", "linesearch", "gradient", "progress")
                 taken = _ctsem_take_search_modes!(objective, minimizer, found)
@@ -4296,7 +4296,7 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
             stop_reason = "jump"
             verbose && println(_console(), label, ": the objective jumped by ",
                 jump.excess, " along the finish's step; unit(s) ",
-                finish.jumped.units, " moved with where their inner solve stopped")
+                finish.jumped.units, " changed by more than their curvature explains")
             continue
         end
         # The finish's own gain replaces L-BFGS's metric proxy: it is the exact

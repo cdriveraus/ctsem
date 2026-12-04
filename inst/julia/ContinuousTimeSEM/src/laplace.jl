@@ -6220,21 +6220,36 @@ takes its fade of what the ones above it left,
 
     w_(1) = f_(1),   w_(i) = f_(i) prod_{j < i} (1 - f_(j)),
 
-and what none of them claims, `prod_i (1 - f_(i))`, stays with the best, as a
-lone maximum takes the whole term whatever its fade. So one below the best
-holds at most its own fade. Shared out in proportion to `w` instead (to
-2026-11-17), two maxima on a nearly flat top, each faded to under a
-thousandth, held 0.59 and 0.41, a ratio of two numbers near zero, and the
-second existed only close to where the run stopped: a pit 0.138 deep there,
-which the run climbed out of and the next search found again, eight times
-in one fit of the bench's gB8 (169 iterations; 42 with this). A best
-maximum at full weight
-takes the whole term, and one that fades hands what it loses to the next. The
-combination `sum_k pi_k a_k` is continuous where two ranks swap only if their
-`a` are equal there, so the values combined are the values ranked: the
-Laplace terms in the mode sum, the placed rules' integrals in the refined fit
-(`_placed_mode_sum!`). Returns `pi`, the ranking `order` and `rest`, the
-best.
+and what none of them claims, `prod_i (1 - f_(i))`, is shared out in
+proportion to what each claimed, `pi = w / sum(w)`. So a maximum whose fade
+is zero holds nothing, whatever the others' fades, and the inner solve can
+lose it without the term moving. Where none claims anything the best takes
+the whole term, as a lone maximum does whatever its fade.
+
+From 2026-11-17 to 2026-12-04 what none claimed stayed with the best
+instead, which kept a lower maximum to at most its own fade. But a best
+whose own fade was zero then held the whole remainder, and lost it to the
+next when the solve lost the maximum. On the affect pilot's nostable fit a
+person's best maximum by term sat at a fold (smallest eigenvalue 0.04, no
+valley left), fade zero, while two maxima a 0.02-nat valley parts held 0.57
+and 0.47: it kept 0.23 of the term, and losing it moved the term 0.155
+nats, which the finish read as a jump twice and the fit stopped uncertified
+(review/LAPLACE-jump-units-2026-12-04.md). The proportional rule had been
+dropped for two maxima on a nearly flat top each faded under a thousandth,
+when a valley faded both its sides (the bench's gB8 went round a pit 0.138
+deep eight times, review/bench/2026-11-17-modeloss.md). A valley now fades
+its shallow side alone (`_laplace_valley_weight`), so the maximum highest in
+`g` keeps at least half its weight against each valley, and every claim is
+small only where that maximum is at a fold too.
+
+A best maximum at full weight takes the whole term, and one that fades hands
+what it loses to the rest. The combination `sum_k pi_k a_k` is continuous
+where two ranks swap only if their `a` are equal there, so the values
+combined are the values ranked: the Laplace terms in the mode sum, the
+placed rules' integrals in the refined fit (`_placed_mode_sum!`), a block's
+configurations (`_laplace_block_sum`). Returns `pi`, the ranking `order`,
+`rest`, the best, and `claimed`, `sum(w)` (zero where the best took the
+term unclaimed).
 """
 function _laplace_mode_shares(f::Vector{Float64}, rank::Vector{Float64})
     order = sortperm(rank; rev=true)
@@ -6245,8 +6260,15 @@ function _laplace_mode_shares(f::Vector{Float64}, rank::Vector{Float64})
         left *= 1 - f[k]
     end
     rest = order[1]
-    w[rest] += left
-    return (pi=w, order=order, rest=rest)
+    # The sum of the claims, not `1 - left`, which loses every digit of a
+    # small claim.
+    claimed = sum(w)
+    if claimed > 0
+        w ./= claimed
+    else
+        w[rest] = 1.0
+    end
+    return (pi=w, order=order, rest=rest, claimed=claimed)
 end
 
 """
@@ -6254,12 +6276,14 @@ end
 
 `f_k dA/df_k` for `A = sum_k pi_k a_k` and the shares `_laplace_mode_shares`
 gives: what `_laplace_mode_seeds` weights each mode's `d log f_k` by. With
-`P_i = prod_{j < i} (1 - f_(j))`, what the maxima ranked above `i` leave, and
-the rest's own combination about `A` from the bottom up,
-`R_i = f_(i) (a_(i) - A) + (1 - f_(i)) R_(i+1)`, ending on what the best
-takes of the rest, `R_(K+1) = a_(1) - A`,
+the claims `w`, `W = sum(w)`, `P_i = prod_{j < i} (1 - f_(j))`, what the
+maxima ranked above `i` leave, and the rest's own combination about `A` from
+the bottom up, `R_i = f_(i) (a_(i) - A) + (1 - f_(i)) R_(i+1)`, `R_(K+1) = 0`,
 
-    dA/df_(i) = P_i ((a_(i) - A) - R_(i+1)).
+    dA/df_(i) = P_i ((a_(i) - A) - R_(i+1)) / W,
+
+`A = sum w a / W` moving with each claim as `sum_j dw_j (a_j - A) / W`. Zero
+where nothing is claimed and the best took the term: no fade moves it there.
 
 Every `a` must be finite: a mode carrying no share may take any value, `A`
 say, since its coefficient, and every one its value reaches, is zero there or
@@ -6269,9 +6293,9 @@ function _laplace_mode_fade_coefficients(shares, f::Vector{Float64},
     a::Vector{Float64}, A::Float64)
     K = length(f)
     c = zeros(Float64, K)
+    shares.claimed > 0 || return c
     order = shares.order
     R = zeros(Float64, K + 1)
-    R[K + 1] = a[shares.rest] - A
     for i in K:-1:1
         k = order[i]
         R[i] = f[k] * (a[k] - A) + (1 - f[k]) * R[i + 1]
@@ -6279,7 +6303,7 @@ function _laplace_mode_fade_coefficients(shares, f::Vector{Float64},
     P = 1.0
     for i in 1:K
         k = order[i]
-        c[k] = f[k] * P * ((a[k] - A) - R[i + 1])
+        c[k] = f[k] * P * ((a[k] - A) - R[i + 1]) / shares.claimed
         P *= 1 - f[k]
     end
     return c
