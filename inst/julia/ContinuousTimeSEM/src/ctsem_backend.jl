@@ -892,7 +892,8 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     corbound_k=Int[], corbound_code=Int[], corbound_index=Int[], corbound_fixed=Float64[],
     corbound_zero=Int[],
     penalty_index=Int[], penalty_precision=Float64[], jacobian_index=Int[],
-    jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[])
+    jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[],
+    ti_integrate_subject=Int[], ti_integrate_predictor=Int[], ti_integrate_position=Int[])
     length(penalty_index) == length(penalty_precision) ||
         throw(DimensionMismatch("penalty_index and penalty_precision differ in length"))
     all(p -> isfinite(p) && p > 0, penalty_precision) ||
@@ -924,6 +925,20 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     for k in 1:nmissing
         push!(get!(() -> Int[], by_subject, Int(ti_missing_subject[k])), k)
     end
+    # Missing values a Laplace unit integrates (R's tipredMissing =
+    # 'integrate'): read through the same recipe, from the position the
+    # subject's unit writes each value to (`CTSEMLaplaceTI`), with no prior
+    # here -- the unit's own standard normal is theirs.
+    nint = length(ti_integrate_subject)
+    (length(ti_integrate_predictor) == nint && length(ti_integrate_position) == nint) ||
+        throw(DimensionMismatch("ti_integrate_* vectors must all have equal length"))
+    all(s -> 1 <= s <= length(ranges), ti_integrate_subject) ||
+        throw(ArgumentError("ti_integrate_subject must name subjects of this objective"))
+    recipe_predictor = vcat(Int.(ti_missing_predictor), Int.(ti_integrate_predictor))
+    recipe_index = vcat(Int.(ti_missing_parameter), Int.(ti_integrate_position))
+    for k in 1:nint
+        push!(get!(() -> Int[], by_subject, Int(ti_integrate_subject[k])), nmissing + k)
+    end
     # Copy each subject once. This avoids R proxy/view lifetime issues and makes
     # the objective safe to retain in a Julia session.
     #
@@ -943,8 +958,8 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
             # has: a plain `Vector{Float64}`, nothing wrapped around it.
             tipreds=if haskey(by_subject, i)
                 ks = by_subject[i]
-                TIMissingRecipe(vec(tipred_data[i, :]), Int.(ti_missing_predictor[ks]),
-                    Int.(ti_missing_parameter[ks]))
+                TIMissingRecipe(vec(tipred_data[i, :]), recipe_predictor[ks],
+                    recipe_index[ks])
             else
                 vec(tipred_data[i, :])
             end,
@@ -1041,7 +1056,8 @@ ctsem_objective(params::EKFParameters, subject_starts, timesteps, data,
     corbound_k=Int[], corbound_code=Int[], corbound_index=Int[], corbound_fixed=Float64[],
     corbound_zero=Int[],
     penalty_index=Int[], penalty_precision=Float64[], jacobian_index=Int[],
-    jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[]) =
+    jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[],
+    ti_integrate_subject=Int[], ti_integrate_predictor=Int[], ti_integrate_position=Int[]) =
     CTSEMObjective(params, subject_starts, timesteps, data, tdpred_data, tipred_data,
         max_timestep; prior_index=prior_index, prior_scale=prior_scale,
         prior_weight=prior_weight, prior_logabs_index=prior_logabs_index,
@@ -1053,7 +1069,10 @@ ctsem_objective(params::EKFParameters, subject_starts, timesteps, data,
         corbound_zero=corbound_zero,
         penalty_index=penalty_index, penalty_precision=penalty_precision,
         jacobian_index=jacobian_index, jacobian_value=jacobian_value,
-        jacobian_slope=jacobian_slope, relin_steps=relin_steps)
+        jacobian_slope=jacobian_slope, relin_steps=relin_steps,
+        ti_integrate_subject=ti_integrate_subject,
+        ti_integrate_predictor=ti_integrate_predictor,
+        ti_integrate_position=ti_integrate_position)
 
 ################################################################################
 # Threading

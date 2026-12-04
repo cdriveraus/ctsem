@@ -832,7 +832,7 @@
   module <- .ctJuliaModule(.ctBackendSpec(fit)$project)
   seed <- sample.int(.Machine$integer.max, 1L)
   nsubjects <- length(.ctBackendSpec(fit)$subject_starts)
-  width <- ncol(.ctBackendRawFull(fit, at[1L, , drop = FALSE]))
+  width <- .ctBackendSubjectWidth(fit)
   draws <- .ctJuliaPut(at)
   lapply(seq_len(nlevels), function(l) {
     value <- if (!is.null(effects)) {

@@ -1163,6 +1163,7 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
     family in ("auto", "gauss", "skew", "bend") ||
         throw(ArgumentError("family: auto, gauss, skew or bend"))
     rule in ("auto", "product", "rot") || throw(ArgumentError("rule: auto, product or rot"))
+    _laplace_refuse_ti(laplace, "The variational bound")
     _laplace_ensure_pool!(laplace)
     n = length(laplace.units.dims)
     layouts = CTSEMVLayout[]
