@@ -1,10 +1,11 @@
 # The dual-averaging restart, `_dual_restart!` (sample_adapt.jl), against the
 # historical bug its own comment describes.
 #
-# `_dual_restart!` is called by the divergence-triggered `target_accept`
-# auto-raise in `_run_chain` (sample_run.jl:291-319), which can fire on the
-# very last warmup iteration -- and a restart there is followed by no further
-# `_dual_update!` call before sampling reads the averaged step size back out.
+# `_dual_restart!` was called by the divergence-triggered `target_accept`
+# auto-raise in `_run_chain` (removed 2026-12-04; a stalled chain's retune and
+# SAEM's kernel restart it now), which could fire on the very last warmup
+# iteration -- and a restart there is followed by no further `_dual_update!`
+# call before sampling reads the averaged step size back out.
 # Before the fix documented at sample_adapt.jl:73-96, `logepsbar` was left at
 # whatever an unstarted `_DualAverage` initialises it to, which for a restart
 # with no prior updates at all is `log(0) -> eps = exp(0) = 1`; one chain in a
@@ -46,22 +47,6 @@ end
     ContinuousTimeSEM._dual_restart!(da, restarted_eps)
     @test ContinuousTimeSEM._dual_final(da) ≈ restarted_eps
     @test ContinuousTimeSEM._dual_final(da) != 1.0
-end
-
-@testset "a raise on divergences halves the gap to one, up to 0.99" begin
-    raised = ContinuousTimeSEM._accept_raised
-    @test raised(0.8) ≈ 0.9
-    @test raised(0.9) ≈ 0.95
-    @test raised(0.98) ≈ 0.99
-    @test raised(0.99) ≈ 0.99
-    @test raised(0.995) == 0.995
-    # Tempered SMC's final chains: one raise for each divergent stage and one
-    # more; none where no stage diverged.
-    final = ContinuousTimeSEM._smc_final_target
-    @test final(0.8, 0) == 0.8
-    @test final(0.8, 1) ≈ 0.95
-    @test final(0.8, 2) ≈ 0.975
-    @test final(0.8, 10) ≈ 0.99
 end
 
 @testset "an ordinary (non-restarted) average still converges as before" begin

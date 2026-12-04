@@ -242,25 +242,6 @@ struct _ChainResult
     halved::Vector{Int}
 end
 
-# How often warmup re-examines its divergences, what rate of them raises the
-# acceptance target, and how far the target may be pushed. Any divergence
-# after the init buffer counts (Charles, 2026-11-27): the target is zero
-# divergences, and divergences in the buffer, where the step size is still
-# the crude first guess, are not counted. At a rate of 0.05 a stride the
-# raise rarely fired: on the ctsem book's N = 1 wearable model a chain's warmup
-# had 2-8 divergences in 200 transitions, and its draws then diverged 1 to 133
-# times a run of 5,764-12,800.
-const _ACCEPT_CHECK_STRIDE = 50
-const _ACCEPT_DIVERGENCE_RATE = 0.0
-const _ACCEPT_MAX = 0.99
-
-"""The acceptance target after a raise on divergences: half way to one, at
-most `_ACCEPT_MAX` (Charles, 2026-11-27), so from the default 0.8 the raises
-go 0.9, 0.95, 0.975, 0.9875, 0.99. A 200-draw warmup's two checks reach 0.95;
-a longer warmup goes on while its chains still diverge. Never lowers a target
-the caller set above the cap."""
-_accept_raised(target::Float64) = max(target, min(_ACCEPT_MAX, 1 - (1 - target) / 2))
-
 """
     _ChainRetune(after, steps, target, count)
 
@@ -444,17 +425,6 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     eps = init_eps > 0 ? init_eps :
         _init_stepsize(logdensity!, current, rng, x, g, logp, ws)
     da = _DualAverage(eps, target_accept)
-    # Divergences since the last checkpoint, for the automatic raise below.
-    check_divergent = 0
-    # Counting starts after the init buffer, not at iteration 1. The rate this
-    # watches is meant to say "this geometry needs shorter steps"; over the
-    # first stride it says "the step size has not been adapted yet", which is
-    # true of every fit and is what the adaptation is for. Counting it raised
-    # `target_accept` on the strength of the transient, never lowered it again,
-    # and did so more often the longer the warmup -- so a longer warmup bought
-    # a permanently smaller step size and a slower sample.
-    check_start = _ADAPT_INIT_BUFFER
-    raises = 0
     windows = adapt_metric ? _adapt_windows(nwarmup) : Int[]
     window_draws = Vector{Vector{Float64}}()
     # The warm-up states the density fits its second coreset from, where it
@@ -477,10 +447,6 @@ function _run_chain(logdensity!, centre::Vector{Float64},
         logp = _surrogate_correct!(logdensity!, x, g, step.logp, rng)
         depths += step.depth
         step.divergent && (warmup_divergent += 1)
-        # `warmup_divergent` counts everything, for the report; the rate that
-        # raises the target counts only what happened after the buffer.
-        (step.divergent && iteration > _ADAPT_INIT_BUFFER) &&
-            (check_divergent += 1)
         eps = _dual_update!(da, step.accept)
         if trainstates !== nothing
             _surrogate_keep!(trainstates, x)
@@ -489,40 +455,12 @@ function _run_chain(logdensity!, centre::Vector{Float64},
                 trainstates = nothing
             end
         end
-        # Raise `target_accept` rather than only reporting divergences.
-        #
-        # A divergence means the integrator could not follow the geometry at the
-        # step size it was using, and the standard remedy -- a higher acceptance
-        # target, hence shorter steps -- was until now something the user had to
-        # apply by hand, after the run, having read a warning about it. Warmup
-        # already holds what is needed to apply it *during* the run, which is
-        # when it is worth something: the draws a too-large step size ruined are
-        # warmup draws, discarded either way.
-        #
-        # Checked on a fixed stride rather than at the metric windows, so it
-        # still works when warmup is too short to hold a window and the Laplace
-        # metric is used as it stands. Bounded at 0.99 (`_ACCEPT_MAX`): past
-        # that the steps are short enough that trajectories lengthen to
-        # compensate, and geometry surviving 0.99 wants a reparameterisation
-        # rather than a smaller step. `_dual_restart!` because the averaging is
-        # chasing a new target from here, and its accumulated `hbar` is evidence
-        # about the old one.
-        if iteration > check_start &&
-                iteration - check_start >= _ACCEPT_CHECK_STRIDE
-            rate = check_divergent / (iteration - check_start)
-            if rate > _ACCEPT_DIVERGENCE_RATE && da.target < _ACCEPT_MAX
-                da.target = _accept_raised(da.target)
-                raises += 1
-                eps = _dual_restart!(da, eps)
-            end
-            check_divergent = 0
-            check_start = iteration
-        end
-        # The raised target is shown only once it has moved, so the ordinary
-        # run reads as it always did.
+        # The step is tuned for the caller's target throughout. Warmup once
+        # raised the target half way to one on any divergence after its
+        # buffer; the kept draws now split a step where it is too long
+        # (WALNUTS, `_walnuts_leaf!`), which made that unnecessary.
         _chain_report!(progress, true, iteration, logp; eps=eps,
-            depth=depths / iteration, divergent=warmup_divergent,
-            accept=raises > 0 ? da.target : NaN)
+            depth=depths / iteration, divergent=warmup_divergent)
         # Its own cadence; see `ctsem_optimize`. Unconditional -- the callback
         # rate-limits itself -- so a GUI watching a chain sees warmup progress
         # even when nothing is being printed.
@@ -923,8 +861,7 @@ function _sample_result(pooled; nchains::Int, ndraws::Int, npar::Int, ndim::Int,
         ess_tail=diagnostics.ess_tail, accept=pooled.accept,
         divergent=pooled.divergent, depth=pooled.depth, energy=pooled.energy,
         stepsize=stepsize, warmup_divergent=warmup_divergent,
-        # The acceptance target each chain's step was tuned for, after the
-        # raises its warmup (or SMC's stages) made on divergences.
+        # The acceptance target each chain's step was tuned for.
         target_accept=target_accept,
         ndivergent=count(pooled.divergent),
         # The divergences past the correlation bound (`_divergence_at_bound`),
