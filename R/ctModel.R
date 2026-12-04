@@ -282,6 +282,19 @@
 #' to the time interval. Predictor \emph{effects} on a parameter are set with
 #' the \code{tipreds} field.
 #'
+#' An expression may contain \code{s(x)} or \code{s(x, k = 10)}, a smooth
+#' function of \code{x}, which may be a latent state, a time dependent
+#' predictor, or an expression of them. The function has no constant or linear
+#' part, so other parameters of the model carry those. For example
+#' \code{CINT = matrix('s(eta1)')} with \code{DRIFT = matrix('a')} makes the
+#' rate of change of \code{eta1} a smooth function of its level. \code{k} is
+#' the number of basis functions (10 by default). \code{ctFit} estimates how
+#' smooth the function is, and places the basis over the values \code{x}
+#' takes in a first fit with the function at zero. The fit keeps the basis, so
+#' predictions and later fits use the same function. Smooth functions need
+#' \code{backend = 'julia'}, and \code{summary()} reports their effective
+#' degrees of freedom and a test of each.
+#'
 #' A latent state or time dependent predictor name in a cell refers to that
 #' state or predictor, and any number of matrices may refer to the same one.
 #' A name declared in \code{PARS} likewise refers to the \code{PARS} cell

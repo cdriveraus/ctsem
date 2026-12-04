@@ -581,35 +581,54 @@
 
 # The summary's table of smooth terms: per term and target, the effective
 # degrees of freedom (the line included), the penalised coefficients' sd, and
-# an approximate test of the whole term, Wood's (2013): the coefficients'
-# Wald statistic on the leading `round(edf)` directions of their posterior
-# covariance, against a chi-square on as many. The covariance is the fit's,
-# inverse of the penalised curvature. NULL without smooths.
+# an approximate test of the whole term, Wood's (2013): the Wald statistic of
+# the curve's values where the data are, on the leading `round(edf)`
+# directions of their covariance, against a chi-square on as many. The
+# coefficients' covariance is the fit's, inverse of the penalised curvature.
+# Read on the coefficients themselves, the leading directions are those the
+# data leave to the penalty, which an s() term's basis scales to almost
+# nothing, and a term the data plainly support read p = 0.99. NULL without
+# smooths.
 .ctTIsmoothSummary <- function(object) {
-  penalty <- .ctBackendSpec(object)$penalty
+  spec <- .ctBackendSpec(object)
+  penalty <- spec$penalty
   if (is.null(penalty) || !nrow(penalty)) return(NULL)
   report <- .ctTIsmoothReport(penalty)
   raw <- as.numeric(.ctFitRawEstimate(object))
   hessian <- object$uncertainty$hessian
   V <- if (!is.null(hessian)) tryCatch(solve(-(hessian + t(hessian)) / 2),
     error = function(e) NULL)
+  kind <- .ctSmoothKind(penalty)
+  terms <- spec$model$statesmooths
+  state <- cumsum(kind %in% "state")
   test <- t(vapply(seq_len(nrow(penalty)), function(g) {
     j <- c(penalty$linear[g], penalty$index[[g]])
-    j <- j[!is.na(j)]
+    k <- c(penalty$linearpredictor[g], penalty$predictors[[g]])
+    keep <- !is.na(j)
+    j <- j[keep]
     if (is.null(V) || !is.finite(report$edf[g])) return(c(NA_real_, NA_real_, NA_real_))
-    eig <- eigen((V[j, j] + t(V[j, j])) / 2, symmetric = TRUE)
-    r <- max(1L, min(length(j), round(report$edf[g])))
-    projected <- crossprod(eig$vectors[, seq_len(r), drop = FALSE], raw[j])
-    statistic <- sum(projected^2 / pmax(eig$values[seq_len(r)], .Machine$double.eps))
+    X <- if (kind[g] %in% "state") {
+      basis <- terms[[state[g]]]$basis
+      if (is.null(basis$values)) return(c(NA_real_, NA_real_, NA_real_))
+      .ctStateSmoothColumns(basis, basis$values)
+    } else if (anyNA(k[keep])) return(c(NA_real_, NA_real_, NA_real_)) else
+      as.matrix(spec$tipred_data)[, k[keep], drop = FALSE]
+    # The values' covariance X V X' has the eigenvalues of R V R', X = QR.
+    q <- qr(X)
+    R <- qr.R(q)[, order(q$pivot), drop = FALSE]
+    W <- R %*% V[j, j] %*% t(R)
+    eig <- eigen((W + t(W)) / 2, symmetric = TRUE)
+    r <- max(1L, min(nrow(R), round(report$edf[g])))
+    projected <- crossprod(eig$vectors[, seq_len(r), drop = FALSE], R %*% raw[j])
+    statistic <- sum(projected^2 / pmax(eig$values[seq_len(r)],
+      .Machine$double.eps * eig$values[1L]))
     c(statistic, r, stats::pchisq(statistic, r, lower.tail = FALSE))
   }, numeric(3)))
   # How much of the target's variance over persons the term accounts for, on
   # the raw scale: the spread of its values at the persons' covariate values,
   # against that plus the random effects' variance at every level.
-  spec <- .ctBackendSpec(object)
   popcov <- tryCatch(.ctBackendRawPopCov(object, matrix(raw, nrow = 1L)),
     error = function(e) NULL)
-  kind <- .ctSmoothKind(penalty)
   share <- vapply(seq_len(nrow(penalty)), function(g) {
     if (!kind[g] %in% "ti") return(NA_real_)
     j <- c(penalty$linear[g], penalty$index[[g]])

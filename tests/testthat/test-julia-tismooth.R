@@ -114,8 +114,6 @@ test_that("smooths are refused where they cannot be estimated", {
     TIpredNames = ~ s(age, k = 4)))
   expect_error(suppressMessages(ctFit(dat, m, backend = "stan", fit = FALSE)),
     "backend='julia'")
-  expect_error(suppressMessages(ctFit(dat, m, backend = "julia",
-    optimize = FALSE, fit = FALSE)), "optimize=TRUE")
   within <- dat
   within$age[2] <- 21
   expect_error(suppressMessages(ctFit(within, m, backend = "julia", fit = FALSE)),

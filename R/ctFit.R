@@ -1319,10 +1319,9 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
   if(length(ctstanmodel$TIsmooths)){
     if(!backend %in% 'julia') stop("Smooth TI predictor terms, s(), need ",
       "backend='julia'.", call.=FALSE)
-    if(!isTRUE(optimize)) stop("Smooth TI predictor terms are estimated by ",
-      "optimisation, which sets their smoothness: use optimize=TRUE, then ",
-      "ctFitUncertainty(fit, 'sample') to sample with the smoothness held at ",
-      "its estimate.", call.=FALSE)
+    # Sampled (optimize=FALSE), their smoothness is the placement fit's
+    # estimate, held while the chains run, as ctFitUncertainty(fit, 'sample')
+    # holds a fit's.
     smoothed <- .ctTIsmoothData(ctstanmodel, datalong,
       includeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome))
     ctstanmodel <- smoothed$model

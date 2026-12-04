@@ -3,11 +3,11 @@
 # `s(x)` or `s(x, k = 10)` in a cell's expression is a smooth curve in `x` -- a
 # latent state, a time dependent predictor, or an expression of them -- with
 # no constant or linear part: the cell's other parameters carry those, as in
-# `CINT = 'cint + s(eta1)'` beside a free drift. Any cell that can be an
-# expression can hold one: a term becomes expression text and free parameters
-# before the model is set up (`.ctStateSmoothExpand()`), and every reader
-# after that -- the Jacobians, the filter, the Laplace route, generation --
-# takes it as any other expression.
+# `CINT = 'cint + s(eta1)'` with `PARS = 'cint'`, beside a free drift. Any
+# cell that can be an expression can hold one: a term becomes expression text
+# and free parameters before the model is set up (`.ctStateSmoothExpand()`),
+# and every reader after that -- the Jacobians, the filter, the Laplace route,
+# generation -- takes it as any other expression.
 #
 # The curve is k Gaussian bumps spread evenly over where `x` goes, less their
 # least-squares line over that range, reparameterised so that the penalty,
@@ -109,21 +109,24 @@
   centres <- seq(limits[1L], limits[2L], length.out = k)
   width <- centres[2L] - centres[1L]
   grid <- seq(limits[1L], limits[2L], length.out = 401L)
-  dx <- grid[2L] - grid[1L]
+  # Trapezoid weights: the curvature of a bump centred at an end is largest
+  # there, and with the ends at full weight the penalty was 2.5% off.
+  w <- rep(grid[2L] - grid[1L], length(grid))
+  w[c(1L, length(grid))] <- w[1L] / 2
   z <- outer(grid, centres, "-") / width
   bump <- exp(-0.5 * z^2)
   curvature <- bump * (z^2 - 1) / width^2
   X <- cbind(1, grid)
-  line <- qr.coef(qr(X), bump)
+  line <- qr.coef(qr(X * sqrt(w)), bump * sqrt(w))
   resid <- bump - X %*% line
   # The functions the bumps less their lines span, made orthonormal over the
   # range, then rotated and scaled so that the penalty is the identity.
-  G <- crossprod(resid) * dx
+  G <- crossprod(resid * sqrt(w))
   eg <- eigen((G + t(G)) / 2, symmetric = TRUE)
   keep <- eg$values > 1e-9 * max(eg$values)
   C <- eg$vectors[, keep, drop = FALSE] %*% diag(1 / sqrt(eg$values[keep]),
     sum(keep))
-  S <- crossprod(curvature %*% C) * dx
+  S <- crossprod((curvature %*% C) * sqrt(w))
   es <- eigen((S + t(S)) / 2, symmetric = TRUE)
   pen <- es$values > 1e-8 * max(es$values)
   transform <- C %*% es$vectors[, pen, drop = FALSE] %*%
@@ -132,9 +135,21 @@
   # the range, as a TI smooth's columns do over persons.
   spread <- sqrt(colMeans((resid %*% transform)^2))
   transform <- signif(transform / max(spread), 8)
+  # The argument's distribution in the data, for the summary's test, which
+  # reads the curve where the data are.
+  values <- signif(as.numeric(stats::quantile(v, seq(0, 1, length.out = 201L))), 8)
   list(centres = signif(centres, 10), width = signif(width, 10),
     alpha = signif(line[1L, ], 10), beta = signif(line[2L, ], 10),
-    transform = transform, range = limits, k = k)
+    transform = transform, range = limits, k = k, values = values)
+}
+
+# The curve's columns at values `x` of the argument: one row per value, one
+# column per coefficient.
+.ctStateSmoothColumns <- function(basis, x) {
+  z <- outer(as.numeric(x), basis$centres, "-") / basis$width
+  shape <- exp(-0.5 * z^2) - matrix(basis$alpha, length(x), basis$k, byrow = TRUE) -
+    outer(as.numeric(x), basis$beta)
+  shape %*% basis$transform
 }
 
 # The curve as an expression in `x` and coefficients `coefs`.
