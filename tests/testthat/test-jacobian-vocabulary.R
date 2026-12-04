@@ -43,12 +43,12 @@ test_that("each vocabulary function's drift Jacobian matches its differences", {
 # since the engine recognises its default transforms by their text.
 test_that("cell text is written so that Julia reads what R means", {
   cases <- c("state[1]--2.9", "s1*(exp(-(0.5*((x--2.9)/1.16)^2))--0.17--0.05*x)",
-    "--x", "a*--b", "a++b", "x^--1", "2L*x+1L", "log(x,2)", "log(base=10,x=b)",
+    "--x", "a*--b", "a++b", "x^--1", "2L*x+1L", "log(x,2)", "log(base=10,x=a)",
     "a<b&b<x", "a<b|b<x")
   out <- ctsem:::.ctJuliaText(cases)
   expect_false(any(grepl("--", out, fixed = TRUE) | grepl("++", out, fixed = TRUE) |
     grepl("[0-9]L", out)))
-  expect_equal(out[8:11], c("(log(x)/log(2))", "(log(b)/log(10))",
+  expect_equal(out[8:11], c("(log(x)/log(2))", "(log(a)/log(10))",
     "(a<b)&(b<x)", "(a<b)|(b<x)"))
   env <- list(state = c(0.7, -0.3), x = 1.7, a = 1.3, b = -0.4, s1 = 0.9)
   for (i in seq_along(cases)) expect_equal(eval(str2lang(out[i]), env),

@@ -2213,7 +2213,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     p$transform[i] <- gsub("\\bparam\\b", paste0("param[", p$parnumber[i], "]"),
       as.character(p$transform[i]), perl = TRUE)
   }
-  for (column in c("transform", "predicttransform", "updatetransform", "tdtransform")) {
+  for (column in intersect(c("transform", "predicttransform", "updatetransform",
+      "tdtransform"), names(p))) {
     p[[column]] <- .ctJuliaText(p[[column]])
   }
   # Julia consumes these canonical columns directly.  Preserve absent optional
