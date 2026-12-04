@@ -249,16 +249,20 @@ test_backends <- function() {
 #' Returns a named list, always with `$julia`, `$stan` only when asked for.
 #'
 #' Stan's filter is the EKF's; julia's is not where the model is nonlinear in
-#' the state (`local_julia_ekf()`). So a julia fit made beside its stan twin is
-#' made as stan makes it.
+#' the state (`local_julia_ekf()`), and julia adds substeps where the dynamics
+#' read the state, where stan takes one step an interval. So a julia fit made
+#' beside its stan twin is made as stan makes it.
 fit_backends <- function(..., backends = test_backends(), stanargs = list()) {
   args <- list(...)
   if (!is.null(args$backend)) stop("fit_backends() chooses the backend")
-  if (all(c("julia", "stan") %in% backends)) local_julia_ekf()
+  twins <- all(c("julia", "stan") %in% backends)
+  if (twins) local_julia_ekf()
   out <- list()
   for (be in backends) {
     a <- args
     if (identical(be, "stan")) a <- utils::modifyList(a, stanargs)
+    if (twins && identical(be, "julia") && is.null(a$nlcontrol$nsubsteps))
+      a$nlcontrol <- utils::modifyList(as.list(a$nlcontrol), list(nsubsteps = 1))
     a$backend <- be
     out[[be]] <- do.call(ctsem::ctFit, a)
   }

@@ -16,14 +16,29 @@ export res_and_grad_likelihood_ekf_continuous!
 # dispatch by reference, where an immutable one is copied to the heap (see
 # `_ekf_run`). Its filter workspace is the task's, not its own
 # (`_get_or_init_objective_workspace!`).
-mutable struct ContinuousEKFObjective{P,D,TS,TD,TI,MT}
+"""
+The substep policy of a subject objective: `maxtimestep` (`rule`, a long
+interval split into steps no longer than it) where `mesh` is empty, else a
+count per row (entry 1 unused, entry `t` the count for the interval ending at
+row `t`; `ctsem_auto_substeps`). One concrete type for both, so a model with a
+mesh runs the filter compiled for one without: as a `Float64` or a
+`Vector{Int}` in the objective's type, a meshed model compiled the filter, its
+reverse and the optimiser again in its first fit, about 50 s against the
+image's 5. See `_ctsem_substeps`.
+"""
+struct CTSEMSubsteps
+    rule::Float64
+    mesh::Vector{Int}
+end
+
+mutable struct ContinuousEKFObjective{P,D,TS,TD,TI}
     params::P
     data::D
     timesteps::TS
     tdpreds::TD
     tipreds::TI
     subject::Int
-    max_timestep::MT
+    max_timestep::CTSEMSubsteps
     # Each row's count of steps for the iterated measurement update, frozen
     # for a fit (`ctsem_relin_plan`); empty, every row iterates to its mode.
     relin::Vector{Int}
@@ -42,22 +57,21 @@ function _validate_continuous_ekf_inputs(timesteps::Vector, data::Matrix)
     return nothing
 end
 
-"""
-The substep policy a subject objective stores: `maxtimestep` as a `Float64`,
-or a per-row mesh as a `Vector{Int}` (entry 1 is unused; entry `t` is the
-count for the interval ending at row `t`). See `_ctsem_substeps`.
-"""
+"""The substep policy a subject objective stores (`CTSEMSubsteps`), from a
+`maxtimestep` rule, a per-row mesh or a policy."""
 function _validate_substep_rule(rule::Real, nrows::Int)
     rule > 0 || throw(ArgumentError("max_timestep must be positive"))
-    return Float64(rule)
+    return CTSEMSubsteps(Float64(rule), Int[])
 end
+_validate_substep_rule(p::CTSEMSubsteps, nrows::Int) = isempty(p.mesh) ?
+    _validate_substep_rule(p.rule, nrows) : _validate_substep_rule(p.mesh, nrows)
 function _validate_substep_rule(mesh::AbstractVector, nrows::Int)
     length(mesh) == nrows || throw(DimensionMismatch(
         "a substep mesh needs one entry per row: got $(length(mesh)) for $nrows rows"))
     @inbounds for t in 2:nrows
         mesh[t] >= 1 || throw(ArgumentError("substep counts must be at least 1 (row $t)"))
     end
-    return Int[Int(m) for m in mesh]
+    return CTSEMSubsteps(Inf, Int[Int(m) for m in mesh])
 end
 
 _ctsem_float_data(x::AbstractArray{<:Union{Integer,Float32}}) = Float64.(x)
@@ -84,7 +98,7 @@ function ContinuousEKFObjective(params::EKFParameters, data::Matrix, timesteps::
     tdpreds = _ctsem_float_data(tdpreds)
     tipreds isa AbstractVector{<:Integer} && (tipreds = _ctsem_float_data(tipreds))
     rule = _validate_substep_rule(max_timestep, length(timesteps))
-    return ContinuousEKFObjective{typeof(params),typeof(data),typeof(timesteps),typeof(tdpreds),typeof(tipreds),typeof(rule)}(
+    return ContinuousEKFObjective{typeof(params),typeof(data),typeof(timesteps),typeof(tdpreds),typeof(tipreds)}(
         params, data, timesteps, tdpreds, tipreds, Int(subject), rule,
         Int[Int(k) for k in relin_steps])
 end

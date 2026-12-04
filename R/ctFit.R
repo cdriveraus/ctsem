@@ -250,8 +250,8 @@
       "stan optimizer does not draw one. Use verbose=1")),
   tipredMissing = list(only = 'julia',
     inert = function(v) identical(v, 'auto'),
-    msg = paste0("chooses whether julia imputes or samples missing TI ",
-      "predictors; stan imputes them when optimizing and samples them when ",
+    msg = paste0("chooses whether julia imputes, samples or integrates missing ",
+      "TI predictors; stan imputes them when optimizing and samples them when ",
       "sampling. Drop it")),
   tipredMissingIncludeOutcome = list(only = 'julia',
     inert = function(v) isFALSE(v),
@@ -976,15 +976,17 @@ T0VARredundancies <- function(ctm) {
 #' the integration is nested within an Euler like loop.
 #' Smaller values may offer greater accuracy, but are slower and not always necessary. Given the exponential integration,
 #' linear model elements are fit exactly with only a single step.
-#' With \code{backend='julia'}, \code{nsubsteps = 'auto'} instead measures how
-#' nonlinear each observation interval is, at the starting values and again at
-#' the optimum, and adds integration steps only to the intervals that need
-#' them. \code{substeptol} (default 0.01) is the largest acceptable
-#' linearisation error, as a fraction of the predicted state standard
-#' deviation, and \code{maxsubsteps} (default 64) is the most steps for one
-#' interval. \code{maxtimestep} still limits the step size. The steps chosen
-#' are reported in \code{fit$substeps}. When sampling, they are chosen at the
-#' optimised fit that starts the sampler, and kept for the chains.
+#' With \code{backend='julia'}, \code{nsubsteps = 'auto'}, the default, instead
+#' measures how nonlinear each observation interval is and adds integration
+#' steps only to the intervals that need them, for models whose dynamics
+#' depend on the state. Near the optimum the steps are refined until
+#' finer steps no longer move the estimates by more than \code{substeptol}
+#' standard errors (default 0.5). \code{maxsubsteps} (default 64) is the most
+#' steps for one interval, and \code{maxtimestep} still limits the step size.
+#' The steps chosen, and how far the last refinement moved the estimates, are
+#' reported in \code{fit$substeps}. When
+#' sampling, they are chosen at the optimised fit that starts the sampler, and
+#' kept for the chains.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 #' free of the filter's approximations, and needs a small \code{maxtimestep}. See also
@@ -1320,14 +1322,27 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
   if(length(ctstanmodel$TIsmooths)){
     if(!backend %in% 'julia') stop("Smooth TI predictor terms, s(), need ",
       "backend='julia'.", call.=FALSE)
-    if(!isTRUE(optimize)) stop("Smooth TI predictor terms are estimated by ",
-      "optimisation, which sets their smoothness: use optimize=TRUE, then ",
-      "ctFitUncertainty(fit, 'sample') to sample with the smoothness held at ",
-      "its estimate.", call.=FALSE)
+    # Sampled (optimize=FALSE), their smoothness is the placement fit's
+    # estimate, held while the chains run, as ctFitUncertainty(fit, 'sample')
+    # holds a fit's.
     smoothed <- .ctTIsmoothData(ctstanmodel, datalong,
       includeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome))
     ctstanmodel <- smoothed$model
     datalong <- smoothed$data
+  }
+
+  # Smooth terms of states and time dependent predictors, s() in a cell: their
+  # bases, placed by a fit of the model with every term at zero where the
+  # model has none yet, and kept on the model the fit stores
+  # (R/ctStateSmooth.R). That fit is where the full one starts.
+  if(.ctStateSmoothHas(ctstanmodel)){
+    if(!backend %in% 'julia') stop("Smooth terms, s(), need backend='julia'.",
+      call.=FALSE)
+    ctstanmodel <- .ctStateSmoothPlace(ctstanmodel, datalong, cores = cores,
+      intoverpop = intoverpop, priors = priors)
+    pilot <- attr(ctstanmodel, "pilot")
+    attr(ctstanmodel, "pilot") <- NULL
+    if(is.null(inits) && !is.null(pilot)) inits <- pilot
   }
 
   datalong <- .ctFitDataCheck(datalong, ctstanmodel)
@@ -1532,6 +1547,11 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
       if(intoverpop) 'augmented' else
         if(!optimize && .ctAnyVarying(ctm)) 'none' else
           'augmented'
+    # Missing TI predictor values to integrate in a model with no random
+    # effects: a Laplace term over those values alone.
+    if(identical(optimcontrol[['tipredMissing']], 'integrate') && !.ctAnyVarying(ctm) &&
+        ctm$n.TIpred > 0 && anyNA(datalong[intersect(ctm$TIpredNames, colnames(datalong))]))
+      juliaintoverpop <- 'laplace'
     juliafit <- .ctFitJuliaBackend(datalong=datalong, model=ctm, prepared_data=standata, inits=inits,
       cores=cores, optimcontrol=optimcontrol, forcerecompile=forcerecompile,
       verbose=verbose, fit=fit, priors=priors, priorscope=priorscope,
@@ -1565,6 +1585,10 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
         !is.null(juliafit$model_spec$penalty))
       juliafit$modelbase$TIsmooths <- .ctTIsmoothKeepLambda(ctstanmodel$TIsmooths,
         juliafit$model_spec$penalty)
+    if(length(ctstanmodel$statesmooths) && is.list(juliafit$model_spec) &&
+        !is.null(juliafit$model_spec$penalty))
+      juliafit$modelbase$statesmooths <- .ctStateSmoothKeepLambda(
+        ctstanmodel$statesmooths, juliafit$model_spec$penalty)
     # `$data`/`$standata` mean the same thing on both backends: `$standata` is
     # the prepared data with the 99999 missing-value sentinel intact, `$data`
     # is the same thing with that sentinel replaced by `NA` (see

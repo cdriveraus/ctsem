@@ -253,15 +253,17 @@ only a single step of exponential integration is used. When \code{maxtimestep} i
 the integration is nested within an Euler like loop.
 Smaller values may offer greater accuracy, but are slower and not always necessary. Given the exponential integration,
 linear model elements are fit exactly with only a single step.
-With \code{backend='julia'}, \code{nsubsteps = 'auto'} instead measures how
-nonlinear each observation interval is, at the starting values and again at
-the optimum, and adds integration steps only to the intervals that need
-them. \code{substeptol} (default 0.01) is the largest acceptable
-linearisation error, as a fraction of the predicted state standard
-deviation, and \code{maxsubsteps} (default 64) is the most steps for one
-interval. \code{maxtimestep} still limits the step size. The steps chosen
-are reported in \code{fit$substeps}. When sampling, they are chosen at the
-optimised fit that starts the sampler, and kept for the chains.
+With \code{backend='julia'}, \code{nsubsteps = 'auto'}, the default, instead
+measures how nonlinear each observation interval is and adds integration
+steps only to the intervals that need them, for models whose dynamics
+depend on the state. Near the optimum the steps are refined until
+finer steps no longer move the estimates by more than \code{substeptol}
+standard errors (default 0.5). \code{maxsubsteps} (default 64) is the most
+steps for one interval, and \code{maxtimestep} still limits the step size.
+The steps chosen, and how far the last refinement moved the estimates, are
+reported in \code{fit$substeps}. When
+sampling, they are chosen at the optimised fit that starts the sampler, and
+kept for the chains.
 \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 free of the filter's approximations, and needs a small \code{maxtimestep}. See also

@@ -340,6 +340,33 @@ function _placed_mv(A::AbstractMatrix{Float64}, x::AbstractVector{Float64})
     return y
 end
 
+"""
+    _placed_block_dir!(dir, spec, Ls, units, U, b, w; add = false)
+
+Block `b` of unit `U`, a vector `w` over the whole block, as a direction on the
+raw parameters: the level's root applied to the level's coordinates, and
+`sigma` at each missing TI value a subject block holds after them
+(`CTSEMMemberLayout`).
+"""
+function _placed_block_dir!(dir::AbstractVector{Float64}, spec, Ls, units, U::Int, b::Int,
+    w::AbstractVector{Float64}; add::Bool=false)
+    block = units.blocks[U][b]
+    L = Ls[block.level]
+    nl = size(L, 2)
+    _placed_scatter!(dir, spec, block.level,
+        _placed_mv(L, length(w) == nl ? w : w[1:nl]); add=add)
+    tib = _laplace_ti_block(units, U, block)
+    if tib !== nothing
+        lay = tib[2]
+        length(w) == nl + _laplace_nti(lay) || throw(DimensionMismatch(
+            "a subject block's vector holds its level's coordinates and its missing TI values"))
+        @inbounds for t in 1:_laplace_nti(lay)
+            dir[lay.ti_pos[t]] += lay.ti_sigma[t] * w[nl + t]
+        end
+    end
+    return dir
+end
+
 """A leaf's vector over its rule's coordinates, `at` their places in the block,
 as one over the whole block, zero elsewhere: a rule over the coordinates a
 unit's data reach (`_laplace_block_columns`) leaves the others at the prior,
@@ -705,8 +732,8 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
             chunk = picked[first_:min(first_ + _CTSEM_JET_WIDTH - 1, length(picked))]
             D = zeros(npar, length(chunk))
             for (col, r) in enumerate(chunk)
-                _placed_scatter!(dir, spec, l, _placed_mv(L, _placed_level(
-                    sqrt(abs(E.values[r])) .* E.vectors[:, r], at, block.size)))
+                _placed_block_dir!(dir, spec, Ls, units, U, b, _placed_level(
+                    sqrt(abs(E.values[r])) .* E.vectors[:, r], at, block.size))
                 D[:, col] .= dir
             end
             pass = _laplace_unit_jet_gradient(laplace, U, theta, Ls, u, members, D,
@@ -739,11 +766,11 @@ function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplac
     # H along L v and along L Mbar's columns, from seeded sweeps at the mode.
     ndir = 1 + k
     Dm = zeros(npar, ndir)
-    _placed_scatter!(dir, spec, l, _placed_mv(L, _placed_level(v, at, block.size)))
+    _placed_block_dir!(dir, spec, Ls, units, U, b, _placed_level(v, at, block.size))
     Dm[:, 1] .= dir
     for q in 1:k
-        _placed_scatter!(dir, spec, l, _placed_mv(L, _placed_level(Mbar[:, q], at,
-            block.size)))
+        _placed_block_dir!(dir, spec, Ls, units, U, b, _placed_level(Mbar[:, q], at,
+            block.size))
         Dm[:, 1 + q] .= dir
     end
     HD = _placed_sweep!(g, have_g, laplace, U, theta, Ls, u, members, Dm, mode)
@@ -1211,9 +1238,8 @@ function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::In
     end
     dir = zeros(npar)
     leafdir! = function (dirv, cb, y)
-        _placed_scatter!(dirv, spec, l0, _placed_mv(Ls[l0], y))
-        _placed_scatter!(dirv, spec, blocks[cb].level,
-            _placed_mv(Ls[blocks[cb].level], _placed_mv(Ec[cb], y)); add=true)
+        _placed_block_dir!(dirv, spec, Ls, units, U, r0, y)
+        _placed_block_dir!(dirv, spec, Ls, units, U, cb, _placed_mv(Ec[cb], y); add=true)
         return dirv
     end
     # Per leaf: the jets along E q_r for its members, at the joint mode.
@@ -1267,9 +1293,8 @@ function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::In
         # Along J v, and along J W e_q for the root's and this leaf's columns.
         qcols = vcat(collect(cols0), collect(ccols))
         Dm = zeros(npar, 1 + length(qcols))
-        _placed_scatter!(dir, spec, l0, _placed_mv(Ls[l0], v[cols0]))
-        _placed_scatter!(dir, spec, blocks[cb].level,
-            _placed_mv(Ls[blocks[cb].level], v[ccols]); add=true)
+        _placed_block_dir!(dir, spec, Ls, units, U, r0, v[cols0])
+        _placed_block_dir!(dir, spec, Ls, units, U, cb, v[ccols]; add=true)
         Dm[:, 1] .= dir
         for (i, q) in enumerate(qcols)
             # E' e_q: the root's own coordinate, or this leaf's row of Ec.

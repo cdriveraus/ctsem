@@ -65,7 +65,10 @@ choice with its response time, in any mix, set for each variable with
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time and bias |
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
-3. See the vignettes on
+3. Dynamics that depend on the state are integrated with extra steps between
+observations, added until more steps no longer change the estimates.
+`nlcontrol = list(nsubsteps = 1)` takes one step per interval, as before. See
+the vignettes on
 [measurement models](https://cdriveraus.github.io/ctsem/articles/measurement-models.html),
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
 and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html).
@@ -77,6 +80,9 @@ with the drift as a latent process, constant or changing over the session.
 
 - Smooth effects of time independent covariates:
   `TIpredNames = ~ s(age) + sex`.
+- A missing value of a time independent covariate can be integrated with the
+  subject's random effects, for when whether it is missing may depend on the
+  subject's data: `optimcontrol = list(tipredMissing = 'integrate')`.
 - Subject weights, for population estimates from a sample that does not
   represent the population: `ctFit(..., weights = w)`. See the
   [sampling weights vignette](https://cdriveraus.github.io/ctsem/articles/sampling-weights.html).
@@ -159,6 +165,10 @@ values, and of persons with chosen values of a time independent predictor, as
   estimate near zero does not show a covariance near zero with three or more
   variables. Read covariances and correlations from the reported matrices, not
   from the parameters.
+- `s()` in a cell is a smooth function of a latent state or time dependent
+  predictor, with its smoothness estimated from the data. For example
+  `CINT = 's(eta1)'` beside a linear drift lets a process change at a rate that
+  depends on its level in any smooth way.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage

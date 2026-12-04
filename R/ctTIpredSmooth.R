@@ -297,7 +297,7 @@
       rows[[length(rows) + 1L]] <- data.frame(term = paste0("s(", s$covariate, ")"),
         covariate = s$covariate, parameter = parameter, param = label,
         m = sum(take), lambda = if (is.null(start)) .ctTIsmoothLambdaStart else
-          as.numeric(start), stringsAsFactors = FALSE)
+          as.numeric(start), kind = "ti", stringsAsFactors = FALSE)
       rows[[length(rows)]]$index <- list(as.integer(ti_effects$coefficient[take]))
       rows[[length(rows)]]$predictors <- list(as.integer(ti_effects$predictor[take]))
       line <- predictor %in% s$linear & as.integer(ti_effects$parameter) == parameter
@@ -309,6 +309,28 @@
   out <- do.call(rbind, rows)
   out$group <- seq_len(nrow(out))
   out
+}
+
+# Every penalty row of a specification: the TI smooths' and the s() terms'
+# (R/ctStateSmooth.R), `group` numbering them. NULL without either.
+.ctSmoothPenalty <- function(model, ti_effects, table) {
+  rows <- list(.ctTIsmoothPenalty(model, ti_effects, table),
+    .ctStateSmoothPenalty(model, table))
+  rows <- rows[!vapply(rows, is.null, logical(1))]
+  if (!length(rows)) return(NULL)
+  rows <- lapply(rows, function(r) {
+    r$group <- NULL
+    r
+  })
+  out <- do.call(rbind, rows)
+  out$group <- seq_len(nrow(out))
+  out
+}
+
+# Which smooth each penalty row is: 'ti' or 'state'; a penalty from before
+# s() terms has TI smooths alone.
+.ctSmoothKind <- function(penalty) {
+  if (is.null(penalty$kind)) rep("ti", nrow(penalty)) else as.character(penalty$kind)
 }
 
 # The engine's penalty vectors from the table: one entry per coefficient.
@@ -547,42 +569,65 @@
       length(penalty$index[[g]]) - penalty$lambda[g] *
         sum(diag(V)[penalty$index[[g]]]), numeric(1))
   }
-  data.frame(term = penalty$term, param = penalty$param, k = penalty$m + 2L,
-    lambda = penalty$lambda, sd = 1 / sqrt(penalty$lambda),
-    edf = if (is.null(edf)) NA_real_ else edf + 1, stringsAsFactors = FALSE)
+  # A TI smooth's line is a coefficient of its own, unpenalised; an s() term
+  # has none.
+  ti <- .ctSmoothKind(penalty) %in% "ti"
+  data.frame(term = penalty$term, param = penalty$param,
+    k = penalty$m + ifelse(ti, 2L, 0L), lambda = penalty$lambda,
+    sd = 1 / sqrt(penalty$lambda),
+    edf = if (is.null(edf)) NA_real_ else edf + ifelse(ti, 1, 0),
+    stringsAsFactors = FALSE)
 }
 
 # The summary's table of smooth terms: per term and target, the effective
 # degrees of freedom (the line included), the penalised coefficients' sd, and
-# an approximate test of the whole term, Wood's (2013): the coefficients'
-# Wald statistic on the leading `round(edf)` directions of their posterior
-# covariance, against a chi-square on as many. The covariance is the fit's,
-# inverse of the penalised curvature. NULL without smooths.
+# for a TI smooth an approximate test of the whole term, Wood's (2013): the
+# Wald statistic of the curve's values at the persons' covariate values, on
+# the leading `round(edf)` directions of their covariance, against a
+# chi-square on as many. The coefficients' covariance is the fit's, inverse of
+# the penalised curvature. An s() term in a cell gets no test: its curve is
+# informed through the dynamics, weakly and only where the states spend time,
+# so the directions the statistic keeps are its tails, left to the penalty. A
+# cubic drift the data supported by 6.3 nats over a line (likelihood ratio p
+# about 0.004) read p = 0.14 on the curve's values at the filtered states, and
+# 0.99 on its coefficients. NULL without smooths.
 .ctTIsmoothSummary <- function(object) {
-  penalty <- .ctBackendSpec(object)$penalty
+  spec <- .ctBackendSpec(object)
+  penalty <- spec$penalty
   if (is.null(penalty) || !nrow(penalty)) return(NULL)
   report <- .ctTIsmoothReport(penalty)
   raw <- as.numeric(.ctFitRawEstimate(object))
   hessian <- object$uncertainty$hessian
   V <- if (!is.null(hessian)) tryCatch(solve(-(hessian + t(hessian)) / 2),
     error = function(e) NULL)
+  kind <- .ctSmoothKind(penalty)
   test <- t(vapply(seq_len(nrow(penalty)), function(g) {
+    none <- c(NA_real_, NA_real_, NA_real_)
+    if (is.null(V) || !kind[g] %in% "ti" || !is.finite(report$edf[g])) return(none)
     j <- c(penalty$linear[g], penalty$index[[g]])
-    j <- j[!is.na(j)]
-    if (is.null(V) || !is.finite(report$edf[g])) return(c(NA_real_, NA_real_, NA_real_))
-    eig <- eigen((V[j, j] + t(V[j, j])) / 2, symmetric = TRUE)
-    r <- max(1L, min(length(j), round(report$edf[g])))
-    projected <- crossprod(eig$vectors[, seq_len(r), drop = FALSE], raw[j])
-    statistic <- sum(projected^2 / pmax(eig$values[seq_len(r)], .Machine$double.eps))
+    k <- c(penalty$linearpredictor[g], penalty$predictors[[g]])
+    keep <- !is.na(j) & !is.na(k)
+    if (!any(keep)) return(none)
+    j <- j[keep]
+    X <- as.matrix(spec$tipred_data)[, k[keep], drop = FALSE]
+    # The values' covariance X V X' has the eigenvalues of R V R', X = QR.
+    q <- qr(X)
+    R <- qr.R(q)[, order(q$pivot), drop = FALSE]
+    W <- R %*% V[j, j] %*% t(R)
+    eig <- eigen((W + t(W)) / 2, symmetric = TRUE)
+    r <- max(1L, min(nrow(R), round(report$edf[g])))
+    projected <- crossprod(eig$vectors[, seq_len(r), drop = FALSE], R %*% raw[j])
+    statistic <- sum(projected^2 / pmax(eig$values[seq_len(r)],
+      .Machine$double.eps * eig$values[1L]))
     c(statistic, r, stats::pchisq(statistic, r, lower.tail = FALSE))
   }, numeric(3)))
   # How much of the target's variance over persons the term accounts for, on
   # the raw scale: the spread of its values at the persons' covariate values,
   # against that plus the random effects' variance at every level.
-  spec <- .ctBackendSpec(object)
   popcov <- tryCatch(.ctBackendRawPopCov(object, matrix(raw, nrow = 1L)),
     error = function(e) NULL)
   share <- vapply(seq_len(nrow(penalty)), function(g) {
+    if (!kind[g] %in% "ti") return(NA_real_)
     j <- c(penalty$linear[g], penalty$index[[g]])
     k <- c(penalty$linearpredictor[g], penalty$predictors[[g]])
     keep <- !is.na(j) & !is.na(k)
@@ -597,7 +642,8 @@
   }, numeric(1))
   out <- data.frame(edf = report$edf, sd = report$sd, share = share,
     chisq = test[, 1L], df = test[, 2L], p = test[, 3L])
-  rownames(out) <- paste0(report$term, " on ", report$param)
+  rownames(out) <- paste0(report$term, ifelse(kind %in% "ti", " on ", " in "),
+    report$param)
   out
 }
 
