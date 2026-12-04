@@ -1125,8 +1125,8 @@
     if(identical(nlcontrol$nsubsteps, 'auto') && !backend[1L] %in% 'julia')
       stop("nlcontrol$nsubsteps = 'auto' requires backend = 'julia'")
   }
-  # The julia backend chooses substeps for any model whose dynamics read the
-  # state (`.ctJuliaDynamicsReadState()`); other models take none.
+  # The julia backend chooses substeps for any model whose dynamics are nonlinear in the
+  # state (`.ctJuliaDynamicsNonlinear()`); other models take none.
   if(is.null(nlcontrol$nsubsteps) && identical(backend[1L], 'julia')) nlcontrol$nsubsteps <- 'auto'
   if(is.null(nlcontrol$substeptol)) nlcontrol$substeptol = 0.5
   if(is.null(nlcontrol$maxsubsteps)) nlcontrol$maxsubsteps = 64

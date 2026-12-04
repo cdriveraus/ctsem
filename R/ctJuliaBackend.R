@@ -4644,9 +4644,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_imputed = ti_imputed,
     priors = prior_spec,
     max_timestep = max_timestep,
-    # Dynamics that read no state are integrated exactly by one step an
-    # interval, so they have no mesh to choose.
-    substeps = if (.ctJuliaDynamicsReadState(parameter_table)) substeps,
+    # Linear dynamics are integrated exactly by one step an interval, so they
+    # have no mesh to choose.
+    substeps = if (.ctJuliaDynamicsNonlinear(parameter_table)) substeps,
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5766,11 +5766,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # or a mesh -- one substep count per row of the data -- as an integer vector.
 # `.ctJuliaVector` keeps a one-row mesh a vector rather than the scalar
 # JuliaConnectoR would make of it.
-# Whether any cell of the prediction -- DRIFT, CINT, DIFFUSION, JAx, or a PARS
-# cell they read -- reads a latent state, directly or through the cells it
-# reads (`predicttransform`): the models whose prediction a substep changes.
-.ctJuliaDynamicsReadState <- function(table) {
-  any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform), ""),
+# Whether the dynamics are nonlinear in the state: whether a cell of the
+# drift's Jacobian (JAx) reads a state (`predicttransform`). Only then does a
+# substep change the prediction. A cell that reads a state linearly -- an
+# intercept the augmented route carries as a state -- leaves the Jacobian
+# constant: there one step an interval is exact, and a per-row mesh would only
+# change the objective's type from the one the package image compiled.
+.ctJuliaDynamicsNonlinear <- function(table) {
+  jax <- as.character(table$matrix) %in% "JAx"
+  any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform[jax]), ""),
     fixed = TRUE))
 }
 
