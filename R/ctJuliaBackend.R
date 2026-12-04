@@ -4458,9 +4458,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # later by `.ctJuliaAutoSubsteps` at the starting values and replaces
   # `max_timestep` on the spec, so every objective built from the spec -- the
   # fit, prediction, the state-explicit target -- integrates the same way.
-  # `floor` is the maxtimestep rule the mesh never goes below.
+  # `floor` is the maxtimestep rule the mesh never goes below. `target` is the
+  # most the mesh's integration error may move the estimates, in standard
+  # errors (`nlcontrol$substeptol`), and `tol` the per-row indicator's
+  # tolerance, searched for one that meets it (`.ctJuliaSubstepsToTarget()`).
   substeps <- if (identical(model$nlcontrol$nsubsteps, "auto")) list(
-    tol = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.01))[1L],
+    tol = .ctSubstepStartTol,
+    target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
     max = as.integer(.ctJuliaOr(model$nlcontrol$maxsubsteps, 64L))[1L],
     floor = max_timestep) else NULL
   # The state-explicit path's step between substeps; see `_ctsem_transition`.
@@ -5776,6 +5780,127 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   list(spec = spec, summary = summary)
 }
 
+# The automatic mesh is judged by what its integration error does to the
+# estimates, in standard errors (`nlcontrol$substeptol`, `spec$substeps$target`),
+# not by the per-row indicator alone. The indicator's tolerance (`tol`), a
+# bound on each row's linearisation error over its state's predicted sd, sets
+# how the substeps are spread over the intervals, and is searched for the
+# loosest one whose mesh meets the target. A fixed indicator tolerance cannot
+# meet a fixed target: the bias a systematic per-row error puts on an
+# estimate, in standard errors, grows with the square root of the rows. On a
+# cubic drift with 150 subjects x 30 rows, 0.01 (the default until
+# 2026-12-04) left 1.5-3.1 se of bias, where it gave 0.2 on 840 intervals
+# (review/SMOOTH-of-a-state-cost-2026-12-04.md).
+.ctSubstepStartTol <- 0.01
+# The first stage, on the mesh chosen at the start, stops where L-BFGS
+# predicts less than this to gain (a tenth of a standard error, as a stage
+# whose caller changes the objective next is held to), and the mesh is chosen
+# there: near the optimum, where the start's mesh is chosen for dynamics the
+# fit leaves.
+.ctSubstepRoughGap <- 0.005
+
+# How far the integration error of `spec`'s mesh moves the estimate, in
+# standard errors at `values`: the gradient on the mesh against the gradient
+# on the mesh with every interval's count doubled, twice their difference
+# taken as the mesh's error (first order in the step, which the measured
+# errors on a cubic drift fell no faster than), carried through the inverse of
+# `hessian`'s trusted information (`.ctBackendInformationSplit()`), and each
+# parameter's move over its standard error, the largest. NA where either
+# gradient is not finite or the curvature trusts no direction.
+.ctJuliaSubstepShift <- function(spec, values, hessian, cores = NA_integer_) {
+  if (!is.integer(spec$max_timestep)) return(NA_real_)
+  values <- as.numeric(values)
+  gradient <- function(s) {
+    model <- structure(s, class = c("ctJuliaModel", "ctFitModel"))
+    out <- try(.ctJuliaEvaluate(model, values, gradient = TRUE, cores = cores),
+      silent = TRUE)
+    if (inherits(out, "try-error")) return(NULL)
+    g <- as.numeric(unlist(out$gradient))
+    if (length(g) == length(values) && all(is.finite(g))) g
+  }
+  doubled <- spec
+  doubled$max_timestep <- 2L * spec$max_timestep
+  coarse <- gradient(spec)
+  fine <- gradient(doubled)
+  # The doubled mesh is read once; its objective is not kept.
+  .ctJuliaForgetObjective(structure(doubled, class = c("ctJuliaModel", "ctFitModel")))
+  if (is.null(coarse) || is.null(fine)) return(NA_real_)
+  split <- .ctBackendInformationSplit(hessian)
+  if (is.null(split) || !any(split$trusted)) return(NA_real_)
+  Q <- split$vectors[, split$trusted, drop = FALSE]
+  V <- Q %*% (t(Q) / split$values[split$trusted])
+  move <- as.numeric(V %*% (2 * (fine - coarse)))
+  se <- sqrt(pmax(diag(V), 0))
+  use <- se > 0
+  if (!any(use)) return(NA_real_)
+  max(abs(move[use]) / se[use])
+}
+
+# A curvature at `values` for `.ctJuliaSubstepShift()` where the fit holds
+# none: the Krylov model (`ctsem_krylov_hessian`, the scores' curvature
+# corrected by Hessian-vector products, a sixth of the exact Hessian's cost at
+# most), else the exact Hessian. It only sets the scale the mesh's error is
+# read on, so the model's accuracy is enough.
+.ctJuliaSubstepCurvature <- function(spec, values, cores = NA_integer_) {
+  npar <- length(values)
+  model <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  krylov <- try(.ctBackendWithMaxChunks(cores, .ctJuliaGet(.ctJuliaCall(
+    "ContinuousTimeSEM.ctsem_krylov_hessian", .ctJuliaObjective(model),
+    .ctJuliaNumericVector(values)))), silent = TRUE)
+  if (!inherits(krylov, "try-error")) {
+    krylov <- as.matrix(krylov)
+    if (identical(dim(krylov), c(npar, npar)) && all(is.finite(krylov)) &&
+        any(krylov != 0)) return((krylov + t(krylov)) / 2)
+  }
+  exact <- try(.ctBackendWithMaxChunks(cores,
+    .ctBackendHessianColumns(spec, values, seq_len(npar))), silent = TRUE)
+  if (inherits(exact, "try-error")) return(NULL)
+  (exact + t(exact)) / 2
+}
+
+# The mesh at `values` whose integration error moves the estimate by at most
+# `spec$substeps$target` standard errors on `hessian`: the loosest indicator
+# tolerance found to meet it, searched from the spec's own. A mesh's error is
+# close to proportional to the tolerance, so each round aims at 0.7 of the
+# target, moving the tolerance at most tenfold, within 1e-4 and 0.1; it stops
+# once a mesh is within the target and not under a quarter of it, or the
+# tolerance can move no further, at four rounds at most. A round costs a
+# measurement of the mesh and three gradients' worth. The summary carries the
+# tolerance found (`tol`) and the shift its mesh measured (`shift`); where no
+# mesh met the target, the finest measured is returned with its shift.
+.ctJuliaSubstepsToTarget <- function(spec, values, hessian, cores = NA_integer_) {
+  target <- as.numeric(spec$substeps$target)
+  tol <- as.numeric(spec$substeps$tol)
+  best <- NULL
+  chosen <- NULL
+  tried <- list()
+  for (round in seq_len(4L)) {
+    spec$substeps$tol <- tol
+    chosen <- .ctJuliaAutoSubsteps(spec, values, cores = cores)
+    if (!isTRUE(chosen$summary$finite)) break
+    tried[[round]] <- chosen$spec
+    shift <- .ctJuliaSubstepShift(chosen$spec, values, hessian, cores = cores)
+    chosen$summary$shift <- shift
+    chosen$summary$target <- target
+    if (!is.finite(shift)) break
+    within <- shift <= target
+    if (within && (is.null(best) || tol > best$summary$tol)) best <- chosen
+    step <- min(10, max(0.1, 0.7 * target / max(shift, 1e-12)))
+    next_tol <- min(0.1, max(1e-4, tol * step))
+    if (within && (shift >= target / 4 || next_tol <= tol)) break
+    if (!within && next_tol >= tol) break
+    if (!is.null(best) && next_tol > tol && round > 1L &&
+        tol < best$summary$tol) break
+    tol <- next_tol
+  }
+  out <- if (!is.null(best)) best else chosen
+  # The meshes tried and not kept are not kept in the engine either.
+  for (s in tried) if (!identical(s$max_timestep, out$spec$max_timestep))
+    .ctJuliaForgetObjective(structure(s, class = c("ctJuliaModel", "ctFitModel")))
+  out$spec$substeps$tol <- out$summary$tol
+  out
+}
+
 # Each row's count of steps for the iterated measurement update, learnt at
 # `values` (`ctsem_relin_plan`, kalman_filters.jl) and held on the spec, so
 # that every objective built from it takes them: frozen within a fit, as the
@@ -5865,7 +5990,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 
 .ctJuliaSubstepMessage <- function(s) {
   if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
-  paste0("Substeps: ", s$refined, " of ", s$intervals, " intervals refined, max ", s$max_substeps,
+  shift <- as.numeric(.ctJuliaOr(s$shift, NA_real_))[1L]
+  target <- as.numeric(.ctJuliaOr(s$target, NA_real_))[1L]
+  bias <- if (is.finite(shift)) paste0("; integration error moves the estimates by up to ",
+    signif(shift, 2), " standard errors",
+    if (is.finite(target) && shift > target) paste0(", more than substeptol = ",
+      target, " (raise maxsubsteps)"))
+  paste0("Substeps: ", s$refined, " of ", s$intervals, " intervals refined, max ",
+    s$max_substeps, bias,
     if (isTRUE(s$refit)) "; refit after the mesh moved at the optimum." else ".")
 }
 
@@ -7448,11 +7580,18 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       }
     }
   }
-  # Automatic substeps: choose the mesh at the starting values, fit, choose
-  # it again at the optimum, and refit once from there if it moved. Frozen
-  # within each fit so the objective stays smooth; see substep_mesh.jl. The
-  # state-explicit target has one innovation per substep, so its objective
-  # and start vector are rebuilt whenever the mesh changes.
+  # Automatic substeps: a mesh chosen at the starting values, to start on.
+  # Frozen within each stage so the objective stays smooth; see
+  # substep_mesh.jl. Where the fit's objective is the filter's, a first stage
+  # on it goes to near its optimum, the mesh is chosen there for its target
+  # (`.ctJuliaSubstepsToTarget()`), and the fit goes on from there with the
+  # curvature that stage learnt; the mesh is checked once more at the
+  # estimate (`targeted`, below). Chosen at the start alone, the mesh was
+  # chosen for dynamics the fit then left. Otherwise -- the state-explicit
+  # target, which has one innovation per substep, so its objective and start
+  # vector are rebuilt whenever the mesh changes, or a resume holding a
+  # Hessian -- the mesh is chosen again at the optimum and the fit redone
+  # once from there if it moved.
   substeps <- NULL
   remesh <- function(values) {
     chosen <- .ctJuliaAutoSubsteps(model_spec, values, cores = cores)
@@ -7513,64 +7652,110 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # curvature as L-BFGS's first metric.
   handed <- if (is.null(jointobjective) && inherits(inits, "ctFit") &&
     .ctFitIsJulia(inits)) .ctJuliaInverseFromFit(inits, model_spec, npar, start)
-  result <- keepknown(.ctJuliaOptimise(model_spec, start,
-    optimcontrol = startcontrol, gradient = gradient, cores = cores,
-    verbose = verbose, callback = optimcontrol$callback,
-    objective = jointobjective, checkpoint = checkpoint,
-    hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
-    walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
-    coldstart = coldstart, resume = resume, inverse = handed))
-  optimum <- as.numeric(result$minimizer)[seq_len(npar)]
   # Its modes and Hessian were the first run's; later runs start from their
   # own (`laplace_known`), and form their own.
-  if (!is.null(checkpoint)) {
-    checkpoint$resume <- NULL
-    checkpoint$hessian <- checkpoint$hessian_at <- checkpoint$hessian_id <- NULL
-    checkpoint$settled <- NULL
-  }
-  moved <- FALSE
-  if (!is.null(substeps) && isTRUE(substeps$finite)) {
-    before <- model_spec$max_timestep
-    substeps <- remesh(optimum)
-    if (!identical(model_spec$max_timestep, before)) {
-      substeps$refit <- TRUE
-      moved <- TRUE
+  forgetcheckpoint <- function() {
+    if (!is.null(checkpoint)) {
+      checkpoint$resume <<- NULL
+      checkpoint$hessian <<- checkpoint$hessian_at <<- checkpoint$hessian_id <<- NULL
+      checkpoint$settled <<- NULL
     }
   }
-  if (replan && length(model_spec$relinsteps)) {
-    before <- model_spec$relinsteps
-    model_spec <- .ctJuliaRelinPlan(model_spec, optimum, cores = cores)
-    moved <- moved || !identical(model_spec$relinsteps, before)
-  }
-  # A reduced-rank level's triangle led by effects that barely vary there is
-  # written again with the effects that vary most leading, from the optimum
-  # (R/ctLoadingAnchors.R): the same covariance, so the refit starts where the
-  # optimum is under maximum likelihood and beside it under priors, whose mode
-  # in the loadings moves with how they are written.
+  targeted <- !is.null(substeps) && isTRUE(substeps$finite) &&
+    is.null(jointobjective) && is.null(checkpoint$hessian)
   reanchored <- FALSE
-  if (is.null(jointobjective)) {
-    anchored <- .ctLoadingAnchorsChoose(model_spec, optimum)
+  if (targeted) {
+    # The first stage, L-BFGS to near the optimum on the start's mesh, with
+    # no finish: its Hessian would be for a mesh about to change. Its pairs
+    # stay on the objective for the stage that goes on from it.
+    .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
+    rough <- keepknown(.ctJuliaOptimise(model_spec, start,
+      optimcontrol = utils::modifyList(startcontrol, list(newton = FALSE,
+        overshoot = "off", certify = FALSE, innergaptol = .ctSubstepRoughGap)),
+      gradient = gradient, cores = cores, verbose = verbose,
+      callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
+      coldstart = coldstart, resume = resume, inverse = handed,
+      progress_label = "before choosing substeps"))
+    forgetcheckpoint()
+    point <- as.numeric(rough$minimizer)[seq_len(npar)]
+    before <- model_spec
+    chosen <- .ctJuliaSubstepsToTarget(model_spec, point,
+      .ctJuliaSubstepCurvature(model_spec, point, cores), cores)
+    model_spec <- chosen$spec
+    substeps <- chosen$summary
+    if (replan && length(model_spec$relinsteps))
+      model_spec <- .ctJuliaRelinPlan(model_spec, point, cores = cores)
+    # Rewritten loadings (below) are other coordinates, so no curvature goes
+    # with them.
+    anchored <- .ctLoadingAnchorsChoose(model_spec, point)
     if (!is.null(anchored)) {
       model_spec <- anchored$spec
-      optimum <- anchored$values[seq_len(npar)]
-      moved <- reanchored <- TRUE
+      point <- anchored$values[seq_len(npar)]
+      reanchored <- TRUE
+    } else {
+      # The new mesh's objective is the first stage's integrated more finely,
+      # so what that stage learnt is its curvature too.
+      .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
+        heldobjective(model_spec), heldobjective(before))
     }
-  }
-  if (moved) {
-    restart <- if (is.null(jointobjective)) optimum else c(optimum, numeric(nstate))
-    first <- result
-    # From the earlier mesh's or plan's optimum, so without the early phases,
-    # which are for a stage that starts away from one.
-    result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(
-      model_spec, restart,
+    result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec, point,
       optimcontrol = utils::modifyList(optimcontrol,
         list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
-      cores = cores,
+      cores = cores, verbose = verbose, callback = optimcontrol$callback,
+      checkpoint = checkpoint, walked = if (walkfirst) "dear" else FALSE,
+      pairs = TRUE, resumed = TRUE, coldstart = coldstart), rough))
+  } else {
+    result <- keepknown(.ctJuliaOptimise(model_spec, start,
+      optimcontrol = startcontrol, gradient = gradient, cores = cores,
       verbose = verbose, callback = optimcontrol$callback,
       objective = jointobjective, checkpoint = checkpoint,
-      walked = if (walkfirst) "dear" else FALSE, pairs = smoothing), first))
+      hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
+      walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
+      coldstart = coldstart, resume = resume, inverse = handed))
+    optimum <- as.numeric(result$minimizer)[seq_len(npar)]
+    forgetcheckpoint()
+    moved <- FALSE
+    if (!is.null(substeps) && isTRUE(substeps$finite)) {
+      before <- model_spec$max_timestep
+      substeps <- remesh(optimum)
+      if (!identical(model_spec$max_timestep, before)) {
+        substeps$refit <- TRUE
+        moved <- TRUE
+      }
+    }
+    if (replan && length(model_spec$relinsteps)) {
+      before <- model_spec$relinsteps
+      model_spec <- .ctJuliaRelinPlan(model_spec, optimum, cores = cores)
+      moved <- moved || !identical(model_spec$relinsteps, before)
+    }
+    # A reduced-rank level's triangle led by effects that barely vary there is
+    # written again with the effects that vary most leading, from the optimum
+    # (R/ctLoadingAnchors.R): the same covariance, so the refit starts where the
+    # optimum is under maximum likelihood and beside it under priors, whose mode
+    # in the loadings moves with how they are written.
+    if (is.null(jointobjective)) {
+      anchored <- .ctLoadingAnchorsChoose(model_spec, optimum)
+      if (!is.null(anchored)) {
+        model_spec <- anchored$spec
+        optimum <- anchored$values[seq_len(npar)]
+        moved <- reanchored <- TRUE
+      }
+    }
+    if (moved) {
+      restart <- if (is.null(jointobjective)) optimum else c(optimum, numeric(nstate))
+      first <- result
+      # From the earlier mesh's or plan's optimum, so without the early phases,
+      # which are for a stage that starts away from one.
+      result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(
+        model_spec, restart,
+        optimcontrol = utils::modifyList(optimcontrol,
+          list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
+        cores = cores,
+        verbose = verbose, callback = optimcontrol$callback,
+        objective = jointobjective, checkpoint = checkpoint,
+        walked = if (walkfirst) "dear" else FALSE, pairs = smoothing), first))
+    }
   }
-  if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # What the curvature says about the point the optimiser stopped at, and a
   # corrected one when it says the optimum is materially further on. Here
   # rather than after the fit is built, because everything below this line is
@@ -7593,6 +7778,51 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     correction <- correct(result)
     result <- correction$result
   }
+  # The mesh checked at the estimate, on the certification's Hessian where
+  # there is one, else a model of the curvature there: where its integration
+  # error moves the estimates by more than the target, or the measurement
+  # update's plan has moved, both are chosen again there and the fit goes on
+  # from there on that Hessian, which its finish keeps where the estimate
+  # moves less than `hessianreuse`. Two rounds at most, and a last check.
+  if (targeted) {
+    for (round in seq_len(3L)) {
+      theta <- as.numeric(result$minimizer)[seq_len(npar)]
+      exact <- if (!is.null(correction)) correction$hessian
+      curvature <- if (!is.null(exact)) exact else
+        .ctJuliaSubstepCurvature(model_spec, theta, cores)
+      substeps$shift <- .ctJuliaSubstepShift(model_spec, theta, curvature, cores)
+      plan <- if (replan && length(model_spec$relinsteps))
+        .ctJuliaRelinPlan(model_spec, theta, cores = cores)$relinsteps else
+        model_spec$relinsteps
+      over <- is.finite(substeps$shift) && substeps$shift > substeps$target
+      if ((!over && identical(plan, model_spec$relinsteps)) || round == 3L) break
+      before <- model_spec
+      if (over) {
+        chosen <- .ctJuliaSubstepsToTarget(model_spec, theta, curvature, cores)
+        model_spec <- chosen$spec
+        substeps <- utils::modifyList(chosen$summary, list(refit = TRUE))
+      }
+      model_spec$relinsteps <- plan
+      if (identical(model_spec$max_timestep, before$max_timestep) &&
+          identical(model_spec$relinsteps, before$relinsteps)) break
+      .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
+        heldobjective(model_spec), heldobjective(before))
+      stage <- keepknown(.ctJuliaOptimise(model_spec, theta,
+        optimcontrol = utils::modifyList(optimcontrol,
+          list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
+        cores = cores, verbose = verbose, callback = optimcontrol$callback,
+        checkpoint = checkpoint, hessian = exact,
+        hessian_at = if (!is.null(exact)) theta,
+        walked = if (walkfirst) "dear" else FALSE, pairs = TRUE, resumed = TRUE,
+        probed = !is.null(exact), coldstart = coldstart))
+      result <- .ctJuliaAddRunCounts(stage, result)
+      if (certifying) {
+        correction <- correct(result)
+        result <- correction$result
+      }
+    }
+  }
+  if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # Random restarts, when asked for, only for a fit still not converged -- see
   # R/ctBackendRestarts.R for when they run and when they deliberately do not
   # (supplied inits or a set maxiter: the fit asked for). Not the prior retry
