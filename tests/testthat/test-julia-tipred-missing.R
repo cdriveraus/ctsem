@@ -369,6 +369,22 @@ test_that("a small julia fit actually samples a missing TI predictor value end t
   expect_gt(sd(draws), 0)
 })
 
+test_that("a profile of a sampled fit holds its missing TI predictor value at its imputed mean", {
+  # Missing TI predictor values are never optimised; the optimiser refuses
+  # them, so this profile runs only if the sampled cell is held.
+  skip_without_julia()
+  fit <- .tipred_missing_sampled()
+  cell <- fit$model_spec$ti_missing
+  held <- ctsem:::.ctJuliaTIMissingHeld(fit)
+  expect_null(held$model_spec$ti_missing)
+  expect_equal(held$model_spec$ti_imputed$mu, cell$mu)
+  expect_length(held$estimate$raw, length(fit$estimate$raw) - 1L)
+  prof <- suppressWarnings(suppressMessages(ctFitProfile(fit, parameters = 1L,
+    points = 2L, cores = 1)))
+  expect_s3_class(prof, "ctFitProfile")
+  expect_true(all(is.finite(prof$profile$loglik)))
+})
+
 test_that("closed form via ctFit(): posterior of an isolated missing predictor recovers its prior", {
   skip_without_julia()
   # No TI effect at all (the `group_effect` column is never set), so the
