@@ -58,10 +58,12 @@
       'of the panel: a bias in the average level that disappears inside the ',
       'observation cloud of ValueByTime is plain against it.'),
     ValueByTime = paste0(
-      'Shaded: where the model puts 50, 80 and 95% of its predictive mass, from ',
-      ndraws, ' draws. Points: the observed data, orange outside the 95% region. ',
-      'A systematic drift of the points off the regions means the trend is wrong; ',
-      'regions much wider or narrower than the scatter mean the variance is.'),
+      'Shaded: the central 50, 80 and 95% of the model\'s predictive ',
+      'distribution at each time, from ', ndraws, ' draws. Points: the observed ',
+      'data, orange outside the 95% interval. Lines: the observed mean (solid) ',
+      'and central 95% (dashed), smoothed over time as the shading is. A mean ',
+      'line away from the middle of the shading means the trend is wrong; ',
+      'dashed lines inside or outside the outer band mean the spread is.'),
     ValueByOccasion = paste0(
       'As the time panel, but against occasion number within subject rather ',
       'than elapsed time. Separates a misfit that follows measurement order ',
@@ -437,6 +439,141 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 }
 
 
+# Smoothed mean and quantiles of y given x, at each value of `grid`: the mean
+# by local linear regression, the quantiles as quantiles of the deviations from
+# that mean, both weighted by a normal kernel in x with sd `h`. Taken from the
+# deviations, a quantile follows a trend inside the kernel's window instead of
+# widening by it, which at the first and last occasions of a rising series is
+# most of the spread. `eff` is the kernel's effective number of points.
+.ctPostPredSmooth <- function(x, y, grid, h, probs){
+  ok <- is.finite(x) & is.finite(y)
+  x <- x[ok]; y <- y[ok]
+  ng <- length(grid)
+  m <- eff <- rep(NA_real_, ng)
+  q <- matrix(NA_real_, ng, length(probs))
+  if(length(x) < 2) return(list(mean = m, q = q, eff = rep(0, ng)))
+  for(i in seq_len(ng)){
+    d <- x - grid[i]
+    w <- stats::dnorm(d / h)
+    s0 <- sum(w); s1 <- sum(w * d); s2 <- sum(w * d^2)
+    t0 <- sum(w * y); t1 <- sum(w * d * y)
+    den <- s0 * s2 - s1^2
+    m[i] <- if(den > 1e-10 * s0 * s2) (s2 * t0 - s1 * t1) / den else t0 / s0
+    eff[i] <- s0^2 / sum(w^2)
+  }
+  r <- y - stats::approx(grid, m, xout = x, rule = 2)$y
+  o <- order(r); r <- r[o]; x <- x[o]
+  n <- length(r)
+  for(i in seq_len(ng)){
+    w <- stats::dnorm((x - grid[i]) / h)
+    cw <- (cumsum(w) - w / 2) / sum(w)
+    j <- findInterval(probs, cw)
+    q[i, ] <- m[i] + vapply(seq_along(probs), function(k){
+      jj <- j[k]
+      if(jj < 1L) return(r[1L])
+      if(jj >= n) return(r[n])
+      f <- (probs[k] - cw[jj]) / (cw[jj + 1L] - cw[jj])
+      if(!is.finite(f)) f <- 0
+      r[jj] + f * (r[jj + 1L] - r[jj])
+    }, numeric(1L))
+  }
+  list(mean = m, q = q, eff = eff)
+}
+
+# A panel against a design variable -- time, or occasion number: the model's
+# central predictive intervals at each value of it as shading, the observed
+# data as points, and the observed mean and central interval as lines. The
+# bivariate density regions of .ctPostPredDensity2d treat x as random, which
+# time is not: their regions narrow at the first and last occasions, where
+# there is less x around, and a comparison at a given time is what the panel
+# is read for. Both sides are smoothed on the same grid with the same kernel,
+# so a gap between the lines and the shading is the data's and not the
+# smoother's. The model's values are taken from the rows observed, as
+# MeanTrajectory's are.
+.ctPostPredBand <- function(obsx, obsy, modx, mody, xlab, ylab, title = '',
+  resolution = 100, maxobs = 4000, maxmod = 60000, trim = c(.005, .995),
+  probs = c(.5, .8, .95)){
+
+  if(1 == 99) x <- y <- lo <- hi <- band <- line <- Outside <- NULL
+
+  oi <- which(is.finite(obsx) & is.finite(obsy))
+  mi <- which(is.finite(modx) & is.finite(mody))
+  if(length(oi) < 2 || length(mi) < 10) return(NULL)
+  ox <- obsx[oi]; oy <- obsy[oi]; mx <- modx[mi]; my <- mody[mi]
+  xlim <- range(ox)
+  if(diff(xlim) <= 0) return(NULL)
+  if(length(mx) > maxmod){ i <- sample.int(length(mx), maxmod); mx <- mx[i]; my <- my[i] }
+
+  h <- try(MASS::bandwidth.nrd(ox) / 4, silent = TRUE)
+  if(inherits(h, 'try-error') || !is.finite(h) || h <= 0) h <- diff(xlim) / 20
+  grid <- seq(xlim[1], xlim[2], length.out = max(20L, min(as.integer(resolution), 200L)))
+
+  tails <- sort(unique(c((1 - probs) / 2, 1 - (1 - probs) / 2)))
+  ms <- .ctPostPredSmooth(mx, my, grid, h, tails)
+  os <- .ctPostPredSmooth(ox, oy, grid, h, tails)
+  outer <- max(probs)
+  lo <- function(p) match((1 - p) / 2, tails)
+  hi <- function(p) match(1 - (1 - p) / 2, tails)
+
+  labs_band <- paste0(round(probs * 100), '%')
+  bands <- rbindlist(lapply(seq_along(probs), function(k) data.table(x = grid,
+    lo = ms$q[, lo(probs[k])], hi = ms$q[, hi(probs[k])], band = labs_band[k])))
+  bands[, band := factor(band, levels = rev(labs_band))]
+
+  # The observed lines stop where the kernel holds too few observations for the
+  # statistic: a few for the mean, and enough for the outer quantiles to be
+  # more than the most extreme point.
+  outerlab <- paste0(round(outer * 100), '%')
+  obsl <- rbind(
+    data.table(x = grid, y = os$mean, line = 'Mean', part = 'mean',
+      enough = os$eff >= 5),
+    data.table(x = grid, y = os$q[, lo(outer)], line = outerlab, part = 'lo',
+      enough = os$eff >= 2 / (1 - outer)),
+    data.table(x = grid, y = os$q[, hi(outer)], line = outerlab, part = 'hi',
+      enough = os$eff >= 2 / (1 - outer)))
+  obsl <- obsl[enough == TRUE & is.finite(y)]
+
+  # Outside: beyond the model's outer interval at the observation's own x.
+  blo <- stats::approx(grid, ms$q[, lo(outer)], xout = ox, rule = 2)$y
+  bhi <- stats::approx(grid, ms$q[, hi(outer)], xout = ox, rule = 2)$y
+  outside <- oy < blo | oy > bhi
+  pcout <- round(100 * mean(outside), 1)
+  outerpc <- round(100 * outer, 1)
+  nominalpc <- round(100 * (1 - outer), 1)
+
+  ylim <- range(quantile(c(oy, my), trim, na.rm = TRUE), obsl$y)
+  nobs <- length(ox)
+  od <- data.table(x = ox, y = oy, Outside = outside)
+  if(nobs > maxobs) od <- od[sample.int(nobs, maxobs)]
+
+  fills <- grDevices::colorRampPalette(
+    c('#DCE7F1', .ctPostPredCols[['Model']]))(length(probs))
+
+  ggplot() +
+    geom_ribbon(data = bands, aes(x = x, ymin = lo, ymax = hi, fill = band)) +
+    scale_fill_manual(name = 'Model', values = fills,
+      breaks = rev(labs_band), guide = guide_legend(order = 1)) +
+    geom_point(data = od, aes(x = x, y = y, colour = Outside), size = .8, alpha = .7) +
+    scale_colour_manual(name = '', guide = 'none',
+      values = c('FALSE' = .ctPostPredCols[['Observed']], 'TRUE' = '#D95F02')) +
+    geom_line(data = obsl, aes(x = x, y = y, linetype = line,
+      group = interaction(line, part)), colour = .ctPostPredCols[['Observed']],
+      linewidth = .6) +
+    scale_linetype_manual(name = 'Observed', values = stats::setNames(
+      c('solid', 'dashed'), c('Mean', outerlab)), breaks = c('Mean', outerlab),
+      guide = guide_legend(order = 2)) +
+    coord_cartesian(xlim = xlim, ylim = ylim) +
+    labs(x = xlab, y = ylab, title = title,
+      subtitle = paste0('Points: observed', if(nobs > maxobs)
+        paste0(' (', maxobs, ' of ', nobs, ' shown)') else '',
+        '. ', pcout, '% fall outside the ', outerpc, '% interval (orange); about ',
+        nominalpc, '% should.')) +
+    theme_bw() +
+    theme(legend.position = 'bottom', legend.box = 'horizontal',
+      plot.subtitle = element_text(size = rel(.8), colour = 'grey30'))
+}
+
+
 # Difference quotients for the rate-of-change panels: for lag k, every position
 # j whose partner j+k belongs to the same subject.
 .ctPostPredDiff <- function(arr, v, lag, jitter = 0){
@@ -499,7 +636,7 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 #' One pair of panels is produced per lag.
 #' @param interval Numeric in (0,1). Width of the central predictive interval used by the
 #' \code{PredictedVsObserved} and \code{IntervalCoverage} panels.
-#' @param resolution Positive integer. Grid resolution of the shaded model density in the
+#' @param resolution Positive integer. Grid resolution of the shaded model regions in the
 #' bivariate panels.
 #' @param jitter Non-negative numeric. Jitter added to the values in the rate-of-change
 #' panels, as a proportion of each variable's standard deviation, applied to observed and
@@ -524,8 +661,9 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 #' \strong{structure} panels check whether the model reproduces the shape of
 #' the data: \code{Density} (marginal distributions), \code{MeanTrajectory}
 #' (the mean over subjects against time), \code{ValueByTime} and
-#' \code{ValueByOccasion} (the model implied density of each variable against
-#' time and against occasion number, with the observed data as points),
+#' \code{ValueByOccasion} (the model's predictive intervals for each variable
+#' at each time and occasion number, with the observed data as points and their
+#' smoothed mean and central 95\% as lines),
 #' \code{ChangeByValue} and \code{ChangeByTime} (rate of change against
 #' current value and against time), and \code{LaggedCovariance} (the lagged
 #' covariance or correlation structure). \code{ChangeByValue} is the phase
@@ -780,18 +918,20 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
       gen <- arr$Ygen[, , which(arr$varnames == v)]
       if(is.null(dim(gen))) gen <- matrix(gen, nrow = S)
 
+      # The model's values on the observed rows only, as MeanTrajectory takes
+      # them: generated values exist for every row, the missing ones too.
+      seen <- rep(is.finite(arr$Yobs[, v]), each = S)
       if('ValueByTime' %in% panels){
-        g <- .ctPostPredDensity2d(arr$time, arr$Yobs[, v],
-          rep(arr$time, each = S), as.vector(gen),
-          xlab = 'Time', ylab = v, title = v, resolution = resolution,
-          trimx = c(0, 1))
+        g <- .ctPostPredBand(arr$time, arr$Yobs[, v],
+          rep(arr$time, each = S)[seen], as.vector(gen)[seen],
+          xlab = 'Time', ylab = v, title = v, resolution = resolution)
         if(!is.null(g)) gglist[[paste0('ValueByTime_', v)]] <- cap(g, 'ValueByTime')
       }
       if('ValueByOccasion' %in% panels){
-        g <- .ctPostPredDensity2d(occ, arr$Yobs[, v],
-          rep(occ, each = S), as.vector(gen),
+        g <- .ctPostPredBand(occ, arr$Yobs[, v],
+          rep(occ, each = S)[seen], as.vector(gen)[seen],
           xlab = 'Occasion within subject', ylab = v, title = v,
-          resolution = resolution, trimx = c(0, 1))
+          resolution = resolution)
         if(!is.null(g)) gglist[[paste0('ValueByOccasion_', v)]] <- cap(g, 'ValueByOccasion')
       }
 

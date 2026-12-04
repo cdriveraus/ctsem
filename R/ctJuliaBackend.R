@@ -6908,7 +6908,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (!is.null(jumpknown)) {
       named <- .ctJuliaJumpNamed(result)
       message(sprintf(paste0("Laplace: the objective jumped at %s %s (its term ",
-        "moved with where the inner solve stopped); its modes there are kept as ",
+        "changed by more than its curvature explains); its modes there are kept as ",
         "starts and the fit goes on."), if (length(named) == 1L) "unit" else "units",
         paste(named, collapse = ", ")))
     } else {
@@ -6932,8 +6932,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     named <- .ctJuliaJumpNamed(result)
     result$jumprecord <- list(units = named,
       iterations = as.integer(.ctJuliaOr(result$iterations, NA_integer_))[1L])
-    message(sprintf(paste0("Laplace: the objective jumped at %s %s (its term moved ",
-      "with where the inner solve stopped) after %d %s with modes kept; the fit ",
+    message(sprintf(paste0("Laplace: the objective jumped at %s %s (its term changed ",
+      "by more than its curvature explains) after %d %s with modes kept; the fit ",
       "stops there."), if (length(named) == 1L) "unit" else "units",
       paste(named, collapse = ", "), rounds, if (rounds == 1L) "resume" else "resumes"))
   }
