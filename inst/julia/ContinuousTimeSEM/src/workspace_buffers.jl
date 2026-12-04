@@ -420,6 +420,13 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     # Stationary elements beside drivers that never settle; see
     # `CTSEMStationaryDrive`.
     stationary_drive::CTSEMStationaryDrive{T}
+    # Whether a JAx cell reads the state, so that each prediction substep is
+    # the midpoint step (`_ekf_midpoint_substep!`; `ctsem_set_midpoint!` the
+    # oracle), and that step's start moments and midpoint mean.
+    midpoint::Bool
+    mid_m0::Vector{T}
+    mid_mh::Vector{T}
+    mid_P0::Matrix{T}
 end
 
 """
@@ -663,7 +670,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         any(==(3), manifesttype) ? 1 : 0, any(>(0), sp.asymptoterow) ? 2 : 0,
         any(==(5), manifesttype) ? 4 : 0))
     relinearise = _ctsem_measurement_nonlinear(sp, update_param_indices, n)
-    moment = _ctsem_dynamics_nonlinear(sp, predict_param_indices, n)
+    midpoint, moment = _ctsem_dynamics_jacobian(sp, predict_param_indices, n)
+    nmid = midpoint ? n : 0
     moment_avg, moment_oth = moment ? _ctsem_moment_cells(sp, predict_param_indices) :
         (Int[], Int[])
     moment_classes = moment ?
@@ -737,6 +745,10 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         CTSEMStationaryDrive{T}(affine_dim, length(sp.stationary_elements.drivers), n,
             length(sp.stationary_elements.given_mean),
             length(sp.stationary_elements.given_cov)),
+        midpoint,
+        zeros(T, nmid),
+        zeros(T, nmid),
+        zeros(T, nmid, nmid),
     )
 end
 

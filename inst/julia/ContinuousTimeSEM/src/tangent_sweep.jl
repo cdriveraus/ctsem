@@ -69,10 +69,26 @@ struct TanPredRec{W}
     Xinc::TanMat{W}
     sint::Base.RefValue{Bool}   # the intercept's integral taken as a series
     snoise::Base.RefValue{Bool} # and the noise's
+    # A midpoint step's second stage (`_ekf_midpoint_substep!`): the offset
+    # taken about the midpoint mean `lin`, not the state in.
+    mid::Base.RefValue{Bool}
+    lin::TanVec{W}
 end
 TanPredRec(n::Int, nh::Int, W::Int) = TanPredRec{W}(TanMat{W}(n, n), TanVec{W}(n),
     TanMat{W}(n, n), TanVec{W}(n), TanVec{W}(n), Ref(0.0), TanMat{W}(n, nh), TanMat{W}(n, nh),
-    Ref(false), Ref(false))
+    Ref(false), Ref(false), Ref(false), TanVec{W}(n))
+
+"""
+The state a prediction's offset is taken about: `x`, the state in, or a
+midpoint step's midpoint mean `lin`, kept in the record (`TanPredRec.mid`).
+"""
+@inline function _tan_offset_state!(rec::TanPredRec{W}, x::TanVec{W},
+    lin::Union{Nothing,TanVec{W}}) where {W}
+    rec.mid[] = lin !== nothing
+    lin === nothing && return x
+    _tan_copy!(rec.lin, lin)
+    return rec.lin
+end
 
 """
 What the reverse of an update reads (`CTSEMUpdateRecord`), with tangents: the
@@ -420,9 +436,9 @@ recorded into `rec`. Where a pivot is small against the interval
 series instead, and so does this (`tangent_series.jl`).
 """
 function _tan_predict!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W}, fw::TanForward{W},
-    mod::TanModel{W}, dt::Float64, hs::TanHybState{W}) where {W}
+    mod::TanModel{W}, dt::Float64, hs::TanHybState{W}, lin=nothing) where {W}
     mod.ct || return _tan_predict_dt!(x, P, rec, fw, mod, hs)
-    mod.aug && return _tan_predict_aug!(x, P, rec, fw, mod, dt, hs)
+    mod.aug && return _tan_predict_aug!(x, P, rec, fw, mod, dt, hs, lin)
     sint = _series_needed(fw.minpivot[], dt)
     snoise = _series_needed(fw.conditioning[], dt)
     rec.sint[] = sint
@@ -442,9 +458,11 @@ function _tan_predict!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W}, fw::TanFo
     _tan_copy!(rec.P, P)
     rec.dt[] = dt
     # The intercept: s = A affine - affine, dINT = JAx \ s; or Phi affine.
-    # affine = CINT + (DRIFT - JAx) x, the local affine model's offset.
+    # affine = CINT + (DRIFT - JAx) xl, the local affine model's offset, `xl`
+    # the state in or a midpoint step's midpoint mean.
+    xl = _tan_offset_state!(rec, x, lin)
     _tan_copy!(rec.affine, mod.CINT)
-    mod.rows && _tan_mulvec!(rec.affine, mod.DmJ, x, true, true)
+    mod.rows && _tan_mulvec!(rec.affine, mod.DmJ, xl, true, true)
     mod.momon[] && _tan_lincomb!(rec.affine, true, rec.affine, true, mod.mc)
     dINT = rec.dINT
     if sint
@@ -788,10 +806,15 @@ struct TanPredRev{W}
     FT::Matrix{Float64}
     pivT::Vector{Int}
     Phibar::TanMat{W}           # the intercept series' cotangent
+    # A midpoint step's (`_tan_predict_handback!`): the midpoint mean's
+    # cotangent, and the start's, set aside until the step's program entry.
+    linbar::TanVec{W}
+    midx::TanVec{W}
+    midP::TanMat{W}
 end
 TanPredRev(n::Int, W::Int) = TanPredRev{W}((TanMat{W}(n, n) for _ in 1:12)...,
     (TanVec{W}(n) for _ in 1:3)..., TanMat{W}(n, n), zeros(n, n), zeros(Int, n),
-    TanMat{W}(n, n))
+    TanMat{W}(n, n), TanVec{W}(n), TanVec{W}(n), TanMat{W}(n, n))
 
 """
 Undo one prediction (`_reverse_predict!`, continuous time, closed forms, every
@@ -880,15 +903,47 @@ function _tan_reverse_predict!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPredRec
     # affine = CINT + (DRIFT - JAx) x: CINT's cotangent; DRIFT's and JAx's
     # parts cancel where DRIFT is JAx, and otherwise go to each, and to x.
     _tan_lincomb!(acc.CINT, true, acc.CINT, w, rv.affbar)
-    if mod.rows
-        _tan_ger!(acc.DRIFT, w, rv.affbar, rec.x, true)
-        _tan_ger!(JAxbar, -1.0, rv.affbar, rec.x, true)
-        _tan_mulTvec!(rv.xnew, mod.DmJ, rv.affbar, true, true)
-    end
+    mod.rows && _tan_offset_reverse!(acc, JAxbar, rv, rec, mod, rv.affbar, w)
     _tan_comb!(JAxbar, ((1.0, rv.JAxdbar),), true)
     _tan_comb!(acc.JAx, ((w, JAxbar),), true)
     _tan_comb!(acc.Qc, ((w, rv.Qcdbar),), true)
     chain || _tan_enqueue!(acc, rec.dt[], Abar, w)
+    return _tan_predict_handback!(xbar, Pbar, rv, rec)
+end
+
+"""
+`affine = CINT + (DRIFT - JAx) xl` reversed for its cotangent `abar`: DRIFT's
+onto `acc` with the weight `w`, JAx's onto `JAxbar`, and `xl`'s onto the state
+in's, `rv.xnew`, or, where `xl` was a midpoint step's midpoint mean
+(`rec.mid`), onto its own, `rv.linbar`.
+"""
+function _tan_offset_reverse!(acc::TanAcc{W}, JAxbar::TanMat{W}, rv::TanPredRev{W},
+    rec::TanPredRec{W}, mod::TanModel{W}, abar::TanVec{W}, w::Float64) where {W}
+    mid = rec.mid[]
+    xl = mid ? rec.lin : rec.x
+    mid && _tan_zero!(rv.linbar)
+    _tan_ger!(acc.DRIFT, w, abar, xl, true)
+    _tan_ger!(JAxbar, -1.0, abar, xl, true)
+    _tan_mulTvec!(mid ? rv.linbar : rv.xnew, mod.DmJ, abar, true, true)
+    return nothing
+end
+
+"""
+A prediction's reverse's cotangents handed back: those of the state and
+covariance in, or, at a midpoint step's second stage (`rec.mid`), those set
+aside for the step's start (`rv.midx`, `rv.midP`, added back at its program
+entry) and the midpoint mean's in their place, the midpoint covariance's
+none, as `_reverse_predict!` does.
+"""
+function _tan_predict_handback!(xbar::TanVec{W}, Pbar::TanMat{W}, rv::TanPredRev{W},
+    rec::TanPredRec{W}) where {W}
+    if rec.mid[]
+        _tan_copy!(rv.midx, rv.xnew)
+        _tan_copy!(rv.midP, rv.Pnew)
+        _tan_copy!(xbar, rv.linbar)
+        _tan_zero!(Pbar)
+        return xbar, Pbar
+    end
     _tan_copy!(xbar, rv.xnew)
     _tan_copy!(Pbar, rv.Pnew)
     return xbar, Pbar
@@ -963,6 +1018,11 @@ struct TanSweep{W}
     # (`tangent_categorical.jl`).
     cats::Vector{TanCatRec{W}}
     cat::TanCatScratch{W}
+    # A midpoint step's start moments and midpoint mean
+    # (`_ekf_midpoint_substep!`).
+    mid0::TanVec{W}
+    midP0::TanMat{W}
+    midh::TanVec{W}
 end
 TanSweep(n::Int, m::Int, ntd::Int, nh::Int, W::Int, na::Int=n, k::Int=n) = TanSweep{W}(n, m,
     TanForward(n, m, nh, W, na, k), TanPredRev(n, W),
@@ -970,7 +1030,7 @@ TanSweep(n::Int, m::Int, ntd::Int, nh::Int, W::Int, na::Int=n, k::Int=n) = TanSw
     TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), TanMat{W}(n, n), TanMat{W}(n, n), zeros(2 + W),
     nh, TanHybState(n, nh, W), TanMat{W}[], TanVec{W}(ntd), TanMat{W}(n, n),
     TanMat{W}(n, n), Float64[], zeros(2 + W), TanCatRec{W}[],
-    TanCatScratch(n, Val(W)))
+    TanCatScratch(n, Val(W)), TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n))
 
 """Row `t`'s log likelihood and its tangents, what the total gained since the
 last row, kept in `sw.llrow`."""
@@ -1124,7 +1184,8 @@ noise over the diffusing states, `X - Ad X Ad'` or its series, zero elsewhere;
 the hybrid's columns as the intercept (`_tan_hybrid_predict_aug!`).
 """
 function _tan_predict_aug!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
-    fw::TanForward{W}, mod::TanModel{W}, dt::Float64, hs::TanHybState{W}) where {W}
+    fw::TanForward{W}, mod::TanModel{W}, dt::Float64, hs::TanHybState{W},
+    lin=nothing) where {W}
     fa = fw.aug::TanAugFw{W}
     na, dyn = mod.na, mod.dyn
     sint = _series_needed(fw.minpivot[], dt)
@@ -1146,8 +1207,9 @@ function _tan_predict_aug!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
     _tan_copy!(rec.x, x)
     _tan_copy!(rec.P, P)
     rec.dt[] = dt
+    xl = _tan_offset_state!(rec, x, lin)
     _tan_copy!(rec.affine, mod.CINT)
-    mod.rows && _tan_mulvec!(rec.affine, mod.DmJ, x, true, true)
+    mod.rows && _tan_mulvec!(rec.affine, mod.DmJ, xl, true, true)
     mod.momon[] && _tan_lincomb!(rec.affine, true, rec.affine, true, mod.mc)
     ra, da = fa.ra, fa.dINTa
     _tan_gather!(ra, rec.affine, 1:na)
@@ -1289,14 +1351,9 @@ function _tan_reverse_predict_aug!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPre
     _tan_zero!(affbar)
     _tan_scatter!(affbar, 1.0, affa, 1:na)
     _tan_lincomb!(acc.CINT, true, acc.CINT, w, affbar)
-    if mod.rows
-        _tan_ger!(acc.DRIFT, w, affbar, rec.x, true)
-        _tan_ger!(JAxbar, -1.0, affbar, rec.x, true)
-        _tan_mulTvec!(rv.xnew, mod.DmJ, affbar, true, true)
-    end
+    mod.rows && _tan_offset_reverse!(acc, JAxbar, rv, rec, mod, affbar, w)
     _tan_comb!(acc.JAx, ((w, JAxbar),), true)
     chain || _tan_enqueue!(acc, dt, Abar, w)
-    _tan_copy!(xbar, rv.xnew)
-    _tan_copy!(Pbar, rv.Pnew)
+    _tan_predict_handback!(xbar, Pbar, rv, rec)
     return xbar, Pbar
 end

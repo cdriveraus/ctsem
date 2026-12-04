@@ -541,6 +541,9 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     R.nrl = 0
     relin = awsW.ekf_ws.relinearise && _CTSEM_RELINEARISE[]
     moment = awsW.ekf_ws.moment && _CTSEM_MOMENT_PREDICT[]
+    # The filter's midpoint step where a Jacobian reads the state, on its
+    # conditions (`_ekf_midpoint_substep!`).
+    midpoint = awsW.ekf_ws.midpoint && _CTSEM_MIDPOINT[] && mod.ct && mod.nh == 0
     cat = !isempty(mod.gmask)
     for t in 1:T
         if t == 1
@@ -551,6 +554,38 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             k = _ctsem_substeps(dtrow, rule, t)
             h = dtrow / k
             for s in 1:k
+                if midpoint
+                    # The first stage over half the substep from its start,
+                    # then the group and moments at the midpoint and the step
+                    # from the start about them; the start's cotangents,
+                    # set aside by the second stage's reverse, return at the
+                    # entry before both (kind 11).
+                    t0 = times[t - 1] + (s - 1) * h
+                    push!(R.prog, (11, 0, snap))
+                    snap = _tan_rows_group!(R, 1, x, mod, sw, sp, so, i, t, t0, h, snap, nl)
+                    moment && (snap = _tan_rows_moment!(R, x, P, mod, sw, sp, so, i, t,
+                        t0, h, snap, nl))
+                    _tan_copy!(sw.mid0, x)
+                    _tan_copy!(sw.midP0, P)
+                    npred += 1
+                    npred > length(sw.preds) && push!(sw.preds, TanPredRec(n, sw.nh, W))
+                    _tan_predict!(x, P, sw.preds[npred], fw, mod, h / 2, hs) ||
+                        return _TAN_REFUSED
+                    push!(R.prog, (2, npred, snap))
+                    snap = _tan_rows_group!(R, 1, x, mod, sw, sp, so, i, t, t0 + h / 2, h,
+                        snap, nl)
+                    moment && (snap = _tan_rows_moment!(R, x, P, mod, sw, sp, so, i, t,
+                        t0 + h / 2, h, snap, nl))
+                    _tan_copy!(sw.midh, x)
+                    _tan_copy!(x, sw.mid0)
+                    _tan_copy!(P, sw.midP0)
+                    npred += 1
+                    npred > length(sw.preds) && push!(sw.preds, TanPredRec(n, sw.nh, W))
+                    _tan_predict!(x, P, sw.preds[npred], fw, mod, h, hs, sw.midh) ||
+                        return _TAN_REFUSED
+                    push!(R.prog, (2, npred, snap))
+                    continue
+                end
                 snap = _tan_rows_group!(R, 1, x, mod, sw, sp, so, i, t,
                     times[t - 1] + s * h, h, snap, nl)
                 moment && (snap = _tan_rows_moment!(R, x, P, mod, sw, sp, so, i, t,
@@ -635,6 +670,12 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             _tan_comb!(R.P0bar, ((kw, Pbar),), true)
             _tan_zero!(xbar)
             _tan_zero!(Pbar)
+            continue
+        elseif kind == 11
+            # A midpoint step's start: what its second stage's reverse set
+            # aside for the start moments (`_tan_predict_handback!`).
+            _tan_lincomb!(xbar, true, xbar, true, rv.midx)
+            _tan_comb!(Pbar, ((1.0, rv.midP),), true)
             continue
         end
         # A model with no cell by row holds the layer's matrices throughout,

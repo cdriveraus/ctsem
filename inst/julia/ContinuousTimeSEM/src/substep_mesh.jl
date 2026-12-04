@@ -70,14 +70,20 @@ mutable struct CTSEMSubstepRecorder{T}
     f0::Vector{T}
     f1::Vector{T}
     saved::Vector{T}
+    # A midpoint step's model at the midpoint, and its defect at the start
+    # (`_record_midpoint_defect!`).
+    fh::Vector{T}
+    r0::Vector{T}
 end
 
 CTSEMSubstepRecorder(::Type{T}, nrows::Int, n::Int, npredict::Int) where {T} =
     CTSEMSubstepRecorder{T}(zeros(T, nrows), zeros(T, n), zeros(T, n), zeros(T, n),
-        zeros(T, npredict))
+        zeros(T, npredict), zeros(T, n), zeros(T, n))
 
 @inline _begin_substep!(::Nothing, ws) = nothing
 @inline _record_substep_defect!(::Nothing, ws, pars, sp, all_params, h, t, ctx) = nothing
+@inline _begin_midpoint!(::Nothing, ws, pars) = nothing
+@inline _record_midpoint_defect!(::Nothing, ws, pars, sp, all_params, h, t, ctx) = nothing
 
 @inline function _begin_substep!(rec::CTSEMSubstepRecorder, ws)
     copyto!(rec.x0, ws.state)
@@ -154,6 +160,98 @@ function _record_substep_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, all
     rec.indicator[t] = max(rec.indicator[t], worst)
     return nothing
 end
+
+"""
+At a midpoint step's start (`_ekf_midpoint_substep!`), after the first stage's
+cells and moments: the start state and the moment field there.
+"""
+function _begin_midpoint!(rec::CTSEMSubstepRecorder, ws, pars)
+    n = length(rec.x0)
+    @inbounds for i in 1:n
+        rec.x0[i] = ws.state[i]
+    end
+    _ctsem_affine_field!(rec.f0, pars, rec.x0, n)
+    if ws.moment_now[]
+        @inbounds for i in 1:n
+            rec.f0[i] += ws.moment_c[i]
+        end
+    end
+    return nothing
+end
+
+"""
+The defect of a midpoint step (`_ekf_midpoint_substep!`), on the same scale as
+the single step's (`_record_substep_defect!`). The step's model is
+`f_h + J_h (x - m_h)`, taken about the midpoint moments, and its defect
+`r(t) = f(x(t)) - f_h - J_h (x(t) - m_h)` is near zero at the midpoint and
+quadratic about it, so the mean's error over the substep, its integral, is
+about `h (r0 + r1) / 6` from the defects at the two ends; taken as
+`h (|r0| + |r1|) / 6`, which a defect odd about the middle -- a midpoint the
+first stage put off -- does not cancel. Third order in `h` where the single
+step's is second, so a row's count grows by the cube root of its excess
+(`_ctsem_subject_mesh`). Called with the cells and moments of the second stage
+in place and the step taken, it evaluates the group and the moments at the
+end, as the single step's does, and puts the cells back.
+"""
+function _record_midpoint_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, all_params,
+    h, t::Int, ctx) where {T}
+    x0 = rec.x0
+    x1 = ws.state
+    mh = ws.mid_mh
+    n = length(x0)
+    idx = ws.predict_param_indices
+    @inbounds for (k, i) in enumerate(idx)
+        rec.saved[k] = all_params[i]
+    end
+    # The midpoint's model, its defect at the start, and its value at the end
+    # (into `fh`, which is not read again).
+    _ctsem_affine_field!(rec.fh, pars, mh, n)
+    if ws.moment_now[]
+        @inbounds for i in 1:n
+            rec.fh[i] += ws.moment_c[i]
+        end
+    end
+    JAx = pars.JAx
+    @inbounds for i in 1:n
+        r0 = rec.f0[i] - rec.fh[i]
+        m1 = rec.fh[i]
+        for j in 1:n
+            r0 -= JAx[i, j] * (x0[j] - mh[j])
+            m1 += JAx[i, j] * (x1[j] - mh[j])
+        end
+        rec.r0[i] = r0
+        rec.fh[i] = m1
+    end
+    apply_complex_transforms_at_indices!(all_params, idx, sp.predict_transforms, ctx)
+    if ws.moment_now[] && _ekf_moment_cells!(ws, pars, sp, all_params, ctx, nothing,
+            ws.P_predict.data)
+        _ctsem_affine_field!(rec.f1, pars, x1, n)
+        @inbounds for i in 1:n
+            rec.f1[i] += ws.moment_c[i]
+        end
+    else
+        _ctsem_affine_field!(rec.f1, pars, x1, n)
+    end
+    @inbounds for (k, i) in enumerate(idx)
+        all_params[i] = rec.saved[k]
+    end
+    P = ws.P_predict.data
+    worst = zero(T)
+    @inbounds for i in 1:n
+        err = (abs(rec.r0[i]) + abs(rec.f1[i] - rec.fh[i])) * h / 6
+        scale = sqrt(max(P[i, i], zero(T)) + T(1e-12))
+        worst = max(worst, err / scale)
+    end
+    rec.indicator[t] = max(rec.indicator[t], worst)
+    return nothing
+end
+
+"""
+The power of the substep length a row's indicator scales by: 2 for the single
+exponential step, 3 for the midpoint step (`_ekf_midpoint_substep!`).
+"""
+_ctsem_indicator_power(ws) = (ws.midpoint && _CTSEM_MIDPOINT[] && ws.continuous_time) ?
+    3 : 2
 
 """
     ctsem_auto_substeps(objective, values; tol, max_substeps, passes, floor_rule)
@@ -273,16 +371,18 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
             continue
         end
         changed = false
+        power = _ctsem_indicator_power(ws)
         @inbounds for t in 2:nrows
             indicator = rec.indicator[t]
             if !(indicator <= tol) && mesh[t] < cap
-                # The error scales as h^2, so the count wanted is the current one
-                # times sqrt(indicator / tol); at least a doubling, so a row that
+                # The error scales as h^2 (h^3 for the midpoint step), so the
+                # count wanted is the current one times sqrt(indicator / tol)
+                # (its cube root); at least a doubling, so a row that
                 # is only just over the line does not creep up one step per pass.
                 # Bounded in floating point before it becomes an integer: a row
                 # whose state has run away reports an indicator of 1e40 or NaN,
                 # and the answer to that is the cap, not an InexactError.
-                wanted = mesh[t] * sqrt(indicator / tol)
+                wanted = mesh[t] * (indicator / tol)^(1 / power)
                 mesh[t] = (isfinite(wanted) && wanted < cap) ? max(2 * mesh[t], ceil(Int, wanted)) : cap
                 mesh[t] = min(cap, mesh[t])
                 changed = true
