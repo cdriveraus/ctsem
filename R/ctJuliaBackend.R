@@ -7665,26 +7665,52 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     is.null(jointobjective) && is.null(checkpoint$hessian)
   reanchored <- FALSE
   if (targeted) {
-    # The first stage, L-BFGS to near the optimum on the start's mesh, with
-    # no finish: its Hessian would be for a mesh about to change. Its pairs
-    # stay on the objective for the stage that goes on from it.
+    # L-BFGS to near the optimum, with no finish: its Hessian would be for a
+    # mesh about to change. The mesh is chosen there, and L-BFGS goes on from
+    # there on it, until the mesh already meets its target where L-BFGS
+    # stops, three passes at most. The first pass's mesh, chosen at the
+    # start, can bias that pass's point by several standard errors, and a mesh
+    # chosen there is for dynamics the fit then leaves: on a cubic drift the
+    # mesh chosen after one pass fell short at the estimate. Each pass's pairs
+    # go with the objective to the next (`ctsem_curvature_move!`): a finer
+    # mesh's objective is the same one integrated more closely. The curvature
+    # the mesh's error is read on is the first point's; it sets a scale.
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
-    rough <- keepknown(.ctJuliaOptimise(model_spec, start,
-      optimcontrol = utils::modifyList(startcontrol, list(newton = FALSE,
-        overshoot = "off", certify = FALSE, innergaptol = .ctSubstepRoughGap)),
-      gradient = gradient, cores = cores, verbose = verbose,
-      callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
-      coldstart = coldstart, resume = resume, inverse = handed,
-      progress_label = "before choosing substeps"))
-    forgetcheckpoint()
-    point <- as.numeric(rough$minimizer)[seq_len(npar)]
-    before <- model_spec
-    chosen <- .ctJuliaSubstepsToTarget(model_spec, point,
-      .ctJuliaSubstepCurvature(model_spec, point, cores), cores)
-    model_spec <- chosen$spec
-    substeps <- chosen$summary
-    if (replan && length(model_spec$relinsteps))
-      model_spec <- .ctJuliaRelinPlan(model_spec, point, cores = cores)
+    roughcontrol <- function(control) utils::modifyList(control, list(newton = FALSE,
+      overshoot = "off", certify = FALSE, innergaptol = .ctSubstepRoughGap))
+    rough <- NULL
+    point <- start
+    curvature <- NULL
+    for (pass in seq_len(3L)) {
+      first <- pass == 1L
+      stage <- keepknown(.ctJuliaOptimise(model_spec, point,
+        optimcontrol = roughcontrol(if (first) startcontrol else
+          utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
+            batch = FALSE))),
+        gradient = gradient, cores = cores, verbose = verbose,
+        callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
+        coldstart = coldstart, resume = if (first) resume,
+        inverse = if (first) handed, progress_label = "choosing substeps"))
+      rough <- if (first) stage else .ctJuliaAddRunCounts(stage, rough)
+      forgetcheckpoint()
+      point <- as.numeric(stage$minimizer)[seq_len(npar)]
+      if (first) curvature <- .ctJuliaSubstepCurvature(model_spec, point, cores)
+      if (!first) {
+        shift <- .ctJuliaSubstepShift(model_spec, point, curvature, cores)
+        if (!is.finite(shift) || shift <= substeps$target) {
+          substeps$shift <- shift
+          break
+        }
+      }
+      before <- model_spec
+      chosen <- .ctJuliaSubstepsToTarget(model_spec, point, curvature, cores)
+      model_spec <- chosen$spec
+      substeps <- chosen$summary
+      if (replan && length(model_spec$relinsteps))
+        model_spec <- .ctJuliaRelinPlan(model_spec, point, cores = cores)
+      .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
+        heldobjective(model_spec), heldobjective(before))
+    }
     # Rewritten loadings (below) are other coordinates, so no curvature goes
     # with them.
     anchored <- .ctLoadingAnchorsChoose(model_spec, point)
@@ -7692,11 +7718,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       model_spec <- anchored$spec
       point <- anchored$values[seq_len(npar)]
       reanchored <- TRUE
-    } else {
-      # The new mesh's objective is the first stage's integrated more finely,
-      # so what that stage learnt is its curvature too.
-      .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
-        heldobjective(model_spec), heldobjective(before))
+      .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     }
     result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec, point,
       optimcontrol = utils::modifyList(optimcontrol,
