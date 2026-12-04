@@ -331,7 +331,7 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     # keep NUTS's and retune. On a coreset WALNUTS is the proposal on the
     # coreset's density, reversible for it, and the full density's test
     # follows (`_surrogate_correct!`).
-    ws.walnuts[] = retune === nothing ? _WALNUTS[] : 0
+    ws.walnuts[] = _WALNUTS[] && retune === nothing
     # Transitions in a row that moved nothing, and the retune under way.
     stalled = 0
     tuning = 0
@@ -384,7 +384,7 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     logp = _surrogate_batch!(logdensity!, x, g, logp)
     # A retune cut short by the window's end keeps its average so far.
     tuning > 0 && (eps = _dual_final(da))
-    ws.walnuts[] = 0
+    ws.walnuts[] = false
     return (draws=draws, accept=accept, divergent=divergent, bound=bound, depth=depth,
         energy=energy, logp=logp, eps=eps, halvings=halvings, halved=halved)
 end

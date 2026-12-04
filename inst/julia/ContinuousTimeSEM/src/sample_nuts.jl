@@ -592,13 +592,13 @@ struct _NUTSWorkspace
     # bound's. A transition diverges at one leapfrog step at most: the first
     # ends its tree.
     at_bound::Base.RefValue{Bool}
-    # WALNUTS (`_walnuts_leaf!`): its mode in this transition (0 off, 1
-    # deterministic, 2 randomised); the log of the product of step-count
-    # probability ratios from the start to the end being extended, which each
-    # end of the trajectory keeps as it keeps `at_bound`; a macro step's start,
-    # its end with the momentum reversed and a trial point; and the
-    # transition's counts (`_WALNUTS_COUNTS`).
-    walnuts::Base.RefValue{Int}
+    # WALNUTS (`_walnuts_leaf!`): whether this transition takes it; the log
+    # weight the step counts give the end being extended (0, or `-Inf` once a
+    # macro step's count cannot be chosen back from its end), which each end
+    # of the trajectory keeps as it keeps `at_bound`; a macro step's start, its
+    # end with the momentum reversed and a trial point; and the transition's
+    # counts (`_WALNUTS_COUNTS`).
+    walnuts::Base.RefValue{Bool}
     lratio::Base.RefValue{Float64}
     wstart::_NUTSPoint
     wback::_NUTSPoint
@@ -613,7 +613,7 @@ function _NUTSWorkspace(ndim::Int, maxdepth::Int)
         [_nuts_point(ndim) for _ in 0:maxdepth],
         [zeros(ndim) for _ in 0:(maxdepth + 1)],
         [zeros(ndim) for _ in 0:(maxdepth + 1)], Ref(false),
-        Ref(0), Ref(0.0), _nuts_point(ndim), _nuts_point(ndim), _nuts_point(ndim),
+        Ref(false), Ref(0.0), _nuts_point(ndim), _nuts_point(ndim), _nuts_point(ndim),
         zeros(Int, 5))
 end
 
@@ -627,19 +627,20 @@ end
 # github.com/flatironinstitute/walnuts. Each macro step of NUTS's orbit, of the
 # chain's step `eps`, is made of the fewest micro steps `2^c` whose energy
 # varies by at most `delta` over the macro step's `2^c + 1` iterates (their
-# Eq. 12); under the randomised choice (their R2P) twice as many with
-# probability 1/3. A state's weight is `exp(-H)` times the product, over the
-# macro steps between it and the start, of the probability of the count used
-# chosen backward from the step's end over that chosen forward from its start;
-# with the deterministic choice that is 1 or 0. The orbit's doubling, U-turn
-# tests and biased progressive sampling are NUTS's. Where every macro step
-# keeps its energy within `delta` in one step, a transition is NUTS's, gradient
-# for gradient and draw for draw under the deterministic choice. Used in the
-# kept draws only (`_sample_draws!`), deterministic at a `delta` of 1 by default
-# (`ctsem_set_walnuts!`; `:off` is the oracle).
+# Eq. 12), the deterministic choice. A state's weight is `exp(-H)` where every
+# macro step between it and the start would choose the same count backward
+# from its end, and zero otherwise. The orbit's doubling, U-turn tests and
+# biased progressive sampling are NUTS's. Where every macro step keeps its
+# energy within `delta` in one step, a transition is NUTS's, gradient for
+# gradient and draw for draw. The kept draws take it (`_sample_draws!` without a
+# retune), at a `delta` of 1; warm-up and the map's learning windows tune their
+# step on plain NUTS. `ctsem_set_walnuts!(false)` is plain NUTS, the oracle.
+# The paper's randomised choice (R2P) was measured beside it on the map
+# sampler's replays and was the least efficient kernel on every model
+# (review/SAMPLING-walnuts-2026-12-03.md).
 
-"""WALNUTS in the kept draws: 0 off, 1 deterministic, 2 randomised."""
-const _WALNUTS = Ref(1)
+"""Whether the kept draws take WALNUTS."""
+const _WALNUTS = Ref(true)
 
 """The most an energy may vary over a macro step's iterates (nats)."""
 const _WALNUTS_DELTA = Ref(1.0)
@@ -648,33 +649,25 @@ const _WALNUTS_DELTA = Ref(1.0)
 macro step takes that many."""
 const _WALNUTS_HALVINGS = Ref(5)
 
-"""Under the randomised choice, the probability of the fewest micro steps that
-pass; twice as many take the rest."""
-const _WALNUTS_R2P = 2 / 3
-
 """A transition's WALNUTS counts, in `ws.wcounts`: gradients, macro steps, the
 most halvings of one macro step, the macro steps that halved, and the states
 whose weight is zero."""
 const _WALNUTS_COUNTS = (:gradients, :macro, :halvings, :halved, :zero)
 
 """
-    ctsem_set_walnuts!(mode; delta, halvings)
+    ctsem_set_walnuts!(on; delta, halvings)
 
-WALNUTS in the kept draws (`_walnuts_leaf!`): `:off`, `:deterministic` or
-`:randomised`, with the most the energy may vary over a macro step (`delta`,
-nats) and the most halvings a macro step searches. Returns the previous
-settings. Deterministic at a `delta` of 1 and 5 halvings by default; `:off`
-is plain NUTS, the oracle.
+WALNUTS in the kept draws (`_walnuts_leaf!`), with the most the energy may vary
+over a macro step (`delta`, nats) and the most halvings a macro step searches.
+Returns the previous settings. On at a `delta` of 1 and 5 halvings by default;
+`false` is plain NUTS, the oracle.
 """
-function ctsem_set_walnuts!(mode::Symbol; delta::Real=_WALNUTS_DELTA[],
+function ctsem_set_walnuts!(on::Bool; delta::Real=_WALNUTS_DELTA[],
     halvings::Integer=_WALNUTS_HALVINGS[])
-    modes = (:off, :deterministic, :randomised)
-    mode in modes || throw(ArgumentError("mode is one of $(modes)"))
     delta > 0 || throw(ArgumentError("delta must be positive"))
     halvings >= 0 || throw(ArgumentError("halvings must not be negative"))
-    previous = (mode=modes[_WALNUTS[] + 1], delta=_WALNUTS_DELTA[],
-        halvings=_WALNUTS_HALVINGS[])
-    _WALNUTS[] = findfirst(==(mode), modes) - 1
+    previous = (on=_WALNUTS[], delta=_WALNUTS_DELTA[], halvings=_WALNUTS_HALVINGS[])
+    _WALNUTS[] = on
     _WALNUTS_DELTA[] = Float64(delta)
     _WALNUTS_HALVINGS[] = Int(halvings)
     return previous
@@ -713,77 +706,53 @@ function _walnuts_micro!(pt::_NUTSPoint, from::_NUTSPoint, logdensity!,
     return (hi - lo, kinetic, crossed)
 end
 
-"""The log probability of `used` micro-step halvings where the search found
-`found`: deterministic, 0 or `-Inf`; randomised, 2/3 at `found` and 1/3 at
-`found + 1`."""
-_walnuts_logp(used::Int, found::Int, randomised::Bool) = randomised ?
-    (used == found ? log(_WALNUTS_R2P) :
-        used == found + 1 ? log1p(-_WALNUTS_R2P) : -Inf) :
-    (used == found ? 0.0 : -Inf)
-
 """
-    _walnuts_leaf!(ws, logdensity!, metric, rng, eps, direction, tip)
+    _walnuts_leaf!(ws, logdensity!, metric, eps, direction, tip)
 
 One WALNUTS macro step from `tip`, in place (the section above). Returns the
 kinetic energy at the end (`NaN` where it leaves the support), the log of the
-backward over the forward probability of the count used, and whether a micro
-step went past the correlation bound.
+end's weight factor (0, or `-Inf` where its count cannot be chosen back from
+the end), and whether a micro step went past the correlation bound.
 """
 function _walnuts_leaf!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
-    rng::AbstractRNG, eps::Float64, direction::Int, tip::_NUTSPoint)
+    eps::Float64, direction::Int, tip::_NUTSPoint)
     start = ws.wstart
     _nuts_copy!(start, tip)
     hstart = -start.logp + _metric_velocity!(ws.velocity, metric, start.p, ws.scratch)
     delta = _WALNUTS_DELTA[]
     cap = _WALNUTS_HALVINGS[]
-    randomised = ws.walnuts[] == 2
     # Forward: the fewest halvings that pass, the most where none does.
-    found = cap
+    used = cap
     kinetic = NaN
     crossed = false
     for c in 0:cap
         range, kinetic, crossed = _walnuts_micro!(tip, start, logdensity!, metric, ws,
             eps, direction, c, hstart)
         if range <= delta
-            found = c
+            used = c
             break
         end
-    end
-    used = found
-    if randomised && rand(rng) >= _WALNUTS_R2P
-        used = found + 1
-        _, kinetic, crossed = _walnuts_micro!(tip, start, logdensity!, metric, ws, eps,
-            direction, used, hstart)
     end
     ws.wcounts[2] += 1
     ws.wcounts[3] = max(ws.wcounts[3], used)
     used > 0 && (ws.wcounts[4] += 1)
     (isfinite(kinetic) && isfinite(tip.logp)) || return (NaN, -Inf, crossed)
-    # Backward: the fewest halvings that pass from the end, its momentum
-    # reversed. The ratio asks only whether that is `used` or one fewer, so the
-    # search stops past `used` and, where `used` is the count found, at one
-    # fewer, the count's own retrace passing as the forward one did.
+    used == 0 && return (kinetic, 0.0, crossed)
+    # Backward: from the end, its momentum reversed, the same search must not
+    # pass with fewer halvings; where it does, the end has no weight. It stops
+    # one short of `used`, which the forward search's own retrace passes.
     back = ws.wback
     _nuts_copy!(back, tip)
     @inbounds for i in eachindex(back.p)
         back.p[i] = -back.p[i]
     end
     hend = -tip.logp + kinetic
-    upto = used == found ? found - 1 : min(used, cap)
-    below = -1
-    for c in 0:upto
+    for c in 0:(used - 1)
         range, _, _ = _walnuts_micro!(ws.wtrial, back, logdensity!, metric, ws, eps,
             direction, c, hend)
-        if range <= delta
-            below = c
-            break
-        end
+        range <= delta && return (kinetic, -Inf, crossed)
     end
-    backward = below >= 0 ? below :
-        used == found ? found :
-        upto >= cap ? cap : -10   # -10: more than `used`, which no choice reaches
-    lr = _walnuts_logp(used, backward, randomised) - _walnuts_logp(used, found, randomised)
-    return (kinetic, lr, crossed)
+    return (kinetic, 0.0, crossed)
 end
 
 """
@@ -822,8 +791,8 @@ function _build_tree!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
     maxdelta::Float64, tip::_NUTSPoint, out::_NUTSPoint)
 
     if depth == 0
-        if ws.walnuts[] > 0
-            kinetic, lr, crossed = _walnuts_leaf!(ws, logdensity!, metric, rng, eps,
+        if ws.walnuts[]
+            kinetic, lr, crossed = _walnuts_leaf!(ws, logdensity!, metric, eps,
                 direction, tip)
             ws.at_bound[] |= crossed
             ws.lratio[] += lr
@@ -955,7 +924,7 @@ function _nuts_transition!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
     copyto!(g, ws.proposal.g)
     energy = -ws.proposal.logp +
         _metric_velocity!(ws.velocity, metric, ws.proposal.p, ws.scratch)
-    walnuts = ws.walnuts[] > 0
+    walnuts = ws.walnuts[]
     return (logp=ws.proposal.logp, accept=nleapfrog == 0 ? 0.0 : sumaccept / nleapfrog,
         divergent=divergent, bound=divergent && ws.at_bound[], depth=depth,
         nleapfrog=nleapfrog, energy=energy,

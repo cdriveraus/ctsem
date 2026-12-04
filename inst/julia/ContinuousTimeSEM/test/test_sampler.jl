@@ -409,9 +409,9 @@ end
 (c::_WalnutsCount)(g, x) = (c.n += 1; c.f(g, x))
 
 """A chain warmed up by plain NUTS's dual averaging towards 0.8, then its kept
-draws through the engine's own loop (`_sample_draws!`) under WALNUTS in `mode`
-at `delta`."""
-function _walnuts_chain(logdensity!, ndim; mode=:deterministic, delta=1.0, ndraws=4000,
+draws through the engine's own loop (`_sample_draws!`), under WALNUTS at
+`delta` where `on`."""
+function _walnuts_chain(logdensity!, ndim; on=true, delta=1.0, ndraws=4000,
     nwarmup=300, seed=1, maxdepth=10, x0=zeros(ndim))
     P = ContinuousTimeSEM
     metric = P.ctsem_identity_metric(ndim)
@@ -427,24 +427,24 @@ function _walnuts_chain(logdensity!, ndim; mode=:deterministic, delta=1.0, ndraw
         logp = step.logp
         eps = P._dual_update!(da, step.accept)
     end
-    previous = P.ctsem_set_walnuts!(mode; delta=delta)
+    previous = P.ctsem_set_walnuts!(on; delta=delta)
     try
         return P._sample_draws!(logdensity!, ws, rng, x, g, logp, P._dual_final(da), metric,
             ndraws, maxdepth, 1000.0, P._ChainReport(), P.CTSEMCallback(nothing))
     finally
-        P.ctsem_set_walnuts!(previous.mode; delta=previous.delta,
+        P.ctsem_set_walnuts!(previous.on; delta=previous.delta,
             halvings=previous.halvings)
     end
 end
 
 @testset "WALNUTS where no macro step needs halving is NUTS draw for draw" begin
-    # Deterministic, with a tolerance no energy reaches: every macro step is
-    # one leapfrog step and every weight NUTS's.
+    # With a tolerance no energy reaches every macro step is one leapfrog step
+    # and every weight NUTS's.
     f = _WalnutsFunnel(1.0)
     a = _WalnutsCount(f, 0)
-    plain = _walnuts_chain(a, 11; mode=:off, ndraws=1000, seed=7)
+    plain = _walnuts_chain(a, 11; on=false, ndraws=1000, seed=7)
     b = _WalnutsCount(f, 0)
-    walnuts = _walnuts_chain(b, 11; mode=:deterministic, delta=1e6, ndraws=1000, seed=7)
+    walnuts = _walnuts_chain(b, 11; delta=1e6, ndraws=1000, seed=7)
     @test plain.draws == walnuts.draws
     @test a.n == b.n
     @test all(==(0), walnuts.halvings)
@@ -453,47 +453,41 @@ end
 
 @testset "WALNUTS keeps the funnel's moments where nearly every macro step halves" begin
     # A tolerance of 0.01 nats halves the macro step in all but a few draws and
-    # gives many states zero weight under the deterministic choice: the draws
-    # must still be the funnel's. Over four sets of 240,000 draws the sd of v
-    # was 0.995-1.006 and its mass below -2 0.0210-0.0231 under either choice
-    # (truth 1 and 0.0228); plain NUTS 0.995-1.011 and 0.0215-0.0244.
+    # gives many states zero weight: the draws must still be the funnel's. Over
+    # four sets of 240,000 draws the sd of v was 0.995-1.006 and its mass below
+    # -2 0.0210-0.0231 (truth 1 and 0.0228); plain NUTS 0.995-1.011 and
+    # 0.0215-0.0244.
     f = _WalnutsFunnel(1.0)
-    for mode in (:deterministic, :randomised)
-        v = Float64[]
-        halved = 0
-        n = 0
-        for r in 1:60
-            res = _walnuts_chain(f, 11; mode=mode, delta=0.01, ndraws=4000, seed=r)
-            append!(v, res.draws[1, :])
-            halved += count(>(0), res.halvings)
-            n += 4000
-        end
-        @test halved / n > 0.95
-        @test mean(v) ≈ 0 atol = 0.03
-        @test std(v) ≈ 1 atol = 0.02
-        @test count(<(-2), v) / n ≈ 0.0228 atol = 0.004
+    v = Float64[]
+    halved = 0
+    n = 0
+    for r in 1:60
+        res = _walnuts_chain(f, 11; delta=0.01, ndraws=4000, seed=r)
+        append!(v, res.draws[1, :])
+        halved += count(>(0), res.halvings)
+        n += 4000
     end
+    @test halved / n > 0.95
+    @test mean(v) ≈ 0 atol = 0.03
+    @test std(v) ≈ 1 atol = 0.02
+    @test count(<(-2), v) / n ≈ 0.0228 atol = 0.004
 end
 
 @testset "WALNUTS samples a standard normal" begin
     f = (g, x) -> (g .= .-x; -sum(abs2, x) / 2)
-    for mode in (:deterministic, :randomised)
-        res = _walnuts_chain(f, 10; mode=mode, delta=1.0, ndraws=5000, seed=3)
-        @test std(vec(res.draws)) ≈ 1 rtol = 0.03
-        @test mean(vec(res.draws) .^ 4) ≈ 3 atol = 0.2
-    end
+    res = _walnuts_chain(f, 10; delta=1.0, ndraws=5000, seed=3)
+    @test std(vec(res.draws)) ≈ 1 rtol = 0.03
+    @test mean(vec(res.draws) .^ 4) ≈ 3 atol = 0.2
 end
 
 @testset "WALNUTS samples a half normal up to its edge" begin
     # Past the edge the density is zero: a macro step that leaves it halves
     # until its micro steps stay inside, or ends the tree there.
     hn = (g, x) -> x[1] < 0 ? (g[1] = 0.0; -Inf) : (g[1] = -x[1]; -x[1]^2 / 2)
-    for mode in (:deterministic, :randomised)
-        res = _walnuts_chain(hn, 1; mode=mode, delta=1.0, ndraws=5000, seed=5, x0=[0.5])
-        @test mean(res.draws) ≈ sqrt(2 / pi) atol = 0.04
-        @test std(res.draws) ≈ sqrt(1 - 2 / pi) atol = 0.04
-        @test any(>(0), res.halvings)
-    end
+    res = _walnuts_chain(hn, 1; delta=1.0, ndraws=5000, seed=5, x0=[0.5])
+    @test mean(res.draws) ≈ sqrt(2 / pi) atol = 0.04
+    @test std(res.draws) ≈ sqrt(1 - 2 / pi) atol = 0.04
+    @test any(>(0), res.halvings)
 end
 
 @testset "a standard normal is sampled with the right moments" begin

@@ -2107,12 +2107,14 @@
 # What to try after divergent transitions. The engine already raises the
 # target where warmup or SMC's stages diverge, up to 0.99 (sample_run.jl's
 # `_ACCEPT_MAX`), so the next step up is named; past 0.99 shorter steps buy
-# little and the geometry wants a change of model or priors.
+# little and the geometry wants a change of model or priors. So too where the
+# kept draws split their steps (WALNUTS): there a divergent step is one that
+# diverged at a 32nd of its length, so its draw records halvings.
 #' @keywords internal
 .ctSampleDivergentRemedy <- function(diagnostics) {
   target <- suppressWarnings(max(as.numeric(diagnostics$target_accept), na.rm = TRUE))
   if (!is.finite(target)) target <- 0.8
-  if (target >= 0.99) {
+  if (target >= 0.99 || any(diagnostics$walnuts_halvings > 0L)) {
     return(paste0("The steps are already short, so stronger priors or fixing ",
       "parameters the data barely inform are more likely to help."))
   }
@@ -2377,6 +2379,8 @@ print.ctSampleDiagnostics <- function(x, ...) {
     "   max tree depth reached: ", x$saturated, "\n", sep = "")
   cat("  step size: ", paste(signif(x$stepsize, 3), collapse = ", "),
     "\n", sep = "")
+  if (length(x$walnuts_halved)) cat("  steps split (WALNUTS): ",
+    signif(100 * mean(x$walnuts_halved > 0L), 2), "% of transitions\n", sep = "")
   target <- suppressWarnings(as.numeric(x$target_accept))
   if (any(is.finite(target))) cat("  target_accept: ",
     paste(unique(signif(target, 3)), collapse = ", "), "\n", sep = "")

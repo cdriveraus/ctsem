@@ -596,7 +596,7 @@ end
     P = ContinuousTimeSEM
     t = _surrogate_units(5)
     full(x) = P.ctsem_evaluate(t.o, x).value
-    for mode in (:deterministic, :randomised)
+    begin
         X = Matrix{Float64}(undef, 2, 0)
         halved = 0
         proposed = 0
@@ -618,12 +618,12 @@ end
             end
             d.lp = full(x)
             d.lc = logp
-            previous = P.ctsem_set_walnuts!(mode; delta=0.01)
+            previous = P.ctsem_set_walnuts!(true; delta=0.01)
             res = try
                 P._sample_draws!(d, ws, rng, x, g, logp, P._dual_final(da), metric, 3000, 8,
                     1000.0, P._ChainReport(), P.CTSEMCallback(nothing))
             finally
-                P.ctsem_set_walnuts!(previous.mode; delta=previous.delta,
+                P.ctsem_set_walnuts!(previous.on; delta=previous.delta,
                     halvings=previous.halvings)
             end
             X = hcat(X, res.draws)
