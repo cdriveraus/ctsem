@@ -60,8 +60,8 @@
 #'   \item{summary}{One row per design, analysis and target: the true value,
 #'   the number of datasets attempted, estimated and with an interval, bias,
 #'   root mean squared error, sd of the estimates, mean interval width and
-#'   interval coverage, with Monte Carlo standard errors. Where a rule is
-#'   given, the datasets where it gave \code{TRUE} or \code{FALSE}, its
+#'   interval coverage, with Monte Carlo standard errors. If a rule is
+#'   given, also the datasets where it gave \code{TRUE} or \code{FALSE}, its
 #'   successes and success rate with Monte Carlo standard error and 95\%
 #'   Wilson interval, and \code{yield}, the successes over every dataset
 #'   attempted.}
@@ -79,13 +79,17 @@
 #' \code{summary(fit)}, and the interval its \code{2.5\%} and \code{97.5\%}
 #' columns. Bias and RMSE are over the datasets with an estimate, and coverage
 #' over those with an interval. Fits that warn are kept. A rule's success rate
-#' is out of the datasets where it gave \code{TRUE} or \code{FALSE}; the yield
+#' is out of the datasets where it gave \code{TRUE} or \code{FALSE}. The yield
 #' also counts datasets that failed to generate or fit, and those where the
 #' rule gave \code{NA}.
 #'
 #' Changing \code{cores}, the targets or the rules leaves every dataset as it
-#' was, and so does adding designs or analyses after the existing ones. Fits
-#' on more than one core can differ in their last digits between runs.
+#' was, and so does adding designs or analyses after the existing ones. To
+#' repeat one dataset, call \code{set.seed(data_seed)} with R's default random
+#' number generator and then \code{ctGenerate} with the model, values and
+#' design. Its fit is repeated by \code{set.seed(fit_seed)} and then
+#' \code{ctFit}. Fits on more than one core can differ in their last digits
+#' between runs.
 #'
 #' To see how often a rule succeeds when an effect is absent, run it again
 #' with that effect's generating value at zero.
@@ -254,7 +258,7 @@ ctPower <- function(model, designs, values = NULL, targets = NULL, rule = NULL,
       targets = parsed, rules = vapply(rules, .ctPowerLabel, character(1L)),
       truth = truthtable[, c("analysis", "target", "truth", "source")],
       fitArgs = lapply(analyses, `[[`, "args"), reps = reps, seed = seed,
-      rng = "Mersenne-Twister, Inversion, Rejection: set.seed(data_seed) or set.seed(fit_seed)",
+      rng = "Mersenne-Twister, Inversion, Rejection",
       cores = cores, workers = workers))
   class(out) <- "ctPower"
   failed <- sum(fits$status != "fitted")

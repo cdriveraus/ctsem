@@ -150,6 +150,7 @@
 "test-backend-accuracy.R","uncertainty","core"
 "test-backend-priors-scores.R","uncertainty","extended"
 "test-ctCoverageCheck.R","uncertainty","extended"
+"test-ctPower.R","uncertainty","core"
 "test-julia-intoverstates.R","uncertainty","extended"
 "test-kalman-elements.R","filter","core"
 "test-subject-ids.R","filter","core"
