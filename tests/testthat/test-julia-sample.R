@@ -613,22 +613,31 @@ test_that("a stalled chain in a learning window finds its step size again", {
   # A window's draws are warm-up, so a chain whose transitions stop moving
   # retunes its step where it stands (`_ChainRetune`): a step far too long
   # for a standard normal diverges at every transition and never moves, as one
-  # chain of the reanalysis did for 140 of a window's 160 draws.
+  # chain of the reanalysis did for 140 of a window's 160 draws. The windows'
+  # draws are plain NUTS; kept draws, which have no retune, split such a step
+  # (WALNUTS) and move without it.
   ctsem:::.ctJuliaEval(paste(
-    "function __retune_probe(on::Bool)",
+    "function __retune_probe(on::Bool, walnuts::Bool)",
     "  CT = ContinuousTimeSEM",
     "  d = 20",
     "  ld = (g, x) -> (g .= .-x; -sum(abs2, x) / 2)",
     "  metric = CT._metric_from_covariances([1:d], [Matrix{Float64}(CT.I, d, d)])",
     "  n = Threads.Atomic{Int}(0)",
     "  rt = on ? CT._ChainRetune(5, 25, 0.8, n) : nothing",
-    "  r = CT._run_chain(ld, zeros(d), metric, CT.Random.Xoshiro(3), 0, 80, 10, 0.8,",
-    "    1000.0, 1.0, false, nothing; init_eps=20.0, retune=rt)",
+    "  previous = CT.ctsem_set_walnuts!(walnuts)",
+    "  r = try",
+    "    CT._run_chain(ld, zeros(d), metric, CT.Random.Xoshiro(3), 0, 80, 10, 0.8,",
+    "      1000.0, 1.0, false, nothing; init_eps=20.0, retune=rt)",
+    "  finally",
+    "    CT.ctsem_set_walnuts!(previous.on; delta=previous.delta,",
+    "      halvings=previous.halvings)",
+    "  end",
     "  moved = sum(r.draws[:, t] != r.draws[:, t - 1] for t in 2:80)",
     "  return (retuned=n[], divergent=sum(r.divergent), moved=moved,",
     "    stepsize=r.stepsize)",
     "end", sep = "\n"))
-  probe <- function(on) ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall("Main.__retune_probe", on))
+  probe <- function(on, walnuts = FALSE)
+    ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall("Main.__retune_probe", on, walnuts))
   off <- probe(FALSE)
   on <- probe(TRUE)
   expect_lt(off$moved, 5L)
@@ -638,6 +647,10 @@ test_that("a stalled chain in a learning window finds its step size again", {
   expect_gt(on$moved, 50L)
   expect_lt(on$divergent, 20L)
   expect_lt(on$stepsize, 2)
+  split <- probe(FALSE, walnuts = TRUE)
+  expect_gt(split$moved, 50L)
+  expect_equal(split$divergent, 0L)
+  expect_equal(split$stepsize, 20)
 
   # The learning line follows every chain: chain 1 alone fell silent once it
   # finished a window ahead of the others. Its count is the chains' mean
@@ -1869,6 +1882,31 @@ test_that("a fixed stepsize is what every chain starts from", {
     control = list(sampler = "nuts", chains = 2, warmup = 60, draws = 20, processes = FALSE,
       stepsize = 0.05))))
   expect_false(isTRUE(all.equal(moved$sample$stepsize, rep(0.05, 2L))))
+})
+
+test_that("WALNUTS in the kept draws is recorded draw by draw", {
+  skip_without_julia()
+  fit <- .sample_fixture()
+  control <- list(sampler = "nuts", chains = 2, warmup = 40, draws = 20, minESS = 0,
+    processes = FALSE)
+  # The default is put back at the end: on, delta 1.
+  on.exit(.ctJuliaEval(
+    "ContinuousTimeSEM.ctsem_set_walnuts!(true; delta = 1.0, halvings = 5); 0"),
+    add = TRUE)
+  .ctJuliaEval("ContinuousTimeSEM.ctsem_set_walnuts!(false); 0")
+  off <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = control)))
+  expect_length(off$sample$walnuts_halvings, length(off$sample$accept))
+  expect_true(all(off$sample$walnuts_halvings == 0L))
+  expect_true(all(off$sample$walnuts_halved == 0L))
+
+  # A tolerance far under any step's energy change halves every macro step.
+  .ctJuliaEval("ContinuousTimeSEM.ctsem_set_walnuts!(true; delta = 1e-4); 0")
+  on <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = control)))
+  expect_length(on$sample$walnuts_halvings, length(on$sample$accept))
+  expect_gt(mean(on$sample$walnuts_halvings > 0L), 0.9)
+  expect_true(all(on$sample$walnuts_halved <= 2^on$sample$max_depth))
 })
 
 # --- the posterior predictive uses the effect draws, not conditional modes ----

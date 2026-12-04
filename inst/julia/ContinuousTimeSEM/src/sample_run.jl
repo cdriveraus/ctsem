@@ -236,6 +236,10 @@ struct _ChainResult
     # The acceptance target the step size was tuned for, after any raise
     # (NaN where the step was handed in and its target is not known).
     target::Float64
+    # Under WALNUTS (`_walnuts_leaf!`), each draw's most halvings of a macro
+    # step and the macro steps that halved; zeros where it is off.
+    halvings::Vector{Int}
+    halved::Vector{Int}
 end
 
 # How often warmup re-examines its divergences, what rate of them raises the
@@ -287,12 +291,14 @@ const _STALL_ACCEPT = 0.05
 
 """
     _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, metric, ndraws,
-                   maxdepth, maxdelta, progress, callback; retune)
+                   maxdepth, maxdelta, progress, callback; retune, walnuts)
 
 The post-warmup draw loop: `ndraws` NUTS transitions at a fixed step size and
 metric, recording the draw and its diagnostics; with `retune` (a learning
 window's draws, `_ChainRetune`), the step size found again where the chain
-stalls. The step size the loop ended on comes back as `eps`.
+stalls. Without one (kept draws) the transitions are WALNUTS's where it is on
+(`ctsem_set_walnuts!`) and `walnuts` does not turn it off, as SMC's moves do.
+The step size the loop ended on comes back as `eps`.
 
 One loop rather than two. `_run_chain`'s sampling phase and the whole body of
 `_continue_chain` were line-for-line the same -- same `_nuts_transition!` call,
@@ -310,7 +316,7 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     x::Vector{Float64}, g::Vector{Float64}, logp::Float64, eps::Float64,
     metric::CTSEMMetric, ndraws::Int, maxdepth::Int, maxdelta::Float64,
     progress::_ChainReport, callback::CTSEMCallback;
-    retune::Union{Nothing,_ChainRetune}=nothing)
+    retune::Union{Nothing,_ChainRetune}=nothing, walnuts::Bool=true)
 
     _chain_begin!(progress, false)
     ndim = length(x)
@@ -320,6 +326,13 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     bound = Vector{Bool}(undef, ndraws)
     depth = Vector{Int}(undef, ndraws)
     energy = Vector{Float64}(undef, ndraws)
+    halvings = zeros(Int, ndraws)
+    halved = zeros(Int, ndraws)
+    # Kept draws take WALNUTS's macro steps where it is on; a learning window's
+    # keep NUTS's and retune. On a coreset WALNUTS is the proposal on the
+    # coreset's density, reversible for it, and the full density's test
+    # follows (`_surrogate_correct!`).
+    ws.walnuts[] = walnuts && _WALNUTS[] && retune === nothing
     # Transitions in a row that moved nothing, and the retune under way.
     stalled = 0
     tuning = 0
@@ -341,6 +354,8 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
         bound[iteration] = step.bound
         depth[iteration] = step.depth
         energy[iteration] = step.energy
+        halvings[iteration] = step.halvings
+        halved[iteration] = step.halved
         depths += step.depth
         ndiv += step.divergent
         if retune !== nothing
@@ -370,8 +385,9 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     logp = _surrogate_batch!(logdensity!, x, g, logp)
     # A retune cut short by the window's end keeps its average so far.
     tuning > 0 && (eps = _dual_final(da))
+    ws.walnuts[] = false
     return (draws=draws, accept=accept, divergent=divergent, bound=bound, depth=depth,
-        energy=energy, logp=logp, eps=eps)
+        energy=energy, logp=logp, eps=eps, halvings=halvings, halved=halved)
 end
 
 function _run_chain(logdensity!, centre::Vector{Float64},
@@ -592,7 +608,8 @@ function _run_chain(logdensity!, centre::Vector{Float64},
         ndraws, maxdepth, maxdelta, progress, callback; retune=retune)
     return _ChainResult(sampled.draws, sampled.accept, sampled.divergent,
         sampled.bound, sampled.depth, sampled.energy, sampled.eps,
-        warmup_divergent, warmup_used, copy(x), current, da.target)
+        warmup_divergent, warmup_used, copy(x), current, da.target, sampled.halvings,
+        sampled.halved)
 end
 
 """
@@ -610,12 +627,13 @@ function _continue_chain(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     x::Vector{Float64}, g::Vector{Float64}, logp::Float64, eps::Float64,
     metric::CTSEMMetric, ndraws::Int, maxdepth::Int, maxdelta::Float64,
     progress::_ChainReport=_ChainReport(),
-    callback::CTSEMCallback=CTSEMCallback(nothing); target::Float64=NaN)
+    callback::CTSEMCallback=CTSEMCallback(nothing); target::Float64=NaN,
+    walnuts::Bool=true)
     sampled = _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, metric,
-        ndraws, maxdepth, maxdelta, progress, callback)
+        ndraws, maxdepth, maxdelta, progress, callback; walnuts=walnuts)
     return _ChainResult(sampled.draws, sampled.accept, sampled.divergent,
         sampled.bound, sampled.depth, sampled.energy, eps, 0, 0, copy(x), metric,
-        target)
+        target, sampled.halvings, sampled.halved)
 end
 
 """
@@ -839,6 +857,8 @@ function _sample_pool(results, nchains::Int, ndraws::Int, nkeep::Int; rows::Int=
     bound = Vector{Bool}(undef, total)
     depth = Vector{Int}(undef, total)
     energy = Vector{Float64}(undef, total)
+    halvings = Vector{Int}(undef, total)
+    halved = Vector{Int}(undef, total)
     for c in 1:nchains
         r = results[c]
         for t in 1:ndraws
@@ -851,10 +871,12 @@ function _sample_pool(results, nchains::Int, ndraws::Int, nkeep::Int; rows::Int=
             bound[column] = r.bound[t]
             depth[column] = r.depth[t]
             energy[column] = r.energy[t]
+            halvings[column] = r.halvings[t]
+            halved[column] = r.halved[t]
         end
     end
     return (draws=draws, accept=accept, divergent=divergent, bound=bound, depth=depth,
-        energy=energy)
+        energy=energy, halvings=halvings, halved=halved)
 end
 
 """The effect summary of a run with no effects, as the marginal routes report it."""
@@ -908,6 +930,11 @@ function _sample_result(pooled; nchains::Int, ndraws::Int, npar::Int, ndim::Int,
         # The divergences past the correlation bound (`_divergence_at_bound`),
         # which the verdict reads as the posterior reaching the bound.
         ndivergent_bound=count(pooled.bound), max_depth=maxdepth,
+        # Under WALNUTS, each kept draw's most halvings of a macro step and the
+        # macro steps that halved (`_walnuts_leaf!`), where the sampler records
+        # them.
+        walnuts_halvings=hasproperty(pooled, :halvings) ? pooled.halvings : Int[],
+        walnuts_halved=hasproperty(pooled, :halved) ? pooled.halved : Int[],
         nsaturated=count(==(maxdepth), pooled.depth), ebfmi=ebfmi,
         # `init=NaN` would be wrong rather than defensive: Julia's `min` and
         # `max` propagate NaN, so it poisons every result instead of only the
@@ -1037,7 +1064,8 @@ function _merge_chains(a::Vector{_ChainResult}, b::Vector{_ChainResult})
         vcat(a[c].bound, b[c].bound),
         vcat(a[c].depth, b[c].depth), vcat(a[c].energy, b[c].energy),
         b[c].stepsize, a[c].warmup_divergent, a[c].warmup_used,
-        b[c].x, b[c].metric, a[c].target) for c in eachindex(a)]
+        b[c].x, b[c].metric, a[c].target, vcat(a[c].halvings, b[c].halvings),
+        vcat(a[c].halved, b[c].halved)) for c in eachindex(a)]
 end
 
 """Have two successive metric estimates stopped disagreeing?"""

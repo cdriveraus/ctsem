@@ -713,6 +713,8 @@
     accept = as.numeric(result$accept),
     depth = as.numeric(result$depth),
     energy = as.numeric(result$energy),
+    walnuts_halvings = as.integer(.ctJuliaOr(result[["walnuts_halvings"]], integer())),
+    walnuts_halved = as.integer(.ctJuliaOr(result[["walnuts_halved"]], integer())),
     # Always, even unsaved: a pooled fit that reported no random effects at all
     # is what dropping these produced.
     effect_mean = as.numeric(result$effect_mean),
@@ -849,6 +851,8 @@
     ebfmi = unlist(lapply(drawn, function(d) as.numeric(d$ebfmi))),
     accept = perdraw("accept"), depth = perdraw("depth"),
     energy = perdraw("energy"),
+    walnuts_halvings = perdraw("walnuts_halvings"),
+    walnuts_halved = perdraw("walnuts_halved"),
     effect_mean = effectmean, effect_sd = effectsd,
     effect_cov = effectcov, effect_cov_rows = rows, effect_cov_cols = cols,
     # Per chain, like the step size.

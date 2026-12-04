@@ -753,8 +753,11 @@ function _smc_move(td!, geo, x, s, rng, step, metric, nmoves, maxdepth, maxdelta
     w = _jmap_theta_inverse(geo, x)
     logp = td!(s.g, w)
     isfinite(logp) || return nothing
+    # Plain NUTS: the next stage's step is set from these moves' acceptance
+    # (`_smc_next_step`), which WALNUTS keeps high by splitting the steps that
+    # would lose (CT-SEM review/SAMPLING-walnuts-2026-12-03.md).
     r = _continue_chain(td!, s.ws, rng, copy(w), s.g, logp, step, metric, nmoves,
-        maxdepth, maxdelta)
+        maxdepth, maxdelta; walnuts=false)
     states = Matrix{Float64}(undef, length(x), nmoves + 1)
     states[:, 1] .= x
     for k in 1:nmoves
@@ -804,7 +807,7 @@ end
 _smc_theta_chains(geo, chains::Vector{_ChainResult}) = [_ChainResult(
     _jmap_thetas(geo, r.draws), r.accept, r.divergent, r.bound, r.depth, r.energy,
     r.stepsize, r.warmup_divergent, r.warmup_used, _jmap_theta(geo, r.x)[1], r.metric,
-    r.target) for r in chains]
+    r.target, r.halvings, r.halved) for r in chains]
 
 """
     ctsem_sample_smc(objective, values; kwargs...)

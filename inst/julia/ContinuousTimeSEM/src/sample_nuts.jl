@@ -592,6 +592,18 @@ struct _NUTSWorkspace
     # bound's. A transition diverges at one leapfrog step at most: the first
     # ends its tree.
     at_bound::Base.RefValue{Bool}
+    # WALNUTS (`_walnuts_leaf!`): whether this transition takes it; the log
+    # weight the step counts give the end being extended (0, or `-Inf` once a
+    # macro step's count cannot be chosen back from its end), which each end
+    # of the trajectory keeps as it keeps `at_bound`; a macro step's start, its
+    # end with the momentum reversed and a trial point; and the transition's
+    # counts (`_WALNUTS_COUNTS`).
+    walnuts::Base.RefValue{Bool}
+    lratio::Base.RefValue{Float64}
+    wstart::_NUTSPoint
+    wback::_NUTSPoint
+    wtrial::_NUTSPoint
+    wcounts::Vector{Int}
 end
 
 function _NUTSWorkspace(ndim::Int, maxdepth::Int)
@@ -600,7 +612,150 @@ function _NUTSWorkspace(ndim::Int, maxdepth::Int)
         _nuts_point(ndim), _nuts_point(ndim),
         [_nuts_point(ndim) for _ in 0:maxdepth],
         [zeros(ndim) for _ in 0:(maxdepth + 1)],
-        [zeros(ndim) for _ in 0:(maxdepth + 1)], Ref(false))
+        [zeros(ndim) for _ in 0:(maxdepth + 1)], Ref(false),
+        Ref(false), Ref(0.0), _nuts_point(ndim), _nuts_point(ndim), _nuts_point(ndim),
+        zeros(Int, 5))
+end
+
+################################################################################
+# WALNUTS: the step length adapted within the orbit
+################################################################################
+#
+# Bou-Rabee, Carpenter, Kleppe and Liu (2026), "The within-orbit adaptive
+# step-length no-U-turn sampler", JMLR 27(113); reference code
+# github.com/bob-carpenter/walnuts (WALNUTSpy/adaptiveIntegrators.py) and
+# github.com/flatironinstitute/walnuts. Each macro step of NUTS's orbit, of the
+# chain's step `eps`, is made of the fewest micro steps `2^c` whose energy
+# varies by at most `delta` over the macro step's `2^c + 1` iterates (their
+# Eq. 12), the deterministic choice. A state's weight is `exp(-H)` where every
+# macro step between it and the start would choose the same count backward
+# from its end, and zero otherwise. The orbit's doubling, U-turn tests and
+# biased progressive sampling are NUTS's. Where every macro step keeps its
+# energy within `delta` in one step, a transition is NUTS's, gradient for
+# gradient and draw for draw. The kept draws take it (`_sample_draws!` without a
+# retune), at a `delta` of 1: the map's, marginal NUTS's and SMC's final
+# chains'. Warm-up and the map's learning windows tune their step on plain
+# NUTS, and SMC's moves stay plain, since the next stage's step is set from
+# their acceptance, which splitting keeps high. `ctsem_set_walnuts!(false)` is
+# plain NUTS, the oracle.
+# The paper's randomised choice (R2P) was measured beside it on the map
+# sampler's replays and was the least efficient kernel on every model
+# (review/SAMPLING-walnuts-2026-12-03.md).
+
+"""Whether the kept draws take WALNUTS."""
+const _WALNUTS = Ref(true)
+
+"""The most an energy may vary over a macro step's iterates (nats)."""
+const _WALNUTS_DELTA = Ref(1.0)
+
+"""The most halvings of a macro step the search tries; where none passes, the
+macro step takes that many."""
+const _WALNUTS_HALVINGS = Ref(5)
+
+"""A transition's WALNUTS counts, in `ws.wcounts`: gradients, macro steps, the
+most halvings of one macro step, the macro steps that halved, and the states
+whose weight is zero."""
+const _WALNUTS_COUNTS = (:gradients, :macro, :halvings, :halved, :zero)
+
+"""
+    ctsem_set_walnuts!(on; delta, halvings)
+
+WALNUTS in the kept draws (`_walnuts_leaf!`), with the most the energy may vary
+over a macro step (`delta`, nats) and the most halvings a macro step searches.
+Returns the previous settings. On at a `delta` of 1 and 5 halvings by default;
+`false` is plain NUTS, the oracle.
+"""
+function ctsem_set_walnuts!(on::Bool; delta::Real=_WALNUTS_DELTA[],
+    halvings::Integer=_WALNUTS_HALVINGS[])
+    delta > 0 || throw(ArgumentError("delta must be positive"))
+    halvings >= 0 || throw(ArgumentError("halvings must not be negative"))
+    previous = (on=_WALNUTS[], delta=_WALNUTS_DELTA[], halvings=_WALNUTS_HALVINGS[])
+    _WALNUTS[] = on
+    _WALNUTS_DELTA[] = Float64(delta)
+    _WALNUTS_HALVINGS[] = Int(halvings)
+    return previous
+end
+
+export ctsem_set_walnuts!
+
+"""
+    _walnuts_micro!(pt, from, logdensity!, metric, ws, eps, direction, c, hfrom)
+
+`2^c` leapfrog steps of `direction * eps / 2^c` from `from` into `pt`. Returns
+the range of the energy over the `2^c + 1` iterates (`Inf` where one leaves the
+support), the kinetic energy at the end, and whether a step went past the
+correlation bound (`_divergence_at_bound`).
+"""
+function _walnuts_micro!(pt::_NUTSPoint, from::_NUTSPoint, logdensity!,
+    metric::CTSEMMetric, ws::_NUTSWorkspace, eps::Float64, direction::Int, c::Int,
+    hfrom::Float64)
+    _nuts_copy!(pt, from)
+    n = 1 << c
+    e = direction * eps / n
+    lo = hfrom
+    hi = hfrom
+    kinetic = NaN
+    crossed = false
+    for _ in 1:n
+        kinetic = _leapfrog!(pt, logdensity!, e, metric, ws.velocity, ws.scratch)
+        ws.wcounts[1] += 1
+        crossed |= _divergence_at_bound(logdensity!, pt.x)
+        isfinite(kinetic) || return (Inf, NaN, crossed)
+        h = -pt.logp + kinetic
+        isfinite(h) || return (Inf, NaN, crossed)
+        lo = min(lo, h)
+        hi = max(hi, h)
+    end
+    return (hi - lo, kinetic, crossed)
+end
+
+"""
+    _walnuts_leaf!(ws, logdensity!, metric, eps, direction, tip)
+
+One WALNUTS macro step from `tip`, in place (the section above). Returns the
+kinetic energy at the end (`NaN` where it leaves the support), the log of the
+end's weight factor (0, or `-Inf` where its count cannot be chosen back from
+the end), and whether a micro step went past the correlation bound.
+"""
+function _walnuts_leaf!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
+    eps::Float64, direction::Int, tip::_NUTSPoint)
+    start = ws.wstart
+    _nuts_copy!(start, tip)
+    hstart = -start.logp + _metric_velocity!(ws.velocity, metric, start.p, ws.scratch)
+    delta = _WALNUTS_DELTA[]
+    cap = _WALNUTS_HALVINGS[]
+    # Forward: the fewest halvings that pass, the most where none does.
+    used = cap
+    kinetic = NaN
+    crossed = false
+    for c in 0:cap
+        range, kinetic, crossed = _walnuts_micro!(tip, start, logdensity!, metric, ws,
+            eps, direction, c, hstart)
+        if range <= delta
+            used = c
+            break
+        end
+    end
+    ws.wcounts[2] += 1
+    ws.wcounts[3] = max(ws.wcounts[3], used)
+    used > 0 && (ws.wcounts[4] += 1)
+    (isfinite(kinetic) && isfinite(tip.logp)) || return (NaN, -Inf, crossed)
+    used == 0 && return (kinetic, 0.0, crossed)
+    # Backward: from the end, its momentum reversed, the same search must not
+    # pass with fewer halvings; where it does, the end has no weight. It stops
+    # one short of `used`, which the forward search's own retrace passes.
+    back = ws.wback
+    _nuts_copy!(back, tip)
+    @inbounds for i in eachindex(back.p)
+        back.p[i] = -back.p[i]
+    end
+    hend = -tip.logp + kinetic
+    for c in 0:(used - 1)
+        range, _, _ = _walnuts_micro!(ws.wtrial, back, logdensity!, metric, ws, eps,
+            direction, c, hend)
+        range <= delta && return (kinetic, -Inf, crossed)
+    end
+    return (kinetic, 0.0, crossed)
 end
 
 """
@@ -630,16 +785,26 @@ Returns `(valid, logweight, nleapfrog, sumaccept, divergent)`. `logweight` is th
 log of the summed multinomial weight over the subtree, which is what makes this
 multinomial rather than slice NUTS: a proposal is drawn from the whole
 trajectory in proportion to `exp(-H)`, so every state contributes rather than
-only those above a slice.
+only those above a slice. `nleapfrog` counts macro steps: under WALNUTS
+(`_walnuts_leaf!`) a state's weight also carries its step-count ratios
+(`ws.lratio`), and the gradients are counted in `ws.wcounts`.
 """
 function _build_tree!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
     rng::AbstractRNG, depth::Int, eps::Float64, direction::Int, h0::Float64,
     maxdelta::Float64, tip::_NUTSPoint, out::_NUTSPoint)
 
     if depth == 0
-        kinetic = _leapfrog!(tip, logdensity!, direction * eps, metric,
-            ws.velocity, ws.scratch)
-        ws.at_bound[] |= _divergence_at_bound(logdensity!, tip.x)
+        if ws.walnuts[]
+            kinetic, lr, crossed = _walnuts_leaf!(ws, logdensity!, metric, eps,
+                direction, tip)
+            ws.at_bound[] |= crossed
+            ws.lratio[] += lr
+            ws.lratio[] == -Inf && (ws.wcounts[5] += 1)
+        else
+            kinetic = _leapfrog!(tip, logdensity!, direction * eps, metric,
+                ws.velocity, ws.scratch)
+            ws.at_bound[] |= _divergence_at_bound(logdensity!, tip.x)
+        end
         if !isfinite(kinetic) || !isfinite(tip.logp)
             return (false, -Inf, 1, 0.0, true)
         end
@@ -653,7 +818,7 @@ function _build_tree!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
         # accept_stat, which is what dual averaging targets -- not the
         # acceptance of the final proposal, which for multinomial NUTS is 1.
         accept = min(1.0, exp(h0 - h))
-        return (!divergent, h0 - h, 1, accept, divergent)
+        return (!divergent, h0 - h + ws.lratio[], 1, accept, divergent)
     end
 
     left = _build_tree!(ws, logdensity!, metric, rng, depth - 1, eps, direction,
@@ -698,12 +863,16 @@ end
 """
     _nuts_transition!(ws, logdensity!, metric, rng, x, g, logp, eps, maxdepth)
 
-One NUTS transition from `x`, updating `x`, `g` and `logp` in place.
+One NUTS transition from `x`, updating `x`, `g` and `logp` in place; a WALNUTS
+transition where `ws.walnuts[]` says so (`_walnuts_leaf!`), whose record adds
+the gradients, the most halvings of a macro step, the macro steps that halved
+and the share of states whose weight is zero.
 """
 function _nuts_transition!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
     rng::AbstractRNG, x::Vector{Float64}, g::Vector{Float64}, logp::Float64,
     eps::Float64, maxdepth::Int, maxdelta::Float64)
 
+    fill!(ws.wcounts, 0)
     _metric_momentum!(ws.minus.p, metric, rng)
     copyto!(ws.minus.x, x); copyto!(ws.minus.g, g); ws.minus.logp = logp
     _nuts_copy!(ws.plus, ws.minus)
@@ -721,15 +890,20 @@ function _nuts_transition!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
     # through its doubling.
     crossed_plus = false
     crossed_minus = false
+    # Under WALNUTS, the log of each end's product of step-count ratios.
+    lratio_plus = 0.0
+    lratio_minus = 0.0
 
     while depth < maxdepth
         direction = rand(rng, Bool) ? 1 : -1
         tip = direction > 0 ? ws.plus : ws.minus
         _nuts_copy!(ws.working, tip)
         ws.at_bound[] = direction > 0 ? crossed_plus : crossed_minus
+        ws.lratio[] = direction > 0 ? lratio_plus : lratio_minus
         result = _build_tree!(ws, logdensity!, metric, rng, depth, eps, direction,
             h0, maxdelta, ws.working, ws.subproposal)
         direction > 0 ? (crossed_plus = ws.at_bound[]) : (crossed_minus = ws.at_bound[])
+        direction > 0 ? (lratio_plus = ws.lratio[]) : (lratio_minus = ws.lratio[])
         _nuts_copy!(tip, ws.working)
         nleapfrog += result[3]
         sumaccept += result[4]
@@ -753,7 +927,10 @@ function _nuts_transition!(ws::_NUTSWorkspace, logdensity!, metric::CTSEMMetric,
     copyto!(g, ws.proposal.g)
     energy = -ws.proposal.logp +
         _metric_velocity!(ws.velocity, metric, ws.proposal.p, ws.scratch)
+    walnuts = ws.walnuts[]
     return (logp=ws.proposal.logp, accept=nleapfrog == 0 ? 0.0 : sumaccept / nleapfrog,
         divergent=divergent, bound=divergent && ws.at_bound[], depth=depth,
-        nleapfrog=nleapfrog, energy=energy)
+        nleapfrog=nleapfrog, energy=energy,
+        gradients=walnuts ? ws.wcounts[1] : nleapfrog, halvings=ws.wcounts[3],
+        halved=ws.wcounts[4], zero=nleapfrog == 0 ? 0.0 : ws.wcounts[5] / nleapfrog)
 end
