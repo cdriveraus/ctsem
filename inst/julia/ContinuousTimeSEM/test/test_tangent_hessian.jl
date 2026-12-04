@@ -245,6 +245,27 @@ _tangent_dual_hessian(objective, values) = _oracle_hessian(objective, values)
     end
 end
 
+# Where a Jacobian reads the state every substep is the midpoint step
+# (`_ekf_midpoint_substep!`), so the models above with cells by row take it; the
+# single step it replaced, `ctsem_set_midpoint!(false)`, is still the filter's
+# oracle and the sweep follows it too.
+@testset "the hand-coded Hessian follows the single step too" begin
+    ContinuousTimeSEM.ctsem_set_midpoint!(false)
+    try
+        for opts in ((rows=true,), (rows=true, moment=true, max_timestep=0.4))
+            objective, values = _tangent_test_model(; opts...)
+            n = length(values)
+            H = zeros(n, n)
+            @test ContinuousTimeSEM._tan_hessian_columns!(H, objective, values,
+                collect(1:n), nothing)
+            reference = _tangent_dual_hessian(objective, values)
+            @test (H .+ H') ./ 2 ≈ reference rtol = 1e-11
+        end
+    finally
+        ContinuousTimeSEM.ctsem_set_midpoint!(true)
+    end
+end
+
 # The floor's likelihood and partials (`_category_floor_partials!`) serve the
 # adjoint and the hand-coded sweeps alike, so their agreement says nothing about
 # the partials themselves: the gradient against central differences of the
@@ -516,5 +537,7 @@ end
         ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, objective.params)
         @test ws.relinearise == relin
         @test ws.moment == moment
+        # The Jacobian reads the state in each: the midpoint step.
+        @test ws.midpoint
     end
 end

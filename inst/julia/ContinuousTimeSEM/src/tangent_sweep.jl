@@ -79,13 +79,15 @@ TanPredRec(n::Int, nh::Int, W::Int) = TanPredRec{W}(TanMat{W}(n, n), TanVec{W}(n
     Ref(false), Ref(false), Ref(false), TanVec{W}(n))
 
 """
-The state a prediction's offset is taken about: `x`, the state in, or a
-midpoint step's midpoint mean `lin`, kept in the record (`TanPredRec.mid`).
+The state a prediction's offset is taken about: `x`, the state in, or where
+`mid`, a midpoint step's midpoint mean `lin`, kept in the record
+(`TanPredRec.mid`). Always handed a vector, so that the prediction is one
+method either way.
 """
-@inline function _tan_offset_state!(rec::TanPredRec{W}, x::TanVec{W},
-    lin::Union{Nothing,TanVec{W}}) where {W}
-    rec.mid[] = lin !== nothing
-    lin === nothing && return x
+@inline function _tan_offset_state!(rec::TanPredRec{W}, x::TanVec{W}, lin::TanVec{W},
+    mid::Bool) where {W}
+    rec.mid[] = mid
+    mid || return x
     _tan_copy!(rec.lin, lin)
     return rec.lin
 end
@@ -436,9 +438,10 @@ recorded into `rec`. Where a pivot is small against the interval
 series instead, and so does this (`tangent_series.jl`).
 """
 function _tan_predict!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W}, fw::TanForward{W},
-    mod::TanModel{W}, dt::Float64, hs::TanHybState{W}, lin=nothing) where {W}
+    mod::TanModel{W}, dt::Float64, hs::TanHybState{W}, lin::TanVec{W}=x,
+    mid::Bool=false) where {W}
     mod.ct || return _tan_predict_dt!(x, P, rec, fw, mod, hs)
-    mod.aug && return _tan_predict_aug!(x, P, rec, fw, mod, dt, hs, lin)
+    mod.aug && return _tan_predict_aug!(x, P, rec, fw, mod, dt, hs, lin, mid)
     sint = _series_needed(fw.minpivot[], dt)
     snoise = _series_needed(fw.conditioning[], dt)
     rec.sint[] = sint
@@ -460,7 +463,7 @@ function _tan_predict!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W}, fw::TanFo
     # The intercept: s = A affine - affine, dINT = JAx \ s; or Phi affine.
     # affine = CINT + (DRIFT - JAx) xl, the local affine model's offset, `xl`
     # the state in or a midpoint step's midpoint mean.
-    xl = _tan_offset_state!(rec, x, lin)
+    xl = _tan_offset_state!(rec, x, lin, mid)
     _tan_copy!(rec.affine, mod.CINT)
     mod.rows && _tan_mulvec!(rec.affine, mod.DmJ, xl, true, true)
     mod.momon[] && _tan_lincomb!(rec.affine, true, rec.affine, true, mod.mc)
@@ -1185,7 +1188,7 @@ the hybrid's columns as the intercept (`_tan_hybrid_predict_aug!`).
 """
 function _tan_predict_aug!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
     fw::TanForward{W}, mod::TanModel{W}, dt::Float64, hs::TanHybState{W},
-    lin=nothing) where {W}
+    lin::TanVec{W}=x, mid::Bool=false) where {W}
     fa = fw.aug::TanAugFw{W}
     na, dyn = mod.na, mod.dyn
     sint = _series_needed(fw.minpivot[], dt)
@@ -1207,7 +1210,7 @@ function _tan_predict_aug!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
     _tan_copy!(rec.x, x)
     _tan_copy!(rec.P, P)
     rec.dt[] = dt
-    xl = _tan_offset_state!(rec, x, lin)
+    xl = _tan_offset_state!(rec, x, lin, mid)
     _tan_copy!(rec.affine, mod.CINT)
     mod.rows && _tan_mulvec!(rec.affine, mod.DmJ, xl, true, true)
     mod.momon[] && _tan_lincomb!(rec.affine, true, rec.affine, true, mod.mc)

@@ -422,10 +422,13 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     stationary_drive::CTSEMStationaryDrive{T}
     # Whether a JAx cell reads the state, so that each prediction substep is
     # the midpoint step (`_ekf_midpoint_substep!`; `ctsem_set_midpoint!` the
-    # oracle), and that step's start moments and midpoint mean.
+    # oracle), and that step's start moments and midpoint mean; the means of
+    # the state's own type, so that a step taken about the midpoint mean
+    # (`_compute_discrete_time_form!`'s `state`) is the same method as one
+    # taken about the state.
     midpoint::Bool
-    mid_m0::Vector{T}
-    mid_mh::Vector{T}
+    mid_m0::ST
+    mid_mh::ST
     mid_P0::Matrix{T}
 end
 
@@ -746,8 +749,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
             length(sp.stationary_elements.given_mean),
             length(sp.stationary_elements.given_cov)),
         midpoint,
-        zeros(T, nmid),
-        zeros(T, nmid),
+        zero(state),
+        zero(state),
         zeros(T, nmid, nmid),
     )
 end

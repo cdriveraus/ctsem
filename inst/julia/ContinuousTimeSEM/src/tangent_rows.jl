@@ -581,7 +581,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
                     _tan_copy!(P, sw.midP0)
                     npred += 1
                     npred > length(sw.preds) && push!(sw.preds, TanPredRec(n, sw.nh, W))
-                    _tan_predict!(x, P, sw.preds[npred], fw, mod, h, hs, sw.midh) ||
+                    _tan_predict!(x, P, sw.preds[npred], fw, mod, h, hs, sw.midh, true) ||
                         return _TAN_REFUSED
                     push!(R.prog, (2, npred, snap))
                     continue
