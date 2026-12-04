@@ -4111,6 +4111,44 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   fit
 }
 
+# A fit whose missing TI predictor values a sample made parameters, with them
+# held at their imputed means again: `.ctJuliaTIMissingSampleFit()` undone,
+# for anything that optimises from a fit (a profile, a refined fit, the
+# higher-maximum check's climb). The values are never optimised: maximised
+# with the parameters, each moves towards what its person's data say, and the
+# predictor's effects come out too large
+# (review/TIPRED-imputation-outcome-2026-12.md; Charles, 2026-12-04). The
+# estimate, Hessian and covariance lose the cells' rows; stated population
+# means move back to just past the free parameters.
+.ctJuliaTIMissingHeld <- function(fit) {
+  spec <- fit$model_spec
+  cells <- spec$ti_missing
+  if (!NROW(cells)) return(fit)
+  n <- .ctBackendNpar(spec)
+  drop <- as.integer(cells$parameter)
+  keep <- setdiff(seq_len(n), drop)
+  spec["ti_missing"] <- list(NULL)
+  spec$ti_imputed <- rbind(spec$ti_imputed,
+    cells[, c("subject", "predictor", "mu", "sigma"), drop = FALSE])
+  spec$tipred_data[cbind(cells$subject, cells$predictor)] <- cells$mu
+  index <- as.integer(spec$anchors$index)
+  if (length(index)) {
+    map <- integer(n + length(index))
+    map[keep] <- seq_along(keep)
+    map[index] <- length(keep) + seq_along(index)
+    spec <- .ctJuliaRenumberRaw(spec, map)
+    spec$anchors$index <- length(keep) + seq_along(index)
+  }
+  fit$model_spec <- spec
+  raw <- as.numeric(fit$estimate$raw)
+  if (length(raw) == n) fit$estimate$raw <- raw[keep]
+  square <- function(M) if (!is.null(M) && NROW(M) == n && NCOL(M) == n)
+    M[keep, keep, drop = FALSE] else M
+  fit$uncertainty$hessian <- square(fit$uncertainty$hessian)
+  fit$estimate$cov <- square(fit$estimate$cov)
+  fit
+}
+
 # The fit's TI predictor values, carried onto `spec`, a rebuild over its
 # subjects or some of them, where `spec` is missing them too: a value the fit
 # imputed is the value it imputed, and one it sampled is the same raw
@@ -6092,6 +6130,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   progress_budget = FALSE, pin = NULL, resumed = FALSE, inverse = NULL,
   hessian = NULL, hessian_at = NULL, walked = FALSE, checkpoint = NULL,
   probed = FALSE, pairs = FALSE, coldstart = NULL, resume = NULL) {
+  # Missing TI predictor values are never optimised: a fit whose sample made
+  # them parameters comes here through `.ctJuliaTIMissingHeld()`.
+  if (NROW(model_spec$ti_missing)) {
+    stop("Internal error: missing TI predictor values reached the optimiser ",
+      "as parameters. This is a bug in ctsem; please report it.", call. = FALSE)
+  }
   spec <- structure(model_spec, class = c("ctJuliaModel", "ctFitModel"))
   # Where a run-off escape restarts the coordinates it does not hold: the
   # fit's start before its warm-up where the caller has one, else this stage's.

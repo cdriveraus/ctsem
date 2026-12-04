@@ -130,6 +130,9 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   if (!.ctFitIsJulia(fit)) {
     stop("ctFitProfile() needs a fit from backend = 'julia'.", call. = FALSE)
   }
+  # A sampled fit's missing TI predictor values are held at their imputed
+  # means: they are never optimised.
+  fit <- .ctJuliaTIMissingHeld(fit)
   spec <- fit$model_spec
   # Priming rather than unused: the same cached engine objective every point
   # below re-fetches (`.ctJuliaOptimise()` calls `.ctJuliaObjective()` itself,

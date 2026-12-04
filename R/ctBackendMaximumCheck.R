@@ -113,6 +113,18 @@
   npar <- nrow(means)
   estimate <- as.numeric(fit$estimate$raw)
   if (length(estimate) != npar) return(record)
+  # Sampled missing TI predictor values are never optimised: the climb is of
+  # the parameters, the values held at their imputed means, so its end is a
+  # start the placement can take. Their means still count in the distance,
+  # where a value its data pull from the imputed mean can flag a chain; the
+  # climb then finds nothing (review/TIPRED-imputation-outcome-2026-12.md).
+  drop <- as.integer(fit$model_spec$ti_missing$parameter)
+  if (length(drop)) {
+    means <- means[-drop, , drop = FALSE]
+    fit <- .ctJuliaTIMissingHeld(fit)
+    estimate <- as.numeric(fit$estimate$raw)
+    npar <- nrow(means)
+  }
   # Said to someone watching, since a climb on a large model takes a while;
   # a climb that finds nothing is otherwise only on record.
   if (isTRUE(progress)) message("The sampler's first draws are centred away ",
