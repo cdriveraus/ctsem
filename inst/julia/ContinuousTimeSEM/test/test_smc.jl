@@ -191,6 +191,9 @@ end
     # whitening alone, the draws as accurate either way
     # (scripts/dais-sample-2026-11/skew_divergence.jl).
     @test r.ndivergent <= 0.01 * length(r.divergent)
+    # The final chains' WALNUTS record comes with their draws, resampled with
+    # them; it came back empty, and the split share went unreported.
+    @test length(r.walnuts_halvings) == length(r.walnuts_halved) == size(X, 2)
 end
 
 @testset "tempered SMC refuses what it cannot run" begin

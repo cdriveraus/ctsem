@@ -1272,6 +1272,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
 
     draws, accept, divergent = pooled.draws, pooled.accept, pooled.divergent
     bound, depth, energy = pooled.bound, pooled.depth, pooled.energy
+    halvings, halved = pooled.halvings, pooled.halved
     # The chains' effective sizes times the share the correction keeps, which
     # is what the corrected draws carry and what the targets counted; no
     # R-hat (see the file comment).
@@ -1291,11 +1292,13 @@ function ctsem_sample_smc(objective, values::AbstractVector;
             bound = bound[idx]
             depth = depth[idx]
             energy = energy[idx]
+            halvings = halvings[idx]
+            halved = halved[idx]
         end
         final_correction < 0.5 * expected_kept && @warn "the final chains' coreset kept $(round(100 * final_correction; digits=0))% of the draws' effective size after the correction to the full density, against $(round(100 * expected_kept; digits=0))% expected; coreset = false would give more"
     end
     corrected_pool = (draws=draws, accept=accept, divergent=divergent, bound=bound,
-        depth=depth, energy=energy)
+        depth=depth, energy=energy, halvings=halvings, halved=halved)
     return merge(_sample_result(corrected_pool; nchains=nch, ndraws=nper, npar=npar,
         ndim=npar, maxdepth=mdepth, stepsize=fill(final_step, nch),
         target_accept=fill(final_target, nch),
