@@ -182,6 +182,11 @@
     msg = paste0("stops the julia optimiser once a step is predicted to gain ",
       "less objective than this, which needs the line search's own directional ",
       "derivative. The stan path has no equivalent")),
+  # BENCH ONLY (branch warmtol): the prior warm-up's gap rule, removed once
+  # measured.
+  warmgaptol = list(only = 'julia',
+    inert = function(v) FALSE,
+    msg = "sets the julia prior warm-up's gap rule"),
   hessianreuse = list(only = 'julia',
     inert = function(v) FALSE,
     msg = paste0("sets how far the julia estimate may move from where its ",
