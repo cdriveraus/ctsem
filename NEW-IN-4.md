@@ -77,6 +77,9 @@ with the drift as a latent process, constant or changing over the session.
 
 - Smooth effects of time independent covariates:
   `TIpredNames = ~ s(age) + sex`.
+- A missing value of a time independent covariate can be integrated with the
+  subject's random effects, for when whether it is missing may depend on the
+  subject's data: `optimcontrol = list(tipredMissing = 'integrate')`.
 - Subject weights, for population estimates from a sample that does not
   represent the population: `ctFit(..., weights = w)`. See the
   [sampling weights vignette](https://cdriveraus.github.io/ctsem/articles/sampling-weights.html).
