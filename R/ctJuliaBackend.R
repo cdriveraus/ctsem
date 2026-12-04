@@ -3962,11 +3962,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (!NROW(cells)) return(invisible(NULL))
   which <- paste(spec$model$TIpredNames[sort(unique(cells$predictor))], collapse = ", ")
   warning("NA's in TIpreds (", nrow(cells), " in ", which, ") - ",
-    if (!sampled) paste0("imputed from the other variables -- TIpred effect ",
-      "estimates may be overly confident; optimcontrol$tipredMissing = ",
-      "'sample' samples them.")
-    else if (isTRUE(optimize)) "estimated as parameters, with their imputation from the other variables as prior."
-    else "sampled, with their imputation from the other variables as prior.",
+    if (!sampled) paste0("imputed from the other predictors. If missingness ",
+      "may depend on the data, ctFitUncertainty(fit, 'sample') samples them.")
+    else if (isTRUE(optimize)) "estimated as parameters, with their imputation from the other predictors as prior."
+    else "sampled, with their imputation from the other predictors as prior.",
     call. = FALSE)
 }
 

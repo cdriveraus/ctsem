@@ -188,11 +188,12 @@ test_that("a sampled cell's metric rows are its Hessian columns, coupling includ
   }
 })
 
-# The optimising path imputes a missing TI predictor from the other variables,
-# as the Stan path does, and the new missingness detection must not reach it:
-# SPEC-tipred-sampling.md is explicit that this path is not to change. What
-# the warning has to carry is that the value was manufactured and that it is
-# the predictor's own effect estimate that pays for it.
+# The optimising path imputes a missing TI predictor from the other
+# predictors, as the Stan path does, and the new missingness detection must
+# not reach it: SPEC-tipred-sampling.md is explicit that this path is not to
+# change. What the warning has to carry is that the value was manufactured,
+# and the call that samples it instead, which is what missingness that depends
+# on the data needs (review/TIPRED-imputation-outcome-2026-12.md).
 test_that("the julia optimising path imputes a missing TI predictor, with a warning", {
   model <- .tipred_missing_model()
   set.seed(20260902)
@@ -210,7 +211,7 @@ test_that("the julia optimising path imputes a missing TI predictor, with a warn
   expect_length(told, 1L)
   expect_match(told, "1 in group", fixed = TRUE)
   expect_match(told, "imputed", fixed = TRUE)
-  expect_match(told, "overly confident", fixed = TRUE)
+  expect_match(told, "ctFitUncertainty(fit, 'sample')", fixed = TRUE)
 
   # Imputed, not sampled: no sampled cell, and a value that is neither the
   # sentinel nor missing.
