@@ -32,10 +32,9 @@ test_that("a sampled fit places with a missing TI predictor imputed, then sample
   prepped <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
     optimize = FALSE, fit = FALSE, intoverpop = "augmented")))
   expect_s3_class(prepped, "ctJuliaModel")
-  # The placement optimises with the value at its imputed mean. Single
-  # predictor, includeOutcome defaults TRUE but there is nothing to condition
-  # on here (constant Y1) -- falls through to marginal: mean and SD of the two
-  # complete cases.
+  # The placement optimises with the value at its imputed mean. A single
+  # predictor and the data left out leave nothing to condition on: the
+  # marginal, mean and SD of the two complete cases.
   expect_null(prepped$ti_missing)
   expect_equal(nrow(prepped$ti_imputed), 1L)
   expect_equal(prepped$ti_imputed$subject, 3L)
@@ -189,11 +188,12 @@ test_that("a sampled cell's metric rows are its Hessian columns, coupling includ
   }
 })
 
-# The optimising path imputes a missing TI predictor from the other variables,
-# as the Stan path does, and the new missingness detection must not reach it:
-# SPEC-tipred-sampling.md is explicit that this path is not to change. What
-# the warning has to carry is that the value was manufactured and that it is
-# the predictor's own effect estimate that pays for it.
+# The optimising path imputes a missing TI predictor from the other
+# predictors, as the Stan path does, and the new missingness detection must
+# not reach it: SPEC-tipred-sampling.md is explicit that this path is not to
+# change. What the warning has to carry is that the value was manufactured,
+# and the call that samples it instead, which is what missingness that depends
+# on the data needs (review/TIPRED-imputation-outcome-2026-12.md).
 test_that("the julia optimising path imputes a missing TI predictor, with a warning", {
   model <- .tipred_missing_model()
   set.seed(20260902)
@@ -211,7 +211,7 @@ test_that("the julia optimising path imputes a missing TI predictor, with a warn
   expect_length(told, 1L)
   expect_match(told, "1 in group", fixed = TRUE)
   expect_match(told, "imputed", fixed = TRUE)
-  expect_match(told, "overly confident", fixed = TRUE)
+  expect_match(told, "ctFitUncertainty(fit, 'sample')", fixed = TRUE)
 
   # Imputed, not sampled: no sampled cell, and a value that is neither the
   # sentinel nor missing.
@@ -268,28 +268,29 @@ test_that("the imputation fallback rule warns naming the fallback taken, and onl
     group = rep(c(rnorm(n - 1), NA), each = 3),
     age = rep(rnorm(n), each = 3))
 
-  # `n - 1` = 12 complete cases. The "full" tier needs one coefficient per
-  # other predictor plus per-subject manifest mean and SD (3 here), so
-  # ~15 complete cases by the ~5-per-coefficient rule -- 12 is short, so it
-  # falls back (to "predictors": 2 coefficients, ~10 needed, 12 available,
-  # which succeeds) and warns naming that.
+  # `n - 1` = 12 complete cases. With the data included, the "full" tier
+  # needs one coefficient per other predictor plus per-subject manifest mean
+  # and SD (3 here), so ~15 complete cases by the ~5-per-coefficient rule --
+  # 12 is short, so it falls back (to "predictors": 2 coefficients, ~10
+  # needed, 12 available, which succeeds) and warns naming that.
   warned <- character()
   withCallingHandlers({
     prepped <- suppressMessages(ctFit(dat, model, backend = "julia",
-      optimize = FALSE, fit = FALSE, intoverpop = "augmented"))
+      optimize = FALSE, fit = FALSE, intoverpop = "augmented",
+      optimcontrol = list(tipredMissingIncludeOutcome = TRUE)))
   }, warning = function(w) { warned[[length(warned) + 1L]] <<- conditionMessage(w); invokeRestart("muffleWarning") })
   fallback_warning <- grep("not enough complete cases", warned, value = TRUE)
   expect_length(fallback_warning, 1L)
   expect_match(fallback_warning, "TI predictor 'group'", fixed = TRUE)
 
-  # With includeOutcome=FALSE the "full" tier is never attempted, so the
-  # "predictors" tier (12 complete cases for 2 coefficients, comfortably
-  # over the ~5-per-coefficient rule) succeeds outright -- no warning.
+  # By default the data are left out, so the "full" tier is never attempted,
+  # and the "predictors" tier (12 complete cases for 2 coefficients,
+  # comfortably over the ~5-per-coefficient rule) succeeds outright -- no
+  # warning.
   warned2 <- character()
   withCallingHandlers({
     prepped2 <- suppressMessages(ctFit(dat, model, backend = "julia",
-      optimize = FALSE, fit = FALSE, intoverpop = "augmented",
-      optimcontrol = list(tipredMissingIncludeOutcome = FALSE)))
+      optimize = FALSE, fit = FALSE, intoverpop = "augmented"))
   }, warning = function(w) { warned2[[length(warned2) + 1L]] <<- conditionMessage(w); invokeRestart("muffleWarning") })
   expect_length(grep("not enough complete cases", warned2, value = TRUE), 0L)
   expect_equal(prepped2$ti_imputed[, c("subject", "predictor")],

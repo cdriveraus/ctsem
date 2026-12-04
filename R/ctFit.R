@@ -254,10 +254,10 @@
       "predictors; stan imputes them when optimizing and samples them when ",
       "sampling. Drop it")),
   tipredMissingIncludeOutcome = list(only = 'julia',
-    inert = function(v) isTRUE(v),
-    msg = paste0("chooses whether the outcome informs julia's imputation of ",
-      "missing TI predictors; stan imputes them as parameters of the joint ",
-      "posterior, so on stan it always does. Drop it")),
+    inert = function(v) isFALSE(v),
+    msg = paste0("adds the manifest variables to julia's imputation of ",
+      "missing TI predictors; stan's prior for a missing TI predictor ",
+      "does not use them. Drop it")),
 
   # -- julia only, and within julia only for intoverpop='laplace'. Prefixed
   # because they tune the *inner* solve -- one Newton iteration per unit per
@@ -1322,7 +1322,7 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
       "ctFitUncertainty(fit, 'sample') to sample with the smoothness held at ",
       "its estimate.", call.=FALSE)
     smoothed <- .ctTIsmoothData(ctstanmodel, datalong,
-      includeOutcome = !isFALSE(optimcontrol$tipredMissingIncludeOutcome))
+      includeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome))
     ctstanmodel <- smoothed$model
     datalong <- smoothed$data
   }
