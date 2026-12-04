@@ -1019,8 +1019,7 @@ test_that("a measurement error written in a time dependent predictor keeps the d
     popunique = "MANIFESTMEANS"))
   expect_equal(imputed$ti_imputed$subject, 3L)
   expect_true(is.finite(imputed$tipred_data[3, 1]))
-  sampled <- suppressWarnings(.pu_spec(gappy, mt, poprank = 1,
-    popunique = "MANIFESTMEANS", optimcontrol = list(tipredMissing = "sample")))
+  sampled <- ctsem:::.ctJuliaTIMissingSampled(imputed)
   slot <- sampled$ti_missing$parameter
   expect_equal(slot, length(x) + 1L)
   xs <- c(x, imputed$ti_imputed$mu + 0.3)

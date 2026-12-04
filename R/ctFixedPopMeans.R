@@ -78,7 +78,7 @@
 # renumbering closes the gaps the stated means leave.
 #' @keywords internal
 .ctJuliaAnchorLayout <- function(means, nfull, parameter_table, laplace,
-  ti_effects, ti_fixed, ti_missing, random_effects, priors) {
+  ti_effects, ti_fixed, random_effects, priors) {
   table <- as.data.frame(parameter_table, stringsAsFactors = FALSE)
   rows <- match(means$param, table$param)
   old <- as.integer(table$parnumber[rows])
@@ -99,7 +99,7 @@
   }
   moved <- .ctJuliaRenumberRaw(list(parameter_table = parameter_table,
     laplace = laplace, ti_effects = ti_effects, ti_fixed = ti_fixed,
-    ti_missing = ti_missing, random_effects = random_effects, priors = priors),
+    random_effects = random_effects, priors = priors),
     map)
   c(moved, list(anchors = list(param = means$param, value = means$value,
     raw = means$raw, index = as.integer(length(free) + seq_along(old)))))

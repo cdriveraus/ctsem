@@ -329,9 +329,9 @@
 #'  predictors are handled. Each missing value gets a normal distribution from
 #'  a regression on the other TI predictors, the means of any time dependent
 #'  predictors, and the group above the subject. \code{'impute'} sets it to the mean
-#'  of that distribution, \code{'sample'} treats it as a parameter with that
-#'  distribution as its prior, and \code{'auto'}, the default, imputes when
-#'  optimizing and samples when sampling.
+#'  of that distribution, \code{'sample'} samples it with that distribution as
+#'  its prior and needs \code{optimize = FALSE}, and \code{'auto'}, the
+#'  default, imputes when optimizing and samples when sampling.
 #'  \code{ctFitUncertainty(fit, 'sample')} uses the fit's setting, and its
 #'  \code{control$tipredMissing} overrides it.}
 #'  \item{\code{tipredMissingIncludeOutcome}}{Default FALSE. TRUE adds each

@@ -67,9 +67,9 @@ test_that("a T0MEANS cell reads the subject's TI predictor, alone or with PARS",
 test_that("a sampled TI predictor read by a T0MEANS cell gets its derivative", {
   skip_without_julia()
   data <- .t0ti_data(missing = c(3L, 8L))
-  spec <- structure(suppressMessages(ctFit(data, .t0ti_model(), backend = "julia",
-    priors = FALSE, fit = FALSE, cores = 1,
-    optimcontrol = list(tipredMissing = "sample"))), class = c("ctJuliaModel", "ctFitModel"))
+  spec <- structure(ctsem:::.ctJuliaTIMissingSampled(suppressWarnings(suppressMessages(
+    ctFit(data, .t0ti_model(), backend = "julia", priors = FALSE, fit = FALSE,
+      cores = 1)))), class = c("ctJuliaModel", "ctFitModel"))
   npar <- .ctBackendNpar(spec)
   # Two PARS and the two missing values.
   expect_equal(npar, 4L)

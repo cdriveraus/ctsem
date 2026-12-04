@@ -110,15 +110,18 @@ test_that("optimcontrol$tipredMissing chooses imputing or sampling, on every rou
   expect_false(ctsem:::.ctJuliaTIMissingSamples(prep(optimize = FALSE,
     optimcontrol = list(tipredMissing = "impute"))))
 
-  # Optimising imputes unless asked to estimate the values as parameters, and
-  # a fit that estimated them cannot then be sampled with them imputed.
+  # Optimising imputes, and never estimates the values: 'sample' stops an
+  # optimizing fit. A spec whose values a sample made parameters cannot be
+  # sampled again with them imputed.
   expect_null(prep(intoverpop = "laplace")$ti_missing)
-  estimated <- prep(intoverpop = "laplace",
-    optimcontrol = list(tipredMissing = "sample"))
-  expect_equal(nrow(estimated$ti_missing), 1L)
-  expect_null(estimated$ti_imputed)
-  expect_error(ctsem:::.ctJuliaTIMissingSamples(estimated, "impute"),
-    "estimated its missing TI")
+  expect_error(prep(intoverpop = "laplace",
+    optimcontrol = list(tipredMissing = "sample")), "needs optimize = FALSE")
+  expect_null(prep(optimize = FALSE,
+    optimcontrol = list(tipredMissing = "sample"))$ti_missing)
+  sampled <- ctsem:::.ctJuliaTIMissingSampled(defaulted)
+  expect_equal(nrow(sampled$ti_missing), 1L)
+  expect_error(ctsem:::.ctJuliaTIMissingSamples(sampled, "impute"),
+    "sampled its missing TI")
 
   # Refused by name: a value that is not one, the setting on stan, and the
   # setting in the sampler's list, where ctFit() does not read it.
