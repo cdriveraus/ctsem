@@ -1529,6 +1529,11 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
       if(intoverpop) 'augmented' else
         if(!optimize && .ctAnyVarying(ctm)) 'none' else
           'augmented'
+    # Missing TI predictor values to integrate in a model with no random
+    # effects: a Laplace term over those values alone.
+    if(identical(optimcontrol[['tipredMissing']], 'integrate') && !.ctAnyVarying(ctm) &&
+        ctm$n.TIpred > 0 && anyNA(datalong[intersect(ctm$TIpredNames, colnames(datalong))]))
+      juliaintoverpop <- 'laplace'
     juliafit <- .ctFitJuliaBackend(datalong=datalong, model=ctm, prepared_data=standata, inits=inits,
       cores=cores, optimcontrol=optimcontrol, forcerecompile=forcerecompile,
       verbose=verbose, fit=fit, priors=priors, priorscope=priorscope,

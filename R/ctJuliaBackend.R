@@ -4473,6 +4473,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # The one-step term (`optimcontrol$laplace_onestep`), recorded so that every
   # route rebuilding the objective from `inner` keeps it.
   if (isTRUE(laplacecontrol$onestep)) out$onestep <- TRUE
+  # Missing TI predictor values integrated by the units
+  # (`tipredMissing = 'integrate'`), recorded so a rebuild over some subjects of
+  # a model without random effects keeps its Laplace layer, empty or not.
+  if (isTRUE(laplacecontrol$tiintegrate)) out$tiintegrate <- TRUE
   # How soft directions are scored, recorded whenever it is given, default
   # included. An absent rule is the historical meaning, 'logdet_floor': a
   # specification written before the default became the quadrature carries
@@ -4659,7 +4663,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # it did.
     inner <- .ctJuliaLaplaceInner(laplacecontrol)
     if (length(inner)) laplace$inner <- inner
-    if (!laplace$nrandom) {
+    # A model with no random effects has a Laplace term only for its missing
+    # TI predictor values to integrate (`tipredMissing = 'integrate'`): an
+    # empty subject level, whose units hold those values alone, or nothing in
+    # a rebuild over subjects with none missing.
+    if (!laplace$nrandom && !isTRUE(laplacecontrol$tiintegrate)) {
       stop("intoverpop='", intoverpop, "' was requested but no parameters are marked ",
         "indvarying, so there is nothing to integrate over. Mark parameters as ",
         "varying in the model, or leave intoverpop at its default.", call. = FALSE)
@@ -5216,9 +5224,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (!is.null(spec$laplace)) {
     levels <- spec$laplace$levels
     grab <- function(field) unlist(lapply(levels, function(x) x[[field]]), use.names = FALSE)
-    laplace_args <- list(
+    # Absent, not sent empty, for a level with no effects: the subject level
+    # of a model whose units integrate missing TI predictor values alone.
+    laplace_args <- if (length(grab("re_index"))) list(
       re_index = V(as.integer(grab("re_index"))),
-      sd_scale = V(as.numeric(grab("sd_scale"))))
+      sd_scale = V(as.numeric(grab("sd_scale")))) else list()
     # Guarded like `cor_index`, and for the same reason: a model whose every
     # level is reduced has no population scales at all, and a zero-length
     # vector deadlocks the bridge rather than arriving empty.
@@ -7234,6 +7244,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     laplacecontrol = list(inner_maxiter = optimcontrol$laplace_inner_maxiter,
       inner_tol = optimcontrol$laplace_inner_tol,
       onestep = isTRUE(optimcontrol$laplace_onestep),
+      tiintegrate = identical(tipredMissing, "integrate"),
       saem = .ctJuliaSaemIterations(optimcontrol) > 0L,
       # The default is resolved here, at the one place a *new* fit is
       # specified, and only for the routes that have a Laplace term: every
