@@ -1586,6 +1586,80 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   expression
 }
 
+# Cell text as the engine reads it. A cell's expression is R text -- the
+# user's, ctJacobian()'s from Deriv, or composed in this file -- and the engine
+# parses it as Julia. The two languages read most of it alike, but not all:
+# - Several steps strip spaces, and Deriv writes `x - -2.9`. `x--2.9` is
+#   x + 2.9 to R and a parse error to Julia, which has no `--`; `++` is an
+#   operator Julia leaves undefined.
+# - `2L` is 2 to R and `2 * L` to Julia.
+# - `log(x, b)` is log to base b in R; Julia's two-argument log takes the
+#   base first.
+# - `&` and `|` bind tighter than a comparison in Julia and looser in R.
+# Text with any of these is read by R's parser and written back so that Julia
+# reads what R means: a sign that follows `+` or `-` in parentheses, integers
+# as doubles, a two-argument log as a ratio of logs, and the operands of `&`
+# and `|` in parentheses. What comes back is still R with the same meaning.
+# R's `%op%` operators have no Julia equivalent and are refused by name. All
+# other text is returned byte for byte, since the engine recognises its
+# default transforms by their text (`_regular_transform_key`).
+.CT_JULIA_TEXT_TRIGGER <- "--|\\+\\+|[0-9.]L\\b|\\blog\\s*\\(|[&|%]"
+
+.ctJuliaText <- function(text) {
+  text <- as.character(text)
+  todo <- which(!is.na(text) & grepl(.CT_JULIA_TEXT_TRIGGER, text, perl = TRUE))
+  for (i in todo) text[i] <- .ctJuliaTextOne(text[i])
+  text
+}
+
+.ctJuliaTextOne <- function(text) {
+  tree <- tryCatch(str2lang(text), error = function(e) NULL)
+  # Text R cannot read is passed on as it stands, for the engine to report.
+  if (is.null(tree)) return(text)
+  changed <- grepl("--|\\+\\+", text)
+  fname <- function(e) if (is.call(e) && is.name(e[[1L]])) as.character(e[[1L]]) else ""
+  signed <- function(e) fname(e) %in% c("+", "-") && length(e) == 2L
+  wrap <- function(e) {
+    changed <<- TRUE
+    call("(", e)
+  }
+  walk <- function(e) {
+    if (is.integer(e)) {
+      changed <<- TRUE
+      return(as.numeric(e))
+    }
+    if (!is.call(e)) return(e)
+    for (j in seq_along(e)[-1L]) {
+      if (identical(e[[j]], quote(expr = ))) next
+      e[[j]] <- walk(e[[j]])
+    }
+    f <- fname(e)
+    if (grepl("^%.*%$", f)) stop("The julia backend cannot evaluate ", f,
+      " in a model expression: ", text, call. = FALSE)
+    if (f == "log" && length(e) == 3L) {
+      args <- as.list(e)[-1L]
+      named <- if (is.null(names(args))) c("", "") else names(args)
+      b <- if ("base" %in% named) which(named == "base") else 2L
+      return(wrap(call("/", call("log", args[[3L - b]]), call("log", args[[b]]))))
+    }
+    if (f %in% c("&", "|", "&&", "||") && length(e) == 3L) {
+      for (j in 2:3) if (fname(e[[j]]) != "(") e[[j]] <- wrap(e[[j]])
+    } else if (f %in% c("+", "-", "*", "/", "^")) {
+      # A sign that is an operand, `a - -b` or `a - -b * c`, in parentheses:
+      # without spaces it would follow the operator before it directly.
+      for (j in seq_along(e)[-1L]) if (signed(e[[j]])) e[[j]] <- wrap(e[[j]])
+    }
+    e
+  }
+  tree <- walk(tree)
+  if (!changed) return(text)
+  # Fifteen digits unless a number needs more to come back exactly.
+  written <- function(control) gsub(" ", "", paste(deparse(tree,
+    width.cutoff = 500L, control = control), collapse = ""), fixed = TRUE)
+  out <- written(c("keepNA", "niceNames", "showAttributes"))
+  if (identical(str2lang(out), tree)) out else written("digits17")
+}
+
 # stationary = TRUE starts the latent processes from the distribution DRIFT,
 # CINT and DIFFUSION settle into, which exists only while those are the
 # subject's constants. A cell of theirs over the latent processes that reads a
@@ -2138,6 +2212,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   for (i in which(free & !is.na(p$transform))) {
     p$transform[i] <- gsub("\\bparam\\b", paste0("param[", p$parnumber[i], "]"),
       as.character(p$transform[i]), perl = TRUE)
+  }
+  for (column in c("transform", "predicttransform", "updatetransform", "tdtransform")) {
+    p[[column]] <- .ctJuliaText(p[[column]])
   }
   # Julia consumes these canonical columns directly.  Preserve absent optional
   # transforms as explicit NA columns: omitting them changes the DataFrame
