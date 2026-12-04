@@ -1,6 +1,8 @@
 # nlcontrol$nsubsteps = 'auto': the julia engine chooses the number of
 # prediction substeps per observation interval from how nonlinear each interval
-# turns out to be, at the starting values and again at the optimum.
+# turns out to be, near the optimum and again at the estimate, at the loosest
+# tolerance whose integration error moves the estimates by at most
+# `substeptol` standard errors.
 
 skip_without_julia()
 
@@ -46,7 +48,7 @@ test_that("nsubsteps = 'auto' is refused outside the julia backend and outside '
   expect_error(ctFit(dat, .substep_linear_model(), backend = "stan",
     nlcontrol = list(nsubsteps = "auto")), "requires backend = 'julia'")
   expect_error(ctFit(dat, .substep_linear_model(), backend = "julia",
-    nlcontrol = list(nsubsteps = 3)), "NULL or 'auto'")
+    nlcontrol = list(nsubsteps = 3)), "'auto' or 1")
 })
 
 test_that("a linear model keeps one step per interval and the same fit", {
@@ -56,16 +58,12 @@ test_that("a linear model keeps one step per interval and the same fit", {
     cores = 1, inits = inits, verbose = 0))
   auto <- suppressMessages(ctFit(dat, .substep_linear_model(), backend = "julia",
     cores = 1, inits = inits, verbose = 0, nlcontrol = list(nsubsteps = "auto")))
+  # Dynamics that read no state have no mesh to choose, by default or when
+  # asked: one step an interval is exact.
   expect_null(plain$substeps)
-  s <- auto$substeps
-  expect_true(s$finite)
-  expect_equal(s$refined, 0L)
-  expect_equal(s$intervals, 30L * 9L)
-  expect_equal(s$max_substeps, 1L)
-  expect_false(s$refit)
-  # The mesh is the spec's substep slot, one entry per row.
-  expect_equal(length(auto$model_spec$max_timestep), nrow(dat))
-  expect_true(all(auto$model_spec$max_timestep == 1L))
+  expect_null(auto$substeps)
+  expect_null(auto$model_spec$substeps)
+  expect_false(is.integer(auto$model_spec$max_timestep))
   expect_equal(auto$estimate$loglik, plain$estimate$loglik, tolerance = 1e-6)
 })
 
@@ -188,7 +186,7 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   dat <- .substep_data(nonlinear = TRUE)
   auto <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
     cores = 1, inits = c(0.1, -0.2), verbose = 0,
-    nlcontrol = list(nsubsteps = "auto", substeptol = 0.02)))
+    nlcontrol = list(nsubsteps = "auto")))
   s <- auto$substeps
   expect_true(s$finite)
   expect_gt(s$refined, 0L)
@@ -200,6 +198,19 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   # A fit with the mesh already chosen reproduces itself: the mesh is data on
   # the spec, so refitting from the stored spec integrates the same way.
   expect_true(any(auto$model_spec$max_timestep > 1L))
+  # The mesh meets its target by its own measure, and by one it does not use:
+  # the gradient at the estimate against a fixed step of 0.01 (100 an
+  # interval), through the fit's covariance.
+  expect_true(is.finite(s$shift))
+  expect_lte(s$shift, s$target)
+  raw <- auto$estimate$raw
+  fine <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
+    fit = FALSE, nlcontrol = list(maxtimestep = 0.01)))
+  gradient <- function(spec) unlist(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(spec),
+    raw, gradient = TRUE, cores = 1)$gradient)
+  V <- auto$estimate$cov
+  move <- as.numeric(V %*% (gradient(fine) - gradient(auto$model_spec)))
+  expect_lte(max(abs(move) / sqrt(diag(V))), s$target)
 })
 
 # optimize = FALSE places the sampler through the optimising pipeline, and the

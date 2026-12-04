@@ -116,14 +116,17 @@ probability is a whole category. `erfc` is already a dependency here
 Number of prediction substeps for the interval `dt` ending at row `t`.
 
 `rule` is either `maxtimestep` (a positive real: the interval is split into
-steps no longer than it) or a mesh, an integer vector with one entry per row
-giving the count directly. The mesh is what `ctsem_auto_substeps` produces;
-it travels in the same slot as the rule so every consumer of the objective --
-the filter, the tape, the state-explicit dimension count, generation -- sees
-one policy without a second code path.
+steps no longer than it), a mesh, an integer vector with one entry per row
+giving the count directly, or a subject objective's `CTSEMSubsteps`, which
+holds one or the other. The mesh is what `ctsem_auto_substeps` produces; it
+travels in the same slot as the rule so every consumer of the objective -- the
+filter, the tape, the state-explicit dimension count, generation -- sees one
+policy without a second code path.
 """
 @inline _ctsem_substeps(dt, rule::Real, t::Int) = max(1, ceil(Int, dt / rule))
 @inline _ctsem_substeps(dt, mesh::AbstractVector, t::Int) = Int(mesh[t])
+@inline _ctsem_substeps(dt, p::CTSEMSubsteps, t::Int) = isempty(p.mesh) ?
+    _ctsem_substeps(dt, p.rule, t) : Int(p.mesh[t])
 
 """NaN, for the reason `_invalid_ekf_loglikelihood` is NaN."""
 @inline _ctsem_invalid(::Type{T}) where {T} = -one(T) * NaN

@@ -664,11 +664,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       conditional = TRUE, seed = sample.int(.Machine$integer.max, 1L),
       ti_effects = FALSE)
   }
+  # A subject's vector holds the stated means and integrated missing TI
+  # values' positions after the free parameters.
   raw <- array(as.numeric(.ctBackendJuliaValue(raw)),
-    dim = c(nrow(samples), length(fitspec$subject_starts), ncol(samples)))
+    dim = c(nrow(samples), length(fitspec$subject_starts), .ctBackendSubjectWidth(fitspec)))
   subjects <- attr(spec, "laplaceSubjects")
   if (!is.null(subjects)) raw <- raw[, subjects, , drop = FALSE]
-  raw
+  .ctJuliaSubjectValuesFor(raw, fitspec, spec)
 }
 
 # Every draw's subject matrices from one engine call,
@@ -1871,8 +1873,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
         from_level = from_level, ti_effects = ti_effects))
     # A subject's vector carries any stated population means after the free
     # parameters (R/ctFixedPopMeans.R).
-    subject_raw <- matrix(as.numeric(subject_raw),
-      ncol = length(fit$estimate$raw) + .ctBackendNanchors(fit))
+    subject_raw <- matrix(as.numeric(subject_raw), ncol = .ctBackendSubjectWidth(fit))
     values <- .ctBackendPopCellValues(fit, subject_raw, selected, layout)
     out <- array(as.numeric(values[, alphabetical, drop = FALSE]),
       dim = c(1L, nrow(subject_raw), length(varying)))
@@ -1900,7 +1901,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       ti_effects = ti_effects))
   nsubjects <- length(spec$subject_starts)
   raw <- array(as.numeric(raw), dim = c(nrow(draws), nsubjects,
-    length(fit$estimate$raw) + .ctBackendNanchors(fit)))
+    .ctBackendSubjectWidth(fit)))
   # A draw whose population covariance does not factor has no subject values
   # (NaN from the engine). It is left out and said, as `.ctBackendExtract()`
   # leaves out a draw its filter cannot take.
@@ -2573,18 +2574,20 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   smooths <- .ctTIsmoothSummary(object)
   if (!is.null(smooths)) {
     columns <- .ctTIsmoothColumns(.ctBackendModel(object))
-    if (!is.null(out$tipreds)) {
+    if (!is.null(out$tipreds) && length(columns)) {
       pattern <- paste0("^tip_(", paste(columns, collapse = "|"), ")_")
       out$tipreds <- out$tipreds[!grepl(pattern, rownames(out$tipreds)), ,
         drop = FALSE]
       if (!nrow(out$tipreds)) out$tipreds <- out$tipredsNote <- NULL
     }
     out$smooths <- smooths
-    out$smoothsNote <- paste0("Smooth TI predictor terms: effective degrees of ",
-      "freedom (the linear trend included), the sd of the penalised ",
-      "coefficients, the share of the target's variance over persons the term ",
-      "accounts for (raw scale, against the random effects' variance), and an ",
-      "approximate test of the whole term. ctTIpredEffects() plots them.")
+    out$smoothsNote <- paste0("Smooth terms: effective degrees of freedom ",
+      "(for a TI predictor's, the linear trend included), the sd of the ",
+      "penalised coefficients, for a TI predictor's the share of the target's ",
+      "variance over persons the term accounts for (raw scale, against the ",
+      "random effects' variance), and an approximate test of the whole term. ",
+      "ctTIpredEffects() plots a TI predictor's, ctStateDependencePlot() a ",
+      "state's.")
   }
 
   if (isTRUE(parmatrices)) {
@@ -2700,8 +2703,11 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # the names were aligned with the engine's. The note under `popsd` says the
   # structure, and `npar` still counts them.
   popregression <- .ctBackendSpec(object)$model$popregression
+  # An s() term's coefficients say nothing alone either: the term is reported
+  # whole, in `smooths` (R/ctStateSmooth.R).
   internal <- c(popregression$coefficients$coefficient,
-    popregression$loadings$loading)
+    popregression$loadings$loading,
+    unlist(lapply(.ctBackendSpec(object)$model$statesmooths, `[[`, "coefs")))
   if (length(internal)) {
     fixed <- fixed[!(.ctBackendParameterNames(fixed) %in% internal), , drop = FALSE]
   }

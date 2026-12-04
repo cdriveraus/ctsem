@@ -186,8 +186,10 @@
       fitted <- .ctBackendJuliaValue(module$ctsem_laplace_subject_values(
         .ctJuliaObjective(source, layer = !hybrid), .ctJuliaNumericVector(raw),
         from_level = as.integer(from), ti_effects = FALSE))
-      arguments$subject_values <- .ctJuliaPut(
-        fitted[subjects, , drop = FALSE])
+      # Laid out for this specification, whose integrated missing TI values
+      # sit where its own subjects read them.
+      arguments$subject_values <- .ctJuliaPut(.ctJuliaSubjectValuesFor(
+        as.matrix(fitted)[subjects, , drop = FALSE], source, spec))
     }
   }
 
@@ -665,7 +667,8 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   objective <- .ctJuliaObjective(if (is.null(source)) spec else source, layer = !hybrid)
   base <- as.matrix(.ctBackendJuliaValue(module$ctsem_laplace_subject_values(objective,
     .ctJuliaNumericVector(as.numeric(raw)), from_level = 1L, ti_effects = FALSE)))
-  if (!is.null(source)) base <- base[attr(spec, "laplaceSubjects"), , drop = FALSE]
+  if (!is.null(source)) base <- .ctJuliaSubjectValuesFor(
+    base[attr(spec, "laplaceSubjects"), , drop = FALSE], source, spec)
   ids <- as.character(unique(spec$data[[spec$model$subjectIDname]]))
   rows <- match(rownames(shift), ids)
   if (anyNA(rows)) stop("Internal: subjectShift names subjects that are not in ",

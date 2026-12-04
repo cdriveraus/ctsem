@@ -205,7 +205,7 @@ function _laplace_posterior_nodes_unit!(points, weights, logmarginal,
     M = _laplace_unit_curvature(laplace, U, theta, Ls, mode)
     factorization = _laplace_factor_repaired!(M, blocks)
     factorization.ok || return nothing
-    laplace.quadratic && return _laplace_posterior_nodes_normal!(points, weights,
+    _laplace_unit_quadratic(laplace, U) && return _laplace_posterior_nodes_normal!(points, weights,
         logmarginal, laplace, U, theta, Ls, mode, factorization, nodes, aws)
     tree = _quadrature_children(blocks)
     context = (children=tree.children, nodes=nodes, mode=mode,

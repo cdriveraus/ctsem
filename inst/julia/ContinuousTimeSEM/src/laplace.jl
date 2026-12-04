@@ -337,6 +337,110 @@ nunique(level::CTSEMLaplaceLevel) = count(p -> _laplace_own(level, p),
     level.unique_index[p] > 0 && (isempty(level.hybrid) || !level.hybrid[p])
 
 """
+    CTSEMLaplaceTI(subject, position, mu, sigma, affine)
+
+Missing TI predictor values integrated by their subject's unit
+(R's `tipredMissing = 'integrate'`), one entry per missing cell. Cell
+`c`'s value is `mu[c] + sigma[c] * w`, `w` a standard normal coordinate of
+subject `subject[c]`'s own block (the subject level's, after the level's own
+coordinates), and is written to `position[c]` of the subject's shifted values
+(`_laplace_ti_shift!`), the place its `TIMissingRecipe` reads. A position is
+shared by every subject missing the same predictor and past the free
+parameters and stated values, where nothing else reads it. `mu` and `sigma`
+are the imputation regression's, data rather than parameters, so the map from
+`w` to the value moves with no parameter. `affine[c]` says the predictor's
+effects all enter means through affine transforms, so a unit stays a concave
+quadratic in it (`_laplace_unit_quadratic`).
+"""
+struct CTSEMLaplaceTI
+    subject::Vector{Int}
+    position::Vector{Int}
+    mu::Vector{Float64}
+    sigma::Vector{Float64}
+    affine::Vector{Bool}
+    function CTSEMLaplaceTI(subject, position, mu, sigma, affine)
+        n = length(subject)
+        (length(position) == length(mu) == length(sigma) == length(affine) == n) ||
+            throw(DimensionMismatch("one position, mean, sd and affine flag per missing TI cell"))
+        all(s -> isfinite(s) && s > 0, sigma) || throw(ArgumentError(
+            "a missing TI predictor value's sd must be positive and finite"))
+        all(isfinite, mu) || throw(ArgumentError(
+            "a missing TI predictor value's mean must be finite"))
+        return new(Vector{Int}(collect(subject)), Vector{Int}(collect(position)),
+            Vector{Float64}(collect(mu)), Vector{Float64}(collect(sigma)),
+            Vector{Bool}(collect(affine)))
+    end
+end
+CTSEMLaplaceTI() = CTSEMLaplaceTI(Int[], Int[], Float64[], Float64[], Bool[])
+
+"""Whether any unit integrates a missing TI predictor value."""
+_laplace_has_ti(spec) = !isempty(spec.ti.subject)
+
+"""
+    _laplace_refuse_ti(laplace, what)
+
+Refuse a route that does not integrate missing TI predictor values with a
+unit's coordinates (`CTSEMLaplaceTI`): the joint samplers and SAEM draw a
+unit's effects through its levels' roots alone, and the variational bound and
+the one-step hybrid term are built over the levels' coordinates. A sample
+takes the values as parameters instead (R's `tipredMissing = 'sample'`).
+"""
+function _laplace_refuse_ti(laplace, what::AbstractString)
+    _laplace_has_ti(laplace.spec) && throw(ArgumentError(string(what,
+        " does not take missing TI predictor values integrated by the units; ",
+        "sample them as parameters instead")))
+    return nothing
+end
+
+"""
+    CTSEMMemberLayout
+
+Where one member of a unit sits in the unit's coordinates `u`: the start of
+each level's block for it (`level[l]`, zero-based, indexed as `offsets[l]`, so
+the layout reads as the vector of level offsets it extends), and the missing
+TI predictor values its own block integrates (`CTSEMLaplaceTI`): coordinates
+`ti_start + 1 : ti_start + n`, the cells' positions in its shifted values,
+means, sds and whether each enters means affinely. Every map between `u` and a member's values takes the layout
+(`_laplace_member_values!`, `_laplace_loading_chain!`), so it reaches every
+reader that maps through them.
+"""
+struct CTSEMMemberLayout <: AbstractVector{Int}
+    level::Vector{Int}
+    ti_start::Int
+    ti_pos::Vector{Int}
+    ti_mu::Vector{Float64}
+    ti_sigma::Vector{Float64}
+    ti_affine::Vector{Bool}
+end
+CTSEMMemberLayout(level::Vector{Int}) =
+    CTSEMMemberLayout(level, 0, Int[], Float64[], Float64[], Bool[])
+Base.size(o::CTSEMMemberLayout) = size(o.level)
+Base.IndexStyle(::Type{CTSEMMemberLayout}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(o::CTSEMMemberLayout, l::Int) = o.level[l]
+Base.@propagate_inbounds Base.setindex!(o::CTSEMMemberLayout, v, l::Int) =
+    (o.level[l] = v)
+
+"""
+    _laplace_unit_quadratic(laplace, U)
+
+Whether unit `U`'s inner problem is a concave quadratic (the objective's
+`quadratic`, of its effects), with every missing TI value it integrates
+entering means affinely too. A unit without such values is as the objective
+says.
+"""
+function _laplace_unit_quadratic(laplace, U::Integer)
+    laplace.quadratic || return false
+    for lay in laplace.units.offsets[U]
+        all(lay.ti_affine) || return false
+    end
+    return true
+end
+
+"""How many missing TI predictor values a member's own block integrates."""
+@inline _laplace_nti(o::CTSEMMemberLayout) = length(o.ti_pos)
+@inline _laplace_nti(o::AbstractVector) = 0
+
+"""
     CTSEMLaplaceSpec(levels)
 
 The whole hierarchy: one `CTSEMLaplaceLevel` per level, innermost first.
@@ -346,7 +450,12 @@ four-vector constructor below builds.
 """
 struct CTSEMLaplaceSpec
     levels::Vector{CTSEMLaplaceLevel}
+    # Missing TI predictor values each subject's unit integrates
+    # (`CTSEMLaplaceTI`); empty for every other model.
+    ti::CTSEMLaplaceTI
 end
+CTSEMLaplaceSpec(levels::Vector{CTSEMLaplaceLevel}) =
+    CTSEMLaplaceSpec(levels, CTSEMLaplaceTI())
 
 """Single-level convenience form: subject-level effects, one group per subject."""
 function CTSEMLaplaceSpec(re_index, sd_index, cor_index, sd_scale,
@@ -440,12 +549,15 @@ exactly the two-level-free case and costs nothing extra.
   * `members[U]`: subject indices in unit `U`.
   * `offsets[U][m][l]`: where level `l`'s block for `members[U][m]` starts in
     `u`, zero-based. Members of the same study share the study-level offset,
-    which is precisely how the coupling is expressed.
+    which is precisely how the coupling is expressed. `offsets[U][m]` is the
+    member's `CTSEMMemberLayout`, which also places the missing TI predictor
+    values its own block integrates: after the subject level's coordinates in
+    that block, which is then `nlatent(level) + n` wide.
   * `dims[U]`: length of `u` for unit `U`.
 """
 struct CTSEMLaplaceUnits
     members::Vector{Vector{Int}}
-    offsets::Vector{Vector{Vector{Int}}}
+    offsets::Vector{Vector{CTSEMMemberLayout}}
     dims::Vector{Int}
     # The blocks of `u`, and which members each one belongs to. A subject block
     # belongs to one member; a study block to every member of the study. This
@@ -537,9 +649,18 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
     inert::Union{Nothing,Vector{Vector{Vector{Int}}}}=nothing)
     levels = spec.levels
     nlev = length(levels)
+    ti = spec.ti
+    cells = _laplace_ti_cells(ti, nsubjects)
+    if !isempty(ti.subject)
+        # A subject's missing values join its own block, the subject level's,
+        # which an R spec with such values always has, empty or not.
+        (nlev > 0 && levels[1].ngroups == nsubjects && allunique(levels[1].group)) ||
+            throw(ArgumentError("missing TI predictor values integrated by their " *
+                "subject's unit need a subject level, one group per subject, innermost"))
+    end
     if nlev == 0 || nsubjects == 0
         return CTSEMLaplaceUnits([[i] for i in 1:nsubjects],
-            [[Int[] for _ in 1:1] for _ in 1:nsubjects], zeros(Int, nsubjects),
+            [[CTSEMMemberLayout(Int[])] for _ in 1:nsubjects], zeros(Int, nsubjects),
             [CTSEMLaplaceBlock[] for _ in 1:nsubjects])
     end
     outer = levels[end]
@@ -548,14 +669,16 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
     for i in 1:nsubjects
         push!(members[outer.group[i]], i)
     end
-    offsets = Vector{Vector{Vector{Int}}}(undef, nunits)
+    offsets = Vector{Vector{CTSEMMemberLayout}}(undef, nunits)
     dims = zeros(Int, nunits)
     inactive = [Int[] for _ in 1:nunits]
     for U in 1:nunits
         cursor = 0
         seen = Dict{Tuple{Int,Int},Int}()
-        offsets[U] = [zeros(Int, nlev) for _ in eachindex(members[U])]
+        offsets[U] = Vector{CTSEMMemberLayout}(undef, length(members[U]))
         for (m, i) in enumerate(members[U])
+            lev = zeros(Int, nlev)
+            tistart = 0
             for l in 1:nlev
                 # Latent dimensions, not parameters: this is how wide the
                 # block is in `u`.
@@ -573,9 +696,20 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
                                 push!(inactive[U], slot + q)
                         end
                     end
+                    # The subject's missing TI values, at the end of its own
+                    # block: always active, since each is read by its
+                    # predictor's effects on this subject alone.
+                    if l == 1
+                        tistart = cursor
+                        cursor += length(cells[i])
+                    end
                 end
-                offsets[U][m][l] = slot
+                lev[l] = slot
             end
+            c = cells[i]
+            offsets[U][m] = isempty(c) ? CTSEMMemberLayout(lev) :
+                CTSEMMemberLayout(lev, tistart, ti.position[c], ti.mu[c], ti.sigma[c],
+                    ti.affine[c])
         end
         dims[U] = cursor
         sort!(inactive[U])
@@ -590,7 +724,9 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
         blocklevel = Dict{Int,Int}()
         for (m, i) in enumerate(members[U])
             for l in 1:nlev
-                k = nlatent(levels[l])
+                # The subject level's block is wider by the subject's missing
+                # TI values (`CTSEMMemberLayout`).
+                k = nlatent(levels[l]) + (l == 1 ? _laplace_nti(offsets[U][m]) : 0)
                 k == 0 && continue
                 off = offsets[U][m][l]
                 push!(get!(owners, off, Int[]), m)
@@ -621,6 +757,22 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
         end
     end
     return CTSEMLaplaceUnits(members, offsets, dims, blocks, active, inactive)
+end
+
+"""
+    _laplace_ti_cells(ti, nsubjects)
+
+Each subject's missing TI cells (`CTSEMLaplaceTI`), as indices into its
+vectors, in cell order.
+"""
+function _laplace_ti_cells(ti::CTSEMLaplaceTI, nsubjects::Integer)
+    cells = [Int[] for _ in 1:nsubjects]
+    for (c, i) in enumerate(ti.subject)
+        1 <= i <= nsubjects || throw(ArgumentError(
+            "a missing TI cell names subject $i, outside the objective's $nsubjects"))
+        push!(cells[i], c)
+    end
+    return cells
 end
 
 """
@@ -1076,6 +1228,11 @@ objective is another objective's and is passed over.
 `affine_level` and `affine_effect`, when sent, are parallel: each pair names an
 effect (an index into that level's effects) that enters as that test's mean
 effects do where it holds for some effects and not all (the field `affine`).
+`ti_subject`, `ti_position`, `ti_mu`, `ti_sigma` and `ti_affine`, when sent, are
+parallel too: one entry per missing TI predictor value a subject's unit
+integrates (`CTSEMLaplaceTI`), `ti_affine` 1 where the predictor's effects all
+enter means affinely. The objective's subjects read them through their
+`TIMissingRecipe` at `ti_position`, and level 1 must be the subject level.
 """
 function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     sd_index=Int[], cor_index=Int[], sd_scale=Float64[], level_nre=Int[],
@@ -1087,7 +1244,8 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     inner_maxiter::Integer=_LAPLACE_INNER_MAXITER[], inner_tol::Real=1e-10,
     soft_directions="logdet_floor", soft_blend_lo::Real=0.2, soft_blend_hi::Real=0.7, quadratic::Bool=false,
     hybrid_term="twostep", affine_level=Int[], affine_effect=Int[], known_unit=Int[],
-    known_values=Matrix{Float64}(undef, 0, 0))
+    known_values=Matrix{Float64}(undef, 0, 0), ti_subject=Int[], ti_position=Int[],
+    ti_mu=Float64[], ti_sigma=Float64[], ti_affine=Int[])
     nsubjects = length(objective.subject_objectives)
     counts = isempty(level_nre) ? [length(re_index)] : Vector{Int}(Int.(level_nre))
     ngroups = isempty(level_ngroups) ? [nsubjects] : Vector{Int}(Int.(level_ngroups))
@@ -1222,7 +1380,16 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
             affine[l][p] = true
         end
     end
-    laplace = CTSEMLaplaceObjective(objective, CTSEMLaplaceSpec(levels);
+    # Missing TI values each subject's unit integrates, where sent; each
+    # subject's recipe must read them where the unit writes them.
+    ti = isempty(ti_subject) ? CTSEMLaplaceTI() :
+        CTSEMLaplaceTI(Int.(ti_subject), Int.(ti_position), Float64.(ti_mu),
+            Float64.(ti_sigma), isempty(ti_affine) ? fill(false, length(ti_subject)) :
+                Bool.(ti_affine .!= 0))
+    _laplace_check_ti_recipes(objective, ti)
+    isempty(ti.subject) || Symbol(hybrid_term) === :twostep || throw(ArgumentError(
+        "the one-step hybrid term does not take missing TI predictor values integrated by the units"))
+    laplace = CTSEMLaplaceObjective(objective, CTSEMLaplaceSpec(levels, ti);
         inner_maxiter=inner_maxiter, inner_tol=inner_tol, soft_directions=Symbol(soft_directions),
         soft_blend_lo=soft_blend_lo, soft_blend_hi=soft_blend_hi, inert=inert, quadratic=quadratic,
         hybrid_term=Symbol(hybrid_term), affine=affine)
@@ -1231,6 +1398,27 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
         known_values isa Number ? fill(Float64(known_values), 1, 1) :
             Matrix{Float64}(reshape(known_values, size(known_values, 1), :)))
     return laplace
+end
+
+"""
+    _laplace_check_ti_recipes(objective, ti)
+
+Refuse missing TI values a unit would integrate (`CTSEMLaplaceTI`) where the
+subject's predictors do not read them from the position the unit writes, or
+where the objective also samples them as parameters: either way the value
+integrated would not be the value the filter reads.
+"""
+function _laplace_check_ti_recipes(objective::CTSEMObjective, ti::CTSEMLaplaceTI)
+    isempty(ti.subject) && return nothing
+    isempty(objective.ti_missing_parameter) || throw(ArgumentError(
+        "missing TI values are either sampled as parameters or integrated, not both"))
+    for c in eachindex(ti.subject)
+        tip = objective.subject_objectives[ti.subject[c]].tipreds
+        (tip isa TIMissingRecipe && ti.position[c] in tip.parameter_index) ||
+            throw(ArgumentError("subject $(ti.subject[c])'s predictors do not read " *
+                "its integrated missing TI value from position $(ti.position[c])"))
+    end
+    return nothing
 end
 
 """
@@ -1310,6 +1498,9 @@ function _laplace_check_indices(laplace::CTSEMLaplaceObjective, npar::Integer)
                 " but the parameter vector holds ", npar)))
         end
     end
+    top = maximum(laplace.spec.ti.position; init=0)
+    top <= npar || throw(ArgumentError(string("a missing TI value is written to ",
+        "position ", top, " but the parameter vector holds ", npar)))
     return nothing
 end
 
@@ -1772,7 +1963,7 @@ top, exactly as it does without random effects. Every shift is additive on the
 raw scale, so none of them has to know about the others.
 """
 function _laplace_member_values(values::AbstractVector{T}, spec::CTSEMLaplaceSpec,
-    Ls::Vector{<:AbstractMatrix}, u::AbstractVector, offsets::Vector{Int}) where {T}
+    Ls::Vector{<:AbstractMatrix}, u::AbstractVector, offsets::AbstractVector{Int}) where {T}
     S = promote_type(T, eltype(u), eltype(eltype(Ls)))
     shifted = Vector{S}(undef, length(values))
     return _laplace_member_values!(shifted, values, spec, Ls, u, offsets)
@@ -1790,7 +1981,7 @@ allocation is lost in the adjoint sweep that follows it.
 """
 function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector,
     spec::CTSEMLaplaceSpec, Ls::Vector{<:AbstractMatrix}, u::AbstractVector,
-    offsets::Vector{Int})
+    offsets::AbstractVector{Int})
     S = eltype(shifted)
     # Outside the loop's `@inbounds`: a vector short of an index a level
     # shifts -- a stated population value (`CTSEMAnchors`) an entry point did
@@ -1798,6 +1989,8 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
     for level in spec.levels
         isempty(level.re_index) || checkbounds(values, maximum(level.re_index))
     end
+    _laplace_nti(offsets) == 0 || (checkbounds(values, maximum(offsets.ti_pos));
+        checkbounds(u, offsets.ti_start + _laplace_nti(offsets)))
     copyto!(shifted, values)
     @inbounds for l in eachindex(spec.levels)
         level = spec.levels[l]
@@ -1816,7 +2009,62 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
             shifted[level.re_index[p]] += acc
         end
     end
+    _laplace_ti_shift!(shifted, u, offsets)
     return shifted
+end
+
+"""
+    _laplace_ti_shift!(shifted, u, offsets)
+
+A member's missing TI predictor values into its shifted values, each
+`mu + sigma * w` from its coordinate `w` in `u` (`CTSEMMemberLayout`): written,
+not added, since the position holds nothing else. Nothing for a member with
+none.
+"""
+@inline _laplace_ti_shift!(shifted::AbstractVector, u::AbstractVector,
+    offsets::AbstractVector{Int}) = shifted
+@inline function _laplace_ti_shift!(shifted::AbstractVector, u::AbstractVector,
+    offsets::CTSEMMemberLayout)
+    t0 = offsets.ti_start
+    @inbounds for t in eachindex(offsets.ti_pos)
+        shifted[offsets.ti_pos[t]] = offsets.ti_mu[t] + offsets.ti_sigma[t] * u[t0 + t]
+    end
+    return shifted
+end
+
+"""
+    _laplace_ti_chain!(acc, grad, offsets)
+
+The missing TI values' part of `_laplace_loading_chain!`: each value's
+coordinate gains `sigma` times the member's gradient at the value's position.
+"""
+@inline _laplace_ti_chain!(acc::AbstractVector, grad::AbstractVector,
+    offsets::AbstractVector{Int}) = acc
+@inline function _laplace_ti_chain!(acc::AbstractVector, grad::AbstractVector,
+    offsets::CTSEMMemberLayout)
+    t0 = offsets.ti_start
+    @inbounds for t in eachindex(offsets.ti_pos)
+        acc[t0 + t] += offsets.ti_sigma[t] * grad[offsets.ti_pos[t]]
+    end
+    return acc
+end
+
+"""
+    _laplace_ti_direction!(dir, offsets, s)
+
+The missing TI values' part of a member's shift along `s` in the unit's
+coordinates, added onto `dir` in its raw positions: `sigma` times each value's
+coordinate of `s`.
+"""
+@inline _laplace_ti_direction!(dir::AbstractVector, offsets::AbstractVector{Int},
+    s::AbstractVector) = dir
+@inline function _laplace_ti_direction!(dir::AbstractVector, offsets::CTSEMMemberLayout,
+    s::AbstractVector)
+    t0 = offsets.ti_start
+    @inbounds for t in eachindex(offsets.ti_pos)
+        dir[offsets.ti_pos[t]] += offsets.ti_sigma[t] * s[t0 + t]
+    end
+    return dir
 end
 
 """
@@ -3275,7 +3523,7 @@ function _laplace_unit_loglik_gradient(laplace::CTSEMLaplaceObjective, U::Intege
         # Each member's own share on its chain's coordinates, for the inner
         # solve's partitioned updates (`_LaplacePSR1`).
         chains === nothing || _laplace_member_chain_out!(chains, chain_start[m], grad,
-            spec, Ls)
+            spec, Ls, offsets)
         return loglik
     end
 
@@ -4269,7 +4517,7 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
             end
         end
     end
-    if _LAPLACE_MODE_PROBES[] && !laplace.quadratic && best.converged && 0 < d &&
+    if _LAPLACE_MODE_PROBES[] && !_laplace_unit_quadratic(laplace, U) && best.converged && 0 < d &&
             !(fromwarm && _LAPLACE_WARM_START[])
         best = _laplace_probe_modes(laplace, U, values, Ls, aws, best; set=set,
             blockset=blockset)
@@ -4466,25 +4714,33 @@ gradient at most half the one it left."""
 """
 `_laplace_loading_chain!` for one member into its own slice of `out`, from
 `start + 1`: its gradient on its chain's coordinates, a level at a time in
-level order (`_LaplacePSR1`'s layout).
+level order, the subject level's followed by the member's missing TI values
+(`_LaplacePSR1`'s layout).
 """
 function _laplace_member_chain_out!(out::Vector{Float64}, start::Int,
-    grad::AbstractVector, spec::CTSEMLaplaceSpec, Ls)
+    grad::AbstractVector, spec::CTSEMLaplaceSpec, Ls, offsets::AbstractVector{Int})
     pos = start
     @inbounds for l in eachindex(spec.levels)
         level = spec.levels[l]
         k = nrandomeffects(level)
         r = nlatent(level)
-        (k == 0 || r == 0) && continue
-        L = Ls[l]
-        for q in 1:r
-            a = 0.0
-            for pp in 1:k
-                a += L[pp, q] * Float64(grad[level.re_index[pp]])
+        if !(k == 0 || r == 0)
+            L = Ls[l]
+            for q in 1:r
+                a = 0.0
+                for pp in 1:k
+                    a += L[pp, q] * Float64(grad[level.re_index[pp]])
+                end
+                out[pos + q] = a
             end
-            out[pos + q] = a
+            pos += r
         end
-        pos += r
+        if l == 1
+            for t in 1:_laplace_nti(offsets)
+                out[pos + t] = offsets.ti_sigma[t] * Float64(grad[offsets.ti_pos[t]])
+            end
+            pos += _laplace_nti(offsets)
+        end
     end
     return out
 end
@@ -4528,7 +4784,7 @@ function _laplace_psr1(laplace::CTSEMLaplaceObjective, U::Integer,
     estart[1] = 0
     widest = 0
     for m in 1:nm
-        n = 0
+        n = _laplace_nti(offsets[m])
         for level in spec.levels
             k, r = nrandomeffects(level), nlatent(level)
             (k == 0 || r == 0) && continue
@@ -4543,11 +4799,20 @@ function _laplace_psr1(laplace::CTSEMLaplaceObjective, U::Integer,
         pos = start[m]
         for (l, level) in enumerate(spec.levels)
             k, r = nrandomeffects(level), nlatent(level)
-            (k == 0 || r == 0) && continue
-            for q in 1:r
-                S[pos + q] = offsets[m][l] + q
+            if !(k == 0 || r == 0)
+                for q in 1:r
+                    S[pos + q] = offsets[m][l] + q
+                end
+                pos += r
             end
-            pos += r
+            # The member's missing TI values, after the subject level's own
+            # (`_laplace_member_chain_out!`).
+            if l == 1
+                for t in 1:_laplace_nti(offsets[m])
+                    S[pos + t] = offsets[m].ti_start + t
+                end
+                pos += _laplace_nti(offsets[m])
+            end
         end
     end
     blockof = _laplace_scratch_vector!(laplace, Int, d, :psr1_blockof)
@@ -6220,21 +6485,36 @@ takes its fade of what the ones above it left,
 
     w_(1) = f_(1),   w_(i) = f_(i) prod_{j < i} (1 - f_(j)),
 
-and what none of them claims, `prod_i (1 - f_(i))`, stays with the best, as a
-lone maximum takes the whole term whatever its fade. So one below the best
-holds at most its own fade. Shared out in proportion to `w` instead (to
-2026-11-17), two maxima on a nearly flat top, each faded to under a
-thousandth, held 0.59 and 0.41, a ratio of two numbers near zero, and the
-second existed only close to where the run stopped: a pit 0.138 deep there,
-which the run climbed out of and the next search found again, eight times
-in one fit of the bench's gB8 (169 iterations; 42 with this). A best
-maximum at full weight
-takes the whole term, and one that fades hands what it loses to the next. The
-combination `sum_k pi_k a_k` is continuous where two ranks swap only if their
-`a` are equal there, so the values combined are the values ranked: the
-Laplace terms in the mode sum, the placed rules' integrals in the refined fit
-(`_placed_mode_sum!`). Returns `pi`, the ranking `order` and `rest`, the
-best.
+and what none of them claims, `prod_i (1 - f_(i))`, is shared out in
+proportion to what each claimed, `pi = w / sum(w)`. So a maximum whose fade
+is zero holds nothing, whatever the others' fades, and the inner solve can
+lose it without the term moving. Where none claims anything the best takes
+the whole term, as a lone maximum does whatever its fade.
+
+From 2026-11-17 to 2026-12-04 what none claimed stayed with the best
+instead, which kept a lower maximum to at most its own fade. But a best
+whose own fade was zero then held the whole remainder, and lost it to the
+next when the solve lost the maximum. On the affect pilot's nostable fit a
+person's best maximum by term sat at a fold (smallest eigenvalue 0.04, no
+valley left), fade zero, while two maxima a 0.02-nat valley parts held 0.57
+and 0.47: it kept 0.23 of the term, and losing it moved the term 0.155
+nats, which the finish read as a jump twice and the fit stopped uncertified
+(review/LAPLACE-jump-units-2026-12-04.md). The proportional rule had been
+dropped for two maxima on a nearly flat top each faded under a thousandth,
+when a valley faded both its sides (the bench's gB8 went round a pit 0.138
+deep eight times, review/bench/2026-11-17-modeloss.md). A valley now fades
+its shallow side alone (`_laplace_valley_weight`), so the maximum highest in
+`g` keeps at least half its weight against each valley, and every claim is
+small only where that maximum is at a fold too.
+
+A best maximum at full weight takes the whole term, and one that fades hands
+what it loses to the rest. The combination `sum_k pi_k a_k` is continuous
+where two ranks swap only if their `a` are equal there, so the values
+combined are the values ranked: the Laplace terms in the mode sum, the
+placed rules' integrals in the refined fit (`_placed_mode_sum!`), a block's
+configurations (`_laplace_block_sum`). Returns `pi`, the ranking `order`,
+`rest`, the best, and `claimed`, `sum(w)` (zero where the best took the
+term unclaimed).
 """
 function _laplace_mode_shares(f::Vector{Float64}, rank::Vector{Float64})
     order = sortperm(rank; rev=true)
@@ -6245,8 +6525,15 @@ function _laplace_mode_shares(f::Vector{Float64}, rank::Vector{Float64})
         left *= 1 - f[k]
     end
     rest = order[1]
-    w[rest] += left
-    return (pi=w, order=order, rest=rest)
+    # The sum of the claims, not `1 - left`, which loses every digit of a
+    # small claim.
+    claimed = sum(w)
+    if claimed > 0
+        w ./= claimed
+    else
+        w[rest] = 1.0
+    end
+    return (pi=w, order=order, rest=rest, claimed=claimed)
 end
 
 """
@@ -6254,12 +6541,14 @@ end
 
 `f_k dA/df_k` for `A = sum_k pi_k a_k` and the shares `_laplace_mode_shares`
 gives: what `_laplace_mode_seeds` weights each mode's `d log f_k` by. With
-`P_i = prod_{j < i} (1 - f_(j))`, what the maxima ranked above `i` leave, and
-the rest's own combination about `A` from the bottom up,
-`R_i = f_(i) (a_(i) - A) + (1 - f_(i)) R_(i+1)`, ending on what the best
-takes of the rest, `R_(K+1) = a_(1) - A`,
+the claims `w`, `W = sum(w)`, `P_i = prod_{j < i} (1 - f_(j))`, what the
+maxima ranked above `i` leave, and the rest's own combination about `A` from
+the bottom up, `R_i = f_(i) (a_(i) - A) + (1 - f_(i)) R_(i+1)`, `R_(K+1) = 0`,
 
-    dA/df_(i) = P_i ((a_(i) - A) - R_(i+1)).
+    dA/df_(i) = P_i ((a_(i) - A) - R_(i+1)) / W,
+
+`A = sum w a / W` moving with each claim as `sum_j dw_j (a_j - A) / W`. Zero
+where nothing is claimed and the best took the term: no fade moves it there.
 
 Every `a` must be finite: a mode carrying no share may take any value, `A`
 say, since its coefficient, and every one its value reaches, is zero there or
@@ -6269,9 +6558,9 @@ function _laplace_mode_fade_coefficients(shares, f::Vector{Float64},
     a::Vector{Float64}, A::Float64)
     K = length(f)
     c = zeros(Float64, K)
+    shares.claimed > 0 || return c
     order = shares.order
     R = zeros(Float64, K + 1)
-    R[K + 1] = a[shares.rest] - A
     for i in K:-1:1
         k = order[i]
         R[i] = f[k] * (a[k] - A) + (1 - f[k]) * R[i + 1]
@@ -6279,7 +6568,7 @@ function _laplace_mode_fade_coefficients(shares, f::Vector{Float64},
     P = 1.0
     for i in 1:K
         k = order[i]
-        c[k] = f[k] * P * ((a[k] - A) - R[i + 1])
+        c[k] = f[k] * P * ((a[k] - A) - R[i + 1]) / shares.claimed
         P *= 1 - f[k]
     end
     return c
@@ -7195,6 +7484,18 @@ function _laplace_probe_span_blocks(laplace::CTSEMLaplaceObjective, U::Integer,
                     end
                 end
             end
+        end
+        # The member's missing TI values, each its own row: `sigma` on its
+        # coordinate, after the subject level's in that block. One whose
+        # predictor enters means affinely is a mean effect of the test.
+        for t in 1:_laplace_nti(offsets)
+            if offsets.ti_affine[t]
+                left += 1
+                continue
+            end
+            Gb = G[blockat[offsets[1]]]
+            a = offsets.ti_start - offsets[1] + t
+            Gb[a, a] += offsets.ti_sigma[t]^2
         end
     end
     # Every row reaches and moves a nonlinear effect: the loadings span every
@@ -9665,28 +9966,50 @@ function _laplace_member_chains(blocks::Vector{CTSEMLaplaceBlock}, nmem::Int)
 end
 
 """
-    _laplace_member_shift!(dir, spec, Ls, blocks, chain, s)
+    _laplace_ti_block(units, U, block)
+
+`(m, layout)` where `block` is member `m`'s own block holding missing TI
+values after the subject level's coordinates (`CTSEMMemberLayout`), and
+`nothing` for every other block.
+"""
+@inline function _laplace_ti_block(units::CTSEMLaplaceUnits, U::Integer,
+    block::CTSEMLaplaceBlock)
+    (block.level == 1 && length(block.members) == 1) || return nothing
+    m = block.members[1]
+    lay = units.offsets[U][m]
+    (_laplace_nti(lay) > 0 && lay[1] == block.offset) || return nothing
+    return (m, lay)
+end
+
+"""
+    _laplace_member_shift!(dir, spec, Ls, blocks, chain, s, layout)
 
 `sum_b L_b s_b` over a member's blocks, scattered onto the raw parameters: the
 shift its whole chain imposes along `s`. Levels can move the same parameters
-(a drift varying by person and by study), so the blocks add.
+(a drift varying by person and by study), so the blocks add. The member's
+missing TI values (`layout`, its `CTSEMMemberLayout`) add theirs at their own
+positions.
 """
 function _laplace_member_shift!(dir::Vector{Float64}, spec, Ls::Vector{Matrix{Float64}},
-    blocks::Vector{CTSEMLaplaceBlock}, chain::Vector{Int}, s::AbstractVector{Float64})
+    blocks::Vector{CTSEMLaplaceBlock}, chain::Vector{Int}, s::AbstractVector{Float64},
+    layout::AbstractVector{Int})
     fill!(dir, 0.0)
     for c in chain
         l = blocks[c].level
         rho = spec.levels[l].re_index
         L = Ls[l]
         off = blocks[c].offset
+        # The level's own coordinates: a subject block is wider by the
+        # subject's missing TI values, which follow them.
         @inbounds for p in eachindex(rho)
             acc = 0.0
-            for q in 1:blocks[c].size
+            for q in 1:size(L, 2)
                 acc += L[p, q] * s[off + q]
             end
             dir[rho[p]] += acc
         end
     end
+    _laplace_ti_direction!(dir, layout, s)
     return dir
 end
 
@@ -9718,6 +10041,7 @@ function _laplace_member_chain_trace!(Pm::Matrix{Float64}, llvm::Matrix{Float64}
     spec = laplace.spec
     npar = length(values)
     nc = length(chain)
+    layout = laplace.units.offsets[U][m]
     # Each chain block's slot among an inner block's ancestors, for the
     # couplings: `slot[i, j]` for chain blocks i inner of j.
     slot = _laplace_scratch_matrix!(laplace, Int, nc, nc, :mc_slot)
@@ -9771,6 +10095,12 @@ function _laplace_member_chain_trace!(Pm::Matrix{Float64}, llvm::Matrix{Float64}
                 rho = spec.levels[l].re_index
                 L = Ls[l]
                 q = cj[z]
+                if q > size(L, 2)
+                    # One of the member's missing TI values (`CTSEMMemberLayout`).
+                    t = q - size(L, 2)
+                    Dj[layout.ti_pos[t], jj] += w * layout.ti_sigma[t]
+                    continue
+                end
                 for pp in eachindex(rho)
                     Dj[rho[pp], jj] += w * L[pp, q]
                 end
@@ -9999,13 +10329,16 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
         end
         _ctsem_cholesky!(Cs, k) || (_LAPLACE_DIAG[] = 11; return false)
         Q = _laplace_scratch_matrix!(laplace, Float64, size(L, 1), k, :sg_Q)
+        # Over the level's coordinates; a subject block's missing TI values,
+        # which follow them, are added to each direction below.
         @inbounds for j in 1:k, p in 1:size(L, 1)
             acc = 0.0
-            for z in j:k
+            for z in j:size(L, 2)
                 acc += L[p, z] * Cs[j, z]
             end
             Q[p, j] = acc
         end
+        tib = _laplace_ti_block(units, U, block)
         # One sweep per direction, and it stays that way. This is the only site
         # whose sweep count grows with the number of random effects -- 100k
         # member-sweeps against 100 for every other site on a single-level
@@ -10056,6 +10389,14 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
             if isactive[block.offset + j]
                 nd += 1
                 scatter!(dir1, l, view(Q, :, j))
+                if tib !== nothing
+                    # Row `j` of the factor, over the TI coordinates.
+                    nl = size(L, 2)
+                    lay = tib[2]
+                    @inbounds for z in max(j, nl + 1):k
+                        dir1[lay.ti_pos[z - nl]] += lay.ti_sigma[z - nl] * Cs[j, z]
+                    end
+                end
                 @inbounds for t in 1:npar
                     Dj[t, nd] = dir1[t]
                 end
@@ -10126,13 +10467,16 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
         for m in block.members, p in 1:kpar
             acc[p] += Pm[rho[p], m]
         end
-        @inbounds for q in 1:k
+        # The level's coordinates; a subject block's missing TI values follow.
+        @inbounds for q in 1:size(Ls[l], 2)
             contribution = 0.0
             for p in 1:kpar
                 contribution += Ls[l][p, q] * acc[p]
             end
             gradu[block.offset + q] += contribution
         end
+        tib = _laplace_ti_block(units, U, block)
+        tib === nothing || _laplace_ti_chain!(gradu, view(Pm, :, tib[1]), tib[2])
     end
     s = _laplace_block_solve!(_laplace_scratch_vector!(laplace, Float64, d, :sg_s),
         factors, elim, blocks, gradu)
@@ -10150,7 +10494,8 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
         @inbounds for m in mine; ownedB[m] = true; end
         for m in mine
             length(chains[m]) > 1 || continue
-            _laplace_member_shift!(dir, spec, Ls, blocks, chains[m], s)
+            _laplace_member_shift!(dir, spec, Ls, blocks, chains[m], s,
+                units.offsets[U][m])
             empty!(subsB); push!(subsB, m)
             pass = sweep(subsB, dir)
             pass.ok || (_LAPLACE_DIAG[] = 16; return false)
@@ -10165,8 +10510,10 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 ownedB[m] && length(chains[m]) == 1 && push!(subsB, m)
             end
             isempty(subsB) && continue
-            sb = view(s, (block.offset + 1):(block.offset + k))
+            sb = view(s, (block.offset + 1):(block.offset + size(Ls[block.level], 2)))
             scatter_loaded!(dir, block.level, Ls[block.level], sb)
+            tib = _laplace_ti_block(units, U, block)
+            tib === nothing || _laplace_ti_direction!(dir, tib[2], s)
             pass = sweep(subsB, dir)
             pass.ok || (_LAPLACE_DIAG[] = 16; return false)
             all(isfinite, pass.d1c) || (_LAPLACE_DIAG[] = 17; return false)
@@ -10280,17 +10627,55 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
             end
         end
     end
+    # A subject block's missing TI values are its partner coordinates too:
+    # their sweeps, along `sigma` at each value's position, for the block's
+    # one member.
+    tisweeps = needV ? Vector{Vector{Matrix{Float64}}}(undef, length(blocks)) :
+        _LAPLACE_NO_LEVELSWEEPS
+    if needV
+        for (b, block) in enumerate(blocks)
+            tib = _laplace_ti_block(units, U, block)
+            if tib === nothing
+                tisweeps[b] = Matrix{Float64}[]
+                continue
+            end
+            m, lay = tib
+            nt = _laplace_nti(lay)
+            dirsT = zeros(Float64, npar, nt)
+            for t in 1:nt
+                dirsT[lay.ti_pos[t], t] = lay.ti_sigma[t]
+            end
+            pass = _laplace_unit_seeded_gradient(laplace, U, values, Ls, uhat, [m],
+                dirsT, nt)
+            pass.ok || return false
+            all(isfinite, pass.d1c) || return false
+            tisweeps[b] = [begin
+                swept = zeros(Float64, npar, nmem)
+                @inbounds for tt in 1:npar
+                    swept[tt, m] = pass.d1c[tt, t]
+                end
+                swept
+            end for t in 1:nt]
+        end
+    end
 
     # `H_{target,partner} L_partner`, in the target level's parameter rows,
-    # summed over the given members.
-    HLmatrix = function (targetlevel::Int, partnerlevel::Int, memberset)
+    # summed over the given members: the partner block's level coordinates,
+    # then the missing TI values a subject block holds after them.
+    HLmatrix = function (targetlevel::Int, pb::Int, memberset)
         rho = spec.levels[targetlevel].re_index
+        partnerlevel = blocks[pb].level
         rp = nlatent(spec.levels[partnerlevel])
-        acc = zeros(Float64, length(rho), rp)
+        acc = zeros(Float64, length(rho), blocks[pb].size)
         for q in 1:rp
             D = levelsweeps[partnerlevel][q]
             @inbounds for m in memberset, pp in eachindex(rho)
                 acc[pp, q] += D[rho[pp], m]
+            end
+        end
+        for (t, D) in enumerate(tisweeps[pb])
+            @inbounds for m in memberset, pp in eachindex(rho)
+                acc[pp, rp + t] += D[rho[pp], m]
             end
         end
         return acc
@@ -10304,15 +10689,15 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
         end
         for (b, block) in enumerate(blocks)
             block.size == 0 && continue
-            V[b] .+= HLmatrix(block.level, block.level, block.members) * Cdiag[b]
+            V[b] .+= HLmatrix(block.level, b, block.members) * Cdiag[b]
             # A coupling moves both ends: this block's factor against the
             # ancestor, and the ancestor's factor against this block. Both run
             # over this block's members, it being the inner of the two.
             for (tt, a) in enumerate(block.ancestors)
                 blocks[a].size == 0 && continue
-                V[b] .+= HLmatrix(block.level, blocks[a].level, block.members) *
+                V[b] .+= HLmatrix(block.level, a, block.members) *
                     transpose(Ccoup[b][tt])
-                V[a] .+= HLmatrix(blocks[a].level, block.level, block.members) *
+                V[a] .+= HLmatrix(blocks[a].level, b, block.members) *
                     Ccoup[b][tt]
             end
         end
@@ -10375,7 +10760,12 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 # space where `G` and `F` live.
                 D = dL[l][t]
                 total = 0.0
-                @inbounds for q in 1:k
+                # `dL` moves the level's coordinates alone, never a subject
+                # block's missing TI values after them, so these sum over the
+                # level's (`kl`) and the rest of the block is read only
+                # through `W`'s and `V`'s products.
+                kl = size(D, 2)
+                @inbounds for q in 1:kl
                     uq = uhat[block.offset + q]
                     sq = s[block.offset + q]
                     for p in 1:kpar
@@ -10384,12 +10774,12 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 end
                 if needV
                     Vb = V[b]
-                    @inbounds for x in axes(Vb, 1), y in axes(Vb, 2)
+                    @inbounds for x in axes(Vb, 1), y in 1:kl
                         total += Vb[x, y] * D[x, y]
                     end
                 else
                     X = dLsolved[l][t]
-                    @inbounds for x in 1:k, y in 1:k
+                    @inbounds for x in 1:kl, y in 1:kl
                         total += X[y, x] * W[y, x]
                     end
                 end
@@ -10603,6 +10993,7 @@ function _laplace_loading_chain!(acc::AbstractVector, grad::AbstractVector,
             acc[base + q] += a
         end
     end
+    _laplace_ti_chain!(acc, grad, offsets)
     return acc
 end
 
@@ -10735,7 +11126,7 @@ end
 function _laplace_evaluate(laplace::CTSEMLaplaceObjective, theta::Vector{Float64};
     gradient::Bool=true, nested_gradient::Bool=false,
     scores::Union{Nothing,Matrix{Float64}}=nothing,
-    coreset::Union{Nothing,CTSEMCoreset}=nothing)
+    coreset::Union{Nothing,CTSEMCoreset}=nothing, unitloop::Bool=false)
     _laplace_check_indices(laplace, length(theta))
     laplace.last_values = theta
     # Nothing left for the layer: every unit's term is its members' filter
@@ -10743,6 +11134,11 @@ function _laplace_evaluate(laplace::CTSEMLaplaceObjective, theta::Vector{Float64
     # keeps the unit loop, which is what the tests compare this with.
     if !nested_gradient && _laplace_filter_only(laplace)
         return _laplace_filter_evaluate(laplace, theta, gradient, coreset, scores)
+    end
+    # Nothing left but the missing TI values some units integrate: those
+    # units take the loop below, the rest the filter's route as above.
+    if !nested_gradient && !unitloop && _laplace_filter_split(laplace)
+        return _laplace_split_evaluate(laplace, theta, gradient, coreset, scores)
     end
     nsubjects = length(laplace.objective.subject_objectives)
     nunits = length(laplace.units.members)
@@ -11020,8 +11416,68 @@ unit's term is the sum of its members' log likelihoods with the filter's
 deviations integrated (`_HYBRID_FULL`): the marginal route's objective, which
 `_laplace_filter_evaluate` sums as that route does.
 """
-_laplace_filter_only(laplace::CTSEMLaplaceObjective) =
+_laplace_filter_only(laplace::CTSEMLaplaceObjective) = !_laplace_has_ti(laplace.spec) &&
     all(l -> nlatent(l) == 0 || nrandomeffects(l) == 0, laplace.spec.levels)
+
+"""
+    _laplace_filter_split(laplace)
+
+Whether every level's effects are integrated by the subject filter, or it has
+none, and only units holding missing TI values to integrate
+(`CTSEMLaplaceTI`) have coordinates: those units take the unit loop, and the
+rest, with no coordinate, the filter's route (`_laplace_split_evaluate`).
+"""
+_laplace_filter_split(laplace::CTSEMLaplaceObjective) = _laplace_has_ti(laplace.spec) &&
+    all(l -> nlatent(l) == 0 || nrandomeffects(l) == 0, laplace.spec.levels)
+
+"""
+    _laplace_split_evaluate(laplace, theta, gradient, coreset, scores)
+
+`_laplace_evaluate` where only some units hold coordinates, the missing TI
+values they integrate (`_laplace_filter_split`): the units with none summed
+through the filter's route (`_laplace_filter_evaluate`), as they are without
+such values anywhere, and the others through the unit loop, each as a coreset
+of its units at their own weights (or the caller's coreset's). Each sum adds
+the prior, which is taken off once.
+"""
+function _laplace_split_evaluate(laplace::CTSEMLaplaceObjective, theta::Vector{Float64},
+    gradient::Bool, coreset::Union{Nothing,CTSEMCoreset},
+    scores::Union{Nothing,Matrix{Float64}})
+    units = laplace.units
+    nunits = length(units.members)
+    sel = coreset === nothing ? collect(1:nunits) : coreset.units
+    w = coreset === nothing ? Float64[_laplace_unit_weight(laplace, U) for U in sel] :
+        coreset.weights
+    plain = [k for k in eachindex(sel) if units.dims[sel[k]] == 0]
+    held = [k for k in eachindex(sel) if units.dims[sel[k]] > 0]
+    isempty(plain) && return _laplace_evaluate(laplace, theta; gradient=gradient,
+        scores=scores, coreset=coreset, unitloop=true)
+    rf = _laplace_filter_evaluate(laplace, theta, gradient,
+        CTSEMCoreset(sel[plain], w[plain]), scores)
+    isempty(held) && return rf
+    ru = _laplace_evaluate(laplace, theta; gradient=gradient, scores=scores,
+        coreset=CTSEMCoreset(sel[held], w[held]), unitloop=true)
+    objective = laplace.objective
+    prior = _ctsem_log_prior(objective, theta)
+    value = rf.value + ru.value - prior
+    merge_nan(a, b) = [isnan(a[i]) ? b[i] : a[i] for i in eachindex(a)]
+    unit_loglik = merge_nan(rf.unit_loglik, ru.unit_loglik)
+    subject_loglik = merge_nan(rf.subject_loglik, ru.subject_loglik)
+    converged = _laplace_converged(laplace, coreset)
+    grad = nothing
+    if gradient
+        if all(isfinite, rf.gradient) && all(isfinite, ru.gradient)
+            pg = zeros(Float64, length(theta))
+            _ctsem_log_prior_gradient!(pg, objective, theta)
+            grad = rf.gradient .+ ru.gradient .- pg
+        else
+            grad = fill(NaN, length(theta))
+        end
+    end
+    isfinite(rf.value) && isfinite(ru.value) || (value = isfinite(rf.value) ? ru.value : rf.value)
+    return (value=value, gradient=grad, subject_loglik=subject_loglik,
+        unit_loglik=unit_loglik, converged=converged)
+end
 
 """
     _laplace_filter_evaluate(laplace, theta, gradient, coreset, scores)

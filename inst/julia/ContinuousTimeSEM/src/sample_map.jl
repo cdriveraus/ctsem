@@ -2575,7 +2575,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, theta_map::Bool=true,
     first_only::Bool=false, centre_bar::Real=0.0,
     resume::Union{Nothing,CTSEMMapStart}=nothing)
-
+    _laplace_refuse_ti(laplace, "The map sampler")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
     _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)

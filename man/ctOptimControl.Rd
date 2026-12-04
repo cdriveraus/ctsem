@@ -333,8 +333,12 @@ is a misspelled name. Settings left unset take the backend's default.
  a regression on the other TI predictors, the means of any time dependent
  predictors, and the group above the subject. \code{'impute'} sets it to the mean
  of that distribution, \code{'sample'} samples it with that distribution as
- its prior and needs \code{optimize = FALSE}, and \code{'auto'}, the
- default, imputes when optimizing and samples when sampling.
+ its prior and needs \code{optimize = FALSE}, \code{'integrate'} integrates
+ it with the subject's random effects in the Laplace approximation, and
+ \code{'auto'}, the default, imputes when optimizing and samples when
+ sampling. Use \code{'integrate'} when whether a value is missing may
+ depend on the subject's data, where an imputed value is biased. It needs
+ random effects and \code{intoverpop = 'laplace'}.
  \code{ctFitUncertainty(fit, 'sample')} uses the fit's setting, and its
  \code{control$tipredMissing} overrides it.}
  \item{\code{tipredMissingIncludeOutcome}}{Default FALSE. TRUE adds each

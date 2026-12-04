@@ -312,6 +312,13 @@ function _tan_laplace_members!(J::Matrix{Float64}, ctx::TanLaplaceContext{W,DC},
         rest = empty!(ctx.rest)
         st = _TAN_OK
         for p in mine
+            # A member with missing TI values to integrate takes the coordinate
+            # lanes, which carry them (`_laplace_member_values!`); the two
+            # routes here read its level coordinates alone.
+            if _laplace_nti(units.offsets[U][members[p]]) > 0
+                push!(rest, p)
+                continue
+            end
             st = _tan_laplace_gn_member!(J, ctx, laplace, U, values, Ls, base, members[p])
             st == _TAN_FULL && (st = _tan_laplace_split_member!(J, ctx, laplace, U, values,
                 Ls, base, members[p], keep))

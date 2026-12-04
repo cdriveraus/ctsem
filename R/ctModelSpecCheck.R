@@ -37,6 +37,8 @@
   if (is.null(txt) || length(txt) != 1L || is.na(txt) || !nzchar(txt)) {
     return(character(0))
   }
+  # A named argument, the k of s(x, k = 6), names no model quantity.
+  txt <- gsub("[A-Za-z.][A-Za-z0-9._]*[[:space:]]*=(?!=)", "", txt, perl = TRUE)
   got <- regmatches(txt, gregexpr(.ctSpecNameRE, txt, perl = TRUE))[[1]]
   if (!length(got)) return(character(0))
   got <- got[!grepl('[([]$', got)]

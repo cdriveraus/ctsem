@@ -54,8 +54,7 @@ function _laplace_truncate!(so, full, t::Integer)
     so.data = full.data[:, 1:t]
     so.timesteps = full.timesteps[1:t]
     so.tdpreds = full.tdpreds[:, 1:t]
-    so.max_timestep = full.max_timestep isa AbstractVector ?
-        full.max_timestep[1:t] : full.max_timestep
+    so.max_timestep = _ctsem_subject_substeps(full.max_timestep, 1:t)
     so.relin = full.relin
     return so
 end
