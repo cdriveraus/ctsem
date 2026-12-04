@@ -5801,12 +5801,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 
 # How far the integration error of `spec`'s mesh moves the estimate, in
 # standard errors at `values`: the gradient on the mesh against the gradient
-# on the mesh with every interval's count doubled, twice their difference
-# taken as the mesh's error (first order in the step, which the measured
-# errors on a cubic drift fell no faster than), carried through the inverse of
-# `hessian`'s trusted information (`.ctBackendInformationSplit()`), and each
-# parameter's move over its standard error, the largest. NA where either
-# gradient is not finite or the curvature trusts no direction.
+# on the mesh with every interval's count doubled, 4/3 of their difference
+# taken as the mesh's error (second order in the step), carried through the
+# inverse of `hessian`'s trusted information (`.ctBackendInformationSplit()`),
+# and each parameter's move over its standard error, the largest. On a cubic
+# and a smooth drift (review/SMOOTH-of-a-state-cost-2026-12-04.md) that read
+# 0.8-1.2 times the move a fixed step of 0.01 showed at four estimates; twice
+# the difference read 1.3-1.9 times it. NA where either gradient is not
+# finite or the curvature trusts no direction.
 .ctJuliaSubstepShift <- function(spec, values, hessian, cores = NA_integer_) {
   if (!is.integer(spec$max_timestep)) return(NA_real_)
   values <- as.numeric(values)
@@ -5829,7 +5831,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
   Q <- split$vectors[, split$trusted, drop = FALSE]
   V <- Q %*% (t(Q) / split$values[split$trusted])
-  move <- as.numeric(V %*% (2 * (fine - coarse)))
+  move <- as.numeric(V %*% (4 / 3 * (fine - coarse)))
   se <- sqrt(pmax(diag(V), 0))
   use <- se > 0
   if (!any(use)) return(NA_real_)
@@ -5861,7 +5863,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # The mesh at `values` whose integration error moves the estimate by at most
 # `spec$substeps$target` standard errors on `hessian`: the loosest indicator
 # tolerance found to meet it, searched from the spec's own. A mesh's error is
-# close to proportional to the tolerance, so each round aims at 0.7 of the
+# close to proportional to the tolerance, so each round aims at 0.8 of the
 # target, moving the tolerance at most tenfold, within 1e-4 and 0.1; it stops
 # once a mesh is within the target and not under a quarter of it, or the
 # tolerance can move no further, at four rounds at most. A round costs a
@@ -5885,7 +5887,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (!is.finite(shift)) break
     within <- shift <= target
     if (within && (is.null(best) || tol > best$summary$tol)) best <- chosen
-    step <- min(10, max(0.1, 0.7 * target / max(shift, 1e-12)))
+    step <- min(10, max(0.1, 0.8 * target / max(shift, 1e-12)))
     next_tol <- min(0.1, max(1e-4, tol * step))
     if (within && (shift >= target / 4 || next_tol <= tol)) break
     if (!within && next_tol >= tol) break
@@ -7676,14 +7678,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # chosen there is for dynamics the fit then leaves: on a cubic drift the
     # mesh chosen after one pass fell short at the estimate. Each pass's pairs
     # go with the objective to the next (`ctsem_curvature_move!`): a finer
-    # mesh's objective is the same one integrated more closely. The curvature
-    # the mesh's error is read on is the first point's; it sets a scale.
+    # mesh's objective is the same one integrated more closely. The mesh's
+    # error is read on the curvature at each pass's point: read on the first
+    # point's, on the start mesh's optimum, both drifts' meshes met the target
+    # there and fell short at the estimate.
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     roughcontrol <- function(control) utils::modifyList(control, list(newton = FALSE,
       overshoot = "off", certify = FALSE, innergaptol = .ctSubstepRoughGap))
     rough <- NULL
     point <- start
-    curvature <- NULL
     for (pass in seq_len(3L)) {
       first <- pass == 1L
       stage <- keepknown(.ctJuliaOptimise(model_spec, point,
@@ -7697,7 +7700,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       rough <- if (first) stage else .ctJuliaAddRunCounts(stage, rough)
       forgetcheckpoint()
       point <- as.numeric(stage$minimizer)[seq_len(npar)]
-      if (first) curvature <- .ctJuliaSubstepCurvature(model_spec, point, cores)
+      curvature <- .ctJuliaSubstepCurvature(model_spec, point, cores)
       if (!first) {
         shift <- .ctJuliaSubstepShift(model_spec, point, curvature, cores)
         if (!is.finite(shift) || shift <= substeps$target) {
