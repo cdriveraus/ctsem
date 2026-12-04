@@ -115,6 +115,26 @@ test_that("ctPower names summary() rows as its targets do", {
   expect_false(any(grepl("[", defaults, fixed = TRUE)))
 })
 
+test_that("ctPower names each level's sds and correlations with the level", {
+  # summary() of a fit with random effects at two levels: a table per level.
+  row <- function(names) matrix(c(1, 0.5, 2), length(names), 3, byrow = TRUE,
+    dimnames = list(names, c("2.5%", "50%", "97.5%")))
+  s <- list(popmeans = row(c("mm1", "drift_eta1")),
+    popsd.id = row(c("mm1", "T0m_eta1")), popsd.study = row("drift_eta1"),
+    rawpopcorr.id = row("T0m_eta1__mm1"),
+    popsd.idNote = "a note, not a table")
+  rows <- ctsem:::.ctPowerRows(s)
+  expect_setequal(rows$name, c("mm1", "drift_eta1", "popsd_mm1.id",
+    "popsd_T0m_eta1.id", "popsd_drift_eta1.study", "T0m_eta1__mm1.id"))
+  expect_equal(rows$estimate, rep(0.5, 6L))
+  expect_equal(rows$lower, rep(1, 6L))
+  expect_equal(rows$upper, rep(2, 6L))
+  # One level with random effects: summary()'s tables carry no level.
+  single <- ctsem:::.ctPowerRows(list(popsd = row("mm1"),
+    rawpopcorr = row("T0m_eta1__mm1")))
+  expect_setequal(single$name, c("popsd_mm1", "T0m_eta1__mm1"))
+})
+
 # ---------------------------------------------------------------------------
 # One small run, shared: the image model, two designs, two datasets each, a
 # working analysis and one whose every fit fails.

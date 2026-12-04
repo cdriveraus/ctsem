@@ -28,7 +28,8 @@
 #'       \code{'dtDRIFT[2,1]'}, for any matrix in
 #'       \code{summary(fit)$parmatrices}.
 #'   }
-#'   With grouping levels, sd and correlation names end in \code{.<level>}.
+#'   If random effects vary at more than one level, sd and correlation
+#'   names end in \code{.<level>}, as in \code{'popsd_cint.couple'}.
 #'   A list of targets may also hold functions of the model's matrices, which
 #'   are computed for each draw by \code{\link{ctCalcPerDraw}} and must return
 #'   one number, or a list of such a function and further
