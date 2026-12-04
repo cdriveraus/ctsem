@@ -276,7 +276,8 @@ RESULT_KEYS <- c("iterations", "f_calls", "g_calls", "maximum_loglik", "converge
   "newton_subset_hessians", "batch_sizes", "batch_iterations", "stall_escapes",
   "stall_triggers", "gap_tol", "gap_floor", "linesearch", "chunks", "overshoot_gain",
   "stopped_by_stall", "stall_gain", "stop_reason", "jump_units",
-  "placed_units", "frozen_units")
+  "placed_units", "frozen_units", "coreset_sizes", "coreset_iterations",
+  "coreset_checks", "full_gradients")
 rec$instrumented <- c(
   .ctJuliaOptimise = wrap(".ctJuliaOptimise", function(orig) function(...) {
     a <- list(...)
@@ -704,6 +705,19 @@ rec$row <- data.frame(
   newton_steps = runsum("newton_steps"), newton_hessians = runsum("newton_hessians"),
   newton_subset_hessians = runsum("newton_subset_hessians"),
   batch_sizes = paste(o$batch_sizes %||% NA, collapse = ","),
+  batch_iterations = paste(o$batch_iterations %||% NA, collapse = ","),
+  # Over every engine run (warm-up, main, resumes): the batch and coreset
+  # stages each ran, the iterations on a coreset, and the optimiser's
+  # gradients of the whole objective (a batch's or coreset's are not).
+  run_batch_sizes = paste(unlist(lapply(runs, function(r)
+    if (length(r$batch_sizes) && any(r$batch_sizes > 0)) paste(r$batch_sizes, collapse = "/"))),
+    collapse = ";"),
+  run_coreset_sizes = paste(unlist(lapply(runs, function(r)
+    if (length(r$coreset_sizes) && any(r$coreset_sizes > 0)) paste(r$coreset_sizes, collapse = "/"))),
+    collapse = ";"),
+  run_coreset_iterations = sum(vapply(runs, function(r)
+    sum(suppressWarnings(as.numeric(r$coreset_iterations)), na.rm = TRUE), 0)),
+  run_full_gradients = runsum("full_gradients"),
   stopped_by_gap = .lgl1(o$stopped_by_gap), stopped_by_stall = .lgl1(o$stopped_by_stall),
   stall_escapes = .int1(o$stall_escapes), overshot = .lgl1(o$overshot),
   saturated = .lgl1(o$saturated), corrections = length(o$corrections %||% list()),
