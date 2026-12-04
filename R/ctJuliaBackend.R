@@ -7442,7 +7442,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # doubled what the probe costs a default fit.
         #
         # Nor the Newton finish, nor batching: L-BFGS over all the data, to its
-        # own stopping rule, which is the stage every measurement above ran.
+        # own stopping rule, which is the stage every measurement above ran,
+        # with its gap rule at the certification's bar rather than a hundredth
+        # of it (the fit's own): its point is only a start for another
+        # objective. On the optimiser bench's 71 default cells that took a
+        # tenth of the warm-up's gradients and changed no end point for the
+        # worse; at 0.005 nats, the bar of other stages whose objective
+        # changes next, AnomAuth's creeping warm-ups halved their fits but six
+        # fits changed basin, four for the worse
+        # (CT-SEM/review/bench/2026-12-warmtol.md).
         # The finish would polish the prior mode with Hessians -- 18 Newton
         # steps after 6 L-BFGS iterations on the ten-subject fixture in
         # test-backend-controlsurface.R -- precision a starting value has no
@@ -7452,10 +7460,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # 0.5).
         optimcontrol = utils::modifyList(optimcontrol,
           c(list(overshoot = "off", newton = FALSE, batch = FALSE),
-            # BENCH ONLY (branch warmtol): the warm-up's gap rule, to be
-            # fixed once measured and this switch removed.
-            if (!is.null(optimcontrol$warmgaptol))
-              list(innergaptol = optimcontrol$warmgaptol))),
+            if (is.null(optimcontrol$innergaptol))
+              list(innergaptol = .ctBackendConvergeTol(optimcontrol)))),
         maxiter = as.integer(warmiter),
         gradient = gradient, cores = cores, verbose = verbose,
         callback = NULL, progress_label = "prior warm-up",

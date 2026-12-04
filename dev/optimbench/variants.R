@@ -75,12 +75,11 @@ BENCH_VARIANTS <- list(
   # `default`.
   nobatch = list(optimcontrol = list(batch = FALSE)),
   nobatch_nocoreset = list(optimcontrol = list(batch = FALSE, coreset = FALSE)),
-  # The prior warm-up's gap rule (branch warmtol's temporary
-  # `optimcontrol$warmgaptol`): at 100 times the default's 5e-7 nats, and at
-  # the 0.005 nats other stages whose objective changes next are held to
-  # (`_CTSEM_RESOLUTION_CAP`). Grid `warmtol.txt`.
-  warm5e5 = list(optimcontrol = list(warmgaptol = 5e-5)),
-  warm5e3 = list(optimcontrol = list(warmgaptol = 5e-3)),
+  # The variants warm5e5 and warm5e3 (the prior warm-up's gap rule at 5e-5
+  # and 0.005 nats, against 5e-7) and the grid warmtol.txt that ran them need
+  # the temporary switch `optimcontrol$warmgaptol` of ctsem commit 7e67f475:
+  # CT-SEM/review/bench/2026-12-warmtol.md. The warm-up stops at the
+  # certification's bar, 5e-5, since.
   # The score outer product's model off (`lbfgs_scores`), the default since
   # it was measured to help resumes and refits: whether it still pays once the
   # anchored inner solve made Laplace iterations cheap.
