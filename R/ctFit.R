@@ -978,12 +978,12 @@ T0VARredundancies <- function(ctm) {
 #' linear model elements are fit exactly with only a single step.
 #' With \code{backend='julia'}, \code{nsubsteps = 'auto'} instead measures how
 #' nonlinear each observation interval is and adds integration steps only to
-#' the intervals that need them, choosing them near the optimum and checking
-#' them again at the estimate. \code{substeptol} (default 0.5) is the most the
-#' remaining integration error may move the estimates, in standard errors, and
-#' \code{maxsubsteps} (default 64) is the most steps for one interval.
-#' \code{maxtimestep} still limits the step size. The steps chosen, and how far
-#' their error moves the estimates, are reported in \code{fit$substeps}. When
+#' the intervals that need them. Near the optimum the steps are refined until
+#' finer steps no longer move the estimates by more than \code{substeptol}
+#' standard errors (default 0.5). \code{maxsubsteps} (default 64) is the most
+#' steps for one interval, and \code{maxtimestep} still limits the step size.
+#' The steps chosen, and how far the last refinement moved the estimates, are
+#' reported in \code{fit$substeps}. When
 #' sampling, they are chosen at the optimised fit that starts the sampler, and
 #' kept for the chains.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses

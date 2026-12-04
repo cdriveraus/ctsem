@@ -1117,8 +1117,8 @@
   # nsubsteps = 'auto' lets the julia engine choose the number of prediction
   # substeps per observation interval from how nonlinear that interval turns
   # out to be (ctsem_auto_substeps in the engine); maxtimestep stays a ceiling
-  # on the step. substeptol is the most the mesh's integration error may move
-  # the estimates, in standard errors (`.ctJuliaSubstepsToTarget()`).
+  # on the step. substeptol is the most a finer mesh may move the estimates,
+  # in standard errors (`.ctSubstepStartTol` and the stages that use it).
   if(!is.null(nlcontrol$nsubsteps)) {
     if(!identical(nlcontrol$nsubsteps, 'auto')) stop("nlcontrol$nsubsteps must be NULL or 'auto'")
     if(!backend %in% 'julia') stop("nlcontrol$nsubsteps = 'auto' requires backend = 'julia'")
