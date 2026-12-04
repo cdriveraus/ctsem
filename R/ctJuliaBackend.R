@@ -2343,13 +2343,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #
 # Checking it costs nothing and turns that whole class into an immediate,
 # specific error.
-.ctJuliaCheckLayout <- function(table, laplace, ti_effects, npar, ti_missing = NULL) {
+.ctJuliaCheckLayout <- function(table, laplace, ti_effects, npar) {
   used <- list(
     `model parameters` = as.integer(table$parnumber),
     `TI-predictor coefficients` = as.integer(ti_effects$coefficient))
-  if (!is.null(ti_missing) && nrow(ti_missing)) {
-    used[["sampled TI-predictor values"]] <- as.integer(ti_missing$parameter)
-  }
   if (!is.null(laplace)) {
     for (level in laplace$levels) {
       # Zero is a stated value, not a raw position.
@@ -3969,10 +3966,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   as.matrix(out)
 }
 
-# The sampling path's imputation spec: one row per missing TI predictor cell,
-# with a pre-computed conditional mean and SD (`parameter`, the raw index
-# that will sample it, is assigned later in `.ctJuliaPrepare`, once the rest
-# of the raw vector's length is known). Empty when nothing is missing.
+# The imputation spec: one row per missing TI predictor cell, with a
+# pre-computed conditional mean and SD. A sample makes each cell a parameter
+# with that normal as its prior (`.ctJuliaTIMissingSampled()`, which assigns
+# its raw index). Empty when nothing is missing.
 .ctJuliaTIMissingSpec <- function(dat, model, raw_tipred, includeOutcome = FALSE) {
   missing_mask <- is.na(raw_tipred)
   empty <- data.frame(subject = integer(), predictor = integer(),
@@ -4035,14 +4032,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 }
 
 # Once per fit, what became of the missing values.
-.ctJuliaTIMissingWarn <- function(spec, sampled, optimize) {
+.ctJuliaTIMissingWarn <- function(spec, sampled) {
   cells <- .ctJuliaTIMissingCells(spec)
   if (!NROW(cells)) return(invisible(NULL))
   which <- paste(spec$model$TIpredNames[sort(unique(cells$predictor))], collapse = ", ")
   warning("NA's in TIpreds (", nrow(cells), " in ", which, ") - ",
     if (!sampled) paste0("imputed from the other predictors. If missingness ",
       "may depend on the data, ctFitUncertainty(fit, 'sample') samples them.")
-    else if (isTRUE(optimize)) "estimated as parameters, with their imputation from the other predictors as prior."
     else "sampled, with their imputation from the other predictors as prior.",
     call. = FALSE)
 }
@@ -4067,15 +4063,15 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 }
 
 # Whether a sample of `fit` samples its missing TI predictor values, from the
-# fit's own setting and `control$tipredMissing`. A fit that estimated them as
-# parameters cannot be sampled with them imputed.
+# fit's own setting and `control$tipredMissing`. A fit that sampled them
+# cannot be sampled again with them imputed.
 .ctJuliaTIMissingSamples <- function(spec, requested = NULL) {
   request <- if (is.null(requested)) .ctJuliaTIMissingRequest(spec[["tipredMissing"]]) else
     .ctJuliaTIMissingRequest(requested, "control$tipredMissing")
   if (identical(request, "impute") && NROW(spec$ti_missing)) {
-    stop("control$tipredMissing = 'impute': this fit estimated its missing TI ",
-      "predictor values as parameters (optimcontrol$tipredMissing = 'sample'). ",
-      "Refit with 'impute' to hold them at imputed values.", call. = FALSE)
+    stop("control$tipredMissing = 'impute': this fit sampled its missing TI ",
+      "predictor values. Refit with optimcontrol$tipredMissing = 'impute' to ",
+      "hold them at imputed values.", call. = FALSE)
   }
   !identical(request, "impute")
 }
@@ -4380,12 +4376,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # specification from a fit and neither of which said which kind of fit it was.
 # Making it mandatory turns that from a silent wrong answer into a stop at the
 # call site.
-# `tipredMissing` is what this specification does with a missing TI predictor
-# value: 'impute' holds it at its imputed mean, 'sample' makes it a parameter.
-# Imputing is the default, for rebuilds as well as fits: a rebuild then takes
-# the fit's own values (`.ctJuliaCarryTIMissing()`).
+# A missing TI predictor value is held at its imputed mean, for rebuilds as
+# well as fits: a rebuild then takes the fit's own values
+# (`.ctJuliaCarryTIMissing()`), and a sample makes it a parameter
+# (`.ctJuliaTIMissingSampled()`).
 .ctJuliaPrepare <- function(datalong, model, prepared_data = NULL, project = NULL,
-  priors = FALSE, intoverpop, tipredMissing = "impute", tipredMissingIncludeOutcome = FALSE,
+  priors = FALSE, intoverpop, tipredMissingIncludeOutcome = FALSE,
   laplacecontrol = NULL, priorscope = NULL) {
   # "none" prepares exactly as "laplace" does. The Laplace specification is what
   # *describes* the random effects -- which raw parameters vary, at which level,
@@ -4435,24 +4431,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (nrow(tipred_data) != length(subject_starts)) stop("Prepared TI predictor rows do not match the fitted subjects.", call. = FALSE)
   # A missing TI predictor value gets a normal distribution from a regression
   # on what is observed (`.ctJuliaTIMissingSpec()`, SPEC-tipred-sampling.md),
-  # and is then held at its mean ('impute', `ti_imputed`) or made a parameter
-  # with that distribution as its prior ('sample', `ti_missing`; the raw index
-  # is assigned below, once the rest of the vector is laid out).
-  ti_missing <- ti_imputed <- NULL
-  missing_mask <- is.na(tipred_data)
-  if (any(missing_mask)) {
-    if (!tipredMissing %in% c("impute", "sample")) {
-      stop("tipredMissing must be 'impute' or 'sample' here.", call. = FALSE)
-    }
-    cells <- .ctJuliaTIMissingSpec(dat, model, tipred_data,
+  # and is held at its mean (`ti_imputed`).
+  ti_imputed <- NULL
+  if (any(is.na(tipred_data))) {
+    ti_imputed <- .ctJuliaTIMissingSpec(dat, model, tipred_data,
       includeOutcome = tipredMissingIncludeOutcome)
-    if (identical(tipredMissing, "sample")) {
-      ti_missing <- cells
-      tipred_data[missing_mask] <- .ctJuliaTIMissingPlaceholder
-    } else {
-      ti_imputed <- cells
-      tipred_data[cbind(cells$subject, cells$predictor)] <- cells$mu
-    }
+    tipred_data[cbind(ti_imputed$subject, ti_imputed$predictor)] <- ti_imputed$mu
   }
   max_timestep <- if (!is.null(prepared_data$maxtimestep)) {
     as.numeric(prepared_data$maxtimestep)[1L]
@@ -4536,20 +4520,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # leaves `max` nothing to take a maximum over: it warns and returns -Inf.
   # The pieces are still loose here -- this is where the spec is assembled --
   # so they are handed over as one rather than the count being written out a
-  # sixth time.
-  # Sampled TI-predictor values get the last block of the raw vector, one
-  # new index per missing cell, past everything above -- the same "reserve N
-  # indices past the current end" move `.ctJuliaTIEffects()`'s `offset` makes
-  # for TI-effect coefficients, and for the same reason: nothing here is a
-  # matrix cell, so nothing places it automatically.
-  if (!is.null(ti_missing) && nrow(ti_missing)) {
-    offset <- .ctBackendNpar(list(parameter_table = parameter_table,
-      laplace = laplace, ti_effects = ti_effects))
-    ti_missing$parameter <- offset + seq_len(nrow(ti_missing))
-  }
+  # sixth time. Sampled TI-predictor values are added past all of it when a
+  # sample makes them parameters (`.ctJuliaTIMissingSampled()`).
   npar <- .ctBackendNpar(list(parameter_table = parameter_table,
-    laplace = laplace, ti_effects = ti_effects, ti_missing = ti_missing))
-  .ctJuliaCheckLayout(parameter_table, laplace, ti_effects, npar, ti_missing = ti_missing)
+    laplace = laplace, ti_effects = ti_effects))
+  .ctJuliaCheckLayout(parameter_table, laplace, ti_effects, npar)
   # `priors` is TRUE/FALSE for every coordinate; `priorscope` narrows it. The
   # two are separate because everything downstream of here, and the stan path
   # beside it, reads `priors` as a logical.
@@ -4557,20 +4532,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     .ctBackendRandomCorrPriorSpec(prepared_data, laplace, npar)
   } else if (!isTRUE(priors)) NULL else if (!is.null(laplace)) {
     .ctBackendLaplacePriorSpec(prepared_data, laplace, npar)
-  } else .ctBackendPriorSpec(prepared_data, npar,
-    nextra = if (is.null(ti_missing)) 0L else nrow(ti_missing))
+  } else .ctBackendPriorSpec(prepared_data, npar)
   # Stated population means (R/ctFixedPopMeans.R): each one's raw position
   # moved past the free parameters, and every index renumbered to match.
   anchors <- NULL
   means <- .ctFixedPopMeans(model)
   if (!is.null(means)) {
     moved <- .ctJuliaAnchorLayout(means, npar, parameter_table, laplace,
-      ti_effects, ti_fixed, ti_missing, augmented$random_effects, prior_spec)
+      ti_effects, ti_fixed, augmented$random_effects, prior_spec)
     parameter_table <- moved$parameter_table
     laplace <- moved$laplace
     ti_effects <- moved$ti_effects
     ti_fixed <- moved$ti_fixed
-    ti_missing <- moved$ti_missing
     augmented$random_effects <- moved$random_effects
     prior_spec <- moved$priors
     anchors <- moved$anchors
@@ -4621,14 +4594,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # TI effects fixed to a value (`.ctJuliaTIFixed()`); NULL when there are
     # none, so every other specification is as it was.
     ti_fixed = if (nrow(ti_fixed)) ti_fixed else NULL,
-    # One row per sampled (missing) TI-predictor cell: `subject`, `predictor`
-    # (both 1-based, matching `tipred_data`'s rows/columns), the raw-parameter
-    # `parameter` that samples it, and its pre-computed conditional `mu`/
-    # `sigma`. `NULL` for every model with nothing missing.
-    ti_missing = ti_missing,
-    # The same frame without `parameter`, for cells held at their imputed
-    # `mu`; NULL when none. `.ctJuliaTIMissingSampled()` turns them into
-    # `ti_missing` rows.
+    # One row per missing TI-predictor cell, held at its imputed mean:
+    # `subject`, `predictor` (both 1-based, matching `tipred_data`'s
+    # rows/columns) and its pre-computed conditional `mu`/`sigma`; NULL when
+    # none. A sample makes them parameters, `ti_missing` rows with the raw
+    # index `parameter` that samples each (`.ctJuliaTIMissingSampled()`).
     ti_imputed = ti_imputed,
     priors = prior_spec,
     max_timestep = max_timestep,
@@ -7036,16 +7006,22 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # bound with the parameter count, which is why it is the default; 'forward'
   # stays available by name for anyone who wants ForwardDiff specifically. No
   # silent fallback between them in either direction.
-  # Missing TI predictor values: an optimisation imputes them unless asked to
-  # estimate them, and so does the optimisation that places a sampler, whose
-  # sample then makes them parameters (`.ctBackendUncertaintySample()`).
+  # Missing TI predictor values: an optimisation imputes them, and so does the
+  # optimisation that places a sampler, whose sample then makes them
+  # parameters (`.ctBackendUncertaintySample()`). They are never optimised:
+  # maximised jointly with the parameters, each value moves towards what its
+  # person's data say, and a predictor's effects came out a third too large
+  # (review/TIPRED-imputation-outcome-2026-12.md; Charles, 2026-12-04).
   # `[[`, not `$`: `$` would read `tipredMissingIncludeOutcome` when this is
   # absent.
   tipredMissing <- .ctJuliaTIMissingRequest(optimcontrol[["tipredMissing"]])
+  if (isTRUE(optimize) && identical(tipredMissing, "sample")) {
+    stop("optimcontrol$tipredMissing = 'sample' samples missing TI predictor ",
+      "values, so it needs optimize = FALSE. To sample them after an ",
+      "optimized fit, use ctFitUncertainty(fit, 'sample').", call. = FALSE)
+  }
   model_spec <- .ctJuliaPrepare(datalong, model, prepared_data = prepared_data,
     priors = priors, priorscope = priorscope, intoverpop = intoverpop,
-    tipredMissing = if (isTRUE(optimize) && identical(tipredMissing, "sample"))
-      "sample" else "impute",
     tipredMissingIncludeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome),
     laplacecontrol = list(inner_maxiter = optimcontrol$laplace_inner_maxiter,
       inner_tol = optimcontrol$laplace_inner_tol,
@@ -7089,9 +7065,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # when asked, so every other spec hashes as it did.
   if (isTRUE(forcerecompile)) model_spec$compiletransforms <- TRUE
   .ctJuliaTIMissingCheck(model_spec)
-  .ctJuliaTIMissingWarn(model_spec, optimize = optimize,
-    sampled = if (isTRUE(optimize)) identical(tipredMissing, "sample") else
-      .ctJuliaTIMissingSamples(model_spec))
+  .ctJuliaTIMissingWarn(model_spec,
+    sampled = !isTRUE(optimize) && .ctJuliaTIMissingSamples(model_spec))
   if (!fit) return(structure(model_spec, class = c("ctJuliaModel", "ctFitModel")))
 
   # Forward-mode gradients for explosive subjects, when asked for: a session
