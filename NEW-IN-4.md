@@ -162,6 +162,10 @@ values, and of persons with chosen values of a time independent predictor, as
   estimate near zero does not show a covariance near zero with three or more
   variables. Read covariances and correlations from the reported matrices, not
   from the parameters.
+- `s()` in a cell is a smooth function of a latent state or time dependent
+  predictor, with its smoothness estimated from the data. For example
+  `CINT = 's(eta1)'` beside a linear drift lets a process change at a rate that
+  depends on its level in any smooth way.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage

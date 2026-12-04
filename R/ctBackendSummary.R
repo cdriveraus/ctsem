@@ -2573,18 +2573,20 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   smooths <- .ctTIsmoothSummary(object)
   if (!is.null(smooths)) {
     columns <- .ctTIsmoothColumns(.ctBackendModel(object))
-    if (!is.null(out$tipreds)) {
+    if (!is.null(out$tipreds) && length(columns)) {
       pattern <- paste0("^tip_(", paste(columns, collapse = "|"), ")_")
       out$tipreds <- out$tipreds[!grepl(pattern, rownames(out$tipreds)), ,
         drop = FALSE]
       if (!nrow(out$tipreds)) out$tipreds <- out$tipredsNote <- NULL
     }
     out$smooths <- smooths
-    out$smoothsNote <- paste0("Smooth TI predictor terms: effective degrees of ",
-      "freedom (the linear trend included), the sd of the penalised ",
-      "coefficients, the share of the target's variance over persons the term ",
-      "accounts for (raw scale, against the random effects' variance), and an ",
-      "approximate test of the whole term. ctTIpredEffects() plots them.")
+    out$smoothsNote <- paste0("Smooth terms: effective degrees of freedom ",
+      "(for a TI predictor's, the linear trend included), the sd of the ",
+      "penalised coefficients, for a TI predictor's the share of the target's ",
+      "variance over persons the term accounts for (raw scale, against the ",
+      "random effects' variance), and an approximate test of the whole term. ",
+      "ctTIpredEffects() plots a TI predictor's, ctStateDependencePlot() a ",
+      "state's.")
   }
 
   if (isTRUE(parmatrices)) {
@@ -2700,8 +2702,11 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # the names were aligned with the engine's. The note under `popsd` says the
   # structure, and `npar` still counts them.
   popregression <- .ctBackendSpec(object)$model$popregression
+  # An s() term's coefficients say nothing alone either: the term is reported
+  # whole, in `smooths` (R/ctStateSmooth.R).
   internal <- c(popregression$coefficients$coefficient,
-    popregression$loadings$loading)
+    popregression$loadings$loading,
+    unlist(lapply(.ctBackendSpec(object)$model$statesmooths, `[[`, "coefs")))
   if (length(internal)) {
     fixed <- fixed[!(.ctBackendParameterNames(fixed) %in% internal), , drop = FALSE]
   }

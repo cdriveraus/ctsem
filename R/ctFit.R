@@ -1319,14 +1319,27 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
   if(length(ctstanmodel$TIsmooths)){
     if(!backend %in% 'julia') stop("Smooth TI predictor terms, s(), need ",
       "backend='julia'.", call.=FALSE)
-    if(!isTRUE(optimize)) stop("Smooth TI predictor terms are estimated by ",
-      "optimisation, which sets their smoothness: use optimize=TRUE, then ",
-      "ctFitUncertainty(fit, 'sample') to sample with the smoothness held at ",
-      "its estimate.", call.=FALSE)
+    # Sampled (optimize=FALSE), their smoothness is the placement fit's
+    # estimate, held while the chains run, as ctFitUncertainty(fit, 'sample')
+    # holds a fit's.
     smoothed <- .ctTIsmoothData(ctstanmodel, datalong,
       includeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome))
     ctstanmodel <- smoothed$model
     datalong <- smoothed$data
+  }
+
+  # Smooth terms of states and time dependent predictors, s() in a cell: their
+  # bases, placed by a fit of the model with every term at zero where the
+  # model has none yet, and kept on the model the fit stores
+  # (R/ctStateSmooth.R). That fit is where the full one starts.
+  if(.ctStateSmoothHas(ctstanmodel)){
+    if(!backend %in% 'julia') stop("Smooth terms, s(), need backend='julia'.",
+      call.=FALSE)
+    ctstanmodel <- .ctStateSmoothPlace(ctstanmodel, datalong, cores = cores,
+      intoverpop = intoverpop, priors = priors)
+    pilot <- attr(ctstanmodel, "pilot")
+    attr(ctstanmodel, "pilot") <- NULL
+    if(is.null(inits) && !is.null(pilot)) inits <- pilot
   }
 
   datalong <- .ctFitDataCheck(datalong, ctstanmodel)
@@ -1564,6 +1577,10 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
         !is.null(juliafit$model_spec$penalty))
       juliafit$modelbase$TIsmooths <- .ctTIsmoothKeepLambda(ctstanmodel$TIsmooths,
         juliafit$model_spec$penalty)
+    if(length(ctstanmodel$statesmooths) && is.list(juliafit$model_spec) &&
+        !is.null(juliafit$model_spec$penalty))
+      juliafit$modelbase$statesmooths <- .ctStateSmoothKeepLambda(
+        ctstanmodel$statesmooths, juliafit$model_spec$penalty)
     # `$data`/`$standata` mean the same thing on both backends: `$standata` is
     # the prepared data with the 99999 missing-value sentinel intact, `$data`
     # is the same thing with that sentinel replaced by `NA` (see

@@ -37,6 +37,9 @@
   # keeps as its base (`modelbase`, `ctstanmodelbase`) stays as the user wrote
   # it. See .ctResolveLevels().
   ctm <- .ctResolveLevels(ctstanmodel)
+  # s() terms written out from their kept bases (R/ctStateSmooth.R), before
+  # anything below reads the cells.
+  ctm <- .ctStateSmoothExpand(ctm)
 
   # A model saved before the correlation squash moved into the covariance
   # construction still carries it in its own parameter table, so it would be
