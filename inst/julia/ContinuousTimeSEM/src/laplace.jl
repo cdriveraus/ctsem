@@ -1842,6 +1842,28 @@ end
 _laplace_popchols(values::AbstractVector{T}, spec::CTSEMLaplaceSpec) where {T} =
     [_laplace_popchol(values, level) for level in spec.levels]
 
+"""
+    _laplace_draw_popchols(values, spec)
+
+`_laplace_popchols` at a draw, or `nothing` where a level's population
+covariance does not factor. Such a point is outside the support: the objective
+cannot be evaluated there, the samplers reject it (sample_density.jl) and the
+subject filter's block returns NaN (`_hybrid_dev_map`). A draw of a normal
+approximation lands on one where its correlation coordinates fall far past the
+bound: the tutorial fit's 'hessian' draw at coordinates of 11, 3 se out, had a
+covariance whose smallest eigenvalue was 8e-18 against a largest of 0.09.
+Readers of draws give that draw NaN, which the R side drops as inadmissible, as
+it drops a draw its filter cannot take, rather than stopping on it.
+"""
+function _laplace_draw_popchols(values::AbstractVector, spec::CTSEMLaplaceSpec)
+    try
+        return _laplace_popchols(values, spec)
+    catch err
+        err isa LinearAlgebra.PosDefException || rethrow()
+        return nothing
+    end
+end
+
 """Single-level shorthand. The fitting path takes every level through
 `_laplace_popchols`; only `test_laplace.jl` reaches for this one."""
 _laplace_popchol(values::AbstractVector, spec::CTSEMLaplaceSpec) =
@@ -12365,7 +12387,8 @@ Jacobian is. `seed` makes those draws reproducible from the R side's seed. A
 unit whose curvature cannot be factorized keeps its linearised mode, and the
 count of such units is warned about.
 
-Returns `ndraws x nsubjects x npar`.
+Returns `ndraws x nsubjects x npar`, NaN at a draw whose population covariance
+does not factor (`_laplace_draw_popchols`).
 """
 function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     draws::AbstractMatrix, thetahat::AbstractVector; ti_effects::Bool=true,
@@ -12390,7 +12413,6 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     out = zeros(Float64, ndraws, nsubjects, npar)
     for s in 1:ndraws
         theta = collect(Float64, view(draws, s, :))
-        Ls = _laplace_popchols(theta, laplace.spec)
         step = theta .- centre
         w = [linear.modes[U] .+ linear.jacobians[U] * step for U in eachindex(units.members)]
         if factors !== nothing
@@ -12399,6 +12421,13 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
                 F === nothing && continue
                 w[U] .+= F * randn(rng, size(F, 1))
             end
+        end
+        # After the effects' draws, so a draw left out does not move the
+        # others' stream.
+        Ls = _laplace_draw_popchols(theta, laplace.spec)
+        if Ls === nothing
+            out[s, :, :] .= NaN
+            continue
         end
         shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
             _laplace_restrict_levels(laplace, U, w[U][1:units.dims[U]], from_level))

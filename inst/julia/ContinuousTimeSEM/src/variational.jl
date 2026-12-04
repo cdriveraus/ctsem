@@ -2130,7 +2130,8 @@ and its mean, or with `conditional` a draw from it (plausible values); the
 deviations the filter integrates at their conditional modes given the drawn
 effects, and with `conditional` drawn from their conditional posterior. The
 effects take `seed`'s stream alone, so the same seed at two `from_level`s
-makes the same draw of them. `ndraws x nsubjects x npar`.
+makes the same draw of them. `ndraws x nsubjects x npar`, NaN at a draw whose
+population covariance does not factor (`_laplace_draw_popchols`).
 """
 function ctsem_laplace_subject_values(V::CTSEMVariational, draws::AbstractMatrix,
     thetahat::AbstractVector; ti_effects::Bool=true, conditional::Bool=false,
@@ -2148,7 +2149,6 @@ function ctsem_laplace_subject_values(V::CTSEMVariational, draws::AbstractMatrix
     out = zeros(Float64, nd, length(laplace.objective.subject_objectives), size(draws, 2))
     for s in 1:nd
         theta = collect(Float64, view(draws, s, :))
-        Ls = [Matrix{Float64}(M) for M in _laplace_popchols(theta, laplace.spec)]
         step = view(theta, 1:n) .- centre
         us = Vector{Vector{Float64}}(undef, length(V.layouts))
         for U in eachindex(V.layouts)
@@ -2157,6 +2157,13 @@ function ctsem_laplace_subject_values(V::CTSEMVariational, draws::AbstractMatrix
             us[U] = conditional ? _vf_unit_draw(lay, lam, randn(rng, lay.d)) :
                 _vf_unit_mean(lay, lam)
         end
+        # NaN at a draw outside the support, as on the Laplace objective.
+        chols = _laplace_draw_popchols(theta, laplace.spec)
+        if chols === nothing
+            out[s, :, :] .= NaN
+            continue
+        end
+        Ls = [Matrix{Float64}(M) for M in chols]
         shifted = _vf_shifted_values(V, theta, Ls, us, from_level;
             rng=conditional ? rngd : nothing)
         out[s, :, :] = ti_effects ? _laplace_add_ti_effects(laplace, shifted) : shifted
