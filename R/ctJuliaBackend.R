@@ -6227,15 +6227,21 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # it counts as the reason a fit stopped. Relative, because an absolute
     # derivative floor means a different thing for every transform.
     stall_ratio = as.numeric(.ctJuliaOr(optimcontrol$stallratio, 1e-3)),
-    # Start on a subset of the subjects and grow it as the optimiser needs
-    # more data, and finish with the endgame: Newton steps, the final Hessian,
-    # an escape from a saddle and the flat-direction probe, all in the engine
-    # (`_ctsem_newton_finish` in optimiser.jl). Batching decides for itself
-    # whether it applies -- a route without a subset, a sampled TI predictor,
-    # too few subjects -- and is plain L-BFGS otherwise. Off on the
-    # state-explicit route, whose target is not a sum over subjects and whose
-    # joint mode is not an estimate.
-    batch = !state_explicit && !identical(optimcontrol$batch, FALSE),
+    # Progressive batching, only where asked for (`optimcontrol$batch =
+    # TRUE`): start on a subset of the subjects and grow it as the optimiser
+    # needs more data. Off by default since 2026-12-04. The main stage starts
+    # where the prior warm-up, run on the full data, ended, so on every bench
+    # problem the batch was the whole data within two iterations; it saved at
+    # most 5% of a fit and cost up to a third
+    # (CT-SEM/review/bench/2026-12-batching.md). Asked for, it decides for
+    # itself whether it applies -- a route without a subset, a sampled TI
+    # predictor, too few subjects -- and is plain L-BFGS otherwise. Never on
+    # the state-explicit route, whose target is not a sum over subjects and
+    # whose joint mode is not an estimate.
+    batch = !state_explicit && isTRUE(optimcontrol$batch),
+    # The endgame: Newton steps, the final Hessian, an escape from a saddle
+    # and the flat-direction probe, all in the engine (`_ctsem_newton_finish`
+    # in optimiser.jl).
     newton = !state_explicit && !identical(optimcontrol$newton, FALSE),
     # `newton` may also name what the finish's steps are taken against --
     # 'exact', 'chord', 'subset' or 'krylov'; otherwise the route's own: the
@@ -7265,15 +7271,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `inits` are never overridden -- a starting value the caller chose is the
   # one thing here that is not a guess.
   datastart <- .ctJuliaOr(optimcontrol$datastart, TRUE)
-  # And a start the caller chose is not batched from, unless
-  # `optimcontrol$batch = TRUE` asks for it. Batching is a device for starting
-  # cold, as the prior warm-up below is (and it is skipped for the same
-  # reason); from a point already chosen -- often where an earlier fit stopped
-  # -- its subset gradients only walk off it. On the SNSF pilot's joint fit,
-  # four batch iterations from its iteration-598 point (log posterior
-  # -1,464,550.02, |g| 1.65) ended 181 below it with |g| 2,514. Only the runs
-  # from `start` take this; random restarts start cold and batch as usual.
-  startcontrol <- .ctJuliaStartControl(optimcontrol, inits)
   # `base` with the values read off the data where the optimiser can start
   # from them; `say` for the fit's own start, not for the run-off escape's
   # (below).
@@ -7454,7 +7451,11 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # converged against 117, and a random-effect sd of 2.3 for a truth of
         # 0.5).
         optimcontrol = utils::modifyList(optimcontrol,
-          list(overshoot = "off", newton = FALSE, batch = FALSE)),
+          c(list(overshoot = "off", newton = FALSE, batch = FALSE),
+            # BENCH ONLY (branch warmtol): the warm-up's gap rule, to be
+            # fixed once measured and this switch removed.
+            if (!is.null(optimcontrol$warmgaptol))
+              list(innergaptol = optimcontrol$warmgaptol))),
         maxiter = as.integer(warmiter),
         gradient = gradient, cores = cores, verbose = verbose,
         callback = NULL, progress_label = "prior warm-up",
@@ -7539,7 +7540,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   handed <- if (is.null(jointobjective) && inherits(inits, "ctFit") &&
     .ctFitIsJulia(inits)) .ctJuliaInverseFromFit(inits, model_spec, npar, start)
   result <- keepknown(.ctJuliaOptimise(model_spec, start,
-    optimcontrol = startcontrol, gradient = gradient, cores = cores,
+    optimcontrol = optimcontrol, gradient = gradient, cores = cores,
     verbose = verbose, callback = optimcontrol$callback,
     objective = jointobjective, checkpoint = checkpoint,
     hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
@@ -7661,7 +7662,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       is.null(jointobjective) && isTRUE(intoverstates)) {
     saemrun <- result
     plain <- try(.ctJuliaOptimise(model_spec, start, optimcontrol =
-      utils::modifyList(startcontrol, list(saem = FALSE)), gradient = gradient,
+      utils::modifyList(optimcontrol, list(saem = FALSE)), gradient = gradient,
       cores = cores, verbose = verbose, callback = optimcontrol$callback,
       progress_label = "without SAEM"), silent = TRUE)
     plaincorrection <- NULL
@@ -8799,12 +8800,3 @@ logLik.ctJuliaFit <- function(object, ...) {
   structure(object$estimate$loglik, df = length(object$estimate$raw), nobs = nobs, class = "logLik")
 }
 
-# The controls for a run from the fit's own start: batching off when the caller
-# supplied that start, unless `optimcontrol$batch` says otherwise. See
-# `.ctJuliaOptimiseFit()`.
-#' @keywords internal
-.ctJuliaStartControl <- function(optimcontrol, inits) {
-  supplied <- !is.null(inits) && !identical(inits, "random")
-  if (!supplied || !is.null(optimcontrol$batch)) return(optimcontrol)
-  utils::modifyList(optimcontrol, list(batch = FALSE))
-}

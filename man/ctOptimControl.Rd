@@ -85,10 +85,9 @@ is a misspelled name. Settings left unset take the backend's default.
  \item{\code{gradient}}{Julia. \code{'adjoint'} (reverse mode, the default)
  or \code{'forward'}. Both give the same gradient, and the cost of the
  adjoint does not grow with the number of parameters.}
- \item{\code{batch}}{Julia. Default TRUE, or FALSE when \code{inits} are
- supplied. Start on a random subset of the subjects and add more as the fit
- needs them. Needs at least 80 subjects or top-level groups. \code{TRUE}
- also batches a fit started from supplied \code{inits}.}
+ \item{\code{batch}}{Julia. Default FALSE. TRUE starts the optimiser on a
+ random subset of the subjects and adds more as the fit needs them. Needs at
+ least 80 subjects or top-level groups.}
  \item{\code{coreset}}{Julia. Default \code{'auto'}. Run parts of the
  optimisation on a weighted subset of the subjects (or of the top-level
  groups, with \code{intoverpop = 'laplace'}), chosen to reproduce the full
