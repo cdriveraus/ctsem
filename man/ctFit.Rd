@@ -223,8 +223,8 @@ HMC sampler for \code{backend='stan'} and with NUTS or tempered SMC for
 does not rely on a normal approximation at the estimate. Other uncertainty
 methods for an optimised fit, including importance sampling, are in
 \code{\link{ctFitUncertainty}}. The point estimate of a sampled fit is the
-median of the draws for each parameter on stan (\code{fit$stanfit$rawest}),
-and their mean on julia (\code{fit$estimate$raw}).}
+median of the draws for each parameter (\code{fit$estimate$raw} on julia,
+\code{fit$stanfit$rawest} on stan).}
 
 \item{optimcontrol}{List of optimiser settings, with the same meaning on
 both backends: stopping rules (\code{tol}, \code{g_tol}, \code{maxiter}),
