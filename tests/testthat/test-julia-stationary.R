@@ -715,7 +715,7 @@ test_that("random effects beside noise that reads a state, on the Laplace route"
     stationary = TRUE, intoverpop = "laplace"))
   expect_true(spec$stationary_reevaluate)
   set.seed(15)
-  raw <- stats::rnorm(spec$laplace$npar, 0, .2)
+  raw <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, .2)
   raw[.stat_names(spec) == "ka"] <- 0.8
   analytic <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient)
   numeric <- vapply(seq_along(raw), function(j) {
