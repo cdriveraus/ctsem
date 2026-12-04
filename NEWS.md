@@ -57,6 +57,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - Fixed: data values that do not read as numbers were treated as missing. `ctFit()` now stops and names them.
 - Fixed: in a nonlinear model, a cell using `min()` or `max()` of a state was linearised as if it did not depend on that state.
 - Fixed: `ctGenerate()` stopped with an error for a model with a DRIFT diagonal of 0, such as a linear trend.
+- Fixed: with RcppEigen 0.5, installing from source failed when compiling with AVX instructions, such as with `-march=native`, and so did Stan models compiled during a fit.
 
 ## 29/6/2026
 ### 3.11.0
