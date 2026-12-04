@@ -1,0 +1,18 @@
+# The batching grid's bigp Laplace cells, run again with BENCH_REF=0: on this
+# all-Gaussian model the Laplace term is exact, and the importance-sampling
+# reference on 300 four-dimensional units hit its 5400 s cap and left each
+# cell idle afterwards (2026-12-04).
+#
+# id                                       model    data route      start      variant
+bigp.lap.d1.s1.default                     bigp     1    laplace    default:1  default
+bigp.lap.d1.s1.nobatch                     bigp     1    laplace    default:1  nobatch
+bigp.lap.d1.s1.nocoreset                   bigp     1    laplace    default:1  nocoreset
+bigp.lap.d1.s1.nobatch_nocoreset           bigp     1    laplace    default:1  nobatch_nocoreset
+bigp.lap.d1.s2.default                     bigp     1    laplace    default:2  default
+bigp.lap.d1.s2.nobatch                     bigp     1    laplace    default:2  nobatch
+bigp.lap.d1.s2.nocoreset                   bigp     1    laplace    default:2  nocoreset
+bigp.lap.d1.s2.nobatch_nocoreset           bigp     1    laplace    default:2  nobatch_nocoreset
+bigp.lap.d1.s3.default                     bigp     1    laplace    default:3  default
+bigp.lap.d1.s3.nobatch                     bigp     1    laplace    default:3  nobatch
+bigp.lap.d1.s3.nocoreset                   bigp     1    laplace    default:3  nocoreset
+bigp.lap.d1.s3.nobatch_nocoreset           bigp     1    laplace    default:3  nobatch_nocoreset
