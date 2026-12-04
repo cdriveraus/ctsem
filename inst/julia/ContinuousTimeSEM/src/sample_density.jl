@@ -101,6 +101,7 @@ struct CTSEMSampler{L}
 end
 
 function ctsem_sampler(laplace::CTSEMLaplaceObjective, npar::Integer)
+    _laplace_refuse_ti(laplace, "The joint sampler")
     npar = Int(npar)
     npar >= 1 || throw(ArgumentError("npar must be positive"))
     # The free parameters are drawn; any stated population values

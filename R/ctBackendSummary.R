@@ -1871,8 +1871,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
         from_level = from_level, ti_effects = ti_effects))
     # A subject's vector carries any stated population means after the free
     # parameters (R/ctFixedPopMeans.R).
-    subject_raw <- matrix(as.numeric(subject_raw),
-      ncol = length(fit$estimate$raw) + .ctBackendNanchors(fit))
+    subject_raw <- matrix(as.numeric(subject_raw), ncol = .ctBackendSubjectWidth(fit))
     values <- .ctBackendPopCellValues(fit, subject_raw, selected, layout)
     out <- array(as.numeric(values[, alphabetical, drop = FALSE]),
       dim = c(1L, nrow(subject_raw), length(varying)))
@@ -1900,7 +1899,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       ti_effects = ti_effects))
   nsubjects <- length(spec$subject_starts)
   raw <- array(as.numeric(raw), dim = c(nrow(draws), nsubjects,
-    length(fit$estimate$raw) + .ctBackendNanchors(fit)))
+    .ctBackendSubjectWidth(fit)))
   flat <- matrix(aperm(raw, c(2L, 1L, 3L)), nrow = nsubjects * nrow(draws))
   values <- .ctBackendPopCellValues(fit, flat, selected, layout)
   out <- array(NA_real_, dim = c(nrow(draws), nsubjects, length(varying)))
