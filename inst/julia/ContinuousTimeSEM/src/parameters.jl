@@ -242,6 +242,16 @@ is the whole of both, and the two are not combined.
     stationary distribution conditioned on those latents' start
     (`_ctsem_stationary_regression!`), which is the joint stationary one
     where their start is their own stationary distribution.
+  * `reevaluate` -- for `stationary = TRUE` as for the elements: a DIFFUSION
+    cell the start reads reads a latent whose start mean is solved. The
+    start takes such a cell at the start mean, as the filter takes it at the
+    predicted mean on every later row, so the predict group runs once at
+    T0MEANS as written, the mean is solved (a record with `meanonly`), and
+    the group runs again at that mean before the moments are solved
+    (`_extended_kalman_filter_continuous!`). Where the cells read only
+    latents whose start is as written, the first run is already at the start
+    mean and this is off. R refuses it beside `given_mean`, whose
+    conditioning reads the covariance the noise builds.
 
 Empty, and off, unless R sent the marks (`ekf_from_columns`).
 """
@@ -252,9 +262,10 @@ mutable struct CTSEMStationaryElements
     drivers::Vector{Int}
     given_mean::Vector{Int}
     given_cov::Vector{Int}
+    reevaluate::Bool
 end
 CTSEMStationaryElements() = CTSEMStationaryElements(Bool[], Int[], Vector{Int}[], Int[],
-    Int[], Int[])
+    Int[], Int[], false)
 _stationary_elements_on(s::CTSEMStationaryElements) = !isempty(s.inclosure)
 # None, for callers that have no model's to pass. Never filled.
 const _CTSEM_NO_STATIONARY_ELEMENTS = CTSEMStationaryElements()
