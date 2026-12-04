@@ -98,8 +98,10 @@ with the drift as a latent process, constant or changing over the session.
   `ctFitUncertainty(fit, 'sample')` gives a warning.
 - If the approximation for the random effects would move an estimate by a
   standard error or more, sampling refines the fit first and starts there.
-- When the sampler's steps diverge, it shortens them itself, and `summary()`
-  gives the share of divergent transitions. Some models without random effects
+- The sampler shortens its steps itself where they would lose accuracy,
+  splitting a step into shorter ones inside a trajectory where needed (the
+  WALNUTS algorithm), so divergent transitions are rare. `summary()` gives
+  their share. Some models without random effects
   are sampled by sequential Monte Carlo, which runs as many chains as it needs
   and does not use `chains`.
 - The median of the draws (the `50%` column) is the point value. For a single
