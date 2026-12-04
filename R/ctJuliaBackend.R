@@ -4225,12 +4225,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # Laplace route where a unit holds a coordinate): their likelihood's curvature
 # and their coupling to the effects that read them, not their prior's alone.
 # The prior's diagonal stands in only where those columns cannot be had.
-# A fit that integrated the values (`.ctJuliaTIIntegrated()`) holds no
-# Hessian conditional on them -- its curvature integrated them out -- so the
-# values start at their posterior modes given the estimate and the whole
-# Hessian is taken at that point: the integrated curvature beside conditional
-# columns made a metric the chains could not move on (R-hat 2 on the TI
-# effects of a 40-person fit that mixed at 1.006 from an imputed start).
+# On the Laplace route the values start instead at their posterior modes given
+# the estimate -- each person's, from the objective that integrates them
+# (`.ctJuliaTIIntegrated()`) -- and the whole Hessian is taken at that point.
+# At the imputed means the point is no mode of what is sampled, and where a
+# value moves the drift its Hessian there was not negative definite: NUTS on
+# the marginal stepped at 0.004-0.007 and its chains had not met after 3,200
+# draws each (R-hat 3.7, simulation scenario `oned`, 66 values), where from the
+# modes it stepped at 0.44-0.51 and converged in 429
+# (review/TIPRED-imputation-outcome-2026-12.md). A fit that integrated the
+# values holds no Hessian conditional on them at all; beside conditional
+# columns its curvature made a metric the chains could not move on either. The
+# values are not estimated by this: the modes only place the chains.
 .ctJuliaTIMissingSampleFit <- function(fit) {
   cells <- fit$model_spec$ti_imputed
   if (!NROW(cells)) return(fit)
@@ -4238,13 +4244,23 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (npar != .ctBackendNpar(fit$model_spec)) {
     stop("The fit's estimate does not match its specification.", call. = FALSE)
   }
-  tiint <- .ctJuliaTIIntegrated(fit$model_spec)
+  spec <- fit$model_spec
+  tiint <- .ctJuliaTIIntegrated(spec)
   start <- cells$mu
+  if (is.null(tiint) && !is.null(spec$laplace) && is.null(spec$laplace$variational) &&
+      !isTRUE(spec$laplace$onestep)) {
+    # The fit held the values at their means: the specification that
+    # integrates them, for their modes alone (the Laplace term, which the
+    # variational bound and the one-step term are not).
+    spec$tipredMissing <- "integrate"
+    spec <- .ctJuliaTIIntegrateFlags(spec)
+    tiint <- .ctJuliaTIIntegrated(spec)
+  }
   if (!is.null(tiint)) {
-    module <- .ctJuliaModule(fit$model_spec$project)
+    module <- .ctJuliaModule(spec$project)
     values <- as.matrix(.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
-      .ctJuliaObjective(fit), .ctJuliaNumericVector(as.numeric(fit$estimate$raw)),
-      ti_effects = FALSE)))
+      .ctJuliaObjective(structure(spec, class = c("ctJuliaModel", "ctFitModel"))),
+      .ctJuliaNumericVector(as.numeric(fit$estimate$raw)), ti_effects = FALSE)))
     start <- values[cbind(tiint$cells$subject, tiint$position)]
   }
   fit$model_spec <- .ctJuliaTIMissingSampled(fit$model_spec)
