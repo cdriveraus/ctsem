@@ -141,8 +141,8 @@ with that effect's generating value at zero.
 \examples{
 \dontrun{
 model <- ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
-  LAMBDA = matrix(1), TIpredNames = 'TI1', tipredDefault = FALSE,
-  CINT = matrix('cint||TRUE||TI1'))
+  LAMBDA = matrix(1), MANIFESTMEANS = matrix(0), TIpredNames = 'TI1',
+  tipredDefault = FALSE, CINT = matrix('cint||TRUE||TI1'))
 values <- list(popmeans = c(drift_eta1 = -0.5, cint = 1),
   popsd = c(cint = 0.5), tipreds = c(tip_TI1_cint = 0.3))
 power <- ctPower(model,
