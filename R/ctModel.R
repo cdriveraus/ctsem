@@ -293,7 +293,8 @@
 #' takes in a first fit with the function at zero. The fit keeps the basis, so
 #' predictions and later fits use the same function. Smooth functions need
 #' \code{backend = 'julia'}, and \code{summary()} reports their effective
-#' degrees of freedom and a test of each.
+#' degrees of freedom. To test whether a smooth function is needed, compare
+#' the fit with a fit of the model without it.
 #'
 #' A latent state or time dependent predictor name in a cell refers to that
 #' state or predictor, and any number of matrices may refer to the same one.

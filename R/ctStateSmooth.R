@@ -135,12 +135,9 @@
   # the range, as a TI smooth's columns do over persons.
   spread <- sqrt(colMeans((resid %*% transform)^2))
   transform <- signif(transform / max(spread), 8)
-  # The argument's distribution in the data, for the summary's test, which
-  # reads the curve where the data are.
-  values <- signif(as.numeric(stats::quantile(v, seq(0, 1, length.out = 201L))), 8)
   list(centres = signif(centres, 10), width = signif(width, 10),
     alpha = signif(line[1L, ], 10), beta = signif(line[2L, ], 10),
-    transform = transform, range = limits, k = k, values = values)
+    transform = transform, range = limits, k = k)
 }
 
 # The curve's columns at values `x` of the argument: one row per value, one

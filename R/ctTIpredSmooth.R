@@ -581,14 +581,16 @@
 
 # The summary's table of smooth terms: per term and target, the effective
 # degrees of freedom (the line included), the penalised coefficients' sd, and
-# an approximate test of the whole term, Wood's (2013): the Wald statistic of
-# the curve's values where the data are, on the leading `round(edf)`
-# directions of their covariance, against a chi-square on as many. The
-# coefficients' covariance is the fit's, inverse of the penalised curvature.
-# Read on the coefficients themselves, the leading directions are those the
-# data leave to the penalty, which an s() term's basis scales to almost
-# nothing, and a term the data plainly support read p = 0.99. NULL without
-# smooths.
+# for a TI smooth an approximate test of the whole term, Wood's (2013): the
+# Wald statistic of the curve's values at the persons' covariate values, on
+# the leading `round(edf)` directions of their covariance, against a
+# chi-square on as many. The coefficients' covariance is the fit's, inverse of
+# the penalised curvature. An s() term in a cell gets no test: its curve is
+# informed through the dynamics, weakly and only where the states spend time,
+# so the directions the statistic keeps are its tails, left to the penalty. A
+# cubic drift the data supported by 6.3 nats over a line (likelihood ratio p
+# about 0.004) read p = 0.14 on the curve's values at the filtered states, and
+# 0.99 on its coefficients. NULL without smooths.
 .ctTIsmoothSummary <- function(object) {
   spec <- .ctBackendSpec(object)
   penalty <- spec$penalty
@@ -599,20 +601,15 @@
   V <- if (!is.null(hessian)) tryCatch(solve(-(hessian + t(hessian)) / 2),
     error = function(e) NULL)
   kind <- .ctSmoothKind(penalty)
-  terms <- spec$model$statesmooths
-  state <- cumsum(kind %in% "state")
   test <- t(vapply(seq_len(nrow(penalty)), function(g) {
+    none <- c(NA_real_, NA_real_, NA_real_)
+    if (is.null(V) || !kind[g] %in% "ti" || !is.finite(report$edf[g])) return(none)
     j <- c(penalty$linear[g], penalty$index[[g]])
     k <- c(penalty$linearpredictor[g], penalty$predictors[[g]])
-    keep <- !is.na(j)
+    keep <- !is.na(j) & !is.na(k)
+    if (!any(keep)) return(none)
     j <- j[keep]
-    if (is.null(V) || !is.finite(report$edf[g])) return(c(NA_real_, NA_real_, NA_real_))
-    X <- if (kind[g] %in% "state") {
-      basis <- terms[[state[g]]]$basis
-      if (is.null(basis$values)) return(c(NA_real_, NA_real_, NA_real_))
-      .ctStateSmoothColumns(basis, basis$values)
-    } else if (anyNA(k[keep])) return(c(NA_real_, NA_real_, NA_real_)) else
-      as.matrix(spec$tipred_data)[, k[keep], drop = FALSE]
+    X <- as.matrix(spec$tipred_data)[, k[keep], drop = FALSE]
     # The values' covariance X V X' has the eigenvalues of R V R', X = QR.
     q <- qr(X)
     R <- qr.R(q)[, order(q$pivot), drop = FALSE]
