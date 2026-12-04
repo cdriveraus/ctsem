@@ -12,6 +12,14 @@
 # actually samples end to end, and one targeted comparison against Stan's
 # independent implementation on the smallest model that exercises the path.
 
+# Gauss-Hermite nodes and weights for a standard normal (Golub-Welsch).
+statmod_free_gh <- function(n) {
+  J <- matrix(0, n, n)
+  J[cbind(1:(n - 1), 2:n)] <- J[cbind(2:n, 1:(n - 1))] <- sqrt(1:(n - 1))
+  e <- eigen(J, symmetric = TRUE)
+  list(nodes = e$values, weights = e$vectors[1, ]^2)
+}
+
 .tipred_missing_model <- function() {
   model <- suppressWarnings(ctModel(
     type = "ct", LAMBDA = diag(1), DRIFT = matrix("drift", 1, 1),
@@ -126,7 +134,7 @@ test_that("optimcontrol$tipredMissing chooses imputing or sampling, on every rou
   # Refused by name: a value that is not one, the setting on stan, and the
   # setting in the sampler's list, where ctFit() does not read it.
   expect_error(prep(optimcontrol = list(tipredMissing = "drop")),
-    "must be 'auto', 'impute' or 'sample'")
+    "must be 'auto', 'impute', 'sample' or 'integrate'")
   expect_error(suppressWarnings(suppressMessages(ctFit(dat, model,
     backend = "stan", fit = FALSE, optimcontrol = list(tipredMissing = "sample")))),
     "tipredMissing")
@@ -189,6 +197,112 @@ test_that("a sampled cell's metric rows are its Hessian columns, coupling includ
     others <- setdiff(seq_len(npar), cell)
     expect_gt(max(abs(added[others, 1])), 1e-3, label = paste(route, "coupling"))
   }
+})
+
+# `tipredMissing = 'integrate'`: each missing value a coordinate of its
+# subject's Laplace unit. The engine's own checks (test_laplace_ti.jl) cover
+# every route a unit's term and gradient take; these cover what R builds and
+# sends, and a fit end to end.
+test_that("'integrate' sends each missing value to its subject's unit", {
+  model <- .tipred_missing_model()
+  dat <- data.frame(id = rep(1:4, each = 3), time = rep(0:2, 4), Y1 = 0,
+    group = rep(c(-1, 2, NA, .5), each = 3))
+  prep <- function(m, ...) suppressWarnings(suppressMessages(ctFit(dat, m,
+    backend = "julia", fit = FALSE, optimcontrol = list(tipredMissing = "integrate"),
+    ...)))
+  spec <- prep(model)
+  tiint <- ctsem:::.ctJuliaTIIntegrated(spec)
+  expect_equal(tiint$cells$subject, 3L)
+  expect_equal(tiint$nslot, 1L)
+  # One position past the free parameters, held at zero, which the unit writes.
+  npar <- ctsem:::.ctBackendNpar(spec)
+  expect_equal(tiint$position, npar + 1L)
+  expect_equal(ctsem:::.ctBackendSubjectWidth(spec), npar + 1L)
+  inputs <- ctsem:::.ctJuliaObjectiveInputs(spec)
+  expect_equal(inputs$ekf$nfree, npar)
+  expect_equal(unclass(inputs$ekf$anchor_values)[[1]], 0)
+  expect_equal(unclass(inputs$objective$ti_integrate_position)[[1]], npar + 1L)
+  expect_equal(unclass(inputs$laplace$ti_mu)[[1]], spec$ti_imputed$mu)
+  # An effect on an initial mean is affine; one on the drift is not, which
+  # leaves the effects' quadratic flag for the engine and lowers the one R
+  # reads as the integrand being Gaussian.
+  expect_true(spec$ti_imputed$affine)
+  expect_true(isTRUE(spec$laplace$quadratic))
+  drifted <- model
+  drifted$pars$group_effect[drifted$pars$param == "drift"] <- TRUE
+  dspec <- prep(drifted)
+  expect_false(dspec$ti_imputed$affine)
+  expect_false(isTRUE(dspec$laplace$quadratic))
+  expect_true(isTRUE(dspec$laplace$quadratic_effects))
+  expect_true(isTRUE(ctsem:::.ctJuliaObjectiveInputs(dspec)$laplace$quadratic))
+  # Nothing to integrate it with but the random effects' Laplace term.
+  expect_error(prep(model, intoverpop = "augmented"), "needs random effects")
+  # The other settings send nothing of it.
+  plain <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
+    fit = FALSE)))
+  expect_null(ctsem:::.ctJuliaTIIntegrated(plain))
+  expect_null(ctsem:::.ctJuliaObjectiveInputs(plain)$objective$ti_integrate_subject)
+})
+
+test_that("an integrated missing value is the plug-in term integrated over its imputation", {
+  skip_without_julia()
+  # The random initial mean is integrated by the filter and the predictor
+  # moves it affinely, so Laplace is exact and the integrated objective is the
+  # plug-in objective integrated over the value's normal: Gauss-Hermite on the
+  # plug-in, with the value set at each node.
+  model <- .tipred_missing_model()
+  set.seed(3)
+  dat <- data.frame(id = rep(1:5, each = 4), time = rep(c(0, .7, 1.9, 3.2), 5),
+    Y1 = rnorm(20), group = rep(c(-1, .4, NA, 1.2, -.3), each = 4))
+  spec <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
+    fit = FALSE, optimcontrol = list(tipredMissing = "integrate"))))
+  held <- spec
+  held$tipredMissing <- "impute"
+  npar <- ctsem:::.ctBackendNpar(spec)
+  x <- seq(-.3, .3, length.out = npar)
+  integrated <- ctJuliaEvaluate(spec, x, gradient = FALSE, cores = 1L)$value
+  cell <- spec$ti_imputed
+  gh <- statmod_free_gh(30)
+  values <- vapply(gh$nodes, function(z) {
+    held$tipred_data[cell$subject, cell$predictor] <- cell$mu + cell$sigma * z
+    ctJuliaEvaluate(held, x, gradient = FALSE, cores = 1L)$value
+  }, numeric(1))
+  m <- max(values)
+  expect_equal(integrated, m + log(sum(gh$weights * exp(values - m))), tolerance = 1e-8)
+})
+
+test_that("an integrated fit's gradient, and a fit end to end", {
+  skip_without_julia()
+  model <- .tipred_missing_model()
+  model$pars$group_effect[model$pars$param == "drift"] <- TRUE
+  set.seed(5)
+  dat <- data.frame(id = rep(1:6, each = 4), time = rep(c(0, .7, 1.9, 3.2), 6),
+    Y1 = rnorm(24), group = rep(c(-1, .4, NA, 1.2, -.3, NA), each = 4))
+  spec <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
+    fit = FALSE, optimcontrol = list(tipredMissing = "integrate"))))
+  npar <- ctsem:::.ctBackendNpar(spec)
+  x <- seq(-.2, .2, length.out = npar)
+  value <- function(x) ctJuliaEvaluate(spec, x, gradient = FALSE, cores = 1L)$value
+  g <- as.numeric(ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)$gradient)
+  h <- 1e-5
+  fd <- vapply(seq_len(npar), function(j) {
+    e <- replace(numeric(npar), j, h)
+    (value(x + e) - value(x - e)) / (2 * h)
+  }, numeric(1))
+  expect_equal(g, fd, tolerance = 1e-5)
+
+  fit <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1,
+    optimcontrol = list(tipredMissing = "integrate"))))
+  expect_s3_class(fit, "ctJuliaFit")
+  s <- summary(fit)
+  expect_true(all(is.finite(s$tipreds[, "50%"])))
+  sp <- ctSubjectPars(fit)
+  expect_equal(dim(sp)[2], 6L)
+  expect_true(all(is.finite(sp)))
+  k <- suppressWarnings(suppressMessages(ctKalman(fit, subjects = c(1, 3))))
+  smoothed <- k$value[k$Element %in% "etasmooth"]
+  expect_gt(length(smoothed), 0)
+  expect_true(all(is.finite(smoothed)))
 })
 
 # The optimising path imputes a missing TI predictor from the other

@@ -664,11 +664,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       conditional = TRUE, seed = sample.int(.Machine$integer.max, 1L),
       ti_effects = FALSE)
   }
+  # A subject's vector holds the stated means and integrated missing TI
+  # values' positions after the free parameters.
   raw <- array(as.numeric(.ctBackendJuliaValue(raw)),
-    dim = c(nrow(samples), length(fitspec$subject_starts), ncol(samples)))
+    dim = c(nrow(samples), length(fitspec$subject_starts), .ctBackendSubjectWidth(fitspec)))
   subjects <- attr(spec, "laplaceSubjects")
   if (!is.null(subjects)) raw <- raw[, subjects, , drop = FALSE]
-  raw
+  .ctJuliaSubjectValuesFor(raw, fitspec, spec)
 }
 
 # Every draw's subject matrices from one engine call,

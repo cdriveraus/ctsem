@@ -4049,6 +4049,35 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (is.null(tiint)) 0L else tiint$nslot
 }
 
+# The predictors whose integrated missing values a specification's subjects
+# read, in the order of their positions (`.ctJuliaTIIntegrated()`).
+.ctJuliaTISlotPredictors <- function(spec) {
+  tiint <- .ctJuliaTIIntegrated(spec)
+  if (is.null(tiint)) integer() else sort(unique(as.integer(tiint$cells$predictor)))
+}
+
+# Subject parameter vectors (the last dimension of `x`, a matrix or an array)
+# built on `from`'s objective, laid out for `to`'s, a rebuild of the same
+# model over other rows or subjects: the free parameters and stated means as
+# they are, and each predictor's integrated missing value moved to where `to`
+# reads it, zero where `from` has no value for that predictor. Without
+# integrated values on either side, `x` as it is.
+.ctJuliaSubjectValuesFor <- function(x, from, to) {
+  fp <- .ctJuliaTISlotPredictors(from)
+  tp <- .ctJuliaTISlotPredictors(to)
+  if (identical(fp, tp)) return(x)
+  base <- .ctBackendNpar(from) + .ctBackendNanchors(from)
+  d <- dim(x)
+  last <- length(d)
+  keep <- c(seq_len(base), base + match(tp, fp))
+  out <- if (last == 2L) x[, pmax(1L, keep), drop = FALSE] else x[, , pmax(1L, keep), drop = FALSE]
+  absent <- which(is.na(keep))
+  if (length(absent)) {
+    if (last == 2L) out[, absent] <- 0 else out[, , absent] <- 0
+  }
+  out
+}
+
 # How wide a subject's parameter vector is in the engine: the free
 # parameters, any stated population means, and any integrated missing TI
 # values' positions (`.ctJuliaTISlots()`).
