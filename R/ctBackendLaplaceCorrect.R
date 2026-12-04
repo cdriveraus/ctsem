@@ -672,6 +672,9 @@
   correct = TRUE, force = NULL, quiet = FALSE) {
   started <- proc.time()[["elapsed"]]
   seconds <- function() proc.time()[["elapsed"]] - started
+  # A sampled fit's missing TI predictor values are held at their imputed
+  # means: they are never optimised.
+  fit <- .ctJuliaTIMissingHeld(fit)
   est <- as.numeric(fit$estimate$raw)
   npar <- length(est)
   nsubjects <- length(fit$model_spec$subject_starts)

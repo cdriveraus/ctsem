@@ -167,6 +167,22 @@ test_that("a sampled TI predictor value is a free parameter, before the stated m
   expect_equal(e1$value, e0$value + sum(stats::dnorm(0, 0, cells$sigma, log = TRUE)),
     tolerance = 1e-10)
   expect_equal(e1$gradient[seq_len(n)], e0$gradient, tolerance = 1e-9)
+  # They are never optimised: the optimiser refuses them, and a fit that
+  # sampled them is held at its imputed means again for anything that
+  # optimises from it, the stated mean back after the free parameters.
+  expect_error(ctsem:::.ctJuliaOptimise(sampled, c(theta, cells$mu)),
+    "reached the optimiser")
+  back <- ctsem:::.ctJuliaTIMissingHeld(list(model_spec = sampled,
+    estimate = list(raw = c(theta, cells$mu))))
+  expect_null(back$model_spec$ti_missing)
+  expect_equal(back$estimate$raw, theta)
+  expect_equal(back$model_spec$anchors, imputed$anchors)
+  expect_equal(back$model_spec$parameter_table, imputed$parameter_table)
+  expect_equal(back$model_spec$tipred_data, imputed$tipred_data)
+  expect_equal(back$model_spec$ti_imputed[, c("subject", "predictor", "mu", "sigma")],
+    cells[, c("subject", "predictor", "mu", "sigma")], ignore_attr = TRUE)
+  expect_equal(ctJuliaEvaluate(back$model_spec, theta, cores = 2)$value, e0$value,
+    tolerance = 1e-12)
   # A rebuild over some of the subjects reads the fit's raw vector: the stated
   # mean follows every value the fit sampled, the dropped subject's included.
   kept <- dat[dat$id != 3, ]
