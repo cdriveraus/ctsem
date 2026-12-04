@@ -143,10 +143,12 @@
 #' @param subjectpars if TRUE, state estimates are not returned, instead, predictions of each subjects parameters
 #' are returned, for parameters that had random effects specified.
 #' @param indvarstates if TRUE, do not remove indvarying states from output
-#' @param removeObs Logical or integer. If TRUE, observations (but not covariates)
-#' are set to NA, so only expectations based on parameters and covariates are returned. If a positive integer N, 
-#' every N observations are retained while others are set NA for computing model expectations -- useful for observing prediction performance
-#' forward further in time than one observation.
+#' @param removeObs Logical or integer. \code{FALSE} keeps all observations and
+#' \code{TRUE} withholds all of them. A positive integer N keeps the first observed
+#' occasion and every Nth occasion thereafter, separately for each subject.
+#' An occasion counts if at least one manifest variable is observed. Interpolated
+#' rows and rows with predictors only do not count. Withheld values remain in
+#' the output for comparison and covariates are retained.
 #' @param subjects 'all' (the default), or the subjects to compute for, as ids in the
 #' data (see \code{realid}). The output numbers them in the order given, sorted.
 #' @param realid If TRUE (the default), subjects are read as the ids in the data,
@@ -230,18 +232,17 @@ ctKalmanArray <- function(fit,nsamples=NA,pointest=TRUE, collapsefunc=NA,cores=g
     }
   }
   
-  if(removeObs || removeObs > 0){
-    if(is.numeric(removeObs)) skipn <- removeObs else skipn <- 1
-    for(x in c('nobs_y','nbinary_y','ncont_y','whichobs_y','whichbinary_y','whichcont_y')){
-      if(skipn > 1) {
-        if(length(dim(fit$standata[[x]]))==2) fit$standata[[x]][(1:skipn)!=1,] <- 0L else fit$standata[[x]][(1:skipn)!=1] <-0L 
-      }
-      if(skipn==1) {
-        if(length(dim(fit$standata[[x]]))==2) fit$standata[[x]][,] <- 0L else fit$standata[[x]][] <-0L 
-      }
+  if (isTRUE(removeObs) || (is.numeric(removeObs) && removeObs > 0)) {
+    hide <- .ctWithheldOccasions(fit$standata$subject, fit$standata$nobs_y > 0,
+      removeObs)
+    for (field in c('nobs_y', 'nbinary_y', 'ncont_y', 'whichobs_y',
+                    'whichbinary_y', 'whichcont_y')) {
+      values <- fit$standata[[field]]
+      if (is.matrix(values)) values[hide, ] <- 0L else values[hide] <- 0L
+      fit$standata[[field]] <- values
     }
   }
-  
+
   # timerange ---------------------------------------------------------------
   
   if(timestep=='auto'){
@@ -683,11 +684,12 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 #' @param subjects subject ids to predict for, or NULL (the default) for the first
 #' subject in the data, or every subject in \code{newdata} when that is given.
 #' With \code{realid=FALSE}, integers denoting subjects from 1 to N.
-#' @param removeObs Logical or integer. If TRUE, observations (but not covariates)
-#' are withheld from the filter, so only expectations based on parameters and covariates are returned
-#' (the observations themselves are still reported, for comparison). If a positive integer N, 
-#' every N observations are retained while others are withheld -- useful for observing prediction performance
-#' forward further in time than one observation.
+#' @param removeObs Logical or integer. \code{FALSE} keeps all observations and
+#' \code{TRUE} withholds all of them. A positive integer N keeps the first observed
+#' occasion and every Nth occasion thereafter, separately for each subject.
+#' An occasion counts if at least one manifest variable is observed. Interpolated
+#' rows and rows with predictors only do not count. Withheld values remain in
+#' the output for comparison and covariates are retained.
 #' @param standardisederrors if TRUE, also include standardised error output (based on covariance
 #' per time point).
 #' @param plot Logical. If TRUE, plots output instead of returning it. 
@@ -960,3 +962,16 @@ plot.ctKalmanDF<-function(x, subjects=unique(x$Subject), kalmanvec=c('y','yprior
 }
 
 
+
+# Rows must be in chronological order within each subject. All indicators at
+# an occasion enter the filter together, including when some are missing.
+.ctWithheldOccasions <- function(subject, observed, removeObs) {
+  rows <- which(observed)
+  if (isTRUE(removeObs) || !length(rows)) return(rows)
+  if (!is.finite(removeObs) || removeObs != floor(removeObs))
+    stop("removeObs must be a logical or a positive whole number.")
+  kept <- lapply(split(rows, subject[rows], drop = TRUE), function(group) {
+    group[seq(1, length(group), by = removeObs)]
+  })
+  setdiff(rows, unlist(kept, use.names = FALSE))
+}

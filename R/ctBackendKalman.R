@@ -341,11 +341,9 @@
   reported <- t(as.matrix(dat[, model$manifestNames, drop = FALSE]))
   withhold <- isTRUE(removeObs) || (is.numeric(removeObs) && removeObs > 0)
   if (withhold) {
-    keep <- if (is.numeric(removeObs) && removeObs > 1) {
-      unlist(lapply(split(seq_len(nrow(dat)), dat[[idname]]),
-        function(rows) rows[seq(1, length(rows), by = as.integer(removeObs))]))
-    } else integer()
-    dat[setdiff(seq_len(nrow(dat)), keep), model$manifestNames] <- NA
+    observed <- colSums(!is.na(reported)) > 0L
+    hide <- .ctWithheldOccasions(dat[[idname]], observed, removeObs)
+    dat[hide, model$manifestNames] <- NA
   }
 
   # With the fit's integration step and its TI predictor values. Re-preparing
