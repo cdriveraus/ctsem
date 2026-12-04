@@ -43,7 +43,7 @@ One pair of panels is produced per lag.}
 \item{interval}{Numeric in (0,1). Width of the central predictive interval used by the
 \code{PredictedVsObserved} and \code{IntervalCoverage} panels.}
 
-\item{resolution}{Positive integer. Grid resolution of the shaded model density in the
+\item{resolution}{Positive integer. Grid resolution of the shaded model regions in the
 bivariate panels.}
 
 \item{jitter}{Non-negative numeric. Jitter added to the values in the rate-of-change
@@ -84,8 +84,9 @@ Two families of panel are produced.
 \strong{structure} panels check whether the model reproduces the shape of
 the data: \code{Density} (marginal distributions), \code{MeanTrajectory}
 (the mean over subjects against time), \code{ValueByTime} and
-\code{ValueByOccasion} (the model implied density of each variable against
-time and against occasion number, with the observed data as points),
+\code{ValueByOccasion} (the model's predictive intervals for each variable
+at each time and occasion number, with the observed data as points and their
+smoothed mean and central 95\% as lines),
 \code{ChangeByValue} and \code{ChangeByTime} (rate of change against
 current value and against time), and \code{LaggedCovariance} (the lagged
 covariance or correlation structure). \code{ChangeByValue} is the phase
