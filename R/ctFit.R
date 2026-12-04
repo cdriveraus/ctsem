@@ -976,9 +976,10 @@ T0VARredundancies <- function(ctm) {
 #' the integration is nested within an Euler like loop.
 #' Smaller values may offer greater accuracy, but are slower and not always necessary. Given the exponential integration,
 #' linear model elements are fit exactly with only a single step.
-#' With \code{backend='julia'}, \code{nsubsteps = 'auto'} instead measures how
-#' nonlinear each observation interval is and adds integration steps only to
-#' the intervals that need them. Near the optimum the steps are refined until
+#' With \code{backend='julia'}, \code{nsubsteps = 'auto'}, the default, instead
+#' measures how nonlinear each observation interval is and adds integration
+#' steps only to the intervals that need them, for models whose dynamics
+#' depend on the state. Near the optimum the steps are refined until
 #' finer steps no longer move the estimates by more than \code{substeptol}
 #' standard errors (default 0.5). \code{maxsubsteps} (default 64) is the most
 #' steps for one interval, and \code{maxtimestep} still limits the step size.

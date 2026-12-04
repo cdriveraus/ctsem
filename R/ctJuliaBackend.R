@@ -4644,7 +4644,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_imputed = ti_imputed,
     priors = prior_spec,
     max_timestep = max_timestep,
-    substeps = substeps,
+    # Dynamics that read no state are integrated exactly by one step an
+    # interval, so they have no mesh to choose.
+    substeps = if (.ctJuliaDynamicsReadState(parameter_table)) substeps,
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5764,6 +5766,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # or a mesh -- one substep count per row of the data -- as an integer vector.
 # `.ctJuliaVector` keeps a one-row mesh a vector rather than the scalar
 # JuliaConnectoR would make of it.
+# Whether any cell of the prediction -- DRIFT, CINT, DIFFUSION, JAx, or a PARS
+# cell they read -- reads a latent state, directly or through the cells it
+# reads (`predicttransform`): the models whose prediction a substep changes.
+.ctJuliaDynamicsReadState <- function(table) {
+  any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform), ""),
+    fixed = TRUE))
+}
+
 .ctJuliaSubstepInput <- function(rule) {
   if (is.integer(rule) || length(rule) > 1L) .ctJuliaAsVector(as.integer(rule)) else as.numeric(rule)[1L]
 }

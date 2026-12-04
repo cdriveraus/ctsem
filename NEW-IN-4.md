@@ -65,7 +65,10 @@ choice with its response time, in any mix, set for each variable with
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time and bias |
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
-3. See the vignettes on
+3. Dynamics that depend on the state are integrated with extra steps between
+observations, added until more steps no longer change the estimates.
+`nlcontrol = list(nsubsteps = 1)` takes one step per interval, as before. See
+the vignettes on
 [measurement models](https://cdriveraus.github.io/ctsem/articles/measurement-models.html),
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
 and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html).

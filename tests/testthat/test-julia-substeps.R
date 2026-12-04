@@ -48,7 +48,7 @@ test_that("nsubsteps = 'auto' is refused outside the julia backend and outside '
   expect_error(ctFit(dat, .substep_linear_model(), backend = "stan",
     nlcontrol = list(nsubsteps = "auto")), "requires backend = 'julia'")
   expect_error(ctFit(dat, .substep_linear_model(), backend = "julia",
-    nlcontrol = list(nsubsteps = 3)), "NULL or 'auto'")
+    nlcontrol = list(nsubsteps = 3)), "'auto' or 1")
 })
 
 test_that("a linear model keeps one step per interval and the same fit", {
@@ -58,16 +58,12 @@ test_that("a linear model keeps one step per interval and the same fit", {
     cores = 1, inits = inits, verbose = 0))
   auto <- suppressMessages(ctFit(dat, .substep_linear_model(), backend = "julia",
     cores = 1, inits = inits, verbose = 0, nlcontrol = list(nsubsteps = "auto")))
+  # Dynamics that read no state have no mesh to choose, by default or when
+  # asked: one step an interval is exact.
   expect_null(plain$substeps)
-  s <- auto$substeps
-  expect_true(s$finite)
-  expect_equal(s$refined, 0L)
-  expect_equal(s$intervals, 30L * 9L)
-  expect_equal(s$max_substeps, 1L)
-  expect_false(s$refit)
-  # The mesh is the spec's substep slot, one entry per row.
-  expect_equal(length(auto$model_spec$max_timestep), nrow(dat))
-  expect_true(all(auto$model_spec$max_timestep == 1L))
+  expect_null(auto$substeps)
+  expect_null(auto$model_spec$substeps)
+  expect_false(is.integer(auto$model_spec$max_timestep))
   expect_equal(auto$estimate$loglik, plain$estimate$loglik, tolerance = 1e-6)
 })
 
