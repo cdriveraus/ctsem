@@ -3716,10 +3716,17 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # is still a sampled parameter with a proper conditional distribution when
 # sampling (Charles's 2026-09-03 decision).
 #
+# The person's manifest means and sds join the inputs only with
+# `includeOutcome`, off by default: the likelihood already reads the data, so
+# a value held at a mean that read them carries the person's deviation into
+# the predictor's effects (a third too large at 30% missing, 95% intervals
+# covering 0.5-0.6), and a sampled value's prior counts the data twice
+# (review/TIPRED-imputation-outcome-2026-12.md).
+#
 # Warns, once per variable, when a pattern's complete cases could not support
 # its fullest model, naming the model taken.
 .ctTIImpute <- function(name, target, inputs, ybar = NULL, ysd = NULL,
-  includeOutcome = TRUE, group = NULL) {
+  includeOutcome = FALSE, group = NULL) {
   target <- as.numeric(target)
   missing <- which(is.na(target))
   empty <- data.frame(person = integer(), mu = numeric(), sigma = numeric())
@@ -3888,7 +3895,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # with a pre-computed conditional mean and SD (`parameter`, the raw index
 # that will sample it, is assigned later in `.ctJuliaPrepare`, once the rest
 # of the raw vector's length is known). Empty when nothing is missing.
-.ctJuliaTIMissingSpec <- function(dat, model, raw_tipred, includeOutcome = TRUE) {
+.ctJuliaTIMissingSpec <- function(dat, model, raw_tipred, includeOutcome = FALSE) {
   missing_mask <- is.na(raw_tipred)
   empty <- data.frame(subject = integer(), predictor = integer(),
     mu = numeric(), sigma = numeric())
@@ -4301,7 +4308,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # Imputing is the default, for rebuilds as well as fits: a rebuild then takes
 # the fit's own values (`.ctJuliaCarryTIMissing()`).
 .ctJuliaPrepare <- function(datalong, model, prepared_data = NULL, project = NULL,
-  priors = FALSE, intoverpop, tipredMissing = "impute", tipredMissingIncludeOutcome = TRUE,
+  priors = FALSE, intoverpop, tipredMissing = "impute", tipredMissingIncludeOutcome = FALSE,
   laplacecontrol = NULL, priorscope = NULL) {
   # "none" prepares exactly as "laplace" does. The Laplace specification is what
   # *describes* the random effects -- which raw parameters vary, at which level,
@@ -6962,7 +6969,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     priors = priors, priorscope = priorscope, intoverpop = intoverpop,
     tipredMissing = if (isTRUE(optimize) && identical(tipredMissing, "sample"))
       "sample" else "impute",
-    tipredMissingIncludeOutcome = .ctJuliaOr(optimcontrol$tipredMissingIncludeOutcome, TRUE),
+    tipredMissingIncludeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome),
     laplacecontrol = list(inner_maxiter = optimcontrol$laplace_inner_maxiter,
       inner_tol = optimcontrol$laplace_inner_tol,
       onestep = isTRUE(optimcontrol$laplace_onestep),

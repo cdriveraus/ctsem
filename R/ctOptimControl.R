@@ -327,14 +327,17 @@
 #'  \item{\code{progress}}{Force the progress line on or off.}
 #'  \item{\code{tipredMissing}}{How missing values of time independent
 #'  predictors are handled. Each missing value gets a normal distribution from
-#'  a regression on the other variables. \code{'impute'} sets it to the mean
+#'  a regression on the other TI predictors, the means of any time dependent
+#'  predictors, and the group above the subject. \code{'impute'} sets it to the mean
 #'  of that distribution, \code{'sample'} treats it as a parameter with that
 #'  distribution as its prior, and \code{'auto'}, the default, imputes when
 #'  optimizing and samples when sampling.
 #'  \code{ctFitUncertainty(fit, 'sample')} uses the fit's setting, and its
 #'  \code{control$tipredMissing} overrides it.}
-#'  \item{\code{tipredMissingIncludeOutcome}}{Default TRUE. Whether the outcome
-#'  informs the imputation of missing TI predictors.}
+#'  \item{\code{tipredMissingIncludeOutcome}}{Default FALSE. TRUE adds each
+#'  subject's means and standard deviations of the manifest variables to that
+#'  regression. The data are then used twice, which makes the predictors'
+#'  effects too large and their intervals too narrow.}
 #'  \item{\code{saveEffects}}{A sampling setting, read here for older scripts.
 #'  Use \code{sampleControl$saveEffects}.}
 #' }
