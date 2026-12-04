@@ -1901,6 +1901,18 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   nsubjects <- length(spec$subject_starts)
   raw <- array(as.numeric(raw), dim = c(nrow(draws), nsubjects,
     length(fit$estimate$raw) + .ctBackendNanchors(fit)))
+  # A draw whose population covariance does not factor has no subject values
+  # (NaN from the engine). It is left out and said, as `.ctBackendExtract()`
+  # leaves out a draw its filter cannot take.
+  admissible <- apply(is.finite(raw), 1L, all)
+  if (!any(admissible)) stop("None of the ", length(admissible), " draws gave ",
+    "subject values, because the population covariance does not factor at any ",
+    "of them.", call. = FALSE)
+  if (!all(admissible)) {
+    message(round(mean(!admissible) * 100, 1), "% of samples inadmissable")
+    raw <- raw[admissible, , , drop = FALSE]
+    draws <- draws[admissible, , drop = FALSE]
+  }
   flat <- matrix(aperm(raw, c(2L, 1L, 3L)), nrow = nsubjects * nrow(draws))
   values <- .ctBackendPopCellValues(fit, flat, selected, layout)
   out <- array(NA_real_, dim = c(nrow(draws), nsubjects, length(varying)))

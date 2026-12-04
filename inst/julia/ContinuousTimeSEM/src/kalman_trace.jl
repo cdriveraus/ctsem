@@ -830,6 +830,7 @@ the message of the first failure ("" if none).
 On the Laplace route `subject_values` is an `ndraws`-by-`nsubjects`-by-`npar`
 array, each draw's per-subject vectors before TI-predictor effects, as
 `ctsem_kalman`'s `subject_values` takes one draw's; `from_level` is as there.
+A draw whose values are not finite fails.
 `ctExtract(subjectMatrices = TRUE)` made one bridge call a draw, and a
 round trip and a matrix sent each time were most of its cost: 10,000 draws
 were 10,000 calls.
@@ -842,6 +843,15 @@ function ctsem_kalman_subject_matrices(objective, draws::AbstractMatrix;
     first_error = ""
     for d in 1:ndraws
         _ctsem_interrupt_check()
+        # A draw the subject values could not be built at, its population
+        # covariance not factoring (`_laplace_draw_popchols`), fails here
+        # rather than filtering NaN parameters.
+        if subject_values !== nothing && !all(isfinite, view(subject_values, d, :, :))
+            isempty(first_error) && (first_error = "the subject values at this " *
+                "draw are not finite, as where its population covariance does not factor")
+            failed[d] = true
+            continue
+        end
         mats = try
             _kalman_draw_subject_matrices(objective, draws, d, subject_values, from_level)
         catch err
