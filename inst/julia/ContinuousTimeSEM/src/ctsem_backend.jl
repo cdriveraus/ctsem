@@ -751,6 +751,8 @@ export CTSEMObjective, ctsem_objective, ctsem_evaluate, ctsem_optimize
 """The substep policy for one subject's rows `r`: a rule is shared, a mesh is sliced."""
 _ctsem_subject_substeps(rule::Real, r) = rule
 _ctsem_subject_substeps(mesh::AbstractVector, r) = Int[Int(m) for m in view(mesh, r)]
+_ctsem_subject_substeps(p::CTSEMSubsteps, r) = isempty(p.mesh) ? p :
+    CTSEMSubsteps(p.rule, Int[Int(m) for m in view(p.mesh, r)])
 
 """One subject's rows `r` of an iteration plan (`ctsem_relin_plan`); no plan
 stays none."""
@@ -821,12 +823,12 @@ change nothing but the rounding.
 """
 function _ctsem_keep_rows(sub::ContinuousEKFObjective, keep::Vector{Int})
     rule = sub.max_timestep
-    if rule isa AbstractVector
+    if !isempty(rule.mesh)
         mesh = ones(Int, length(keep))
         @inbounds for j in 2:length(keep)
-            mesh[j] = maximum(view(rule, (keep[j - 1] + 1):keep[j]))
+            mesh[j] = maximum(view(rule.mesh, (keep[j - 1] + 1):keep[j]))
         end
-        rule = mesh
+        rule = CTSEMSubsteps(Inf, mesh)
     end
     return ContinuousEKFObjective(sub.params, sub.data[:, keep], sub.timesteps[keep];
         tdpreds=sub.tdpreds[:, keep], tipreds=sub.tipreds, subject=sub.subject,
