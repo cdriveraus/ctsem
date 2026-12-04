@@ -152,6 +152,50 @@ test_that("LaggedCovariance panels are ctFitCheckCov's own numbers (stan)", {
   expect_false(isTRUE(all.equal(pcd[colvar == "Y1" & lag == 0]$empirical, 1)))
 })
 
+# ValueByTime and ValueByOccasion: the model's central intervals at each time,
+# with the observed mean and outer interval smoothed the same way.
+
+test_that("the panel smoother recovers a known mean and quantiles, to the edges", {
+  # A linear trend with normal noise: the mean and quantiles at each x are
+  # known. Local linear means and quantiles of the deviations follow the
+  # trend to the first and last x, where a local average would bend it.
+  set.seed(1)
+  x <- rep(0:20, each = 200)
+  y <- 2 + .5 * x + rnorm(length(x))
+  grid <- seq(0, 20, length.out = 41)
+  s <- ctsem:::.ctPostPredSmooth(x, y, grid, h = 1, probs = c(.025, .975))
+  expect_equal(s$mean, 2 + .5 * grid, tolerance = .1, scale = 1)
+  expect_equal(s$q[, 1], 2 + .5 * grid - 1.96, tolerance = .25, scale = 1)
+  expect_equal(s$q[, 2], 2 + .5 * grid + 1.96, tolerance = .25, scale = 1)
+  expect_true(all(s$eff > 400)) # about 447 at the edges, 700 inside
+})
+
+test_that("ValueByTime shows nested model intervals and the observed lines (stan)", {
+  skip_on_cran()
+  withr::local_pdf(NULL)
+  set.seed(7)
+  f <- suppressMessages(ctGenerateFromFit(ctstantestfit, nsamples = 20, cores = 1))
+  p <- suppressWarnings(suppressMessages(
+    ctPostPredPlots(f, panels = c("ValueByTime", "ValueByOccasion"),
+      variables = "Y1")))
+  expect_setequal(names(p), c("ValueByTime_Y1", "ValueByOccasion_Y1"))
+  built <- ggplot2::ggplot_build(p$ValueByTime_Y1)
+  ribbons <- data.table::as.data.table(built$data[[1]])
+  expect_true(all(ribbons$ymax >= ribbons$ymin))
+  # Three bands, each within the next wider one at every grid value.
+  wide <- data.table::dcast(ribbons, x ~ group, value.var = "ymax")
+  narrow <- data.table::dcast(ribbons, x ~ group, value.var = "ymin")
+  widths <- as.matrix(wide[, -1]) - as.matrix(narrow[, -1])
+  expect_equal(ncol(widths), 3L)
+  ord <- order(colMeans(widths))
+  expect_true(all(widths[, ord[1]] <= widths[, ord[2]] + 1e-12))
+  expect_true(all(widths[, ord[2]] <= widths[, ord[3]] + 1e-12))
+  # The observed lines are drawn, solid for the mean and dashed for the 95%.
+  lines <- data.table::as.data.table(built$data[[3]])
+  expect_setequal(unique(lines$linetype), c("solid", "dashed"))
+  expect_match(p$ValueByTime_Y1$labels$subtitle, "outside the 95% interval")
+})
+
 test_that("the default panel set includes both, and each is skippable (stan)", {
   skip_on_cran()
   withr::local_pdf(NULL)
