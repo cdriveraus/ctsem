@@ -161,6 +161,8 @@ values, and of persons with chosen values of a time independent predictor, as
   from the parameters.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
+- `ctPower()` compares study designs by simulation: bias, interval coverage
+  and power for chosen parameters or quantities computed from them.
 
 ## Changed defaults
 
