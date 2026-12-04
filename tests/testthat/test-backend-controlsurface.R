@@ -78,7 +78,7 @@ test_that("a value describing what the backend already does is accepted", {
   # 'forward' names a second gradient only the julia engine has.
   expect_type(.cs_fit(backend = 'stan', optimcontrol = list(gradient = 'adjoint',
     datastart = FALSE, callback = NULL, saveEffects = FALSE, progress = FALSE,
-    tipredMissingIncludeOutcome = TRUE)), 'list')
+    tipredMissingIncludeOutcome = FALSE)), 'list')
 })
 
 test_that("a julia-only capability is refused on stan when the value asks for it", {
@@ -93,7 +93,7 @@ test_that("a julia-only capability is refused on stan when the value asks for it
   expect_error(.cs_fit(backend = 'stan', optimcontrol = list(progress = TRUE)),
     "optimcontrol\\$progress")
   expect_error(.cs_fit(backend = 'stan',
-    optimcontrol = list(tipredMissingIncludeOutcome = FALSE)),
+    optimcontrol = list(tipredMissingIncludeOutcome = TRUE)),
     "optimcontrol\\$tipredMissingIncludeOutcome")
 })
 

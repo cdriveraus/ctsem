@@ -1201,7 +1201,7 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   model <- .ctFitModelObject(fit)
   datalong <- data.frame(datalong)
   if (length(model$TIsmooths)) datalong <- .ctTIsmoothData(model, datalong,
-    includeOutcome = !isFALSE(fit$args$input$optimcontrol$tipredMissingIncludeOutcome))$data
+    includeOutcome = isTRUE(fit$args$input$optimcontrol$tipredMissingIncludeOutcome))$data
   datalong <- .ctFitDataCheck(datalong, model)
   # The fit's estimator, as ctFit() hands it to the preparation: stan's
   # schedule of when matrices are recomputed, and whether a missing TI
