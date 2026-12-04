@@ -34,11 +34,12 @@ but take a little more time to calculate.}
 subject in the data, or every subject in \code{newdata} when that is given.
 With \code{realid=FALSE}, integers denoting subjects from 1 to N.}
 
-\item{removeObs}{Logical or integer. If TRUE, observations (but not covariates)
-are withheld from the filter, so only expectations based on parameters and covariates are returned
-(the observations themselves are still reported, for comparison). If a positive integer N, 
-every N observations are retained while others are withheld -- useful for observing prediction performance
-forward further in time than one observation.}
+\item{removeObs}{Logical or integer. \code{FALSE} keeps all observations and
+\code{TRUE} withholds all of them. A positive integer N keeps the first observed
+occasion and every Nth occasion thereafter, separately for each subject.
+An occasion counts if at least one manifest variable is observed. Interpolated
+rows and rows with predictors only do not count. Withheld values remain in
+the output for comparison and covariates are retained.}
 
 \item{plot}{Logical. If TRUE, plots output instead of returning it. 
 See \code{\link{plot.ctKalmanDF}} 
