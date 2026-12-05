@@ -947,17 +947,13 @@ const _CTSEM_MIDPOINT = Ref(true)
 Whether a prediction substep of dynamics whose Jacobian reads the state is the
 exponential midpoint step (`true`, the default: `_ekf_midpoint_substep!`),
 second order in the substeps, or the single exponential step linearised where
-the substep starts (`false`), first order: the oracle for comparing the two,
-and the step R's prior warm-up takes (`.ctJuliaSingleStep()`). Read at every
-subject pass, so it holds from the next evaluation.
+the substep starts (`false`), first order: the oracle for comparing the two.
+Read at every subject pass, so it holds from the next evaluation.
 """
 function ctsem_set_midpoint!(on::Bool)
     _CTSEM_MIDPOINT[] = on
     return on
 end
-
-"""Whether the midpoint step is on (`ctsem_set_midpoint!`)."""
-ctsem_midpoint() = _CTSEM_MIDPOINT[]
 
 """
     _ctsem_dynamics_nonlinear(sp, predict_indices, n)

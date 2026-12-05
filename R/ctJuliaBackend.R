@@ -6123,27 +6123,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # the optimiser stopped.
 .ctSubstepRoughGap <- 0.005
 
-# `expr` evaluated with the engine's prediction substeps the single step
-# (`ctsem_set_midpoint!(false)`), and the setting put back after, for the
-# prior warm-up, a device for a start. Where a JAx cell reads the state the
-# fit takes the midpoint step, which follows moments that blow up within an
-# interval: the cubic drift's default start, its cubic slightly positive and
-# its diffusion sd 7, has a variance equation that blows up in under an
-# interval. On the midpoint step the warm-up stepped to that edge (gradient
-# 1e40), and from 4 of 6 seeds the fit ended up to 6,000 nats short or could
-# not start; on the single step, whose Jacobian is frozen where each step
-# starts, all 8 seeds reached the optimum
-# (scripts/substep2-2026-12/start_seeds*.R). Only where a JAx cell reads the
-# state, which takes no call to the engine, so other models pay nothing.
-.ctJuliaSingleStep <- function(spec, expr) {
-  if (!.ctJuliaDynamicsNonlinear(spec$parameter_table)) return(expr)
-  .ctJuliaModule(spec$project)
-  if (!isTRUE(.ctJuliaCall("ContinuousTimeSEM.ctsem_midpoint"))) return(expr)
-  .ctJuliaCall("ContinuousTimeSEM.ctsem_set_midpoint!", FALSE)
-  on.exit(.ctJuliaCall("ContinuousTimeSEM.ctsem_set_midpoint!", TRUE, .defer = TRUE))
-  expr
-}
-
 # How far a stage on a finer mesh moved the estimates, from `from` to `to`:
 # each parameter's move over its standard error on `hessian`'s trusted
 # information (`.ctBackendInformationSplit()`), the largest. NA where the
@@ -7852,9 +7831,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       # `fit$optim$trace` and `fit$optim$iterations`, both of which describe the
       # fit alone. Reported as test-julia-trace.R expecting 8 and seeing 10,
       # which is exactly `warmiter`.
-      #
-      # And on the single prediction step (`.ctJuliaSingleStep()`).
-      warmed <- try(.ctJuliaSingleStep(spec, .ctJuliaOptimise(spec,  start,
+      warmed <- try(.ctJuliaOptimise(spec,  start,
         # No overshoot probe either, and for the same reason as the callback:
         # this stage is a starting-value device and its convergence verdict is
         # discarded -- only `minimizer` is read. The probe costs up to
@@ -7888,7 +7865,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         callback = NULL, progress_label = "prior warm-up",
         # A stage with a budget: its counter keeps the cap as denominator, and
         # no sgd or SAEM phase runs in it.
-        progress_budget = TRUE)), silent = TRUE)
+        progress_budget = TRUE), silent = TRUE)
       # A warm start is only a starting value: if it produced numbers the fit
       # can use, use them, and otherwise start where we would have anyway.
       if (inherits(warmed, "try-error")) {

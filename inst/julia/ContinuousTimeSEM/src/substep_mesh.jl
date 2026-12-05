@@ -370,10 +370,8 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
             # blow up within an interval, finer steps follow them to it, as the
             # midpoint step does sooner than the single one. The refinement
             # stops at the coarser mesh, and the levels choose the mesh again
-            # where the fit goes (`.ctJuliaOptimiseFit()`). At a fit's start
-            # near such a point, giving the mesh up instead left the fit on
-            # one step an interval, from which a cubic drift's fit stopped
-            # 5,800 nats short.
+            # where the fit goes (`.ctJuliaOptimiseFit()`). Giving the mesh up
+            # instead put every subject on one step an interval for the fit.
             if !isempty(finite_mesh)
                 copyto!(mesh, finite_mesh)
                 return (mesh, true, used)
