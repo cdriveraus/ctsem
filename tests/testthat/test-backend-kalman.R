@@ -229,9 +229,11 @@ test_that("subject matrices match Stan's, and only the varying ones vary", {
   model <- .kalman_indvar_model()
   data <- .kalman_indvar_data()
   # Augmented by name: compared with stan's subject matrices, and 'auto'
-  # takes laplace for this model's random DRIFT.
+  # takes laplace for this model's random DRIFT. The drift then reads a carrier
+  # state, whose smoothed value is compared, so julia filters as stan does.
+  local_julia_ekf()
   spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
-    intoverpop = "augmented"))
+    intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
   npar <- max(c(spec$parameter_table$parnumber, spec$ti_effects$coefficient),
     na.rm = TRUE)
   set.seed(8)
