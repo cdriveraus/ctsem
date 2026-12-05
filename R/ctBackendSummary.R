@@ -664,11 +664,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       conditional = TRUE, seed = sample.int(.Machine$integer.max, 1L),
       ti_effects = FALSE)
   }
+  # A subject's vector holds the stated means and integrated missing TI
+  # values' positions after the free parameters.
   raw <- array(as.numeric(.ctBackendJuliaValue(raw)),
-    dim = c(nrow(samples), length(fitspec$subject_starts), ncol(samples)))
+    dim = c(nrow(samples), length(fitspec$subject_starts), .ctBackendSubjectWidth(fitspec)))
   subjects <- attr(spec, "laplaceSubjects")
   if (!is.null(subjects)) raw <- raw[, subjects, , drop = FALSE]
-  raw
+  .ctJuliaSubjectValuesFor(raw, fitspec, spec)
 }
 
 # Every draw's subject matrices from one engine call,
@@ -1871,8 +1873,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
         from_level = from_level, ti_effects = ti_effects))
     # A subject's vector carries any stated population means after the free
     # parameters (R/ctFixedPopMeans.R).
-    subject_raw <- matrix(as.numeric(subject_raw),
-      ncol = length(fit$estimate$raw) + .ctBackendNanchors(fit))
+    subject_raw <- matrix(as.numeric(subject_raw), ncol = .ctBackendSubjectWidth(fit))
     values <- .ctBackendPopCellValues(fit, subject_raw, selected, layout)
     out <- array(as.numeric(values[, alphabetical, drop = FALSE]),
       dim = c(1L, nrow(subject_raw), length(varying)))
@@ -1900,7 +1901,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       ti_effects = ti_effects))
   nsubjects <- length(spec$subject_starts)
   raw <- array(as.numeric(raw), dim = c(nrow(draws), nsubjects,
-    length(fit$estimate$raw) + .ctBackendNanchors(fit)))
+    .ctBackendSubjectWidth(fit)))
   # A draw whose population covariance does not factor has no subject values
   # (NaN from the engine). It is left out and said, as `.ctBackendExtract()`
   # leaves out a draw its filter cannot take.

@@ -386,6 +386,10 @@ mutable struct CTSEMStationaryRecord{T}
     Rc::Matrix{T}
     Lc::Matrix{T}
     E::Matrix{T}
+    # The means alone (`_ctsem_stationary_start_mean!`), the first step of a
+    # start whose noise reads a solved mean: the covariance was left as it
+    # was, and its cotangent passes the reverse untouched.
+    meanonly::Bool
 end
 
 """
@@ -813,12 +817,14 @@ end
     _tape_fill!(destination, popraw)
 
 """
-    _record_stationary!(tape, ws, pars)
+    _record_stationary!(tape, ws, pars, meanonly=false)
 
 Record `_ctsem_stationary!` just after it ran: the mean is in `ws.state` and the
-covariance still in `ws.diffusion_buffer.out`, where it left them.
+covariance still in `ws.diffusion_buffer.out`, where it left them. With
+`meanonly` the mean alone was solved, and the covariance recorded is never read.
 """
-function _record_stationary!(tape::CTSEMAdjointTape{T}, ws, pars) where {T}
+function _record_stationary!(tape::CTSEMAdjointTape{T}, ws, pars,
+        meanonly::Bool=false) where {T}
     index = (tape.nstationaries += 1)
     n = ws.state_dim
     naff = ws.affine_buffer.dim
@@ -833,27 +839,30 @@ function _record_stationary!(tape::CTSEMAdjointTape{T}, ws, pars) where {T}
         record.mean = _tape_fill!(record.mean, mean)
         record.X = _tape_fill!(record.X, X)
         record.DIFFUSION = _tape_fill!(record.DIFFUSION, diffusion)
+        record.meanonly = meanonly
     else
         push!(tape.stationaries, CTSEMStationaryRecord{T}(Matrix{T}(drift),
             Vector{T}(mean), Matrix{T}(X), Matrix{T}(diffusion), zeros(T, 0, 0),
             zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
             zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), T[],
-            zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0)))
+            zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), meanonly))
     end
     _tape_push!(tape, :stationary, index)
     return nothing
 end
 
 """
-    _record_stationary_elements!(tape, ws, pars)
+    _record_stationary_elements!(tape, ws, pars, meanonly=false)
 
 Record the single stationary elements just after they were placed: the mean
 in `ws.affine_buffer.s`, the covariance in `ws.diffusion_buffer.out`, and the
 initial covariance before them, the factors and the congruence in
 `ws.discretization_buffer`, where `_ctsem_stationary_elements_cov!` left them.
-What a model without means or blocks never computed is recorded and never read.
+What a model without means or blocks never computed is recorded and never read,
+as is the covariance's part with `meanonly`, where the means alone were solved.
 """
-function _record_stationary_elements!(tape::CTSEMAdjointTape{T}, ws, pars) where {T}
+function _record_stationary_elements!(tape::CTSEMAdjointTape{T}, ws, pars,
+        meanonly::Bool=false) where {T}
     index = (tape.nstationaries += 1)
     n = ws.state_dim
     naff = ws.affine_buffer.dim
@@ -886,12 +895,14 @@ function _record_stationary_elements!(tape::CTSEMAdjointTape{T}, ws, pars) where
         record.Rc = _tape_fill!(record.Rc, sd.Rc)
         record.Lc = _tape_fill!(record.Lc, sd.Lc)
         record.E = _tape_fill!(record.E, sd.E)
+        record.meanonly = meanonly
     else
         push!(tape.stationaries, CTSEMStationaryRecord{T}(Matrix{T}(drift),
             Vector{T}(mean), Matrix{T}(X), Matrix{T}(diffusion), Matrix{T}(pold),
             Matrix{T}(lx), Matrix{T}(lp), Matrix{T}(m), Matrix{T}(sd.D),
             Matrix{T}(sd.P1), T[], T[], Matrix{T}(sd.Rm), Matrix{T}(sd.Lm),
-            Vector{T}(sd.em), Matrix{T}(sd.Rc), Matrix{T}(sd.Lc), Matrix{T}(sd.E)))
+            Vector{T}(sd.em), Matrix{T}(sd.Rc), Matrix{T}(sd.Lc), Matrix{T}(sd.E),
+            meanonly))
         record = tape.stationaries[index]
     end
     # The drivers' initial means and CINT, gathered by hand: a view by an index
@@ -1598,6 +1609,8 @@ overwrite left, which in those rows is nothing.
   * covariance, `A_D X + X A_D' + Q_D = 0` over the diffusion states: the
     prediction's own Lyapunov pullback, and `Q̄` deferred through DIFFUSION's
     construction exactly as a prediction's is, keyed on the same raw matrix.
+    Not for a record of the mean alone (`meanonly`), which left the
+    covariance as it was.
 """
 function _reverse_stationary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMStationaryRecord{T}, dyn::AbstractVector{Int}, n::Int,
@@ -1622,6 +1635,12 @@ function _reverse_stationary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     end
     @inbounds for j in 1:naff, i in 1:naff
         θ̄DRIFT[i, j] -= w[i] * record.mean[j]
+    end
+    if record.meanonly
+        @inbounds for i in 1:naff
+            x̄[i] = zero(T)
+        end
+        return nothing
     end
 
     Ad = _rs(sc.kk1, k, k)
@@ -1668,7 +1687,8 @@ Undo `_ctsem_stationary_elements_mean!` and `_ctsem_stationary_elements_cov!`.
     `L̄p = -M' L̄x`, then the two Cholesky pullbacks (`_ctsem_chol_pullback!`):
     `Lp`'s into `P̄₀`, `Lx`'s into the stationary covariance's cotangent,
     which goes through the Lyapunov pullback as in `_reverse_stationary!`,
-    within the closure.
+    within the closure. Not for a record of the means alone (`meanonly`),
+    which left the covariance as it was.
   * beside drivers and latents the marks are conditioned on, the blocks'
     part `P = H P1 H'`, `H = I + E` (`_ctsem_stationary_drive_cov!`):
     `Ē = (P̄ + P̄') H P1` on the blocks' rows and those latents' columns, then
@@ -1759,7 +1779,7 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             end
         end
     end
-    if isempty(se.blocks)
+    if isempty(se.blocks) || record.meanonly
         ngm > 0 && _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
         return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
     end

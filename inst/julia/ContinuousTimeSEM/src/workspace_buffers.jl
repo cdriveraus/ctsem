@@ -559,8 +559,8 @@ end
     _ctsem_check_stationary(sp, diffusion_state_indices, affine_dim)
 
 Refuse a stationary specification the engine cannot honour, at construction
-rather than as a wrong likelihood later. R refuses all three first and says
-what to do instead; this is the backstop for a caller that does not.
+rather than as a wrong likelihood later. R refuses each of these first and
+says what to do instead; this is the backstop for a caller that does not.
 """
 function _ctsem_check_stationary(sp::EKFParameters, diffusion_state_indices,
         affine_dim::Int)
@@ -588,6 +588,11 @@ function _ctsem_check_stationary(sp::EKFParameters, diffusion_state_indices,
         all(in(diffusion_state_indices), vcat(se.given_mean, se.given_cov)) ||
             throw(ArgumentError("a latent a stationary start is conditioned on " *
                 "must be one noise reaches"))
+        # The means' conditioning reads the stationary covariance, which the
+        # noise builds, so noise read at the solved mean has no first value.
+        (se.reevaluate && !isempty(se.given_mean)) && throw(ArgumentError(
+            "stationary means conditioned on a latent's start cannot be read by " *
+            "the noise they are solved with"))
         return nothing
     end
     # An individually varying T0MEANS is a population row on a latent itself.

@@ -632,12 +632,12 @@ end
 # from its end, and zero otherwise. The orbit's doubling, U-turn tests and
 # biased progressive sampling are NUTS's. Where every macro step keeps its
 # energy within `delta` in one step, a transition is NUTS's, gradient for
-# gradient and draw for draw. The kept draws take it (`_sample_draws!` without a
-# retune), at a `delta` of 1: the map's, marginal NUTS's and SMC's final
-# chains'. Warm-up and the map's learning windows tune their step on plain
-# NUTS, and SMC's moves stay plain, since the next stage's step is set from
-# their acceptance, which splitting keeps high. `ctsem_set_walnuts!(false)` is
-# plain NUTS, the oracle.
+# gradient and draw for draw. Every draw at a step already tuned takes it
+# (`_sample_draws!`), at a `delta` of 1: the map's learning windows and kept
+# draws, marginal NUTS's kept draws and SMC's final chains. Warm-up and the
+# windows' settles tune their step on plain NUTS, and SMC's moves stay plain,
+# since the next stage's step is set from their acceptance, which splitting
+# keeps high. `ctsem_set_walnuts!(false)` is plain NUTS, the oracle.
 # The paper's randomised choice (R2P) was measured beside it on the map
 # sampler's replays and was the least efficient kernel on every model
 # (review/SAMPLING-walnuts-2026-12-03.md).

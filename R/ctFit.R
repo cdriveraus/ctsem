@@ -117,8 +117,8 @@
     msg = paste0("starts the julia optimiser's per-parameter scaling from the ",
       "model's own transforms. The stan path has no equivalent")),
   batch = list(only = 'julia',
-    inert = function(v) isFALSE(v),
-    msg = paste0("switches off the julia optimiser's progressive batching, ",
+    inert = function(v) !isTRUE(v),
+    msg = paste0("switches on the julia optimiser's progressive batching, ",
       "which starts on a subset of subjects and grows it as the fit needs more ",
       "data. The stan path has no equivalent")),
   coreset = list(only = 'julia',
@@ -250,8 +250,8 @@
       "stan optimizer does not draw one. Use verbose=1")),
   tipredMissing = list(only = 'julia',
     inert = function(v) identical(v, 'auto'),
-    msg = paste0("chooses whether julia imputes or samples missing TI ",
-      "predictors; stan imputes them when optimizing and samples them when ",
+    msg = paste0("chooses whether julia imputes, samples or integrates missing ",
+      "TI predictors; stan imputes them when optimizing and samples them when ",
       "sampling. Drop it")),
   tipredMissingIncludeOutcome = list(only = 'julia',
     inert = function(v) isFALSE(v),
@@ -1002,9 +1002,12 @@ T0VARredundancies <- function(ctm) {
 #' from their stationary distribution, with the long run mean
 #' \code{-DRIFT^-1 CINT} and the asymptotic covariance, and T0MEANS and T0VAR
 #' are not estimated. This suits processes observed long after they began.
-#' Requires \code{backend='julia'}, a continuous time model, and DRIFT, CINT
-#' and DIFFUSION matrices that do not depend on the latent states or on time
-#' dependent predictors. Individual differences in those matrices are allowed
+#' Requires \code{backend='julia'}, a continuous time model, DRIFT and CINT
+#' matrices that do not depend on the latent states, and DRIFT, CINT and
+#' DIFFUSION matrices that do not depend on time dependent predictors. A
+#' DIFFUSION cell that depends on the latent states is evaluated at the
+#' initial mean, as it is evaluated at the predicted mean for each later
+#' observation. Individual differences in those matrices are allowed
 #' with \code{intoverpop='laplace'}, which \code{intoverpop='auto'} then
 #' chooses, and each subject then starts from its own stationary
 #' distribution. A latent process that DRIFT, as fixed, keeps from settling
@@ -1022,8 +1025,8 @@ T0VARredundancies <- function(ctm) {
 #' pair the stationary covariance, and needs both their variances, and every
 #' covariance among the latents it joins, named too. The stationary
 #' distribution is computed for the marked latents and the latents that drive
-#' them, so DRIFT, CINT and DIFFUSION need to be fixed within each subject
-#' only for those latents. A driving latent whose own initial conditions are
+#' them, so the conditions on DRIFT, CINT and DIFFUSION above apply only to
+#' those latents. A driving latent whose own initial conditions are
 #' not named keeps them as written, and the marked latents start from the
 #' stationary distribution given that start. For a driving latent that never
 #' settles and has no noise, such as the clock of
@@ -1544,6 +1547,11 @@ ctFit<-function(datalong, model, stanmodeltext=NA, iter=1000, intoverstates=TRUE
       if(intoverpop) 'augmented' else
         if(!optimize && .ctAnyVarying(ctm)) 'none' else
           'augmented'
+    # Missing TI predictor values to integrate in a model with no random
+    # effects: a Laplace term over those values alone.
+    if(identical(optimcontrol[['tipredMissing']], 'integrate') && !.ctAnyVarying(ctm) &&
+        ctm$n.TIpred > 0 && anyNA(datalong[intersect(ctm$TIpredNames, colnames(datalong))]))
+      juliaintoverpop <- 'laplace'
     juliafit <- .ctFitJuliaBackend(datalong=datalong, model=ctm, prepared_data=standata, inits=inits,
       cores=cores, optimcontrol=optimcontrol, forcerecompile=forcerecompile,
       verbose=verbose, fit=fit, priors=priors, priorscope=priorscope,

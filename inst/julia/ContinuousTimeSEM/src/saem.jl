@@ -819,6 +819,7 @@ mode. `chains = 0` takes `_saem_default_chains`.
 """
 function ctsem_saem_init(laplace::CTSEMLaplaceObjective, theta::AbstractVector;
     seed::Integer=1, chains::Integer=0, disperse::Bool=true)
+    _laplace_refuse_ti(laplace, "SAEM")
     # The state carries any stated population values (`CTSEMAnchors`) after
     # the free parameters, where the mean moves and the prior's precision
     # index them; the steps hold them still.

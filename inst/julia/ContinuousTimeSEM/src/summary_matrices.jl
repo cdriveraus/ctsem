@@ -373,6 +373,8 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
     # runs all three transform groups, so a cell in none of them and
     # neither mutable nor fixed would otherwise be read as garbage.
     all_params = fill(Float64(UNSET_PARAMETER), nall)
+    # The cells at the start, for the stationary start's covariance.
+    start_params = similar(all_params)
 
     for column in axes(values, 2)
         raw = Vector{Float64}(view(values, :, column))
@@ -384,18 +386,28 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
         # by default. The predict group runs first for the reason it does in
         # the filter: a DRIFT or CINT cell written by a transform has no value
         # until it has. Those cells read no state, so the placeholder state is
-        # harmless.
+        # harmless. It runs again at the start mean, and the start's covariance
+        # is built from what it wrote then (`start_params`), as the filter's
+        # is: a DIFFUSION cell that reads a state is taken at the start, not at
+        # `state`, which is where the column's other matrices are evaluated.
+        start = nothing
         if sp.stationary || elements !== nothing
             first_state = Vector{Float64}(vec(pars.T0MEANS))
+            first_context = CTSEMRowContext(first_state, pars, zeros(Float64, ntdpred), ti,
+                Float64(time), Float64(dt), 1, 1)
             apply_complex_transforms_at_indices!(getdata(pars), predict_indices,
-                sp.predict_transforms, CTSEMRowContext(first_state, pars,
-                    zeros(Float64, ntdpred), ti, Float64(time), Float64(dt), 1, 1))
+                sp.predict_transforms, first_context)
             if sp.stationary
                 _ctsem_stationary_mean!(pars, sp)
             elseif !_ctsem_stationary_elements_mean!(pars.T0MEANS, elements, pars,
                     sp.stationary_elements)
                 pars.T0MEANS[sp.stationary_elements.means] .= NaN
             end
+            copyto!(first_state, vec(pars.T0MEANS))
+            apply_complex_transforms_at_indices!(getdata(pars), predict_indices,
+                sp.predict_transforms, first_context)
+            copyto!(start_params, getdata(pars))
+            start = CTSEMPars(start_params, sp.parameter_axis)
         end
 
         # `state` names where the real processes are, and nothing else. The
@@ -426,7 +438,7 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
         apply_complex_transforms_at_indices!(getdata(pars), update_indices,
             sp.update_transforms, context)
 
-        _ctsem_pack_matrices!(view(out, :, column), pars, sp, layout, elements)
+        _ctsem_pack_matrices!(view(out, :, column), pars, sp, layout, elements, start)
     end
     isempty(rows) && return out
     selected = Int.(rows)
@@ -461,17 +473,19 @@ function _ctsem_stationary_mean!(pars, sp::EKFParameters)
 end
 
 """
-    _ctsem_pack_matrices!(column, pars, sp, layout)
+    _ctsem_pack_matrices!(column, pars, sp, layout, elements=nothing, start=nothing)
 
 Write one materialized parameter vector, plus the covariance and asymptotic
-matrices derived from it, into one column of the flat layout.
+matrices derived from it, into one column of the flat layout. A stationary
+start's covariance is built from `start`, the cells as the predict group wrote
+them at the start mean, where given, and otherwise from `pars`.
 
 Split out because there are two ways to arrive at a materialized parameter
 vector -- transform it from a raw vector, or take the one a subject's filter
 pass ended with (see `kalman_trace.jl`) -- and only the first half differs.
 """
 function _ctsem_pack_matrices!(column, pars, sp::EKFParameters, layout,
-        elements=nothing)
+        elements=nothing, start=nothing)
     nall = length(getdata(pars))
     column[1:nall] .= getdata(pars)
 
@@ -514,16 +528,24 @@ function _ctsem_pack_matrices!(column, pars, sp::EKFParameters, layout,
     # `asym_diffusion`.
     if sp.stationary
         naff = _ctsem_affine_dim(sp, dyn, nlatent)
+        startcov = asym_diffusion
+        if start !== nothing
+            startdiffusion = zeros(Float64, nlatent, nlatent)
+            startdiffusion[dyn, dyn] .=
+                Matrix(sdcovsqrt2cov(start.DIFFUSION, _ctsem_diffusion_code(sp)))[dyn, dyn]
+            startcov = _ctsem_asymptotics(start.DRIFT, startdiffusion, start.CINT, dyn,
+                nlatent, sp.continuous_time, naff)[1]
+        end
         t0cov[1:naff, :] .= 0.0
         t0cov[:, 1:naff] .= 0.0
-        t0cov[dyn, dyn] .= asym_diffusion[dyn, dyn]
+        t0cov[dyn, dyn] .= startcov[dyn, dyn]
     elseif _stationary_elements_on(sp.stationary_elements)
         # The marked blocks, by the filter's own congruence. Its workspace is
         # the caller's when there is one, and otherwise one of this column's.
         ws = elements === nothing ? _init_continuous_ekf_workspace(Float64, sp) :
             elements
-        _ctsem_stationary_elements_cov!(t0cov, ws, pars, sp.stationary_elements) ||
-            fill!(t0cov, NaN)
+        _ctsem_stationary_elements_cov!(t0cov, ws, start === nothing ? pars : start,
+            sp.stationary_elements) || fill!(t0cov, NaN)
     end
 
     derived = rawpopcov === nothing ?

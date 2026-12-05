@@ -1743,11 +1743,14 @@ about what a fit had estimated. One placement, two callers.
 end
 
 """
-    _ctsem_stationary!(P, x, ws, pars)
+    _ctsem_stationary!(P, x, ws, pars, covariance=true)
 
 Start the latent processes from the distribution they settle into: write the
 stationary mean over `x[1:naff]` and the stationary covariance over rows and
-columns `1:naff` of `P`, and return whether the system has one.
+columns `1:naff` of `P`, and return whether the system has one. With
+`covariance` false the mean alone, `P` untouched: the first of the two steps
+a start takes where its noise reads a latent's solved mean
+(`CTSEMStationaryElements`'s `reevaluate`).
 
 The mean is `-DRIFT \\ CINT` over the leading block of genuine dynamics, the
 block the prediction's intercept solve uses. The covariance solves
@@ -1759,13 +1762,16 @@ dynamics are independent of them. So the two agree with what the prediction
 itself converges to over a long interval, which is the point.
 
 **Only defined for dynamics that are the subject's constants.** R refuses a
-model whose DRIFT, CINT or DIFFUSION over these states reads a state or a time
-dependent predictor -- which includes a random effect carried as an augmented
-state -- because there is then no single system to be stationary in. Random
-effects on the dynamics go through `intoverpop='laplace'`, where each subject's
-values are fixed for its filter and this is exactly its stationary
-distribution. The caller runs the predict group first, so a cell written by a
-transform holds its value rather than `UNSET_PARAMETER`.
+model whose DRIFT or CINT over these states reads a state or a time dependent
+predictor, or whose DIFFUSION reads a time dependent predictor or a random
+effect carried as an augmented state, because there is then no single system
+to be stationary in. Random effects on the dynamics go through
+`intoverpop='laplace'`, where each subject's values are fixed for its filter
+and this is exactly its stationary distribution. A DIFFUSION cell that reads a
+latent state is taken at the start mean, as the filter takes it at the
+predicted mean on every later row: the caller runs the predict group at the
+start mean first (twice where the mean is solved here, `reevaluate`), so a
+cell written by a transform holds its value rather than `UNSET_PARAMETER`.
 
 `false` when `DRIFT` is singular, or when the solution is not a covariance --
 the drift is unstable and there is no stationary distribution -- and the
@@ -1778,7 +1784,7 @@ of `discretization_buffer.input` for the covariance, `bufferQ` for the
 diffusion covariance. None holds anything at the point either caller runs
 this.
 """
-function _ctsem_stationary!(P, x, ws, pars)
+function _ctsem_stationary!(P, x, ws, pars, covariance::Bool=true)
     n = ws.state_dim
     dyn = ws.diffusion_state_indices
     k = length(dyn)
@@ -1796,6 +1802,15 @@ function _ctsem_stationary!(P, x, ws, pars)
         ab.s[i] = -CINT[i]
     end
     _solve_square_system!(ab.intermediate, ab.s, ab.piv, ab.dim)
+    if !covariance
+        @inbounds for i in 1:naff
+            isfinite(ab.s[i]) || return false
+        end
+        @inbounds for i in 1:naff
+            x[i] = ab.s[i]
+        end
+        return true
+    end
 
     ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION, _ctsem_diffusion_code(ws.sp),
         ws.state_dim)
@@ -1824,6 +1839,20 @@ function _ctsem_stationary!(P, x, ws, pars)
     end
     return true
 end
+
+"""
+    _ctsem_stationary_start_mean!(x, ws, pars, sp)
+
+The start's solved means alone, over `x`: `stationary = TRUE`'s
+(`_ctsem_stationary!` without its covariance) or the marked elements'
+(`_ctsem_stationary_elements_mean!`). The first step of a start whose noise
+reads a solved mean (`CTSEMStationaryElements`'s `reevaluate`): the predict
+group then runs again at `x`, and the moments are solved with what it wrote.
+`false` where there is no mean.
+"""
+@inline _ctsem_stationary_start_mean!(x, ws, pars, sp) = sp.stationary ?
+    _ctsem_stationary!(ws.P_predict.data, x, ws, pars, false) :
+    _ctsem_stationary_elements_mean!(x, ws, pars, sp.stationary_elements)
 
 @inline _ctsem_in_closure(inclosure::Vector{Bool}, i::Int) =
     i <= length(inclosure) && @inbounds(inclosure[i])
@@ -2487,12 +2516,26 @@ function _extended_kalman_filter_continuous!(
     if sp.stationary || _stationary_elements_on(sp.stationary_elements)
         # The predict group once more ahead of the ordinary one, so a DRIFT,
         # CINT or DIFFUSION cell written by a transform holds its value when the
-        # stationary moments read it. Those cells read no state (R refuses
-        # stationarity when they do), so the placeholder T0MEANS state they see
-        # here does not matter; the ordinary run below then sees the stationary
-        # state, which a state-dependent PARS cell read by the measurement does
-        # need. Recorded like any group, so the reverse pass meets the two runs
-        # and the stationary step between them in the order they happened.
+        # stationary moments read it. DRIFT and CINT read no state there (R
+        # refuses it). A DIFFUSION cell may, and is taken at the start mean, as
+        # the filter takes it at the predicted mean on every later row: here
+        # T0MEANS as the subject has it, which is the start for every latent
+        # whose mean is as written. Where such a cell reads a latent whose
+        # mean the start solves (`reevaluate`), the mean is solved first, with
+        # the group's DRIFT and CINT, and the group runs again at it. The
+        # ordinary run below then sees the stationary state, which a
+        # state-dependent PARS cell read by the measurement does need. Recorded
+        # like any group, so the reverse pass meets the runs and the stationary
+        # steps between them in the order they happened.
+        if sp.stationary_elements.reevaluate
+            _record_group!(trace, 1, ws.predict_param_indices, all_params, first_context)
+            apply_complex_transforms_at_indices!(all_params, ws.predict_param_indices,
+                sp.predict_transforms, first_context)
+            _ctsem_stationary_start_mean!(ws.state, ws, pars, sp) ||
+                return _invalid_ekf_loglikelihood(ws)
+            sp.stationary ? _record_stationary!(trace, ws, pars, true) :
+                _record_stationary_elements!(trace, ws, pars, true)
+        end
         _record_group!(trace, 1, ws.predict_param_indices, all_params, first_context)
         apply_complex_transforms_at_indices!(all_params, ws.predict_param_indices,
             sp.predict_transforms, first_context)

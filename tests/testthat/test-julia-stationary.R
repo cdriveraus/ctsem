@@ -41,14 +41,16 @@ skip_without_julia()
     kronecker(A, diag(n)), as.numeric(Q)), n, n))
 }
 
-# One materialised matrix from the engine's summary layout.
-.stat_matrices <- function(spec, raw, tipreds = NULL) {
+# One materialised matrix from the engine's summary layout, its
+# state-dependent cells at `state` where given.
+.stat_matrices <- function(spec, raw, tipreds = NULL, state = NULL) {
   objective <- ctsem:::.ctJuliaObjective(spec)
   layout <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_parameter_layout",
     objective)
   arguments <- list("ContinuousTimeSEM.ctsem_parameter_matrices", objective,
     ctsem:::.ctJuliaNumericVector(raw))
   if (length(tipreds)) arguments$tipreds <- ctsem:::.ctJuliaVector(tipreds)
+  if (length(state)) arguments$state <- ctsem:::.ctJuliaNumericVector(state)
   flat <- as.numeric(do.call(ctsem:::.ctJuliaCall, arguments))
   function(name) {
     i <- which(unlist(layout$matrix) == name)
@@ -473,14 +475,23 @@ test_that("'stationary' elements are refused where they name no stationary value
 })
 
 test_that("score tests extend the dynamics a 'stationary' element does not need", {
-  # a, its mean and variance stationary, is driven by nothing; b is free.
+  # a, its mean and variance stationary, is driven by nothing; b is free. The
+  # drift terms leave a out; the volatility terms do not, since the start
+  # takes a's noise at the start mean.
   m <- .stat_marked(T0MEANS = c("stationary", "t0b"))
   m$pars$param[m$pars$matrix %in% "DRIFT" & m$pars$row == 1 & m$pars$col == 2] <- NA
   m$pars$value[m$pars$matrix %in% "DRIFT" & m$pars$row == 1 & m$pars$col == 2] <- 0
   m$pars$g_effect[] <- FALSE
   expect_identical(ctsem:::.ctStationaryClosure(m), c(TRUE, FALSE))
   expect_setequal(unique(ctsem:::.ctScoreStateModel(m)$terms$equation), "b")
-  expect_setequal(unique(ctsem:::.ctScoreVolatilityModel(m)$terms$equation), "b")
+  expect_setequal(unique(ctsem:::.ctScoreVolatilityModel(m)$terms$equation), c("a", "b"))
+  # Except where a's mean is conditioned on b's start, through the covariance
+  # the noise of both builds: then neither's noise reads a.
+  given <- .stat_marked(T0MEANS = c("stationary", "t0b"))
+  given$pars$g_effect[] <- FALSE
+  vol <- ctsem:::.ctScoreVolatilityModel(given)$terms
+  expect_setequal(vol$equation, c("a", "b"))
+  expect_setequal(vol$by, "b")
   fixed <- ctsem:::.ctScoreFixedModel(m)$terms
   expect_false(any(fixed$matrix == "DRIFT" & fixed$row == 1L))
   # On a fit, every extended family is tested, none refused.
@@ -525,4 +536,212 @@ test_that("random effects on the dynamics take the route that keeps them fixed p
   # The stationary mean reads the intercept, which the filter's intercept
   # column does not carry from the start, so the effect stays a coordinate.
   expect_null(spec$laplace$hybrid)
+})
+
+# Noise that reads a latent state: b drives a, and a's innovation sd reads the
+# state named in `reads` through `ka`, so `ka` at 0 is the model with a's noise
+# as `plain` writes it. The start takes the noise at the start mean, as the
+# filter takes it at the predicted mean on every later row.
+.stat_noise <- function(T0MEANS = c("t0a", "t0b"),
+    T0VAR = matrix(c("stationary", 0, 0, "t0bb"), 2, 2), reads = "b",
+    plain = FALSE) {
+  diffusion <- if (plain) "log1p_exp(sa)" else
+    paste0("log1p_exp(sa + ka * ", reads, ")")
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", LAMBDA = diag(2),
+    latentNames = c("a", "b"), manifestNames = c("y1", "y2"),
+    DRIFT = matrix(c("d11", 0, "d12", "d22"), 2, 2),
+    DIFFUSION = matrix(c(diffusion, 0, 0, "q22"), 2, 2),
+    PARS = matrix(if (plain) "sa" else c("sa", "ka"), ncol = 1),
+    MANIFESTMEANS = matrix(0, 2, 1), MANIFESTVAR = diag(.3, 2),
+    CINT = matrix(c("c1", "c2"), 2, 1), T0MEANS = matrix(T0MEANS, 2, 1),
+    T0VAR = T0VAR, n.TIpred = 1, TIpredNames = "g", tipredDefault = FALSE,
+    silent = TRUE)))
+  m$pars$indvarying <- FALSE
+  m$pars$g_effect[m$pars$param %in% "c1"] <- TRUE
+  m
+}
+
+# The adjoint gradient against forward mode, and the hand-coded Hessian
+# against forward mode, at `raw`.
+.stat_derivatives <- function(spec, raw) {
+  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+    gradient_method = "adjoint")$gradient)
+  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+    gradient_method = "forward")$gradient)
+  expect_equal(adjoint, forward, tolerance = 1e-9)
+  objective <- ctsem:::.ctJuliaObjective(spec)
+  over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
+    objective, ctsem:::.ctJuliaNumericVector(raw))
+  over_forward <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian_forward",
+    objective, ctsem:::.ctJuliaNumericVector(raw))
+  expect_equal(as.numeric(over_reverse), as.numeric(over_forward), tolerance = 1e-8)
+  adjoint
+}
+
+.stat_kalman <- function(spec, raw) ctsem:::.ctJuliaCall(
+  "ContinuousTimeSEM.ctsem_kalman", ctsem:::.ctJuliaObjective(spec),
+  ctsem:::.ctJuliaNumericVector(raw))
+
+test_that("noise that reads a state, its coefficient at zero, starts as the model without it", {
+  dat <- .stat_data()
+  free <- matrix(c("t0aa", "t0ab", 0, "t0bb"), 2, 2)
+  # a's variance marked, b as written; then stationary = TRUE, whose solved
+  # means a's noise reads, so the start evaluates it again at them.
+  for (whole in c(FALSE, TRUE)) {
+    T0VAR <- if (whole) free else matrix(c("stationary", 0, 0, "t0bb"), 2, 2)
+    spec <- suppressMessages(ctFit(dat, .stat_noise(T0VAR = T0VAR), backend = "julia",
+      fit = FALSE, stationary = whole))
+    plain <- suppressMessages(ctFit(dat, .stat_noise(T0VAR = T0VAR, plain = TRUE),
+      backend = "julia", fit = FALSE, stationary = whole))
+    expect_identical(spec$stationary_reevaluate, whole)
+    ns <- .stat_names(spec)
+    np <- .stat_names(plain)
+    expect_setequal(setdiff(ns, np), "ka")
+    set.seed(13)
+    raw <- setNames(stats::rnorm(length(ns), 0, .3), ns)
+    raw["ka"] <- 0
+    expect_equal(as.numeric(.stat_matrices(spec, unname(raw))("PARS"))[2], 0)
+    rp <- unname(raw[np])
+    raw <- unname(raw)
+    expect_equal(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value,
+      ctJuliaEvaluate(plain, rp, gradient = FALSE)$value, tolerance = 1e-12)
+    k <- .stat_kalman(spec, raw)
+    kp <- .stat_kalman(plain, rp)
+    first <- match(unique(k$subject), k$subject)
+    expect_equal(k$eta[1, first, ], kp$eta[1, first, ], tolerance = 1e-12)
+    expect_equal(k$etacov[1, first, , ], kp$etacov[1, first, , ], tolerance = 1e-12)
+    gradient <- .stat_derivatives(spec, raw)
+    expect_equal(gradient[match(np, ns)], as.numeric(ctJuliaEvaluate(plain, rp,
+      gradient = TRUE)$gradient), tolerance = 1e-9)
+    # The coefficient's own gradient, its score, is the start's and the rows'.
+    expect_gt(abs(gradient[ns == "ka"]), 1e-4)
+  }
+})
+
+test_that("a stationary start takes noise that reads a state at the start mean", {
+  dat <- .stat_data()
+  check <- function(spec, solved, set = list(ka = 0.8)) {
+    ns <- .stat_names(spec)
+    set.seed(14)
+    raw <- setNames(stats::rnorm(length(ns), 0, .3), ns)
+    for (n in names(set)) raw[n] <- set[[n]]
+    raw <- unname(raw)
+    k <- .stat_kalman(spec, raw)
+    first <- match(unique(k$subject), k$subject)
+    for (i in seq_along(first)) {
+      f <- first[i]
+      get <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ])
+      A <- get("DRIFT")
+      x <- k$eta[1, f, ]
+      # The solved means as -DRIFT^-1 CINT over the latents they are solved over.
+      for (j in solved) expect_equal(x[j], as.numeric(-solve(A[solved, solved, drop = FALSE],
+        get("CINT")[solved]))[match(j, solved)], tolerance = 1e-8)
+      # The noise at the start mean, and the start's covariance solved with it.
+      at <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ], state = x)
+      Q <- at("DIFFUSIONcov")
+      S <- .stat_moments(A, c(0, 0), Q)$cov
+      P <- k$etacov[1, f, , ]
+      if (is.null(spec$t0stationary) || all(spec$t0stationary$block > 0)) {
+        expect_equal(P, S, tolerance = 1e-8)
+      } else {
+        # a alone, given b as written.
+        R <- S[1, 2] / S[2, 2]
+        expect_equal(P[1, 1], S[1, 1] - R * S[2, 1] + R^2 * P[2, 2], tolerance = 1e-8)
+        expect_equal(P[1, 2], R * P[2, 2], tolerance = 1e-8)
+      }
+      # The summary reports that start, wherever the other matrices are
+      # evaluated.
+      away <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ], state = x + 3)
+      expect_equal(away("T0cov"), P, tolerance = 1e-8)
+      expect_gt(abs(away("DIFFUSIONcov")[1, 1] - Q[1, 1]), 1e-3)
+    }
+    # The noise at the start is not the noise at zero, or none of this showed
+    # where it was taken.
+    zero <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[1, ], state = c(0, 0))
+    expect_gt(abs(zero("DIFFUSIONcov")[1, 1] - Q[1, 1]), 1e-3)
+    .stat_derivatives(spec, raw)
+    invisible(raw)
+  }
+  free <- matrix(c("t0aa", "t0ab", 0, "t0bb"), 2, 2)
+  # a's variance marked, b as written and starting well away from zero.
+  spec <- suppressMessages(ctFit(dat, .stat_noise(), backend = "julia", fit = FALSE))
+  expect_false(spec$stationary_reevaluate)
+  check(spec, integer(0), list(ka = 0.8, t0b = 1.5))
+  # stationary = TRUE: a's noise reads b's solved mean.
+  spec <- suppressMessages(ctFit(dat, .stat_noise(T0VAR = free), backend = "julia",
+    fit = FALSE, stationary = TRUE))
+  expect_true(spec$stationary_reevaluate)
+  check(spec, 1:2, list(ka = 0.8, c2 = 1))
+  # The elements the same way: b's mean and the block of both marked.
+  spec <- suppressMessages(ctFit(dat, .stat_noise(T0MEANS = c("t0a", "stationary"),
+    T0VAR = matrix(c("stationary", "stationary", 0, "stationary"), 2, 2)),
+    backend = "julia", fit = FALSE))
+  expect_true(spec$stationary_reevaluate)
+  check(spec, 2L, list(ka = 0.8, c2 = 1))
+})
+
+test_that("noise that reads a state is refused where the start mean needs the noise", {
+  dat <- .stat_data(4)
+  # a's mean conditioned on b's start through the stationary covariance, which
+  # a's noise builds from a's own state.
+  expect_error(suppressMessages(ctFit(dat, .stat_noise(T0MEANS = c("stationary", "t0b"),
+    reads = "a"), backend = "julia", fit = FALSE)),
+    "conditioned on the start of b through the stationary covariance")
+  # Noise that reads b, whose start is as written, is fine there.
+  spec <- suppressMessages(ctFit(dat, .stat_noise(T0MEANS = c("stationary", "t0b")),
+    backend = "julia", fit = FALSE))
+  expect_false(spec$stationary_reevaluate)
+  # Nor may a time dependent predictor move the noise.
+  td <- .stat_data(4)
+  td$u <- stats::rnorm(nrow(td))
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", LAMBDA = diag(2),
+    latentNames = c("a", "b"), manifestNames = c("y1", "y2"), TDpredNames = "u",
+    DRIFT = matrix(c("d11", 0, "d12", "d22"), 2, 2),
+    DIFFUSION = matrix(c("log1p_exp(sa + u)", 0, 0, "q22"), 2, 2),
+    PARS = matrix("sa", 1, 1), MANIFESTMEANS = matrix(0, 2, 1),
+    MANIFESTVAR = diag(.3, 2), CINT = matrix(c("c1", "c2"), 2, 1),
+    T0MEANS = matrix(c("t0a", "t0b"), 2, 1),
+    T0VAR = matrix(c("stationary", 0, 0, "t0bb"), 2, 2), silent = TRUE)))
+  m$pars$indvarying <- FALSE
+  expect_error(suppressMessages(ctFit(td, m, backend = "julia", fit = FALSE)),
+    "DIFFUSION\\[1,1\\] depend on the latent states or on time dependent predictors")
+})
+
+test_that("random effects beside noise that reads a state, on the Laplace route", {
+  dat <- .stat_data(6)
+  m <- .stat_noise(T0VAR = matrix(c("t0aa", "t0ab", 0, "t0bb"), 2, 2))
+  m$pars$indvarying[m$pars$param %in% "c1"] <- TRUE
+  spec <- suppressMessages(ctFit(dat, m, backend = "julia", fit = FALSE,
+    stationary = TRUE, intoverpop = "laplace"))
+  expect_true(spec$stationary_reevaluate)
+  set.seed(15)
+  raw <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, .2)
+  raw[.stat_names(spec) == "ka"] <- 0.8
+  analytic <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient)
+  numeric <- vapply(seq_along(raw), function(j) {
+    h <- 1e-4 * max(1, abs(raw[j]))
+    up <- raw; up[j] <- up[j] + h
+    lo <- raw; lo[j] <- lo[j] - h
+    (ctJuliaEvaluate(spec, up, gradient = FALSE)$value -
+      ctJuliaEvaluate(spec, lo, gradient = FALSE)$value) / (2 * h)
+  }, numeric(1))
+  expect_equal(analytic, numeric, tolerance = 1e-4)
+})
+
+test_that("generation starts noise that reads a state at the start mean", {
+  # a's innovation sd 0.5 exp(b / 2), b at 1: a's stationary variance at b's
+  # mean is 0.25 e / (2 * 0.5) = 0.68, plus the measurement error's 0.01; at
+  # b = 0 it would be 0.26.
+  two <- suppressWarnings(suppressMessages(ctModel(type = "ct", LAMBDA = diag(2),
+    latentNames = c("a", "b"), manifestNames = c("y1", "y2"),
+    DRIFT = diag(c(-0.5, -1)), DIFFUSION = matrix(c("0.5 * exp(0.5 * b)", 0, 0, 1), 2, 2),
+    CINT = matrix(c(2, 1), 2, 1), MANIFESTMEANS = matrix(0, 2, 1),
+    MANIFESTVAR = diag(.1, 2), T0MEANS = matrix("stationary", 2, 1),
+    T0VAR = matrix(c("stationary", "stationary", 0, "stationary"), 2, 2),
+    silent = TRUE)))
+  set.seed(16)
+  dat <- suppressMessages(ctGenerate(two, n = 4000, Tpoints = 2))
+  first <- dat[dat[, "time"] == 0, "y1"]
+  expect_lt(abs(mean(first) - 4), 0.1)
+  expect_lt(abs(stats::var(first) - (0.25 * exp(1) + 0.01)), 0.07)
 })

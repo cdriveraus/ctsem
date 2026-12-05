@@ -1662,17 +1662,29 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 
 # stationary = TRUE starts the latent processes from the distribution DRIFT,
 # CINT and DIFFUSION settle into, which exists only while those are the
-# subject's constants. A cell of theirs over the latent processes that reads a
-# state or a time dependent predictor -- directly, or through a PARS or other
-# cell that does -- describes a different system at every state and row. The
-# engine evaluates the stationary moments once, at the first row and a
-# placeholder state (`_ctsem_stationary!`), so such a model would start from
-# the distribution of a system it is not; refused here, by cell. A state past
+# subject's constants. A DRIFT or CINT cell over the latent processes that
+# reads a state, or any of the three that reads a time dependent predictor --
+# directly, or through a PARS or other cell that does -- describes a different
+# system at every state and row, so such a model would start from the
+# distribution of a system it is not; refused here, by cell. A state past
 # `nlatent` is a random effect the augmented route carries as a state, and
 # 'laplace' is the route that keeps it fixed for each subject. `rows` are the
 # latents whose moments are needed: all of them, or for single stationary
 # elements the closure of the marked ones.
-.ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent)) {
+#
+# A DIFFUSION cell that reads a latent state is taken at the start mean, as
+# the filter takes it at the predicted mean on every later row, and the
+# stationary covariance is solved with the noise there. The engine evaluates
+# the predict group at T0MEANS as the subject has it before the stationary
+# step, which is the start for every latent whose mean is as written. Where
+# such a cell reads a latent whose start mean is solved (`means`: every latent
+# under stationary = TRUE, the marked ones otherwise), the engine solves the
+# mean first and evaluates the group again there; returned (invisibly) as
+# whether it needs to. A mean conditioned on latents whose start is as written
+# (`given`) reads the stationary covariance, which the noise builds, so noise
+# that reads such a mean is refused.
+.ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent),
+    means = rows, given = integer(0), latentNames = paste0("latent ", seq_len(nlatent))) {
   blank <- function(x) .ctJuliaNoNA(as.character(x), "")
   expression <- paste(blank(table$predicttransform),
     blank(table$updatetransform), blank(table$tdtransform))
@@ -1682,36 +1694,55 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
     if (!length(found)) return(integer(0))
     parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
-    match(vapply(parts, function(p) paste(p[2L], p[3L],
+    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
       if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
+    out[!is.na(out)]
   })
-  states <- lapply(expression, function(e) as.integer(regmatches(e,
-    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))
-  varying <- lengths(states) > 0L | grepl("tdpreds\\s*\\[", expression)
-  carrier <- vapply(states, function(s) any(s > nlatent), logical(1))
+  # The states each cell reads, and whether it reads a time dependent
+  # predictor, directly or through the cells it reads.
+  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
+    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
+  tdpred <- grepl("tdpreds\\s*\\[", expression)
   repeat {
-    through <- function(flag) flag | vapply(reach, function(i)
-      any(flag[i], na.rm = TRUE), logical(1))
-    nextvarying <- through(varying)
-    nextcarrier <- through(carrier)
-    if (identical(nextvarying, varying) && identical(nextcarrier, carrier)) break
-    varying <- nextvarying
-    carrier <- nextcarrier
+    nextreads <- lapply(seq_along(reads), function(k)
+      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
+    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
+    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
+    reads <- nextreads
+    tdpred <- nexttdpred
   }
+  carrier <- vapply(reads, function(s) any(s > nlatent), logical(1))
+  statedep <- lengths(reads) > 0L
+  diffusion <- table$matrix %in% "DIFFUSION"
   dynamics <- table$matrix %in% c("DRIFT", "CINT", "DIFFUSION") &
     table$row %in% rows & (table$matrix %in% "CINT" | table$col <= nlatent)
-  bad <- which(dynamics & varying)
-  if (!length(bad)) return(invisible(TRUE))
-  cells <- paste(paste0(table$matrix[bad], "[", table$row[bad], ",",
-    table$col[bad], "]"), collapse = ", ")
-  if (any(carrier[bad])) stop("Stationary initial conditions need DRIFT, CINT ",
-    "and DIFFUSION fixed within each subject, and intoverpop = 'augmented' ",
-    "carries the individual variation in ", cells, " as a state. Use ",
-    "intoverpop = 'laplace'.", call. = FALSE)
-  stop("Stationary initial conditions need DRIFT, CINT and DIFFUSION fixed ",
-    "within each subject, and ", cells, " depend on the latent states or on time ",
-    "dependent predictors, so there is no one stationary distribution. ",
-    "Estimate T0MEANS and T0VAR instead.", call. = FALSE)
+  bad <- which(dynamics & (tdpred | carrier | (statedep & !diffusion)))
+  if (length(bad)) {
+    cells <- paste(paste0(table$matrix[bad], "[", table$row[bad], ",",
+      table$col[bad], "]"), collapse = ", ")
+    if (any(carrier[bad])) stop("Stationary initial conditions need DRIFT, CINT ",
+      "and DIFFUSION fixed within each subject, and intoverpop = 'augmented' ",
+      "carries the individual variation in ", cells, " as a state. Use ",
+      "intoverpop = 'laplace'.", call. = FALSE)
+    stop("Stationary initial conditions need DRIFT and CINT that do not depend on ",
+      "the latent states, and DRIFT, CINT and DIFFUSION that do not depend on time ",
+      "dependent predictors. ", cells, " depend on the latent states or on time ",
+      "dependent predictors, so there is no one stationary distribution. ",
+      "Estimate T0MEANS and T0VAR instead.", call. = FALSE)
+  }
+  noise <- which(dynamics & diffusion & statedep)
+  solved <- intersect(unique(unlist(reads[noise])), means)
+  if (length(solved) && length(given)) {
+    reading <- noise[vapply(noise, function(k) any(reads[[k]] %in% solved), logical(1))]
+    stop("The 'stationary' T0MEANS of ", paste(latentNames[solved], collapse = ", "),
+      " are conditioned on the start of ", paste(latentNames[given], collapse = ", "),
+      " through the stationary covariance, which ", paste0(table$matrix[reading], "[",
+        table$row[reading], ",", table$col[reading], "]", collapse = ", "),
+      " builds from the state of ", paste(latentNames[solved], collapse = ", "),
+      ". Give their T0MEANS as values or parameters, or name the T0MEANS of ",
+      paste(latentNames[given], collapse = ", "), " 'stationary' too.", call. = FALSE)
+  }
+  invisible(length(solved) > 0L)
 }
 
 .ctJuliaCanonicalModel <- function(model) {
@@ -4004,14 +4035,148 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 
 # `optimcontrol$tipredMissing`, or `control$tipredMissing` for a sample:
 # 'impute' holds a missing TI predictor value at its imputed mean, 'sample'
-# makes it a parameter with its imputation as prior, and 'auto' imputes when
-# optimizing and samples when sampling.
+# makes it a parameter with its imputation as prior, 'integrate' integrates it
+# with its person's random effects in the Laplace term
+# (`.ctJuliaTIIntegrated()`), and 'auto' imputes when optimizing and samples
+# when sampling. A sample samples the values whatever the fit did with them,
+# unless asked to impute.
 .ctJuliaTIMissingRequest <- function(x, name = "optimcontrol$tipredMissing") {
   if (is.null(x)) return("auto")
-  if (!is.character(x) || length(x) != 1L || !x %in% c("auto", "impute", "sample")) {
-    stop(name, " must be 'auto', 'impute' or 'sample'.", call. = FALSE)
+  if (!is.character(x) || length(x) != 1L ||
+      !x %in% c("auto", "impute", "sample", "integrate")) {
+    stop(name, " must be 'auto', 'impute', 'sample' or 'integrate'.", call. = FALSE)
   }
   x
+}
+
+# Missing TI predictor values integrated by their person's Laplace unit
+# (`optimcontrol$tipredMissing = 'integrate'`): each cell held at its imputed
+# mean (`ti_imputed`) becomes a coordinate of its subject's unit,
+# `mu + sigma * w` with `w` standard normal, so the Laplace term integrates the
+# value against the likelihood rather than holding it at a plug-in mean (the
+# engine's `CTSEMLaplaceTI`). The value is written to a position past the free
+# parameters and stated means, one per predictor (`position`), which the
+# subject's predictors read; `nslot` of them follow the stated means in every
+# subject's parameter vector. `affine` says whether each cell's predictor
+# moves only mean-vector cells through the affine transform
+# (`.ctJuliaTIAffine()`), so a unit stays a concave quadratic in it. NULL for
+# any other specification, which then builds as it always has.
+.ctJuliaTIIntegrated <- function(spec) {
+  cells <- spec$ti_imputed
+  if (!NROW(cells) || !identical(spec[["tipredMissing"]], "integrate") ||
+      is.null(spec$laplace)) return(NULL)
+  preds <- sort(unique(as.integer(cells$predictor)))
+  base <- .ctBackendNpar(spec) + length(spec$anchors$index)
+  affine <- if (is.null(cells$affine)) rep(FALSE, nrow(cells)) else as.logical(cells$affine)
+  list(cells = cells, position = as.integer(base + match(cells$predictor, preds)),
+    nslot = length(preds), affine = affine)
+}
+
+# How many value positions integrated missing TI values add to each subject's
+# parameter vector, after the stated means (`.ctJuliaTIIntegrated()`).
+.ctJuliaTISlots <- function(x) {
+  spec <- if (!is.null(x$model_spec)) x$model_spec else x
+  tiint <- .ctJuliaTIIntegrated(spec)
+  if (is.null(tiint)) 0L else tiint$nslot
+}
+
+# The predictors whose integrated missing values a specification's subjects
+# read, in the order of their positions (`.ctJuliaTIIntegrated()`).
+.ctJuliaTISlotPredictors <- function(spec) {
+  tiint <- .ctJuliaTIIntegrated(spec)
+  if (is.null(tiint)) integer() else sort(unique(as.integer(tiint$cells$predictor)))
+}
+
+# Subject parameter vectors (the last dimension of `x`, a matrix or an array)
+# built on `from`'s objective, laid out for `to`'s, a rebuild of the same
+# model over other rows or subjects: the free parameters and stated means as
+# they are, and each predictor's integrated missing value moved to where `to`
+# reads it, zero where `from` has no value for that predictor. Without
+# integrated values on either side, `x` as it is.
+.ctJuliaSubjectValuesFor <- function(x, from, to) {
+  fp <- .ctJuliaTISlotPredictors(from)
+  tp <- .ctJuliaTISlotPredictors(to)
+  if (identical(fp, tp)) return(x)
+  base <- .ctBackendNpar(from) + .ctBackendNanchors(from)
+  d <- dim(x)
+  last <- length(d)
+  keep <- c(seq_len(base), base + match(tp, fp))
+  out <- if (last == 2L) x[, pmax(1L, keep), drop = FALSE] else x[, , pmax(1L, keep), drop = FALSE]
+  absent <- which(is.na(keep))
+  if (length(absent)) {
+    if (last == 2L) out[, absent] <- 0 else out[, , absent] <- 0
+  }
+  out
+}
+
+# How wide a subject's parameter vector is in the engine: the free
+# parameters, any stated population means, and any integrated missing TI
+# values' positions (`.ctJuliaTISlots()`).
+.ctBackendSubjectWidth <- function(x) {
+  .ctBackendNpar(x) + .ctBackendNanchors(x) + .ctJuliaTISlots(x)
+}
+
+# Whether predictor `j` of a specification moves only mean-vector cells
+# through the affine transform, as the quadratic test's mean effects do
+# (`.ctJuliaLaplaceAffine()`): every raw parameter it has an effect on, free or
+# fixed, is such an effect, and no cell expression reads the predictor
+# itself. Then a unit's log likelihood is quadratic in the predictor's value
+# wherever it is quadratic in its effects.
+.ctJuliaTIAffine <- function(spec, j) {
+  model <- spec$model
+  setup <- if (!is.null(model$modelmats$matsetup)) as.data.frame(model$modelmats$matsetup) else NULL
+  table <- spec$parameter_table
+  exprs <- .ctJuliaNoNA(c(as.character(table$transform), as.character(table$predicttransform),
+    as.character(table$updatetransform), as.character(table$tdtransform)), "")
+  if (any(grepl(paste0("\\btipreds\\s*\\[\\s*", j, "\\s*\\]"), exprs, perl = TRUE))) {
+    return(FALSE)
+  }
+  params <- unique(c(as.integer(spec$ti_effects$parameter[spec$ti_effects$predictor %in% j]),
+    as.integer(spec$ti_fixed$parameter[spec$ti_fixed$predictor %in% j])))
+  if (!length(params)) return(TRUE)
+  affine <- .ctJuliaLaplaceAffine(model, setup, list(list(re_index = params)))
+  !is.null(affine) && all(unlist(affine))
+}
+
+# A specification whose missing TI predictor values its Laplace units
+# integrate (`optimcontrol$tipredMissing = 'integrate'`): refused on routes
+# with no such integral, and given each cell's `affine` flag and the
+# objective's quadratic flags. `laplace$quadratic` stays what every R reader
+# takes it for, that each unit's integrand is Gaussian, so it now needs every
+# integrated value affine too; the engine's own flag
+# (`laplace$quadratic_effects`) stays the effects', and the engine judges a
+# unit holding a value that is not affine on its own (`_laplace_unit_quadratic`),
+# so the units without missing values keep their shortcuts.
+.ctJuliaTIIntegrateSetup <- function(spec, intoverpop, optimcontrol) {
+  if (!NROW(spec$ti_imputed)) return(spec)
+  route <- as.character(intoverpop)[1L]
+  if (is.null(spec$laplace) || !route %in% c("laplace", "none")) {
+    stop("optimcontrol$tipredMissing = 'integrate' integrates missing TI ",
+      "predictor values with each subject's random effects, so it needs ",
+      "random effects integrated by Laplace (intoverpop = 'laplace'). Use ",
+      "tipredMissing = 'impute' here.", call. = FALSE)
+  }
+  if (isTRUE(optimcontrol$.variational) || .ctJuliaSaemIterations(optimcontrol) > 0L ||
+      isTRUE(optimcontrol$laplace_onestep)) {
+    stop("optimcontrol$tipredMissing = 'integrate' takes the Laplace term, not ",
+      "the variational bound, SAEM or the one-step term.", call. = FALSE)
+  }
+  .ctJuliaTIIntegrateFlags(spec)
+}
+
+# The flags `.ctJuliaTIIntegrateSetup()` sets, for a fit and for any rebuild
+# of it that integrates its missing values (`.ctJuliaCarryTIMissing()`): each
+# held cell's `affine`, and the two quadratic flags from the effects' own.
+.ctJuliaTIIntegrateFlags <- function(spec) {
+  if (!NROW(spec$ti_imputed) || is.null(spec$laplace)) return(spec)
+  base <- isTRUE(if (is.null(spec$laplace$quadratic_effects)) spec$laplace$quadratic else
+    spec$laplace$quadratic_effects)
+  preds <- sort(unique(as.integer(spec$ti_imputed$predictor)))
+  flags <- vapply(preds, function(j) .ctJuliaTIAffine(spec, j), logical(1))
+  spec$ti_imputed$affine <- flags[match(spec$ti_imputed$predictor, preds)]
+  spec$laplace$quadratic_effects <- base
+  spec$laplace$quadratic <- base && all(flags)
+  spec
 }
 
 # The cells, imputed or sampled, as one frame of `subject` and `predictor`.
@@ -4036,9 +4201,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   cells <- .ctJuliaTIMissingCells(spec)
   if (!NROW(cells)) return(invisible(NULL))
   which <- paste(spec$model$TIpredNames[sort(unique(cells$predictor))], collapse = ", ")
+  integrated <- !sampled && !is.null(.ctJuliaTIIntegrated(spec))
   warning("NA's in TIpreds (", nrow(cells), " in ", which, ") - ",
-    if (!sampled) paste0("imputed from the other predictors. If missingness ",
-      "may depend on the data, ctFitUncertainty(fit, 'sample') samples them.")
+    if (integrated) paste0("integrated with each subject's random effects, ",
+      "their distribution imputed from the other predictors.")
+    else if (!sampled) paste0("imputed from the other predictors. If missingness ",
+      "may depend on the data, optimcontrol$tipredMissing = 'integrate' or ",
+      "ctFitUncertainty(fit, 'sample') takes it into account.")
     else "sampled, with their imputation from the other predictors as prior.",
     call. = FALSE)
 }
@@ -4059,6 +4228,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   spec$tipred_data[cbind(cells$subject, cells$predictor)] <- .ctJuliaTIMissingPlaceholder
   spec$ti_missing <- rbind(spec$ti_missing, cells)
   spec["ti_imputed"] <- list(NULL)
+  # Nothing is integrated now (`.ctJuliaTIIntegrated()`), so a unit's
+  # integrand is Gaussian wherever its effects' is.
+  if (!is.null(spec$laplace$quadratic_effects))
+    spec$laplace$quadratic <- isTRUE(spec$laplace$quadratic_effects)
   spec
 }
 
@@ -4083,6 +4256,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # Laplace route where a unit holds a coordinate): their likelihood's curvature
 # and their coupling to the effects that read them, not their prior's alone.
 # The prior's diagonal stands in only where those columns cannot be had.
+# On the Laplace route the values start instead at their posterior modes given
+# the estimate -- each person's, from the objective that integrates them
+# (`.ctJuliaTIIntegrated()`) -- and the whole Hessian is taken at that point.
+# At the imputed means the point is no mode of what is sampled, and where a
+# value moves the drift its Hessian there was not negative definite: NUTS on
+# the marginal stepped at 0.004-0.007 and its chains had not met after 3,200
+# draws each (R-hat 3.7, simulation scenario `oned`, 66 values), where from the
+# modes it stepped at 0.44-0.51 and converged in 429
+# (review/TIPRED-imputation-outcome-2026-12.md). A fit that integrated the
+# values holds no Hessian conditional on them at all; beside conditional
+# columns its curvature made a metric the chains could not move on either. The
+# values are not estimated by this: the modes only place the chains.
 .ctJuliaTIMissingSampleFit <- function(fit) {
   cells <- fit$model_spec$ti_imputed
   if (!NROW(cells)) return(fit)
@@ -4090,9 +4275,34 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (npar != .ctBackendNpar(fit$model_spec)) {
     stop("The fit's estimate does not match its specification.", call. = FALSE)
   }
+  spec <- fit$model_spec
+  tiint <- .ctJuliaTIIntegrated(spec)
+  start <- cells$mu
+  if (is.null(tiint) && !is.null(spec$laplace) && is.null(spec$laplace$variational) &&
+      !isTRUE(spec$laplace$onestep)) {
+    # The fit held the values at their means: the specification that
+    # integrates them, for their modes alone (the Laplace term, which the
+    # variational bound and the one-step term are not).
+    spec$tipredMissing <- "integrate"
+    spec <- .ctJuliaTIIntegrateFlags(spec)
+    tiint <- .ctJuliaTIIntegrated(spec)
+  }
+  if (!is.null(tiint)) {
+    module <- .ctJuliaModule(spec$project)
+    values <- as.matrix(.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
+      .ctJuliaObjective(structure(spec, class = c("ctJuliaModel", "ctFitModel"))),
+      .ctJuliaNumericVector(as.numeric(fit$estimate$raw)), ti_effects = FALSE)))
+    start <- values[cbind(tiint$cells$subject, tiint$position)]
+  }
   fit$model_spec <- .ctJuliaTIMissingSampled(fit$model_spec)
-  fit$estimate$raw <- c(as.numeric(fit$estimate$raw), cells$mu)
+  fit$estimate$raw <- c(as.numeric(fit$estimate$raw), start)
   H <- fit$uncertainty$hessian
+  if (!is.null(H) && !is.null(tiint)) {
+    full <- .ctBackendHessianColumns(fit$model_spec, fit$estimate$raw,
+      seq_along(fit$estimate$raw))
+    fit$uncertainty$hessian <- if (all(is.finite(full))) (full + t(full)) / 2 else NULL
+    return(fit)
+  }
   if (!is.null(H)) {
     k <- nrow(cells)
     cols <- npar + seq_len(k)
@@ -4131,6 +4341,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   spec$ti_imputed <- rbind(spec$ti_imputed,
     cells[, c("subject", "predictor", "mu", "sigma"), drop = FALSE])
   spec$tipred_data[cbind(cells$subject, cells$predictor)] <- cells$mu
+  if (identical(spec[["tipredMissing"]], "integrate")) spec <- .ctJuliaTIIntegrateFlags(spec)
   index <- as.integer(spec$anchors$index)
   if (length(index)) {
     map <- integer(n + length(index))
@@ -4186,6 +4397,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     }
     spec["ti_imputed"] <- list(if (NROW(own)) own)
   }
+  if (identical(spec[["tipredMissing"]], "integrate")) spec <- .ctJuliaTIIntegrateFlags(spec)
   .ctJuliaTIMissingCheck(spec)
   spec
 }
@@ -4333,6 +4545,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # The one-step term (`optimcontrol$laplace_onestep`), recorded so that every
   # route rebuilding the objective from `inner` keeps it.
   if (isTRUE(laplacecontrol$onestep)) out$onestep <- TRUE
+  # Missing TI predictor values integrated by the units
+  # (`tipredMissing = 'integrate'`), recorded so a rebuild over some subjects of
+  # a model without random effects keeps its Laplace layer, empty or not.
+  if (isTRUE(laplacecontrol$tiintegrate)) out$tiintegrate <- TRUE
   # How soft directions are scored, recorded whenever it is given, default
   # included. An absent rule is the historical meaning, 'logdet_floor': a
   # specification written before the default became the quadrature carries
@@ -4523,7 +4739,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # it did.
     inner <- .ctJuliaLaplaceInner(laplacecontrol)
     if (length(inner)) laplace$inner <- inner
-    if (!laplace$nrandom) {
+    # A model with no random effects has a Laplace term only for its missing
+    # TI predictor values to integrate (`tipredMissing = 'integrate'`): an
+    # empty subject level, whose units hold those values alone, or nothing in
+    # a rebuild over subjects with none missing.
+    if (!laplace$nrandom && !isTRUE(laplacecontrol$tiintegrate)) {
       stop("intoverpop='", intoverpop, "' was requested but no parameters are marked ",
         "indvarying, so there is nothing to integrate over. Mark parameters as ",
         "varying in the model, or leave intoverpop at its default.", call. = FALSE)
@@ -4539,11 +4759,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_effects <- .ctJuliaTIEffects(parameter_table, model)
   }
   ti_fixed <- .ctJuliaTIFixed(parameter_table, model)
+  # Whether the start's noise reads a latent whose start mean is solved, so
+  # the engine evaluates it again at that mean (`.ctJuliaStationaryCheck()`).
+  stationary_reevaluate <- FALSE
   if (isTRUE(as.logical(model$stationary))) {
-    .ctJuliaStationaryCheck(parameter_table, augmented$nlatent)
+    stationary_reevaluate <- .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
+      latentNames = model$latentNames)
   } else if (!is.null(model$t0stationary)) {
-    .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
-      union(which(model$t0stationary$closure), which(as.logical(model$t0stationary$drivers))))
+    t0s <- model$t0stationary
+    stationary_reevaluate <- .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
+      union(which(t0s$closure), which(as.logical(t0s$drivers))),
+      means = which(as.logical(t0s$means)), given = which(as.logical(t0s$given_mean)),
+      latentNames = model$latentNames)
   }
   # `laplace$npar` already counts every level's scales and correlations. Taking
   # the maximum over the *level-one* index vectors instead sized the raw vector
@@ -4657,6 +4884,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # fit rebuilt from a saved object filters the way it was estimated; NULL on
     # a model saved before the option worked, which is FALSE.
     stationary = isTRUE(as.logical(model$stationary)),
+    # Whether the start's noise reads a latent whose start mean is solved
+    # (`.ctJuliaStationaryCheck()`).
+    stationary_reevaluate = isTRUE(stationary_reevaluate),
     # Single initial conditions at their stationary values: per latent, its
     # T0MEANS mark, its T0VAR block and whether its moments are needed
     # (`.ctStationaryElements`). NULL when the model names none.
@@ -4878,7 +5108,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # the subject's parameter vector, after every raw parameter.
   if (any(grepl(.CT_JULIA_TIPREDREF, .ctJuliaNoNA(as.character(table$transform), ""),
       perl = TRUE))) {
-    arguments$ti_tail_offset <- .ctBackendNpar(spec) + length(spec$anchors$index)
+    arguments$ti_tail_offset <- .ctBackendNpar(spec) + length(spec$anchors$index) +
+      .ctJuliaTISlots(spec)
     # From the prepared predictors, which every specification carries: a
     # fitted one has no `standata`, and reading the count from there sent NA
     # and stopped every fit of such a model before its first evaluation.
@@ -4896,14 +5127,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   }
   # Stated population means (R/ctFixedPopMeans.R), which follow the free
   # parameters in each subject's vector; sent only when there are any.
-  if (length(spec$anchors$index)) {
+  # Integrated missing TI values' positions follow them, held at zero: each
+  # subject's unit writes its own values there (`.ctJuliaTIIntegrated()`).
+  tiint <- .ctJuliaTIIntegrated(spec)
+  if (length(spec$anchors$index) || !is.null(tiint)) {
     arguments$nfree <- .ctBackendNpar(spec)
-    arguments$anchor_values <- V(as.numeric(spec$anchors$raw))
+    arguments$anchor_values <- V(c(as.numeric(spec$anchors$raw),
+      numeric(if (is.null(tiint)) 0L else tiint$nslot)))
   }
   arguments$continuous_time <- isTRUE(spec$continuoustime)
   # Sent only when set, so every other model hashes and builds exactly as it
   # did.
   if (isTRUE(spec$stationary)) arguments$stationary <- TRUE
+  if (isTRUE(spec$stationary_reevaluate)) arguments$stationary_reevaluate <- TRUE
   if (!is.null(spec$t0stationary)) {
     arguments$stationary_mean <- V(as.integer(spec$t0stationary$means))
     arguments$stationary_block <- V(as.integer(spec$t0stationary$block))
@@ -5050,6 +5286,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # Sampled TI-predictor values, one entry per missing cell -- omitted
   # entirely (not sent as empty vectors) for every model with none, which is
   # what keeps that the zero-cost path on the Julia side too.
+  # Integrated missing TI values, read by each subject's predictors from the
+  # position its unit writes them to; omitted, not sent empty, without them.
+  if (!is.null(tiint)) {
+    objective_args$ti_integrate_subject <- V(as.integer(tiint$cells$subject))
+    objective_args$ti_integrate_predictor <- V(as.integer(tiint$cells$predictor))
+    objective_args$ti_integrate_position <- V(tiint$position)
+  }
   if (!is.null(spec$ti_missing) && nrow(spec$ti_missing)) {
     objective_args$ti_missing_subject <- V(as.integer(spec$ti_missing$subject))
     objective_args$ti_missing_predictor <- V(as.integer(spec$ti_missing$predictor))
@@ -5070,9 +5313,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (!is.null(spec$laplace)) {
     levels <- spec$laplace$levels
     grab <- function(field) unlist(lapply(levels, function(x) x[[field]]), use.names = FALSE)
-    laplace_args <- list(
+    # Absent, not sent empty, for a level with no effects: the subject level
+    # of a model whose units integrate missing TI predictor values alone.
+    laplace_args <- if (length(grab("re_index"))) list(
       re_index = V(as.integer(grab("re_index"))),
-      sd_scale = V(as.numeric(grab("sd_scale"))))
+      sd_scale = V(as.numeric(grab("sd_scale")))) else list()
     # Guarded like `cor_index`, and for the same reason: a model whose every
     # level is reduced has no population scales at all, and a zero-length
     # vector deadlocks the bridge rather than arriving empty.
@@ -5148,7 +5393,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     }
     # Sent only when every unit's inner problem is a concave quadratic
     # (`.ctJuliaLaplaceQuadratic`), so every other model crosses as before.
-    if (isTRUE(spec$laplace$quadratic)) laplace_args$quadratic <- TRUE
+    # With missing TI values integrated, the effects' flag: the engine
+    # judges a unit holding a value that is not affine on its own.
+    if (isTRUE(if (is.null(spec$laplace$quadratic_effects)) spec$laplace$quadratic else
+        spec$laplace$quadratic_effects)) laplace_args$quadratic <- TRUE
+    # The integrated missing TI values (`.ctJuliaTIIntegrated()`), sent only
+    # when there are some.
+    if (!is.null(tiint)) {
+      laplace_args$ti_subject <- V(as.integer(tiint$cells$subject))
+      laplace_args$ti_position <- V(tiint$position)
+      laplace_args$ti_mu <- V(as.numeric(tiint$cells$mu))
+      laplace_args$ti_sigma <- V(as.numeric(tiint$cells$sigma))
+      laplace_args$ti_affine <- V(as.integer(tiint$affine))
+    }
     # The one-step term, where a comparison asks for it (`.ctLaplaceTerm()`);
     # sent only then, so the objective key of every other spec is unchanged.
     if (isTRUE(spec$laplace$onestep)) laplace_args$hybrid_term <- "onestep"
@@ -5992,15 +6249,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     return(spec)
   }
   if (is.null(spec$substeps)) return(spec)
+  # At the level the fit's mesh met its target at (`.ctSubstepLevel()`), not
+  # the one a fit starts from, whether the mesh is copied or chosen again:
+  # a later carry from this spec reads its level.
+  if (!is.null(fitted$substeps$tol)) spec$substeps$tol <- fitted$substeps$tol
+  if (!is.null(fitted$substeps$uniform)) spec$substeps$uniform <- fitted$substeps$uniform
   rows <- .ctJuliaFittedRows(spec, fitted)
   if (!is.null(rows)) {
     spec$max_timestep <- fitted$max_timestep[rows]
     return(spec)
   }
-  # At the level the fit's mesh met its target at (`.ctSubstepLevel()`), not
-  # the one a fit starts from.
-  if (!is.null(fitted$substeps$tol)) spec$substeps$tol <- fitted$substeps$tol
-  if (!is.null(fitted$substeps$uniform)) spec$substeps$uniform <- fitted$substeps$uniform
   .ctJuliaAutoSubsteps(spec, values)$spec
 }
 
@@ -6384,15 +6642,21 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # it counts as the reason a fit stopped. Relative, because an absolute
     # derivative floor means a different thing for every transform.
     stall_ratio = as.numeric(.ctJuliaOr(optimcontrol$stallratio, 1e-3)),
-    # Start on a subset of the subjects and grow it as the optimiser needs
-    # more data, and finish with the endgame: Newton steps, the final Hessian,
-    # an escape from a saddle and the flat-direction probe, all in the engine
-    # (`_ctsem_newton_finish` in optimiser.jl). Batching decides for itself
-    # whether it applies -- a route without a subset, a sampled TI predictor,
-    # too few subjects -- and is plain L-BFGS otherwise. Off on the
-    # state-explicit route, whose target is not a sum over subjects and whose
-    # joint mode is not an estimate.
-    batch = !state_explicit && !identical(optimcontrol$batch, FALSE),
+    # Progressive batching, only where asked for (`optimcontrol$batch =
+    # TRUE`): start on a subset of the subjects and grow it as the optimiser
+    # needs more data. Off by default since 2026-12-04. The main stage starts
+    # where the prior warm-up, run on the full data, ended, so on every bench
+    # problem the batch was the whole data within two iterations; it saved at
+    # most 5% of a fit and cost up to a third
+    # (CT-SEM/review/bench/2026-12-batching.md). Asked for, it decides for
+    # itself whether it applies -- a route without a subset, a sampled TI
+    # predictor, too few subjects -- and is plain L-BFGS otherwise. Never on
+    # the state-explicit route, whose target is not a sum over subjects and
+    # whose joint mode is not an estimate.
+    batch = !state_explicit && isTRUE(optimcontrol$batch),
+    # The endgame: Newton steps, the final Hessian, an escape from a saddle
+    # and the flat-direction probe, all in the engine (`_ctsem_newton_finish`
+    # in optimiser.jl).
     newton = !state_explicit && !identical(optimcontrol$newton, FALSE),
     # `newton` may also name what the finish's steps are taken against --
     # 'exact', 'chord', 'subset' or 'krylov'; otherwise the route's own: the
@@ -7227,6 +7491,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     laplacecontrol = list(inner_maxiter = optimcontrol$laplace_inner_maxiter,
       inner_tol = optimcontrol$laplace_inner_tol,
       onestep = isTRUE(optimcontrol$laplace_onestep),
+      tiintegrate = identical(tipredMissing, "integrate"),
       saem = .ctJuliaSaemIterations(optimcontrol) > 0L,
       # The default is resolved here, at the one place a *new* fit is
       # specified, and only for the routes that have a Laplace term: every
@@ -7239,6 +7504,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         .ctJuliaOr(optimcontrol$laplace_soft_directions, .ctJuliaSoftDirectionsDefault)
         else optimcontrol$laplace_soft_directions))
   model_spec$tipredMissing <- tipredMissing
+  if (identical(tipredMissing, "integrate")) {
+    model_spec <- .ctJuliaTIIntegrateSetup(model_spec, intoverpop, optimcontrol)
+  }
   # `intoverpop = 'variational'` (ctFit()): the bound's settings, on the
   # specification so every objective built from it is the variational one.
   if (isTRUE(optimcontrol$.variational)) {
@@ -7422,15 +7690,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `inits` are never overridden -- a starting value the caller chose is the
   # one thing here that is not a guess.
   datastart <- .ctJuliaOr(optimcontrol$datastart, TRUE)
-  # And a start the caller chose is not batched from, unless
-  # `optimcontrol$batch = TRUE` asks for it. Batching is a device for starting
-  # cold, as the prior warm-up below is (and it is skipped for the same
-  # reason); from a point already chosen -- often where an earlier fit stopped
-  # -- its subset gradients only walk off it. On the SNSF pilot's joint fit,
-  # four batch iterations from its iteration-598 point (log posterior
-  # -1,464,550.02, |g| 1.65) ended 181 below it with |g| 2,514. Only the runs
-  # from `start` take this; random restarts start cold and batch as usual.
-  startcontrol <- .ctJuliaStartControl(optimcontrol, inits)
   # `base` with the values read off the data where the optimiser can start
   # from them; `say` for the fit's own start, not for the run-off escape's
   # (below).
@@ -7604,7 +7863,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # doubled what the probe costs a default fit.
         #
         # Nor the Newton finish, nor batching: L-BFGS over all the data, to its
-        # own stopping rule, which is the stage every measurement above ran.
+        # own stopping rule, which is the stage every measurement above ran,
+        # with its gap rule at the certification's bar rather than a hundredth
+        # of it (the fit's own): its point is only a start for another
+        # objective. On the optimiser bench's 71 default cells that took a
+        # tenth of the warm-up's gradients and changed no end point for the
+        # worse; at 0.005 nats, the bar of other stages whose objective
+        # changes next, AnomAuth's creeping warm-ups halved their fits but six
+        # fits changed basin, four for the worse
+        # (CT-SEM/review/bench/2026-12-warmtol.md).
         # The finish would polish the prior mode with Hessians -- 18 Newton
         # steps after 6 L-BFGS iterations on the ten-subject fixture in
         # test-backend-controlsurface.R -- precision a starting value has no
@@ -7613,7 +7880,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # converged against 117, and a random-effect sd of 2.3 for a truth of
         # 0.5).
         optimcontrol = utils::modifyList(optimcontrol,
-          list(overshoot = "off", newton = FALSE, batch = FALSE)),
+          c(list(overshoot = "off", newton = FALSE, batch = FALSE),
+            if (is.null(optimcontrol$innergaptol))
+              list(innergaptol = .ctBackendConvergeTol(optimcontrol)))),
         maxiter = as.integer(warmiter),
         gradient = gradient, cores = cores, verbose = verbose,
         callback = NULL, progress_label = "prior warm-up",
@@ -7744,7 +8013,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # from 1 substep to 2. Once it falls fourfold the error is 4/3 of the
     # move, and twice the move overstates it by half.
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
-    roughcontrol <- function(first) utils::modifyList(if (first) startcontrol else
+    roughcontrol <- function(first) utils::modifyList(if (first) optimcontrol else
       utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
         batch = FALSE)), list(newton = FALSE, overshoot = "off", certify = FALSE,
           innergaptol = .ctSubstepRoughGap))
@@ -7825,7 +8094,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       pairs = TRUE, resumed = TRUE, coldstart = coldstart), rough))
   } else {
     result <- keepknown(.ctJuliaOptimise(model_spec, start,
-      optimcontrol = startcontrol, gradient = gradient, cores = cores,
+      optimcontrol = optimcontrol, gradient = gradient, cores = cores,
       verbose = verbose, callback = optimcontrol$callback,
       objective = jointobjective, checkpoint = checkpoint,
       hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
@@ -7941,7 +8210,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       is.null(jointobjective) && isTRUE(intoverstates)) {
     saemrun <- result
     plain <- try(.ctJuliaOptimise(model_spec, start, optimcontrol =
-      utils::modifyList(startcontrol, list(saem = FALSE)), gradient = gradient,
+      utils::modifyList(optimcontrol, list(saem = FALSE)), gradient = gradient,
       cores = cores, verbose = verbose, callback = optimcontrol$callback,
       progress_label = "without SAEM"), silent = TRUE)
     plaincorrection <- NULL
@@ -9079,12 +9348,3 @@ logLik.ctJuliaFit <- function(object, ...) {
   structure(object$estimate$loglik, df = length(object$estimate$raw), nobs = nobs, class = "logLik")
 }
 
-# The controls for a run from the fit's own start: batching off when the caller
-# supplied that start, unless `optimcontrol$batch` says otherwise. See
-# `.ctJuliaOptimiseFit()`.
-#' @keywords internal
-.ctJuliaStartControl <- function(optimcontrol, inits) {
-  supplied <- !is.null(inits) && !identical(inits, "random")
-  if (!supplied || !is.null(optimcontrol$batch)) return(optimcontrol)
-  utils::modifyList(optimcontrol, list(batch = FALSE))
-}

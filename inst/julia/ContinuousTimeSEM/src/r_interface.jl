@@ -403,6 +403,9 @@ column vectors, one entry per model-matrix cell.
     (`CTSEMStationaryElements`). `stationary_given_mean` and
     `stationary_given_cov`, one entry a latent: the latents in the closure
     whose start as written the marked means and blocks are conditioned on.
+    `stationary_reevaluate`, `true` where a DIFFUSION cell the start reads
+    reads a latent whose start mean is solved, with `stationary` or with the
+    elements (`CTSEMStationaryElements`'s `reevaluate`).
   * `compile_transforms` — `true` to compile every state-dependent cell and
     every parameter transform outside the default templates into its own
     closure, as the engine did before transforms were data. The model then
@@ -429,7 +432,8 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     ti_fixed_value=Float64[], ti_tail_offset::Integer=0, n_tipreds::Integer=0,
     compile_transforms::Bool=false, stationary_mean=Int[], stationary_block=Int[],
     stationary_closure=Int[], stationary_drivers=Int[], stationary_given_mean=Int[],
-    stationary_given_cov=Int[], nfree::Integer=0, anchor_values=Float64[])
+    stationary_given_cov=Int[], stationary_reevaluate::Bool=false, nfree::Integer=0,
+    anchor_values=Float64[])
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -555,6 +559,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     _ctsem_set_stationary_elements!(sp.stationary_elements, stationary_mean,
         stationary_block, stationary_closure, stationary_drivers, stationary_given_mean,
         stationary_given_cov)
+    sp.stationary_elements.reevaluate = stationary_reevaluate
     # Under 'z' a covariance cell fixed at zero is a zero covariance, which
     # between connected variables the construction has to solve for.
     covmatcode == 2 && _ctsem_set_cov_zeros!(sp.covzeros, matrix, row, col, parnumber,

@@ -346,16 +346,27 @@ The first row's stationary moments (`_ctsem_stationary!`) or stationary
 elements (`_ctsem_stationary_elements_mean!`, `_cov!`), the engine's own at the
 Hessian's dual on the worker's workspace: the initial state and covariance in
 as duals and back, the record on the workspace's tape (program kind 8 or 10).
-`false` where they do not exist.
+With `meanonly` the means alone (`_ctsem_stationary_start_mean!`), the first
+step of a start whose noise reads a solved mean, `P` left as it was. `false`
+where they do not exist.
 """
 function _tan_rows_stationary!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
-    sw::TanSweep{W}, sp, snap::Int, nl::Int, elements::Bool) where {W,DW}
+    sw::TanSweep{W}, sp, snap::Int, nl::Int, elements::Bool,
+    meanonly::Bool=false) where {W,DW}
     awsW = R.awsW
     ws = awsW.ekf_ws
     n = sw.n
     _tan_rows_to!(ws.state, x, R)
-    _tan_rows_to!(ws.P_predict.data, P, R)
     pars = CTSEMPars(R.allW, sp.parameter_axis)
+    if meanonly
+        _ctsem_stationary_start_mean!(ws.state, ws, pars, sp) || return false
+        elements ? _record_stationary_elements!(awsW.tape, ws, pars, true) :
+            _record_stationary!(awsW.tape, ws, pars, true)
+        _tan_rows_from!(x, view(ws.state, 1:n), nl, R)
+        push!(R.prog, (elements ? 10 : 8, awsW.tape.nstationaries, snap))
+        return true
+    end
+    _tan_rows_to!(ws.P_predict.data, P, R)
     if elements
         se = sp.stationary_elements
         (_ctsem_stationary_elements_mean!(ws.state, ws, pars, se) &&
@@ -533,7 +544,13 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     elseif sp.stationary || elements
         # The predict group once ahead of the stationary moments, which read
         # what it writes (the filter's first row), then the moments as the
-        # engine's own at the Hessian's dual.
+        # engine's own at the Hessian's dual. Where its noise reads a solved
+        # mean, the mean first and the group again at it (`reevaluate`).
+        if sp.stationary_elements.reevaluate
+            snap = _tan_rows_group!(R, 1, x, mod, sw, sp, so, i, 1, times[1], 0.0, snap, nl)
+            _tan_rows_stationary!(x, P, R, sw, sp, snap, nl, elements, true) ||
+                return _TAN_INVALID
+        end
         snap = _tan_rows_group!(R, 1, x, mod, sw, sp, so, i, 1, times[1], 0.0, snap, nl)
         _tan_rows_stationary!(x, P, R, sw, sp, snap, nl, elements) || return _TAN_INVALID
     end
