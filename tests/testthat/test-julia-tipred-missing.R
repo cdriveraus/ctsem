@@ -305,6 +305,32 @@ test_that("an integrated fit's gradient, and a fit end to end", {
   expect_true(all(is.finite(smoothed)))
 })
 
+test_that("a sample starts missing values at their posterior modes, the Hessian there", {
+  skip_without_julia()
+  # From the imputed means, where a value moves the drift, the Hessian the
+  # sampler's metric came from was not negative definite and NUTS on the
+  # marginal did not converge (review/TIPRED-imputation-outcome-2026-12.md).
+  model <- .tipred_missing_model()
+  model$pars$group_effect[model$pars$param == "drift"] <- TRUE
+  set.seed(7)
+  dat <- data.frame(id = rep(1:8, each = 5), time = rep(c(0, .6, 1.5, 2.9, 4), 8),
+    Y1 = rnorm(40), group = rep(c(-1, .4, NA, 1.2, -.3, NA, .8, -.6), each = 5))
+  fit <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1)))
+  cells <- fit$model_spec$ti_imputed
+  sf <- ctsem:::.ctJuliaTIMissingSampleFit(fit)
+  npar <- length(fit$estimate$raw)
+  start <- sf$estimate$raw[npar + seq_len(nrow(cells))]
+  expect_equal(sf$estimate$raw[seq_len(npar)], as.numeric(fit$estimate$raw))
+  expect_false(isTRUE(all.equal(start, cells$mu)))
+  # Each start is its person's mode: the value's gradient is zero there with
+  # the parameters held.
+  g <- as.numeric(ctJuliaEvaluate(structure(sf$model_spec, class = c("ctJuliaModel",
+    "ctFitModel")), sf$estimate$raw, cores = 1L)$gradient)
+  expect_lt(max(abs(g[npar + seq_len(nrow(cells))])), 1e-4)
+  e <- eigen(sf$uncertainty$hessian, symmetric = TRUE, only.values = TRUE)$values
+  expect_true(all(e < 0))
+})
+
 # The optimising path imputes a missing TI predictor from the other
 # predictors, as the Stan path does, and the new missingness detection must
 # not reach it: SPEC-tipred-sampling.md is explicit that this path is not to
