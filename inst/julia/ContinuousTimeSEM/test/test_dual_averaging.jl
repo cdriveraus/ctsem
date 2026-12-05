@@ -2,8 +2,8 @@
 # historical bug its own comment describes.
 #
 # `_dual_restart!` was called by the divergence-triggered `target_accept`
-# auto-raise in `_run_chain` (removed 2026-12-04; a stalled chain's retune and
-# SAEM's kernel restart it now), which could fire on the very last warmup
+# auto-raise in `_run_chain` (removed 2026-12-04; SAEM's kernel restarts it
+# now), which could fire on the very last warmup
 # iteration -- and a restart there is followed by no further `_dual_update!`
 # call before sampling reads the averaged step size back out.
 # Before the fix documented at sample_adapt.jl:73-96, `logepsbar` was left at

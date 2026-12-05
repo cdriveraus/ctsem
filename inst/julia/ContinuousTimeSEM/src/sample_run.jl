@@ -243,43 +243,17 @@ struct _ChainResult
 end
 
 """
-    _ChainRetune(after, steps, target, count)
-
-What a chain whose draws are warm-up does when it stops moving: after `after`
-transitions in a row that were divergent or accepted under `_STALL_ACCEPT` on
-average, its step size is found again where it stands (`_init_stepsize`) and
-dual-averaged for `steps` transitions towards `target`, then held at the
-average; `count` counts the retunes over every chain of the run. The map
-sampler's learning windows draw at a step size fixed from the window's
-settle, and a chain that moved somewhere stiffer than where that step was
-tuned then diverged at every transition and stayed put: on the reanalysis one
-of four chains did so for 140 of a window's 160 draws, about ten hours of a
-quarter of the pool. Retuned rather than restarted elsewhere, the chain goes
-on drawing from where the posterior took it, and the window's refit learns
-the map there. Never on kept draws, whose kernel must not depend on the
-draws before them.
-"""
-struct _ChainRetune
-    after::Int
-    steps::Int
-    target::Float64
-    count::Threads.Atomic{Int}
-end
-
-"""A transition that moved nothing, for `_ChainRetune`: divergent, or its
-trajectory's mean acceptance under this."""
-const _STALL_ACCEPT = 0.05
-
-"""
     _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, metric, ndraws,
-                   maxdepth, maxdelta, progress, callback; retune, walnuts)
+                   maxdepth, maxdelta, progress, callback; walnuts)
 
 The post-warmup draw loop: `ndraws` NUTS transitions at a fixed step size and
-metric, recording the draw and its diagnostics; with `retune` (a learning
-window's draws, `_ChainRetune`), the step size found again where the chain
-stalls. Without one (kept draws) the transitions are WALNUTS's where it is on
-(`ctsem_set_walnuts!`) and `walnuts` does not turn it off, as SMC's moves do.
-The step size the loop ended on comes back as `eps`.
+metric, recording the draw and its diagnostics. The transitions are WALNUTS's
+where it is on (`ctsem_set_walnuts!`) and `walnuts` does not turn it off, as
+SMC's moves do: kept draws, and the map's learning windows, whose chains share
+one step (`_jmap_window_chains`). Until 2026-12-04 a window's draws were plain
+NUTS at each chain's own step, and a chain that stalled where its step was too
+long found its step again where it stood (`_ChainRetune`); under WALNUTS such a
+chain splits the step and moves on.
 
 One loop rather than two. `_run_chain`'s sampling phase and the whole body of
 `_continue_chain` were line-for-line the same -- same `_nuts_transition!` call,
@@ -296,8 +270,7 @@ caller's forced final callback has already been made here.
 function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     x::Vector{Float64}, g::Vector{Float64}, logp::Float64, eps::Float64,
     metric::CTSEMMetric, ndraws::Int, maxdepth::Int, maxdelta::Float64,
-    progress::_ChainReport, callback::CTSEMCallback;
-    retune::Union{Nothing,_ChainRetune}=nothing, walnuts::Bool=true)
+    progress::_ChainReport, callback::CTSEMCallback; walnuts::Bool=true)
 
     _chain_begin!(progress, false)
     ndim = length(x)
@@ -309,17 +282,12 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     energy = Vector{Float64}(undef, ndraws)
     halvings = zeros(Int, ndraws)
     halved = zeros(Int, ndraws)
-    # Kept draws take WALNUTS's macro steps where it is on; a learning window's
-    # keep NUTS's and retune. On a coreset WALNUTS is the proposal on the
-    # coreset's density, reversible for it, and the full density's test
+    # WALNUTS's macro steps where it is on. On a coreset WALNUTS is the proposal
+    # on the coreset's density, reversible for it, and the full density's test
     # follows (`_surrogate_correct!`).
-    ws.walnuts[] = walnuts && _WALNUTS[] && retune === nothing
-    # Transitions in a row that moved nothing, and the retune under way.
-    stalled = 0
-    tuning = 0
+    ws.walnuts[] = walnuts && _WALNUTS[]
     depths = 0
     ndiv = 0
-    da = _DualAverage(eps, retune === nothing ? 0.8 : retune.target)
     for iteration in 1:ndraws
         # On a coreset, the transition's end is tested against the full density
         # and may be put back (`_surrogate_correct!`); otherwise both are no-ops.
@@ -339,22 +307,6 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
         halved[iteration] = step.halved
         depths += step.depth
         ndiv += step.divergent
-        if retune !== nothing
-            if tuning > 0
-                eps = _dual_update!(da, step.accept)
-                tuning -= 1
-                tuning == 0 && (eps = _dual_final(da))
-            else
-                stalled = (step.divergent || step.accept < _STALL_ACCEPT) ? stalled + 1 : 0
-                if stalled >= retune.after
-                    eps = _dual_restart!(da, _init_stepsize(logdensity!, metric, rng, x, g,
-                        logp, ws))
-                    tuning = retune.steps
-                    stalled = 0
-                    Threads.atomic_add!(retune.count, 1)
-                end
-            end
-        end
         _chain_report!(progress, false, iteration, logp; depth=depths / iteration,
             divergent=ndiv)
         _invoke_callback(callback, "sampling", iteration, ndraws, logp, ndiv)
@@ -364,8 +316,6 @@ function _sample_draws!(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
     _invoke_callback(callback, "sampling", ndraws, ndraws, logp,
         count(divergent); force=true)
     logp = _surrogate_batch!(logdensity!, x, g, logp)
-    # A retune cut short by the window's end keeps its average so far.
-    tuning > 0 && (eps = _dual_final(da))
     ws.walnuts[] = false
     return (draws=draws, accept=accept, divergent=divergent, bound=bound, depth=depth,
         energy=energy, logp=logp, eps=eps, halvings=halvings, halved=halved)
@@ -379,8 +329,7 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     init_eps::Float64=0.0,
     resume::Union{Nothing,_ChainResult}=nothing,
     progress::_ChainReport=_ChainReport(),
-    callback::CTSEMCallback=CTSEMCallback(nothing),
-    retune::Union{Nothing,_ChainRetune}=nothing)
+    callback::CTSEMCallback=CTSEMCallback(nothing))
 
     ndim = length(centre)
     ws = _NUTSWorkspace(ndim, maxdepth)
@@ -543,7 +492,7 @@ function _run_chain(logdensity!, centre::Vector{Float64},
         warmup_divergent; force=true)
 
     sampled = _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, current,
-        ndraws, maxdepth, maxdelta, progress, callback; retune=retune)
+        ndraws, maxdepth, maxdelta, progress, callback)
     return _ChainResult(sampled.draws, sampled.accept, sampled.divergent,
         sampled.bound, sampled.depth, sampled.energy, sampled.eps,
         warmup_divergent, warmup_used, copy(x), current, da.target, sampled.halvings,
@@ -1037,8 +986,6 @@ Run the chains, concurrently when there are threads for them.
 chain rather than one shared closure because a target may need per-chain
 scratch: the joint sampler hands each chain its own adjoint workspace, since
 every chain filters every subject and they would otherwise share buffers.
-`retune` (`_ChainRetune`) is for draws that are warm-up, the map's learning
-windows: a chain that stalls finds its step size again where it is.
 `chain_callback` is `_run_chains`'s.
 """
 function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
@@ -1047,8 +994,7 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
     init_scale::Float64, adapt_metric::Bool, adapt::Union{Nothing,Vector{Bool}},
     density_for; settle_tol::Float64=0.0, init_eps::Float64=0.0,
     progress::Bool=false, overwrite::Bool=true, progress_callback=nothing,
-    progress_sink=nothing, starts=nothing,
-    retune::Union{Nothing,_ChainRetune}=nothing, chain_callback=nothing)
+    progress_sink=nothing, starts=nothing, chain_callback=nothing)
     return _run_chains(nchains, parallel, seed, nwarmup, ndraws,
         # Given starts, chain `c` begins exactly at its own (cycling), rather
         # than at a draw around `centre`.
@@ -1058,7 +1004,7 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
             target_accept, maxdelta, starts === nothing ? init_scale : 0.0,
             adapt_metric, adapt;
             settle_tol=settle_tol, init_eps=init_eps, progress=reporter,
-            callback=watcher, retune=retune);
+            callback=watcher);
         progress=progress, overwrite=overwrite,
         progress_callback=progress_callback, progress_sink=progress_sink,
         chain_callback=chain_callback)

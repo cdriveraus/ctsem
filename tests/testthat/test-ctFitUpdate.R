@@ -158,13 +158,13 @@ test_that("a julia fit without the model it was built from says how to refit", {
   })))
 }
 
-# `nonlinear`: a drift that reads the state, the only kind of model the
-# automatic substeps refine.
 .update_model <- function(nonlinear = FALSE) {
-  model <- suppressWarnings(suppressMessages(if (nonlinear) ctModel(type = "ct",
-    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
-    PARS = matrix("drift", 1, 1), DRIFT = matrix("PARS[1,1] * (1 + 0.1 * eta1)", 1, 1)) else
-    ctModel(type = "ct", manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1))))
+  model <- suppressWarnings(suppressMessages(if (nonlinear) {
+    ctModel(type = "ct", manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+      PARS = matrix("drift", 1, 1), DRIFT = matrix("PARS[1,1] * (1 + 0.5 * eta1)", 1, 1))
+  } else {
+    ctModel(type = "ct", manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1))
+  }))
   model$pars$indvarying <- FALSE
   model$pars$indvarying[match(TRUE, model$pars$matrix == "MANIFESTMEANS")] <- TRUE
   model
@@ -173,7 +173,8 @@ test_that("a julia fit without the model it was built from says how to refit", {
 # Built once and reused. `optimised` takes every default but the prior, which
 # is `'randomCorr'`: the scope a replay can mistake for `priors = TRUE`, since
 # the logical it is reduced to reads TRUE. `meshed` chooses its substeps per
-# row, on a drift that reads the state.
+# row, which it does only where the drift reads the state nonlinearly
+# (`.ctJuliaDynamicsNonlinear()`), so its model's drift does.
 .update_fits <- local({
   cached <- NULL
   function() {
@@ -197,9 +198,9 @@ test_that("a julia fit without the model it was built from says how to refit", {
 test_that("a julia fit carries the model it was given", {
   skip_without_julia()
   fits <- .update_fits()
-  for (name in names(fits)) {
-    fit <- fits[[name]]
-    expect_identical(ctsem:::.ctFitBaseModel(fit), .update_model(name == "meshed"))
+  for (k in names(fits)) {
+    fit <- fits[[k]]
+    expect_identical(ctsem:::.ctFitBaseModel(fit), .update_model(nonlinear = k == "meshed"))
     # And every reader of the model the fit runs still gets that one. Stored
     # as `$ctstanmodelbase`, the stan fit's name, it was what `fit$ctstanmodel`
     # returned on a julia fit -- `$` matches a unique prefix -- and
