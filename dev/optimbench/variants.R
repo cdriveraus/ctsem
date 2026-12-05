@@ -70,9 +70,16 @@ BENCH_VARIANTS <- list(
   # more units otherwise begins L-BFGS on max(20, N/32) of them and grows the
   # subset as the gradient's spread requires (`_ctsem_batch_plan`). Paired
   # with `default`, and with `nocoreset` so the two devices are separated
-  # (CT-SEM/review/bench/2026-12-batching.md, grids/batching.txt).
+  # (CT-SEM/review/bench/2026-12-batching.md, grids/batching.txt). Batching
+  # is off by default from juliaFit's warmtol merge on, where `nobatch` is
+  # `default`.
   nobatch = list(optimcontrol = list(batch = FALSE)),
   nobatch_nocoreset = list(optimcontrol = list(batch = FALSE, coreset = FALSE)),
+  # The variants warm5e5 and warm5e3 (the prior warm-up's gap rule at 5e-5
+  # and 0.005 nats, against 5e-7) and the grid warmtol.txt that ran them need
+  # the temporary switch `optimcontrol$warmgaptol` of ctsem commit 7e67f475:
+  # CT-SEM/review/bench/2026-12-warmtol.md. The warm-up stops at the
+  # certification's bar, 5e-5, since.
   # The score outer product's model off (`lbfgs_scores`), the default since
   # it was measured to help resumes and refits: whether it still pays once the
   # anchored inner solve made Laplace iterations cheap.

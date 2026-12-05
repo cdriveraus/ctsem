@@ -176,8 +176,11 @@ test_that("julia and Stan cross-validate to the same answer", {
   data <- .loo_data()
   model <- .loo_model()
 
+  # The rows are compared at 1e-4, finer than the default certification bar
+  # holds a fit to (a gap of 5e-5 nats moved a raw parameter by 7e-4 here), so
+  # the julia fit is held to a gap of 1e-7, where it meets Stan's optimum.
   julia_fit <- suppressMessages(ctFit(data, model, backend = "julia", verbose = 0,
-    optimcontrol = list(estonly = TRUE)))
+    optimcontrol = list(estonly = TRUE, gaptol = 1e-7)))
   stan_fit <- suppressMessages(ctFit(data, model, backend = "stan", optimize = TRUE,
     optimcontrol = list(carefulfit = FALSE, stochastic = FALSE), cores = 1, verbose = 0))
 
