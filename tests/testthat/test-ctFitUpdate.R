@@ -158,9 +158,13 @@ test_that("a julia fit without the model it was built from says how to refit", {
   })))
 }
 
-.update_model <- function() {
-  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
-    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1))))
+# `nonlinear`: a drift that reads the state, the only kind of model the
+# automatic substeps refine.
+.update_model <- function(nonlinear = FALSE) {
+  model <- suppressWarnings(suppressMessages(if (nonlinear) ctModel(type = "ct",
+    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+    PARS = matrix("drift", 1, 1), DRIFT = matrix("PARS[1,1] * (1 + 0.1 * eta1)", 1, 1)) else
+    ctModel(type = "ct", manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1))))
   model$pars$indvarying <- FALSE
   model$pars$indvarying[match(TRUE, model$pars$matrix == "MANIFESTMEANS")] <- TRUE
   model
@@ -169,7 +173,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
 # Built once and reused. `optimised` takes every default but the prior, which
 # is `'randomCorr'`: the scope a replay can mistake for `priors = TRUE`, since
 # the logical it is reduced to reads TRUE. `meshed` chooses its substeps per
-# row.
+# row, on a drift that reads the state.
 .update_fits <- local({
   cached <- NULL
   function() {
@@ -182,8 +186,8 @@ test_that("a julia fit without the model it was built from says how to refit", {
     sampled <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
       intoverpop = "laplace", optimize = FALSE,
       sampleControl = list(chains = 1, warmup = 25, draws = 25)))
-    meshed <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
-      nlcontrol = list(nsubsteps = "auto"),
+    meshed <- .quietly(ctFit(data, .update_model(nonlinear = TRUE), backend = "julia",
+      cores = 1, nlcontrol = list(nsubsteps = "auto"),
       optimcontrol = list(finishsamples = 20)))
     cached <<- list(optimised = optimised, sampled = sampled, meshed = meshed)
     cached
@@ -193,8 +197,9 @@ test_that("a julia fit without the model it was built from says how to refit", {
 test_that("a julia fit carries the model it was given", {
   skip_without_julia()
   fits <- .update_fits()
-  for (fit in fits) {
-    expect_identical(ctsem:::.ctFitBaseModel(fit), .update_model())
+  for (name in names(fits)) {
+    fit <- fits[[name]]
+    expect_identical(ctsem:::.ctFitBaseModel(fit), .update_model(name == "meshed"))
     # And every reader of the model the fit runs still gets that one. Stored
     # as `$ctstanmodelbase`, the stan fit's name, it was what `fit$ctstanmodel`
     # returned on a julia fit -- `$` matches a unique prefix -- and
