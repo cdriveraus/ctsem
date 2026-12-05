@@ -6060,7 +6060,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   summary <- list(intervals = as.integer(chosen$intervals), refined = as.integer(chosen$refined),
     max_substeps = as.integer(chosen$max_substeps), total = as.integer(chosen$total),
     passes = as.integer(chosen$passes), finite = isTRUE(chosen$finite),
-    tol = as.numeric(spec$substeps$tol), refit = FALSE)
+    tol = as.numeric(spec$substeps$tol), refit = FALSE,
+    stopped = as.integer(.ctJuliaOr(chosen$stopped, 0L)),
+    subjects = as.integer(.ctJuliaOr(chosen$subjects, NA_integer_)))
   # The refinement level's floor of substeps on every interval
   # (`.ctSubstepLevel()`); a subject's first row has no interval.
   floor <- as.integer(.ctJuliaOr(spec$substeps$uniform, 1L))
@@ -7903,6 +7905,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (!is.null(model_spec$substeps)) {
     substeps <- remesh(start[seq_len(npar)])
     if (!is.null(jointobjective)) start <- c(start[seq_len(npar)], numeric(nstate))
+    # Subjects whose finer substeps the filter could not evaluate here: the
+    # moments blow up within an interval near the starting values, which a
+    # model parameterised so that raw values near zero are workable does not
+    # do (a cubic drift whose coefficient was free in sign failed from 4 of 6
+    # starts, review/SUBSTEP-midpoint-step-2026-12-04.md).
+    if (isTRUE(substeps$stopped > 0L)) warning("At the starting values, finer ",
+      "integration steps could not be evaluated for ", substeps$stopped, " of ",
+      substeps$subjects, " subjects: the dynamics may be explosive there. ",
+      "Parameterise the model so that raw parameter values near zero give ",
+      "stable dynamics, or supply inits.", call. = FALSE)
   }
   # The iterated measurement update's steps a row, chosen as the mesh is: at
   # the start, again at the optimum, one refit if they moved

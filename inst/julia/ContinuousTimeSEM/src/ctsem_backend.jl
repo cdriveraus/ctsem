@@ -4072,7 +4072,9 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
     if !(isfinite(result.minimum) && result.minimum < invalid_objective)
         throw(ErrorException(string(
             "The objective cannot be evaluated at the point the optimiser starts from",
-            _ctsem_optimise_refusal(objective), ". Try other starting values.")))
+            _ctsem_optimise_refusal(objective), ". Try other starting values, or ",
+            "parameterise the model so that raw parameter values near zero give ",
+            "workable values.")))
     end
     # Before the final evaluation, so what it reports is the run rather than
     # the extra call: see `_ctsem_optimise_verbose_report`.

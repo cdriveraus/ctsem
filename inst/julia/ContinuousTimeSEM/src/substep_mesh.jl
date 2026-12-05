@@ -271,9 +271,11 @@ modes; that method is in laplace.jl.
 Returns a NamedTuple: `mesh`, one `Int` per row in the order of the data (entry
 1 of each subject is unused); `intervals`, the number of observation intervals;
 `refined`, how many of them got more than the floor; `max_substeps`; `total`,
-the sum over intervals; `passes`, how many filter passes it took; and `finite`,
+the sum over intervals; `passes`, how many filter passes it took; `finite`,
 false if the likelihood was not finite at `values`, in which case `mesh` is the
-floor and nothing was measured.
+floor and nothing was measured; and `stopped`, how many subjects' refinement
+stopped at a coarser mesh because the filter was not finite on a finer one,
+which at a fit's start says the dynamics blow up near the starting values.
 
 `tol` is the largest acceptable indicator (see the file header); `max_substeps`
 caps a row; `floor_rule` is the `maxtimestep` rule whose counts the mesh never
@@ -309,17 +311,19 @@ function ctsem_auto_substeps(objective::CTSEMObjective, values::AbstractVecOrMat
     finite = true
     used = 0
     offset = 0
+    stopped = 0
     for (i, sub) in enumerate(subjects)
         persubject && copyto!(x, view(values, i, :))
         nrows = length(sub.timesteps)
         fb = fallback === nothing ? nothing :
             Int[Int(fallback[offset + t]) for t in 1:nrows]
         offset += nrows
-        mesh, ok, np = _ctsem_subject_mesh(sub, x, Float64(tol), Int(max_substeps),
+        mesh, ok, np, st = _ctsem_subject_mesh(sub, x, Float64(tol), Int(max_substeps),
             Int(passes), Float64(floor_rule), fb)
         meshes[i] = mesh
         finite &= ok
         used = max(used, np)
+        stopped += st
     end
     mesh = isempty(meshes) ? Int[] : reduce(vcat, meshes)
     counts = Int[]
@@ -336,7 +340,7 @@ function ctsem_auto_substeps(objective::CTSEMObjective, values::AbstractVecOrMat
     refined = count(k -> counts[k] > floors[k], eachindex(counts))
     return (mesh=mesh, intervals=length(counts), refined=refined,
         max_substeps=isempty(counts) ? 0 : maximum(counts), total=sum(counts),
-        passes=used, finite=finite)
+        passes=used, finite=finite, stopped=stopped, subjects=length(subjects))
 end
 
 function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, passes::Int,
@@ -350,7 +354,7 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
     ws = _get_or_init_objective_workspace!(sub, Float64)
     # No predict-group transform: the drift is the same matrix at every state,
     # the defect is identically zero, and the floor is the answer.
-    isempty(ws.predict_param_indices) && return (mesh, true, 0)
+    isempty(ws.predict_param_indices) && return (mesh, true, 0, false)
     tipred_vec = _ctsem_tipred_vector(sub.tipreds, x)
     rec = CTSEMSubstepRecorder(Float64, nrows, ws.state_dim,
         length(ws.predict_param_indices))
@@ -374,11 +378,11 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
             # instead put every subject on one step an interval for the fit.
             if !isempty(finite_mesh)
                 copyto!(mesh, finite_mesh)
-                return (mesh, true, used)
+                return (mesh, true, used, true)
             end
             # Not finite at this mesh. Once, restart from the mesh the caller
             # was already using; a second failure is reported as such.
-            (restarted || fallback === nothing) && return (mesh, false, used)
+            (restarted || fallback === nothing) && return (mesh, false, used, false)
             restarted = true
             copyto!(mesh, fallback)
             @inbounds for t in 2:nrows
@@ -408,7 +412,7 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
         end
         changed || break
     end
-    return (mesh, true, used)
+    return (mesh, true, used, false)
 end
 
 # Whether any row of `objective` iterates its measurement update, so that a
