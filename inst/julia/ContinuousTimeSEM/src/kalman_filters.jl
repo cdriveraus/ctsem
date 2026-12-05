@@ -238,15 +238,18 @@ remembered on the workspace, so no caller can read one left by another pass.
 end
 
 @inline function _ekf_predict_step!(ws::ContinuousEKFWorkspace, pars, Δt,
-    DIFFUSIONcov::AbstractMatrix)
+    DIFFUSIONcov::AbstractMatrix, lin::AbstractArray=ws.state)
     # Map continuous-time dynamics to discrete time. Discretization provides:
     #   A_d = dDRIFT, b_d = dINT, Q_d = dDIFFUSION
     # The moment-matched prediction's correction to the mean
-    # (`_ekf_moment_cells!`), empty when this substep is the EKF's.
+    # (`_ekf_moment_cells!`), empty when this substep is the EKF's. `lin` is
+    # the state the local affine model is taken about, the state the step
+    # starts from except at a midpoint step's second stage
+    # (`_ekf_midpoint_substep!`).
     extra = view(ws.moment_c, 1:(ws.moment_now[] ? length(ws.moment_c) : 0))
     if ws.continuous_time
         _compute_discrete_time_form!(ws.discrete_ca, ws.bufferQ, DIFFUSIONcov, pars, Δt,
-            ws.exp_buffer, ws.lyap_buffer, ws.state, ws.diffusion_state_indices,
+            ws.exp_buffer, ws.lyap_buffer, lin, ws.diffusion_state_indices,
             ws.diffusion_buffer, ws.discretization_buffer, ws.state_dim,
             ws.discretization_cache, ws.affine_buffer, extra)
     else
@@ -934,6 +937,28 @@ function ctsem_set_moment_predict!(on::Bool)
     return on
 end
 
+# Whether a prediction substep whose Jacobian reads the state takes its
+# midpoint stage; `ctsem_set_midpoint!`.
+const _CTSEM_MIDPOINT = Ref(true)
+
+"""
+    ctsem_set_midpoint!(on)
+
+Whether a prediction substep of dynamics whose Jacobian reads the state is the
+exponential midpoint step (`true`, the default: `_ekf_midpoint_substep!`),
+second order in the substeps, or the single exponential step linearised where
+the substep starts (`false`), first order: the oracle for comparing the two,
+and the step R's prior warm-up takes (`.ctJuliaSingleStep()`). Read at every
+subject pass, so it holds from the next evaluation.
+"""
+function ctsem_set_midpoint!(on::Bool)
+    _CTSEM_MIDPOINT[] = on
+    return on
+end
+
+"""Whether the midpoint step is on (`ctsem_set_midpoint!`)."""
+ctsem_midpoint() = _CTSEM_MIDPOINT[]
+
 """
     _ctsem_dynamics_nonlinear(sp, predict_indices, n)
 
@@ -953,11 +978,24 @@ that reads it -- counts, and taking the cells' second differences. A group
 that throws at the probe is taken to be nonlinear, which costs only the
 cubature.
 """
-function _ctsem_dynamics_nonlinear(sp::EKFParameters,
+_ctsem_dynamics_nonlinear(sp::EKFParameters, predict_indices::AbstractVector{Int},
+    n::Int) = _ctsem_dynamics_jacobian(sp, predict_indices, n)[2]
+
+"""
+    _ctsem_dynamics_jacobian(sp, predict_indices, n)
+
+Whether the drift's Jacobian reads the state, and whether it is nonlinear in
+it (`_ctsem_dynamics_nonlinear`), from one probe of the predict group at
+three states on a line: first and second differences of its JAx cells. A
+Jacobian that reads the state changes along a prediction, and only then does
+the step's midpoint stage (`_ekf_midpoint_substep!`) change anything. A group
+that throws at the probe is taken to read the state nonlinearly.
+"""
+function _ctsem_dynamics_jacobian(sp::EKFParameters,
     predict_indices::AbstractVector{Int}, n::Int)
-    isempty(predict_indices) && return false
+    isempty(predict_indices) && return (false, false)
     jset = Set(_ctsem_component_positions(sp, :JAx))
-    any(i -> i in jset, predict_indices) || return false
+    any(i -> i in jset, predict_indices) || return (false, false)
     probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
     a = reshape(collect(range(0.23, step=0.011, length=n)), n, 1)
     values = Vector{Vector{Float64}}(undef, 3)
@@ -973,16 +1011,19 @@ function _ctsem_dynamics_nonlinear(sp::EKFParameters,
             apply_complex_transforms_at_indices!(pk, predict_indices,
                 sp.predict_transforms, ctx)
         catch
-            return true
+            return (true, true)
         end
         values[k] = pk
     end
+    reads = false
     for i in predict_indices
         i in jset || continue
         v1, v2, v3 = values[1][i], values[2][i], values[3][i]
-        abs(v1 - 2v2 + v3) > 1e-8 * (1 + abs(v1) + abs(v2) + abs(v3)) && return true
+        scale = 1e-8 * (1 + abs(v1) + abs(v2) + abs(v3))
+        abs(v1 - 2v2 + v3) > scale && return (true, true)
+        (abs(v2 - v1) > scale || abs(v3 - v2) > scale) && (reads = true)
     end
-    return false
+    return (reads, false)
 end
 
 """
@@ -1273,6 +1314,94 @@ function _moment_class_factor!(B::AbstractMatrix{T}, P::AbstractMatrix, R::Vecto
         end
     end
     return true
+end
+
+"""
+    _ekf_midpoint_substep!(ws, pars, sp, all_params, tdcol, tipreds, t0, h,
+        subject, row, moment_on, trace, rec)
+
+One prediction substep of length `h` from `(m0, P0)` (`ws.state`,
+`ws.P_update`) by the exponential midpoint rule, for dynamics whose Jacobian
+reads the state. The single step (`_ekf_predict_step!` after the predict group
+and, where on, the moments at the substep's start) freezes the local affine
+model `x' = J (x - m0) + f` where the substep starts, and its error over the
+substep is the change in `J` and `f` along it: first order in the substeps,
+which on a cubic drift left the gradient 0.40 se from the limit at 8 substeps
+an interval and 0.18 at 16 (`review/SMOOTH-of-a-state-cost-2026-12-04.md`).
+Here that step, over `h / 2`, only finds the midpoint moments `(m_h, P_h)`;
+the predict group and the moments are evaluated again there, and the substep
+is the exponential step from `(m0, P0)` over `h` with the model taken about
+the midpoint, `x' = J_h (x - m_h) + f_h`:
+
+    m1 = m_h + e^{J_h h} (m0 - m_h) + int_0^h e^{J_h s} ds f_h
+
+as `_compute_discrete_time_form!` forms it with `m_h` as its linearisation
+state, and `P1 = e^{J_h h} P0 e^{J_h h}' + Q_h`. The model's error along the
+substep is then odd about its middle to first order and integrates out, so the
+substep's error is third order and the interval's second. Cells that read the
+time see the stage's: the start, then the middle.
+
+On the tape (`CTSEMAdjointTape`) a `:midpoint` entry, then the first stage as
+an ordinary substep -- its group, cubature and prediction -- then the second
+stage's group and cubature at `(m_h, P_h)` and its prediction, marked as taken
+about another state (`CTSEMPredictRecord.mid`). The reverse of that prediction
+sets the cotangents of `m0` and `P0` it carries aside and continues with
+`m_h`'s alone, which the second stage's cubature and group and then the first
+stage's prediction carry back to `(m0, P0)`; the `:midpoint` entry adds back
+what was set aside (`_reverse_predict!`).
+"""
+function _ekf_midpoint_substep!(ws::ContinuousEKFWorkspace{T}, pars, sp, all_params,
+    tdcol, tipreds, t0, h, subject::Int, row::Int, moment_on::Bool, trace, rec) where {T}
+    n = ws.state_dim
+    m0 = ws.mid_m0
+    mh = ws.mid_mh
+    P0 = ws.mid_P0
+    _record_midpoint!(trace)
+    # The first stage: the ordinary step over half the substep.
+    ctx = CTSEMRowContext(ws.state, pars, tdcol, tipreds, t0, h, subject, row)
+    _record_group!(trace, 1, ws.predict_param_indices, all_params, ctx)
+    apply_complex_transforms_at_indices!(all_params, ws.predict_param_indices,
+        sp.predict_transforms, ctx)
+    ws.moment_now[] = moment_on && _ekf_moment_cells!(ws, pars, sp, all_params, ctx, trace)
+    @inbounds for i in 1:n
+        m0[i] = ws.state[i]
+    end
+    copyto!(P0, ws.P_update.data)
+    _begin_midpoint!(rec, ws, pars)
+    snapshot = _begin_predict!(trace, ws, n)
+    if ws.diffusion_static
+        _ekf_predict_step!(ws, pars, h / 2, ws.diffusion_cov)
+    else
+        _ekf_predict_step!(ws, pars, h / 2)
+    end
+    _record_predict!(trace, ws, pars, snapshot, h / 2, n)
+    ws.moment_now[] = false
+    # The second: the group and the moments at the midpoint, and the step from
+    # the start about them.
+    ctx = CTSEMRowContext(ws.state, pars, tdcol, tipreds, t0 + h / 2, h, subject, row)
+    _record_group!(trace, 1, ws.predict_param_indices, all_params, ctx)
+    apply_complex_transforms_at_indices!(all_params, ws.predict_param_indices,
+        sp.predict_transforms, ctx)
+    ws.moment_now[] = moment_on &&
+        _ekf_moment_cells!(ws, pars, sp, all_params, ctx, trace, ws.P_predict.data)
+    @inbounds for i in 1:n
+        mh[i] = ws.state[i]
+        ws.state[i] = m0[i]
+    end
+    copyto!(ws.P_update.data, P0)
+    snapshot = _begin_predict!(trace, ws, n)
+    if ws.diffusion_static
+        _ekf_predict_step!(ws, pars, h, ws.diffusion_cov, mh)
+    else
+        ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION,
+            _ctsem_diffusion_code(ws.sp), ws.state_dim)
+        _ekf_predict_step!(ws, pars, h, ws.bufferQ.out, mh)
+    end
+    _record_midpoint_defect!(rec, ws, pars, sp, all_params, h, row,
+        CTSEMRowContext(ws.state, pars, tdcol, tipreds, t0 + h, h, subject, row))
+    _record_predict!(trace, ws, pars, snapshot, h, n, mh)
+    ws.moment_now[] = false
+    return nothing
 end
 
 """
@@ -2469,6 +2598,10 @@ function _extended_kalman_filter_continuous!(
     # integrated deviations, which need a linear model.
     moment_on = ws.moment && _CTSEM_MOMENT_PREDICT[] && generate === nothing &&
         !(ws.hyb.active && ws.hyb.q > 0)
+    # A Jacobian that reads the state takes the midpoint step, second order in
+    # the substeps (`_ekf_midpoint_substep!`), on the same conditions.
+    midpoint_on = ws.midpoint && _CTSEM_MIDPOINT[] && ws.continuous_time &&
+        generate === nothing && !(ws.hyb.active && ws.hyb.q > 0)
     @inbounds for t_idx in 2:nsteps
         curr_timestep = timesteps[t_idx]
         Δt = curr_timestep - prev_timestep
@@ -2478,6 +2611,15 @@ function _extended_kalman_filter_continuous!(
         n_substeps = _ctsem_substeps(Δt, max_timestep, t_idx)
         substep_dt = Δt / n_substeps
         @inbounds for substep in 1:n_substeps
+            if midpoint_on
+                _ekf_midpoint_substep!(ws, pars, sp, all_params, view(tdpreds, :, t_idx),
+                    tipreds, prev_timestep + (substep - 1) * substep_dt, substep_dt,
+                    Int(subject), t_idx, moment_on, trace, substep_recorder)
+                _track_growth!(ws.growth, ws.discrete_ca.eJAx, ws.state_dim, subject)
+                _record_transition!(trace, ws, pars, t_idx, substep, n_substeps, Δt)
+                copyto!(ws.P_update.data, ws.P_predict.data)
+                continue
+            end
             substep_time = prev_timestep + substep * substep_dt
             predict_context = CTSEMRowContext(ws.state, pars, view(tdpreds, :, t_idx), tipreds,
                 substep_time, substep_dt, Int(subject), t_idx)

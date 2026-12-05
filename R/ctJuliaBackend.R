@@ -6100,8 +6100,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # beside the indicator's mesh at `tol`, by default `.ctSubstepStartTol`, which
 # adds steps where an interval's linearisation alone needs them. The floor
 # carries the refinement because the error that moves the estimates is the
-# step's first-order error in the moments, accumulated over every interval,
-# which halves with each doubling; tightened a quarter a level as well, the
+# step's error in the moments, accumulated over every interval, which falls
+# fourfold with each doubling once the substeps are fine (the midpoint step,
+# `_ekf_midpoint_substep!`; twofold for the single step it replaced,
+# `ctsem_set_midpoint!(false)`); tightened a quarter a level as well, the
 # indicator quadrupled the substeps a level on a cubic drift (1.6, 8.3, 34
 # a row). Kept on the spec, so that prediction and new data under a fit
 # choose their meshes as the fit's was chosen.
@@ -6120,6 +6122,27 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # to), so that the moves read between stages are the meshes' and not where
 # the optimiser stopped.
 .ctSubstepRoughGap <- 0.005
+
+# `expr` evaluated with the engine's prediction substeps the single step
+# (`ctsem_set_midpoint!(false)`), and the setting put back after, for the
+# prior warm-up, a device for a start. Where a JAx cell reads the state the
+# fit takes the midpoint step, which follows moments that blow up within an
+# interval: the cubic drift's default start, its cubic slightly positive and
+# its diffusion sd 7, has a variance equation that blows up in under an
+# interval. On the midpoint step the warm-up stepped to that edge (gradient
+# 1e40), and from 4 of 6 seeds the fit ended up to 6,000 nats short or could
+# not start; on the single step, whose Jacobian is frozen where each step
+# starts, all 8 seeds reached the optimum
+# (scripts/substep2-2026-12/start_seeds*.R). Only where a JAx cell reads the
+# state, which takes no call to the engine, so other models pay nothing.
+.ctJuliaSingleStep <- function(spec, expr) {
+  if (!.ctJuliaDynamicsNonlinear(spec$parameter_table)) return(expr)
+  .ctJuliaModule(spec$project)
+  if (!isTRUE(.ctJuliaCall("ContinuousTimeSEM.ctsem_midpoint"))) return(expr)
+  .ctJuliaCall("ContinuousTimeSEM.ctsem_set_midpoint!", FALSE)
+  on.exit(.ctJuliaCall("ContinuousTimeSEM.ctsem_set_midpoint!", TRUE, .defer = TRUE))
+  expr
+}
 
 # How far a stage on a finer mesh moved the estimates, from `from` to `to`:
 # each parameter's move over its standard error on `hessian`'s trusted
@@ -7829,7 +7852,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       # `fit$optim$trace` and `fit$optim$iterations`, both of which describe the
       # fit alone. Reported as test-julia-trace.R expecting 8 and seeing 10,
       # which is exactly `warmiter`.
-      warmed <- try(.ctJuliaOptimise(spec,  start,
+      #
+      # And on the single prediction step (`.ctJuliaSingleStep()`).
+      warmed <- try(.ctJuliaSingleStep(spec, .ctJuliaOptimise(spec,  start,
         # No overshoot probe either, and for the same reason as the callback:
         # this stage is a starting-value device and its convergence verdict is
         # discarded -- only `minimizer` is read. The probe costs up to
@@ -7863,7 +7888,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         callback = NULL, progress_label = "prior warm-up",
         # A stage with a budget: its counter keeps the cap as denominator, and
         # no sgd or SAEM phase runs in it.
-        progress_budget = TRUE), silent = TRUE)
+        progress_budget = TRUE)), silent = TRUE)
       # A warm start is only a starting value: if it produced numbers the fit
       # can use, use them, and otherwise start where we would have anyway.
       if (inherits(warmed, "try-error")) {
@@ -7977,11 +8002,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # optimum by 0.42 se against a fixed fine step, and a fit 16 times finer
     # ended 2.6-3.2 se away: the coarse mesh damped the cubic, which where
     # weaker needed fewer steps. The levels carry a floor of substeps on every
-    # interval because the step is first order in the moments, whose error
-    # accumulates over every interval: there 8 substeps an interval left 0.40
-    # se, where the indicator's mesh left 1.25 se at 13 a row; and with the
-    # floor the error halves a level, so the move to the next level is half
-    # the coarser level's error.
+    # interval because the step's error in the moments accumulates over every
+    # interval: with the single step, first order, 8 substeps an interval left
+    # 0.40 se, where the indicator's mesh left 1.25 se at 13 a row. The
+    # midpoint step (`_ekf_midpoint_substep!`) is second order, 0.20 se at 2
+    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). With the
+    # floor the error falls at least by half a level, so the coarser level's
+    # error is taken as twice the move to the next: the single step's, and
+    # the midpoint step's at the coarsest levels, where its error fell 1.9-fold
+    # from 1 substep to 2. Once it falls fourfold the error is 4/3 of the
+    # move, and twice the move overstates it by half.
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     roughcontrol <- function(first) utils::modifyList(if (first) optimcontrol else
       utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
@@ -8035,7 +8065,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
       # The coarser level's error, from the move to the next, which carries
-      # half of it.
+      # at least half of it.
       shift <- 2 * .ctJuliaSubstepMove(point, moved, curvature)
       substeps$shift <- shift
       if (is.finite(shift) && shift <= model_spec$substeps$target) break

@@ -704,10 +704,23 @@ end
         (:cubic2c, data2, [-0.4, 0.3, 0.2, 0.1, -0.5, 0.2], 0.25),
     )
         sp = _adjoint_moment_parameters(kind)
-        @test ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, sp).moment
+        ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, sp)
+        @test ws.moment && ws.midpoint
         objective = ContinuousTimeSEM.ctsem_objective(sp, [1, 8], times, data,
             zeros(0, 14), zeros(2, 0), step)
         _check_adjoint(objective, values)
+        # The single step, the midpoint step's oracle (`ctsem_set_midpoint!`),
+        # where there is a midpoint step to replace.
+        if kind != :discrete
+            single = try
+                ContinuousTimeSEM.ctsem_set_midpoint!(false)
+                _check_adjoint(objective, values)
+                objective(values)
+            finally
+                ContinuousTimeSEM.ctsem_set_midpoint!(true)
+            end
+            @test !(objective(values) ≈ single)
+        end
         ekf = try
             ContinuousTimeSEM.ctsem_set_moment_predict!(false)
             objective(values)

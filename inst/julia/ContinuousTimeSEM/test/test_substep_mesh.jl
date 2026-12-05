@@ -135,6 +135,42 @@ end
     @test again.passes >= 1
 end
 
+@testset "the midpoint step is second order in the substeps, the single step first" begin
+    # Equal substeps on every interval against a fine mesh: halving the substep
+    # quarters the midpoint step's error and halves the single step's
+    # (`_ekf_midpoint_substep!`; `ctsem_set_midpoint!(false)` the single step).
+    starts, times = _mesh_times(10, 6, 1.0)
+    rng = MersenneTwister(4)
+    data = reshape(vcat([2.0 .* exp.(-0.3 .* (0:5)) .+ 0.2 .* randn(rng, 6) .+
+        (s % 3 == 0 ? 1.5 : 0.0) for s in 1:10]...), 1, :)
+    θ = [0.6]
+    ll(n) = ContinuousTimeSEM.ctsem_objective(_MESH_NONLINEAR, starts, times, data,
+        zeros(0, length(times)), zeros(10, 0), fill(n, length(times)))(θ)
+    ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, _MESH_NONLINEAR)
+    @test ws.midpoint && !ws.moment
+    ratio() = (r = ll(512); (ll(8) - r) / (ll(16) - r))
+    @test 3.3 < ratio() < 4.7
+    single = try
+        ContinuousTimeSEM.ctsem_set_midpoint!(false)
+        ratio()
+    finally
+        ContinuousTimeSEM.ctsem_set_midpoint!(true)
+    end
+    @test 1.7 < single < 2.3
+    # The mesh's indicator follows the step: a tolerance the single step's
+    # mesh meets at some count is met by the midpoint's at no more.
+    obj = ContinuousTimeSEM.ctsem_objective(_MESH_NONLINEAR, starts, times, data)
+    mid = ContinuousTimeSEM.ctsem_auto_substeps(obj, θ; tol=0.001)
+    one = try
+        ContinuousTimeSEM.ctsem_set_midpoint!(false)
+        ContinuousTimeSEM.ctsem_auto_substeps(obj, θ; tol=0.001)
+    finally
+        ContinuousTimeSEM.ctsem_set_midpoint!(true)
+    end
+    @test mid.finite && one.finite
+    @test mid.total < one.total
+end
+
 @testset "adjoint and state-explicit dimension honour a mesh" begin
     starts, times = _mesh_times(3, 5, 1.0)
     rng = MersenneTwister(4)

@@ -272,16 +272,20 @@ fit_backends <- function(..., backends = test_backends(), stanargs = list()) {
 #' Julia's filter as stan's, the extended Kalman filter, until `env` exits.
 #'
 #' Stan linearises a measurement that reads the state once, at the prior mean,
-#' and nonlinear dynamics at the mean; julia iterates the first to each row's
-#' posterior mode (`_ekf_iterated_rows!`) and predicts the second by moments
-#' (`_ekf_moment_cells!`). A comparison with stan turns both off.
+#' and nonlinear dynamics at the mean, at the start of each step; julia
+#' iterates the first to each row's posterior mode (`_ekf_iterated_rows!`),
+#' predicts the second by moments (`_ekf_moment_cells!`), and steps them by the
+#' midpoint rule (`_ekf_midpoint_substep!`). A comparison with stan turns all
+#' three off.
 local_julia_ekf <- function(env = parent.frame()) {
   ctsem:::.ctJuliaModule()
   ctsem:::.ctJuliaEval(paste0("ContinuousTimeSEM.ctsem_set_relinearise!(false); ",
-    "ContinuousTimeSEM.ctsem_set_moment_predict!(false)"))
+    "ContinuousTimeSEM.ctsem_set_moment_predict!(false); ",
+    "ContinuousTimeSEM.ctsem_set_midpoint!(false)"))
   withr::defer(ctsem:::.ctJuliaEval(paste0(
     "ContinuousTimeSEM.ctsem_set_relinearise!(true); ",
-    "ContinuousTimeSEM.ctsem_set_moment_predict!(true)")), envir = env)
+    "ContinuousTimeSEM.ctsem_set_moment_predict!(true); ",
+    "ContinuousTimeSEM.ctsem_set_midpoint!(true)")), envir = env)
   invisible(NULL)
 }
 

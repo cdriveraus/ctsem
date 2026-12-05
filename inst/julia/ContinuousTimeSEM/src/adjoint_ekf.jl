@@ -97,6 +97,11 @@ mutable struct CTSEMPredictRecord{T}
     # mean's correction, whose cotangent the reverse leaves for
     # `_reverse_moment!` (`_moment_cbar!`).
     moment::Bool
+    # A midpoint step's second stage (`_ekf_midpoint_substep!`): its local
+    # affine model was taken about `lin`, the midpoint mean, not about the
+    # state it propagated; empty otherwise.
+    mid::Bool
+    lin::Vector{T}
 end
 
 """
@@ -140,12 +145,19 @@ struct CTSEMMomentScratch{T}
     inclass::Vector{Bool}
     supports::Vector{Vector{Vector{Int}}}
     tipred::Vector{Vector{Vector{Int}}}
+    # A midpoint step's start cotangents, set aside by its second stage's
+    # reverse until its `:midpoint` entry (`_reverse_predict!`), and the
+    # midpoint mean's; empty where no Jacobian reads the state.
+    midx::Vector{T}
+    midP::Matrix{T}
+    linbar::Vector{T}
 end
 
 function CTSEMMomentScratch(::Type{T}, sp, ws, supports::Vector{Vector{Int}},
     tipred_supports::Vector{Vector{Int}}) where {T}
     n = ws.state_dim
     nm = ws.moment ? n : 0
+    nmid = ws.midpoint ? n : 0
     classes = ws.moment_classes
     _, ncols, _ = _ctsem_moment_sizes(classes)
     rmax = maximum((length(cl.states) for cl in classes); init=0)
@@ -158,7 +170,8 @@ function CTSEMMomentScratch(::Type{T}, sp, ws, supports::Vector{Vector{Int}},
         zeros(T, nm, ncols), zeros(T, nm, rmax), zeros(T, rmax, rmax),
         zeros(T, rmax, rmax), zeros(T, rmax, rmax), zeros(T, rmax, rmax),
         zeros(T, rmax, rmax), inclass,
-        [supports[cl.sub] for cl in classes], [tipred_supports[cl.sub] for cl in classes])
+        [supports[cl.sub] for cl in classes], [tipred_supports[cl.sub] for cl in classes],
+        zeros(T, nmid), zeros(T, nmid, nmid), zeros(T, nmid))
 end
 
 """One TD-predictor impulse."""
@@ -1111,7 +1124,7 @@ _empty_predict_record(::Type{T}, n::Int, k::Int, naff::Int=k) where {T} =
         zeros(T, n, n), zeros(T, n, n), zeros(T, n, n), zeros(T, k, k),
         zeros(T, naff), zeros(T, naff), zero(T), false, false, zeros(T, 0, 0),
         CTSEMSeriesChain(T), CTSEMSeriesChain(T), zeros(T, 0, 0), zeros(T, 0, 0),
-        false)
+        false, false, T[])
 
 """
 Snapshot the substep inputs, which `_ekf_predict_step!` overwrites.
@@ -1136,8 +1149,15 @@ function _begin_predict!(tape::CTSEMAdjointTape{T}, ws, n::Int) where {T}
     return record
 end
 
+"""
+A midpoint step's start (`_ekf_midpoint_substep!`): where the reverse adds back
+the start's cotangents its second stage set aside (`_reverse_predict!`).
+"""
+@inline _record_midpoint!(::Any) = nothing
+@inline _record_midpoint!(tape::CTSEMAdjointTape) = _tape_push!(tape, :midpoint, 0)
+
 function _record_predict!(tape::CTSEMAdjointTape{T}, ws, pars,
-    record::CTSEMPredictRecord{T}, Δt, n::Int) where {T}
+    record::CTSEMPredictRecord{T}, Δt, n::Int, lin=nothing) where {T}
     dyn = ws.diffusion_state_indices
     k = length(dyn)
     index = (tape.npredicts += 1)
@@ -1165,6 +1185,8 @@ function _record_predict!(tape::CTSEMAdjointTape{T}, ws, pars,
     icpt.intercept && _series_chain_store!(record.icpt_chain, icpt, naff)
     _ekf_gaussian_call(ws, _hybrid_record_Xinc!, _ctsem_noop, record, ws.hyb, n)
     record.moment = ws.moment_now[]
+    record.mid = lin !== nothing
+    lin === nothing || _tape_fill!(record.lin, lin)
     _tape_push!(tape, :predict, index)
     return nothing
 end
@@ -1476,7 +1498,9 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         end
     end
 
-    # --- affine[i] = CINT[i] + Σⱼ (DRIFT[i,j] - JAx[i,j]) x[j]
+    # --- affine[i] = CINT[i] + Σⱼ (DRIFT[i,j] - JAx[i,j]) x[j], `x` the
+    # state the model was taken about: the state in, or a midpoint step's
+    # midpoint mean (`record.mid`), whose cotangent is kept apart.
     # The cotangent's views bound once, outside the loops that index them.
     θ̄CINT = θ̄ca.CINT
     θ̄DRIFT = θ̄ca.DRIFT
@@ -1484,11 +1508,12 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     @inbounds for i in 1:naff
         θ̄CINT[i] += affine_bar[i]
     end
-    @inbounds for j in 1:n, i in 1:naff
-        contribution = affine_bar[i] * x[j]
-        θ̄DRIFT[i, j] += contribution
-        JAx_bar[i, j] -= contribution
-        x̄_new[j] += (record.DRIFT[i, j] - JAx[i, j]) * affine_bar[i]
+    if record.mid
+        _affine_offset_pullback!(θ̄DRIFT, JAx_bar, fill!(aws.moment.linbar, zero(T)),
+            affine_bar, record.lin, record.DRIFT, JAx, n, naff)
+    else
+        _affine_offset_pullback!(θ̄DRIFT, JAx_bar, x̄_new, affine_bar, x, record.DRIFT,
+            JAx, n, naff)
     end
     # The affine offset also carried a moment-matched substep's mean
     # correction, whose cotangent is the offset's (`_reverse_moment!`).
@@ -1526,8 +1551,48 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     end
     _defer_diffusion!(aws, record.DIFFUSION, Qc_bar, θ̄ca, n)
 
+    if record.mid
+        # A midpoint step's second stage (`_ekf_midpoint_substep!`): what
+        # reached the start moments directly waits for the step's `:midpoint`
+        # entry, and the walk goes on with the midpoint moments' cotangents,
+        # the mean's from the affine model and the covariance's none yet --
+        # the second stage's cubature and group add theirs, and the first
+        # stage's prediction carries them to the start.
+        copyto!(aws.moment.midx, x̄_new)
+        copyto!(aws.moment.midP, P̄_new)
+        copyto!(x̄, aws.moment.linbar)
+        fill!(P̄, zero(T))
+        return nothing
+    end
     copyto!(x̄, x̄_new)
     copyto!(P̄, P̄_new)
+    return nothing
+end
+
+"""
+`affine[i] = CINT[i] + sum_j (DRIFT[i,j] - JAx[i,j]) x[j]` reversed into the
+DRIFT and JAx cotangents and `x`'s, `xbar`, given the offset's, `abar`.
+"""
+@inline function _affine_offset_pullback!(θ̄DRIFT, JAx_bar, xbar, abar, x, DRIFT, JAx,
+    n::Int, naff::Int)
+    @inbounds for j in 1:n, i in 1:naff
+        contribution = abar[i] * x[j]
+        θ̄DRIFT[i, j] += contribution
+        JAx_bar[i, j] -= contribution
+        xbar[j] += (DRIFT[i, j] - JAx[i, j]) * abar[i]
+    end
+    return nothing
+end
+
+"""The start of a midpoint step: add back what its second stage set aside."""
+function _reverse_midpoint!(x̄::Vector{T}, P̄::Matrix{T}, aws) where {T}
+    ms = aws.moment
+    @inbounds for i in eachindex(x̄)
+        x̄[i] += ms.midx[i]
+    end
+    @inbounds for j in axes(P̄, 2), i in axes(P̄, 1)
+        P̄[i, j] += ms.midP[i, j]
+    end
     return nothing
 end
 
@@ -2612,6 +2677,8 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
         elseif kind === :moment
             # Between its substep's prediction and the group at the mean.
             _reverse_moment!(x̄, P̄, θ̄, θ̄ca, tape.moments[index], tape, sp, aws, n, m)
+        elseif kind === :midpoint
+            _reverse_midpoint!(x̄, P̄, aws)
         elseif kind === :group
             # Only a group that writes a JAx cell can consume a queued Fréchet
             # contribution (its reverse zeroes that cell's cotangent).
