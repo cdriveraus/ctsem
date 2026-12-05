@@ -84,10 +84,25 @@ test_that("on Gaussian units the variational fit is Laplace's", {
   lf <- .vf_fit("linear", "laplace")
   expect_identical(vf$args$resolved$intoverpop, "variational")
   expect_identical(vf$estimate$loglik_method, "variational")
-  expect_equal(vf$estimate$raw, lf$estimate$raw, tolerance = 1e-3)
+  # One function: value, gradient and curvature at the point each fit
+  # reached, and away from both.
+  for (at in list(lf$estimate$raw, vf$estimate$raw, lf$estimate$raw + 0.1)) {
+    v <- ctsem:::.ctJuliaEvaluate(vf, pars = at, cores = 2)
+    l <- ctsem:::.ctJuliaEvaluate(lf, pars = at, cores = 2)
+    expect_equal(v$value, l$value, tolerance = 1e-10)
+    expect_equal(v$gradient, l$gradient, tolerance = 1e-8)
+    expect_equal(ctsem:::.ctBackendHessianColumns(vf$model_spec, at, seq_along(at)),
+      ctsem:::.ctBackendHessianColumns(lf$model_spec, at, seq_along(at)),
+      tolerance = 1e-6)
+  }
+  # The fits are two optimisations of it, each stopped within the
+  # certification's gap of the maximum, so they meet to a small fraction of a
+  # standard error rather than to the digit: one parameter here is barely
+  # held by the data (raw se 14 to 22), the fits stopped 0.16 raw apart
+  # along it, 3.7e-5 nats apart, and its curvature changes within that.
+  expect_lt(max(abs(vf$estimate$raw - lf$estimate$raw) / lf$estimate$se), 0.05)
   expect_equal(vf$estimate$loglik, lf$estimate$loglik, tolerance = 1e-3)
   expect_equal(vf$estimate$loglik_lowerbound, vf$estimate$loglik, tolerance = 1e-3)
-  expect_equal(vf$estimate$se, lf$estimate$se, tolerance = 0.02)
 })
 
 test_that("on a nonlinear model the bound lies below the reported log likelihood", {
