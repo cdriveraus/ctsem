@@ -1662,17 +1662,29 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 
 # stationary = TRUE starts the latent processes from the distribution DRIFT,
 # CINT and DIFFUSION settle into, which exists only while those are the
-# subject's constants. A cell of theirs over the latent processes that reads a
-# state or a time dependent predictor -- directly, or through a PARS or other
-# cell that does -- describes a different system at every state and row. The
-# engine evaluates the stationary moments once, at the first row and a
-# placeholder state (`_ctsem_stationary!`), so such a model would start from
-# the distribution of a system it is not; refused here, by cell. A state past
+# subject's constants. A DRIFT or CINT cell over the latent processes that
+# reads a state, or any of the three that reads a time dependent predictor --
+# directly, or through a PARS or other cell that does -- describes a different
+# system at every state and row, so such a model would start from the
+# distribution of a system it is not; refused here, by cell. A state past
 # `nlatent` is a random effect the augmented route carries as a state, and
 # 'laplace' is the route that keeps it fixed for each subject. `rows` are the
 # latents whose moments are needed: all of them, or for single stationary
 # elements the closure of the marked ones.
-.ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent)) {
+#
+# A DIFFUSION cell that reads a latent state is taken at the start mean, as
+# the filter takes it at the predicted mean on every later row, and the
+# stationary covariance is solved with the noise there. The engine evaluates
+# the predict group at T0MEANS as the subject has it before the stationary
+# step, which is the start for every latent whose mean is as written. Where
+# such a cell reads a latent whose start mean is solved (`means`: every latent
+# under stationary = TRUE, the marked ones otherwise), the engine solves the
+# mean first and evaluates the group again there; returned (invisibly) as
+# whether it needs to. A mean conditioned on latents whose start is as written
+# (`given`) reads the stationary covariance, which the noise builds, so noise
+# that reads such a mean is refused.
+.ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent),
+    means = rows, given = integer(0), latentNames = paste0("latent ", seq_len(nlatent))) {
   blank <- function(x) .ctJuliaNoNA(as.character(x), "")
   expression <- paste(blank(table$predicttransform),
     blank(table$updatetransform), blank(table$tdtransform))
@@ -1682,36 +1694,55 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
     if (!length(found)) return(integer(0))
     parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
-    match(vapply(parts, function(p) paste(p[2L], p[3L],
+    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
       if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
+    out[!is.na(out)]
   })
-  states <- lapply(expression, function(e) as.integer(regmatches(e,
-    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))
-  varying <- lengths(states) > 0L | grepl("tdpreds\\s*\\[", expression)
-  carrier <- vapply(states, function(s) any(s > nlatent), logical(1))
+  # The states each cell reads, and whether it reads a time dependent
+  # predictor, directly or through the cells it reads.
+  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
+    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
+  tdpred <- grepl("tdpreds\\s*\\[", expression)
   repeat {
-    through <- function(flag) flag | vapply(reach, function(i)
-      any(flag[i], na.rm = TRUE), logical(1))
-    nextvarying <- through(varying)
-    nextcarrier <- through(carrier)
-    if (identical(nextvarying, varying) && identical(nextcarrier, carrier)) break
-    varying <- nextvarying
-    carrier <- nextcarrier
+    nextreads <- lapply(seq_along(reads), function(k)
+      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
+    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
+    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
+    reads <- nextreads
+    tdpred <- nexttdpred
   }
+  carrier <- vapply(reads, function(s) any(s > nlatent), logical(1))
+  statedep <- lengths(reads) > 0L
+  diffusion <- table$matrix %in% "DIFFUSION"
   dynamics <- table$matrix %in% c("DRIFT", "CINT", "DIFFUSION") &
     table$row %in% rows & (table$matrix %in% "CINT" | table$col <= nlatent)
-  bad <- which(dynamics & varying)
-  if (!length(bad)) return(invisible(TRUE))
-  cells <- paste(paste0(table$matrix[bad], "[", table$row[bad], ",",
-    table$col[bad], "]"), collapse = ", ")
-  if (any(carrier[bad])) stop("Stationary initial conditions need DRIFT, CINT ",
-    "and DIFFUSION fixed within each subject, and intoverpop = 'augmented' ",
-    "carries the individual variation in ", cells, " as a state. Use ",
-    "intoverpop = 'laplace'.", call. = FALSE)
-  stop("Stationary initial conditions need DRIFT, CINT and DIFFUSION fixed ",
-    "within each subject, and ", cells, " depend on the latent states or on time ",
-    "dependent predictors, so there is no one stationary distribution. ",
-    "Estimate T0MEANS and T0VAR instead.", call. = FALSE)
+  bad <- which(dynamics & (tdpred | carrier | (statedep & !diffusion)))
+  if (length(bad)) {
+    cells <- paste(paste0(table$matrix[bad], "[", table$row[bad], ",",
+      table$col[bad], "]"), collapse = ", ")
+    if (any(carrier[bad])) stop("Stationary initial conditions need DRIFT, CINT ",
+      "and DIFFUSION fixed within each subject, and intoverpop = 'augmented' ",
+      "carries the individual variation in ", cells, " as a state. Use ",
+      "intoverpop = 'laplace'.", call. = FALSE)
+    stop("Stationary initial conditions need DRIFT and CINT that do not depend on ",
+      "the latent states, and DRIFT, CINT and DIFFUSION that do not depend on time ",
+      "dependent predictors. ", cells, " depend on the latent states or on time ",
+      "dependent predictors, so there is no one stationary distribution. ",
+      "Estimate T0MEANS and T0VAR instead.", call. = FALSE)
+  }
+  noise <- which(dynamics & diffusion & statedep)
+  solved <- intersect(unique(unlist(reads[noise])), means)
+  if (length(solved) && length(given)) {
+    reading <- noise[vapply(noise, function(k) any(reads[[k]] %in% solved), logical(1))]
+    stop("The 'stationary' T0MEANS of ", paste(latentNames[solved], collapse = ", "),
+      " are conditioned on the start of ", paste(latentNames[given], collapse = ", "),
+      " through the stationary covariance, which ", paste0(table$matrix[reading], "[",
+        table$row[reading], ",", table$col[reading], "]", collapse = ", "),
+      " builds from the state of ", paste(latentNames[solved], collapse = ", "),
+      ". Give their T0MEANS as values or parameters, or name the T0MEANS of ",
+      paste(latentNames[given], collapse = ", "), " 'stationary' too.", call. = FALSE)
+  }
+  invisible(length(solved) > 0L)
 }
 
 .ctJuliaCanonicalModel <- function(model) {
@@ -4728,11 +4759,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_effects <- .ctJuliaTIEffects(parameter_table, model)
   }
   ti_fixed <- .ctJuliaTIFixed(parameter_table, model)
+  # Whether the start's noise reads a latent whose start mean is solved, so
+  # the engine evaluates it again at that mean (`.ctJuliaStationaryCheck()`).
+  stationary_reevaluate <- FALSE
   if (isTRUE(as.logical(model$stationary))) {
-    .ctJuliaStationaryCheck(parameter_table, augmented$nlatent)
+    stationary_reevaluate <- .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
+      latentNames = model$latentNames)
   } else if (!is.null(model$t0stationary)) {
-    .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
-      union(which(model$t0stationary$closure), which(as.logical(model$t0stationary$drivers))))
+    t0s <- model$t0stationary
+    stationary_reevaluate <- .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
+      union(which(t0s$closure), which(as.logical(t0s$drivers))),
+      means = which(as.logical(t0s$means)), given = which(as.logical(t0s$given_mean)),
+      latentNames = model$latentNames)
   }
   # `laplace$npar` already counts every level's scales and correlations. Taking
   # the maximum over the *level-one* index vectors instead sized the raw vector
@@ -4846,6 +4884,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # fit rebuilt from a saved object filters the way it was estimated; NULL on
     # a model saved before the option worked, which is FALSE.
     stationary = isTRUE(as.logical(model$stationary)),
+    # Whether the start's noise reads a latent whose start mean is solved
+    # (`.ctJuliaStationaryCheck()`).
+    stationary_reevaluate = isTRUE(stationary_reevaluate),
     # Single initial conditions at their stationary values: per latent, its
     # T0MEANS mark, its T0VAR block and whether its moments are needed
     # (`.ctStationaryElements`). NULL when the model names none.
@@ -5098,6 +5139,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # Sent only when set, so every other model hashes and builds exactly as it
   # did.
   if (isTRUE(spec$stationary)) arguments$stationary <- TRUE
+  if (isTRUE(spec$stationary_reevaluate)) arguments$stationary_reevaluate <- TRUE
   if (!is.null(spec$t0stationary)) {
     arguments$stationary_mean <- V(as.integer(spec$t0stationary$means))
     arguments$stationary_block <- V(as.integer(spec$t0stationary$block))

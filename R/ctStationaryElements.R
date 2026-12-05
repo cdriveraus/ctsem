@@ -263,8 +263,9 @@
 # logical per latent: the latents `start` names -- by default those a T0MEANS
 # or T0VAR cell named 'stationary' belongs to -- and every latent that drives
 # them through DRIFT, a cell that is free or fixed away from zero. Their
-# DRIFT, CINT and DIFFUSION have to be fixed within each subject, so what
-# extends a model's dynamics (the score tests' terms) leaves them out.
+# DRIFT and CINT have to be fixed within each subject, so what extends a
+# model's drift (the score tests' terms) leaves them out; their DIFFUSION may
+# read the state (`.ctStationaryUnreadable()`).
 .ctStationaryClosure <- function(ctm, start = NULL) {
   p <- ctm$pars
   nl <- ctm$n.latent
@@ -285,4 +286,19 @@
     closure <- grown
   }
   closure
+}
+
+# The latents whose state the noise of a 'stationary' start's closure cannot
+# read, one logical per latent: those whose start mean the start solves by
+# conditioning on another latent's start as written, which takes the
+# stationary covariance the noise builds (`.ctJuliaStationaryCheck()`). The
+# noise of those latents may read any other state, at the start mean.
+.ctStationaryUnreadable <- function(ctm) {
+  out <- logical(ctm$n.latent)
+  p <- ctm$pars
+  if (!any(!is.na(p$param) & p$param == 'stationary')) return(out)
+  t0s <- .ctStationaryElements(ctm)$t0stationary
+  if (is.null(t0s) || !any(t0s$given_mean)) return(out)
+  out[t0s$means] <- TRUE
+  out
 }

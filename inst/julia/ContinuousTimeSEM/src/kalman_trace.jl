@@ -79,6 +79,11 @@ mutable struct CTSEMKalmanTrace{T}
     subject::Vector{Int}
     subject_params::Vector{Vector{T}}
     subject_t0::Vector{Vector{T}}
+    # A stationary start's cells as the filter's start wrote them
+    # (`_record_stationary!`), which its covariance is built from: a DIFFUSION
+    # cell that reads a state at the start mean, not at the smoothed state the
+    # subject's other matrices are evaluated at. Empty without one.
+    subject_start::Vector{Vector{T}}
     # Scratch for re-evaluating the measurement model at the updated state
     # without leaking anything back into the filter.
     param_snapshot::Vector{T}
@@ -113,6 +118,7 @@ function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
         zeros(T, nrows), [Matrix{T}(I, nlatent, nlatent) for _ in 1:nrows],
         [zeros(T, nmanifest, nlatent) for _ in 1:nrows], zeros(Int, nrows),
         [zeros(T, nall) for _ in 1:nsubjects], [zeros(T, nlatent) for _ in 1:nsubjects],
+        [T[] for _ in 1:nsubjects],
         zeros(T, nall), zeros(T, nmanifest, nmanifest), 0, 0,
         false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest),
         false, zeros(T, 0, 0, 0), zeros(T, 0, 0, 0),
@@ -151,8 +157,17 @@ end
 @inline _record_update!(::CTSEMKalmanTrace, args...) = nothing
 @inline _begin_predict!(::CTSEMKalmanTrace, args...) = nothing
 @inline _record_predict!(::CTSEMKalmanTrace, args...) = nothing
-@inline _record_stationary!(::CTSEMKalmanTrace, args...) = nothing
-@inline _record_stationary_elements!(::CTSEMKalmanTrace, args...) = nothing
+# A stationary start keeps its cells, once it has its covariance.
+function _record_stationary!(trace::CTSEMKalmanTrace, ws, pars, meanonly::Bool=false)
+    (meanonly || !(1 <= trace.current_subject <= length(trace.subject_start))) &&
+        return nothing
+    kept = trace.subject_start[trace.current_subject]
+    resize!(kept, length(getdata(pars)))
+    copyto!(kept, getdata(pars))
+    return nothing
+end
+@inline _record_stationary_elements!(trace::CTSEMKalmanTrace, ws, pars,
+    meanonly::Bool=false) = _record_stationary!(trace, ws, pars, meanonly)
 
 ################################################################################
 # Response-scale reporting for non-Gaussian manifest variables
@@ -893,7 +908,9 @@ function _ctsem_subject_matrices(objective::CTSEMObjective, trace::CTSEMKalmanTr
         @inbounds for k in 1:trace.nlatent
             pars.T0MEANS[k, 1] = trace.subject_t0[i][k]
         end
-        _ctsem_pack_matrices!(view(out, :, i), pars, sp, layout)
+        start = isempty(trace.subject_start[i]) ? nothing :
+            CTSEMPars(trace.subject_start[i], sp.parameter_axis)
+        _ctsem_pack_matrices!(view(out, :, i), pars, sp, layout, nothing, start)
     end
     return out
 end
