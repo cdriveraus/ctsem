@@ -6088,7 +6088,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   summary <- list(intervals = as.integer(chosen$intervals), refined = as.integer(chosen$refined),
     max_substeps = as.integer(chosen$max_substeps), total = as.integer(chosen$total),
     passes = as.integer(chosen$passes), finite = isTRUE(chosen$finite),
-    tol = as.numeric(spec$substeps$tol), refit = FALSE)
+    tol = as.numeric(spec$substeps$tol), refit = FALSE,
+    stopped = as.integer(.ctJuliaOr(chosen$stopped, 0L)),
+    subjects = as.integer(.ctJuliaOr(chosen$subjects, NA_integer_)))
   # The refinement level's floor of substeps on every interval
   # (`.ctSubstepLevel()`); a subject's first row has no interval.
   floor <- as.integer(.ctJuliaOr(spec$substeps$uniform, 1L))
@@ -6150,27 +6152,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # to), so that the moves read between stages are the meshes' and not where
 # the optimiser stopped.
 .ctSubstepRoughGap <- 0.005
-
-# `expr` evaluated with the engine's prediction substeps the single step
-# (`ctsem_set_midpoint!(false)`), and the setting put back after, for the
-# prior warm-up, a device for a start. Where a JAx cell reads the state the
-# fit takes the midpoint step, which follows moments that blow up within an
-# interval: the cubic drift's default start, its cubic slightly positive and
-# its diffusion sd 7, has a variance equation that blows up in under an
-# interval. On the midpoint step the warm-up stepped to that edge (gradient
-# 1e40), and from 4 of 6 seeds the fit ended up to 6,000 nats short or could
-# not start; on the single step, whose Jacobian is frozen where each step
-# starts, all 8 seeds reached the optimum
-# (scripts/substep2-2026-12/start_seeds*.R). Only where a JAx cell reads the
-# state, which takes no call to the engine, so other models pay nothing.
-.ctJuliaSingleStep <- function(spec, expr) {
-  if (!.ctJuliaDynamicsNonlinear(spec$parameter_table)) return(expr)
-  .ctJuliaModule(spec$project)
-  if (!isTRUE(.ctJuliaCall("ContinuousTimeSEM.ctsem_midpoint"))) return(expr)
-  .ctJuliaCall("ContinuousTimeSEM.ctsem_set_midpoint!", FALSE)
-  on.exit(.ctJuliaCall("ContinuousTimeSEM.ctsem_set_midpoint!", TRUE, .defer = TRUE))
-  expr
-}
 
 # How far a stage on a finer mesh moved the estimates, from `from` to `to`:
 # each parameter's move over its standard error on `hessian`'s trusted
@@ -7880,9 +7861,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       # `fit$optim$trace` and `fit$optim$iterations`, both of which describe the
       # fit alone. Reported as test-julia-trace.R expecting 8 and seeing 10,
       # which is exactly `warmiter`.
-      #
-      # And on the single prediction step (`.ctJuliaSingleStep()`).
-      warmed <- try(.ctJuliaSingleStep(spec, .ctJuliaOptimise(spec,  start,
+      warmed <- try(.ctJuliaOptimise(spec,  start,
         # No overshoot probe either, and for the same reason as the callback:
         # this stage is a starting-value device and its convergence verdict is
         # discarded -- only `minimizer` is read. The probe costs up to
@@ -7916,7 +7895,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         callback = NULL, progress_label = "prior warm-up",
         # A stage with a budget: its counter keeps the cap as denominator, and
         # no sgd or SAEM phase runs in it.
-        progress_budget = TRUE)), silent = TRUE)
+        progress_budget = TRUE), silent = TRUE)
       # A warm start is only a starting value: if it produced numbers the fit
       # can use, use them, and otherwise start where we would have anyway.
       if (inherits(warmed, "try-error")) {
@@ -7954,6 +7933,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (!is.null(model_spec$substeps)) {
     substeps <- remesh(start[seq_len(npar)])
     if (!is.null(jointobjective)) start <- c(start[seq_len(npar)], numeric(nstate))
+    # Subjects whose finer substeps the filter could not evaluate here: the
+    # moments blow up within an interval near the starting values, which a
+    # model parameterised so that raw values near zero are workable does not
+    # do (a cubic drift whose coefficient was free in sign failed from 4 of 6
+    # starts, review/SUBSTEP-midpoint-step-2026-12-04.md).
+    if (isTRUE(substeps$stopped > 0L)) warning("At the starting values, finer ",
+      "integration steps could not be evaluated for ", substeps$stopped, " of ",
+      substeps$subjects, " subjects: the dynamics may be explosive there. ",
+      "Parameterise the model so that raw parameter values near zero give ",
+      "stable dynamics, or supply inits.", call. = FALSE)
   }
   # The iterated measurement update's steps a row, chosen as the mesh is: at
   # the start, again at the optimum, one refit if they moved
