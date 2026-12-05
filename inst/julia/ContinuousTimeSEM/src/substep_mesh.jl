@@ -357,6 +357,8 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
     used = 0
     restarted = false
     pass = 0
+    # The last mesh whose filter was finite here.
+    finite_mesh = Int[]
     while pass < passes
         pass += 1
         fill!(rec.indicator, 0.0)
@@ -364,6 +366,18 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
             sub.tdpreds, tipred_vec, sub.subject, mesh, nothing, nothing, rec, sub.relin)
         used = pass
         if !isfinite(ll)
+            # Finite on a coarser mesh and not on this one: where the moments
+            # blow up within an interval, finer steps follow them to it, as the
+            # midpoint step does sooner than the single one. The refinement
+            # stops at the coarser mesh, and the levels choose the mesh again
+            # where the fit goes (`.ctJuliaOptimiseFit()`). At a fit's start
+            # near such a point, giving the mesh up instead left the fit on
+            # one step an interval, from which a cubic drift's fit stopped
+            # 5,800 nats short.
+            if !isempty(finite_mesh)
+                copyto!(mesh, finite_mesh)
+                return (mesh, true, used)
+            end
             # Not finite at this mesh. Once, restart from the mesh the caller
             # was already using; a second failure is reported as such.
             (restarted || fallback === nothing) && return (mesh, false, used)
@@ -375,6 +389,7 @@ function _ctsem_subject_mesh(sub, x::Vector{Float64}, tol::Float64, cap::Int, pa
             pass = 0
             continue
         end
+        finite_mesh = copy(mesh)
         changed = false
         power = _ctsem_indicator_power(ws)
         @inbounds for t in 2:nrows

@@ -16,6 +16,10 @@
 #
 # A compiled program is cached by its text, so data sets that share a model
 # share its compile.
+#
+# Every test here puts julia on stan's filter (`local_julia_ekf()`): a random
+# drift carried as a state makes the drift's Jacobian read the state, where
+# julia takes the midpoint step and stan the single one.
 .parity_stan_cache <- new.env(parent = emptyenv())
 
 # Tiered, because the tiers differ by orders of magnitude in cost. A model with
@@ -45,6 +49,7 @@
 test_that("Stan and Julia agree for a linear likelihood", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   model <- ctModel(type = "ct", LAMBDA = diag(1), DRIFT = matrix("drift", 1, 1),
     DIFFUSION = matrix(.2, 1, 1), MANIFESTVAR = matrix(.1, 1, 1),
@@ -66,6 +71,7 @@ test_that("Stan and Julia agree for a linear likelihood", {
 test_that("Stan refreshes the discrete diffusion when only DIFFUSION differs between subjects", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # A shared DRIFT and a DIFFUSION with a TI effect, at equal intervals: a
   # subject's first interval equals the previous subject's last, so only the
@@ -106,6 +112,7 @@ test_that("Stan refreshes the discrete diffusion when only DIFFUSION differs bet
 test_that("Stan and Julia agree for a discrete-time model with augmented random effects", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # Every other test in this file is `type = "ct"`, and that is how a
   # discrete-time defect survived: the engine's one-step form
@@ -170,6 +177,7 @@ test_that("Stan and Julia agree for a discrete-time model with augmented random 
 test_that("Stan and Julia agree for a latent with no diffusion of its own", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # Two sub-blocks of the state appear in the continuous form and conflating
   # them was a bug:
@@ -248,6 +256,7 @@ test_that("Stan and Julia agree for a latent with no diffusion of its own", {
 test_that("Stan and Julia agree for a row with partial (not total) missingness", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # This exercises _ekf_update_observed!()'s partial-observation branch (some,
   # but not all, manifest variables observed in a row) -- the branch that
@@ -286,6 +295,7 @@ test_that("Stan and Julia agree for a row with partial (not total) missingness",
 test_that("Stan and Julia agree where cells read the state and predictors", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # The one model here that needs a stan program of its own, so it carries
   # everything that needs one: a random effect reached through PARS and
@@ -321,10 +331,10 @@ test_that("Stan and Julia agree where cells read the state and predictors", {
   zero_predictors$group <- 0
   raw <- c(-1, .1, -1, .1, .2, -.4, .05)
 
-  # Julia on stan's route and filter: the effect is a state rather than a
-  # Laplace coordinate, and the dynamics and measurement are linearised at
-  # the mean rather than predicted by moments and iterated to the mode.
-  local_julia_ekf()
+  # Julia on stan's route and filter (`local_julia_ekf()`, above): the effect
+  # is a state rather than a Laplace coordinate, and the dynamics and
+  # measurement are linearised at the mean rather than predicted by moments
+  # and iterated to the mode.
   compare <- function(d) {
     stan_spec <- suppressMessages(ctFit(d, model, backend = "stan", fit = FALSE,
       priors = FALSE, nlcontrol = list(maxtimestep = .25)))
@@ -348,6 +358,7 @@ test_that("Stan and Julia agree where cells read the state and predictors", {
 test_that("Stan and Julia agree for a T0MEANS-indvarying population SD with non-unit meanscale", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # Stan builds the population covariance in raw-parameter units, then
   # explicitly rescales each indvarying T0MEANS row/column by that parameter's
@@ -386,6 +397,7 @@ test_that("Stan and Julia agree for a T0MEANS-indvarying population SD with non-
 test_that("Stan and Julia agree for a moderate-dimensional model mixing both kinds of random effect", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # Distilled from ctsemTutorial.qmd's individual-differences example, which
   # originally crashed Julia outright with a LAPACKException from the
@@ -437,6 +449,7 @@ test_that("Stan and Julia agree for a moderate-dimensional model mixing both kin
 test_that("Stan and Julia agree for 3 original (not just augmented) latents", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # The "moderate-dimensional" test above has 5 *augmented* states but only
   # 2 *original* latents -- this checks the core EKF math (matrix-exponential
@@ -566,6 +579,7 @@ test_that("Stan and Julia agree for 3 original (not just augmented) latents", {
 test_that("Stan and Julia's actual optimizers converge to the same fit for TD/TI + individual differences", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # Every other test here checks log_prob/gradient agreement at one fixed
   # raw-parameter point -- necessary but not sufficient: the T0-SD meanscale
@@ -598,6 +612,7 @@ test_that("Stan and Julia's actual optimizers converge to the same fit for TD/TI
 test_that("Julia's adjoint gradient matches its forward gradient and Stan", {
   skip_without_julia()
   skip_if_not_installed("rstan")
+  local_julia_ekf()
 
   # The Julia-side suite already checks the adjoint against ForwardDiff and
   # finite differences across every model shape
