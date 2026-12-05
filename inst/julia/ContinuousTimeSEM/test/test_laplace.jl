@@ -507,6 +507,9 @@ end
     # stepped point and the node's own point carry the node's value. Each unit
     # takes its best maximum alone: at points like this the mode sum's shares
     # between maxima carry most of the gradient, and they are tested elsewhere.
+    # The fixture's drift reads the state, and the point was chosen on the
+    # single prediction step (`ctsem_set_midpoint!(false)`); under the midpoint
+    # step no node there loses inside the blend.
     lo, hi = 1.0, 1.2
     point = [1.0, -3.0, -1.0, 0.05, -0.5, 2.0, 0.0]
     make = function ()
@@ -515,6 +518,7 @@ end
         return laplace
     end
     modesum = ctsem_set_mode_sum!(false)
+    C.ctsem_set_midpoint!(false)
     try
     laplace = make()
     seeded = ctsem_laplace_evaluate(laplace, point; gradient=true)
@@ -588,6 +592,7 @@ end
     end
     finally
         ctsem_set_mode_sum!(modesum)
+        C.ctsem_set_midpoint!(true)
     end
 end
 
