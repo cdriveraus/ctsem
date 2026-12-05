@@ -173,13 +173,15 @@ test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
   # a prediction over a time grid rebuilds from, as in the prepared data.
   expect_true(anyNA(ctsemtestdat[, "TD1"]))
   expect_false(anyNA(sampled$data$TD1))
-  # Sampling keeps the priors it is given, the default included -- it is not
-  # switched to TRUE -- and a scope that leaves parameters flat warns before
-  # the run. priors = TRUE is the way out, and says nothing.
-  expect_identical(sampled$args$resolved$priors, FALSE)
+  # The default prior, 'auto', is on every parameter when sampling and on none
+  # when optimising. Sampling keeps a prior asked for by name, and a scope
+  # that leaves parameters flat warns before the run.
+  expect_identical(sampled$args$resolved$priors, TRUE)
   expect_identical(prep()$args$resolved$priors, FALSE)
+  expect_no_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
+    fit = FALSE, optimize = FALSE)), message = "without a prior|priors=FALSE")
   expect_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE)), "Sampling with priors=FALSE")
+    fit = FALSE, optimize = FALSE, priors = FALSE)), "Sampling with priors=FALSE")
   expect_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
     fit = FALSE, optimize = FALSE, priors = "randomCorr")),
     "population sds without a prior")

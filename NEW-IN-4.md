@@ -183,6 +183,8 @@ values, and of persons with chosen values of a time independent predictor, as
 | covariance parameterisation | `'rawcorr'` | matrix logarithm | `model$covmattransform <- 'rawcorr'` |
 | `cores` in `ctFitUncertainty()`, `ctFitCheckCov()`, `ctKalmanArray()` | 1 | `getOption('mc.cores', 2)` | `cores = 1` |
 | `cores` when sampling | one per chain | `getOption('mc.cores', 2)` | `cores = 'maxneeded'` |
+| priors when sampling | none | normal(0,1) on every raw parameter | `priors = FALSE` |
+| integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(nsubsteps = 1)` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |

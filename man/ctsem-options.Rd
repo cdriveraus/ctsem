@@ -44,10 +44,13 @@ engine. See \code{\link{ctJuliaSetup}}.
 \describe{
   \item{\code{ctsem.julia.restart}}{Whether a fit asking for more
     \code{cores} than the running Julia session has threads may restart the
-    session to get them. \code{FALSE} by default, because Julia fixes its
-    number of threads when it starts, and a restart loses the code it has
-    compiled. With \code{FALSE}, such a fit runs with the threads available
-    and says so.}
+    session to get them. Julia fixes its number of threads when it starts,
+    and a restart loses the code it has compiled. Unset, the default, a fit
+    restarts a session that ctsem started at the \code{cores} of an earlier
+    call, unless the fit is run by another ctsem function. \code{TRUE} also
+    restarts a session whose threads were set by
+    \code{ctJuliaSetup(threads = n)} or \code{JULIA_NUM_THREADS}.
+    With \code{FALSE} the fit runs with the threads available and says so.}
 }
 }
 

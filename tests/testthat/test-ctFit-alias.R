@@ -22,6 +22,46 @@ test_that("ctFit accepts model argument and deprecates ctstanmodel", {
     'Use only one')
 })
 
+test_that("arguments the signature no longer lists are still honoured by name", {
+  model <- ctModel(type='ct',
+    n.latent=1, latentNames='eta1',
+    n.manifest=1, manifestNames='Y1',
+    LAMBDA=matrix(1),
+    silent=TRUE)
+  dat <- data.frame(id=1, time=1:2, Y1=c(0, NA))
+  warned <- function(expr) {
+    seen <- character()
+    withCallingHandlers(suppressMessages(expr), warning = function(w) {
+      seen <<- c(seen, conditionMessage(w)); invokeRestart('muffleWarning')
+    })
+    seen
+  }
+  expect_length(intersect(ctsem:::.ctFitOldArgs, names(formals(ctFit))), 0L)
+
+  # nopriors = FALSE is priors = TRUE, with its warning.
+  spec <- NULL
+  seen <- warned(spec <- ctFit(dat, model, fit = FALSE, nopriors = FALSE))
+  expect_true(any(grepl('nopriors argument is deprecated', seen)))
+  expect_identical(spec$args$resolved$priors, TRUE)
+  expect_true(any(grepl('derrind', warned(ctFit(dat, model, fit = FALSE,
+    derrind = 1)))))
+
+  # The old sampling settings take effect, and a replay carries them as
+  # sampleControl rather than as the old spellings.
+  sampled <- NULL
+  warned(sampled <- ctFit(dat, model, fit = FALSE, optimize = FALSE,
+    iter = 400, chains = 3, control = list(maxdepth = 8)))
+  replay <- ctsem:::.ctFitReplayArgs(sampled)
+  expect_false(any(c('iter', 'chains', 'control') %in% names(replay)))
+  expect_equal(replay$sampleControl[c('iter', 'chains', 'maxdepth')],
+    list(iter = 400L, chains = 3L, maxdepth = 8))
+  # A chain count left to the default is not frozen at stan's 2.
+  plain <- NULL
+  warned(plain <- ctFit(dat, model, fit = FALSE, optimize = FALSE, iter = 400))
+  expect_equal(ctsem:::.ctFitReplayArgs(plain)$sampleControl$iter, 400L)
+  expect_null(ctsem:::.ctFitReplayArgs(plain)$sampleControl$chains)
+})
+
 test_that("ctFit stan backend rejects the retired optimcontrol$is flag with a clear error", {
   model <- ctModel(type='ct',
     n.latent=1, latentNames='eta1',

@@ -798,8 +798,9 @@ printSummaryCtStanFitScalar <- function(label,x,width,objective=FALSE){
 }
 
 # Log likelihood and log posterior are identical whenever there are no
-# priors -- true of essentially every default-argument fit, since ctFit()
-# defaults to priors=FALSE. Printing one number twice under two names
+# priors -- true of essentially every optimised fit with default arguments,
+# since ctFit()'s priors='auto' is FALSE when optimising. Printing one number
+# twice under two names
 # invites the reader to look for a difference that is not there, so the
 # print method skips the row; the value itself is always returned by
 # summary(). Shared by both summary.ctStanFit() and .ctBackendSummary(),

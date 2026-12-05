@@ -166,6 +166,18 @@ test_that("a julia fit without the model it was built from says how to refit", {
   model
 }
 
+# The same with a drift whose slope moves with the state, so that the
+# automatic substeps refine some intervals and the spec carries a mesh, one
+# count per row. A linear model keeps the maxtimestep rule.
+.update_nonlinear_model <- function() {
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+    PARS = matrix("drift"), DRIFT = matrix("PARS[1,1] * (1 + 0.5 * eta1)"))))
+  model$pars$indvarying <- FALSE
+  model$pars$indvarying[match(TRUE, model$pars$matrix == "MANIFESTMEANS")] <- TRUE
+  model
+}
+
 # Built once and reused. `optimised` takes every default but the prior, which
 # is `'randomCorr'`: the scope a replay can mistake for `priors = TRUE`, since
 # the logical it is reduced to reads TRUE. `meshed` chooses its substeps per
@@ -182,8 +194,8 @@ test_that("a julia fit without the model it was built from says how to refit", {
     sampled <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
       intoverpop = "laplace", optimize = FALSE,
       sampleControl = list(chains = 1, warmup = 25, draws = 25)))
-    meshed <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
-      nlcontrol = list(nsubsteps = "auto"),
+    meshed <- .quietly(ctFit(data, .update_nonlinear_model(), backend = "julia",
+      cores = 1,
       optimcontrol = list(finishsamples = 20)))
     cached <<- list(optimised = optimised, sampled = sampled, meshed = meshed)
     cached
@@ -193,8 +205,11 @@ test_that("a julia fit without the model it was built from says how to refit", {
 test_that("a julia fit carries the model it was given", {
   skip_without_julia()
   fits <- .update_fits()
-  for (fit in fits) {
-    expect_identical(ctsem:::.ctFitBaseModel(fit), .update_model())
+  given <- list(optimised = .update_model(), sampled = .update_model(),
+    meshed = .update_nonlinear_model())
+  for (name in names(fits)) {
+    fit <- fits[[name]]
+    expect_identical(ctsem:::.ctFitBaseModel(fit), given[[name]])
     # And every reader of the model the fit runs still gets that one. Stored
     # as `$ctstanmodelbase`, the stan fit's name, it was what `fit$ctstanmodel`
     # returned on a julia fit -- `$` matches a unique prefix -- and
