@@ -132,7 +132,11 @@ test_that("tracing does not change the filter", {
 # The stan and julia fits the two whole-R-path comparisons below share. Both
 # compare the filters with the julia fit placed at stan's estimate, so where
 # either optimiser stopped does not enter; they were fitted twice, identically,
-# and are fitted once now (`fit_cached()`, helper-julia.R).
+# and are fitted once now (`fit_cached()`, helper-julia.R). The random drift is
+# an augmented state the drift reads, so julia's filter is made stan's: one
+# step an interval, by the single step (`local_julia_ekf()`, in each test, since
+# each filters again). At stan's estimate subject 1's dynamics are explosive,
+# and there the two steps differ by orders of magnitude.
 .kalman_indvar_fits <- function() fit_cached("kalman_indvar_fits", {
   model <- .kalman_indvar_model()
   data <- .kalman_indvar_data()
@@ -143,7 +147,7 @@ test_that("tracing does not change the filter", {
   # has only the augmented route, while 'auto' takes laplace for this model's
   # DRIFT random effect.
   julia_fit <- suppressMessages(ctFit(data, model, backend = "julia", verbose = 0,
-    intoverpop = "augmented"))
+    intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
   # Compare the filters, not the optimizers: run both at Stan's estimate.
   julia_fit$estimate$raw <- stan_fit$stanfit$rawest
   list(stan = stan_fit, julia = julia_fit)
@@ -158,6 +162,7 @@ test_that("tracing does not change the filter", {
 test_that("ctKalmanArray matches Stan through the whole R path", {
   skip_if_not_installed("rstan")
   skip_without_julia()
+  local_julia_ekf()
   fits <- .kalman_indvar_fits()
   stan_fit <- fits$stan
   julia_fit <- fits$julia
@@ -190,6 +195,7 @@ test_that("ctKalmanArray matches Stan through the whole R path", {
 test_that("ctPredict interpolates a time grid the same way Stan does", {
   skip_if_not_installed("rstan")
   skip_without_julia()
+  local_julia_ekf()
   data <- .kalman_indvar_data()
   fits <- .kalman_indvar_fits()
   stan_fit <- fits$stan

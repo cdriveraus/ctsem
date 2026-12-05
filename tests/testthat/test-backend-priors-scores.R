@@ -99,9 +99,12 @@ test_that("Stan and Julia agree with priors=TRUE, with random effects and a TI p
   data <- .prior_full_data()
 
   # 'augmented' by name: the comparison is with stan's layout, which is the
-  # augmented one, and 'auto' takes laplace for this model's DRIFT effect.
+  # augmented one, and 'auto' takes laplace for this model's DRIFT effect. The
+  # drift then reads an augmented state, so julia filters as stan does: one
+  # single step an interval.
+  local_julia_ekf()
   julia_spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
-    priors = TRUE, intoverpop = "augmented"))
+    priors = TRUE, intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
   npar <- max(c(julia_spec$parameter_table$parnumber, julia_spec$ti_effects$coefficient),
     na.rm = TRUE)
   set.seed(8)

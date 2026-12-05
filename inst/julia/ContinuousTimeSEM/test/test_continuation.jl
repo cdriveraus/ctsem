@@ -674,8 +674,12 @@ end
     # target out of reach the errors are those differences; at the target
     # every flagged unit either reads within it, carries a finer rule, or is
     # on draws, and the hybrid's error is no larger. See
-    # `_continuation_refine!`.
+    # `_continuation_refine!`. The fixture's drift reads the state, and the
+    # point was chosen on the single prediction step
+    # (`ctsem_set_midpoint!(false)`).
     C = ContinuousTimeSEM
+    C.ctsem_set_midpoint!(false)
+    try
     laplace, values = _fresh_nonlinear()
     theta = collect(Float64, values)
     coarse = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws_se=1e9)
@@ -707,6 +711,9 @@ end
     end
     @test refined >= 1
     @test f.error <= c.error + 1e-12
+    finally
+        C.ctsem_set_midpoint!(true)
+    end
     # A target only an exact rule reaches, on the three-effect nonlinear
     # fixture, whose product rules differ at every node count. Past nine
     # nodes a unit whose product rules converge -- the last node-step
