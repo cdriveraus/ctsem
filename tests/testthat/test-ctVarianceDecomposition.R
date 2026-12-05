@@ -732,8 +732,14 @@ test_that('the decomposition holds together on any design shape', {
 # The same model and data under both representations, which three tests below
 # compare in three different ways. They were fitted three times, identically,
 # and are fitted once now (`fit_cached()`, helper-julia.R).
+# Both representations fitted to the maximum, not to the certification's gap:
+# at the default gap of 5e-5 nats each fit stops within 0.01 se of it, and
+# their between terms came out 3e-4 to 4e-3 apart by machine. At 5e-9 they
+# agree to under 1e-5.
+.vd_tightgap <- list(gaptol = 5e-9)
 .vd_intoverpop_fits <- function() fit_cached("vd_intoverpop_fits",
-  fit_intoverpop(datalong = datalong, model = estmodel, cores = 1, verbose = 0))
+  fit_intoverpop(datalong = datalong, model = estmodel, cores = 1, verbose = 0,
+    optimcontrol = .vd_tightgap))
 
 test_that('the two representations of individual differences agree', {
   # The test that would have caught the Laplace gap in one line, and the reason
@@ -755,10 +761,10 @@ test_that('the two representations of individual differences agree', {
   expect_gt(min(laplace$between), 0)
   # The same body over the same person structure, so at persons='estimated'
   # -- where neither draws anything -- the components differ only as far as
-  # the two fits' estimates do. Those are separate optimisations, each stopped
-  # by its own rule (the augmented one finishes with Newton steps, the laplace
-  # one does not), and agree to about 5e-6 relative. It was the between term
-  # differing by two thirds that started this, so 1e-4 still says 'the same'.
+  # the two fits' estimates do. Those are separate optimisations, held to the
+  # maximum (`.vd_tightgap`), and agree to about 1e-5 relative. It was the
+  # between term differing by two thirds that started this, so 1e-4 still
+  # says 'the same'.
   for (part in c('between', 'within.deterministic', 'within.stochastic',
     'within.measurement', 'total')) {
     expect_equal(laplace[[part]], augmented[[part]], tolerance = 1e-4,
@@ -781,7 +787,7 @@ test_that('the two representations agree with a TI predictor', {
     MANIFESTMEANS = matrix(0), TIpredNames = 'TI1')
   timodel$pars$indvarying <- timodel$pars$matrix == 'CINT'
   fits <- fit_intoverpop(datalong = tidata, model = timodel, cores = 1,
-    verbose = 0)
+    verbose = 0, optimcontrol = .vd_tightgap)
   expect_length(ctsem:::.ctBackendSpec(fits$laplace)$ti_effects$parameter, 2L)
   augmented <- .vd_modes_only(suppressMessages(
     ctVarianceDecomposition(fits$augmented, persons = 'estimated', nsamples = 0)))
