@@ -550,6 +550,10 @@
       "run it again to start one.", call. = FALSE)
   }
   if (!started) {
+    # Whether ctsem sized this session, which `.ctJuliaUnprovision()` sets once
+    # it has started: only such a session does a fit restart by default
+    # (`.ctBackendRestartByDefault()`).
+    .ct_julia_cache$session_sized <- FALSE
     if (!external) {
       # Sized by the call starting it, whichever entry point that is, over a
       # width ctsem provisioned earlier -- a fit that stopped before its
@@ -678,6 +682,8 @@
   ours <- .ct_julia_cache$threads_from_cores
   if (!is.null(ours) && identical(Sys.getenv("JULIA_NUM_THREADS", unset = ""), ours)) {
     Sys.unsetenv("JULIA_NUM_THREADS")
+    # The running session's width was ctsem's choice, not the caller's.
+    .ct_julia_cache$session_sized <- TRUE
   }
   .ct_julia_cache$threads_from_cores <- NULL
   blas <- .ct_julia_cache$blas_from_cores

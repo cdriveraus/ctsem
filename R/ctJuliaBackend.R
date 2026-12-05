@@ -5889,10 +5889,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # a session starts with" in R/ctJuliaBridge.R), so a later call asking for more
 # finds it short, and it is said.
 #
-# `options(ctsem.julia.restart = TRUE)` opts in to fixing it rather than saying
-# it. Not the default: a restart discards the session's compiled model shapes
-# -- ~5 s to restart, plus ~15 s of respecialisation on the next fit, on a
-# one-latent model, and minutes on a Laplace model with ordinal indicators.
+# A fit restarts the session at its `cores` by default (Charles, 2026-12-04)
+# where ctsem sized the session itself, from an earlier call's `cores`, and
+# the fit is the outermost ctsem call (`.ctBackendRestartByDefault()`). A
+# restart discards the session's compiled model shapes -- ~5 s to restart,
+# plus ~15 s of respecialisation on the next fit, on a one-latent model, and
+# minutes on a Laplace model with ordinal indicators -- once a session, against
+# every later fit running on fewer threads than asked. A session the user
+# sized is left alone, and so is one a fit inside another ctsem function runs
+# in. `options(ctsem.julia.restart = TRUE)` restarts in both cases, and
+# FALSE never.
 #
 # `threads` is a parameter so the gate can be exercised at a count the test
 # machine does not have to be restarted into. `report = FALSE` is `fit = FALSE`:
@@ -5907,7 +5913,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     .ct_julia_cache$build_cores <- cores
   }
   if (is.na(cores) || cores < 2L) return(invisible(NA_integer_))
-  restart <- isTRUE(report) && isTRUE(getOption("ctsem.julia.restart", FALSE))
+  option <- getOption("ctsem.julia.restart", NULL)
+  restart <- isTRUE(report) && (isTRUE(option) ||
+    (is.null(option) && .ctBackendRestartByDefault()))
   if (is.null(threads) && !.ctJuliaSessionRunning()) {
     existing <- Sys.getenv("JULIA_NUM_THREADS", unset = "")
     # A value from ctJuliaSetup(threads=) or from the user's own environment is
@@ -5916,7 +5924,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     ours <- nzchar(existing) &&
       identical(existing, .ct_julia_cache$threads_from_cores)
     if (!nzchar(existing) || ours) return(invisible(.ctJuliaProvision(cores)))
-    if (restart) {
+    if (isTRUE(report) && isTRUE(option)) {
       Sys.setenv(JULIA_NUM_THREADS = as.character(cores))
       .ct_julia_cache$threads_from_cores <- as.character(cores)
       return(invisible(cores))
@@ -5932,7 +5940,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # caller may have set up. The engine environment is ctJuliaSetup()'s own
     # `project`, and .ctJuliaClearSession() forgets it, so it is carried over.
     message("Restarting the Julia session at ", cores, " threads for cores = ",
-      cores, ".")
+      cores, ".", if (is.null(option)) paste0(" options(ctsem.julia.restart = ",
+      "FALSE) keeps a running session."))
     project <- .ct_julia_cache$project
     got <- tryCatch({
       suppressWarnings(ctJuliaSetup(project = project, threads = cores,
@@ -5950,6 +5959,25 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   }
   .ctBackendReportThreads(cores, threads)
   invisible(threads)
+}
+
+# Whether a fit restarts a narrower session by default: ctsem sized the
+# running session from a call's `cores` (`session_sized`, set as it starts,
+# `.ctJuliaUnprovision()`), and the outermost ctsem function on the stack is
+# ctFit itself. A fit inside another one -- ctModelImprove's refits, ctLOO's
+# folds, ctFitUpdate -- runs while that function may hold Julia objects a
+# restart would end. A function of the package is one whose environment is
+# the namespace; a function written in a test file or script is not, though
+# its enclosing environments may lead there.
+.ctBackendRestartByDefault <- function() {
+  if (!isTRUE(.ct_julia_cache$session_sized)) return(FALSE)
+  ns <- topenv(environment(.ctBackendRestartByDefault))
+  for (i in seq_len(sys.nframe() - 1L)) {
+    fn <- sys.function(i)
+    if (is.primitive(fn) || !identical(environment(fn), ns)) next
+    return(identical(fn, get("ctFit", envir = ns)))
+  }
+  FALSE
 }
 
 

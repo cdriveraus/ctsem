@@ -434,6 +434,37 @@ test_that("a one-thread session asked for more cores either gets more or says so
   expect_true(any(grepl("Restarting the Julia session at 2 threads", seen)),
     label = paste(seen, collapse = " | "))
   expect_false(any(grepl("cores = 2 requested", seen)))
+
+  # A session ctsem sized itself, from a call's cores, is restarted by default;
+  # one the caller sized (ctJuliaSetup(threads = 1), above) was not.
+  suppressMessages(suppressWarnings(withr::with_options(list(mc.cores = 1L), {
+    ctJuliaSetup(force = TRUE)
+    ctsem:::.ctJuliaEval("1")
+  })))
+  expect_equal(nthreads(), 1L)
+  expect_true(isTRUE(cache$session_sized))
+  cache$threads_reported <- NULL
+  seen <- withr::with_options(list(ctsem.julia.restart = NULL),
+    messages(onefit()))
+  expect_gte(nthreads(), 2L)
+  expect_true(any(grepl("Restarting the Julia session at 2 threads", seen)),
+    label = paste(seen, collapse = " | "))
+})
+
+test_that("a fit inside another ctsem function does not restart the session by default", {
+  cache <- ctsem:::.ct_julia_cache
+  original <- cache$session_sized
+  on.exit(cache$session_sized <- original, add = TRUE)
+  cache$session_sized <- TRUE
+  # Called directly, or from a function of the package other than ctFit,
+  # there is no ctFit outermost on the stack.
+  expect_false(ctsem:::.ctBackendRestartByDefault())
+  inner <- function() ctsem:::.ctBackendRestartByDefault()
+  environment(inner) <- asNamespace("ctsem")
+  expect_false(inner())
+  # A session the caller sized is never restarted by default.
+  cache$session_sized <- FALSE
+  expect_false(ctsem:::.ctBackendRestartByDefault())
 })
 
 test_that("a control name the sampler does not read is refused, not ignored", {

@@ -373,7 +373,8 @@ print.ctPower <- function(x, digits = 3, ...) {
   if (!is.list(fitArgs) || !length(fitArgs) || is.null(names(fitArgs)) ||
       any(!nzchar(names(fitArgs))) || anyDuplicated(names(fitArgs)) ||
       !all(vapply(fitArgs, is.list, logical(1L))) ||
-      any(names(fitArgs) %in% setdiff(names(formals(ctFit)), "fit"))) {
+      any(names(fitArgs) %in% c(setdiff(names(formals(ctFit)), "fit"),
+        .ctFitOldArgs))) {
     stop(example, call. = FALSE)
   }
   out <- lapply(names(fitArgs), function(a) {

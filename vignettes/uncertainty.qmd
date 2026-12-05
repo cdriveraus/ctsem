@@ -403,10 +403,11 @@ rbind(short = c(max_rhat = max(re_quick$sample$rhat), min_ess = min(re_quick$sam
 ## With and without priors
 
 `priors = TRUE` adds ctsem's priors on the raw parameters to the objective,
-and `priors = FALSE`, the default for `ctFit()`, leaves them out.
-(`'randomCorr'` puts a prior on random effect correlations only, so for a
-model with no random effects, like this one, it is the same as `FALSE`.)
-Together with `optimize` that gives four combinations:
+and `priors = FALSE` leaves them out. The default, `priors = 'auto'`, is
+`FALSE` when optimising and `TRUE` when sampling. (`'randomCorr'` puts a
+prior on random effect correlations only, so for a model with no random
+effects, like this one, it is the same as `FALSE`.) Together with `optimize`
+that gives four combinations:
 
 |              | `priors = TRUE`                          | `priors = FALSE`                    |
 |--------------|-------------------------------------------|--------------------------------------|
@@ -416,8 +417,7 @@ Together with `optimize` that gives four combinations:
 The first three are shown above. `stan_map` and `julia_map` are MAP fits, an
 MLE fit is the same call with `priors = FALSE`, and `stan_sample` and
 `julia_sample` are posterior draws. The fourth, `priors = FALSE` with
-`optimize = FALSE`, is easy to ask for by accident, and both backends warn
-about it:
+`optimize = FALSE`, has to be asked for, and both backends warn about it:
 
 ```{r likelihood-only-sample}
 stan_lik_sample <- ctFit(

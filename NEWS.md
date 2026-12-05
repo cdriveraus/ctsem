@@ -16,7 +16,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - Sampling weights, one per subject, with `ctFit(weights=)`. Fits maximise the weighted pseudo-likelihood and report robust standard errors. See the sampling weights vignette. Julia backend only.
 - `ctOptimUncertainty()` is renamed `ctFitUncertainty()`, and the old name still works. New methods include `'sample'`, `'stored'` to draw again from the covariance stored with a fit, and importance sampling against the quadrature or particle filter likelihood (`intoverpop='quadrature'`, `filter='particle'`).
 - New `uncertainty='checked'`, which checks the Hessian's normal approximation and uses importance sampling where it does not hold. `uncertainty='surrogate'` is removed. Use `'checked'` instead.
-- On the julia backend, missing values of time independent predictors are imputed when optimising and sampled when sampling, and `nlcontrol$nsubsteps='auto'` chooses the number of integration steps for a nonlinear model.
+- On the julia backend, missing values of time independent predictors are imputed when optimising and sampled when sampling, and the number of integration steps for nonlinear dynamics is chosen for each observation interval (`nlcontrol$nsubsteps='auto'`). Use `nlcontrol=list(nsubsteps=1)` for one step per interval.
 - `ctFit(stationary=TRUE)` works again, with `backend='julia'`.
 - Model matrix cells accept a named form, `'mm, indvarying=TRUE, sdscale=0.5'`, as well as `'mm||TRUE|0.5'`. `ctPar()` writes either form, and `ctCov()` writes a covariance matrix as cells.
 - Covariance matrices are parameterised by a matrix logarithm, so any positive definite matrix can be reached, and a covariance parameter fixed to zero gives a covariance of zero. Use `model$covmattransform='rawcorr'` for the previous parameterisation.
@@ -32,6 +32,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - ACF plots fit a precision weighted spline by default, `method='weighted'`. Use `method='quantile'` for the previous plot.
 - Functions that run fits or engine loops use `cores=getOption('mc.cores', 2)` by default, as `ctFit()` does. For `ctOptimUncertainty()`, `ctFitCovCheck()` and `ctKalmanArray()` this is up from one. Use `cores=1` for the previous behaviour.
 - When sampling, `ctFit()` uses `getOption('mc.cores', 2)` cores by default. It used one per chain before. Use `cores='maxneeded'` for the previous behaviour.
+- When sampling, `ctFit()` puts ctsem's normal(0,1) prior on every parameter by default (`priors='auto'`). Use `priors=FALSE` for the previous behaviour.
 - `summary()` no longer rounds the values it returns, and prints each number to `digits` significant digits, `max(3, getOption('digits') - 3)` by default. It rounded to 3 decimal places before. Use `round(summary(fit)$popmeans, 3)` for the previous values.
 - With one subject, free initial sds (`T0VAR`) of latents measured by a variable without measurement error are fixed to a hundredth of that variable's sd. They were fixed to 0.001, which made standard errors unreliable. Set `T0VAR` in the model for the previous values.
 - `uncertainty='is'` samples adaptively, and warns when the Pareto k of its weights exceeds 0.7. Its effective sample size target is now 200. Use `optimcontrol$isESS=100` for the previous target.
