@@ -1940,12 +1940,14 @@ ctScoreTest <- function(fit, covariates = NULL,
 .ctScoreVolatilityModel <- function(model) {
   latent <- model$latentNames
   noisy <- .ctImproveNoisyLatents(model)
-  # Not the innovations of a latent a 'stationary' initial condition needs
-  # fixed within each subject (`.ctScoreStateModel`); any noisy state may
-  # moderate the others'.
-  equations <- setdiff(noisy, which(.ctStationaryClosure(model)))
-  if (!length(equations)) return(list(model = model, terms = NULL))
-  grid <- expand.grid(m = noisy, i = equations)
+  # Any noisy state may moderate the others'. A 'stationary' start takes the
+  # noise at its start mean, so the latents it is solved over are included,
+  # except for a state whose start mean it solves by conditioning on another
+  # latent's start, which needs the noise (`.ctStationaryUnreadable()`).
+  grid <- expand.grid(m = noisy, i = noisy)
+  unreadable <- .ctStationaryUnreadable(model)
+  grid <- grid[!(.ctStationaryClosure(model)[grid$i] & unreadable[grid$m]), , drop = FALSE]
+  if (!nrow(grid)) return(list(model = model, terms = NULL))
   terms <- data.frame(name = paste0('ctscorevol', seq_len(nrow(grid))),
     equation = latent[grid$i], i = grid$i, m = grid$m, by = latent[grid$m],
     stringsAsFactors = FALSE)

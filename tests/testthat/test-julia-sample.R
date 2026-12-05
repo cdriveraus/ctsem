@@ -421,7 +421,7 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_equal(unique(total), max(at))
   expect_setequal(unique(phase[-schedule]), c("warmup", "sampling"))
   # And the record says what each window's refit cost.
-  expect_true(all(c("retuned", "refit_secs", "map_secs", "step_min", "step_max",
+  expect_true(all(c("refit_secs", "map_secs", "step_min", "step_max",
     "depth_max") %in% names(out$sample$map$windows)))
   # Announced as what it does, and recorded so: the map takes no NUTS warmup
   # of 200, and its chains ran the whole schedule and a final warm-up first.
@@ -608,49 +608,46 @@ test_that("a nested unit's map conditional is built and factored on its blocks",
   expect_lt(r[3], 1e-12)
 })
 
-test_that("a stalled chain in a learning window finds its step size again", {
+test_that("a learning window's chains share one step and split it where it is too long", {
   skip_without_julia()
-  # A window's draws are warm-up, so a chain whose transitions stop moving
-  # retunes its step where it stands (`_ChainRetune`): a step far too long
-  # for a standard normal diverges at every transition and never moves, as one
-  # chain of the reanalysis did for 140 of a window's 160 draws. The windows'
-  # draws are plain NUTS; kept draws, which have no retune, split such a step
-  # (WALNUTS) and move without it.
+  # Each chain of a window settles a step and all then draw at the median of
+  # them (`_jmap_window_chains`). A step far too long for a standard normal
+  # diverges at every transition under plain NUTS and never moves, as one chain
+  # of the reanalysis did for 140 of a window's 160 draws; split (WALNUTS) it
+  # moves at the same step.
   ctsem:::.ctJuliaEval(paste(
-    "function __retune_probe(on::Bool, walnuts::Bool)",
+    "function __window_probe(walnuts::Bool)",
     "  CT = ContinuousTimeSEM",
     "  d = 20",
     "  ld = (g, x) -> (g .= .-x; -sum(abs2, x) / 2)",
     "  metric = CT._metric_from_covariances([1:d], [Matrix{Float64}(CT.I, d, d)])",
-    "  n = Threads.Atomic{Int}(0)",
-    "  rt = on ? CT._ChainRetune(5, 25, 0.8, n) : nothing",
     "  previous = CT.ctsem_set_walnuts!(walnuts)",
-    "  r = try",
-    "    CT._run_chain(ld, zeros(d), metric, CT.Random.Xoshiro(3), 0, 80, 10, 0.8,",
-    "      1000.0, 1.0, false, nothing; init_eps=20.0, retune=rt)",
+    "  try",
+    "    r = CT._run_chain(ld, zeros(d), metric, CT.Random.Xoshiro(3), 0, 80, 10, 0.8,",
+    "      1000.0, 1.0, false, nothing; init_eps=20.0)",
+    "    w, settled = CT._jmap_window_chains(4, false, 11, zeros(d), metric, 25, 40,",
+    "      10, 0.8, 1000.0, 1.0, false, nothing, c -> ld; init_eps=0.5)",
+    "    moved = sum(r.draws[:, t] != r.draws[:, t - 1] for t in 2:80)",
+    "    return (divergent=sum(r.divergent), moved=moved, stepsize=r.stepsize,",
+    "      steps=[c.stepsize for c in w], settled=settled,",
+    "      draws=[size(c.draws, 2) for c in w])",
     "  finally",
     "    CT.ctsem_set_walnuts!(previous.on; delta=previous.delta,",
     "      halvings=previous.halvings)",
     "  end",
-    "  moved = sum(r.draws[:, t] != r.draws[:, t - 1] for t in 2:80)",
-    "  return (retuned=n[], divergent=sum(r.divergent), moved=moved,",
-    "    stepsize=r.stepsize)",
     "end", sep = "\n"))
-  probe <- function(on, walnuts = FALSE)
-    ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall("Main.__retune_probe", on, walnuts))
-  off <- probe(FALSE)
-  on <- probe(TRUE)
-  expect_lt(off$moved, 5L)
-  expect_gt(off$divergent, 70L)
-  expect_equal(off$stepsize, 20)
-  expect_gte(on$retuned, 1L)
-  expect_gt(on$moved, 50L)
-  expect_lt(on$divergent, 20L)
-  expect_lt(on$stepsize, 2)
-  split <- probe(FALSE, walnuts = TRUE)
+  probe <- function(walnuts)
+    ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall("Main.__window_probe", walnuts))
+  plain <- probe(FALSE)
+  expect_lt(plain$moved, 5L)
+  expect_gt(plain$divergent, 70L)
+  split <- probe(TRUE)
   expect_gt(split$moved, 50L)
   expect_equal(split$divergent, 0L)
   expect_equal(split$stepsize, 20)
+  expect_length(unique(split$settled), 4L)
+  expect_equal(split$steps, rep(stats::median(split$settled), 4L))
+  expect_equal(as.integer(split$draws), rep(40L, 4L))
 
   # The learning line follows every chain: chain 1 alone fell silent once it
   # finished a window ahead of the others. Its count is the chains' mean

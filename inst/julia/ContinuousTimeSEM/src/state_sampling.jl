@@ -258,16 +258,27 @@ Through `_ctsem_t0_factor!` rather than straight from T0VAR, so that a model
 carrying random effects as augmented states draws them -- see that function
 for what building it from T0VAR alone silently did. A stationary model runs
 the predict group first, as the filter does, so the stationary moments read
-DRIFT, CINT and DIFFUSION at their values; they read no state, so the
-placeholder one is harmless.
+DRIFT, CINT and DIFFUSION at their values, a DIFFUSION cell that reads a
+state at the start mean: T0MEANS as written, or where the cell reads a latent
+whose mean the start solves, that mean, solved first and the group run again
+(`reevaluate`).
 """
 @inline function _ctsem_state_initial!(factor, ws, pars,
     all_params::AbstractVector{T}, sp, tdpreds, tipreds, time, subject::Int) where {T}
     if sp.stationary || _stationary_elements_on(sp.stationary_elements)
         copyto!(ws.state, pars.T0MEANS)
+        ctx = CTSEMRowContext(ws.state, pars, view(tdpreds, :, 1), tipreds, time,
+            zero(T), subject, 1)
         apply_complex_transforms_at_indices!(all_params, ws.predict_param_indices,
-            sp.predict_transforms, CTSEMRowContext(ws.state, pars,
-                view(tdpreds, :, 1), tipreds, time, zero(T), subject, 1))
+            sp.predict_transforms, ctx)
+        if sp.stationary_elements.reevaluate
+            if !_ctsem_stationary_start_mean!(ws.state, ws, pars, sp)
+                fill!(factor, _ctsem_nan(eltype(factor)))
+                return factor
+            end
+            apply_complex_transforms_at_indices!(all_params, ws.predict_param_indices,
+                sp.predict_transforms, ctx)
+        end
     end
     _ctsem_t0_factor!(factor, ws, pars, all_params, sp.stationary,
         sp.stationary_elements)

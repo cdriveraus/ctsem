@@ -1662,17 +1662,29 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 
 # stationary = TRUE starts the latent processes from the distribution DRIFT,
 # CINT and DIFFUSION settle into, which exists only while those are the
-# subject's constants. A cell of theirs over the latent processes that reads a
-# state or a time dependent predictor -- directly, or through a PARS or other
-# cell that does -- describes a different system at every state and row. The
-# engine evaluates the stationary moments once, at the first row and a
-# placeholder state (`_ctsem_stationary!`), so such a model would start from
-# the distribution of a system it is not; refused here, by cell. A state past
+# subject's constants. A DRIFT or CINT cell over the latent processes that
+# reads a state, or any of the three that reads a time dependent predictor --
+# directly, or through a PARS or other cell that does -- describes a different
+# system at every state and row, so such a model would start from the
+# distribution of a system it is not; refused here, by cell. A state past
 # `nlatent` is a random effect the augmented route carries as a state, and
 # 'laplace' is the route that keeps it fixed for each subject. `rows` are the
 # latents whose moments are needed: all of them, or for single stationary
 # elements the closure of the marked ones.
-.ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent)) {
+#
+# A DIFFUSION cell that reads a latent state is taken at the start mean, as
+# the filter takes it at the predicted mean on every later row, and the
+# stationary covariance is solved with the noise there. The engine evaluates
+# the predict group at T0MEANS as the subject has it before the stationary
+# step, which is the start for every latent whose mean is as written. Where
+# such a cell reads a latent whose start mean is solved (`means`: every latent
+# under stationary = TRUE, the marked ones otherwise), the engine solves the
+# mean first and evaluates the group again there; returned (invisibly) as
+# whether it needs to. A mean conditioned on latents whose start is as written
+# (`given`) reads the stationary covariance, which the noise builds, so noise
+# that reads such a mean is refused.
+.ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent),
+    means = rows, given = integer(0), latentNames = paste0("latent ", seq_len(nlatent))) {
   blank <- function(x) .ctJuliaNoNA(as.character(x), "")
   expression <- paste(blank(table$predicttransform),
     blank(table$updatetransform), blank(table$tdtransform))
@@ -1682,36 +1694,55 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
     if (!length(found)) return(integer(0))
     parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
-    match(vapply(parts, function(p) paste(p[2L], p[3L],
+    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
       if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
+    out[!is.na(out)]
   })
-  states <- lapply(expression, function(e) as.integer(regmatches(e,
-    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))
-  varying <- lengths(states) > 0L | grepl("tdpreds\\s*\\[", expression)
-  carrier <- vapply(states, function(s) any(s > nlatent), logical(1))
+  # The states each cell reads, and whether it reads a time dependent
+  # predictor, directly or through the cells it reads.
+  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
+    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
+  tdpred <- grepl("tdpreds\\s*\\[", expression)
   repeat {
-    through <- function(flag) flag | vapply(reach, function(i)
-      any(flag[i], na.rm = TRUE), logical(1))
-    nextvarying <- through(varying)
-    nextcarrier <- through(carrier)
-    if (identical(nextvarying, varying) && identical(nextcarrier, carrier)) break
-    varying <- nextvarying
-    carrier <- nextcarrier
+    nextreads <- lapply(seq_along(reads), function(k)
+      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
+    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
+    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
+    reads <- nextreads
+    tdpred <- nexttdpred
   }
+  carrier <- vapply(reads, function(s) any(s > nlatent), logical(1))
+  statedep <- lengths(reads) > 0L
+  diffusion <- table$matrix %in% "DIFFUSION"
   dynamics <- table$matrix %in% c("DRIFT", "CINT", "DIFFUSION") &
     table$row %in% rows & (table$matrix %in% "CINT" | table$col <= nlatent)
-  bad <- which(dynamics & varying)
-  if (!length(bad)) return(invisible(TRUE))
-  cells <- paste(paste0(table$matrix[bad], "[", table$row[bad], ",",
-    table$col[bad], "]"), collapse = ", ")
-  if (any(carrier[bad])) stop("Stationary initial conditions need DRIFT, CINT ",
-    "and DIFFUSION fixed within each subject, and intoverpop = 'augmented' ",
-    "carries the individual variation in ", cells, " as a state. Use ",
-    "intoverpop = 'laplace'.", call. = FALSE)
-  stop("Stationary initial conditions need DRIFT, CINT and DIFFUSION fixed ",
-    "within each subject, and ", cells, " depend on the latent states or on time ",
-    "dependent predictors, so there is no one stationary distribution. ",
-    "Estimate T0MEANS and T0VAR instead.", call. = FALSE)
+  bad <- which(dynamics & (tdpred | carrier | (statedep & !diffusion)))
+  if (length(bad)) {
+    cells <- paste(paste0(table$matrix[bad], "[", table$row[bad], ",",
+      table$col[bad], "]"), collapse = ", ")
+    if (any(carrier[bad])) stop("Stationary initial conditions need DRIFT, CINT ",
+      "and DIFFUSION fixed within each subject, and intoverpop = 'augmented' ",
+      "carries the individual variation in ", cells, " as a state. Use ",
+      "intoverpop = 'laplace'.", call. = FALSE)
+    stop("Stationary initial conditions need DRIFT and CINT that do not depend on ",
+      "the latent states, and DRIFT, CINT and DIFFUSION that do not depend on time ",
+      "dependent predictors. ", cells, " depend on the latent states or on time ",
+      "dependent predictors, so there is no one stationary distribution. ",
+      "Estimate T0MEANS and T0VAR instead.", call. = FALSE)
+  }
+  noise <- which(dynamics & diffusion & statedep)
+  solved <- intersect(unique(unlist(reads[noise])), means)
+  if (length(solved) && length(given)) {
+    reading <- noise[vapply(noise, function(k) any(reads[[k]] %in% solved), logical(1))]
+    stop("The 'stationary' T0MEANS of ", paste(latentNames[solved], collapse = ", "),
+      " are conditioned on the start of ", paste(latentNames[given], collapse = ", "),
+      " through the stationary covariance, which ", paste0(table$matrix[reading], "[",
+        table$row[reading], ",", table$col[reading], "]", collapse = ", "),
+      " builds from the state of ", paste(latentNames[solved], collapse = ", "),
+      ". Give their T0MEANS as values or parameters, or name the T0MEANS of ",
+      paste(latentNames[given], collapse = ", "), " 'stationary' too.", call. = FALSE)
+  }
+  invisible(length(solved) > 0L)
 }
 
 .ctJuliaCanonicalModel <- function(model) {
@@ -4728,11 +4759,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_effects <- .ctJuliaTIEffects(parameter_table, model)
   }
   ti_fixed <- .ctJuliaTIFixed(parameter_table, model)
+  # Whether the start's noise reads a latent whose start mean is solved, so
+  # the engine evaluates it again at that mean (`.ctJuliaStationaryCheck()`).
+  stationary_reevaluate <- FALSE
   if (isTRUE(as.logical(model$stationary))) {
-    .ctJuliaStationaryCheck(parameter_table, augmented$nlatent)
+    stationary_reevaluate <- .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
+      latentNames = model$latentNames)
   } else if (!is.null(model$t0stationary)) {
-    .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
-      union(which(model$t0stationary$closure), which(as.logical(model$t0stationary$drivers))))
+    t0s <- model$t0stationary
+    stationary_reevaluate <- .ctJuliaStationaryCheck(parameter_table, augmented$nlatent,
+      union(which(t0s$closure), which(as.logical(t0s$drivers))),
+      means = which(as.logical(t0s$means)), given = which(as.logical(t0s$given_mean)),
+      latentNames = model$latentNames)
   }
   # `laplace$npar` already counts every level's scales and correlations. Taking
   # the maximum over the *level-one* index vectors instead sized the raw vector
@@ -4846,6 +4884,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # fit rebuilt from a saved object filters the way it was estimated; NULL on
     # a model saved before the option worked, which is FALSE.
     stationary = isTRUE(as.logical(model$stationary)),
+    # Whether the start's noise reads a latent whose start mean is solved
+    # (`.ctJuliaStationaryCheck()`).
+    stationary_reevaluate = isTRUE(stationary_reevaluate),
     # Single initial conditions at their stationary values: per latent, its
     # T0MEANS mark, its T0VAR block and whether its moments are needed
     # (`.ctStationaryElements`). NULL when the model names none.
@@ -5098,6 +5139,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # Sent only when set, so every other model hashes and builds exactly as it
   # did.
   if (isTRUE(spec$stationary)) arguments$stationary <- TRUE
+  if (isTRUE(spec$stationary_reevaluate)) arguments$stationary_reevaluate <- TRUE
   if (!is.null(spec$t0stationary)) {
     arguments$stationary_mean <- V(as.integer(spec$t0stationary$means))
     arguments$stationary_block <- V(as.integer(spec$t0stationary$block))
@@ -6604,15 +6646,21 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # it counts as the reason a fit stopped. Relative, because an absolute
     # derivative floor means a different thing for every transform.
     stall_ratio = as.numeric(.ctJuliaOr(optimcontrol$stallratio, 1e-3)),
-    # Start on a subset of the subjects and grow it as the optimiser needs
-    # more data, and finish with the endgame: Newton steps, the final Hessian,
-    # an escape from a saddle and the flat-direction probe, all in the engine
-    # (`_ctsem_newton_finish` in optimiser.jl). Batching decides for itself
-    # whether it applies -- a route without a subset, a sampled TI predictor,
-    # too few subjects -- and is plain L-BFGS otherwise. Off on the
-    # state-explicit route, whose target is not a sum over subjects and whose
-    # joint mode is not an estimate.
-    batch = !state_explicit && !identical(optimcontrol$batch, FALSE),
+    # Progressive batching, only where asked for (`optimcontrol$batch =
+    # TRUE`): start on a subset of the subjects and grow it as the optimiser
+    # needs more data. Off by default since 2026-12-04. The main stage starts
+    # where the prior warm-up, run on the full data, ended, so on every bench
+    # problem the batch was the whole data within two iterations; it saved at
+    # most 5% of a fit and cost up to a third
+    # (CT-SEM/review/bench/2026-12-batching.md). Asked for, it decides for
+    # itself whether it applies -- a route without a subset, a sampled TI
+    # predictor, too few subjects -- and is plain L-BFGS otherwise. Never on
+    # the state-explicit route, whose target is not a sum over subjects and
+    # whose joint mode is not an estimate.
+    batch = !state_explicit && isTRUE(optimcontrol$batch),
+    # The endgame: Newton steps, the final Hessian, an escape from a saddle
+    # and the flat-direction probe, all in the engine (`_ctsem_newton_finish`
+    # in optimiser.jl).
     newton = !state_explicit && !identical(optimcontrol$newton, FALSE),
     # `newton` may also name what the finish's steps are taken against --
     # 'exact', 'chord', 'subset' or 'krylov'; otherwise the route's own: the
@@ -7646,15 +7694,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `inits` are never overridden -- a starting value the caller chose is the
   # one thing here that is not a guess.
   datastart <- .ctJuliaOr(optimcontrol$datastart, TRUE)
-  # And a start the caller chose is not batched from, unless
-  # `optimcontrol$batch = TRUE` asks for it. Batching is a device for starting
-  # cold, as the prior warm-up below is (and it is skipped for the same
-  # reason); from a point already chosen -- often where an earlier fit stopped
-  # -- its subset gradients only walk off it. On the SNSF pilot's joint fit,
-  # four batch iterations from its iteration-598 point (log posterior
-  # -1,464,550.02, |g| 1.65) ended 181 below it with |g| 2,514. Only the runs
-  # from `start` take this; random restarts start cold and batch as usual.
-  startcontrol <- .ctJuliaStartControl(optimcontrol, inits)
   # `base` with the values read off the data where the optimiser can start
   # from them; `say` for the fit's own start, not for the run-off escape's
   # (below).
@@ -7826,7 +7865,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # doubled what the probe costs a default fit.
         #
         # Nor the Newton finish, nor batching: L-BFGS over all the data, to its
-        # own stopping rule, which is the stage every measurement above ran.
+        # own stopping rule, which is the stage every measurement above ran,
+        # with its gap rule at the certification's bar rather than a hundredth
+        # of it (the fit's own): its point is only a start for another
+        # objective. On the optimiser bench's 71 default cells that took a
+        # tenth of the warm-up's gradients and changed no end point for the
+        # worse; at 0.005 nats, the bar of other stages whose objective
+        # changes next, AnomAuth's creeping warm-ups halved their fits but six
+        # fits changed basin, four for the worse
+        # (CT-SEM/review/bench/2026-12-warmtol.md).
         # The finish would polish the prior mode with Hessians -- 18 Newton
         # steps after 6 L-BFGS iterations on the ten-subject fixture in
         # test-backend-controlsurface.R -- precision a starting value has no
@@ -7835,7 +7882,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         # converged against 117, and a random-effect sd of 2.3 for a truth of
         # 0.5).
         optimcontrol = utils::modifyList(optimcontrol,
-          list(overshoot = "off", newton = FALSE, batch = FALSE)),
+          c(list(overshoot = "off", newton = FALSE, batch = FALSE),
+            if (is.null(optimcontrol$innergaptol))
+              list(innergaptol = .ctBackendConvergeTol(optimcontrol)))),
         maxiter = as.integer(warmiter),
         gradient = gradient, cores = cores, verbose = verbose,
         callback = NULL, progress_label = "prior warm-up",
@@ -7961,7 +8010,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # floor the error halves a level, so the move to the next level is half
     # the coarser level's error.
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
-    roughcontrol <- function(first) utils::modifyList(if (first) startcontrol else
+    roughcontrol <- function(first) utils::modifyList(if (first) optimcontrol else
       utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
         batch = FALSE)), list(newton = FALSE, overshoot = "off", certify = FALSE,
           innergaptol = .ctSubstepRoughGap))
@@ -8042,7 +8091,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       pairs = TRUE, resumed = TRUE, coldstart = coldstart), rough))
   } else {
     result <- keepknown(.ctJuliaOptimise(model_spec, start,
-      optimcontrol = startcontrol, gradient = gradient, cores = cores,
+      optimcontrol = optimcontrol, gradient = gradient, cores = cores,
       verbose = verbose, callback = optimcontrol$callback,
       objective = jointobjective, checkpoint = checkpoint,
       hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
@@ -8158,7 +8207,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       is.null(jointobjective) && isTRUE(intoverstates)) {
     saemrun <- result
     plain <- try(.ctJuliaOptimise(model_spec, start, optimcontrol =
-      utils::modifyList(startcontrol, list(saem = FALSE)), gradient = gradient,
+      utils::modifyList(optimcontrol, list(saem = FALSE)), gradient = gradient,
       cores = cores, verbose = verbose, callback = optimcontrol$callback,
       progress_label = "without SAEM"), silent = TRUE)
     plaincorrection <- NULL
@@ -9296,12 +9345,3 @@ logLik.ctJuliaFit <- function(object, ...) {
   structure(object$estimate$loglik, df = length(object$estimate$raw), nobs = nobs, class = "logLik")
 }
 
-# The controls for a run from the fit's own start: batching off when the caller
-# supplied that start, unless `optimcontrol$batch` says otherwise. See
-# `.ctJuliaOptimiseFit()`.
-#' @keywords internal
-.ctJuliaStartControl <- function(optimcontrol, inits) {
-  supplied <- !is.null(inits) && !identical(inits, "random")
-  if (!supplied || !is.null(optimcontrol$batch)) return(optimcontrol)
-  utils::modifyList(optimcontrol, list(batch = FALSE))
-}
