@@ -280,6 +280,10 @@ test_that("a sampled fit reports the convergence of the run that placed it", {
 test_that("a sample keeps its draws where its stored reports fail", {
   skip_without_julia()
   fits <- .shape_fits()
+  # Leaves R's random stream as it found it. The laplace fixture later files
+  # share starts its fit from that stream, and moved by this test it landed
+  # where test-julia-sample.R's map z read 4.28 against its bar of 4.
+  withr::local_preserve_seed()
   warnings <- character()
   sampled <- withCallingHandlers(suppressMessages(with_mocked_bindings(
     ctFitUncertainty(fits$optimised, "sample", cores = 1L, control = list(
