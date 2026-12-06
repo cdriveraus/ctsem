@@ -9068,8 +9068,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # and it is the single largest reason a julia fit was slower end to end than
   # the Stan path whose numerics it beats. The cached form recomputes only when
   # the draws differ, which is what happens when uncertainty was skipped and
-  # `out$transformedpars` is still NULL.
-  out$transformedpars <- .ctBackendConstrainCache(out)
+  # `out$transformedpars` is still NULL. Where building it fails the fit is
+  # returned without it, as where a stage above fails.
+  out$transformedpars <- .ctBackendStoredReport(.ctBackendConstrainCache(out),
+    "Computing the transformed parameters")
 
   # The filter output at the estimate, cached as the Stan path caches
   # `stanfit$kalman`: summary()'s standardised residual covariance reads it, and
@@ -9082,7 +9084,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # that reads a cached filter reads exactly `errprior`; the other seventeen
   # arrays were transferred and stored so that one could be. See
   # `.ctBackendPriorErrors`.
-  out$priorerrors <- .ctBackendPriorErrors(out)
+  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out),
+    "Computing the prediction errors")
 
   # What the fit can honestly say about its own credibility. Not a verdict on
   # whether the answer is sensible -- that is a judgement about the model and
