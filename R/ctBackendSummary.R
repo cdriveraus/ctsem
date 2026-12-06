@@ -600,19 +600,19 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   for (draw in which(usable)) {
     roots[draw, , ] <- .ctSymRoot(matrix(covariance[draw, , ], m, m))
   }
-  stacked <- do.call(rbind, unlist(lapply(seq_len(m), function(j) {
-    lapply(c(-1, 1), function(sign) {
-      point <- full
-      point[, effects] <- point[, effects, drop = FALSE] +
-        sign * sqrt(m) * matrix(roots[, , j], nrow = ndraws, ncol = m)
-      point
-    })
-  }), recursive = FALSE))
+  # Point 2j - 1 is effect direction j taken down, point 2j up.
   cells <- data.frame(matrix = "T0MEANS", row = seq_len(nlatent), col = 1L)
-  values <- .ctBackendParMatricesFlat(fit, t(stacked),
-    rows = .ctBackendCellPositions(cells, layout))
+  values <- .ctBackendDisplacedValues(fit, ndraws, ncol(full), 2L * m,
+    function(draws, set) {
+      j <- (set + 1L) %/% 2L
+      sign <- if (set %% 2L) -1 else 1
+      point <- full[draws, , drop = FALSE]
+      point[, effects] <- point[, effects, drop = FALSE] +
+        sign * sqrt(m) * matrix(roots[draws, , j], nrow = length(draws), ncol = m)
+      point
+    }, .ctBackendCellPositions(cells, layout))
   # [draw, point, latent]: the points' rows are draw-fastest within each point.
-  values <- array(t(values), c(ndraws, 2L * m, nlatent))
+  values <- array(values, c(ndraws, 2L * m, nlatent))
   deviation <- lapply(seq_len(nlatent), function(i) {
     latent <- matrix(values[, , i], ndraws, 2L * m)
     latent - rowMeans(latent)
@@ -1234,6 +1234,41 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   values
 }
 
+# The flat positions `rows` of the parameter matrices at `nsets` displaced
+# copies of `ndraws` raw vectors of `npar` entries: an (nsets x ndraws) x rows
+# matrix, set by set with the draws in order within each, as one call over
+# the stacked copies returns it. `displace(draws, set)` returns set `set`'s
+# copies of the vectors `draws`, a row each.
+#
+# The random-effect quadrature, the TI linearisation and the T0MEANS cubature
+# each read the matrices at displaced copies of every draw, and one call
+# carries them all, because a call costs a round trip whatever it carries.
+# But each copy is a whole raw vector, so stacked at once they cost draws x
+# parameters x sets: 32,000 draws of 476 parameters, linearised for 54 TI
+# predictors, staged 13 GB three times over (the copies, their stack, its
+# transpose), and Julia died receiving them. So the copies go in blocks of
+# draws, as many as keep a block's stack near `.ctBackendStackBytes()`; an
+# ordinary sample is one block. The engine evaluates each column alone, so the
+# values do not depend on the blocks.
+.ctBackendStackBytes <- function() 64 * 2^20
+
+.ctBackendDisplacedValues <- function(fit, ndraws, npar, nsets, displace, rows) {
+  perblock <- max(1L, floor(.ctBackendStackBytes() / (8 * npar * nsets)))
+  out <- matrix(NA_real_, nsets * ndraws, length(rows))
+  for (first in seq(1L, ndraws, by = perblock)) {
+    draws <- first:min(ndraws, first + perblock - 1L)
+    stacked <- do.call(rbind, lapply(seq_len(nsets), function(set)
+      displace(draws, set)))
+    values <- .ctBackendParMatricesFlat(fit, t(stacked), rows = rows)
+    rm(stacked)
+    for (set in seq_len(nsets)) {
+      out[(set - 1L) * ndraws + draws, ] <-
+        t(values[, (set - 1L) * length(draws) + seq_along(draws), drop = FALSE])
+    }
+  }
+  out
+}
+
 # Where each cell sits in the flat parameter-matrix column.
 .ctBackendCellPositions <- function(cells, layout) {
   index <- match(cells$matrix, layout$matrix)
@@ -1628,7 +1663,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   samples <- .ctBackendRawFull(fit, samples)
   parnumber <- population$parnumber
   parname <- population$param
-  rawsd <- population$rawsd
+  rawsd <- matrix(population$rawsd, nrow = nrow(samples))
 
   out <- list(level = population$level)
   column <- match(parnumber, cells$parnumber)
@@ -1653,12 +1688,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # calls cost 1.27 s; one call five times as wide costs about a fifth of
   # that. `rows` keeps the reply narrow either way.
   ndraws <- nrow(samples)
-  stacked <- do.call(rbind, lapply(quadrature$node, function(node) {
-    perturbed <- samples
-    perturbed[, parnumber] <- perturbed[, parnumber, drop = FALSE] + rawsd * node
-    perturbed
-  }))
-  together <- .ctBackendPopCellValues(fit, stacked, wanted, layout)
+  together <- .ctBackendDisplacedValues(fit, ndraws, ncol(samples),
+    length(quadrature$node), function(draws, set) {
+      perturbed <- samples[draws, , drop = FALSE]
+      perturbed[, parnumber] <- perturbed[, parnumber, drop = FALSE] +
+        rawsd[draws, , drop = FALSE] * quadrature$node[set]
+      perturbed
+    }, .ctBackendCellPositions(wanted, layout))
   displaced <- lapply(seq_along(quadrature$node), function(index) {
     together[seq_len(ndraws) + (index - 1L) * ndraws, , drop = FALSE]
   })
@@ -1997,8 +2033,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # covariate has on the parameter itself, linearised at the population mean: the
 # transform evaluated a hundredth of an effect either side of the raw mean,
 # differenced, and scaled back up. This does exactly that, through the engine's
-# own transforms rather than a second copy of them, and one predictor at a time
-# so the cost is two engine calls per predictor rather than two per effect.
+# own transforms rather than a second copy of them, displacing each predictor's
+# effects together, so that a predictor costs two copies of the draws rather
+# than two per effect.
 .ctBackendTipredDraws <- function(fit, samples, cells, layout) {
   spec <- .ctBackendSpec(fit)
   effects <- spec$ti_effects
@@ -2013,11 +2050,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   samples <- .ctBackendRawFull(fit, samples)
   ndraws <- nrow(samples)
 
-  # One engine call for every predictor and both directions, for the same
-  # reason the random-effect quadrature takes one: the calls differ only in the
-  # numbers they send, and on this backend the cost is per call rather than per
-  # byte. This was two calls per predictor -- six on a three-predictor model,
-  # measured at 1.72 s, which was 67% of the whole constrain step.
+  # Every predictor and both directions go together, in blocks of draws
+  # (`.ctBackendDisplacedValues()`), for the same reason the random-effect
+  # quadrature's nodes do: the calls differ only in the numbers they send, and
+  # on this backend the cost is per call rather than per byte sent. This was
+  # two calls per predictor -- six on a three-predictor model, measured at
+  # 1.72 s, which was 67% of the whole constrain step.
   #
   # The reply is still narrowed by `rows`, now to the union of the cells any
   # predictor asks for. In the ordinary case every predictor perturbs the same
@@ -2029,19 +2067,15 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   parameters <- sort(unique(unlist(lapply(perpredictor, function(rows) rows$parameter))))
   wanted <- cells[match(parameters, cells$parnumber), , drop = FALSE]
 
-  blocks <- vector("list", 2L * length(predictors))
-  position <- 0L
-  for (rows in perpredictor) {
-    step <- samples[, rows$coefficient, drop = FALSE] * .01
-    for (direction in c(1, -1)) {
-      perturbed <- samples
+  together <- .ctBackendDisplacedValues(fit, ndraws, ncol(samples),
+    2L * length(predictors), function(draws, set) {
+      rows <- perpredictor[[(set + 1L) %/% 2L]]
+      direction <- if (set %% 2L) 1 else -1
+      perturbed <- samples[draws, , drop = FALSE]
       perturbed[, rows$parameter] <- perturbed[, rows$parameter, drop = FALSE] +
-        direction * step
-      position <- position + 1L
-      blocks[[position]] <- perturbed
-    }
-  }
-  together <- .ctBackendPopCellValues(fit, do.call(rbind, blocks), wanted, layout)
+        direction * (perturbed[, rows$coefficient, drop = FALSE] * .01)
+      perturbed
+    }, .ctBackendCellPositions(wanted, layout))
 
   # Block 2i-1 is predictor i displaced up and block 2i the same displaced
   # down, in the order they were stacked. `take` puts the union's columns back

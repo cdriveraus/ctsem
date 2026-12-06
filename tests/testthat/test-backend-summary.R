@@ -374,6 +374,46 @@ test_that("ctTIpredEffects on a julia fit still explains a model with no TI pred
   expect_error(ctTIpredEffects(fit), "no time independent predictors")
 })
 
+test_that("the constrain step's values do not depend on its blocks of draws", {
+  skip_without_julia()
+  # Random initial means, intercepts and drift, and two predictors acting on
+  # overlapping parameters: every displaced read the constrain step makes.
+  model <- suppressWarnings(ctModel(type = "ct", n.latent = 2, LAMBDA = diag(2),
+    MANIFESTVAR = diag(c(.1, .1)), MANIFESTMEANS = matrix(0, 2, 1), T0VAR = diag(2),
+    T0MEANS = c("t0a||TRUE", "t0b||TRUE"), CINT = c("B1||TRUE", "B2||TRUE"),
+    DRIFT = matrix(c("auto1", "cross21||TRUE", "cross21||TRUE", "auto2"), 2, 2,
+      byrow = TRUE),
+    DIFFUSION = diag(c(.2, .15)),
+    n.TIpred = 2, TIpredNames = c("group", "age"), tipredDefault = FALSE))
+  model$pars$group_effect[model$pars$param == "B1"] <- TRUE
+  model$pars$age_effect[model$pars$param %in% c("B1", "t0b", "auto2")] <- TRUE
+  data <- .summary_data()
+  data$age <- rep(stats::rnorm(12), each = 4)
+  spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE))
+  npar <- .ctBackendNpar(spec)
+  fit <- .summary_pointfit(spec, model, rep(0.1, npar), "julia")
+  set.seed(11)
+  draws <- matrix(stats::rnorm(37 * npar, 0, .3), 37, npar)
+
+  real <- .ctBackendParMatricesFlat
+  calls <- 0L
+  local_mocked_bindings(.ctBackendParMatricesFlat = function(...) {
+    calls <<- calls + 1L
+    real(...)
+  })
+  whole <- .ctBackendConstrain(fit, draws)
+  expect_equal(calls, 4L)
+  expect_equal(ncol(whole$tipreds), 4L)
+  # Two or three draws a block: 19 blocks for the quadrature's five nodes and
+  # 13 for each of the four-set reads (two predictors, two initial means), the
+  # last block short.
+  calls <- 0L
+  local_mocked_bindings(.ctBackendStackBytes = function() 14 * 8 * npar)
+  blocked <- .ctBackendConstrain(fit, draws)
+  expect_equal(calls, 1L + 19L + 13L + 13L)
+  expect_identical(blocked, whole)
+})
+
 test_that("a Julia model with no state-dependent cells summarises", {
   skip_without_julia()
   skip_without_julia()
