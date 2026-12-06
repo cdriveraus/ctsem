@@ -277,6 +277,34 @@ test_that("a sampled fit reports the convergence of the run that placed it", {
   expect_false(is.na(fits$sampled$optim$converged))
 })
 
+test_that("a sample keeps its draws where its stored reports fail", {
+  skip_without_julia()
+  fits <- .shape_fits()
+  warnings <- character()
+  sampled <- withCallingHandlers(suppressMessages(with_mocked_bindings(
+    ctFitUncertainty(fits$optimised, "sample", cores = 1L, control = list(
+      chains = 1L, warmup = 10L, draws = 20L, minESS = 0, sampler = "nuts",
+      processes = FALSE)),
+    .ctBackendConstrainCache = function(...) stop("out of memory"),
+    .ctBackendPriorErrors = function(...) stop("Julia exited"))),
+    warning = function(w) {
+      warnings <<- c(warnings, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  expect_true(any(grepl("transformed parameters failed (out of memory)",
+    warnings, fixed = TRUE)))
+  expect_true(any(grepl("prediction errors failed (Julia exited)",
+    warnings, fixed = TRUE)))
+  expect_s3_class(sampled$sample, "ctSampleDiagnostics")
+  expect_equal(nrow(sampled$estimate$rawposterior), 20L)
+  expect_null(sampled$transformedpars)
+  expect_null(sampled$priorerrors)
+  # The reports compute what is missing when asked.
+  s <- suppressWarnings(suppressMessages(summary(sampled)))
+  expect_true(all(is.finite(s$popmeans[, "50%"])))
+  expect_false(is.null(.ctFitPriorErrors(sampled)))
+})
+
 test_that("the laplace block is the same shape whichever route built it", {
   skip_without_julia()
   fits <- .shape_fits()
