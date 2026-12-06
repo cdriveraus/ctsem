@@ -543,15 +543,138 @@
 # learning's share of it, and per window its draws a chain, the chains
 # restarted, the summaries refitted, theta's shrinkage (NaN for the check
 # window), the step its chains shared, the seconds its refit's rows and
-# theta's map took, and the smallest and largest step its chains settled and
-# their deepest mean tree depth (a window lasts as long as its slowest chain).
-.ctBackendMapRecord <- function(m) {
+# theta's map took, the smallest and largest step its chains settled and
+# their deepest mean tree depth (a window lasts as long as its slowest chain),
+# and how well the map it drew in fits (`.ctMapFitReading()`: `split`,
+# `units_spread`, `units_link`). `kept` is that reading of the kept draws,
+# `learnt` of the last full window where it says the map fits poorly, with
+# the direction the map fits worst along, NULL otherwise.
+.ctBackendMapRecord <- function(m, parnames, npar) {
   w <- m$windows
   windows <- if (length(w)) do.call(rbind, lapply(w, function(x)
     as.data.frame(lapply(x, function(v) as.numeric(v)[1L])))) else NULL
   list(gradients = as.numeric(m$gradients), learn_gradients = as.numeric(m$learn_gradients),
     learn_seconds = as.numeric(m$learn_secs), coordinates = as.integer(m$coordinates),
-    integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows)
+    integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows,
+    kept_gradients = as.numeric(m$kept_gradients),
+    dimension = as.integer(npar) + as.integer(m$coordinates),
+    kept = .ctMapFitReading(m$kept, parnames),
+    learnt = .ctMapFitReading(m$learnt, parnames))
+}
+
+# One of the map sampler's readings of how well its map fits
+# (`_jmap_fit_reading`, sample_map.jl), named: the share of transitions that
+# split a step and the parameters whose values where they started differ most
+# from the others' (posterior sds, signed); the units' latent sum of squares'
+# spread against a map that fits (1 there; NA without random effects) and the
+# parameters it moves with (rank correlations); and, where read, the direction
+# the map fits worst along (weights, the largest 1, signed relative to each
+# other), its curvature times width and the gradients it took.
+.ctMapFitReading <- function(r, parnames) {
+  if (is.null(r)) return(NULL)
+  named <- function(value, at) {
+    at <- as.integer(at)
+    stats::setNames(as.numeric(value)[seq_along(at)], parnames[at])
+  }
+  number <- function(x) {
+    x <- as.numeric(x)[1L]
+    if (is.nan(x)) NA_real_ else x
+  }
+  out <- list(draws = as.integer(r$draws), split = number(r$split),
+    split_at = named(r$split_shift, r$split_at), spread = number(r$spread),
+    link = named(r$link, r$link_at))
+  if (!is.null(r$direction_at)) {
+    out$direction <- named(r$direction, r$direction_at)
+    out$direction_value <- number(r$direction_value)
+    out$direction_gradients <- as.integer(r$direction_gradients)
+  }
+  out
+}
+
+# Gradients per effective draw on a standard normal of `dimension`
+# coordinates under the map sampler's own settle and draws: `2^depth - 1`, its
+# mean tree depth interpolated on log10 of the dimension between those
+# measured (`scripts/map-fit-2026-12/normalref.R`, three seeds a size), whose
+# draws are as good as independent.
+.ctMapNormalCost <- function(dimension) {
+  at <- c(6, 10, 30, 100, 300, 1000, 3000, 10000)
+  depth <- c(2.8, 2.9, 3.0, 3.6, 4.0, 4.0, 4.7, 5.0)
+  2^stats::approx(log10(at), depth, log10(max(dimension, 1)), rule = 2)$y - 1
+}
+
+# The kept draws' gradients per effective draw of the worst parameter (bulk),
+# and that as a multiple of a normal target of the sample's size.
+.ctMapFitCost <- function(map, ess, npar) {
+  fewest <- suppressWarnings(min(as.numeric(ess)[seq_len(npar)], na.rm = TRUE))
+  map$cost <- if (is.finite(fewest) && fewest > 0 && length(map$kept_gradients))
+    map$kept_gradients / fewest else NA_real_
+  map$cost_normal <- map$cost / .ctMapNormalCost(map$dimension)
+  map
+}
+
+# Up to three names joined in words.
+.ctMapFitNames <- function(x) {
+  x <- utils::head(x, 3L)
+  if (length(x) < 2L) return(x)
+  paste0(paste(x[-length(x)], collapse = ", "), " and ", x[length(x)])
+}
+
+# The parameters a reading names, by kind: those the random effects' spread
+# moves with (where it is twice a map that fits or more), where the steps
+# split, and the direction the map fits worst along. Entries under 0.3 name
+# nothing a map that fits would not show.
+.ctMapFitNamed <- function(r) {
+  pick <- function(x) names(x)[abs(x) >= 0.3]
+  split <- character()
+  if (isTRUE(r$split >= 0.02)) {
+    x <- r$split_at[abs(r$split_at) >= 0.3]
+    if (length(x)) split <- paste(names(x), ifelse(x > 0, "is high", "is low"))
+  }
+  list(link = if (isTRUE(r$spread >= 2)) pick(r$link) else character(),
+    split = split,
+    direction = if (length(r$direction)) pick(r$direction) else character())
+}
+
+# The sampler's word once learning ends, where the last full learning window
+# says the map fits poorly (sample_map.jl's `notice`): the remaining draws
+# will be slow, and the parameters the random effects' spread moves with and
+# the direction it fits worst along. Called from the engine, so it never
+# throws.
+.ctMapFitNotice <- function(parnames) {
+  function(reading) {
+    tryCatch(message(.ctMapFitLearntText(.ctMapFitReading(reading, parnames))),
+      error = function(e) NULL)
+    NULL
+  }
+}
+
+.ctMapFitLearntText <- function(r) {
+  named <- .ctMapFitNamed(r)
+  paste0("The map the sampler learnt fits this posterior poorly, so the ",
+    "remaining draws will be slow.",
+    if (length(named$link)) paste0(" The spread of the random effects changes ",
+      "with ", .ctMapFitNames(named$link), ". A model written so that it does ",
+      "not usually samples faster."),
+    if (length(named$direction)) paste0(" The map fits worst along a direction ",
+      "that moves ", .ctMapFitNames(named$direction), "."))
+}
+
+# For a sample that ended short of its targets where an effective draw cost
+# ten times a normal target's or more: what the map's kept draws say, in place
+# of the advice to raise the draws. NULL otherwise.
+.ctMapFitShortText <- function(diagnostics) {
+  map <- diagnostics$map
+  if (is.null(map) || !isTRUE(map$cost_normal >= 10)) return(NULL)
+  named <- .ctMapFitNamed(map$kept)
+  paste0("An effective draw cost ", signif(map$cost_normal, 2), " times what it ",
+    "would on a normal posterior of this size, because the map the sampler ",
+    "learnt fits this one poorly.",
+    if (length(named$link)) paste0(" The spread of the random effects changes ",
+      "with ", .ctMapFitNames(named$link), ", and a model written so that it ",
+      "does not usually samples faster."),
+    if (length(named$split)) paste0(" Steps were shortened most where ",
+      .ctMapFitNames(named$split), "."),
+    " More draws help only slowly. ")
 }
 
 # Every name the sampler reads out of `control`, in one place.
@@ -1498,7 +1621,15 @@
     if (!saem && !mapped) arguments$adapt_effects <- settings$adapt_effects
     if (saem && identical(target$placement, "saem")) arguments$saem <- TRUE
     if (!is.null(report)) arguments$report <- report
-    if (mapped) arguments$nwarmup <- NULL
+    if (mapped) {
+      arguments$nwarmup <- NULL
+      # The map's window lines name theta's coordinates, and where its last
+      # learning window says it fits poorly the sampler says so before the
+      # kept draws start (`.ctMapFitNotice()`).
+      parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
+      arguments$parameter_names <- parnames
+      arguments$notice <- .ctMapFitNotice(parnames)
+    }
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the
@@ -1914,7 +2045,8 @@
       list(method = "saem", saem_iterations = as.integer(result$placement$saem_iterations),
         saem_settled = isTRUE(result$placement$saem_settled),
         saem_seconds = as.numeric(result$placement$saem_secs)),
-    map = if (is.null(result$map)) NULL else .ctBackendMapRecord(result$map),
+    map = if (is.null(result$map)) NULL else
+      .ctBackendMapRecord(result$map, colnames(posterior), npar),
     start = placed)
   if (length(out$sample$effect_mean)) {
     out$sample$effectIndex <- .ctBackendEffectIndex(fit)
@@ -1930,6 +2062,10 @@
         ncol(out$sample$effects) == nrow(out$sample$effectIndex)) {
       colnames(out$sample$effects) <- out$sample$effectIndex$label
     }
+  }
+  # What an effective draw cost, against a normal target of the sample's size.
+  if (!is.null(out$sample$map)) {
+    out$sample$map <- .ctMapFitCost(out$sample$map, out$sample$ess, npar)
   }
   class(out$sample) <- "ctSampleDiagnostics"
 
@@ -2278,7 +2414,16 @@
       "parameter. See fit$estimate$rawposterior.", call. = FALSE)
   }
   worst <- suppressWarnings(max(diagnostics$rhat, na.rm = TRUE))
-  if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics)) {
+  # Where the map sampler's map fits poorly, what its kept draws say replaces
+  # the advice to raise the draws, said once over the two warnings below.
+  mapped <- if (length(flat)) NULL else .ctMapFitShortText(diagnostics)
+  if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics) &&
+      !is.null(mapped)) {
+    warning("Largest R-hat is ", signif(worst, 4), ". The chains have not ",
+      "agreed on the same distribution, so the draws are not yet a posterior. ",
+      mapped, "See fit$sample$rhat and fit$sample$map.", call. = FALSE)
+    mapped <- ""
+  } else if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics)) {
     # Naming the arguments, because "run longer" is advice the reader then has
     # to go and look up. Both entry points land here and they are controlled
     # differently: `ctFit` takes `iter`, which counts warmup and sampling
@@ -2312,7 +2457,8 @@
       if (is.finite(target)) paste0(", short of the target of ", target,
         ": the sampler stopped at its budget") else "",
       ". Interval estimates rest on that many effective draws. ",
-      if (is.finite(target)) paste0("Raise sampleControl$maxDraws in ctFit ",
+      if (!is.null(mapped)) mapped
+      else if (is.finite(target)) paste0("Raise sampleControl$maxDraws in ctFit ",
         "(control$maxDraws in ctFitUncertainty) to let it run longer. ")
       else paste0("Raise the draw count (iter in ctFit, control$draws ",
         "otherwise), or set sampleControl$minESS to keep sampling until an ",
@@ -2378,7 +2524,24 @@ print.ctSampleDiagnostics <- function(x, ...) {
     "   max tree depth reached: ", x$saturated, "\n", sep = "")
   cat("  step size: ", paste(signif(x$stepsize, 3), collapse = ", "),
     "\n", sep = "")
-  if (length(x$walnuts_halved)) cat("  steps split (WALNUTS): ",
+  map <- x$map
+  if (!is.null(map)) {
+    # How well the map fits, in place of E-BFMI, which says less: what an
+    # effective draw cost against a normal target of this size, where steps
+    # split, and how far the random effects' spread is from a map that fits.
+    named <- .ctMapFitNamed(map$kept)
+    if (isTRUE(is.finite(map$cost))) cat("  gradients per effective draw: ",
+      signif(map$cost, 3), ", ", signif(map$cost_normal, 2),
+      " times a normal posterior of this size\n", sep = "")
+    if (isTRUE(is.finite(map$kept$split))) cat("  steps split (WALNUTS): ",
+      signif(100 * map$kept$split, 2), "% of transitions",
+      if (length(named$split)) paste0(", most where ", .ctMapFitNames(named$split)),
+      "\n", sep = "")
+    if (isTRUE(is.finite(map$kept$spread))) cat("  random effects' spread: ",
+      signif(map$kept$spread, 2), " times a map that fits",
+      if (length(named$link)) paste0(", changing with ", .ctMapFitNames(named$link)),
+      "\n", sep = "")
+  } else if (length(x$walnuts_halved)) cat("  steps split (WALNUTS): ",
     signif(100 * mean(x$walnuts_halved > 0L), 2), "% of transitions\n", sep = "")
   target <- suppressWarnings(as.numeric(x$target_accept))
   if (any(is.finite(target))) cat("  target_accept: ",
@@ -2387,7 +2550,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
     cat("  scale moves accepted, centred / non-centred: ",
       paste(signif(x$scale_accept, 2), collapse = ", "), " / ",
       paste(signif(x$ncp_accept, 2), collapse = ", "), "\n", sep = "")
-  } else {
+  } else if (is.null(map)) {
     cat("  E-BFMI:    ", paste(signif(x$ebfmi, 3), collapse = ", "),
       if (any(x$ebfmi < 0.3, na.rm = TRUE)) "  (below 0.3 suggests a funnel)" else "",
       "\n", sep = "")

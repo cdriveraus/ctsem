@@ -2062,6 +2062,252 @@ function _jmap_chain_spread(results::Vector{_ChainResult}, settled::Vector{Float
     return (step_min=minimum(settled), step_max=maximum(settled), depth_max=Float64(depth))
 end
 
+################################################################################
+# How well the map fits
+################################################################################
+
+# Under a map that fits, the latent draws are standard normal and independent,
+# and the kernel takes the steps it takes on a normal of the sample's size. A
+# stage's chains say how far a map is from that, and where, at no cost
+# (`_jmap_fit_reading`); the direction it fits worst along costs a few hundred
+# gradients and is read only where the learning windows say the map fits
+# poorly (`_jmap_fit_direction`). Measured on twenty test models, a stand-in
+# for the hc-wellbeing life satisfaction model and the model itself
+# (review/SAMPLING-map-fit-report-2026-12-05.md): the units' reading and the
+# direction name the parameters that end up mixing slowest from the first
+# window; where the steps split names them only in the kept draws.
+
+# The last full window's readings past which the map is said to fit poorly
+# (that note, over 80 test runs: of the runs at 9 times a normal target's cost
+# or more, 17 of 40 flagged, of those under it 2 of 40, none under 5 times).
+const _JMAP_FIT_SPREAD_BAR = 3.0
+const _JMAP_FIT_SPLIT_BAR = 0.2
+
+"""The ranks of `x`, 1 to `n` (ties in order), into `r`."""
+function _jmap_ranks!(r::Vector{Float64}, x::AbstractVector)
+    p = sortperm(x)
+    @inbounds for k in eachindex(p)
+        r[p[k]] = k
+    end
+    return r
+end
+
+"""The `k` entries of `v` largest in absolute value: their indices and values."""
+function _jmap_top(v::AbstractVector{Float64}, k::Int)
+    o = sortperm(abs.(v); rev=true)[1:min(k, length(v))]
+    return (at=o, value=v[o])
+end
+
+"""Theta at each of the chains' draws under `m`, chain by chain, in the
+loadings' signs at the estimate."""
+_jmap_fit_theta(m::CTSEMJointMap, results::Vector{_ChainResult}) =
+    _jmap_align!(m, reduce(hcat, [_jmap_thetas(m, view(r.draws, 1:m.npar, :))
+                                  for r in results]))
+
+"""
+    _jmap_fit_reading(results, Th, npar, ranges; top = 3)
+
+What a stage's chains say about how well the map they drew in fits. `Th` is
+theta at each draw (a column a draw, chain by chain as `results` holds them,
+in the loadings' signs at the estimate), `ranges` the units' latent
+coordinates.
+
+- `split`: the share of transitions that split a step (WALNUTS's `halved`;
+  NaN where none is recorded). `split_at`, `split_shift`: the `top`
+  parameters whose value where those transitions started differs most from
+  where the others started, in posterior sds (none under five transitions
+  of either kind).
+- `spread`: the sd of the units' latent sum of squares over `sqrt(2d)`, `d`
+  their coordinates. Under a map that fits the sum is chi-square on `d`
+  whatever theta is, so `spread` is 1; NaN without units. `link_at`, `link`:
+  the `top` parameters the sum moves with, by rank correlation, 0 under a
+  map that fits.
+"""
+function _jmap_fit_reading(results::Vector{_ChainResult}, Th::AbstractMatrix{Float64},
+    npar::Int, ranges::Vector{UnitRange{Int}}; top::Int=3)
+    n = size(Th, 2)
+    halved = Int[]
+    for r in results
+        append!(halved, r.halved)
+    end
+    recorded = n > 0 && length(halved) == n
+    split = recorded ? count(>(0), halved) / n : NaN
+    mu = zeros(npar)
+    sd = zeros(npar)
+    @inbounds for t in 1:n, j in 1:npar
+        mu[j] += Th[j, t]
+    end
+    mu ./= max(n, 1)
+    @inbounds for t in 1:n, j in 1:npar
+        sd[j] += (Th[j, t] - mu[j])^2
+    end
+    sd .= sqrt.(sd ./ max(n - 1, 1))
+
+    # A transition makes draw t of its chain from draw t - 1; a chain's first
+    # draw starts from its settle, which is not kept.
+    from_split = zeros(npar)
+    from_other = zeros(npar)
+    n1 = 0
+    n0 = 0
+    if recorded
+        off = 0
+        for r in results
+            L = size(r.draws, 2)
+            for t in 2:L
+                if halved[off + t] > 0
+                    n1 += 1
+                    @inbounds for j in 1:npar
+                        from_split[j] += Th[j, off + t - 1]
+                    end
+                else
+                    n0 += 1
+                    @inbounds for j in 1:npar
+                        from_other[j] += Th[j, off + t - 1]
+                    end
+                end
+            end
+            off += L
+        end
+    end
+    split_at = Int[]
+    split_shift = Float64[]
+    if n1 >= 5 && n0 >= 5
+        shift = [(from_split[j] / n1 - from_other[j] / n0) / max(sd[j], 1e-300)
+                 for j in 1:npar]
+        picked = _jmap_top(shift, top)
+        split_at = picked.at
+        split_shift = picked.value
+    end
+
+    d = sum(length, ranges; init=0)
+    spread = NaN
+    link_at = Int[]
+    link = Float64[]
+    if d > 0 && n > 2
+        S = zeros(n)
+        off = 0
+        for r in results
+            X = r.draws
+            @inbounds for t in axes(X, 2)
+                s = 0.0
+                for rg in ranges, j in rg
+                    s += X[j, t]^2
+                end
+                S[off + t] = s
+            end
+            off += size(X, 2)
+        end
+        mS = sum(S) / n
+        spread = sqrt(sum(x -> (x - mS)^2, S) / (n - 1) / (2 * d))
+        # Spearman's correlation: the ranks are a permutation of 1 to n, so
+        # their mean and variance are known.
+        rS = _jmap_ranks!(zeros(n), S)
+        ry = zeros(n)
+        centre = (n + 1) / 2
+        scale = n * (n^2 - 1) / 12
+        rho = zeros(npar)
+        for j in 1:npar
+            sd[j] > 0 || continue
+            _jmap_ranks!(ry, view(Th, j, :))
+            acc = 0.0
+            @inbounds for i in 1:n
+                acc += (rS[i] - centre) * (ry[i] - centre)
+            end
+            rho[j] = acc / scale
+        end
+        picked = _jmap_top(rho, top)
+        link_at = picked.at
+        link = picked.value
+    end
+    return (draws=n, split=split, split_at=split_at, split_shift=split_shift,
+        spread=spread, link_at=link_at, link=link)
+end
+
+"""A reading's scalars, for the windows' record."""
+_jmap_fit_columns(r) = (split=r.split, units_spread=r.spread,
+    units_link=isempty(r.link) ? NaN : maximum(abs, r.link))
+
+"""Whether a reading says the map fits poorly: the units' spread 3 or more,
+or a fifth of the transitions splitting a step."""
+_jmap_fit_poor(r) = (isfinite(r.spread) && r.spread >= _JMAP_FIT_SPREAD_BAR) ||
+    (isfinite(r.split) && r.split >= _JMAP_FIT_SPLIT_BAR)
+
+"""
+    _jmap_curvature_width(W, G)
+
+The largest eigenvalue of `A^1/2 C A^1/2`, `A` the covariance of the draws `W`
+and `C` that of the gradients `G` at them (a column a draw), and its direction
+in the draws' coordinates (`A^1/2` times the eigenvector, unit length):
+curvature times width along it, 1 along every direction of a normal, moved by
+no affine change of coordinates. From `n` draws of a normal in `p` coordinates
+it reads up to about `(1 + sqrt(p / n))^4`.
+"""
+function _jmap_curvature_width(W::AbstractMatrix{Float64}, G::AbstractMatrix{Float64})
+    E = eigen(Symmetric(cov(W; dims=2)))
+    root = E.vectors * Diagonal(sqrt.(max.(E.values, 0.0))) * transpose(E.vectors)
+    F = eigen(Symmetric(root * cov(G; dims=2) * root))
+    v = root * F.vectors[:, end]
+    return F.values[end], v ./ max(norm(v), 1e-300)
+end
+
+"""
+    _jmap_fit_direction(m, results, Th, counter; ngrad = 200, top = 3)
+
+The direction of theta the map `m` fits worst along, from the chains that
+drew in it: curvature times width's (`_jmap_curvature_width`) over theta's
+latent coordinates, its gradients taken at `max(ngrad, 3 npar)` of the
+draws spread through them and counted into `counter`. Named through the map's
+linear part in theta's posterior sds (from `Th`, as `_jmap_fit_reading`
+takes it): `at` the `top` parameters it moves most, `weight` their share of
+it, signed, the largest 1. `value` is the eigenvalue, NaN with too few draws
+to estimate theta's covariances. Its sign is the eigensolver's, so only the
+weights' signs relative to each other mean anything.
+"""
+function _jmap_fit_direction(m::CTSEMJointMap, results::Vector{_ChainResult},
+    Th::AbstractMatrix{Float64}, counter::Threads.Atomic{Int}; ngrad::Int=200, top::Int=3)
+    npar = m.npar
+    n = size(Th, 2)
+    D = size(results[1].draws, 1)
+    k = min(n, max(ngrad, 3 * npar))
+    k > npar + 2 || return (value=NaN, at=Int[], weight=Float64[], draws=0)
+    lens = [size(r.draws, 2) for r in results]
+    starts = cumsum(vcat(0, lens[1:(end - 1)]))
+    density = CTSEMJointMapDensity(m, counter)
+    W = zeros(npar, k)
+    G = zeros(npar, k)
+    ok = fill(false, k)
+    x = zeros(D)
+    g = zeros(D)
+    for (i, p) in enumerate(round.(Int, range(1, n; length=k)))
+        c = searchsortedlast(starts, p - 1)
+        x .= view(results[c].draws, :, p - starts[c])
+        v = density(g, x)
+        ok[i] = isfinite(v) && all(isfinite, g)
+        W[:, i] .= view(results[c].draws, 1:npar, p - starts[c])
+        G[:, i] .= view(g, 1:npar)
+    end
+    count(ok) > npar + 2 || return (value=NaN, at=Int[], weight=Float64[], draws=count(ok))
+    value, v = _jmap_curvature_width(W[:, ok], G[:, ok])
+    u = m.Ct * v
+    sd = vec(std(Th; dims=2))
+    u ./= max.(sd, 1e-300)
+    u ./= max(maximum(abs, u), 1e-300)
+    picked = _jmap_top(u, top)
+    return (value=value, at=picked.at, weight=picked.value, draws=count(ok))
+end
+
+"""The window line's account of how well the map fits: the share of draws
+that split a step and, with units, their spread and what it moves with."""
+function _jmap_fit_line(r, names::AbstractVector{<:AbstractString})
+    text = isfinite(r.split) ? @sprintf(", %.0f%% of draws split a step", 100 * r.split) : ""
+    if isfinite(r.spread)
+        text *= @sprintf(", random effects %.2g times a normal's spread", r.spread)
+        isempty(r.link_at) || (text *= " (moving with " * join([string(names[j], " ",
+            round(r.link[i]; digits=2)) for (i, j) in enumerate(r.link_at)], ", ") * ")")
+    end
+    return text
+end
+
 """
     _jmap_window_chains(nchains, parallel, seed, centre, metric, nsettle, ndraws, ...)
 
@@ -2579,10 +2825,16 @@ loses nothing.
 
 Returns `ctsem_sample`'s record, with the draws of theta and, with
 `save_effects`, of the natural deviations, plus the map's: `gradients` (every
-density evaluation and score pass, in gradients), the learning windows, and
-the kept draws' latent mean and sd per coordinate (`latent_mean`,
-`latent_sd`, theta's first) and the most parents a component of theta's map
+density evaluation and score pass, in gradients), the learning windows, the
+kept draws' gradients and how well the final map fits them (`kept`,
+`_jmap_fit_reading`), the last full window's reading with the direction the
+map fits worst along where that reading says it fits poorly (`learnt`,
+nothing otherwise), and the most parents a component of theta's map
 conditions on (`theta_parents`, -1 without a map).
+
+`parameter_names` names theta's coordinates in the window lines. `notice`,
+given, is called with `learnt` once learning ends, where it is not nothing,
+before the kept draws start.
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -2597,7 +2849,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     ncheck::Integer=25, maxrows::Integer=400, cross::Bool=true,
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, theta_map::Bool=true,
     first_only::Bool=false, centre_bar::Real=0.0,
-    resume::Union{Nothing,CTSEMMapStart}=nothing)
+    resume::Union{Nothing,CTSEMMapStart}=nothing,
+    parameter_names::AbstractVector=String[], notice=nothing)
     _laplace_refuse_ti(laplace, "The map sampler")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -2648,6 +2901,9 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     end
     metric = _metric_from_covariances(ranges, covs)
     adapt = [b == 1 for b in eachindex(ranges)]
+    unitranges = ranges[2:end]
+    parnames = length(parameter_names) == npar ? String.(parameter_names) :
+        [string("theta", j) for j in 1:npar]
     (verbose && resume === nothing) && println(_console(), "Sampling through a learnt map: ",
         nchains, " chain(s), ",
         D, " dimensions (", npar, " population + ", D - npar, " effects), ",
@@ -2686,6 +2942,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             throw(ArgumentError("resume is not this call's first window"))
         Threads.atomic_add!(counter, resume.gradients - extra)
     end
+    fitstage = nothing
     for (w, nw) in enumerate(windows)
         mw = m
         _jmap_learn_window!(learning, w == 1 ? nwarmup : Int(nsettle))
@@ -2706,6 +2963,11 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
                 Float64(centre_bar), hessian !== nothing)
         end
         _progress_break(learning.reporter)
+        # How well the map the window drew in fits; the last full window's
+        # reading decides whether learning ends with a word about it.
+        Th = _jmap_fit_theta(mw, results)
+        reading = _jmap_fit_reading(results, Th, npar, unitranges)
+        fitstage = (map=mw, results=results, theta=Th, reading=reading)
         Wl = _pool_draws(results[moved], D)
         scoring = _JMapStageReport("scoring", "refitting the map", verbose,
             progress_overwrite, progress_sink, progress_callback, learning.logp)
@@ -2730,12 +2992,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         spread = _jmap_chain_spread(results, settled)
         push!(windowlog, (window=Int(nw), stopped=count(!, moved), refit=refit,
             shrink=lambda, stepsize=eps, refit_secs=refit_secs, map_secs=map_secs,
-            spread...))
+            spread..., _jmap_fit_columns(reading)...))
         verbose && println(_console(), "  map window ", w, " of ", length(windows), ": ",
             nw, " draws a chain, ", count(!, moved), " chain(s) restarted, ", refit,
             " summaries refitted, step ", round(eps; sigdigits=3), " (settled ",
             round(spread.step_min; sigdigits=3), " to ", round(spread.step_max; sigdigits=3),
-            ", tree depth up to ", round(spread.depth_max; digits=1), " on average)")
+            ", tree depth up to ", round(spread.depth_max; digits=1), " on average)",
+            _jmap_fit_line(reading, parnames))
         m = m2
     end
     if checking
@@ -2752,14 +3015,38 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         eps = median([r.stepsize for r in results[moved]])
         push!(windowlog, (window=0, stopped=count(!, moved), refit=0, shrink=NaN,
             stepsize=eps, refit_secs=0.0, map_secs=0.0,
-            _jmap_chain_spread(results, settled)...))
+            _jmap_chain_spread(results, settled)...,
+            _jmap_fit_columns(_jmap_fit_reading(results, _jmap_fit_theta(mc, results),
+                npar, unitranges))...))
     end
     _progress_done(learning.reporter, @sprintf("%d iterations a chain", learning.total))
+    # Where the last full window says the map fits poorly: the direction it
+    # fits worst along, and a word to the caller (`notice`) before the kept
+    # draws, which will be slow. Read off the last full window, since the
+    # check window's draws are too few for the units' spread.
+    learnt = nothing
+    if fitstage !== nothing && _jmap_fit_poor(fitstage.reading)
+        before = counter[]
+        direction = _jmap_fit_direction(fitstage.map, fitstage.results, fitstage.theta,
+            counter)
+        learnt = merge(fitstage.reading, (direction_at=direction.at,
+            direction=direction.weight, direction_value=direction.value,
+            direction_gradients=counter[] - before))
+        if notice !== nothing
+            try
+                notice(learnt)
+            catch err
+                println(_console(), "  the map's notice failed: ", err)
+                flush(_console())
+            end
+        end
+    end
     learned = time() - t0 + (resume === nothing ? 0.0 : resume.secs)
     learn_gradients = counter[] + extra
 
     # The kept draws, under the final map, to the targets, judged on theta.
     mf = m
+    kept_before = counter[]
     final = _jmap_final(mf, counter, nchains, parallel, seed, centre, metric,
         isempty(windows) ? nwarmup : Int(nsettle), ndraws, Int(maxdepth),
         Float64(target_accept), Float64(maxdelta), Float64(init_scale), adapt_metric,
@@ -2768,6 +3055,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         progress_callback, progress_sink, t0, coordinate)
     results = final.results
     ndraws = final.ndraws
+    kept_gradients = counter[] - kept_before
 
     # Theta and the natural deviations at every kept draw, in the report
     # objective's layout, in the loadings' signs at the estimate.
@@ -2779,19 +3067,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     hybrid = reported.hybrid
     ndev = length(reported.effects.mean)
     total = nchains * ndraws
-    # The kept draws' latent mean and sd per coordinate: 0 and 1 where the map
-    # is right, so they say where it is not.
-    lsum = zeros(D)
-    lsq = zeros(D)
-    for c in 1:nchains
-        X = results[c].draws
-        @inbounds for t in 1:ndraws, j in 1:D
-            lsum[j] += X[j, t]
-            lsq[j] += X[j, t]^2
-        end
-    end
-    lmean = lsum ./ total
-    lsd = sqrt.(max.(lsq ./ total .- lmean .^ 2, 0.0))
+    # How well the final map fits, from the kept draws and theta as reported.
+    kept = _jmap_fit_reading(results, view(pooled.draws, 1:npar, :), npar, unitranges)
     return merge(_sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
             ndim=npar + ndev, maxdepth=Int(maxdepth),
             stepsize=[r.stepsize for r in results],
@@ -2804,8 +3081,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               # Iterations a chain before its kept draws: the learning
               # schedule and the final phase's warm-up.
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
-              windows=windowlog, coordinates=D - npar, latent_mean=lmean,
-              latent_sd=lsd, integrated=hybrid,
+              windows=windowlog, coordinates=D - npar, integrated=hybrid,
+              kept_gradients=kept_gradients, kept=kept, learnt=learnt,
               # The most free parameters one member's summary is coupled to:
               # those every subject reads, and its own sampled TI values.
               coupled=length(mf.R) + maximum(length, mf.own; init=0),
