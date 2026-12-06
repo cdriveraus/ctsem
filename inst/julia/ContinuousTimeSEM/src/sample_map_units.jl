@@ -721,7 +721,11 @@ map's conditional normal at their theta, `log det R_U - |z_U|^2 / 2`. A proper
 score, so the map that describes the draws best wins, heavy tails and all,
 where a comparison with the normal at each unit's mode prefers whatever
 matches that normal. Today's summaries were refitted from the last window's
-draws, so on those they are scored in sample: the choice leans their way.
+draws, so on those they are scored in sample: the choice leans their way. A
+form is taken only where its gain a draw clears twice its standard error, read
+from the spread of the chains' mean gains, since draws within a chain are
+correlated: on the random-drift fixture, units taking a form on gains of
+hundredths of a nat a draw widened the kept draws' spread from 1.4 to 5.
 Returns the map and a summary (scores a draw, summed over units).
 """
 function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
@@ -729,14 +733,16 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     sampler = m.sampler
     laplace = sampler.laplace
     t0 = time()
-    picks = Tuple{CTSEMJointMap,_ChainResult,Int}[]
+    picks = Tuple{CTSEMJointMap,_ChainResult,Int,Int}[]
+    nchain = 0
     for st in stages
         st === nothing && continue
         moved = _jmap_moved(st.results, m.npar)
         for (c, r) in enumerate(st.results)
             moved[c] || continue
+            nchain += 1
             for t in axes(r.draws, 2)
-                push!(picks, (st.map, r, t))
+                push!(picks, (st.map, r, t, nchain))
             end
         end
     end
@@ -748,10 +754,10 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     m0 = _jmap_with(m; fns=nothing)
     cands = (m0, _jmap_unitfns_build(m0, fit, fill(2, sampler.nunits)),
         _jmap_unitfns_build(m0, fit, fill(3, sampler.nunits)))
-    score = zeros(3, sampler.nunits)
-    used = 0
+    score = zeros(3, sampler.nunits, nchain)
+    drawn = zeros(Int, nchain)
     for (i, j) in enumerate(keep)
-        mp, r, t = picks[j]
+        mp, r, t, ch = picks[j]
         point = try
             _jmap_point(mp, view(r.draws, :, t))
         catch err
@@ -777,29 +783,45 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
                         _ctsem_must_propagate(err) && rethrow()
                         -Inf
                     end
-                    score[k, U] += isfinite(v) ? v : -Inf
+                    score[k, U, ch] += isfinite(v) ? v : -Inf
                 end
             end
             return true
         end
-        used += 1
+        drawn[ch] += 1
         _ctsem_call_hook(progress, i, length(keep))
     end
+    chains = findall(>(0), drawn)
+    used = sum(drawn)
     used == 0 && return m, nothing
     form = ones(Int, sampler.nunits)
     for U in units
-        form[U] = argmax(view(score, :, U))
+        best = 0.0
+        for k in 2:3
+            gains = [(score[k, U, c] - score[1, U, c]) / drawn[c] for c in chains]
+            all(isfinite, gains) || continue
+            g = 0.0
+            for c in chains
+                g += score[k, U, c] - score[1, U, c]
+            end
+            g /= used
+            se = length(gains) > 1 ? std(gains) / sqrt(length(gains)) : Inf
+            if g - 2se > best
+                best = g - 2se
+                form[U] = k
+            end
+        end
     end
     totals = zeros(4)
-    for U in units, k in 1:3
-        totals[k] += score[k, U]
-    end
-    for U in units
-        totals[4] += score[form[U], U]
+    for U in units, c in chains
+        for k in 1:3
+            totals[k] += score[k, U, c]
+        end
+        totals[4] += score[form[U], U, c]
     end
     totals ./= used
     info = (units=length(units), scale=count(==(2), form), matrix=count(==(3), form),
-        draws=used, score_today=totals[1], score_scale=totals[2], score_matrix=totals[3],
+        draws=used, chains=length(chains), score_today=totals[1], score_scale=totals[2], score_matrix=totals[3],
         score_chosen=totals[4], choose_secs=time() - t0)
     return _jmap_unitfns_build(m0, fit, form), info
 end
