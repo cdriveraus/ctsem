@@ -391,4 +391,11 @@ test_that("the map is exact on a reduced-rank level, and reflecting its loadings
     expect_lt(check$jacobian, 1e-8)
     expect_lt(check$reflect, 1e-12)
   }
+  # With the units' common scale and every member's summary a function of
+  # theta, in both forms (sample_map_units.jl): read sign-free from the
+  # loading columns, and still exact.
+  check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
+    ctsem:::.ctJuliaNumericVector(raw), nu = 20L, tri = TRUE, scale = TRUE, fns = TRUE))
+  expect_lt(check$gradient, 1e-6)
+  expect_lt(check$jacobian, 1e-8)
 })

@@ -662,7 +662,7 @@ test_that("the map couples each member to what its subject reads, its own TI val
   module <- ctsem:::.ctJuliaModule(spec$project)
   for (tri in c(FALSE, TRUE)) {
     check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
-      ctsem:::.ctJuliaNumericVector(x), tri = tri))
+      ctsem:::.ctJuliaNumericVector(x), tri = tri, scale = tri, fns = tri))
     expect_gt(check$coordinates, 0L)
     expect_lt(check$gradient, 1e-5)
     expect_lt(check$jacobian, 1e-6)
@@ -708,6 +708,12 @@ test_that("a nested unit's map conditional is built and factored on its blocks",
   expect_gt(check$coordinates, 100L)
   expect_lt(check$gradient, 1e-7)
   expect_lt(check$jacobian, 1e-9)
+  # The units' common scale and the members' learnt summaries take a nested
+  # unit's blocked reverse pass too.
+  learnt <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj, x, nu = 20L,
+    scale = TRUE, fns = TRUE))
+  expect_lt(learnt$gradient, 1e-6)
+  expect_lt(learnt$jacobian, 1e-8)
   matched <- ctsem:::.ctJuliaEval(paste(
     "(o, x) -> begin",
     "  C = ContinuousTimeSEM",
