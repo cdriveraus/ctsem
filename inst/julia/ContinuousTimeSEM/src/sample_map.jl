@@ -3455,7 +3455,6 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             chose === nothing ? 0 : chose.draws))
         if chose !== nothing
             fninfo = merge(fitinfo, chose)
-            extra += chose.draws * 3
             if mfn.fns !== nothing
                 starts = _jmap_carry_all(m, mfn, starts)
                 m = mfn

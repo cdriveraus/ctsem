@@ -724,8 +724,13 @@ matches that normal. Today's summaries were refitted from the last window's
 draws, so on those they are scored in sample: the choice leans their way. A
 form is taken only where its gain a draw clears twice its standard error, read
 from the spread of the chains' mean gains, since draws within a chain are
-correlated: on the random-drift fixture, units taking a form on gains of
-hundredths of a nat a draw widened the kept draws' spread from 1.4 to 5.
+correlated (a chain's draws in both stages are one group: the check window
+continues the window's chains): on the random-drift fixture, units taking a
+form on gains of hundredths of a nat a draw widened the kept draws' spread
+from 1.4 to 5. Draws are read in the loadings' signs at the estimate
+(`_jmap_reflect!`), where the map is used: today's summaries couple a member
+to the loadings linearly and the functions do not, so a flipped draw would
+count against today's alone.
 Returns the map and a summary (scores a draw, summed over units).
 """
 function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
@@ -738,11 +743,11 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     for st in stages
         st === nothing && continue
         moved = _jmap_moved(st.results, m.npar)
+        nchain = max(nchain, length(st.results))
         for (c, r) in enumerate(st.results)
             moved[c] || continue
-            nchain += 1
             for t in axes(r.draws, 2)
-                push!(picks, (st.map, r, t, nchain))
+                push!(picks, (st.map, r, t, c))
             end
         end
     end
@@ -766,6 +771,7 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
         end
         point === nothing && continue
         theta, x = point
+        _jmap_reflect!(m0, theta, x)
         th = _laplace_extend(laplace, theta)
         Ls = _laplace_popchols(th, laplace.spec)
         mu = th[m.P]
@@ -812,12 +818,16 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
             end
         end
     end
+    # The record's totals over the units every candidate could score.
     totals = zeros(4)
-    for U in units, c in chains
-        for k in 1:3
-            totals[k] += score[k, U, c]
+    for U in units
+        all(isfinite, view(score, :, U, chains)) || continue
+        for c in chains
+            for k in 1:3
+                totals[k] += score[k, U, c]
+            end
+            totals[4] += score[form[U], U, c]
         end
-        totals[4] += score[form[U], U, c]
     end
     totals ./= used
     info = (units=length(units), scale=count(==(2), form), matrix=count(==(3), form),
