@@ -171,13 +171,15 @@
     if (is.null(factor)) next
     noise[, i, ] <- matrix(stats::rnorm(ndraws * k), ndraws, k) %*% factor
   }
-  # Subject by subject, each subject's draws together, as `stacked` is.
-  stacked <- base[rep(seq_len(n), each = ndraws), , drop = FALSE]
-  shift <- do.call(rbind, lapply(seq_len(n), function(i)
-    matrix(noise[, i, ], ndraws, k)))
-  stacked[, entry$parnumber] <- stacked[, entry$parnumber] + shift
+  # Subject by subject, each subject's draws together.
   layout <- .ctBackendSummaryLayout(fit)
-  perturbed <- .ctBackendPopCellValues(fit, stacked, cells, layout)
+  perturbed <- .ctBackendDisplacedValues(fit, ndraws, ncol(base), n,
+    function(draws, i) {
+      point <- base[rep(i, length(draws)), , drop = FALSE]
+      point[, entry$parnumber] <- point[, entry$parnumber, drop = FALSE] +
+        matrix(noise[draws, i, ], length(draws), k)
+      point
+    }, .ctBackendCellPositions(cells, layout))
   centre <- .ctBackendPopCellValues(fit, base, cells, layout)
   for (i in seq_len(n)) {
     rows <- (i - 1L) * ndraws + seq_len(ndraws)
