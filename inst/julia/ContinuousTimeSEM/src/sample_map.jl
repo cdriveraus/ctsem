@@ -3381,6 +3381,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     results = final.results
     ndraws = final.ndraws
     kept_gradients = counter[] - kept_before
+    kept_secs = time() - t0 + resumed_secs - learned
 
     # Theta and the natural deviations at every kept draw, in the report
     # objective's layout, in the loadings' signs at the estimate.
@@ -3407,7 +3408,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               # schedule and the final phase's warm-up.
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
               windows=windowlog, coordinates=D - npar, integrated=hybrid,
-              kept_gradients=kept_gradients, kept=kept, learnt=learnt,
+              kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
               placed=mf.placed, placed_at=placed_at, dropped=dropped,
               # The most free parameters one member's summary is coupled to:
               # those every subject reads, and its own sampled TI values.

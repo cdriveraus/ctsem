@@ -557,6 +557,7 @@
     learn_seconds = as.numeric(m$learn_secs), coordinates = as.integer(m$coordinates),
     integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows,
     kept_gradients = as.numeric(m$kept_gradients),
+    kept_seconds = as.numeric(.ctJuliaOr(m$kept_secs, NA_real_)),
     dimension = as.integer(npar) + as.integer(m$coordinates),
     kept = .ctMapFitReading(m$kept, parnames),
     learnt = .ctMapFitReading(m$learnt, parnames),
