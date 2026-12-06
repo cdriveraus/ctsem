@@ -1555,6 +1555,11 @@
       "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
       "sampler = 'map'.", call. = FALSE)
   }
+  if ((isTRUE(settings$unit_scale) || isTRUE(settings$unit_functions)) && !mapped) {
+    stop("control$unitScale and control$unitFunctions are settings of the map sampler, ",
+      "and this run samples with control$sampler = '", settings$sampler, "'. Drop them, ",
+      "or use sampler = 'map'.", call. = FALSE)
+  }
   objective <- .ctBackendSampleObjective(fit, target, settings$sampler)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
