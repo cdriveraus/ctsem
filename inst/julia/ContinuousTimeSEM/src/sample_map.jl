@@ -704,7 +704,7 @@ end
 """
     _JMapUnitFn
 
-Member `s`'s summary as a function of theta (`_jmap_learn_unitfns`): its raw
+Member `s`'s summary as a function of theta (`_jmap_fit_unitfns`): its raw
 effects at its unit's mode and its own gradient there, `B' phi + a` (features
 by `2|P|`), and its curvature, either `exp(t) N` with `t = sa + sb' phi` held
 to `[lo, hi]` (`matrix` false), or `root exp(A) root` with `A` the symmetric
@@ -3214,6 +3214,14 @@ them from the first stage whose draws put the units' spread at `place_bar` or
 more (`_JMAP_PLACE_BAR`; `Inf` never). The record says where (`placed_at`:
 "start", "window w", "check", "kept" or ""), and what the kept draws dropped
 there cost (`dropped`).
+
+`unit_scale` learns a common scale on the units' latent coordinates after the
+check window (`_jmap_learn_scale`). `unit_functions` writes members' summaries
+as functions of theta, fitted to exact solves at `unit_draws` of the last full
+window's draws (`_jmap_fit_unitfns`) and taken unit by unit where they describe
+the last window's and the check window's draws better than today's summaries
+(`_jmap_choose_unitfns`). The record says what each learnt (`scale`,
+`functions`).
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -3394,25 +3402,19 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         m = m2
     end
     # The members' summaries as functions of theta, fitted to exact solves at
-    # the last full window's draws of theta (`_jmap_learn_unitfns`), before the
-    # check window so that it draws under them.
-    fninfo = nothing
+    # the last full window's draws of theta (`_jmap_fit_unitfns`). Which units
+    # take them is chosen after the check window, which draws under today's
+    # summaries, on its draws and the last window's.
+    fnfit = nothing
+    fitinfo = nothing
     if unit_functions && fitstage !== nothing && !m.placed
         solving = _JMapStageReport("solving", "learning the units' functions", verbose,
             progress_overwrite, progress_sink, progress_callback, learning.logp)
-        mfn, fninfo = _jmap_learn_unitfns(m, _jmap_spread_columns(fitstage.theta,
-            Int(unit_draws)); progress=solving)
+        Thf, heldf = _jmap_fn_rows((fitstage,), Int(unit_draws), npar)
+        fnfit, fitinfo = _jmap_fit_unitfns(m, Thf, heldf; progress=solving)
         _progress_done(solving.reporter, @sprintf("%d solves",
-            fninfo === nothing ? 0 : fninfo.solved))
-        fninfo === nothing || (extra += fninfo.solves * (2 * length(m.P) + 6))
-        if mfn !== m
-            starts = _jmap_carry_all(m, mfn, starts)
-            m = mfn
-        end
-        (verbose && fninfo !== nothing) && println(_console(), "  the units' functions: ",
-            fninfo.scale, " of ", fninfo.units, " units in the scale form, ", fninfo.matrix,
-            " in the matrix form (divergence ", round(fninfo.kl_chosen; sigdigits=3),
-            " against today's ", round(fninfo.kl_today; sigdigits=3), ")")
+            fitinfo === nothing ? 0 : fitinfo.solved))
+        fitinfo === nothing || (extra += fitinfo.solves * (2 * length(m.P) + 6))
     end
     checkstage = nothing
     if checking
@@ -3427,7 +3429,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         Wl = _pool_draws(results[moved], D)
         checkstage = (map=mc, results=results)
         creading = _jmap_fit_reading(results, _jmap_fit_theta(mc, results), npar, unitranges)
-        mnext = _jmap_place_now(mc, switch.bar, creading) ? _jmap_with(mc; placed=true) : mc
+        mnext = _jmap_place_now(mc, switch.bar, creading) ?
+            _jmap_with(mc; placed=true, scale=nothing, fns=nothing) : mc
         if mnext.placed && !mc.placed
             placed_at = "check"
             verbose && println(_console(), "  random effects placed at their modes ",
@@ -3440,6 +3443,29 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             stepsize=eps, refit_secs=0.0, map_secs=0.0, placed=mc.placed,
             _jmap_chain_spread(results, settled)..., _jmap_fit_columns(creading)...))
         m = mnext
+    end
+    # Each unit takes the functions, in the form that describes the last full
+    # window's and the check window's draws best, or keeps today's summaries.
+    fninfo = fitinfo
+    if fnfit !== nothing && !m.placed
+        choosing = _JMapStageReport("choosing", "scoring the units' functions on draws",
+            verbose, progress_overwrite, progress_sink, progress_callback, learning.logp)
+        mfn, chose = _jmap_choose_unitfns(m, fnfit, (fitstage, checkstage); progress=choosing)
+        _progress_done(choosing.reporter, @sprintf("%d draws",
+            chose === nothing ? 0 : chose.draws))
+        if chose !== nothing
+            fninfo = merge(fitinfo, chose)
+            extra += chose.draws * 3
+            if mfn.fns !== nothing
+                starts = _jmap_carry_all(m, mfn, starts)
+                m = mfn
+            end
+            verbose && println(_console(), "  the units' functions: ", chose.scale, " of ",
+                chose.units, " units in the scale form, ", chose.matrix,
+                " in the matrix form (log density a draw ",
+                round(chose.score_chosen - chose.score_today; sigdigits=3),
+                " above today's summaries over ", chose.draws, " draws)")
+        end
     end
     # The units' common scale, from the last full window's draws carried into
     # the final map and the check window's (`_jmap_learn_scale`).
@@ -3496,7 +3522,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         progress_callback, progress_sink, t0, coordinate;
         place=_jmap_place_switchable(m, switch.bar) ? switch : nothing)
     if final.stopped
-        mp = _jmap_with(m; placed=true)
+        mp = _jmap_with(m; placed=true, scale=nothing, fns=nothing)
         moved = _jmap_moved(final.results, npar)
         Wl = _pool_draws(final.results[moved], D)
         dropped = (draws=final.ndraws, gradients=counter[] - kept_before,

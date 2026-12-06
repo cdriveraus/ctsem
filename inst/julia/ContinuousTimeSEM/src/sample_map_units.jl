@@ -15,13 +15,17 @@
 #   coordinates times `exp(e / 2)`, `e` linear in theta's features, regressed
 #   from the last window's draws carried into the final map and the check
 #   window's. No solve.
-# - Unit functions (`_JMapUnitFns`, `_jmap_learn_unitfns`): each member's
+# - Unit functions (`_JMapUnitFns`, `_jmap_fit_unitfns`): each member's
 #   summary written by where it is expanded -- its raw effects at its unit's
 #   mode and its own gradient there, each linear in theta's features, and a
 #   curvature in one of two forms -- fitted to exact solves at a few hundred of
 #   the last window's draws of theta. A unit keeps today's summaries unless a
-#   form scores better on held-out solves: on the six test models whose map
-#   already fits, both forms read worse than today's.
+#   form describes posterior draws better (`_jmap_choose_unitfns`). Chosen
+#   instead by how close each form came to the normal at the unit's mode on
+#   held-out solves, the functions took nearly every unit and widened the kept
+#   draws' latent spread on most of the race's models (gA14 12 against 2.2):
+#   where a unit's posterior has heavy tails, today's summaries, score-matched
+#   to draws, describe it better than that normal does.
 
 const _JMapFeatureSat = _JMAP_TRI_SAT
 
@@ -137,13 +141,13 @@ function _jmap_ridge(X::Matrix{Float64}, Ys::Vector{Matrix{Float64}}, lam::Float
     return Bs, as
 end
 
-"""The ridge penalty on `grid` with every fourth row held out, each target's
-error against its own variance."""
+"""The ridge penalty on `grid` with the `held` rows held out (every fourth
+where none are given), each target's error against its own variance."""
 function _jmap_ridge_penalty(X::Matrix{Float64}, Ys::Vector{Matrix{Float64}};
-    grid=(1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0))
+    grid=(1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0), held=nothing)
     n = size(X, 1)
-    val = collect(4:4:n)
-    fit = [i for i in 1:n if i % 4 != 0]
+    val = held === nothing ? collect(4:4:n) : findall(held)
+    fit = held === nothing ? [i for i in 1:n if i % 4 != 0] : findall(!, held)
     best = (Inf, Float64(grid[1]))
     Yf = [Y[fit, :] for Y in Ys]
     for lam in grid
@@ -531,24 +535,6 @@ function _jmap_exact_summaries(m::CTSEMJointMap, theta::AbstractVector)
     return (th=th, Ls=Ls, Lam=Lam, h=h, b=b, good=good)
 end
 
-"""How far a unit's conditional under a map is from its exact one, in the map's
-latent coordinates: if the unit's effects are normal at the exact conditional
-(root `Fx`, mean `cx`), the map's latent coordinates are normal, and this is
-their Kullback-Leibler divergence from the standard normal the sampler is built
-for."""
-function _jmap_unit_kl(Fx, cx::AbstractVector, Fh, ch::AbstractVector)
-    d = length(cx)
-    a2 = 0.0
-    e = zeros(d)
-    for j in 1:d
-        fill!(e, 0.0)
-        e[j] = 1.0
-        a2 += sum(abs2, _jmap_umul(Fh, _jmap_usolve(Fx, e)))
-    end
-    w2 = sum(abs2, _jmap_umul(Fh, cx .- ch))
-    return (a2 + w2 - d) / 2 - (_jmap_halflogdet(Fh) - _jmap_halflogdet(Fx))
-end
-
 """Each member's summary under the fitted functions at features `z`, in form
 `form` (1 scale, 2 matrix): curvature and linear term."""
 function _jmap_fn_summary(fit, k::Int, z::AbstractVector, form::Int, nP::Int)
@@ -568,33 +554,61 @@ function _jmap_fn_summary(fit, k::Int, z::AbstractVector, form::Int, nP::Int)
 end
 
 """
-    _jmap_learn_unitfns(m, Theta; progress)
+    _jmap_fn_rows(stages, n, npar)
 
-The map with members' summaries as functions of theta (`_JMapUnitFns`), fitted
-to exact solves (`_jmap_exact_summaries`) at the columns of `Theta`. A member's
-summary is written by where it is expanded: its raw effects at its unit's mode
-and its own gradient there, each linear in theta's features (ridge, one
-penalty for all members by held-out rows), and a curvature that is either the
-members' mean shape times a log-linear size (scale form) or the mean
-curvature's root times the exponential of a symmetric matrix linear in the
-features (matrix form), each held to the range the fitting rows showed plus
-half a log unit. Expanded at the mode, the unit's centre is right whatever the
-curvature, so centre and width are fitted apart.
+Draws of theta to solve at, from the moving chains of each stage (`(map,
+results)`), at most `n` spread through each chain's share, and which are held
+out: the last quarter of each chain's, a contiguous block, since a draw
+between two fitted neighbours of its chain says little about a new one."""
+function _jmap_fn_rows(stages, n::Int, npar::Int)
+    chains = Tuple{CTSEMJointMap,_ChainResult}[]
+    for st in stages
+        st === nothing && continue
+        moved = _jmap_moved(st.results, npar)
+        for (c, r) in enumerate(st.results)
+            moved[c] && push!(chains, (st.map, r))
+        end
+    end
+    isempty(chains) && return zeros(npar, 0), Bool[]
+    k = cld(n, length(chains))
+    cols = Matrix{Float64}[]
+    held = Bool[]
+    for (mp, r) in chains
+        Th = _jmap_spread_columns(_jmap_fit_theta(mp, [r]), k)
+        nk = size(Th, 2)
+        nh = nk >= 4 ? cld(nk, 4) : 0
+        push!(cols, Th)
+        append!(held, [t > nk - nh for t in 1:nk])
+    end
+    return reduce(hcat, cols), held
+end
 
-Every fourth solve is held out, and each unit takes the form, or keeps today's
-summaries, that puts its latent coordinates nearest a standard normal there
-(`_jmap_unit_kl`, averaged over the held-out solves). Returns the map and a
-summary; `m` where fewer than 40 solves succeed or nothing is chosen.
 """
-function _jmap_learn_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix; progress=nothing)
+    _jmap_fit_unitfns(m, Theta, held; progress)
+
+Each member's summary as a function of theta, fitted to exact solves
+(`_jmap_exact_summaries`) at the columns of `Theta`, in both forms. A member's
+summary is written by where it is expanded: its raw effects at its unit's mode
+and its own gradient there, each linear in theta's features, and a curvature
+that is either the members' mean shape times a log-linear size (scale form) or
+the mean curvature's root times the exponential of a symmetric matrix linear in
+the features (matrix form), each held to the range the solves showed plus half
+a log unit. Expanded at the mode, the unit's centre is right whatever the
+curvature, so centre and width are fitted apart. One ridge penalty for all
+members, chosen on the `held` solves; the coefficients from all of them.
+Which units take which form is chosen on draws (`_jmap_choose_unitfns`).
+Returns the fit (`nothing` where fewer than 40 solves succeed) and a summary.
+"""
+function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::AbstractVector{Bool};
+    progress=nothing)
     sampler = m.sampler
     flat = _jmap_flat(m)
     nP = length(m.P)
-    nflat = length(sampler.flat_unit)
     n0 = size(Theta, 2)
     t0 = time()
-    (isempty(flat) || nP == 0 || n0 == 0) && return m, nothing
-    rows = []
+    (isempty(flat) || nP == 0 || n0 == 0) && return nothing, nothing
+    rows = NamedTuple[]
+    heldrows = Bool[]
     for t in 1:n0
         ex = try
             _jmap_exact_summaries(m, view(Theta, :, t))
@@ -602,146 +616,192 @@ function _jmap_learn_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix; progress=n
             _ctsem_must_propagate(err) && rethrow()
             nothing
         end
-        (ex !== nothing && ex.good) && push!(rows, (theta=Theta[:, t], ex=ex))
+        if ex !== nothing && ex.good
+            push!(rows, (theta=Theta[:, t], ex=ex))
+            push!(heldrows, held[t])
+        end
         _ctsem_call_hook(progress, t, n0)
     end
     n = length(rows)
-    solve_secs = time() - t0
-    info0 = (solves=n0, solved=n, solve_secs=solve_secs)
-    n >= 40 || return m, merge(info0, (units=0, scale=0, matrix=0, penalty=Float64[],
-        kl_today=NaN, kl_scale=NaN, kl_matrix=NaN, kl_chosen=NaN, secs=time() - t0))
-    fitrows = [i for i in 1:n if i % 4 != 0]
-    valrows = [i for i in 1:n if i % 4 == 0]
+    info = (solves=n0, solved=n, solve_secs=time() - t0)
+    (n >= 40 && 0 < count(heldrows) < n) || return nothing, merge(info, (penalty=Float64[],))
     Th = reduce(hcat, [r.theta for r in rows])
-    F = _jmap_features_learn(m, view(Th, :, fitrows))
+    F = _jmap_features_learn(m, view(Th, :, findall(!, heldrows)))
     Z = _jmap_feature_rows(F, Th)
-    Zf = Z[fitrows, :]
-    nf = length(fitrows)
     nv = nP * (nP + 1) ÷ 2
 
-    # Targets a member, on the fitting rows.
+    # Targets a member, on every row.
     YE = Matrix{Float64}[]
     YS = Matrix{Float64}[]
     YW = Matrix{Float64}[]
     Nbar = Matrix{Float64}[]
-    parts = []
+    parts = NamedTuple[]
     srange = Tuple{Float64,Float64}[]
     wrange = Tuple{Float64,Float64}[]
     for s in flat
-        ye = zeros(nf, 2nP)
-        ys = zeros(nf, 1)
+        ye = zeros(n, 2nP)
+        ys = zeros(n, 1)
         L0 = zeros(nP, nP)
-        top = maximum(tr(rows[i].ex.Lam[s]) for i in fitrows)
+        top = maximum(tr(r.ex.Lam[s]) for r in rows)
         N = zeros(nP, nP)
-        for (r, i) in enumerate(fitrows)
-            ex = rows[i].ex
-            L = ex.Lam[s]
-            ye[r, 1:nP] .= ex.b[s]
-            ye[r, (nP + 1):end] .= ex.h[s] .- L * ex.b[s]
-            ys[r, 1] = log(max(tr(L), 1e-9 * max(top, 1e-300)))
-            N .+= L ./ exp(ys[r, 1])
+        for (i, r) in enumerate(rows)
+            L = r.ex.Lam[s]
+            ye[i, 1:nP] .= r.ex.b[s]
+            ye[i, (nP + 1):end] .= r.ex.h[s] .- L * r.ex.b[s]
+            ys[i, 1] = log(max(tr(L), 1e-9 * max(top, 1e-300)))
+            N .+= L ./ exp(ys[i, 1])
             L0 .+= L
         end
-        pt = _jmap_psd_parts(L0 ./ nf)
-        yw = zeros(nf, nv)
+        pt = _jmap_psd_parts(L0 ./ n)
+        yw = zeros(n, nv)
         lo = Inf
         hi = -Inf
-        for (r, i) in enumerate(fitrows)
-            W = _jmap_symlog(pt.iroot * rows[i].ex.Lam[s] * pt.iroot .+ pt.off)
-            yw[r, :] .= _jmap_vech(W)
+        for (i, r) in enumerate(rows)
+            W = _jmap_symlog(pt.iroot * r.ex.Lam[s] * pt.iroot .+ pt.off)
+            yw[i, :] .= _jmap_vech(W)
             ev = eigvals(Symmetric(W))
             lo = min(lo, minimum(ev))
             hi = max(hi, maximum(ev))
         end
-        push!(YE, ye); push!(YS, ys); push!(YW, yw); push!(Nbar, N ./ nf)
+        push!(YE, ye); push!(YS, ys); push!(YW, yw); push!(Nbar, N ./ n)
         push!(parts, pt); push!(srange, extrema(ys)); push!(wrange, (lo, hi))
     end
-    lamE = _jmap_ridge_penalty(Zf, YE)
-    lamS = _jmap_ridge_penalty(Zf, YS)
-    lamW = _jmap_ridge_penalty(Zf, YW)
-    BE, aE = _jmap_ridge(Zf, YE, lamE)
-    BS, aS = _jmap_ridge(Zf, YS, lamS)
-    BW, aW = _jmap_ridge(Zf, YW, lamW)
-    fit = (BE=BE, aE=aE, BS=BS, aS=aS, BW=BW, aW=aW, Nbar=Nbar, parts=parts,
-        srange=srange, wrange=wrange)
-    kof = zeros(Int, nflat)
+    grid = (1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
+    lamE = _jmap_ridge_penalty(Z, YE; grid, held=heldrows)
+    lamS = _jmap_ridge_penalty(Z, YS; grid, held=heldrows)
+    lamW = _jmap_ridge_penalty(Z, YW; grid, held=heldrows)
+    BE, aE = _jmap_ridge(Z, YE, lamE)
+    BS, aS = _jmap_ridge(Z, YS, lamS)
+    BW, aW = _jmap_ridge(Z, YW, lamW)
+    kof = zeros(Int, length(sampler.flat_unit))
     for (k, s) in enumerate(flat)
         kof[s] = k
     end
+    fit = (F=F, kof=kof, BE=BE, aE=aE, BS=BS, aS=aS, BW=BW, aW=aW, Nbar=Nbar,
+        parts=parts, srange=srange, wrange=wrange)
+    return fit, merge(info, (penalty=[lamE, lamS, lamW], held=count(heldrows),
+        secs=time() - t0))
+end
 
-    # Each unit's divergence on the held-out solves: today's summaries, and
-    # each form's.
-    m0 = _jmap_with(m; scale=nothing, fns=nothing)
-    units = [U for U in 1:sampler.nunits if sampler.udims[U] > 0 && !isempty(m.members[U])]
-    kl = zeros(3, sampler.nunits)
-    Gz = [zeros(size(g)) for g in m.G]
-    for i in valrows
-        ex = rows[i].ex
-        z = Z[i, :]
-        th = ex.th
-        mu = th[m.P]
-        shift = th[m.R] .- m.thref[m.R]
-        none = zeros(length(m.R))
-        mx = _jmap_with(m0; Lam=ex.Lam, h=ex.h, G=Gz)
-        cands = Any[m0]
-        for form in 1:2
-            Lam = copy(m.Lam)
-            h = copy(m.h)
-            for s in flat
-                Lam[s], h[s] = _jmap_fn_summary(fit, kof[s], z, form, nP)
-            end
-            push!(cands, _jmap_with(m0; Lam=Lam, h=h, G=Gz))
-        end
-        for U in units
-            Fx, cx = try
-                _jmap_unit(mx, ex.Ls, mu, none, th, U)
-            catch err
-                _ctsem_must_propagate(err) && rethrow()
-                (nothing, nothing)
-            end
-            Fx === nothing && continue
-            for c in 1:3
-                v = try
-                    Fh, ch = _jmap_unit(cands[c], ex.Ls, mu, c == 1 ? shift : none, th, U)
-                    _jmap_unit_kl(Fx, cx, Fh, ch)
-                catch err
-                    _ctsem_must_propagate(err) && rethrow()
-                    Inf
-                end
-                kl[c, U] += isfinite(v) ? v : Inf
-            end
-        end
-    end
-    kl ./= length(valrows)
-    choice = zeros(Int, sampler.nunits)
+"""The units' functions as `fit` gives them, each unit `U` in the form
+`form[U]` (1 today's summaries, 2 scale, 3 matrix)."""
+function _jmap_unitfns_build(m::CTSEMJointMap, fit, form::AbstractVector{Int})
+    nflat = length(m.sampler.flat_unit)
     fnlist = _JMapUnitFn[]
     slot = zeros(Int, nflat)
-    for U in units
-        c = argmin(view(kl, :, U))
-        choice[U] = c
-        c == 1 && continue
+    for U in eachindex(form)
+        form[U] == 1 && continue
         for s in m.members[U]
-            k = kof[s]
-            fn = if c == 2
-                _JMapUnitFn(s, false, BE[k], aE[k], BS[k][:, 1], aS[k][1],
-                    srange[k][1] - 0.5, srange[k][2] + 0.5, Nbar[k], zeros(0, 0), Float64[],
-                    zeros(0, 0))
+            k = fit.kof[s]
+            k == 0 && continue
+            fn = if form[U] == 2
+                _JMapUnitFn(s, false, fit.BE[k], fit.aE[k], fit.BS[k][:, 1], fit.aS[k][1],
+                    fit.srange[k][1] - 0.5, fit.srange[k][2] + 0.5, fit.Nbar[k], zeros(0, 0),
+                    Float64[], zeros(0, 0))
             else
-                _JMapUnitFn(s, true, BE[k], aE[k], Float64[], 0.0, wrange[k][1] - 0.5,
-                    wrange[k][2] + 0.5, zeros(0, 0), BW[k], aW[k], parts[k].root)
+                _JMapUnitFn(s, true, fit.BE[k], fit.aE[k], Float64[], 0.0,
+                    fit.wrange[k][1] - 0.5, fit.wrange[k][2] + 0.5, zeros(0, 0), fit.BW[k],
+                    fit.aW[k], fit.parts[k].root)
             end
             push!(fnlist, fn)
             slot[s] = length(fnlist)
         end
     end
-    total(c) = sum(kl[c, U] for U in units; init=0.0)
-    chosen = sum(kl[choice[U], U] for U in units; init=0.0)
-    info = merge(info0, (units=length(units), scale=count(==(2), choice),
-        matrix=count(==(3), choice), penalty=[lamE, lamS, lamW], kl_today=total(1),
-        kl_scale=total(2), kl_matrix=total(3), kl_chosen=chosen,
-        secs=time() - t0))
-    isempty(fnlist) && return m, info
-    return _jmap_with(m; fns=_JMapUnitFns(F, fnlist, slot)), info
+    isempty(fnlist) && return _jmap_with(m; fns=nothing)
+    return _jmap_with(m; fns=_JMapUnitFns(fit.F, fnlist, slot))
+end
+
+"""
+    _jmap_choose_unitfns(m, fit, stages; maxdraws, progress)
+
+Which units take the functions `fit` holds, and in which form, judged on
+posterior draws (each stage's moving chains, at most `maxdraws`): each unit
+keeps today's summaries or takes a form by the draws' log density under the
+map's conditional normal at their theta, `log det R_U - |z_U|^2 / 2`. A proper
+score, so the map that describes the draws best wins, heavy tails and all,
+where a comparison with the normal at each unit's mode prefers whatever
+matches that normal. Today's summaries were refitted from the last window's
+draws, so on those they are scored in sample: the choice leans their way.
+Returns the map and a summary (scores a draw, summed over units).
+"""
+function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
+    progress=nothing)
+    sampler = m.sampler
+    laplace = sampler.laplace
+    t0 = time()
+    picks = Tuple{CTSEMJointMap,_ChainResult,Int}[]
+    for st in stages
+        st === nothing && continue
+        moved = _jmap_moved(st.results, m.npar)
+        for (c, r) in enumerate(st.results)
+            moved[c] || continue
+            for t in axes(r.draws, 2)
+                push!(picks, (st.map, r, t))
+            end
+        end
+    end
+    isempty(picks) && return m, nothing
+    nd = length(picks)
+    keep = nd > maxdraws ? unique(round.(Int, range(1, nd; length=maxdraws))) : collect(1:nd)
+    units = [U for U in 1:sampler.nunits if sampler.udims[U] > 0 &&
+             any(s -> fit.kof[s] > 0, m.members[U])]
+    m0 = _jmap_with(m; fns=nothing)
+    cands = (m0, _jmap_unitfns_build(m0, fit, fill(2, sampler.nunits)),
+        _jmap_unitfns_build(m0, fit, fill(3, sampler.nunits)))
+    score = zeros(3, sampler.nunits)
+    used = 0
+    for (i, j) in enumerate(keep)
+        mp, r, t = picks[j]
+        point = try
+            _jmap_point(mp, view(r.draws, :, t))
+        catch err
+            _ctsem_must_propagate(err) && rethrow()
+            nothing
+        end
+        point === nothing && continue
+        theta, x = point
+        th = _laplace_extend(laplace, theta)
+        Ls = _laplace_popchols(th, laplace.spec)
+        mu = th[m.P]
+        shift = th[m.R] .- m.thref[m.R]
+        at = (cands[1], first(_jmap_at(cands[2], theta)), first(_jmap_at(cands[3], theta)))
+        _laplace_partition(laplace, length(units)) do mine, _w
+            for q in mine
+                U = units[q]
+                u = view(x, _sample_urange(sampler, U))
+                for k in 1:3
+                    v = try
+                        F, c = _jmap_unit(at[k], Ls, mu, shift, th, U)
+                        _jmap_halflogdet(F) - sum(abs2, _jmap_umul(F, u .- c)) / 2
+                    catch err
+                        _ctsem_must_propagate(err) && rethrow()
+                        -Inf
+                    end
+                    score[k, U] += isfinite(v) ? v : -Inf
+                end
+            end
+            return true
+        end
+        used += 1
+        _ctsem_call_hook(progress, i, length(keep))
+    end
+    used == 0 && return m, nothing
+    form = ones(Int, sampler.nunits)
+    for U in units
+        form[U] = argmax(view(score, :, U))
+    end
+    totals = zeros(4)
+    for U in units, k in 1:3
+        totals[k] += score[k, U]
+    end
+    for U in units
+        totals[4] += score[form[U], U]
+    end
+    totals ./= used
+    info = (units=length(units), scale=count(==(2), form), matrix=count(==(3), form),
+        draws=used, score_today=totals[1], score_scale=totals[2], score_matrix=totals[3],
+        score_chosen=totals[4], choose_secs=time() - t0)
+    return _jmap_unitfns_build(m0, fit, form), info
 end
 
 """A random scale and random learnt summaries on `m`, for the exactness check
