@@ -70,7 +70,7 @@ end
     @test _CT_FIT._jmap_fit_poor(r)
     line = _CT_FIT._jmap_fit_line(r, ["a", "b", "c", "d"])
     @test occursin("of draws split a step", line)
-    @test occursin("moving with a 0.", line)
+    @test occursin("changing with a 0.", line)
 end
 
 @testset "curvature times width finds the direction the draws are too wide along" begin

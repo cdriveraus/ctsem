@@ -2301,8 +2301,8 @@ that split a step and, with units, their spread and what it moves with."""
 function _jmap_fit_line(r, names::AbstractVector{<:AbstractString})
     text = isfinite(r.split) ? @sprintf(", %.0f%% of draws split a step", 100 * r.split) : ""
     if isfinite(r.spread)
-        text *= @sprintf(", random effects %.2g times a normal's spread", r.spread)
-        isempty(r.link_at) || (text *= " (moving with " * join([string(names[j], " ",
+        text *= @sprintf(", random effects' spread %.2g times a map that fits", r.spread)
+        isempty(r.link_at) || (text *= " (changing with " * join([string(names[j], " ",
             round(r.link[i]; digits=2)) for (i, j) in enumerate(r.link_at)], ", ") * ")")
     end
     return text
