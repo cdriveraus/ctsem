@@ -3214,6 +3214,14 @@ them from the first stage whose draws put the units' spread at `place_bar` or
 more (`_JMAP_PLACE_BAR`; `Inf` never). The record says where (`placed_at`:
 "start", "window w", "check", "kept" or ""), and what the kept draws dropped
 there cost (`dropped`).
+
+`unit_scale` learns a common scale on the units' latent coordinates after the
+check window (`_jmap_learn_scale`). `unit_functions` writes each member's
+summary as a function of theta, fitted to exact solves at `unit_draws` of the
+last full window's draws before the check window (`_jmap_learn_unitfns`);
+`unit_refit` draws a chain after the check window, under those functions, and
+fits them again at the check window's and those draws. The record says what
+each learnt (`scale`, `functions`, `unitrefit`).
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -3231,7 +3239,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     resume::Union{Nothing,CTSEMMapStart}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     place_bar::Real=_JMAP_PLACE_BAR, unit_scale::Bool=false, unit_functions::Bool=false,
-    unit_draws::Integer=320)
+    unit_draws::Integer=320, unit_refit::Integer=0)
     _laplace_refuse_ti(laplace, "The map sampler")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -3311,6 +3319,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     for (w, nw) in enumerate(windows)
         nlearn += (w == 1 ? nwarmup : Int(nsettle)) + Int(nw)
     end
+    refitting = unit_functions && unit_refit > 0 && checking
+    refitting && (nlearn += Int(nsettle) + Int(unit_refit))
     learning = _JMapLearnReport(CTSEMProgress(verbose; label="learning the map",
             overwrite=progress_overwrite, sink=progress_sink),
         CTSEMCallback(progress_callback; every=0.0), nlearn, nchains)
@@ -3441,11 +3451,52 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             _jmap_chain_spread(results, settled)..., _jmap_fit_columns(creading)...))
         m = mnext
     end
+    # The members' functions fitted again where the kept draws will be: at the
+    # check window's draws and a window of `unit_refit` draws a chain after it,
+    # both under the first functions. The last full window's chains, under an
+    # earlier map, may not have crossed the posterior yet.
+    refitinfo = nothing
+    refitstage = nothing
+    if refitting && checkstage !== nothing && m.fns !== nothing && !m.placed
+        mr = m
+        _jmap_learn_window!(learning, Int(nsettle))
+        results, settled = _jmap_window_chains(nchains, parallel, seed + 1999, centre,
+            metric, Int(nsettle), Int(unit_refit), Int(maxdepth), Float64(target_accept),
+            Float64(maxdelta), 0.0, adapt_metric, adapt,
+            c -> CTSEMJointMapDensity(mr, counter); init_eps=eps, starts=starts,
+            chain_callback=watch)
+        moved = _jmap_moved(results, npar)
+        Wl = _pool_draws(results[moved], D)
+        refitstage = (map=mr, results=results)
+        rreading = _jmap_fit_reading(results, _jmap_fit_theta(mr, results), npar, unitranges)
+        starts = _jmap_restarts(mr, mr, results, moved, Wl, rng)
+        eps = median([r.stepsize for r in results[moved]])
+        push!(windowlog, (window=-1, stopped=count(!, moved), refit=0, shrink=NaN,
+            stepsize=eps, refit_secs=0.0, map_secs=0.0, placed=mr.placed,
+            _jmap_chain_spread(results, settled)..., _jmap_fit_columns(rreading)...))
+        Thr = hcat(_jmap_fit_theta(checkstage.map, checkstage.results),
+            _jmap_fit_theta(mr, results))
+        solving = _JMapStageReport("solving", "learning the units' functions again",
+            verbose, progress_overwrite, progress_sink, progress_callback, learning.logp)
+        mrf, refitinfo = _jmap_learn_unitfns(_jmap_with(mr; fns=nothing),
+            _jmap_spread_columns(Thr, Int(unit_draws)); progress=solving)
+        _progress_done(solving.reporter, @sprintf("%d solves",
+            refitinfo === nothing ? 0 : refitinfo.solved))
+        refitinfo === nothing || (extra += refitinfo.solves * (2 * length(m.P) + 6))
+        starts = _jmap_carry_all(mr, mrf, starts)
+        m = mrf
+        (verbose && refitinfo !== nothing) && println(_console(),
+            "  the units' functions again, after ", unit_refit, " draws a chain (their spread ",
+            round(rreading.spread; sigdigits=2), "): ", refitinfo.scale, " of ",
+            refitinfo.units, " units in the scale form, ", refitinfo.matrix,
+            " in the matrix form (divergence ", round(refitinfo.kl_chosen; sigdigits=3),
+            " against today's ", round(refitinfo.kl_today; sigdigits=3), ")")
+    end
     # The units' common scale, from the last full window's draws carried into
     # the final map and the check window's (`_jmap_learn_scale`).
     scaleinfo = nothing
     if unit_scale && fitstage !== nothing && !m.placed
-        msc, scaleinfo = _jmap_scale_stage(m, fitstage, checkstage)
+        msc, scaleinfo = _jmap_scale_stage(m, fitstage, checkstage, refitstage)
         if msc !== m
             starts = _jmap_carry_all(m, msc, starts)
             m = msc
@@ -3552,7 +3603,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               windows=windowlog, coordinates=D - npar, integrated=hybrid,
               kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
               placed=mf.placed, placed_at=placed_at, dropped=dropped,
-              scale=scaleinfo, functions=fninfo,
+              scale=scaleinfo, functions=fninfo, unitrefit=refitinfo,
               # The most free parameters one member's summary is coupled to:
               # those every subject reads, and its own sampled TI values.
               coupled=length(mf.R) + maximum(length, mf.own; init=0),

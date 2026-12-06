@@ -564,7 +564,8 @@
     placed = isTRUE(m$placed), placed_at = as.character(.ctJuliaOr(m$placed_at, "")),
     dropped = if (!is.null(m$dropped)) lapply(m$dropped, as.numeric),
     scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
-    functions = if (!is.null(m$functions)) lapply(m$functions, as.numeric))
+    functions = if (!is.null(m$functions)) lapply(m$functions, as.numeric),
+    unitrefit = if (!is.null(m$unitrefit)) lapply(m$unitrefit, as.numeric))
 }
 
 # One of the map sampler's readings of how well its map fits
@@ -746,9 +747,10 @@
   "placeUnits",
   # Whether the map sampler learns a common scale on its units' latent
   # coordinates (`unit_scale`) and its members' summaries as functions of the
-  # parameters (`unit_functions`, sample_map_units.jl). Read by
-  # `.ctBackendSampleControl()`.
-  "unitScale", "unitFunctions",
+  # parameters (`unit_functions`, sample_map_units.jl), and the draws a chain
+  # after the check window at which those are fitted again (`unitRefit`,
+  # `unit_refit`). Read by `.ctBackendSampleControl()`.
+  "unitScale", "unitFunctions", "unitRefit",
   "callback")
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
@@ -1107,7 +1109,8 @@
     place_bar = if (isFALSE(control$placeUnits)) Inf else if (is.numeric(control$placeUnits))
       as.numeric(control$placeUnits)[1L] else NULL,
     unit_scale = isTRUE(control$unitScale),
-    unit_functions = isTRUE(control$unitFunctions))
+    unit_functions = isTRUE(control$unitFunctions),
+    unit_refit = if (is.numeric(control$unitRefit)) as.integer(control$unitRefit)[1L] else 0L)
 
   # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
   # parameters' metric at the conditional curvature it was placed with, so
@@ -1661,6 +1664,7 @@
     if (mapped && !is.null(settings$place_bar)) arguments$place_bar <- settings$place_bar
     if (mapped && isTRUE(settings$unit_scale)) arguments$unit_scale <- TRUE
     if (mapped && isTRUE(settings$unit_functions)) arguments$unit_functions <- TRUE
+    if (mapped && isTRUE(settings$unit_refit > 0L)) arguments$unit_refit <- settings$unit_refit
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the
