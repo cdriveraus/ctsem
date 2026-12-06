@@ -3485,9 +3485,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # Where the last full window says the map fits poorly: the direction it
     # fits worst along, and a word to the caller (`notice`) before the kept
     # draws, which will be slow. Read off the last full window, since the
-    # check window's draws are too few for the units' spread.
+    # check window's draws are too few for the units' spread. Not where a
+    # scale or functions were learnt since: that reading is of a map the kept
+    # draws do not use, and what they cost is said from their own reading
+    # (`.ctMapFitShortText()`).
     learnt = nothing
     if fitstage !== nothing && fitstage.map.placed == m.placed &&
+            m.scale === nothing && m.fns === nothing &&
             _jmap_fit_poor(fitstage.reading)
         before = counter[]
         direction = _jmap_fit_direction(fitstage.map, fitstage.results, fitstage.theta,
