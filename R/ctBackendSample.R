@@ -2070,8 +2070,11 @@
   class(out$sample) <- "ctSampleDiagnostics"
 
   # Constrained draws describe the *new* draws, so the cached ones are stale.
-  out$transformedpars <- .ctBackendConstrainCache(out, fresh = TRUE)
-  out$priorerrors <- .ctBackendPriorErrors(out)
+  # Neither report is worth the draws: where one fails the fit keeps them.
+  out$transformedpars <- .ctBackendStoredReport(.ctBackendConstrainCache(out,
+    fresh = TRUE), "Computing the transformed parameters")
+  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out),
+    "Computing the prediction errors")
   # Each group's posterior of its effects: from the draws when the effects were
   # sampled, and otherwise -- a marginal sample -- from the Laplace or
   # augmented posterior at the fit's point, as an optimised fit stores it.

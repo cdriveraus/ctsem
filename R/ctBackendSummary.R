@@ -2327,6 +2327,19 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   out
 }
 
+# A report a fit stores so that summary() and the rest need no engine
+# (`transformedpars`, `priorerrors`), or NULL with a warning where building it
+# fails. Each is built once the estimate and draws exist, after an
+# optimisation or a sample that may have taken hours, and each reader builds
+# it again where it is missing (`.ctBackendConstrained()`,
+# `.ctFitPriorErrors()`). Unguarded, a failure here lost a CoTiMA2 sample of
+# 32,000 draws after its sampling had finished.
+.ctBackendStoredReport <- function(expr, what) tryCatch(expr, error = function(e) {
+  warning(what, " failed (", conditionMessage(e), "). The fit is returned ",
+    "without them, and summary() computes them again.", call. = FALSE)
+  NULL
+})
+
 # The rows of the cached draws that `samples` are, or NULL where any is not
 # among them. Exact, because a caller's draws are the fit's own rows, copied:
 # found by their first value and then compared whole, so that a first value
