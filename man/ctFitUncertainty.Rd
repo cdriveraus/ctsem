@@ -181,6 +181,10 @@ differences for the other parts each writes. For
 split R-hat and effective sample size per parameter, divergences, tree
 depths, step sizes, E-BFMI (NUTS only), \code{sampler}, \code{converged},
 \code{diagnosis}, and \code{target}, which names the posterior sampled.
+A sample drawn by the map sampler also has \code{map}: the gradients each
+effective draw cost, as a number and as a multiple of the cost on a normal
+posterior of the same size, and how well the sampler's learnt map fits the
+posterior.
 This is what \code{ctFit(optimize = FALSE)} returns too.
 }
 \description{

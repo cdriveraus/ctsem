@@ -653,8 +653,8 @@
   paste0("The map the sampler learnt fits this posterior poorly, so the ",
     "remaining draws will be slow.",
     if (length(named$link)) paste0(" The spread of the random effects changes ",
-      "with ", .ctMapFitNames(named$link), ". A model written so that it does ",
-      "not usually samples faster."),
+      "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
+      "spread does not change with them usually makes sampling faster."),
     if (length(named$direction)) paste0(" The map fits worst along a direction ",
       "that moves ", .ctMapFitNames(named$direction), "."))
 }
@@ -670,8 +670,8 @@
     "would on a normal posterior of this size, because the map the sampler ",
     "learnt fits this one poorly.",
     if (length(named$link)) paste0(" The spread of the random effects changes ",
-      "with ", .ctMapFitNames(named$link), ", and a model written so that it ",
-      "does not usually samples faster."),
+      "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
+      "spread does not change with them usually makes sampling faster."),
     if (length(named$split)) paste0(" Steps were shortened most where ",
       .ctMapFitNames(named$split), "."),
     " More draws help only slowly. ")

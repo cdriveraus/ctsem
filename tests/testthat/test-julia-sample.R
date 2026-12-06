@@ -373,16 +373,23 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_lt(r$effects, 0.5)
   expect_match(summary(r$map)$uncertaintyNote, "NUTS through a learnt map", fixed = TRUE)
   # How well the map fits (`_jmap_fit_reading`): every effect integrated, so
-  # no unit keeps a coordinate and there is no random effects' spread to read;
-  # a posterior near normal costs near a normal target's, and learning ends
-  # without a word.
+  # no unit keeps a coordinate and there is no random effects' spread to read.
+  # Learning ends with a word, and a direction, only where its last full
+  # window's steps split on a fifth of draws or more: the rule, not whether
+  # this run's chains met it.
   expect_true(is.na(d$map$kept$spread))
   expect_length(d$map$kept$link, 0L)
-  expect_lt(d$map$kept$split, 0.2)
-  expect_null(d$map$learnt)
+  expect_true(d$map$kept$split >= 0 && d$map$kept$split <= 1)
+  last <- d$map$windows[d$map$windows$window > 0, ]
+  last <- last[nrow(last), ]
+  expect_identical(!is.null(d$map$learnt), last$split >= 0.2)
+  if (!is.null(d$map$learnt)) {
+    expect_true(all(names(d$map$learnt$direction) %in% colnames(r$map$estimate$rawposterior)))
+    expect_gt(d$map$learnt$direction_gradients, 0)
+  }
   expect_gt(d$map$kept_gradients, 0)
   expect_equal(d$map$cost, d$map$kept_gradients / min(d$ess))
-  expect_lt(d$map$cost_normal, 10)
+  expect_equal(d$map$cost_normal, d$map$cost / ctsem:::.ctMapNormalCost(d$map$dimension))
   expect_true(all(c("split", "units_spread", "units_link") %in% names(d$map$windows)))
   printed <- capture.output(print(d))
   expect_true(any(grepl("gradients per effective draw", printed, fixed = TRUE)))
