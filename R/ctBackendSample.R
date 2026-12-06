@@ -559,7 +559,9 @@
     kept_gradients = as.numeric(m$kept_gradients),
     dimension = as.integer(npar) + as.integer(m$coordinates),
     kept = .ctMapFitReading(m$kept, parnames),
-    learnt = .ctMapFitReading(m$learnt, parnames))
+    learnt = .ctMapFitReading(m$learnt, parnames),
+    placed = isTRUE(m$placed), placed_at = as.character(.ctJuliaOr(m$placed_at, "")),
+    dropped = if (!is.null(m$dropped)) lapply(m$dropped, as.numeric))
 }
 
 # One of the map sampler's readings of how well its map fits
@@ -732,6 +734,13 @@
   # flags a standard error or more (`.ctSampleRefined()`): `checks` says
   # (`ctFitUncertainty()`, `optimcontrol$checks`).
   "randomeffectscheck",
+  # Whether the map sampler places each unit of one block at its mode and
+  # curvature given the parameters at every evaluation (`placed` in
+  # `ctsem_sample_map`, sample_map.jl) rather than through its members'
+  # summaries: TRUE from the start, FALSE never, a number the units' spread
+  # past which it switches placing on; by default the engine's bar
+  # (`_JMAP_PLACE_BAR`). Read by `.ctBackendSampleControl()`.
+  "placeUnits",
   "callback")
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
@@ -1085,7 +1094,10 @@
     # against the full density (sample_surrogate.jl). Either way this costs
     # accuracy nothing and `FALSE` is the oracle, as for the importance
     # sampler's coreset (`.ctCoresetLpg()`). Inert with fewer than two units.
-    coreset = !isFALSE(control$coreset))
+    coreset = !isFALSE(control$coreset),
+    placed = isTRUE(control$placeUnits),
+    place_bar = if (isFALSE(control$placeUnits)) Inf else if (is.numeric(control$placeUnits))
+      as.numeric(control$placeUnits)[1L] else NULL)
 
   # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
   # parameters' metric at the conditional curvature it was placed with, so
@@ -1528,6 +1540,11 @@
   module <- .ctJuliaModule(fit$model_spec$project)
   mapped <- identical(settings$sampler, "map")
   saem <- identical(settings$sampler, "saem")
+  if (isTRUE(settings$placed) && !mapped) {
+    stop("control$placeUnits places the random effects in the map sampler, and this ",
+      "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
+      "sampler = 'map'.", call. = FALSE)
+  }
   objective <- .ctBackendSampleObjective(fit, target, settings$sampler)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1630,6 +1647,8 @@
       arguments$parameter_names <- parnames
       arguments$notice <- .ctMapFitNotice(parnames)
     }
+    if (mapped && isTRUE(settings$placed)) arguments$placed <- TRUE
+    if (mapped && !is.null(settings$place_bar)) arguments$place_bar <- settings$place_bar
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the

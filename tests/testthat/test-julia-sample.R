@@ -486,6 +486,43 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_length(kept$link, 3L)
   expect_true(all(names(kept$link) %in% colnames(r$map$estimate$rawposterior)))
   expect_true(all(abs(kept$link) <= 1))
+  # The units are placed at their modes from the first stage whose draws put
+  # their spread at the bar or past it (`placeUnits`, 3 by default): the rule,
+  # not whether this run's chains passed it.
+  m <- r$map$sample$map
+  fired <- any(m$windows$units_spread >= 3, na.rm = TRUE) || isTRUE(m$dropped$spread >= 3)
+  expect_identical(nzchar(m$placed_at), fired)
+  expect_identical(m$placed, fired)
+  # At a bar of 0 they are placed after the first window, and the draws are
+  # the same posterior's.
+  placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
+      processes = FALSE, sampler = "map", placeUnits = 0))))
+  pm <- placed$sample$map
+  expect_identical(pm$placed_at, "window 1")
+  expect_true(pm$placed)
+  expect_identical(as.logical(pm$windows$placed), c(FALSE, TRUE, TRUE, TRUE))
+  expect_lt(.map_z(placed, r$ref), 4)
+  # And in the kept draws, where those drawn so far are dropped and the kept
+  # draws start again on the placed map.
+  kept_switch <- ctsem:::.ctJuliaEval(paste(
+    "(o, x, H) -> begin",
+    "  r = ContinuousTimeSEM.ctsem_sample_map(o, x; hessian = H, nchains = 2,",
+    "    ndraws = 60, windows = Int[], ncheck = 0, place_bar = 0.0, min_ess = 1000.0,",
+    "    max_draws = 120, seed = 3)",
+    "  (placed_at = r.map.placed_at, dropped = r.map.dropped.draws,",
+    "   dropped_gradients = r.map.dropped.gradients, kept = r.map.kept_gradients,",
+    "   draws = r.ndraws, finite = all(isfinite, r.draws))",
+    "end", sep = "\n"))(ctsem:::.ctJuliaObjective(fit),
+      ctsem:::.ctJuliaNumericVector(fit$estimate$raw),
+      ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)))
+  kept_switch <- ctsem:::.ctJuliaGet(kept_switch)
+  expect_identical(kept_switch$placed_at, "kept")
+  expect_equal(as.integer(kept_switch$dropped), 60L)
+  expect_gt(kept_switch$dropped_gradients, 0)
+  expect_gt(kept_switch$kept, 0)
+  expect_equal(as.integer(kept_switch$draws), 120L)
+  expect_true(isTRUE(kept_switch$finite))
   # Its Laplace marginal is not exact, so the map, which would sample the
   # joint in its place, is refused there by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
@@ -630,6 +667,26 @@ test_that("the map couples each member to what its subject reads, its own TI val
     expect_lt(check$gradient, 1e-5)
     expect_lt(check$jacobian, 1e-6)
   }
+  # Placed at theta (`placed`), each subject's drift at its mode and curvature
+  # there, which move with the sampled TI values: exact too, and a point maps
+  # back to the latent it came from.
+  check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
+    ctsem:::.ctJuliaNumericVector(x), placed = TRUE))
+  expect_gt(check$coordinates, 0L)
+  expect_lt(check$gradient, 1e-5)
+  expect_lt(check$jacobian, 1e-6)
+  roundtrip <- ctsem:::.ctJuliaEval(paste(
+    "(o, x) -> begin",
+    "  C = ContinuousTimeSEM",
+    "  npar = length(x)",
+    "  sampler = C.ctsem_sampler(o, npar)",
+    "  m, _ = C._jmap_build(sampler, collect(Float64, x),",
+    "    Matrix{Float64}(C.I, npar, npar); cross = true, placed = true)",
+    "  xt = 0.4 .* sin.(1.3 .* (1:sampler.ndim))",
+    "  theta, u = C._jmap_point(m, xt)",
+    "  maximum(abs, C._jmap_inverse(m, theta, u) .- xt)",
+    "end", sep = "\n"))
+  expect_lt(as.numeric(roundtrip(obj, ctsem:::.ctJuliaNumericVector(x))), 1e-8)
 })
 
 # A nested unit's conditional precision in the learnt map is built and factored
