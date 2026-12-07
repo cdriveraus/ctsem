@@ -1,0 +1,21 @@
+# refcheck grid: the reference at every config's best-known point (starts.R hist_*),
+# to check references.csv against the build: summarise.R's Reference checks.
+#
+# id                                    model        data route      start                    variant
+gA1.lap.cfg.hist_gA1.evalonly           gA1          cfg  laplace    stored:hist_gA1          evalonly
+gA10.lap.cfg.hist_gA10.evalonly         gA10         cfg  laplace    stored:hist_gA10         evalonly
+gA14.lap.cfg.hist_gA14.evalonly         gA14         cfg  laplace    stored:hist_gA14         evalonly
+gB1.lap.cfg.hist_gB1.evalonly           gB1          cfg  laplace    stored:hist_gB1          evalonly
+gB2.lap.cfg.hist_gB2.evalonly           gB2          cfg  laplace    stored:hist_gB2          evalonly
+gB8.lap.cfg.hist_gB8.evalonly           gB8          cfg  laplace    stored:hist_gB8          evalonly
+gC1.lap.cfg.hist_gC1.evalonly           gC1          cfg  laplace    stored:hist_gC1          evalonly
+gC2.lap.cfg.hist_gC2.evalonly           gC2          cfg  laplace    stored:hist_gC2          evalonly
+gC8.lap.cfg.hist_gC8.evalonly           gC8          cfg  laplace    stored:hist_gC8          evalonly
+gD1.lap.cfg.hist_gD1.evalonly           gD1          cfg  laplace    stored:hist_gD1          evalonly
+gD3.lap.cfg.hist_gD3.evalonly           gD3          cfg  laplace    stored:hist_gD3          evalonly
+gN1.lap.cfg.hist_gN1.evalonly           gN1          cfg  laplace    stored:hist_gN1          evalonly
+gN2.lap.cfg.hist_gN2.evalonly           gN2          cfg  laplace    stored:hist_gN2          evalonly
+gN3.lap.cfg.hist_gN3.evalonly           gN3          cfg  laplace    stored:hist_gN3          evalonly
+gN4.lap.cfg.hist_gN4.evalonly           gN4          cfg  laplace    stored:hist_gN4          evalonly
+anomS1.lap.cfg.hist_anomS1.evalonly     anomS1       cfg  laplace    stored:hist_anomS1       evalonly
+anomS2.lap.cfg.hist_anomS2.evalonly     anomS2       cfg  laplace    stored:hist_anomS2       evalonly

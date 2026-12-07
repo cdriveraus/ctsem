@@ -4698,6 +4698,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     as.numeric(model$nlcontrol$maxtimestep)[1L]
   } else 999999
   if (!is.finite(max_timestep) || max_timestep <= 0) stop("Julia maxtimestep must be a positive finite number.", call. = FALSE)
+  # A stated number of substeps (`nlcontrol$nsubsteps = k`) is a mesh of k on
+  # every interval, or more where the interval is longer than k maxtimesteps.
+  # Built here from the data's own times, so every specification prepared from
+  # the model -- a prediction grid, other data, a fold -- takes the same rule.
+  nsubsteps <- model$nlcontrol$nsubsteps
+  if (is.numeric(nsubsteps) && nsubsteps > 1) {
+    if (!isTRUE(model$continuoustime)) stop(
+      "nlcontrol$nsubsteps above 1 applies to continuous time models only.", call. = FALSE)
+    interval <- c(0, diff(as.numeric(dat[[model$timeName]])))
+    mesh <- pmax(as.integer(nsubsteps), ceiling(interval / max_timestep))
+    mesh[subject_starts] <- 1L
+    max_timestep <- as.integer(mesh)
+  }
   # The automatic substep policy, when asked for. The mesh itself is decided
   # later by `.ctJuliaAutoSubsteps` at the starting values and replaces
   # `max_timestep` on the spec, so every objective built from the spec -- the

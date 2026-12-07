@@ -43,12 +43,58 @@ skip_without_julia()
   do.call(rbind, rows)
 }
 
-test_that("nsubsteps = 'auto' is refused outside the julia backend and outside 'auto'", {
+test_that("nsubsteps takes 'auto' or a whole number, and more than one step only on julia", {
   dat <- .substep_data(nsub = 2, nrow = 3, nonlinear = FALSE)
   expect_error(ctFit(dat, .substep_linear_model(), backend = "stan",
     nlcontrol = list(nsubsteps = "auto")), "requires backend = 'julia'")
-  expect_error(ctFit(dat, .substep_linear_model(), backend = "julia",
-    nlcontrol = list(nsubsteps = 3)), "'auto' or 1")
+  expect_error(ctFit(dat, .substep_linear_model(), backend = "stan",
+    nlcontrol = list(nsubsteps = 3)), "maxtimestep")
+  for (bad in list(2.5, 0, "many", c(2, 3)))
+    expect_error(ctFit(dat, .substep_linear_model(), backend = "julia",
+      nlcontrol = list(nsubsteps = bad)), "whole number")
+  dtmodel <- suppressWarnings(ctModel(type = "dt", LAMBDA = diag(1),
+    DRIFT = matrix("drift", 1, 1), DIFFUSION = matrix("diffusion", 1, 1),
+    MANIFESTVAR = matrix(.3, 1, 1), MANIFESTMEANS = matrix(0, 1, 1),
+    T0VAR = matrix(1, 1, 1), T0MEANS = matrix(2, 1, 1)))
+  expect_error(suppressMessages(ctFit(dat, dtmodel, backend = "julia", fit = FALSE,
+    nlcontrol = list(nsubsteps = 3))), "continuous time")
+})
+
+# A whole number k is k steps on every interval of any model -- here one whose
+# dynamics are linear, where 'auto' takes one -- and more where maxtimestep
+# needs more. It is the maxtimestep rule's filter where the two agree, and is
+# rebuilt for rows the fit never had, as on a prediction grid.
+test_that("a whole number of substeps is that many steps on every interval", {
+  dat <- .substep_data(nsub = 4, nrow = 5, nonlinear = TRUE)
+  dat$time[dat$id == 2] <- dat$time[dat$id == 2] * 3
+  first <- !duplicated(dat$id)
+  spec <- function(model, ...) suppressMessages(ctFit(dat, model, backend = "julia",
+    fit = FALSE, nlcontrol = list(...)))
+  linear <- spec(.substep_linear_model(), nsubsteps = 4)
+  expect_identical(linear$max_timestep, ifelse(first, 1L, 4L))
+  capped <- spec(.substep_linear_model(), nsubsteps = 4, maxtimestep = 0.5)
+  expect_identical(capped$max_timestep,
+    ifelse(first, 1L, ifelse(dat$id == 2, 6L, 4L)))
+
+  # Intervals of 1: four steps an interval is the rule of 0.25, and not one step.
+  dat <- .substep_data(nsub = 4, nrow = 5, nonlinear = TRUE)
+  value <- function(s) as.numeric(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(s),
+    c(0.1, -0.2), cores = 1)$value)
+  fixed <- spec(.substep_nonlinear_model(), nsubsteps = 4)
+  expect_null(fixed$substeps)
+  expect_equal(value(fixed),
+    value(spec(.substep_nonlinear_model(), nsubsteps = 1, maxtimestep = 0.25)),
+    tolerance = 1e-10)
+  expect_false(isTRUE(all.equal(value(fixed),
+    value(spec(.substep_nonlinear_model(), nsubsteps = 1)), tolerance = 1e-6)))
+
+  fit <- suppressMessages(ctFit(dat, .substep_linear_model(), backend = "julia",
+    cores = 1, inits = c(0.1, -0.2), verbose = 0, optimcontrol = list(estonly = TRUE),
+    nlcontrol = list(nsubsteps = 3)))
+  expect_identical(fit$model_spec$max_timestep, ifelse(first, 1L, 3L))
+  grid <- ctsem:::.ctBackendKalmanSpec(fit, subjects = 1, timestep = "auto")
+  expect_gt(length(grid$times), sum(dat$id == 1))
+  expect_identical(grid$max_timestep, c(1L, rep(3L, length(grid$times) - 1L)))
 })
 
 test_that("a linear model keeps one step per interval and the same fit", {
