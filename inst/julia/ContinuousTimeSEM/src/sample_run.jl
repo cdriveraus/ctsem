@@ -612,7 +612,11 @@ function _sample_until_target(pool, extend!, nchains::Int, ndraws::Int,
             reply = coordinate(pool(), total)
             reply === nothing ? 0 : Int(round(Float64(first(reply))))
         else
-            v = _sample_verdict(pool(), fill(total, nchains), ndraws, total,
+            # Each chain's length is read off the pool, which may leave out a
+            # stretch drawn as warm-up (`_jmap_final_learning`); the budget
+            # counts every draw (`total`).
+            P = pool()
+            v = _sample_verdict(P, fill(size(P, 2) ÷ nchains, nchains), ndraws, total,
                 min_ess, mean_ess, max_draws, rhat_target, was_met)
             push!(trace.draws, total); push!(trace.secs, time() - t0)
             push!(trace.ess, v.worst); push!(trace.rhat, v.rhat)

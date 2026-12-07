@@ -566,7 +566,8 @@
     scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
     functions = if (!is.null(m$functions)) lapply(m$functions, as.numeric),
     relearned = if (length(m$relearned)) do.call(rbind, lapply(m$relearned, function(x)
-      as.data.frame(lapply(x, function(v) as.numeric(v)[1L])))))
+      as.data.frame(lapply(x, function(v) as.numeric(v)[1L])))),
+    relearn_dropped = as.integer(.ctJuliaOr(m$relearn_dropped, 0L)))
 }
 
 # One of the map sampler's readings of how well its map fits

@@ -711,6 +711,18 @@ function _jmap_unitfns_build(m::CTSEMJointMap, fit, form::AbstractVector{Int})
     return _jmap_with(m; fns=_JMapUnitFns(fit.F, fnlist, slot))
 end
 
+"""How many standard errors a unit's gain a draw must clear to take a learnt
+form (`_jmap_choose_unitfns`); a temporary switch for the race of the bar.
+`ctsem_set_map_form_bar!` sets it."""
+const _JMAP_FORM_BAR = Ref(2.0)
+
+"""Set `_JMAP_FORM_BAR`; returns the previous value."""
+function ctsem_set_map_form_bar!(bar::Real)
+    previous = _JMAP_FORM_BAR[]
+    _JMAP_FORM_BAR[] = Float64(bar)
+    return previous
+end
+
 """
     _jmap_choose_unitfns(m, fit, stages; maxdraws, progress)
 
@@ -812,8 +824,10 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
             end
             g /= used
             se = length(gains) > 1 ? std(gains) / sqrt(length(gains)) : Inf
-            if g - 2se > best
-                best = g - 2se
+            bar = _JMAP_FORM_BAR[]
+            clear = bar == 0 ? g : g - bar * se
+            if clear > best
+                best = clear
                 form[U] = k
             end
         end
