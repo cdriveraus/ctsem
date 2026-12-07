@@ -215,11 +215,38 @@ end
     @test maximum(abs.(r.gradient[1:g.nfree] .- fd)) < 1e-6
 end
 
+@testset "the variational bound integrates the values" begin
+    # Affine values on Gaussian units: the bound is the integral, which is
+    # Laplace's term there. A member chain without the values holds them at
+    # their means and misses it.
+    f = _ti_fixture(drift_effect=false)
+    exact = ctsem_laplace_evaluate(f.lap, f.theta; gradient=false)
+    V = ctsem_variational(f.lap; family="gauss", tol=1e-12)
+    r = _TIC.ctsem_variational_evaluate(V, f.theta)
+    @test r.converged
+    @test r.unit_loglik ≈ exact.unit_loglik atol = 1e-8
+    # A value on the drift, at one level and two: the gradient is the value's.
+    for kw in ((drift_effect=true,),
+        (drift_effect=true, twolevel=true, nsub=8, missing=[2, 3, 7]))
+        g = _ti_fixture(; kw...)
+        V = ctsem_variational(g.lap; tol=1e-14)
+        r = _TIC.ctsem_variational_evaluate(V, g.theta)
+        @test r.converged
+        h = 1e-4
+        for j in 1:g.nfree
+            up = copy(g.theta); up[j] += h
+            dn = copy(g.theta); dn[j] -= h
+            fd = (_TIC.ctsem_variational_evaluate(V, up; gradient=false).value -
+                  _TIC.ctsem_variational_evaluate(V, dn; gradient=false).value) / (2h)
+            @test r.gradient[j] ≈ fd rtol = 1e-4 atol = 1e-6
+        end
+    end
+end
+
 @testset "what does not integrate the values refuses them" begin
     f = _ti_fixture(drift_effect=true)
     @test_throws ArgumentError _TIC.ctsem_sampler(f.lap, f.nfree)
     @test_throws ArgumentError _TIC.ctsem_saem_init(f.lap, f.theta)
-    @test_throws ArgumentError _TIC.ctsem_variational(f.lap)
     # A recipe that does not read the position the unit writes.
     @test_throws ArgumentError ctsem_laplace_objective(f.lap.objective; f.kw...,
         ti_subject=[3], ti_position=[f.nfree + 2], ti_mu=[0.0], ti_sigma=[1.0])

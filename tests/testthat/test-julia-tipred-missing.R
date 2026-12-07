@@ -99,42 +99,62 @@ test_that("fitting a missing TI predictor with the default (adjoint) gradient no
   expect_s3_class(fit_forward, "ctJuliaFit")
 })
 
-# Missing TI predictor values are imputed when optimising and sampled when
-# sampling, on every route, unless `optimcontrol$tipredMissing` says otherwise.
-test_that("optimcontrol$tipredMissing chooses imputing or sampling, on every route", {
+# Missing TI predictor values are integrated with the random effects where
+# the route integrates them, sampled when sampling, and held at their imputed
+# means elsewhere, unless `optimcontrol$tipredMissing = 'impute'` holds them
+# throughout.
+test_that("optimcontrol$tipredMissing chooses integrating or imputing, on every route", {
   model <- .tipred_missing_model()
   dat <- data.frame(id = rep(1:3, each = 3), time = rep(0:2, 3), Y1 = 0,
     group = rep(c(-1, 2, NA), each = 3))
   prep <- function(...) suppressWarnings(suppressMessages(ctFit(dat, model,
     backend = "julia", fit = FALSE, ...)))
 
-  # Sampling needs no particular route: 'auto' samples this model's exact
-  # marginal (a random initial mean, a Gaussian indicator).
+  # Sampling needs no particular route: this model's exact marginal (a random
+  # initial mean, a Gaussian indicator) is sampled, the values with it.
   defaulted <- prep(optimize = FALSE)
   expect_identical(defaulted$args$resolved$intoverpop, "laplace")
-  expect_identical(defaulted$tipredMissing, "auto")
+  expect_identical(defaulted$tipredMissing, "integrate")
   expect_true(ctsem:::.ctJuliaTIMissingSamples(defaulted))
   expect_false(ctsem:::.ctJuliaTIMissingSamples(defaulted, "impute"))
   expect_false(ctsem:::.ctJuliaTIMissingSamples(prep(optimize = FALSE,
     optimcontrol = list(tipredMissing = "impute"))))
 
-  # Optimising imputes, and never estimates the values: 'sample' stops an
-  # optimizing fit. A spec whose values a sample made parameters cannot be
-  # sampled again with them imputed.
-  expect_null(prep(intoverpop = "laplace")$ti_missing)
-  expect_error(prep(intoverpop = "laplace",
-    optimcontrol = list(tipredMissing = "sample")), "needs optimize = FALSE")
-  expect_null(prep(optimize = FALSE,
-    optimcontrol = list(tipredMissing = "sample"))$ti_missing)
+  # Optimising on Laplace integrates them by default; 'auto' and 'sample', the
+  # earlier names, mean the same. The values are never estimated. A spec whose
+  # values a sample made parameters cannot be sampled again with them imputed.
+  for (named in list(NULL, "auto", "sample", "integrate")) {
+    spec <- prep(intoverpop = "laplace", optimcontrol = list(tipredMissing = named))
+    expect_identical(spec$tipredMissing, "integrate")
+    expect_null(spec$ti_missing)
+    expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(spec)))
+  }
+  held <- prep(intoverpop = "laplace", optimcontrol = list(tipredMissing = "impute"))
+  expect_identical(held$tipredMissing, "impute")
+  expect_null(ctsem:::.ctJuliaTIIntegrated(held))
   sampled <- ctsem:::.ctJuliaTIMissingSampled(defaulted)
   expect_equal(nrow(sampled$ti_missing), 1L)
+  expect_null(ctsem:::.ctJuliaTIIntegrated(sampled))
   expect_error(ctsem:::.ctJuliaTIMissingSamples(sampled, "impute"),
     "sampled its missing TI")
+
+  # A route that cannot integrate them holds them at their means when
+  # optimising, and says so, and samples them when sampling. Named, the
+  # setting stops an optimising fit there instead.
+  expect_warning(augmented <- suppressMessages(ctFit(dat, model, backend = "julia",
+    fit = FALSE, intoverpop = "augmented")), "this route cannot integrate")
+  expect_identical(augmented$tipredMissing, "auto")
+  expect_null(ctsem:::.ctJuliaTIIntegrated(augmented))
+  expect_true(ctsem:::.ctJuliaTIMissingSamples(augmented))
+  expect_error(prep(intoverpop = "augmented",
+    optimcontrol = list(tipredMissing = "integrate")), "not by intoverpop = 'augmented'")
+  expect_identical(prep(intoverpop = "augmented", optimize = FALSE,
+    optimcontrol = list(tipredMissing = "integrate"))$tipredMissing, "auto")
 
   # Refused by name: a value that is not one, the setting on stan, and the
   # setting in the sampler's list, where ctFit() does not read it.
   expect_error(prep(optimcontrol = list(tipredMissing = "drop")),
-    "must be 'auto', 'impute', 'sample' or 'integrate'")
+    "must be 'integrate' or 'impute'")
   expect_error(suppressWarnings(suppressMessages(ctFit(dat, model,
     backend = "stan", fit = FALSE, optimcontrol = list(tipredMissing = "sample")))),
     "tipredMissing")
@@ -235,11 +255,9 @@ test_that("'integrate' sends each missing value to its subject's unit", {
   expect_false(isTRUE(dspec$laplace$quadratic))
   expect_true(isTRUE(dspec$laplace$quadratic_effects))
   expect_true(isTRUE(ctsem:::.ctJuliaObjectiveInputs(dspec)$laplace$quadratic))
-  # Nothing to integrate it with but the random effects' Laplace term.
-  expect_error(prep(model, intoverpop = "augmented"), "needs random effects")
-  # The other settings send nothing of it.
+  # Holding them sends nothing of it.
   plain <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    fit = FALSE)))
+    fit = FALSE, optimcontrol = list(tipredMissing = "impute"))))
   expect_null(ctsem:::.ctJuliaTIIntegrated(plain))
   expect_null(ctsem:::.ctJuliaObjectiveInputs(plain)$objective$ti_integrate_subject)
 })
@@ -305,6 +323,55 @@ test_that("an integrated fit's gradient, and a fit end to end", {
   expect_true(all(is.finite(smoothed)))
 })
 
+test_that("the variational bound integrates missing values too", {
+  skip_without_julia()
+  # With the value on an initial mean and Gaussian units the bound is the
+  # integral, as Laplace's term is there.
+  model <- .tipred_missing_model()
+  set.seed(3)
+  dat <- data.frame(id = rep(1:6, each = 4), time = rep(c(0, .7, 1.9, 3.2), 6),
+    Y1 = rnorm(24), group = rep(c(-1, .4, NA, 1.2, -.3, NA), each = 4))
+  prep <- function(...) suppressWarnings(suppressMessages(ctFit(dat, model,
+    backend = "julia", fit = FALSE, ...)))
+  vspec <- prep(intoverpop = "variational")
+  lspec <- prep()
+  expect_identical(vspec$tipredMissing, "integrate")
+  expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(vspec)))
+  x <- seq(-.3, .3, length.out = ctsem:::.ctBackendNpar(lspec))
+  expect_equal(ctJuliaEvaluate(vspec, x, gradient = FALSE, cores = 1L)$value,
+    ctJuliaEvaluate(lspec, x, gradient = FALSE, cores = 1L)$value, tolerance = 1e-6)
+
+  # A fit end to end, the value on the drift.
+  model$pars$group_effect[model$pars$param == "drift"] <- TRUE
+  vf <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1,
+    intoverpop = "variational")))
+  expect_s3_class(vf, "ctJuliaFit")
+  expect_identical(vf$estimate$loglik_method, "variational")
+  expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(vf$model_spec)))
+  expect_true(all(is.finite(ctSubjectPars(vf))))
+})
+
+test_that("a model without random effects integrates its missing values, and samples them", {
+  skip_without_julia()
+  model <- .tipred_missing_model()
+  model$pars$indvarying <- FALSE
+  model$pars$group_effect[model$pars$param == "drift"] <- TRUE
+  set.seed(5)
+  dat <- data.frame(id = rep(1:6, each = 4), time = rep(c(0, .7, 1.9, 3.2), 6),
+    Y1 = rnorm(24), group = rep(c(-1, .4, NA, 1.2, -.3, NA), each = 4))
+  fit <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1)))
+  expect_identical(fit$args$resolved$intoverpop, "laplace")
+  expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(fit$model_spec)))
+  expect_true(is.finite(fit$estimate$loglik))
+  sampled <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1,
+    optimize = FALSE, chains = 1, sampleControl = list(iter = 300L, warmup = 150L))))
+  cells <- sampled$model_spec$ti_missing$parameter
+  expect_length(cells, 2L)
+  draws <- sampled$estimate$rawposterior[, cells, drop = FALSE]
+  expect_true(all(is.finite(draws)))
+  expect_true(all(apply(draws, 2, stats::sd) > 0))
+})
+
 test_that("a sample starts missing values at their posterior modes, the Hessian there", {
   skip_without_julia()
   # From the imputed means, where a value moves the drift, the Hessian the
@@ -331,33 +398,34 @@ test_that("a sample starts missing values at their posterior modes, the Hessian 
   expect_true(all(e < 0))
 })
 
-# The optimising path imputes a missing TI predictor from the other
-# predictors, as the Stan path does, and the new missingness detection must
-# not reach it: SPEC-tipred-sampling.md is explicit that this path is not to
-# change. What the warning has to carry is that the value was manufactured,
-# and the call that samples it instead, which is what missingness that depends
-# on the data needs (review/TIPRED-imputation-outcome-2026-12.md).
-test_that("the julia optimising path imputes a missing TI predictor, with a warning", {
+# The warning says what was done with the values: integrated by default,
+# held at their means where asked, and the value held is the imputation's
+# mean, neither the sentinel nor missing.
+test_that("the julia optimising path says what it does with a missing TI predictor", {
   model <- .tipred_missing_model()
   set.seed(20260902)
   dat <- data.frame(id = rep(1:4, each = 3), time = rep(0:2, 4),
     Y1 = stats::rnorm(12), group = rep(c(-1, 2, NA, .5), each = 3))
+  told <- function(...) {
+    warned <- character()
+    prepped <- withCallingHandlers(suppressMessages(ctFit(dat, model,
+      backend = "julia", optimize = TRUE, fit = FALSE, ...)),
+      warning = function(w) {
+        warned <<- c(warned, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      })
+    list(spec = prepped, said = grep("TIpreds", warned, value = TRUE))
+  }
 
-  warned <- character()
-  prepped <- withCallingHandlers(suppressMessages(ctFit(dat, model,
-    backend = "julia", optimize = TRUE, fit = FALSE)),
-    warning = function(w) {
-      warned <<- c(warned, conditionMessage(w))
-      invokeRestart("muffleWarning")
-    })
-  told <- grep("TIpreds", warned, value = TRUE)
-  expect_length(told, 1L)
-  expect_match(told, "1 in group", fixed = TRUE)
-  expect_match(told, "imputed", fixed = TRUE)
-  expect_match(told, "ctFitUncertainty(fit, 'sample')", fixed = TRUE)
+  integrated <- told()
+  expect_length(integrated$said, 1L)
+  expect_match(integrated$said, "1 in group", fixed = TRUE)
+  expect_match(integrated$said, "integrated over their distribution", fixed = TRUE)
 
-  # Imputed, not sampled: no sampled cell, and a value that is neither the
-  # sentinel nor missing.
+  held <- told(optimcontrol = list(tipredMissing = "impute"))
+  expect_length(held$said, 1L)
+  expect_match(held$said, "set to their mean", fixed = TRUE)
+  prepped <- held$spec
   expect_null(prepped$ti_missing)
   values <- as.numeric(prepped$tipred_data)
   expect_equal(values[c(1, 2, 4)], c(-1, 2, .5))
@@ -385,7 +453,8 @@ test_that("julia optimises with the imputed TI predictor values", {
   }))
 
   fit <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = TRUE, cores = 1, savescores = FALSE)))
+    optimize = TRUE, cores = 1, savescores = FALSE,
+    optimcontrol = list(tipredMissing = "impute"))))
   expect_s3_class(fit, "ctJuliaFit")
   expect_true(is.finite(fit$estimate$loglik))
   # The imputed value is what the fit conditioned on -- not a sentinel, and not

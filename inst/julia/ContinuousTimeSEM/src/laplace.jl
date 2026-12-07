@@ -381,9 +381,8 @@ _laplace_has_ti(spec) = !isempty(spec.ti.subject)
 
 Refuse a route that does not integrate missing TI predictor values with a
 unit's coordinates (`CTSEMLaplaceTI`): the joint samplers and SAEM draw a
-unit's effects through its levels' roots alone, and the variational bound and
-the one-step hybrid term are built over the levels' coordinates. A sample
-takes the values as parameters instead (R's `tipredMissing = 'sample'`).
+unit's effects through its levels' roots alone. A sample takes the values as
+parameters instead (R's `.ctJuliaTIMissingSampled()`).
 """
 function _laplace_refuse_ti(laplace, what::AbstractString)
     _laplace_has_ti(laplace.spec) && throw(ArgumentError(string(what,

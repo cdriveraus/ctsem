@@ -250,8 +250,8 @@
       "stan optimizer does not draw one. Use verbose=1")),
   tipredMissing = list(only = 'julia',
     inert = function(v) identical(v, 'auto'),
-    msg = paste0("chooses whether julia imputes, samples or integrates missing ",
-      "TI predictors; stan imputes them when optimizing and samples them when ",
+    msg = paste0("chooses whether julia integrates or imputes missing TI ",
+      "predictors; stan imputes them when optimizing and samples them when ",
       "sampling. Drop it")),
   tipredMissingIncludeOutcome = list(only = 'julia',
     inert = function(v) isFALSE(v),
@@ -1570,7 +1570,9 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
           'augmented'
     # Missing TI predictor values to integrate in a model with no random
     # effects: a Laplace term over those values alone.
-    if(identical(optimcontrol[['tipredMissing']], 'integrate') && !.ctAnyVarying(ctm) &&
+    if(identical(.ctJuliaTIMissingRequest(optimcontrol[['tipredMissing']]), 'integrate') &&
+        .ctJuliaTICanIntegrate('laplace', optimcontrol) && isTRUE(intoverstates) &&
+        !.ctAnyVarying(ctm) &&
         ctm$n.TIpred > 0 && anyNA(datalong[intersect(ctm$TIpredNames, colnames(datalong))]))
       juliaintoverpop <- 'laplace'
     juliafit <- .ctFitJuliaBackend(datalong=datalong, model=ctm, prepared_data=standata, inits=inits,
