@@ -3211,9 +3211,10 @@ before the kept draws start.
 `placed` places every unit of one block at its mode and curvature at the
 evaluated parameters from the start (`_jmap_place`); otherwise the map places
 them from the first stage whose draws put the units' spread at `place_bar` or
-more (`_JMAP_PLACE_BAR`; `Inf` never). The record says where (`placed_at`:
-"start", "window w", "check", "kept" or ""), and what the kept draws dropped
-there cost (`dropped`).
+more (`_JMAP_PLACE_BAR`; `Inf` never), read from the check window on where
+`place_windows` is false. The record says where (`placed_at`: "start",
+"window w", "check", "kept" or ""), and what the kept draws dropped there cost
+(`dropped`).
 
 `unit_scale` learns a common scale on the units' latent coordinates after the
 check window (`_jmap_learn_scale`). `unit_functions` writes members' summaries
@@ -3238,8 +3239,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     first_only::Bool=false, centre_bar::Real=0.0,
     resume::Union{Nothing,CTSEMMapStart}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
-    place_bar::Real=_JMAP_PLACE_BAR, unit_scale::Bool=false, unit_functions::Bool=false,
-    unit_draws::Integer=320)
+    place_bar::Real=_JMAP_PLACE_BAR, place_windows::Bool=true, unit_scale::Bool=false,
+    unit_functions::Bool=false, unit_draws::Integer=320)
     _laplace_refuse_ti(laplace, "The map sampler")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -3381,7 +3382,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         end
         extra += rows
         # The units' spread past the bar: the units placed from the next stage.
-        switching = _jmap_place_now(m2, switch.bar, reading)
+        switching = place_windows && _jmap_place_now(m2, switch.bar, reading)
         if switching
             m2 = _jmap_with(m2; placed=true)
             placed_at = string("window ", w)

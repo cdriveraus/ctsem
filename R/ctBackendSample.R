@@ -741,8 +741,9 @@
   # curvature given the parameters at every evaluation (`placed` in
   # `ctsem_sample_map`, sample_map.jl) rather than through its members'
   # summaries: TRUE from the start, FALSE never, a number the units' spread
-  # past which it switches placing on; by default the engine's bar
-  # (`_JMAP_PLACE_BAR`). Read by `.ctBackendSampleControl()`.
+  # past which it switches placing on, 'check' the engine's bar read from the
+  # check window on (`place_windows = FALSE`); by default the engine's bar
+  # (`_JMAP_PLACE_BAR`) at every stage. Read by `.ctBackendSampleControl()`.
   "placeUnits",
   # Whether the map sampler learns a common scale on its units' latent
   # coordinates (`unit_scale`) and its members' summaries as functions of the
@@ -1106,6 +1107,7 @@
     placed = isTRUE(control$placeUnits),
     place_bar = if (isFALSE(control$placeUnits)) Inf else if (is.numeric(control$placeUnits))
       as.numeric(control$placeUnits)[1L] else NULL,
+    place_windows = !identical(control$placeUnits, "check"),
     unit_scale = isTRUE(control$unitScale),
     unit_functions = isTRUE(control$unitFunctions))
 
@@ -1664,6 +1666,7 @@
     }
     if (mapped && isTRUE(settings$placed)) arguments$placed <- TRUE
     if (mapped && !is.null(settings$place_bar)) arguments$place_bar <- settings$place_bar
+    if (mapped && isFALSE(settings$place_windows)) arguments$place_windows <- FALSE
     if (mapped && isTRUE(settings$unit_scale)) arguments$unit_scale <- TRUE
     if (mapped && isTRUE(settings$unit_functions)) arguments$unit_functions <- TRUE
   } else if (!identical(target$gradient, "adjoint")) {
