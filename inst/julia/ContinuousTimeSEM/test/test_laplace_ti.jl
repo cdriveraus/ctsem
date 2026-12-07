@@ -243,6 +243,26 @@ end
     end
 end
 
+@testset "the one-step term takes the values" begin
+    # Beside a mean effect the filter integrates, the one-step term is Laplace
+    # over every coordinate together, the layer's, with the values among them.
+    hyb = (re_index=[1, 5], sd_index=[6, 7], cor_index=[8], sd_scale=[1.0, 1.0],
+        hybrid_effect=[2], hybrid_kind=[1], hybrid_target=[1], hybrid_slope=[1.0])
+    lay = (re_index=[1, 5], sd_index=[6, 7], cor_index=[8], sd_scale=[1.0, 1.0])
+    for soft in (false, true)
+        fh = _ti_fixture(drift_effect=true, levelkw=hyb, soft=soft, hi=soft ? 50.0 : 0.7)
+        fl = _ti_fixture(drift_effect=true, levelkw=lay, soft=soft, hi=soft ? 50.0 : 0.7)
+        ctsem_set_hybrid_term!(fh.lap, :onestep)
+        rh = ctsem_laplace_evaluate(fh.lap, fh.theta)
+        rl = ctsem_laplace_evaluate(fl.lap, fl.theta)
+        nf = fh.nfree
+        @test rh.value ≈ rl.value atol = 1e-10
+        @test maximum(abs.(rh.gradient[1:nf] .- rl.gradient[1:nf])) < 1e-9
+        c = _ti_gradcheck(fh)
+        @test maximum(abs.(c.g[1:nf] .- c.fd)) < 1e-7
+    end
+end
+
 @testset "what does not integrate the values refuses them" begin
     f = _ti_fixture(drift_effect=true)
     @test_throws ArgumentError _TIC.ctsem_sampler(f.lap, f.nfree)

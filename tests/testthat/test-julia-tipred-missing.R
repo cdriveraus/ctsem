@@ -129,6 +129,8 @@ test_that("optimcontrol$tipredMissing chooses integrating or imputing, on every 
     expect_null(spec$ti_missing)
     expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(spec)))
   }
+  expect_identical(prep(intoverpop = "laplace",
+    optimcontrol = list(laplace_onestep = TRUE))$tipredMissing, "integrate")
   held <- prep(intoverpop = "laplace", optimcontrol = list(tipredMissing = "impute"))
   expect_identical(held$tipredMissing, "impute")
   expect_null(ctsem:::.ctJuliaTIIntegrated(held))
@@ -360,7 +362,7 @@ test_that("a model without random effects integrates its missing values, and sam
   dat <- data.frame(id = rep(1:6, each = 4), time = rep(c(0, .7, 1.9, 3.2), 6),
     Y1 = rnorm(24), group = rep(c(-1, .4, NA, 1.2, -.3, NA), each = 4))
   fit <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1)))
-  expect_identical(fit$args$resolved$intoverpop, "laplace")
+  expect_identical(ctsem:::.ctBackendIntOverPop(fit$model_spec), "laplace")
   expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(fit$model_spec)))
   expect_true(is.finite(fit$estimate$loglik))
   sampled <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1,
@@ -377,11 +379,26 @@ test_that("a sample starts missing values at their posterior modes, the Hessian 
   # From the imputed means, where a value moves the drift, the Hessian the
   # sampler's metric came from was not negative definite and NUTS on the
   # marginal did not converge (review/TIPRED-imputation-outcome-2026-12.md).
+  # Data simulated from the model, so that no parameter runs off along a
+  # ridge where the Hessian is flat whatever the start.
   model <- .tipred_missing_model()
   model$pars$group_effect[model$pars$param == "drift"] <- TRUE
   set.seed(7)
-  dat <- data.frame(id = rep(1:8, each = 5), time = rep(c(0, .6, 1.5, 2.9, 4), 8),
-    Y1 = rnorm(40), group = rep(c(-1, .4, NA, 1.2, -.3, NA, .8, -.6), each = 5))
+  group <- c(-1, .4, NA, 1.2, -.3, NA, .8, -.6, .1, -1.4, .9, NA)
+  truth <- ifelse(is.na(group), stats::rnorm(length(group), 0, .8), group)
+  times <- c(0, .6, 1.5, 2.9, 4, 5.2)
+  dat <- do.call(rbind, lapply(seq_along(group), function(i) {
+    a <- -exp(log(.6) + .4 * truth[i])
+    eta <- numeric(length(times))
+    eta[1] <- 1.5 * truth[i] + stats::rnorm(1, 0, .5)
+    for (t in 2:length(times)) {
+      dt <- times[t] - times[t - 1]
+      eta[t] <- exp(a * dt) * eta[t - 1] +
+        stats::rnorm(1, 0, sqrt(.04 * (exp(2 * a * dt) - 1) / (2 * a)))
+    }
+    data.frame(id = i, time = times, Y1 = eta + stats::rnorm(length(times), 0, .1),
+      group = group[i])
+  }))
   fit <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1)))
   cells <- fit$model_spec$ti_imputed
   sf <- ctsem:::.ctJuliaTIMissingSampleFit(fit)

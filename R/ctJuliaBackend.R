@@ -4139,14 +4139,14 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 }
 
 # Whether a fit's units can integrate missing TI predictor values: its
-# random effects integrated by the Laplace term or the variational bound, on
-# the route that optimises or places a sampler ('laplace', or 'none'), and
-# neither SAEM nor the one-step term, whose draws and joint coordinates are
-# laid out over the levels' coordinates alone (`_laplace_refuse_ti` in the
-# engine). Decided from the request, before the specification is prepared.
+# random effects integrated by the Laplace term (two-step or one-step) or the
+# variational bound, on the route that optimises or places a sampler
+# ('laplace', or 'none'), and no SAEM, whose draws are laid out over the
+# levels' coordinates alone (`_laplace_refuse_ti` in the engine). Decided
+# from the request, before the specification is prepared.
 .ctJuliaTICanIntegrate <- function(intoverpop, optimcontrol) {
   as.character(intoverpop)[1L] %in% c("laplace", "none") &&
-    .ctJuliaSaemIterations(optimcontrol) == 0L && !isTRUE(optimcontrol$laplace_onestep)
+    .ctJuliaSaemIterations(optimcontrol) == 0L
 }
 
 # What a new fit does with its missing TI predictor values, recorded as
@@ -4286,10 +4286,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   spec <- fit$model_spec
   tiint <- .ctJuliaTIIntegrated(spec)
   start <- cells$mu
-  if (is.null(tiint) && !is.null(spec$laplace) && !isTRUE(spec$laplace$onestep)) {
+  if (is.null(tiint) && !is.null(spec$laplace)) {
     # The fit held the values at their means: the specification that
-    # integrates them, for their modes alone (its own term, or the Laplace
-    # term where that is the one-step term).
+    # integrates them, for their modes alone.
     spec$tipredMissing <- "integrate"
     spec <- .ctJuliaTIIntegrateFlags(spec)
     tiint <- .ctJuliaTIIntegrated(spec)
@@ -7521,9 +7520,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       identical(optimcontrol[["tipredMissing"]], "integrate")) {
     stop("optimcontrol$tipredMissing = 'integrate': missing TI predictor ",
       "values are integrated with the random effects by the Laplace term or ",
-      "the variational bound, not by intoverpop = 'augmented', SAEM or the ",
-      "one-step term. Leave tipredMissing unset to hold them at their means ",
-      "here.", call. = FALSE)
+      "the variational bound, not by intoverpop = 'augmented' or SAEM. Leave ",
+      "tipredMissing unset to hold them at their means here.", call. = FALSE)
   }
   # `intoverpop = 'variational'` (ctFit()): the bound's settings, on the
   # specification so every objective built from it is the variational one.
