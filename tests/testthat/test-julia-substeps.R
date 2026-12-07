@@ -1,4 +1,4 @@
-# nlcontrol$nsubsteps = 'auto': the julia engine chooses the number of
+# nlcontrol$maxtimestep = 'auto': the julia engine chooses the number of
 # prediction substeps per observation interval from how nonlinear each interval
 # turns out to be, near the optimum and again at the estimate, at the loosest
 # tolerance whose integration error moves the estimates by at most
@@ -43,58 +43,37 @@ skip_without_julia()
   do.call(rbind, rows)
 }
 
-test_that("nsubsteps takes 'auto' or a whole number, and more than one step only on julia", {
+test_that("maxtimestep takes 'auto' on julia or a positive number", {
   dat <- .substep_data(nsub = 2, nrow = 3, nonlinear = FALSE)
   expect_error(ctFit(dat, .substep_linear_model(), backend = "stan",
-    nlcontrol = list(nsubsteps = "auto")), "requires backend = 'julia'")
-  expect_error(ctFit(dat, .substep_linear_model(), backend = "stan",
-    nlcontrol = list(nsubsteps = 3)), "maxtimestep")
-  for (bad in list(2.5, 0, "many", c(2, 3)))
+    nlcontrol = list(maxtimestep = "auto")), "requires backend = 'julia'")
+  for (bad in list(0, -1, NA_real_, "many", c(1, 2)))
     expect_error(ctFit(dat, .substep_linear_model(), backend = "julia",
-      nlcontrol = list(nsubsteps = bad)), "whole number")
-  dtmodel <- suppressWarnings(ctModel(type = "dt", LAMBDA = diag(1),
-    DRIFT = matrix("drift", 1, 1), DIFFUSION = matrix("diffusion", 1, 1),
-    MANIFESTVAR = matrix(.3, 1, 1), MANIFESTMEANS = matrix(0, 1, 1),
-    T0VAR = matrix(1, 1, 1), T0MEANS = matrix(2, 1, 1)))
-  expect_error(suppressMessages(ctFit(dat, dtmodel, backend = "julia", fit = FALSE,
-    nlcontrol = list(nsubsteps = 3))), "continuous time")
+      nlcontrol = list(maxtimestep = bad)), "'auto' or a positive number")
+  expect_error(ctFit(dat, .substep_linear_model(), backend = "julia",
+    nlcontrol = list(nsubsteps = 1)), "replaced by nlcontrol\\$maxtimestep")
 })
 
-# A whole number k is k steps on every interval of any model -- here one whose
-# dynamics are linear, where 'auto' takes one -- and more where maxtimestep
-# needs more. It is the maxtimestep rule's filter where the two agree, and is
-# rebuilt for rows the fit never had, as on a prediction grid.
-test_that("a whole number of substeps is that many steps on every interval", {
+# 'auto' is the default and starts the mesh from one step an interval; a
+# number is the longest step whatever the dynamics, which turns the mesh off;
+# Inf is one step an interval.
+test_that("a number is the longest step and Inf one step an interval", {
   dat <- .substep_data(nsub = 4, nrow = 5, nonlinear = TRUE)
-  dat$time[dat$id == 2] <- dat$time[dat$id == 2] * 3
-  first <- !duplicated(dat$id)
-  spec <- function(model, ...) suppressMessages(ctFit(dat, model, backend = "julia",
-    fit = FALSE, nlcontrol = list(...)))
-  linear <- spec(.substep_linear_model(), nsubsteps = 4)
-  expect_identical(linear$max_timestep, ifelse(first, 1L, 4L))
-  capped <- spec(.substep_linear_model(), nsubsteps = 4, maxtimestep = 0.5)
-  expect_identical(capped$max_timestep,
-    ifelse(first, 1L, ifelse(dat$id == 2, 6L, 4L)))
-
-  # Intervals of 1: four steps an interval is the rule of 0.25, and not one step.
-  dat <- .substep_data(nsub = 4, nrow = 5, nonlinear = TRUE)
+  spec <- function(...) suppressMessages(ctFit(dat, .substep_nonlinear_model(),
+    backend = "julia", fit = FALSE, nlcontrol = list(...)))
+  auto <- spec()
+  expect_identical(auto$model$nlcontrol$maxtimestep, "auto")
+  expect_equal(auto$max_timestep, Inf)
+  expect_equal(auto$substeps$floor, Inf)
+  one <- spec(maxtimestep = Inf)
+  expect_null(one$substeps)
+  quarter <- spec(maxtimestep = 0.25)
+  expect_null(quarter$substeps)
+  expect_equal(quarter$max_timestep, 0.25)
   value <- function(s) as.numeric(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(s),
     c(0.1, -0.2), cores = 1)$value)
-  fixed <- spec(.substep_nonlinear_model(), nsubsteps = 4)
-  expect_null(fixed$substeps)
-  expect_equal(value(fixed),
-    value(spec(.substep_nonlinear_model(), nsubsteps = 1, maxtimestep = 0.25)),
-    tolerance = 1e-10)
-  expect_false(isTRUE(all.equal(value(fixed),
-    value(spec(.substep_nonlinear_model(), nsubsteps = 1)), tolerance = 1e-6)))
-
-  fit <- suppressMessages(ctFit(dat, .substep_linear_model(), backend = "julia",
-    cores = 1, inits = c(0.1, -0.2), verbose = 0, optimcontrol = list(estonly = TRUE),
-    nlcontrol = list(nsubsteps = 3)))
-  expect_identical(fit$model_spec$max_timestep, ifelse(first, 1L, 3L))
-  grid <- ctsem:::.ctBackendKalmanSpec(fit, subjects = 1, timestep = "auto")
-  expect_gt(length(grid$times), sum(dat$id == 1))
-  expect_identical(grid$max_timestep, c(1L, rep(3L, length(grid$times) - 1L)))
+  expect_equal(value(auto), value(one), tolerance = 1e-12)
+  expect_false(isTRUE(all.equal(value(quarter), value(one), tolerance = 1e-6)))
 })
 
 test_that("a linear model keeps one step per interval and the same fit", {
@@ -103,7 +82,7 @@ test_that("a linear model keeps one step per interval and the same fit", {
   plain <- suppressMessages(ctFit(dat, .substep_linear_model(), backend = "julia",
     cores = 1, inits = inits, verbose = 0))
   auto <- suppressMessages(ctFit(dat, .substep_linear_model(), backend = "julia",
-    cores = 1, inits = inits, verbose = 0, nlcontrol = list(nsubsteps = "auto")))
+    cores = 1, inits = inits, verbose = 0, nlcontrol = list(maxtimestep = "auto")))
   # Dynamics that read no state have no mesh to choose, by default or when
   # asked: one step an interval is exact.
   expect_null(plain$substeps)
@@ -161,7 +140,7 @@ test_that("a linear model keeps one step per interval and the same fit", {
       suppressMessages(ctFit(.substep_laplace_data(), .substep_laplace_model(),
         backend = "julia", intoverpop = "laplace", cores = 1, verbose = 0,
         optimcontrol = list(estonly = TRUE),
-        nlcontrol = list(nsubsteps = "auto", substeptol = 0.02)))))
+        nlcontrol = list(maxtimestep = "auto", substeptol = 0.02)))))
     cached
   }
 })
@@ -219,7 +198,7 @@ test_that("a study-level effect takes the Laplace route by default, and meshes",
   model <- .substep_laplace_model(id = c("id", "study"))
   fit <- withr::with_seed(1, suppressWarnings(suppressMessages(ctFit(dat, model,
     backend = "julia", cores = 1, verbose = 0, optimcontrol = list(estonly = TRUE),
-    nlcontrol = list(nsubsteps = "auto", substeptol = 0.02)))))
+    nlcontrol = list(maxtimestep = "auto", substeptol = 0.02)))))
   expect_equal(ctsem:::.ctBackendIntOverPop(fit$model_spec), "laplace")
   s <- fit$substeps
   expect_true(s$finite)
@@ -249,7 +228,7 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   dat <- .substep_data(nonlinear = TRUE)
   auto <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
     cores = 1, inits = c(0.1, -0.2), verbose = 0,
-    nlcontrol = list(nsubsteps = "auto")))
+    nlcontrol = list(maxtimestep = "auto")))
   s <- auto$substeps
   expect_true(s$finite)
   expect_gt(s$refined, 0L)
@@ -292,7 +271,7 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   run <- function(..., cores = 1) suppressWarnings(suppressMessages(ctFit(dat,
     .substep_nonlinear_model(), backend = "julia", cores = cores, verbose = 0,
     priors = TRUE, inits = c(0.1, -0.2),
-    nlcontrol = list(nsubsteps = "auto", substeptol = 0.02), ...)))
+    nlcontrol = list(maxtimestep = "auto", substeptol = 0.02), ...)))
   optimised <- run()
   mesh <- optimised$model_spec$max_timestep
   expect_true(is.integer(mesh))
@@ -388,7 +367,7 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
       T0MEANS = matrix(2, 1, 1), TIpredNames = "TI1")))
     cached <<- withr::with_seed(1, suppressWarnings(suppressMessages(ctFit(dat,
       model, backend = "julia", cores = 1, verbose = 0,
-      nlcontrol = list(nsubsteps = "auto", substeptol = 0.02)))))
+      nlcontrol = list(maxtimestep = "auto", substeptol = 0.02)))))
     cached
   }
 })
