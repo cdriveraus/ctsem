@@ -6170,30 +6170,32 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # difference of the two objectives' gradients there, each parameter's over
 # its standard error on `hessian`'s trusted information
 # (`.ctBackendInformationSplit()`), the largest. NA where the curvature
-# trusts no direction or a gradient cannot be evaluated. Read from the
-# gradients, not as the distance between where two stages stopped: a stage
-# stops where L-BFGS predicts little left to gain, which on a smooth of a
-# state was 4.7 se from its level's optimum and on a random drift 0.54, where
-# the levels' optima were 1.9 and 0.04 se apart
-# (review/SUBSTEP-levels-read-2026-12-07.md).
-.ctJuliaSubstepMove <- function(coarse, fine, at, hessian, cores = NA_integer_) {
+# trusts no direction. Read from the gradients, not as the distance between
+# where the two stages stopped (`from`, where the stage on `coarse` ended, to
+# `at`): a stage stops where L-BFGS predicts little left to gain, which on a
+# smooth of a state was 4.7 se from its level's optimum and on a random drift
+# 0.54, where the levels' optima were 1.9 and 0.04 se apart
+# (review/SUBSTEP-levels-read-2026-12-07.md). That distance is the read only
+# where a gradient cannot be evaluated.
+.ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_) {
   split <- .ctBackendInformationSplit(hessian)
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
   gradient <- function(spec) {
     g <- tryCatch(as.numeric(unlist(.ctJuliaEvaluate(structure(spec,
       class = c("ctJuliaModel", "ctFitModel")), at, gradient = TRUE,
       cores = cores)$gradient)), error = function(e) NULL)
-    if (length(g) < length(at)) NULL else g[seq_along(at)]
+    if (length(g) < length(at) || !all(is.finite(g[seq_along(at)]))) NULL else
+      g[seq_along(at)]
   }
-  gc <- gradient(coarse)
-  gf <- gradient(fine)
-  if (is.null(gc) || is.null(gf)) return(NA_real_)
   Q <- split$vectors[, split$trusted, drop = FALSE]
   inverse <- 1 / split$values[split$trusted]
-  step <- as.numeric(Q %*% (inverse * crossprod(Q, gc - gf)))
   se <- sqrt(pmax(rowSums(Q^2 * rep(inverse, each = nrow(Q))), 0))
   use <- se > 0
-  if (!any(use) || !all(is.finite(step[use]))) return(NA_real_)
+  if (!any(use)) return(NA_real_)
+  gc <- gradient(coarse)
+  gf <- if (!is.null(gc)) gradient(fine)
+  step <- if (is.null(gf)) as.numeric(at) - as.numeric(from) else
+    as.numeric(Q %*% (inverse * crossprod(Q, gc - gf)))
   max(abs(step[use]) / se[use])
 }
 
@@ -8114,7 +8116,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
       # The coarser level's error, from the move to the next.
-      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, moved, curvature, cores)
+      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+        curvature, cores)
       substeps$shift <- shift
       if (is.finite(shift) && shift <= model_spec$substeps$target) break
       model_spec <- finer$spec
