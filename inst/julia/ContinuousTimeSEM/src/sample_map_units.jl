@@ -722,12 +722,17 @@ score, so the map that describes the draws best wins, heavy tails and all,
 where a comparison with the normal at each unit's mode prefers whatever
 matches that normal. Today's summaries were refitted from the last window's
 draws, so on those they are scored in sample: the choice leans their way. A
-form is taken only where its gain a draw clears twice its standard error, read
-from the spread of the chains' mean gains, since draws within a chain are
-correlated (a chain's draws in both stages are one group: the check window
-continues the window's chains): on the random-drift fixture, units taking a
-form on gains of hundredths of a nat a draw widened the kept draws' spread
-from 1.4 to 5. Draws are read in the loadings' signs at the estimate
+form is taken for every unit where its gain a draw, summed over the units,
+clears twice its standard error, read from the spread of the chains' totals,
+since draws within a chain are correlated (a chain's draws in both stages are
+one group: the check window continues the window's chains); a unit then keeps
+today's summaries where the form scores it lower by twice its own standard
+error. Units taking a form each on its own gain, with no margin, widened the
+random-drift fixture's kept spread from 1.4 to 5 on gains of hundredths of a
+nat a draw; with each unit held to its own margin, the 200-person written
+stand-in kept 112 of 200 units on today's summaries, which scored its draws
+8.6 a draw above today's where the matrix form for all units scored 17.4.
+Draws are read in the loadings' signs at the estimate
 (`_jmap_reflect!`), where the map is used: today's summaries couple a member
 to the loadings linearly and the functions do not, so a flipped draw would
 count against today's alone.
@@ -800,21 +805,43 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     chains = findall(>(0), drawn)
     used = sum(drawn)
     used == 0 && return m, nothing
-    form = ones(Int, sampler.nunits)
-    for U in units
-        best = 0.0
-        for k in 2:3
-            gains = [(score[k, U, c] - score[1, U, c]) / drawn[c] for c in chains]
-            all(isfinite, gains) || continue
-            g = 0.0
-            for c in chains
-                g += score[k, U, c] - score[1, U, c]
+    # One form for all units: the one whose gain summed over the units clears
+    # twice its standard error by most, from the chains' totals. Then each unit
+    # keeps today's summaries where the form scores it clearly lower, or not
+    # at all.
+    nc = length(chains)
+    chosen = 1
+    best = 0.0
+    for k in 2:3
+        totals_c = zeros(nc)
+        for (i, c) in enumerate(chains)
+            for U in units
+                d = score[k, U, c] - score[1, U, c]
+                isfinite(d) && (totals_c[i] += d)
             end
-            g /= used
-            se = length(gains) > 1 ? std(gains) / sqrt(length(gains)) : Inf
-            if g - 2se > best
-                best = g - 2se
-                form[U] = k
+        end
+        g = sum(totals_c) / used
+        se = nc > 1 ? std(totals_c ./ drawn[chains]) / sqrt(nc) : Inf
+        if g - 2se > best
+            best = g - 2se
+            chosen = k
+        end
+    end
+    form = ones(Int, sampler.nunits)
+    optout = 0
+    if chosen > 1
+        for U in units
+            gains = [(score[chosen, U, c] - score[1, U, c]) / drawn[c] for c in chains]
+            if !all(isfinite, gains)
+                optout += 1
+                continue
+            end
+            g = sum(score[chosen, U, c] - score[1, U, c] for c in chains) / used
+            se = nc > 1 ? std(gains) / sqrt(nc) : 0.0
+            if g + 2se < 0
+                optout += 1
+            else
+                form[U] = chosen
             end
         end
     end
@@ -831,8 +858,9 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     end
     totals ./= used
     info = (units=length(units), scale=count(==(2), form), matrix=count(==(3), form),
-        draws=used, chains=length(chains), score_today=totals[1], score_scale=totals[2], score_matrix=totals[3],
-        score_chosen=totals[4], choose_secs=time() - t0)
+        optout=optout, draws=used, chains=length(chains), score_today=totals[1],
+        score_scale=totals[2], score_matrix=totals[3], score_chosen=totals[4],
+        choose_secs=time() - t0)
     return _jmap_unitfns_build(m0, fit, form), info
 end
 
