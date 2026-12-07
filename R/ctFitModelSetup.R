@@ -1122,11 +1122,18 @@
   # out to be (ctsem_auto_substeps in the engine); maxtimestep stays a ceiling
   # on the step. substeptol is the most a finer mesh may move the estimates,
   # in standard errors (`.ctSubstepStartTol` and the stages that use it).
+  # A whole number k is k substeps on every interval, whatever the dynamics,
+  # each still at most maxtimestep long (the mesh in `.ctJuliaPrepare()`);
+  # stan has only the maxtimestep rule.
   if(!is.null(nlcontrol$nsubsteps)) {
-    if(!identical(nlcontrol$nsubsteps, 'auto') && !identical(as.numeric(nlcontrol$nsubsteps), 1))
-      stop("nlcontrol$nsubsteps must be 'auto' or 1 (one step an interval)")
-    if(identical(nlcontrol$nsubsteps, 'auto') && !backend[1L] %in% 'julia')
+    k <- nlcontrol$nsubsteps
+    if(!identical(k, 'auto') && !(is.numeric(k) && length(k) == 1L && is.finite(k) &&
+        k >= 1 && k == round(k)))
+      stop("nlcontrol$nsubsteps must be 'auto' or a whole number of steps per interval")
+    if(identical(k, 'auto') && !backend[1L] %in% 'julia')
       stop("nlcontrol$nsubsteps = 'auto' requires backend = 'julia'")
+    if(is.numeric(k) && k > 1 && !backend[1L] %in% 'julia')
+      stop("nlcontrol$nsubsteps above 1 requires backend = 'julia'; with stan use nlcontrol$maxtimestep")
   }
   # The julia backend chooses substeps for any model whose dynamics are nonlinear in the
   # state (`.ctJuliaDynamicsNonlinear()`); other models take none.
