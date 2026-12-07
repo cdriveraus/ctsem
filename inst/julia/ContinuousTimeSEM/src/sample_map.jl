@@ -3125,6 +3125,19 @@ stretch that fits worse after a refit can be told from the chains' own
 wandering. `ctsem_set_map_shadow!` sets it."""
 const _JMAP_SHADOW = Ref(false)
 
+"""Temporary switch: a refit during the kept draws keeps the map in use where
+the new map reads the stretch just drawn at more than this many times the
+units' spread the map in use reads it at (both carried, `_jmap_carried_spread`);
+`Inf`, never. `ctsem_set_map_refit_guard!` sets it."""
+const _JMAP_REFIT_GUARD = Ref(Inf)
+
+"""Set `_JMAP_REFIT_GUARD`; returns the previous value."""
+function ctsem_set_map_refit_guard!(r::Real)
+    previous = _JMAP_REFIT_GUARD[]
+    _JMAP_REFIT_GUARD[] = Float64(r)
+    return previous
+end
+
 """Set `_JMAP_SHADOW`; returns the previous value."""
 function ctsem_set_map_shadow!(on::Bool)
     previous = _JMAP_SHADOW[]
@@ -3255,7 +3268,9 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         _jmap_carried_spread(st.shadow_map, m, st.shadow, cfg.unitranges)
     cross_old = isempty(st.shadow) ? NaN :
         _jmap_carried_spread(m, st.shadow_map, results, cfg.unitranges)
-    self_spread = _JMAP_SHADOW[] ? _jmap_carried_spread(m, m, results, cfg.unitranges) : NaN
+    guard = _JMAP_REFIT_GUARD[]
+    reads = _JMAP_SHADOW[] || isfinite(guard)
+    self_spread = reads ? _jmap_carried_spread(m, m, results, cfg.unitranges) : NaN
     st.shadow = _ChainResult[]
     st.shadow_base = _ChainResult[]
     drop = cfg.drop && all(st.dropped) && isfinite(reading.spread) &&
@@ -3272,7 +3287,7 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             scale_units=-1, matrix_units=-1, scale_sd=NaN, stepsize=NaN,
             shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[],
             cross_new=cross_new, cross_old=cross_old, self_spread=self_spread,
-            cand_spread=NaN))
+            cand_spread=NaN, refused=false))
         cfg.verbose && println(_console(), "  random effects' spread since the last ",
             "refit ", round(reading.spread; sigdigits=3), " after ", st.done,
             " kept draws a chain, the second stretch in a row the map cannot fit")
@@ -3309,7 +3324,12 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         m2 = msc
         scaleinfo === nothing || (scale_sd = scaleinfo.sd)
     end
-    cand_spread = _JMAP_SHADOW[] ? _jmap_carried_spread(m, m2, results, cfg.unitranges) : NaN
+    cand_spread = reads ? _jmap_carried_spread(m, m2, results, cfg.unitranges) : NaN
+    # The check: the map in use is kept where the new one reads the stretch
+    # just drawn markedly worse than it does.
+    refused = isfinite(guard) && isfinite(cand_spread) && isfinite(self_spread) &&
+        cand_spread > guard * self_spread
+    refused && (m2 = m)
     starts = _jmap_carry_all(m, m2, [r.x for r in results])
     eps = median([r.stepsize for r in results])
     st.held = _sample_chains(length(results), cfg.parallel, seed, cfg.centre, cfg.metric,
@@ -3328,7 +3348,7 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps,
         shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[],
         cross_new=cross_new, cross_old=cross_old, self_spread=self_spread,
-        cand_spread=cand_spread))
+        cand_spread=cand_spread, refused=refused))
     cfg.verbose && println(_console(), "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
         nscale >= 0 ? string(", units' functions in ", nscale, " (scale form) and ",
@@ -3343,6 +3363,7 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         isfinite(cand_spread) ? string("; the new map reads those draws at ",
             round(cand_spread; sigdigits=3), " (the map that drew them ",
             round(self_spread; sigdigits=3), " carried)") : "",
+        refused ? ", so the map in use is kept" : "",
         drop ? ", so those draws are dropped as warm-up" : "",
         " (", round(secs; digits=1), " s)")
     return nothing
