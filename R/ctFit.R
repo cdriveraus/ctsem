@@ -994,7 +994,9 @@ T0VARredundancies <- function(ctm) {
 #' The steps chosen, and how far the last refinement moved the estimates, are
 #' reported in \code{fit$substeps}. When
 #' sampling, they are chosen at the optimised fit that starts the sampler, and
-#' kept for the chains.
+#' kept for the chains. A whole number instead gives that many steps for every
+#' interval (julia backend), for any model, with \code{maxtimestep} still
+#' limiting the step size; \code{nsubsteps = 1} gives one step an interval.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 #' free of the filter's approximations, and needs a small \code{maxtimestep}. See also
