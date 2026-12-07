@@ -3088,6 +3088,21 @@ end
 # own draws add: on the random-drift fixture a first stretch at a spread of 33
 # left 17 effective draws of 1,200 a chain, and 103 with it dropped.
 
+"""Diagnostic, temporary: after each refit during the kept draws the chains
+also go on under the map from before it (the shadow), drawing as many draws as
+under the new map and counted apart, and the next refit records the units'
+spread in the shadow's stretch beside the new map's (`shadow_spread`), so a
+stretch that fits worse after a refit can be told from the chains' own
+wandering. `ctsem_set_map_shadow!` sets it."""
+const _JMAP_SHADOW = Ref(false)
+
+"""Set `_JMAP_SHADOW`; returns the previous value."""
+function ctsem_set_map_shadow!(on::Bool)
+    previous = _JMAP_SHADOW[]
+    _JMAP_SHADOW[] = on
+    return previous
+end
+
 """The kept draws' state under `keep_learning`: the map in use (`m`), the
 finished segments of draws, the map each was drawn under and whether it was
 dropped, theta at each finished segment's draws chain by chain in the
@@ -3109,6 +3124,10 @@ mutable struct _JMapKept{M<:CTSEMJointMap}
     extra::Int
     log::Vector{NamedTuple}
     place::Bool
+    shadow_base::Vector{_ChainResult}
+    shadow::Vector{_ChainResult}
+    shadow_map::M
+    shadow_grads::Threads.Atomic{Int}
 end
 
 """Theta at each chain's draws under `m`, a matrix a chain, in the loadings'
@@ -3197,6 +3216,11 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     n = size(results[1].draws, 2)
     th = _jmap_segment_thetas(m, results)
     reading = _jmap_fit_reading(results, reduce(hcat, th), npar, cfg.unitranges)
+    shadow_spread = isempty(st.shadow) ? NaN :
+        _jmap_fit_reading(st.shadow, reduce(hcat, _jmap_segment_thetas(st.shadow_map,
+            st.shadow)), npar, cfg.unitranges).spread
+    st.shadow = _ChainResult[]
+    st.shadow_base = _ChainResult[]
     drop = cfg.drop && all(st.dropped) && isfinite(reading.spread) &&
         reading.spread >= _JMAP_PLACE_BAR
     push!(st.maps, m)
@@ -3208,7 +3232,8 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         st.place = true
         push!(st.log, (draws=st.done, secs=time() - at, refit=0, rows=0,
             units_spread=reading.spread, split=reading.split, dropped=drop,
-            scale_units=-1, matrix_units=-1, scale_sd=NaN, stepsize=NaN))
+            scale_units=-1, matrix_units=-1, scale_sd=NaN, stepsize=NaN,
+            shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[]))
         cfg.verbose && println(_console(), "  random effects' spread since the last ",
             "refit ", round(reading.spread; sigdigits=3), " after ", st.done,
             " kept draws a chain, the second stretch in a row the map cannot fit")
@@ -3252,11 +3277,16 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         cfg.adapt_metric, cfg.adapt, _jmap_density_for(m2, counter); init_eps=eps,
         starts=starts)
     st.m = m2
+    if _JMAP_SHADOW[]
+        st.shadow_base = results
+        st.shadow_map = m
+    end
     st.next = 2 * st.done
     secs = time() - at
     push!(st.log, (draws=st.done, secs=secs, refit=refit, rows=rows,
         units_spread=reading.spread, split=reading.split, dropped=drop,
-        scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps))
+        scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps,
+        shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[]))
     cfg.verbose && println(_console(), "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
         nscale >= 0 ? string(", units' functions in ", nscale, " (scale form) and ",
@@ -3265,6 +3295,8 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             round(scale_sd; sigdigits=2)) : "",
         "; random effects' spread since the last refit ",
         round(reading.spread; sigdigits=3),
+        isfinite(shadow_spread) ? string(" (under the map before it ",
+            round(shadow_spread; sigdigits=3), ")") : "",
         drop ? ", so those draws are dropped as warm-up" : "",
         " (", round(secs; digits=1), " s)")
     return nothing
@@ -3290,6 +3322,13 @@ function _jmap_kept_grow!(st::_JMapKept, counter::Threads.Atomic{Int}, rng, want
                 cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.m, counter), st.held;
                 progress=cfg.verbose, overwrite=cfg.overwrite,
                 progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink))
+        if !isempty(st.shadow_base)
+            from = isempty(st.shadow) ? st.shadow_base : st.shadow
+            more = _continue_chains(length(from), cfg.parallel, seed + 17 * piece + 3, k,
+                cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.shadow_map, st.shadow_grads),
+                from; progress=false)
+            st.shadow = isempty(st.shadow) ? more : _merge_chains(st.shadow, more)
+        end
         left -= k
     end
     return nothing
@@ -3320,7 +3359,8 @@ function _jmap_final_learning(m::CTSEMJointMap, counter::Threads.Atomic{Int},
         progress=cfg.verbose, overwrite=cfg.overwrite,
         progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink)
     st = _JMapKept(m, typeof(m)[], Vector{_ChainResult}[], Bool[],
-        Vector{Matrix{Float64}}[], held, 0, first_refit, pooled, 0, NamedTuple[], false)
+        Vector{Matrix{Float64}}[], held, 0, first_refit, pooled, 0, NamedTuple[], false,
+        _ChainResult[], _ChainResult[], m, Threads.Atomic{Int}(0))
     _jmap_kept_grow!(st, counter, rng, ndraws - first, seed + 500, cfg)
     run = st.place ?
         (total=st.done, trace=(draws=Int[], secs=Float64[], ess=Float64[], rhat=Float64[]),
