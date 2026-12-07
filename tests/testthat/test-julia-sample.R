@@ -952,12 +952,11 @@ test_that("the map's unit functions are taken in one form for all units, a unit 
   nc <- 4L
   drawn <- rep(50L, nc)
   score <- array(0, c(3L, nu, nc))
-  gain <- function(k, U, perdraw, sd = 0.02)
-    score[k, U, ] <<- 50 * (perdraw + stats::rnorm(nc, 0, sd))
+  # Each form's gain a draw over today's, with chain-to-chain noise.
   for (U in seq_len(nu)) {
     score[1, U, ] <- -50
-    gain(2, U, 0.05)
-    gain(3, U, 0.3)
+    score[2, U, ] <- -50 + 50 * (0.02 + stats::rnorm(nc, 0, 0.02))
+    score[3, U, ] <- -50 + 50 * (0.3 + stats::rnorm(nc, 0, 0.02))
   }
   # Unit 4 is described clearly worse by the matrix form, unit 5's today's
   # summaries fail and unit 6's matrix form fails at a draw of one chain.
