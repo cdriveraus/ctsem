@@ -104,7 +104,7 @@ test_that("Stan and Julia agree with priors=TRUE, with random effects and a TI p
   # single step an interval.
   local_julia_ekf()
   julia_spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
-    priors = TRUE, intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
+    priors = TRUE, intoverpop = "augmented", nlcontrol = list(maxtimestep = Inf)))
   npar <- max(c(julia_spec$parameter_table$parnumber, julia_spec$ti_effects$coefficient),
     na.rm = TRUE)
   set.seed(8)

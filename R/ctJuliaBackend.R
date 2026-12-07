@@ -4692,25 +4692,17 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       includeOutcome = tipredMissingIncludeOutcome)
     tipred_data[cbind(ti_imputed$subject, ti_imputed$predictor)] <- ti_imputed$mu
   }
-  max_timestep <- if (!is.null(prepared_data$maxtimestep)) {
+  # `nlcontrol$maxtimestep = 'auto'` asks for the automatic mesh below, which
+  # starts from one step an interval; a number is the longest step, Inf one
+  # step an interval.
+  auto <- identical(model$nlcontrol$maxtimestep, "auto")
+  max_timestep <- if (auto) Inf else if (!is.null(prepared_data$maxtimestep)) {
     as.numeric(prepared_data$maxtimestep)[1L]
   } else if (!is.null(model$nlcontrol$maxtimestep)) {
     as.numeric(model$nlcontrol$maxtimestep)[1L]
-  } else 999999
-  if (!is.finite(max_timestep) || max_timestep <= 0) stop("Julia maxtimestep must be a positive finite number.", call. = FALSE)
-  # A stated number of substeps (`nlcontrol$nsubsteps = k`) is a mesh of k on
-  # every interval, or more where the interval is longer than k maxtimesteps.
-  # Built here from the data's own times, so every specification prepared from
-  # the model -- a prediction grid, other data, a fold -- takes the same rule.
-  nsubsteps <- model$nlcontrol$nsubsteps
-  if (is.numeric(nsubsteps) && nsubsteps > 1) {
-    if (!isTRUE(model$continuoustime)) stop(
-      "nlcontrol$nsubsteps above 1 applies to continuous time models only.", call. = FALSE)
-    interval <- c(0, diff(as.numeric(dat[[model$timeName]])))
-    mesh <- pmax(as.integer(nsubsteps), ceiling(interval / max_timestep))
-    mesh[subject_starts] <- 1L
-    max_timestep <- as.integer(mesh)
-  }
+  } else Inf
+  if (is.na(max_timestep) || max_timestep <= 0)
+    stop("nlcontrol$maxtimestep must be 'auto' or a positive number.", call. = FALSE)
   # The automatic substep policy, when asked for. The mesh itself is decided
   # later by `.ctJuliaAutoSubsteps` at the starting values and replaces
   # `max_timestep` on the spec, so every objective built from the spec -- the
@@ -4719,7 +4711,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # most a finer mesh may move the estimates, in standard errors
   # (`nlcontrol$substeptol`), and `tol` the per-row indicator's tolerance,
   # tightened until it does not (`.ctSubstepStartTol`).
-  substeps <- if (identical(model$nlcontrol$nsubsteps, "auto")) list(
+  substeps <- if (auto) list(
     tol = .ctSubstepStartTol,
     target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
     max = as.integer(.ctJuliaOr(model$nlcontrol$maxsubsteps, 64L))[1L],
@@ -6244,7 +6236,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # The fitted specification's integration step, carried onto `spec`: the same
 # model re-prepared over other rows, as prediction and cross-validation do.
 # Re-preparing gives back the maxtimestep rule, which applies to any rows. A
-# mesh from `nsubsteps = 'auto'` does not: it is one count per row of the data
+# mesh from `maxtimestep = 'auto'` does not: it is one count per row of the data
 # it was chosen for. Dropped, the filter went back to the rule on intervals the
 # fit had refined; copied across whole, it handed one subject's counts to
 # another, or failed in the engine when the row counts differed.
@@ -8759,7 +8751,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       loglik_type = if (isTRUE(intoverstates)) "marginal" else "joint"),
     optim = optim_run,
     engine = model_spec$engine,
-    # What nsubsteps = 'auto' decided: intervals, how many were refined, the
+    # What maxtimestep = 'auto' decided: intervals, how many were refined, the
     # largest count, the total, and whether the fit was redone after the mesh
     # moved at the optimum. NULL unless it was asked for.
     #
