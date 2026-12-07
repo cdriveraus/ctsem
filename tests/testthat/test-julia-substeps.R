@@ -280,6 +280,23 @@ test_that("a model whose noise reads the state meets the mesh's target", {
   expect_lte(max(abs(move) / sqrt(diag(V))), s$target)
 })
 
+test_that("a level's move is read from the two levels' gradients, or from the stages' ends where one fails", {
+  hessian <- -diag(c(4, 1))
+  from <- c(0, 0)
+  at <- c(0.3, -0.2)
+  gradients <- list(coarse = c(1, 0.5), fine = c(0, 0))
+  local_mocked_bindings(.ctJuliaEvaluate = function(object, pars, ...)
+    list(value = 0, gradient = gradients[[object$level]]))
+  coarse <- list(level = "coarse")
+  fine <- list(level = "fine")
+  # The Newton step on the difference, (0.25, 0.5), over the standard errors
+  # (0.5, 1).
+  expect_equal(.ctJuliaSubstepMove(coarse, fine, from, at, hessian), 0.5)
+  # (0.3, 0.2) over (0.5, 1).
+  gradients$fine <- c(NaN, 0)
+  expect_equal(.ctJuliaSubstepMove(coarse, fine, from, at, hessian), 0.6)
+})
+
 test_that("a nonlinear model gets refined intervals and a fit that runs", {
   dat <- .substep_data(nonlinear = TRUE)
   auto <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
