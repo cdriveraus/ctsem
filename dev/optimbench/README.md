@@ -104,8 +104,11 @@ stored point in `starts.R` moves with it. When a baseline's best exact score
 for a config beats the file (by more than 1e-3, or 0.05 for an importance-
 sampling reference), move both. The grid re-evaluates each at its stored point
 (`variant = evalonly`), which checks the data, the model, the prior term and
-the reference code together: at juliaFit `e2abf637` config A1 reproduced
--366.9738 to four decimals.
+the reference code together; the baseline grid does six configs and
+`grids/refcheck.txt` all of them. The values carry no prior term: none of
+these configs has had one in the objective since at least 2026-10-31, and
+until 2026-12-07 the file still held each value with its old prior term,
+0.9 to 3.5 nats low, so the summary never compared a cell with it.
 
 ## Running it
 
