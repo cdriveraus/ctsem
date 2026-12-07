@@ -933,55 +933,6 @@ test_that("the maximum check reads the map's first window, climbs only past its 
     "'maximum'", fixed = TRUE)
 })
 
-test_that("the map's unit functions are taken in one form for all units, a unit keeping today's summaries where clearly worse", {
-  skip_without_julia()
-  ctsem:::.ctJuliaEval(paste0("_ctsem_test_unitfns_decide(S, n, d, u) = (r = ",
-    "ContinuousTimeSEM._jmap_unitfns_decide(reshape(Float64.(vec(collect(S))), ",
-    "Tuple(Int.(collect(n)))), Int.(collect(d)), Int.(collect(u))); ",
-    "Float64[r.chosen, r.optout, r.lead, r.form...])"))
-  decide <- function(score, drawn, units = seq_len(dim(score)[2])) {
-    v <- as.numeric(ctsem:::.ctBackendJuliaValue(ctsem:::.ctJuliaCall(
-      "_ctsem_test_unitfns_decide", as.numeric(score), dim(score), as.integer(drawn),
-      as.integer(units))))
-    list(chosen = v[1], optout = v[2], lead = v[3], form = v[-(1:3)])
-  }
-  # Scores summed over each chain's 50 draws: form 1 today's summaries, 2 the
-  # scale form, 3 the matrix form. Six units, four chains.
-  set.seed(3)
-  nu <- 6L
-  nc <- 4L
-  drawn <- rep(50L, nc)
-  score <- array(0, c(3L, nu, nc))
-  # Each form's gain a draw over today's, with chain-to-chain noise.
-  for (U in seq_len(nu)) {
-    score[1, U, ] <- -50
-    score[2, U, ] <- -50 + 50 * (0.02 + stats::rnorm(nc, 0, 0.02))
-    score[3, U, ] <- -50 + 50 * (0.3 + stats::rnorm(nc, 0, 0.02))
-  }
-  # Unit 4 is described clearly worse by the matrix form, unit 5's today's
-  # summaries fail and unit 6's matrix form fails at a draw of one chain.
-  score[3, 4, ] <- score[1, 4, ] - 50 * c(0.5, 0.6, 0.4, 0.5)
-  score[1, 5, 2] <- -Inf
-  score[3, 6, 3] <- -Inf
-  out <- decide(score, drawn)
-  expect_identical(out$chosen, 3)
-  expect_identical(out$form, c(3, 3, 3, 1, 3, 1))
-  expect_identical(out$optout, 2)
-  # Small gains that differ in sign across chains: the bound is below zero,
-  # and no form is taken.
-  small <- score
-  small[3, , ] <- small[1, , ] + rep(50 * c(0.2, -0.15, 0.1, -0.1), each = nu)
-  small[2, , ] <- small[1, , ] - 100
-  out <- decide(small, drawn)
-  expect_identical(out$chosen, 1)
-  expect_identical(out$form, rep(1, nu))
-  expect_identical(out$lead, 3)
-  # A form is never taken on one chain's draws.
-  out <- decide(score, c(50L, 0L, 0L, 0L))
-  expect_identical(out$chosen, 1)
-  expect_identical(out$lead, 0)
-})
-
 test_that("the maximum check reads a chain's mean against the wider of the Hessian's normal and the window's spread", {
   skip_without_julia()
   ctsem:::.ctJuliaEval(paste0("_ctsem_test_window_distances(X, k, spread) = ",

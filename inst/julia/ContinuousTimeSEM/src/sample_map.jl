@@ -3218,11 +3218,10 @@ there cost (`dropped`).
 `unit_scale` learns a common scale on the units' latent coordinates after the
 check window (`_jmap_learn_scale`). `unit_functions` writes members' summaries
 as functions of theta, fitted to exact solves at `unit_draws` of the last full
-window's draws (`_jmap_fit_unitfns`) and taken in one form for all units
-where it describes the last window's and the check window's draws better than
-today's summaries, a unit keeping today's where the form describes its own
-clearly worse (`_jmap_choose_unitfns`). The record says what each learnt
-(`scale`, `functions`).
+window's draws (`_jmap_fit_unitfns`) and taken unit by unit where they describe
+the last window's and the check window's draws better than today's summaries
+(`_jmap_choose_unitfns`). The record says what each learnt (`scale`,
+`functions`).
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -3445,9 +3444,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             _jmap_chain_spread(results, settled)..., _jmap_fit_columns(creading)...))
         m = mnext
     end
-    # The units take the functions in the form that describes the last full
-    # window's and the check window's draws best, if either does better than
-    # today's summaries; a unit it describes clearly worse keeps today's.
+    # Each unit takes the functions, in the form that describes the last full
+    # window's and the check window's draws best, or keeps today's summaries.
     fninfo = fitinfo
     if fnfit !== nothing && !m.placed
         choosing = _JMapStageReport("choosing", "scoring the units' functions on draws",
@@ -3461,15 +3459,11 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
                 starts = _jmap_carry_all(m, mfn, starts)
                 m = mfn
             end
-            fname = chose.lead == 2 ? "scale" : "matrix"
-            verbose && println(_console(), "  the units' functions: ",
-                chose.form > 1 ?
-                string("the ", fname, " form for ", chose.units - chose.optout, " of ",
-                    chose.units, " units") :
-                "none taken",
-                " (the ", fname, " form's log density a draw ",
-                round(chose.gain; sigdigits=3), " above today's summaries, se ",
-                round(chose.gain_se; sigdigits=2), ", over ", chose.draws, " draws)")
+            verbose && println(_console(), "  the units' functions: ", chose.scale, " of ",
+                chose.units, " units in the scale form, ", chose.matrix,
+                " in the matrix form (log density a draw ",
+                round(chose.score_chosen - chose.score_today; sigdigits=3),
+                " above today's summaries over ", chose.draws, " draws)")
         end
     end
     # The units' common scale, from the last full window's draws carried into
