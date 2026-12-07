@@ -388,7 +388,12 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_identical(marg$sample$sampler, "map")
   expect_identical(marg$sample$target, "marginal")
   expect_null(marg$sample$effects)
-  expect_lt(.map_z(marg, r$ref), 4)
+  # Its bar is 5. On the diffusion both samplers' means vary over seeds more
+  # than their effective sizes say, bulk, tail or mean alike: by 1.2 (the map)
+  # to 1.5 (NUTS) times in sd, over 150 seeds against a 32,500-draw run, at
+  # any warmup or length tried. So with both correct this z passed 4 at 2 of
+  # 110 seeds (largest 4.41); z's spread there puts 5 near 1 in 1,000.
+  expect_lt(.map_z(marg, r$ref), 5)
 
   # Refused where it cannot apply, by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
