@@ -207,6 +207,79 @@ test_that("a study-level effect takes the Laplace route by default, and meshes",
   expect_true(is.finite(fit$estimate$loglik))
 })
 
+# dx = drift x dt + log1p_exp(sa + ka x) dW: linear dynamics whose noise moves
+# with the state, so the noise taken where a step starts is not the noise
+# along it.
+.substep_noise_model <- function(type = "ct") {
+  m <- suppressWarnings(ctModel(
+    type = type, LAMBDA = diag(1), DRIFT = matrix("drift", 1, 1),
+    PARS = matrix(c("sa", "ka"), ncol = 1),
+    DIFFUSION = matrix("log1p_exp(sa + ka * eta1)", 1, 1), MANIFESTVAR = matrix(.3, 1, 1),
+    MANIFESTMEANS = matrix(0, 1, 1), T0VAR = matrix(1, 1, 1), T0MEANS = matrix(2, 1, 1)))
+  m$pars$indvarying <- FALSE
+  m
+}
+
+.substep_noise_data <- function(nsub = 40, nrow = 10, dt = 3, seed = 4) {
+  set.seed(seed)
+  rows <- list()
+  for (s in seq_len(nsub)) {
+    x <- 2 + rnorm(1)
+    y <- numeric(nrow)
+    for (t in seq_len(nrow)) {
+      y[t] <- x + sqrt(0.3) * rnorm(1)
+      if (t == nrow) break
+      for (k in 1:300) {
+        x <- x - 0.3 * x * dt / 300 + log1p(exp(-0.5 + 0.6 * x)) * sqrt(dt / 300) * rnorm(1)
+      }
+    }
+    rows[[s]] <- data.frame(id = s, time = (seq_len(nrow) - 1) * dt, Y1 = y)
+  }
+  do.call(rbind, rows)
+}
+
+# Noise reading a latent process is meshed in continuous time. Noise reading a
+# random effect the augmented route carries as a state reads a mean that does
+# not move between observations, and a discrete time model has no steps
+# within an interval: one step each.
+test_that("noise that reads a moving state is meshed, and only that noise", {
+  dat <- .substep_noise_data(nsub = 4, nrow = 5)
+  spec <- function(model, ...) suppressMessages(ctFit(dat, model, backend = "julia",
+    fit = FALSE, ...))
+  expect_false(is.null(spec(.substep_noise_model())$substeps))
+  expect_null(spec(.substep_noise_model(type = "dt"))$substeps)
+  expect_null(spec(.substep_linear_model())$substeps)
+  carried <- .substep_linear_model()
+  carried$pars$indvarying[carried$pars$matrix %in% "DIFFUSION"] <- TRUE
+  # Warns that augmented variation in the noise is only partly identified.
+  augmented <- suppressWarnings(spec(carried, intoverpop = "augmented"))
+  noise <- augmented$parameter_table$matrix %in% "DIFFUSION"
+  expect_true(any(grepl("state[", augmented$parameter_table$predicttransform[noise],
+    fixed = TRUE)))
+  expect_null(augmented$substeps)
+})
+
+test_that("a model whose noise reads the state meets the mesh's target", {
+  dat <- .substep_noise_data()
+  auto <- suppressMessages(ctFit(dat, .substep_noise_model(), backend = "julia",
+    cores = 1, verbose = 0))
+  s <- auto$substeps
+  expect_true(s$finite)
+  expect_gt(s$total, s$intervals)
+  expect_true(is.finite(s$shift))
+  expect_lte(s$shift, s$target)
+  # Against a fixed step of 0.05 (60 an interval), the gradient at the
+  # estimate through the fit's covariance.
+  raw <- auto$estimate$raw
+  fine <- suppressMessages(ctFit(dat, .substep_noise_model(), backend = "julia",
+    fit = FALSE, nlcontrol = list(maxtimestep = 0.05)))
+  gradient <- function(spec) unlist(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(spec),
+    raw, gradient = TRUE, cores = 1)$gradient)
+  V <- auto$estimate$cov
+  move <- as.numeric(V %*% (gradient(fine) - gradient(auto$model_spec)))
+  expect_lte(max(abs(move) / sqrt(diag(V))), s$target)
+})
+
 test_that("a level's move is read from the two levels' gradients, or from the stages' ends where one fails", {
   hessian <- -diag(c(4, 1))
   from <- c(0, 0)

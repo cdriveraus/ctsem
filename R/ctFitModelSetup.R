@@ -1119,7 +1119,7 @@
   # maxtimestep is the one setting for the integration steps between
   # observations. 'auto', the julia default, lets the engine choose the number
   # of substeps per interval from how nonlinear that interval turns out to be
-  # (ctsem_auto_substeps; only for dynamics nonlinear in the state,
+  # (ctsem_auto_substeps; only where a prediction changes along an interval,
   # `.ctJuliaDynamicsNonlinear()`), and substeptol is the most a finer mesh may
   # move the estimates, in standard errors (`.ctSubstepStartTol` and the stages
   # that use it). A number is the longest step, as in 3.x, and Inf one step an

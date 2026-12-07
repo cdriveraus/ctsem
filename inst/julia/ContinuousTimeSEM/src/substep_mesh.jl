@@ -42,6 +42,14 @@ over its substeps and states, and a row is refined while its indicator exceeds
 takes the defect against its own model, about the midpoint, at both ends of
 the step (`_record_midpoint_defect!`): `h^3`, and a cube root.
 
+Noise that reads a moving state (`_ctsem_noise_moves`) is frozen too: at the
+start of the single step, at the midpoint mean of the midpoint step. Its error
+is the covariance's, measured from the noise covariance `Q` at the ends of the
+step (and the midpoint): `h |Q(x1) - Q(x0)| / 2` for the single step, the
+midpoint rule's error for the midpoint step. It enters the same indicator as
+the relative error it puts on the state's predicted standard deviation, half
+the error in `P_predict[i,i]` over it.
+
 # Frozen, not adaptive
 
 The count per row is decided by `ctsem_auto_substeps` and then held fixed: it is
@@ -79,11 +87,64 @@ mutable struct CTSEMSubstepRecorder{T}
     # (`_record_midpoint_defect!`).
     fh::Vector{T}
     r0::Vector{T}
+    # The noise covariance at the step's start, its midpoint and its end, where
+    # a cell of DIFFUSION is evaluated per row (`_ctsem_noise_defect`).
+    Q0::Matrix{T}
+    Qh::Matrix{T}
+    Q1::Matrix{T}
 end
 
 CTSEMSubstepRecorder(::Type{T}, nrows::Int, n::Int, npredict::Int) where {T} =
     CTSEMSubstepRecorder{T}(zeros(T, nrows), zeros(T, n), zeros(T, n), zeros(T, n),
-        zeros(T, npredict), zeros(T, n), zeros(T, n))
+        zeros(T, npredict), zeros(T, n), zeros(T, n), zeros(T, n, n), zeros(T, n, n),
+        zeros(T, n, n))
+
+# The noise covariance from DIFFUSION's cells as they stand, into `Q`. Built in
+# the workspace's own buffer, which every prediction step builds again before
+# it reads it; a recording pass keeps no trace that could read it in between.
+function _ctsem_noise_cov!(Q, ws, pars)
+    ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION,
+        _ctsem_diffusion_code(ws.sp), ws.state_dim)
+    copyto!(Q, ws.bufferQ.out)
+    return Q
+end
+
+"""
+    _ctsem_noise_defect(rec, ws, pars, h, midpoint)
+
+The largest relative error over the states that freezing the noise puts on a
+step's predicted standard deviations, half the error in each `P_predict[i,i]`
+over it. The single step takes the noise covariance where it starts,
+`Q0`, and errs in `P` by about `h (Q1 - Q0) / 2`. The midpoint step takes it at
+the midpoint, `Qh`, and errs by the midpoint rule's error, from the curvature
+of `Q` along the step and the weight `exp(J (h - s))` the propagation puts on
+its slope: `h / 6 (Q0 - 2 Qh + Q1) - h^2 / 12 (J dQ + dQ J')`, `dQ = Q1 - Q0`,
+both terms taken by size.
+"""
+function _ctsem_noise_defect(rec::CTSEMSubstepRecorder{T}, ws, pars, h,
+    midpoint::Bool) where {T}
+    P = ws.P_predict.data
+    n = length(rec.x0)
+    Q0, Qh, Q1 = rec.Q0, rec.Qh, rec.Q1
+    worst = zero(T)
+    if midpoint
+        JAx = pars.JAx
+        @inbounds for i in 1:n
+            slope = zero(T)
+            for j in 1:n
+                slope += JAx[i, j] * (Q1[j, i] - Q0[j, i])
+            end
+            err = h / 6 * (abs(Q0[i, i] - 2 * Qh[i, i] + Q1[i, i]) + h * abs(slope))
+            worst = max(worst, err / (2 * (max(P[i, i], zero(T)) + T(1e-12))))
+        end
+    else
+        @inbounds for i in 1:n
+            err = h * abs(Q1[i, i] - Q0[i, i]) / 2
+            worst = max(worst, err / (2 * (max(P[i, i], zero(T)) + T(1e-12))))
+        end
+    end
+    return worst
+end
 
 @inline _begin_substep!(::Nothing, ws) = nothing
 @inline _record_substep_defect!(::Nothing, ws, pars, sp, all_params, h, t, ctx) = nothing
@@ -120,6 +181,8 @@ function _record_substep_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, all
     @inbounds for (k, i) in enumerate(idx)
         rec.saved[k] = all_params[i]
     end
+    noise = !ws.diffusion_static
+    noise && _ctsem_noise_cov!(rec.Q0, ws, pars)
     # The drift at the start state, with the matrices the step used: for a
     # moment-matched step (`_ekf_moment_cells!`) the cubature's averages and
     # its mean correction, the moment field `E f(x)` at the incoming moments.
@@ -146,6 +209,7 @@ function _record_substep_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, all
     else
         _ctsem_affine_field!(rec.f1, pars, x1, n)
     end
+    noise && _ctsem_noise_cov!(rec.Q1, ws, pars)
     @inbounds for (k, i) in enumerate(idx)
         all_params[i] = rec.saved[k]
     end
@@ -162,6 +226,7 @@ function _record_substep_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, all
         scale = sqrt(max(P[i, i], zero(T)) + T(1e-12))
         worst = max(worst, err / scale)
     end
+    noise && (worst = max(worst, _ctsem_noise_defect(rec, ws, pars, h, false)))
     rec.indicator[t] = max(rec.indicator[t], worst)
     return nothing
 end
@@ -181,6 +246,7 @@ function _begin_midpoint!(rec::CTSEMSubstepRecorder, ws, pars)
             rec.f0[i] += ws.moment_c[i]
         end
     end
+    ws.diffusion_static || _ctsem_noise_cov!(rec.Q0, ws, pars)
     return nothing
 end
 
@@ -208,6 +274,8 @@ function _record_midpoint_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, al
     @inbounds for (k, i) in enumerate(idx)
         rec.saved[k] = all_params[i]
     end
+    noise = !ws.diffusion_static
+    noise && _ctsem_noise_cov!(rec.Qh, ws, pars)
     # The midpoint's model, its defect at the start, and its value at the end
     # (into `fh`, which is not read again).
     _ctsem_affine_field!(rec.fh, pars, mh, n)
@@ -237,6 +305,7 @@ function _record_midpoint_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, al
     else
         _ctsem_affine_field!(rec.f1, pars, x1, n)
     end
+    noise && _ctsem_noise_cov!(rec.Q1, ws, pars)
     @inbounds for (k, i) in enumerate(idx)
         all_params[i] = rec.saved[k]
     end
@@ -247,6 +316,7 @@ function _record_midpoint_defect!(rec::CTSEMSubstepRecorder{T}, ws, pars, sp, al
         scale = sqrt(max(P[i, i], zero(T)) + T(1e-12))
         worst = max(worst, err / scale)
     end
+    noise && (worst = max(worst, _ctsem_noise_defect(rec, ws, pars, h, true)))
     rec.indicator[t] = max(rec.indicator[t], worst)
     return nothing
 end
