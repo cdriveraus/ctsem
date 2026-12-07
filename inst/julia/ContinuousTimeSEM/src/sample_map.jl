@@ -3303,8 +3303,12 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     nscale = -1
     nmatrix = -1
     if cfg.unit_functions && !m2.placed
-        Thf, heldf = _jmap_fn_rows(stages, cfg.unit_draws, npar)
-        fnfit, fitinfo = _jmap_fit_unitfns(m2, Thf, heldf)
+        reuse = _JMAP_REUSE_SOLVES[] && !isempty(cfg.fncache.rows)
+        Thf, heldf = reuse ?
+            _jmap_fn_rows(((map=m, results=results),), cld(cfg.unit_draws, 2), npar) :
+            _jmap_fn_rows(stages, cfg.unit_draws, npar)
+        fnfit, fitinfo = _jmap_fit_unitfns(m2, Thf, heldf;
+            cache=_JMAP_REUSE_SOLVES[] ? cfg.fncache : nothing)
         fitinfo === nothing || (st.extra += fitinfo.solves * (2 * length(m2.P) + 6))
         if fnfit !== nothing
             mfn, chose = _jmap_choose_unitfns(m2, fnfit, stages)
@@ -3815,11 +3819,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # summaries, on its draws and the last window's.
     fnfit = nothing
     fitinfo = nothing
+    fncache = _jmap_solve_cache()
     if unit_functions && fitstage !== nothing && !m.placed
         solving = _JMapStageReport("solving", "learning the units' functions", verbose,
             progress_overwrite, progress_sink, progress_callback, learning.logp)
         Thf, heldf = _jmap_fn_rows((fitstage,), Int(unit_draws), npar)
-        fnfit, fitinfo = _jmap_fit_unitfns(m, Thf, heldf; progress=solving)
+        fnfit, fitinfo = _jmap_fit_unitfns(m, Thf, heldf; progress=solving,
+            cache=(keep_learning && _JMAP_REUSE_SOLVES[]) ? fncache : nothing)
         _progress_done(solving.reporter, @sprintf("%d solves",
             fitinfo === nothing ? 0 : fitinfo.solved))
         fitinfo === nothing || (extra += fitinfo.solves * (2 * length(m.P) + 6))
@@ -3941,7 +3947,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             maxdelta=Float64(maxdelta), adapt_metric=adapt_metric, adapt=adapt,
             unitranges=unitranges, maxrows=Int(maxrows), theta_map=learn,
             unit_functions=unit_functions, unit_scale=unit_scale, unit_draws=Int(unit_draws),
-            verbose=verbose, overwrite=progress_overwrite,
+            fncache=fncache, verbose=verbose, overwrite=progress_overwrite,
             progress_callback=progress_callback, progress_sink=progress_sink,
             drop=coordinate === nothing, place=_jmap_place_switchable(m, switch.bar))
         final = _jmap_final_learning(m, counter, nchains, seed,

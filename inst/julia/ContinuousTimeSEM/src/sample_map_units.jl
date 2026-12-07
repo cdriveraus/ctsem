@@ -583,8 +583,24 @@ function _jmap_fn_rows(stages, n::Int, npar::Int)
     return reduce(hcat, cols), held
 end
 
+"""Temporary switch: the kept draws' refits reuse the exact solves made at
+earlier refits and at the check window (they depend on theta alone), and solve
+afresh only at half of `unit_draws` of the stretch just drawn.
+`ctsem_set_map_reuse_solves!` sets it."""
+const _JMAP_REUSE_SOLVES = Ref(false)
+
+"""Set `_JMAP_REUSE_SOLVES`; returns the previous value."""
+function ctsem_set_map_reuse_solves!(on::Bool)
+    previous = _JMAP_REUSE_SOLVES[]
+    _JMAP_REUSE_SOLVES[] = on
+    return previous
+end
+
+"""An empty store of exact solves for `_jmap_fit_unitfns`'s `cache`."""
+_jmap_solve_cache() = (rows=NamedTuple[], held=Bool[])
+
 """
-    _jmap_fit_unitfns(m, Theta, held; progress)
+    _jmap_fit_unitfns(m, Theta, held; progress, cache)
 
 Each member's summary as a function of theta, fitted to exact solves
 (`_jmap_exact_summaries`) at the columns of `Theta`, in both forms. A member's
@@ -597,18 +613,20 @@ a log unit. Expanded at the mode, the unit's centre is right whatever the
 curvature, so centre and width are fitted apart. One ridge penalty for all
 members, chosen on the `held` solves; the coefficients from all of them.
 Which units take which form is chosen on draws (`_jmap_choose_unitfns`).
-Returns the fit (`nothing` where fewer than 40 solves succeed) and a summary.
+With a `cache` (`_jmap_solve_cache`) the solves join those it holds and the
+functions are fitted to all of them. Returns the fit (`nothing` where fewer
+than 40 solves succeed) and a summary.
 """
 function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::AbstractVector{Bool};
-    progress=nothing)
+    progress=nothing, cache=nothing)
     sampler = m.sampler
     flat = _jmap_flat(m)
     nP = length(m.P)
     n0 = size(Theta, 2)
     t0 = time()
     (isempty(flat) || nP == 0 || n0 == 0) && return nothing, nothing
-    rows = NamedTuple[]
-    heldrows = Bool[]
+    fresh = NamedTuple[]
+    freshheld = Bool[]
     for t in 1:n0
         ex = try
             _jmap_exact_summaries(m, view(Theta, :, t))
@@ -617,13 +635,15 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
             nothing
         end
         if ex !== nothing && ex.good
-            push!(rows, (theta=Theta[:, t], ex=ex))
-            push!(heldrows, held[t])
+            push!(fresh, (theta=Theta[:, t], ex=ex))
+            push!(freshheld, held[t])
         end
         _ctsem_call_hook(progress, t, n0)
     end
+    rows, heldrows = cache === nothing ? (fresh, freshheld) :
+        (append!(cache.rows, fresh), append!(cache.held, freshheld))
     n = length(rows)
-    info = (solves=n0, solved=n, solve_secs=time() - t0)
+    info = (solves=n0, solved=length(fresh), rows=n, solve_secs=time() - t0)
     (n >= 40 && 0 < count(heldrows) < n) || return nothing, merge(info, (penalty=Float64[],))
     Th = reduce(hcat, [r.theta for r in rows])
     F = _jmap_features_learn(m, view(Th, :, findall(!, heldrows)))
