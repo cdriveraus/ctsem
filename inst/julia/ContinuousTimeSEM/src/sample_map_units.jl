@@ -19,8 +19,10 @@
 #   summary written by where it is expanded -- its raw effects at its unit's
 #   mode and its own gradient there, each linear in theta's features, and a
 #   curvature in one of two forms -- fitted to exact solves at a few hundred of
-#   the last window's draws of theta. A unit keeps today's summaries unless a
-#   form describes posterior draws better (`_jmap_choose_unitfns`). Chosen
+#   the last window's draws of theta. One form is taken for all units where it
+#   describes posterior draws better than today's summaries, each unit keeping
+#   today's where the form describes its own clearly worse
+#   (`_jmap_choose_unitfns`). Chosen
 #   instead by how close each form came to the normal at the unit's mode on
 #   held-out solves, the functions took nearly every unit and widened the kept
 #   draws' latent spread on most of the race's models (gA14 12 against 2.2):
@@ -723,15 +725,21 @@ where a comparison with the normal at each unit's mode prefers whatever
 matches that normal. Today's summaries were refitted from the last window's
 draws, so on those they are scored in sample: the choice leans their way. A
 form is taken for every unit where its gain a draw, summed over the units,
-clears twice its standard error, read from the spread of the chains' totals,
-since draws within a chain are correlated (a chain's draws in both stages are
-one group: the check window continues the window's chains); a unit then keeps
-today's summaries where the form scores it lower by twice its own standard
-error. Units taking a form each on its own gain, with no margin, widened the
+is above zero by the one-sided 95 per cent t bar on the chains' mean gains
+(`_jmap_unitfns_decide`), since draws within a chain are correlated (a
+chain's draws in both stages are one group: the check window continues the
+window's chains); a unit then keeps today's summaries where the form scores
+it lower by the same bar on its own chains, or fails at any draw. Units
+taking a form each on its own gain, with no margin, widened the
 random-drift fixture's kept spread from 1.4 to 5 on gains of hundredths of a
 nat a draw; with each unit held to its own margin, the 200-person written
 stand-in kept 112 of 200 units on today's summaries, which scored its draws
 8.6 a draw above today's where the matrix form for all units scored 17.4.
+On the random-drift fixture both forms score below today's summaries in
+total, so no form is taken. Today's summaries were refitted on the last
+window's draws, most of those scored, so the comparison leans their way; the
+record gives the leading form's gain on each stage's draws (`gain_window`,
+`gain_check`) to measure it.
 Draws are read in the loadings' signs at the estimate
 (`_jmap_reflect!`), where the map is used: today's summaries couple a member
 to the loadings linearly and the functions do not, so a flipped draw would
@@ -743,16 +751,16 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     sampler = m.sampler
     laplace = sampler.laplace
     t0 = time()
-    picks = Tuple{CTSEMJointMap,_ChainResult,Int,Int}[]
+    picks = Tuple{CTSEMJointMap,_ChainResult,Int,Int,Int}[]
     nchain = 0
-    for st in stages
+    for (s, st) in enumerate(stages)
         st === nothing && continue
         moved = _jmap_moved(st.results, m.npar)
         nchain = max(nchain, length(st.results))
         for (c, r) in enumerate(st.results)
             moved[c] || continue
             for t in axes(r.draws, 2)
-                push!(picks, (st.map, r, t, c))
+                push!(picks, (st.map, r, t, c, s))
             end
         end
     end
@@ -766,8 +774,11 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
         _jmap_unitfns_build(m0, fit, fill(3, sampler.nunits)))
     score = zeros(3, sampler.nunits, nchain)
     drawn = zeros(Int, nchain)
+    # The same by stage, for the record.
+    sscore = zeros(3, sampler.nunits, length(stages))
+    sdrawn = zeros(Int, length(stages))
     for (i, j) in enumerate(keep)
-        mp, r, t, ch = picks[j]
+        mp, r, t, ch, st = picks[j]
         point = try
             _jmap_point(mp, view(r.draws, :, t))
         catch err
@@ -795,56 +806,28 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
                         -Inf
                     end
                     score[k, U, ch] += isfinite(v) ? v : -Inf
+                    sscore[k, U, st] += isfinite(v) ? v : -Inf
                 end
             end
             return true
         end
         drawn[ch] += 1
+        sdrawn[st] += 1
         _ctsem_call_hook(progress, i, length(keep))
     end
     chains = findall(>(0), drawn)
     used = sum(drawn)
     used == 0 && return m, nothing
-    # One form for all units: the one whose gain summed over the units clears
-    # twice its standard error by most, from the chains' totals. Then each unit
-    # keeps today's summaries where the form scores it clearly lower, or not
-    # at all.
-    nc = length(chains)
-    chosen = 1
-    best = 0.0
-    for k in 2:3
-        totals_c = zeros(nc)
-        for (i, c) in enumerate(chains)
-            for U in units
-                d = score[k, U, c] - score[1, U, c]
-                isfinite(d) && (totals_c[i] += d)
-            end
-        end
-        g = sum(totals_c) / used
-        se = nc > 1 ? std(totals_c ./ drawn[chains]) / sqrt(nc) : Inf
-        if g - 2se > best
-            best = g - 2se
-            chosen = k
-        end
-    end
-    form = ones(Int, sampler.nunits)
-    optout = 0
-    if chosen > 1
-        for U in units
-            gains = [(score[chosen, U, c] - score[1, U, c]) / drawn[c] for c in chains]
-            if !all(isfinite, gains)
-                optout += 1
-                continue
-            end
-            g = sum(score[chosen, U, c] - score[1, U, c] for c in chains) / used
-            se = nc > 1 ? std(gains) / sqrt(nc) : 0.0
-            if g + 2se < 0
-                optout += 1
-            else
-                form[U] = chosen
-            end
-        end
-    end
+    d = _jmap_unitfns_decide(score, drawn, units)
+    form = d.form
+    # The leading form's gain on each stage's draws, over the units it and
+    # today's summaries score at every draw.
+    lead = d.lead > 1 ? d.lead : 3
+    both = [U for U in units if all(c -> isfinite(score[lead, U, c]) &&
+                                         isfinite(score[1, U, c]), chains)]
+    bystage = [s <= length(sdrawn) && sdrawn[s] > 0 ?
+        sum(sscore[lead, U, s] - sscore[1, U, s] for U in both; init=0.0) / sdrawn[s] :
+        NaN for s in 1:2]
     # The record's totals over the units every candidate could score.
     totals = zeros(4)
     for U in units
@@ -857,11 +840,79 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
         end
     end
     totals ./= used
-    info = (units=length(units), scale=count(==(2), form), matrix=count(==(3), form),
-        optout=optout, draws=used, chains=length(chains), score_today=totals[1],
-        score_scale=totals[2], score_matrix=totals[3], score_chosen=totals[4],
-        choose_secs=time() - t0)
+    info = (units=length(units), form=d.chosen, scale=count(==(2), form),
+        matrix=count(==(3), form), optout=d.optout, draws=used, chains=length(chains),
+        lead=d.lead, gain=d.gain, gain_se=d.se, gain_window=bystage[1],
+        gain_check=bystage[2], score_today=totals[1], score_scale=totals[2],
+        score_matrix=totals[3], score_chosen=totals[4], choose_secs=time() - t0)
     return _jmap_unitfns_build(m0, fit, form), info
+end
+
+# One-sided 95 per cent quantiles of Student's t, by degrees of freedom.
+const _JMAP_T95 = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812)
+
+_jmap_t95(df::Int) = df < 1 ? Inf : df <= length(_JMAP_T95) ? _JMAP_T95[df] : 1.645 + 1.6 / df
+
+"""
+    _jmap_unitfns_decide(score, drawn, units)
+
+The units' form from their scores: `score[k, U, c]` is form `k`'s log density
+of unit `U`'s draws summed over chain `c`'s `drawn[c]` draws, form 1 today's
+summaries, 2 the scale form, 3 the matrix form. A form's gain is the mean
+over chains of each chain's gain a draw, summed over the units it and today's
+summaries score at every draw; its bound is the gain less the one-sided 95
+per cent t quantile on the chains times their standard error. The form with
+the larger bound above zero is taken for every unit in `units`, except a unit
+the form fails on at any draw and a unit whose own bound, its gain plus the
+quantile times its standard error, is below zero: those keep today's
+summaries. A unit whose today's summaries fail where the form does not takes
+the form. Returns the forms, the form chosen (1 for none), the count kept on
+today's summaries, and the leading form's gain and standard error (`lead` 0
+where neither can be read).
+"""
+function _jmap_unitfns_decide(score::Array{Float64,3}, drawn::AbstractVector{Int},
+    units::AbstractVector{Int})
+    chains = findall(>(0), drawn)
+    nc = length(chains)
+    q = _jmap_t95(nc - 1)
+    scored(k, U) = all(c -> isfinite(score[k, U, c]), chains)
+    chosen = 1
+    best = 0.0
+    lead, lgain, lse, lbound = 0, NaN, NaN, -Inf
+    for k in 2:3
+        both = [U for U in units if scored(k, U) && scored(1, U)]
+        means = [sum(score[k, U, c] - score[1, U, c] for U in both; init=0.0) / drawn[c]
+                 for c in chains]
+        g = nc > 0 ? sum(means) / nc : NaN
+        se = nc > 1 ? std(means) / sqrt(nc) : Inf
+        bound = nc > 1 ? g - q * se : -Inf
+        if bound > lbound
+            lead, lgain, lse, lbound = k, g, se, bound
+        end
+        if bound > best
+            best = bound
+            chosen = k
+        end
+    end
+    form = ones(Int, size(score, 2))
+    optout = 0
+    if chosen > 1
+        for U in units
+            if !scored(chosen, U)
+                optout += 1
+            elseif !scored(1, U)
+                form[U] = chosen
+            else
+                gains = [(score[chosen, U, c] - score[1, U, c]) / drawn[c] for c in chains]
+                if sum(gains) / nc + q * std(gains) / sqrt(nc) < 0
+                    optout += 1
+                else
+                    form[U] = chosen
+                end
+            end
+        end
+    end
+    return (form=form, chosen=chosen, optout=optout, lead=lead, gain=lgain, se=lse)
 end
 
 """A random scale and random learnt summaries on `m`, for the exactness check
