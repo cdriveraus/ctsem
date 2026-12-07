@@ -6152,24 +6152,43 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctSubstepLevels <- function(spec) {
   as.integer(ceiling(log2(max(as.integer(spec$substeps$max), 1L))))
 }
-# Each stage stops where L-BFGS predicts less than this to gain (a tenth of a
-# standard error, as a stage whose caller changes the objective next is held
-# to), so that the moves read between stages are the meshes' and not where
-# the optimiser stopped.
+# Each stage stops where L-BFGS predicts less than this to gain, as a stage
+# whose caller changes the objective next is held to: a stage only places the
+# next level's start and the point the move to it is read at.
 .ctSubstepRoughGap <- 0.005
 
-# How far a stage on a finer mesh moved the estimates, from `from` to `to`:
-# each parameter's move over its standard error on `hessian`'s trusted
-# information (`.ctBackendInformationSplit()`), the largest. NA where the
-# curvature trusts no direction.
-.ctJuliaSubstepMove <- function(from, to, hessian) {
+# How far the optimum on `coarse`'s mesh lies from the optimum on `fine`'s,
+# read at `at`, where the stage on `fine` ended: the Newton step on the
+# difference of the two objectives' gradients there, each parameter's over
+# its standard error on `hessian`'s trusted information
+# (`.ctBackendInformationSplit()`), the largest. NA where the curvature
+# trusts no direction. Read from the gradients, not as the distance between
+# where the two stages stopped (`from`, where the stage on `coarse` ended, to
+# `at`): a stage stops where L-BFGS predicts little left to gain, which on a
+# smooth of a state was 4.7 se from its level's optimum and on a random drift
+# 0.54, where the levels' optima were 1.9 and 0.04 se apart
+# (review/SUBSTEP-levels-read-2026-12-07.md). That distance is the read only
+# where a gradient cannot be evaluated.
+.ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_) {
   split <- .ctBackendInformationSplit(hessian)
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
+  gradient <- function(spec) {
+    g <- tryCatch(as.numeric(unlist(.ctJuliaEvaluate(structure(spec,
+      class = c("ctJuliaModel", "ctFitModel")), at, gradient = TRUE,
+      cores = cores)$gradient)), error = function(e) NULL)
+    if (length(g) < length(at) || !all(is.finite(g[seq_along(at)]))) NULL else
+      g[seq_along(at)]
+  }
   Q <- split$vectors[, split$trusted, drop = FALSE]
-  se <- sqrt(pmax(rowSums(Q^2 / rep(split$values[split$trusted], each = nrow(Q))), 0))
+  inverse <- 1 / split$values[split$trusted]
+  se <- sqrt(pmax(rowSums(Q^2 * rep(inverse, each = nrow(Q))), 0))
   use <- se > 0
   if (!any(use)) return(NA_real_)
-  max(abs(as.numeric(to) - as.numeric(from))[use] / se[use])
+  gc <- gradient(coarse)
+  gf <- if (!is.null(gc)) gradient(fine)
+  step <- if (is.null(gf)) as.numeric(at) - as.numeric(from) else
+    as.numeric(Q %*% (inverse * crossprod(Q, gc - gf)))
+  max(abs(step[use]) / se[use])
 }
 
 # A curvature at `values` for `.ctJuliaSubstepMove()`, chosen as the finish
@@ -8028,12 +8047,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # interval: with the single step, first order, 8 substeps an interval left
     # 0.40 se, where the indicator's mesh left 1.25 se at 13 a row. The
     # midpoint step (`_ekf_midpoint_substep!`) is second order, 0.20 se at 2
-    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). With the
-    # floor the error falls at least by half a level, so the coarser level's
-    # error is taken as twice the move to the next: the single step's, and
-    # the midpoint step's at the coarsest levels, where its error fell 1.9-fold
-    # from 1 substep to 2. Once it falls fourfold the error is 4/3 of the
-    # move, and twice the move overstates it by half.
+    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). The
+    # coarser level's error is taken as twice the move to the next, read at
+    # the finer stage's end (`.ctJuliaSubstepMove()`). Where a level halves
+    # every step that carries the error the midpoint step's falls fourfold and
+    # twice the move overstates it by half, but at the first levels the floor
+    # leaves the intervals the indicator refined as they were: from level 0 to
+    # 1 the error fell at most 1.3-fold on three models of four, and was
+    # 3.7-6.9 times the move (review/SUBSTEP-levels-read-2026-12-07.md).
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     roughcontrol <- function(first) utils::modifyList(if (first) optimcontrol else
       utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
@@ -8086,9 +8107,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       moved <- tryCatch(runstage(finer$spec, point), error = function(e) NULL)
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
-      # The coarser level's error, from the move to the next, which carries
-      # at least half of it.
-      shift <- 2 * .ctJuliaSubstepMove(point, moved, curvature)
+      # The coarser level's error, from the move to the next.
+      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+        curvature, cores)
       substeps$shift <- shift
       if (is.finite(shift) && shift <= model_spec$substeps$target) break
       model_spec <- finer$spec
