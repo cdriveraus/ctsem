@@ -67,8 +67,8 @@ choice with its response time, in any mix, set for each variable with
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
 observations, added until more steps no longer change the estimates.
-`nlcontrol = list(nsubsteps = 1)` takes one step per interval, and a larger
-number that many steps for every interval. See
+`nlcontrol = list(maxtimestep = Inf)` takes one step per interval, and a
+number sets the longest step, as in version 3. See
 the vignettes on
 [measurement models](https://cdriveraus.github.io/ctsem/articles/measurement-models.html),
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
@@ -185,7 +185,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | `cores` in `ctFitUncertainty()`, `ctFitCheckCov()`, `ctKalmanArray()` | 1 | `getOption('mc.cores', 2)` | `cores = 1` |
 | `cores` when sampling | one per chain | `getOption('mc.cores', 2)` | `cores = 'maxneeded'` |
 | priors when sampling | none | normal(0,1) on every raw parameter | `priors = FALSE` |
-| integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(nsubsteps = 1)` |
+| integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |

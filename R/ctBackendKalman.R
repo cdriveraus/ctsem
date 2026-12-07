@@ -349,7 +349,7 @@
   }
 
   # With the fit's integration step and its TI predictor values. Re-preparing
-  # put a mesh from `nsubsteps = 'auto'` back to the maxtimestep rule, so every
+  # put a mesh from `maxtimestep = 'auto'` back to the maxtimestep rule, so every
   # prediction that selected subjects or interpolated a grid -- ctPredict()'s
   # defaults do both -- was integrated more coarsely than the fit. Preparation's
   # messages are about fitting these rows -- a population rank too high for two
@@ -1230,7 +1230,7 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   # here) and the integration step. Cross-validation re-optimises against a
   # re-prepared specification, and a refit that quietly lost its priors or its
   # step size would not be the same model. A step chosen by
-  # `nsubsteps = 'auto'` is a count per fitted row, and goes only with those
+  # `maxtimestep = 'auto'` is a count per fitted row, and goes only with those
   # rows: ctPredictTIP()'s pseudo-subjects are none of them.
   prepared$priors <- spec$priors
   # And the route: a variational fit's data put under it are integrated by

@@ -1115,29 +1115,29 @@
 }
 
 .ctNlcontrolDefaults <- function(nlcontrol, backend) {
-  if(is.null(nlcontrol$maxtimestep)) nlcontrol$maxtimestep = 999999
-  if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6
-  # nsubsteps = 'auto' lets the julia engine choose the number of prediction
-  # substeps per observation interval from how nonlinear that interval turns
-  # out to be (ctsem_auto_substeps in the engine); maxtimestep stays a ceiling
-  # on the step. substeptol is the most a finer mesh may move the estimates,
-  # in standard errors (`.ctSubstepStartTol` and the stages that use it).
-  # A whole number k is k substeps on every interval, whatever the dynamics,
-  # each still at most maxtimestep long (the mesh in `.ctJuliaPrepare()`);
-  # stan has only the maxtimestep rule.
-  if(!is.null(nlcontrol$nsubsteps)) {
-    k <- nlcontrol$nsubsteps
-    if(!identical(k, 'auto') && !(is.numeric(k) && length(k) == 1L && is.finite(k) &&
-        k >= 1 && k == round(k)))
-      stop("nlcontrol$nsubsteps must be 'auto' or a whole number of steps per interval")
-    if(identical(k, 'auto') && !backend[1L] %in% 'julia')
-      stop("nlcontrol$nsubsteps = 'auto' requires backend = 'julia'")
-    if(is.numeric(k) && k > 1 && !backend[1L] %in% 'julia')
-      stop("nlcontrol$nsubsteps above 1 requires backend = 'julia'; with stan use nlcontrol$maxtimestep")
+  julia <- backend[1L] %in% 'julia'
+  # maxtimestep is the one setting for the integration steps between
+  # observations. 'auto', the julia default, lets the engine choose the number
+  # of substeps per interval from how nonlinear that interval turns out to be
+  # (ctsem_auto_substeps; only for dynamics nonlinear in the state,
+  # `.ctJuliaDynamicsNonlinear()`), and substeptol is the most a finer mesh may
+  # move the estimates, in standard errors (`.ctSubstepStartTol` and the stages
+  # that use it). A number is the longest step, as in 3.x, and Inf one step an
+  # interval. Until 2026-12-07 a separate nsubsteps switched 'auto' on and off,
+  # and `nsubsteps = 1` with a maxtimestep did not mean one step.
+  if(!is.null(nlcontrol$nsubsteps)) stop("nlcontrol$nsubsteps is replaced by ",
+    "nlcontrol$maxtimestep: 'auto' (the julia default), or the longest step, Inf for one step per interval")
+  if(is.null(nlcontrol$maxtimestep)) nlcontrol$maxtimestep <- if(julia) 'auto' else 999999
+  m <- nlcontrol$maxtimestep
+  if(identical(m, 'auto')) {
+    if(!julia) stop("nlcontrol$maxtimestep = 'auto' requires backend = 'julia'")
+  } else {
+    if(!(is.numeric(m) && length(m) == 1L && !is.na(m) && m > 0))
+      stop("nlcontrol$maxtimestep must be 'auto' or a positive number")
+    # Stan's program divides by the number of steps, which Inf makes zero.
+    if(!julia && is.infinite(m)) nlcontrol$maxtimestep <- 999999
   }
-  # The julia backend chooses substeps for any model whose dynamics are nonlinear in the
-  # state (`.ctJuliaDynamicsNonlinear()`); other models take none.
-  if(is.null(nlcontrol$nsubsteps) && identical(backend[1L], 'julia')) nlcontrol$nsubsteps <- 'auto'
+  if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6
   if(is.null(nlcontrol$substeptol)) nlcontrol$substeptol = 0.5
   if(is.null(nlcontrol$maxsubsteps)) nlcontrol$maxsubsteps = 64
   # transition = 'euler' replaces the exponential (locally linearised) step of
