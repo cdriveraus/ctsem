@@ -54,6 +54,27 @@ _MESH_NONLINEAR = ekf_from_data_frame(_mesh_test_dataframe(
     predict=Dict((:DRIFT, 1, 1) => "-0.8 * (1 + PARS[1,1] * state[1])",
         (:JAx, 1, 1) => "-0.8 * (1 + 2 * PARS[1,1] * state[1])")))
 
+# One latent with a linear drift and noise that grows with the state, so the
+# noise changes along each prediction as the mean decays from its start. `p`
+# is PARS[1,1].
+_MESH_NOISE = ekf_from_data_frame(_mesh_test_dataframe(
+    drift=[-0.4;;], jax=[-0.4;;], cint=[0.0;;], diffusion=[0.5;;], lambda=[1.0;;],
+    jy=[1.0;;], manifestmeans=[0.0;;], manifestvar=[0.05;;], t0var=[0.2;;],
+    t0means=[2.0;;], pars=[0.6;;],
+    free=Dict((:PARS, 1, 1) => (1, "param[1]")),
+    predict=Dict((:DIFFUSION, 1, 1) => "0.3 * exp(PARS[1,1] * state[1])")))
+
+# The same noise reading a second state whose mean never moves (its row of the
+# drift and its intercept zero), as a random effect the augmented route
+# carries as a state: the noise is the same along the interval.
+_MESH_NOISE_CARRIER = ekf_from_data_frame(_mesh_test_dataframe(
+    drift=[-0.4 0.0; 0.0 0.0], jax=[-0.4 0.0; 0.0 0.0], cint=[0.0; 0.0;;],
+    diffusion=[0.5 0.0; 0.0 0.0], lambda=[1.0 0.0], jy=[1.0 0.0],
+    manifestmeans=[0.0;;], manifestvar=[0.05;;], t0var=[0.2 0.0; 0.0 0.5],
+    t0means=[2.0; 0.3;;], pars=[0.6;;],
+    free=Dict((:PARS, 1, 1) => (1, "param[1]")),
+    predict=Dict((:DIFFUSION, 1, 1) => "0.3 * exp(PARS[1,1] * state[2])")))
+
 _mesh_times(nsub, nrow, dt) = ([1 + (s - 1) * nrow for s in 1:nsub],
     repeat(collect(0.0:dt:(dt * (nrow - 1))), nsub))
 
@@ -169,6 +190,64 @@ end
     end
     @test mid.finite && one.finite
     @test mid.total < one.total
+end
+
+@testset "noise that reads a moving state takes the midpoint step and a mesh" begin
+    ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, _MESH_NOISE)
+    @test ws.midpoint && !ws.moment && !ws.diffusion_static
+    carrier = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64,
+        _MESH_NOISE_CARRIER)
+    @test !carrier.midpoint
+    starts, times = _mesh_times(10, 6, 2.0)
+    rng = MersenneTwister(5)
+    data = reshape(vcat([2.0 .* exp.(-0.4 .* (0:5)) .+ 0.3 .* randn(rng, 6)
+        for s in 1:10]...), 1, :)
+    θ = [0.6]
+    ll(n) = ContinuousTimeSEM.ctsem_objective(_MESH_NOISE, starts, times, data,
+        zeros(0, length(times)), zeros(10, 0), fill(n, length(times)))(θ)
+    # Second order in the substeps with the noise at the midpoint, first with
+    # it at the start (`ctsem_set_midpoint!(false)`).
+    ratio() = (r = ll(512); (ll(8) - r) / (ll(16) - r))
+    @test 3.3 < ratio() < 4.7
+    single = try
+        ContinuousTimeSEM.ctsem_set_midpoint!(false)
+        ratio()
+    finally
+        ContinuousTimeSEM.ctsem_set_midpoint!(true)
+    end
+    @test 1.7 < single < 2.3
+    # The indicator sees the noise: a tighter tolerance refines more, and
+    # brings every row's likelihood closer to a fine mesh's.
+    obj = ContinuousTimeSEM.ctsem_objective(_MESH_NOISE, starts, times, data)
+    loose = ContinuousTimeSEM.ctsem_auto_substeps(obj, θ; tol=0.05)
+    tight = ContinuousTimeSEM.ctsem_auto_substeps(obj, θ; tol=0.002)
+    @test loose.finite && tight.finite
+    @test tight.refined > 0 && tight.total > loose.total
+    rows(mesh) = ContinuousTimeSEM._ctsem_row_loglikelihood(
+        ContinuousTimeSEM.ctsem_objective(_MESH_NOISE, starts, times, data,
+            zeros(0, length(times)), zeros(10, 0), mesh), θ)
+    fine = rows(fill(64, length(times)))
+    err(mesh) = sum(abs, rows(mesh) .- fine)
+    @test err(tight.mesh) < err(loose.mesh) < err(fill(1, length(times)))
+    # The single step's indicator follows its own, first order, error.
+    one = try
+        ContinuousTimeSEM.ctsem_set_midpoint!(false)
+        ContinuousTimeSEM.ctsem_auto_substeps(obj, θ; tol=0.002)
+    finally
+        ContinuousTimeSEM.ctsem_set_midpoint!(true)
+    end
+    @test one.finite && one.total > tight.total
+    # The adjoint honours the midpoint step's noise and a mesh.
+    meshed = ContinuousTimeSEM.ctsem_objective(_MESH_NOISE, starts, times, data,
+        zeros(0, length(times)), zeros(10, 0), tight.mesh)
+    result = ContinuousTimeSEM.ctsem_validate_forward_gradient(meshed, θ)
+    @test result.relative_error < 1e-4
+    @test result.adjoint_relative_error < 1e-9
+    # Noise that reads a state whose mean does not move changes nothing along
+    # the interval: the floor, as for a linear model.
+    cobj = ContinuousTimeSEM.ctsem_objective(_MESH_NOISE_CARRIER, starts, times, data)
+    flat = ContinuousTimeSEM.ctsem_auto_substeps(cobj, θ; tol=1e-6)
+    @test flat.finite && flat.refined == 0
 end
 
 @testset "adjoint and state-explicit dimension honour a mesh" begin

@@ -1660,6 +1660,37 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (identical(str2lang(out), tree)) out else written("digits17")
 }
 
+# The states each row of the parameter table reads, and whether it reads a
+# time dependent predictor, directly or through the cells its expressions
+# refer to (a PARS cell that reads a state, say).
+.ctJuliaCellReads <- function(table) {
+  blank <- function(x) .ctJuliaNoNA(as.character(x), "")
+  expression <- paste(blank(table$predicttransform),
+    blank(table$updatetransform), blank(table$tdtransform))
+  key <- paste(table$matrix, table$row, table$col)
+  cellpattern <- "\\b([A-Za-z][A-Za-z0-9]*)\\s*\\[\\s*(\\d+)\\s*(?:,\\s*(\\d+)\\s*)?\\]"
+  reach <- lapply(expression, function(e) {
+    found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
+    if (!length(found)) return(integer(0))
+    parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
+    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
+      if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
+    out[!is.na(out)]
+  })
+  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
+    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
+  tdpred <- grepl("tdpreds\\s*\\[", expression)
+  repeat {
+    nextreads <- lapply(seq_along(reads), function(k)
+      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
+    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
+    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
+    reads <- nextreads
+    tdpred <- nexttdpred
+  }
+  list(states = reads, tdpred = tdpred)
+}
+
 # stationary = TRUE starts the latent processes from the distribution DRIFT,
 # CINT and DIFFUSION settle into, which exists only while those are the
 # subject's constants. A DRIFT or CINT cell over the latent processes that
@@ -1685,32 +1716,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # that reads such a mean is refused.
 .ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent),
     means = rows, given = integer(0), latentNames = paste0("latent ", seq_len(nlatent))) {
-  blank <- function(x) .ctJuliaNoNA(as.character(x), "")
-  expression <- paste(blank(table$predicttransform),
-    blank(table$updatetransform), blank(table$tdtransform))
-  key <- paste(table$matrix, table$row, table$col)
-  cellpattern <- "\\b([A-Za-z][A-Za-z0-9]*)\\s*\\[\\s*(\\d+)\\s*(?:,\\s*(\\d+)\\s*)?\\]"
-  reach <- lapply(expression, function(e) {
-    found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
-    if (!length(found)) return(integer(0))
-    parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
-    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
-      if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
-    out[!is.na(out)]
-  })
-  # The states each cell reads, and whether it reads a time dependent
-  # predictor, directly or through the cells it reads.
-  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
-    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
-  tdpred <- grepl("tdpreds\\s*\\[", expression)
-  repeat {
-    nextreads <- lapply(seq_along(reads), function(k)
-      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
-    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
-    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
-    reads <- nextreads
-    tdpred <- nexttdpred
-  }
+  cellreads <- .ctJuliaCellReads(table)
+  reads <- cellreads$states
+  tdpred <- cellreads$tdpred
   carrier <- vapply(reads, function(s) any(s > nlatent), logical(1))
   statedep <- lengths(reads) > 0L
   diffusion <- table$matrix %in% "DIFFUSION"
@@ -4878,7 +4886,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     max_timestep = max_timestep,
     # Linear dynamics are integrated exactly by one step an interval, so they
     # have no mesh to choose.
-    substeps = if (.ctJuliaDynamicsNonlinear(parameter_table)) substeps,
+    substeps = if (.ctJuliaDynamicsNonlinear(parameter_table, augmented$nlatent,
+      model$continuoustime)) substeps,
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -6056,16 +6065,25 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # or a mesh -- one substep count per row of the data -- as an integer vector.
 # `.ctJuliaVector` keeps a one-row mesh a vector rather than the scalar
 # JuliaConnectoR would make of it.
-# Whether the dynamics are nonlinear in the state: whether a cell of the
-# drift's Jacobian (JAx) reads a state (`predicttransform`). Only then does a
-# substep change the prediction. A cell that reads a state linearly -- an
-# intercept the augmented route carries as a state -- leaves the Jacobian
-# constant: there one step an interval is exact, and a per-row mesh would only
-# change the objective's type from the one the package image compiled.
-.ctJuliaDynamicsNonlinear <- function(table) {
+# Whether a prediction changes along an interval, so that substeps change it
+# and the automatic mesh has something to choose: a cell of the drift's
+# Jacobian (JAx) reads a state, or, in continuous time, a DIFFUSION cell reads
+# one of the latent processes (directly or through the cells it refers to),
+# whose predicted mean moves within the interval. A cell that reads a state
+# linearly -- an intercept the augmented route carries as a state -- leaves
+# the Jacobian constant, and noise that reads such a state reads a mean that
+# does not move: there one step an interval is exact, and a per-row mesh would
+# only change the objective's type from the one the package image compiled.
+.ctJuliaDynamicsNonlinear <- function(table, nlatent, continuoustime = TRUE) {
   jax <- as.character(table$matrix) %in% "JAx"
-  any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform[jax]), ""),
-    fixed = TRUE))
+  if (any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform[jax]), ""),
+    fixed = TRUE))) return(TRUE)
+  if (!isTRUE(continuoustime)) return(FALSE)
+  noise <- as.character(table$matrix) %in% "DIFFUSION" &
+    nzchar(.ctJuliaNoNA(as.character(table$predicttransform), ""))
+  if (!any(noise)) return(FALSE)
+  reads <- .ctJuliaCellReads(table)$states[noise]
+  any(vapply(reads, function(k) any(k <= nlatent), logical(1)))
 }
 
 .ctJuliaSubstepInput <- function(rule) {
