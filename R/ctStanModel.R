@@ -86,7 +86,10 @@ ctModelUnlist<-function(ctmodelobj,
   # nondecision time (column 2), positive, a raw zero at 1 and at 0.1 s: below
   # nearly every response time, where the likelihood has a finite
   # continuation (wiener_measurement.jl). Its relative start (column 3) is a
-  # probability, a raw zero at 0.5.
+  # probability, a raw zero at 0.5. The width of a uniform nondecision time
+  # (column 4) is positive, a raw zero at 0.1 s; the width of a uniform start
+  # (5) and the share of contaminants (6) are probabilities, a raw zero at
+  # 0.2 and 0.05; a contaminant's largest response time (7) is positive.
   if(matrix %in% c('WIENER')) {
     if(col == 1) transform <- 2
     if(col == 2) {
@@ -94,6 +97,19 @@ ctModelUnlist<-function(ctmodelobj,
       inneroffset <- log(0.1)
     }
     if(col == 3) transform <- 3
+    if(col == 4) {
+      transform <- 2
+      inneroffset <- log(0.1)
+    }
+    if(col == 5) {
+      transform <- 3
+      inneroffset <- log(0.25)
+    }
+    if(col == 6) {
+      transform <- 3
+      inneroffset <- log(0.05 / 0.95)
+    }
+    if(col == 7) transform <- 2
   }
 
   if(matrix %in% c('DIFFUSION','MANIFESTVAR', 'T0VAR')) {

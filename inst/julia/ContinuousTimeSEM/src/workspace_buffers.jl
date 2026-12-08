@@ -679,7 +679,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         size(pars.THRESHOLDS, 2) : 0,
         any(==(4), manifesttype) ? (hasproperty(pars, :RESPONSE) ? 5 : 3) : 0,
         any(==(3), manifesttype) ? 1 : 0, any(>(0), sp.asymptoterow) ? 2 : 0,
-        any(==(5), manifesttype) ? 4 : 0))
+        any(==(5), manifesttype) ? (any(sp.measurement.wienerhidden) ? 9 : 4) : 0))
     relinearise = _ctsem_measurement_nonlinear(sp, update_param_indices, n)
     midpoint, moment = _ctsem_dynamics_jacobian(sp, predict_param_indices, n)
     midpoint = midpoint ||
@@ -692,7 +692,6 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         CTSEMMomentClass[]
     npoints, ncols, ndvals = _ctsem_moment_sizes(moment_classes)
     mixS, mixitems = _ctsem_mixture_states(sp, update_param_indices, n, m)
-    mixwiener = Bool[i <= length(manifesttype) && manifesttype[i] == 5 for i in 1:m]
     nm = moment ? n : 0
 
     return ContinuousEKFWorkspace(
@@ -764,7 +763,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zero(state),
         zero(state),
         zeros(T, nmid, nmid),
-        CTSEMMixture{T}(mixS, mixitems, mixwiener, n),
+        CTSEMMixture{T}(mixS, mixitems, n),
     )
 end
 

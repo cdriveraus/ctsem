@@ -176,7 +176,10 @@ function _tan_cat_each(f::F, sp) where {F}
                 s = _layout_index(l, :WIENER)
                 s == 0 && continue
                 nr = l.nrows[s]
-                for j in 1:3
+                # Variability and a contaminant too where the item has them
+                # (`_ordinal_thresholds!`).
+                hidden = sp.measurement.wienerhidden
+                for j in 1:(i <= length(hidden) && hidden[i] ? 7 : 3)
                     k += 1
                     f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
                 end
@@ -214,8 +217,11 @@ struct TanCatPlan
     hi::Vector{Float64}
     nxc::Int
     emax::Int
+    # A Wiener row with variability carries the rule's node count after its
+    # cells, a constant (`_ordinal_thresholds!`).
+    nodes::Int
 end
-TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0)
+TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1)
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
@@ -234,11 +240,14 @@ function _tan_cat_plan(sp, m::Int)
             ne[i] = 2 + ncell[i]
             i <= length(sp.censormin) && (lo[i] = sp.censormin[i])
             i <= length(sp.censormax) && (hi[i] = sp.censormax[i])
+        elseif kind[i] == CTSEM_OBS_WIENER && ncell[i] == 8
+            ne[i] = ncell[i] + 1
         else
             ne[i] = ncell[i]
         end
     end
-    return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0))
+    return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
+        sp.measurement.nodes)
 end
 
 """
@@ -259,9 +268,10 @@ function _tan_cat_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int) 
                 _ts_add(_ts_get(tau, j - 1), _ts_get(XC, f + j)))
         end
     else
-        for j in 1:e
+        for j in 1:plan.ncell[i]
             _ts_set!(tau, j, _ts_get(XC, f + j))
         end
+        e > plan.ncell[i] && _ts_set!(tau, e, TanS{W}(Float64(plan.nodes)))
     end
     return e
 end
@@ -285,7 +295,7 @@ function _tan_cat_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
             _ts_addat!(XCbar, f + j - 2, _ts_scale(tb[j], w))
         end
     else
-        for j in 1:e
+        for j in 1:min(e, plan.ncell[i])
             _ts_addat!(XCbar, f + j, _ts_scale(tb[j], w))
         end
     end
@@ -318,14 +328,14 @@ mutable struct TanCatObs{W}
     logZ::TanS{W}
     m::TanS{W}
     v::TanS{W}
-    Jv::Matrix{Float64}     # 3 x 5
-    Jd::Array{Float64,3}    # W x 3 x 5
+    Jv::Matrix{Float64}     # 3 x (2 + the most extras a row reads)
+    Jd::Array{Float64,3}    # W x 3 x that
     Js::Matrix{Float64}
     floor::Bool
 end
-TanCatObs(n::Int, ::Val{W}) where {W} = TanCatObs{W}(0, 0, 0.0, 1, 0, TanVec{W}(n),
-    TanMat{W}(n, n), TanVec{W}(n), TanS{W}(0.0), TanS{W}(0.0), TanS{W}(0.0), TanS{W}(0.0),
-    TanS{W}(0.0), zeros(3, 5), zeros(W, 3, 5), zeros(3, 5), false)
+TanCatObs(n::Int, ::Val{W}, p::Int=5) where {W} = TanCatObs{W}(0, 0, 0.0, 1, 0,
+    TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), TanS{W}(0.0), TanS{W}(0.0), TanS{W}(0.0),
+    TanS{W}(0.0), TanS{W}(0.0), zeros(3, p), zeros(W, 3, p), zeros(3, p), false)
 
 
 """A row's categorical observations: how many, each, and the row's prior,
@@ -439,64 +449,77 @@ end
 Observation `o`'s moments and their Jacobian at its `a`, `b` and the row's
 `e` assembled extras `tau`: the moment function at `_TanCatDual`, an input it
 reads a partial, its moments' tangents along the lanes and its Jacobian's
-contracted from the partials. A status code: `_TAN_REFUSED` where the
-partials are not the rule's own (`_binary_moment_partials!`), `_TAN_INVALID`
-where the observation has no support.
+contracted from the partials. A row reading more than five inputs (a Wiener
+row with variability) takes them five at a time, each pass seeding its own.
+A status code: `_TAN_REFUSED` where the partials are not the rule's own
+(`_binary_moment_partials!`), `_TAN_INVALID` where the observation has no
+support.
 """
 function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W},
     e::Int) where {W}
     D = _TanCatDual
     p = 2 + o.nr
     taud = cs.taud
-    @inbounds for t in 1:e
-        q = t - o.lo + 3
-        taud[t] = 3 <= q <= p ?
-            D(tau.v[t], ForwardDiff.Partials(ntuple(j -> j == q ? 1.0 : 0.0, Val(5)))) :
-            D(tau.v[t])
-    end
     Jd = cs.Jd
-    fill!(Jd, zero(D))
     nodes, weights = _binary_rule()
-    ad = D(o.a.v, ForwardDiff.Partials(ntuple(j -> j == 1 ? 1.0 : 0.0, Val(5))))
-    bd = D(o.b.v, ForwardDiff.Partials(ntuple(j -> j == 2 ? 1.0 : 0.0, Val(5))))
-    logZ, m, v, handled = _binary_moment_partials!(Jd, ad, bd, o.y, nodes, weights,
-        view(taud, 1:e), o.kind)
-    handled || return _TAN_REFUSED
-    isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
-    # The inputs' tangents: `a`'s, `b`'s, the extras read.
     a, b = o.a, o.b
+    # The inputs' tangents: `a`'s, `b`'s, the extras read.
     du(j::Int, w::Int) = j == 1 ? a.d[w] : j == 2 ? b.d[w] : @inbounds(tau.d[w, o.lo + j - 3])
-    o.logZ = _tan_cat_contract(logZ, du, p, Val(W))
-    o.m = _tan_cat_contract(m, du, p, Val(W))
-    o.v = _tan_cat_contract(v, du, p, Val(W))
-    @inbounds for cc in 1:p, r in 1:3
-        x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
-        o.Jv[r, cc] = ForwardDiff.value(x)
-        h = ForwardDiff.partials(x)
-        for w in 1:W
-            acc = 0.0
-            for j in 1:p
-                acc = muladd(h[j], du(j, w), acc)
-            end
-            o.Jd[w, r, cc] = acc
+    seed(j::Int, j0::Int) = ForwardDiff.Partials(ntuple(q -> q == j - j0 + 1 ? 1.0 : 0.0, Val(5)))
+    zl = ntuple(_ -> 0.0, Val(W))
+    dlogZ, dm, dv = zl, zl, zl
+    for j0 in 1:5:p
+        j1 = min(j0 + 4, p)
+        @inbounds for t in 1:e
+            q = t - o.lo + 3
+            taud[t] = 3 <= q <= p && j0 <= q <= j1 ? D(tau.v[t], seed(q, j0)) : D(tau.v[t])
         end
-        o.Js[r, cc] = 0.0
+        fill!(Jd, zero(D))
+        ad = j0 <= 1 <= j1 ? D(a.v, seed(1, j0)) : D(a.v)
+        bd = j0 <= 2 <= j1 ? D(b.v, seed(2, j0)) : D(b.v)
+        logZ, m, v, handled = _binary_moment_partials!(Jd, ad, bd, o.y, nodes, weights,
+            view(taud, 1:e), o.kind)
+        handled || return _TAN_REFUSED
+        isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
+        dlogZ = _tan_cat_contract(dlogZ, logZ, du, j0, j1)
+        dm = _tan_cat_contract(dm, m, du, j0, j1)
+        dv = _tan_cat_contract(dv, v, du, j0, j1)
+        if j0 == 1
+            o.logZ = TanS{W}(ForwardDiff.value(logZ), zl, 0.0)
+            o.m = TanS{W}(ForwardDiff.value(m), zl, 0.0)
+            o.v = TanS{W}(ForwardDiff.value(v), zl, 0.0)
+        end
+        @inbounds for cc in 1:p, r in 1:3
+            x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
+            j0 == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
+            h = ForwardDiff.partials(x)
+            for w in 1:W
+                acc = j0 == 1 ? 0.0 : o.Jd[w, r, cc]
+                for j in j0:j1
+                    acc = muladd(h[j - j0 + 1], du(j, w), acc)
+                end
+                o.Jd[w, r, cc] = acc
+            end
+        end
     end
+    o.logZ = TanS{W}(o.logZ.v, dlogZ, 0.0)
+    o.m = TanS{W}(o.m.v, dm, 0.0)
+    o.v = TanS{W}(o.v.v, dv, 0.0)
     return _TAN_OK
 end
 
-"""A moment at the dual as a scalar: its value, and its partials contracted
-with the inputs' tangents `du`."""
-@inline function _tan_cat_contract(x::_TanCatDual, du::F, p::Int, ::Val{W}) where {F,W}
+"""A moment at the dual's tangents along the lanes, `d` plus its partials for
+inputs `j0:j1` contracted with their tangents `du`."""
+@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F, j0::Int,
+    j1::Int) where {W,F}
     h = ForwardDiff.partials(x)
-    d = ntuple(Val(W)) do w
-        acc = 0.0
-        for j in 1:p
-            acc = muladd(h[j], du(j, w), acc)
+    return ntuple(Val(W)) do w
+        acc = d[w]
+        for j in j0:j1
+            acc = muladd(h[j - j0 + 1], du(j, w), acc)
         end
         acc
     end
-    return TanS{W}(ForwardDiff.value(x), d, 0.0)
 end
 
 """
@@ -584,7 +607,8 @@ function _tan_cat_obs!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
     plan = mod.cat::TanCatPlan
     n = length(x.v)
     rec.nobs += 1
-    rec.nobs > length(rec.obs) && push!(rec.obs, TanCatObs(n, Val(W)))
+    rec.nobs > length(rec.obs) &&
+        push!(rec.obs, TanCatObs(n, Val(W), max(5, 2 + plan.emax)))
     o = rec.obs[rec.nobs]
     kind = plan.kind[i]
     o.i, o.kind, o.y = i, kind, yi

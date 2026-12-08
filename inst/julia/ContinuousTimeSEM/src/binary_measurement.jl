@@ -2509,6 +2509,19 @@ sum here costs a handful of additions on a vector of length `K-1`.
             ws.thresholds[3] = pars.WIENER[row, 2]
             ws.thresholds[4] = pars.WIENER[row, 3]
         end
+        # Variability and a contaminant, WIENER's fourth to seventh cells,
+        # and the rule's node count (`_wiener_mixture!`).
+        hidden = ws.sp.measurement.wienerhidden
+        if row <= length(hidden) && @inbounds(hidden[row]) && length(ws.thresholds) >= 9
+            @inbounds begin
+                ws.thresholds[5] = pars.WIENER[row, 4]
+                ws.thresholds[6] = pars.WIENER[row, 5]
+                ws.thresholds[7] = pars.WIENER[row, 6]
+                ws.thresholds[8] = pars.WIENER[row, 7]
+                ws.thresholds[9] = ws.sp.measurement.nodes
+            end
+            return view(ws.thresholds, 1:9)
+        end
         return view(ws.thresholds, 1:4)
     end
     # A count row carries its dispersion in the same slot and for the same
@@ -2863,8 +2876,10 @@ standard deviation (its limits are constants), and none for a count.
     n = length(thresholds)
     kind == CTSEM_OBS_COUNT && return 1:0
     kind == CTSEM_OBS_CENSORED && return n >= 5 ? (3:5) : n >= 3 ? (3:3) : (1:0)
-    # A Wiener row's sv rides `b`, as a count's dispersion does.
-    kind == CTSEM_OBS_WIENER && return n >= 4 ? (2:4) : (1:0)
+    # A Wiener row's sv rides `b`, as a count's dispersion does; with
+    # variability or a contaminant it reads them too, and not the rule's node
+    # count, its last.
+    kind == CTSEM_OBS_WIENER && return n >= 9 ? (2:8) : n >= 4 ? (2:4) : (1:0)
     if kind == CTSEM_OBS_ORDINAL && n > 0
         k = Int(y)
         return clamp(k - 1, 1, n):clamp(k, 1, n)

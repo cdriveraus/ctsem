@@ -748,9 +748,14 @@ function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
     elseif kind == CTSEM_OBS_WIENER
         # The trial's drift, then a first passage at it (`_wiener_draw`).
         sv, a, tau, w = _wiener_extras(thresholds)
-        up, t = _wiener_draw(Float64(_primal(eta + sv * z)), Float64(_primal(a)),
-            Float64(_primal(w)), rand(gen.rng), rand(gen.rng))
-        return T((t + _primal(tau)) * (up ? 1 : -1))
+        u1 = rand(gen.rng)
+        u2 = rand(gen.rng)
+        τd, wd, cont = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
+            Float64(_primal(w)), gen.rng)
+        cont != 0.0 && return T(cont)
+        up, t = _wiener_draw(Float64(_primal(eta + sv * z)), Float64(_primal(a)), wd,
+            u1, u2)
+        return T((t + τd) * (up ? 1 : -1))
     elseif kind == CTSEM_OBS_BINARY || isempty(thresholds)
         # `(0, 1)` when the item has no asymptotes, so this is the plain
         # Bernoulli draw; with them it is the three or four parameter response

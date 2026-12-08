@@ -393,8 +393,8 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         observed = view(ws.observed_buf, 1:n_observed)
     end
 
-    # A row whose items have a non-mean cell reading a state, or a Wiener
-    # item's hidden variables, is integrated over them (mixture_update.jl).
+    # A row whose items have a non-mean cell reading a state is integrated
+    # over those states (mixture_update.jl).
     generate === nothing && context !== nothing && _ekf_mixture_row(ws, observed) &&
         return _ekf_mixture_update!(ws, pars, data, obs_col, observed, log2π_const,
             trace, context, steps)
@@ -643,7 +643,7 @@ function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
         v = ηbar + sqrt(s2 + sv * sv) * T(gen.base[row, r])
         u1 = rand(gen.rng)
         u2 = rand(gen.rng)
-        τd, wd, cont = _wiener_hidden_draw(pars, Float64(_primal(tau)),
+        τd, wd, cont = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
             Float64(_primal(w)), gen.rng)
         if cont != 0.0
             y = T(cont)
@@ -2654,7 +2654,7 @@ function _extended_kalman_filter_continuous!(
     _record_row_prior!(trace, ws, pars, 1)
     # The context only where the update iterates: passed to a linear model's
     # update, it had to be built at every row, 4-6 per cent of its gradient.
-    ll = (ws.relinearise || _mixture_possible(ws.mix)) ?
+    ll = (ws.relinearise || _mixture_possible(ws)) ?
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate,
             update_context, _ctsem_relin_steps(relin, 1), relin_learn) :
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate)
@@ -2747,7 +2747,7 @@ function _extended_kalman_filter_continuous!(
             _record_theta!(trace, pars, ws.manifest_dim)
         end
         _record_row_prior!(trace, ws, pars, t_idx)
-        row_ll = (ws.relinearise || _mixture_possible(ws.mix)) ?
+        row_ll = (ws.relinearise || _mixture_possible(ws)) ?
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate,
                 measurement_context, _ctsem_relin_steps(relin, t_idx), relin_learn) :
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate)

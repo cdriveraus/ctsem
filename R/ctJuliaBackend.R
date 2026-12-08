@@ -4888,6 +4888,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # have no mesh to choose.
     substeps = if (.ctJuliaDynamicsNonlinear(parameter_table, augmented$nlatent,
       model$continuoustime)) substeps,
+    # How a row integrates the states its variance, threshold, asymptote or
+    # Wiener cells read, and a Wiener item's variability and contaminants
+    # (`.ctJuliaMeasurementRule()`); NULL where there is nothing to integrate.
+    measurement = .ctJuliaMeasurementRule(model, parameter_table),
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5235,6 +5239,14 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   }
   if (any(spec$manifesttype %in% 2)) {
     arguments$ncategories <- V(as.integer(spec$ncategories))
+  }
+  # Sent only where there is something to integrate, so every other model
+  # builds exactly as it did.
+  if (!is.null(spec$measurement)) {
+    if (isTRUE(spec$measurement$nodes > 1L))
+      arguments$measurement_nodes <- as.integer(spec$measurement$nodes)
+    if (any(spec$measurement$hidden))
+      arguments$wiener_hidden <- V(as.logical(spec$measurement$hidden))
   }
   if (any(spec$asymptoterow > 0)) {
     arguments$asymptoterow <- V(as.integer(spec$asymptoterow))
@@ -6086,6 +6098,43 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   any(vapply(reads, function(k) any(k <= nlatent), logical(1)))
 }
 
+# How a row integrates what its measurement does not take as a mean. A
+# variance, threshold, asymptote or Wiener cell that reads a state makes the
+# row a mixture over that state (`_ekf_mixture_update!`), and a Wiener item's
+# variability of its nondecision time or start, or contaminants, make its rows
+# a mixture over those (`_wiener_mixture!`): `nodes` quadrature nodes per
+# state or variable, from `nlcontrol$measurementnodes`. 'auto', the default,
+# starts at `.ctMeasurementNodesStart` and refines with the substeps' levels
+# (`.ctSubstepLevel()`), judged by the same `substeptol`, where there is a rule
+# to refine (`auto`); a contaminant alone has none. One node is the update at
+# the predicted state, and the nondecision time and start at their centres.
+# `hidden` says, per manifest, which Wiener items carry their extra cells.
+# NULL where there is nothing to integrate.
+.ctMeasurementNodesStart <- 3L
+.ctMeasurementNodesMax <- 11L
+.ctJuliaMeasurementRule <- function(model, table) {
+  hidden <- .ctWienerHidden(model$pars, model$manifesttype)
+  cells <- as.character(table$matrix) %in% c("MANIFESTVAR", "THRESHOLDS",
+    "ASYMPTOTES", "WIENER") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
+  reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
+  if (!reads && !any(hidden)) return(NULL)
+  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:5 &
+    model$pars$row %in% which(hidden), , drop = FALSE]
+  ranges <- any(!is.na(w$param) | (!is.na(w$value) & w$value != 0))
+  given <- .ctJuliaOr(model$nlcontrol$measurementnodes, "auto")
+  auto <- identical(given, "auto")
+  list(nodes = if (auto) .ctMeasurementNodesStart else as.integer(given),
+    auto = auto && (reads || ranges), max = .ctMeasurementNodesMax,
+    target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
+    reads = reads, hidden = hidden)
+}
+
+# The node count at refinement level `level` (`.ctSubstepLevel()`).
+.ctMeasurementNodesAt <- function(level) {
+  as.integer(min(.ctMeasurementNodesStart + 2L * as.integer(level),
+    .ctMeasurementNodesMax))
+}
+
 .ctJuliaSubstepInput <- function(rule) {
   if (is.integer(rule) || length(rule) > 1L) .ctJuliaAsVector(as.integer(rule)) else as.numeric(rule)[1L]
 }
@@ -6160,15 +6209,28 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # indicator quadrupled the substeps a level on a cubic drift (1.6, 8.3, 34
 # a row). Kept on the spec, so that prediction and new data under a fit
 # choose their meshes as the fit's was chosen.
+#
+# A level also sets the measurement's quadrature nodes where they are chosen
+# (`.ctJuliaMeasurementRule()`): 3 at level 0 and two more a level, to
+# `.ctMeasurementNodesMax`.
 .ctSubstepLevel <- function(spec, level, tol = .ctSubstepStartTol) {
-  spec$substeps$tol <- max(tol, .ctSubstepMinTol)
-  spec$substeps$uniform <- as.integer(min(2^as.integer(level), spec$substeps$max))
+  if (!is.null(spec$substeps)) {
+    spec$substeps$tol <- max(tol, .ctSubstepMinTol)
+    spec$substeps$uniform <- as.integer(min(2^as.integer(level), spec$substeps$max))
+  }
+  if (isTRUE(spec$measurement$auto))
+    spec$measurement$nodes <- .ctMeasurementNodesAt(level)
   spec
 }
 
-# How many levels above 0 there are: until the floor reaches `maxsubsteps`.
+# How many levels above 0 there are: until the floor reaches `maxsubsteps`,
+# or the nodes `.ctMeasurementNodesMax`, whichever is later.
 .ctSubstepLevels <- function(spec) {
-  as.integer(ceiling(log2(max(as.integer(spec$substeps$max), 1L))))
+  mesh <- if (is.null(spec$substeps)) 0L else
+    as.integer(ceiling(log2(max(as.integer(spec$substeps$max), 1L))))
+  nodes <- if (isTRUE(spec$measurement$auto)) as.integer(ceiling(
+    (.ctMeasurementNodesMax - .ctMeasurementNodesStart) / 2)) else 0L
+  max(mesh, nodes)
 }
 # Each stage stops where L-BFGS predicts less than this to gain, as a stage
 # whose caller changes the objective next is held to: a stage only places the
@@ -6288,6 +6350,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # way, and is carried the same way.
 .ctJuliaCarrySubsteps <- function(spec, fitted, values) {
   values <- as.numeric(values)[seq_len(.ctBackendNpar(spec))]
+  if (!is.null(spec$measurement) && !is.null(fitted$measurement$nodes))
+    spec$measurement$nodes <- fitted$measurement$nodes
   if (length(fitted$relinsteps)) {
     rows <- .ctJuliaFittedRows(spec, fitted)
     spec <- if (is.null(rows)) .ctJuliaRelinPlan(spec, values) else {
@@ -6335,17 +6399,20 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 }
 
 .ctJuliaSubstepMessage <- function(s) {
-  if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
   shift <- as.numeric(.ctJuliaOr(s$shift, NA_real_))[1L]
   target <- as.numeric(.ctJuliaOr(s$target, NA_real_))[1L]
   bias <- if (is.finite(shift)) paste0("; their error moves the estimates by about ",
     signif(shift, 2), " standard errors",
     if (is.finite(target) && shift > target) paste0(", more than substeptol = ",
-      target, " (raise maxsubsteps)"))
+      target, if (is.null(s$intervals)) "" else " (raise maxsubsteps)"))
+  nodes <- if (!is.null(s$nodes)) paste0("measurement integrated at ", s$nodes,
+    " nodes")
+  if (is.null(s$intervals)) return(paste0("Integration: ", nodes, bias, "."))
+  if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
   each <- if (isTRUE(s$uniform > 1L)) paste0(s$uniform, " to ", s$max_substeps,
     " an interval, ", signif(s$total / s$intervals, 2), " on average") else
     paste0(s$refined, " of ", s$intervals, " intervals refined, max ", s$max_substeps)
-  paste0("Substeps: ", each, bias,
+  paste0("Substeps: ", each, if (!is.null(nodes)) paste0("; ", nodes), bias,
     if (isTRUE(s$refit)) "; refit after the mesh moved at the optimum." else ".")
 }
 
@@ -8041,7 +8108,13 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       checkpoint$settled <<- NULL
     }
   }
+  # The measurement's nodes take the same levels (`.ctSubstepLevel()`).
+  nodelevels <- isTRUE(model_spec$measurement$auto)
+  if (nodelevels && is.null(substeps)) substeps <- list(finite = TRUE)
+  if (!is.null(model_spec$measurement))
+    substeps$nodes <- as.integer(model_spec$measurement$nodes)
   targeted <- !is.null(substeps) && isTRUE(substeps$finite) &&
+    (!is.null(model_spec$substeps) || nodelevels) &&
     is.null(jointobjective) && is.null(checkpoint$hessian)
   reanchored <- FALSE
   if (targeted) {
@@ -8093,21 +8166,29 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # with it, its curvature carried from `spec`'s objective; NULL where the
     # mesh would not change.
     remeshat <- function(spec, at, level) {
-      chosen <- .ctJuliaAutoSubsteps(.ctSubstepLevel(spec, level), at, cores = cores)
-      if (!isTRUE(chosen$summary$finite) ||
-          identical(chosen$spec$max_timestep, spec$max_timestep)) return(NULL)
-      out <- chosen$spec
+      out <- .ctSubstepLevel(spec, level)
+      summary <- substeps
+      if (!is.null(spec$substeps)) {
+        chosen <- .ctJuliaAutoSubsteps(out, at, cores = cores)
+        if (!isTRUE(chosen$summary$finite)) return(NULL)
+        out <- chosen$spec
+        summary <- chosen$summary
+      }
+      if (identical(out$max_timestep, spec$max_timestep) &&
+          identical(out$measurement$nodes, spec$measurement$nodes)) return(NULL)
+      if (!is.null(out$measurement)) summary$nodes <- as.integer(out$measurement$nodes)
       if (replan && length(out$relinsteps))
         out <- .ctJuliaRelinPlan(out, at, cores = cores)
       .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
         heldobjective(out), heldobjective(spec))
-      list(spec = out, summary = chosen$summary)
+      list(spec = out, summary = summary)
     }
+    leveltarget <- .ctJuliaOr(model_spec$substeps$target, model_spec$measurement$target)
     point <- runstage(model_spec, start, first = TRUE)
     # Dynamics the filter integrates exactly need no level: the indicator,
     # identically zero there, refines nothing even at the finest tolerance.
-    linear <- isTRUE(.ctJuliaAutoSubsteps(.ctSubstepLevel(model_spec, 0L,
-      tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L)
+    linear <- !nodelevels && isTRUE(.ctJuliaAutoSubsteps(.ctSubstepLevel(model_spec,
+      0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L)
     # The start's mesh was chosen for dynamics the fit has left: level 0
     # chosen again where the fit is, before any is judged.
     level <- 0L
@@ -8129,7 +8210,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
         curvature, cores)
       substeps$shift <- shift
-      if (is.finite(shift) && shift <= model_spec$substeps$target) break
+      if (is.finite(shift) && shift <= leveltarget) break
       model_spec <- finer$spec
       substeps <- finer$summary
       substeps$shift <- shift / 2
@@ -8137,7 +8218,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       point <- moved
     }
     substeps$level <- level
-    substeps$target <- model_spec$substeps$target
+    substeps$target <- leveltarget
     # Rewritten loadings (below) are other coordinates, so no curvature goes
     # with them.
     anchored <- .ctLoadingAnchorsChoose(model_spec, point)
@@ -8164,7 +8245,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     optimum <- as.numeric(result$minimizer)[seq_len(npar)]
     forgetcheckpoint()
     moved <- FALSE
-    if (!is.null(substeps) && isTRUE(substeps$finite)) {
+    if (!is.null(model_spec$substeps) && isTRUE(substeps$finite)) {
       before <- model_spec$max_timestep
       substeps <- remesh(optimum)
       if (!identical(model_spec$max_timestep, before)) {

@@ -1138,6 +1138,20 @@
     if(!julia && is.infinite(m)) nlcontrol$maxtimestep <- 999999
   }
   if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6
+  # measurementnodes: quadrature nodes per state that a variance, threshold,
+  # asymptote or Wiener cell reads, and per Wiener variability
+  # (`.ctJuliaMeasurementRule()`). 'auto' refines them with the substeps'
+  # levels, judged by substeptol; a number fixes them, and 1 is the update at
+  # the predicted state.
+  if(is.null(nlcontrol$measurementnodes)) nlcontrol$measurementnodes <- 'auto'
+  mn <- nlcontrol$measurementnodes
+  if(!identical(mn, 'auto')) {
+    if(!(is.numeric(mn) && length(mn) == 1L && !is.na(mn) && mn >= 1 &&
+        mn <= 41 && mn == round(mn)))
+      stop("nlcontrol$measurementnodes must be 'auto' or a whole number from 1 to 41")
+    if(!julia) stop("nlcontrol$measurementnodes requires backend = 'julia'")
+    nlcontrol$measurementnodes <- as.integer(mn)
+  }
   if(is.null(nlcontrol$substeptol)) nlcontrol$substeptol = 0.5
   if(is.null(nlcontrol$maxsubsteps)) nlcontrol$maxsubsteps = 64
   # transition = 'euler' replaces the exponential (locally linearised) step of

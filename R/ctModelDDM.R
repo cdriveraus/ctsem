@@ -29,6 +29,15 @@
 #'   column sets the scale of its rate: trial number, or seconds.
 #' @param sv Whether to estimate trial to trial variability of the drift, as a
 #'   standard deviation.
+#' @param ndtrange,biasrange Trial to trial variability of the nondecision time
+#'   and of the start point, each uniform over a range of this width around
+#'   its mean. \code{TRUE} estimates the width, \code{FALSE} leaves it out, and
+#'   a number fixes it. The start point's width is on the scale of
+#'   \code{bias}.
+#' @param contaminant The proportion of contaminant trials, which give either
+#'   response at a time uniform between 0 and the largest response time in
+#'   the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
+#'   number fixes it.
 #' @param ... Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 #'   or \code{TIpredNames}.
 #'
@@ -36,9 +45,12 @@
 #' @details The drift's parameters are named \code{drift_mean} (its mean, or
 #'   with \code{dynamic = TRUE} \code{drift_cint}, \code{drift_auto} and
 #'   \code{drift_diffusion} for the process's intercept, auto effect and
-#'   diffusion), \code{boundary}, \code{ndt} and \code{bias}, and each
-#'   predictor's effect \code{<parameter>_<predictor>}. The diffusion
-#'   coefficient of the decision process is 1.
+#'   diffusion), \code{boundary}, \code{ndt}, \code{bias}, \code{ndtrange},
+#'   \code{biasrange} and \code{contaminant}, and each predictor's effect
+#'   \code{<parameter>_<predictor>}. The diffusion coefficient of the decision
+#'   process is 1. The nondecision time and start point ranges are integrated
+#'   by quadrature, set by \code{nlcontrol$measurementnodes} in
+#'   \code{\link{ctFit}}.
 #' @seealso \code{\link{ctModel}}, whose \code{WIENER} argument sets the
 #'   boundary, nondecision time and bias of a choice and response time
 #'   indicator directly.
@@ -49,7 +61,7 @@
 #' @export
 ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     bias = 0.5, random = c('drift', 'boundary', 'ndt'), dynamic = FALSE,
-    sv = FALSE, ...) {
+    sv = FALSE, ndtrange = FALSE, biasrange = FALSE, contaminant = FALSE, ...) {
   random <- match.arg(random, c('drift', 'boundary', 'ndt', 'bias'),
     several.ok = TRUE)
   biasformula <- inherits(bias, 'formula')
@@ -78,10 +90,21 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
   }
   # A bias with predictors is on the logit scale in its cell; without them
   # the WIENER default transform is the inverse logit.
+  # Variability and contaminants: estimated, left out, or fixed.
+  hiddencell <- function(x, name, upper) {
+    if (isTRUE(x)) return(paste0(name, '||FALSE'))
+    if (isFALSE(x)) return('0')
+    if (!(is.numeric(x) && length(x) == 1L && x >= 0 && x < upper))
+      stop(name, ' is TRUE, FALSE, or a number from 0 to below ', upper,
+        call. = FALSE)
+    as.character(x)
+  }
   wiener <- c(cell('boundary', 'exp(param)'),
     cell('ndt', paste0('exp(param + ', signif(log(0.1), 15), ')')),
     if (!biasformula) as.character(bias) else if (length(preds$bias))
-      cell('bias', 'param') else paste0('bias||', vary('bias')))
+      cell('bias', 'param') else paste0('bias||', vary('bias')),
+    hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1),
+    hiddencell(contaminant, 'contaminant', 1), NA)
   effects <- unlist(lapply(names(preds), function(p) if (length(preds[[p]]))
     paste0(p, '_', preds[[p]], '||FALSE')))
   td <- unique(unlist(preds))
