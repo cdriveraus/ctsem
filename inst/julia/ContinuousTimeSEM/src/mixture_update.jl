@@ -80,6 +80,7 @@ function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, pars, data::AbstractMa
 
     gx, gw = _gauss_hermite(nq)
     record = _record_mixture_begin!(trace, J, r, n, R)
+    report = _report_mixture_begin!(trace, obs_col, J, observed)
     z = zeros(r)
     for jj in 1:J
         q = jj - 1
@@ -109,9 +110,11 @@ function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, pars, data::AbstractMa
                 _ctsem_manifestvar_code(ws.sp), ws.manifest_dim)
             _record_theta!(trace, pars, ws.manifest_dim)
         end
+        _report_mixture_prior!(report, trace, ws, pars, jj, lw)
         ll = _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
             nothing, context, steps, nothing)
         ll === nothing && return nothing
+        _report_mixture_after!(report, trace, jj)
         lls[jj] = ll
         logw[jj] = lw
         Pu = ws.P_update.data
@@ -156,7 +159,137 @@ function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, pars, data::AbstractMa
     end
     copyto!(Pp, P0)
     _record_mixture_end!(trace, record, mix)
+    _report_mixture_end!(report, trace, ws, mix)
     return L
+end
+
+"""
+What a reporting trace keeps of a mixture row (`ctsem_kalman`'s trace, the
+Laplace sequential mixture's): the row's predicted moments of the manifests,
+and each non-Gaussian item's distribution function bounds, over the
+components. The trace's own `_record_row_prior!` stores each component's
+moments at its node and covariance; they are mixed by the nodes' weights, the
+covariance with the spread of the means. A non-Gaussian item's bounds
+(item_pit.jl) are mixed by each component's weight times its probability of
+the row's items applied before it, so the item is still conditioned on them.
+Every other trace keeps nothing (`nothing`).
+"""
+mutable struct CTSEMMixtureReport{T}
+    row::Int                # the row as the trace's hooks take it
+    r::Int                  # and in its arrays
+    items::Vector{Int}
+    lw::Vector{Float64}
+    y::Matrix{T}
+    ycov::Array{T,3}
+    pit::Array{Float64,3}   # lower, upper, time; item; component
+    pitlw::Matrix{Float64}
+    saved::Any              # the plug-in linear predictor (`_trace_linear_save`)
+end
+
+@inline _report_mixture_begin!(::Any, args...) = nothing
+@inline _report_mixture_prior!(::Nothing, args...) = nothing
+@inline _report_mixture_after!(::Nothing, args...) = nothing
+@inline _report_mixture_end!(::Nothing, args...) = nothing
+
+function _report_mixture_new(trace, ::Type{T}, row::Int, r::Int, J::Int, observed,
+    m::Int) where {T}
+    return CTSEMMixtureReport{T}(row, r, collect(Int, observed), zeros(J), zeros(T, m, J),
+        zeros(T, m, m, J), fill(NaN, 3, m, J), fill(-Inf, m, J),
+        _trace_linear_save(trace, r))
+end
+
+function _report_mixture_prior!(rep::CTSEMMixtureReport, trace, ws, pars, jj::Int, lw)
+    _record_row_prior!(trace, ws, pars, rep.row)
+    y = _trace_prior_y(trace, rep.r)
+    Y = _trace_prior_ycov(trace, rep.r)
+    rep.lw[jj] = Float64(_primal(lw))
+    m = length(y)
+    @inbounds for j in 1:m
+        rep.y[j, jj] = y[j]
+        for i in 1:m
+            rep.ycov[i, j, jj] = Y[i, j]
+        end
+    end
+    if trace.pitwanted
+        @inbounds for i in rep.items
+            trace.pitlower[rep.r, i] = NaN
+        end
+    end
+    return nothing
+end
+
+function _report_mixture_after!(rep::CTSEMMixtureReport, trace, jj::Int)
+    trace.pitwanted || return nothing
+    r = rep.r
+    c = rep.lw[jj]
+    logz = trace.pitlogz
+    @inbounds for i in rep.items
+        isfinite(trace.pitlower[r, i]) || continue
+        rep.pitlw[i, jj] = c
+        rep.pit[1, i, jj] = trace.pitlower[r, i]
+        rep.pit[2, i, jj] = trace.pitupper[r, i]
+        rep.pit[3, i, jj] = trace.pittime[r, i]
+        z = isempty(logz) ? 0.0 : logz[r, i]
+        c += isfinite(z) ? z : 0.0
+    end
+    return nothing
+end
+
+function _report_mixture_end!(rep::CTSEMMixtureReport{T}, trace, ws, mix) where {T}
+    r = rep.r
+    J = length(rep.lw)
+    m = size(rep.y, 1)
+    n = length(mix.m0)
+    a = maximum(rep.lw)
+    w = exp.(rep.lw .- a)
+    w ./= sum(w)
+    y = _trace_prior_y(trace, r)
+    Y = _trace_prior_ycov(trace, r)
+    @inbounds for i in 1:m
+        acc = zero(T)
+        for q in 1:J
+            acc += w[q] * rep.y[i, q]
+        end
+        y[i] = acc
+    end
+    @inbounds for j in 1:m, i in 1:m
+        acc = zero(T)
+        for q in 1:J
+            acc += w[q] * (rep.ycov[i, j, q] + (rep.y[i, q] - y[i]) * (rep.y[j, q] - y[j]))
+        end
+        Y[i, j] = acc
+    end
+    # A response-scale item's covariances with the others stay zero, as the
+    # trace reports them (`_kalman_store_response_rows!`).
+    @inbounds for i in 1:m
+        _trace_response_scale(trace, ws, i) || continue
+        for j in 1:m
+            j == i && continue
+            Y[i, j] = zero(T)
+            Y[j, i] = zero(T)
+        end
+    end
+    _trace_prior_state!(trace, r, mix.m0, mix.P0, n)
+    _trace_linear_restore!(trace, r, rep.saved)
+    trace.pitwanted || return nothing
+    @inbounds for i in rep.items
+        b = maximum(view(rep.pitlw, i, :))
+        isfinite(b) || continue
+        tot = 0.0
+        lo = 0.0; hi = 0.0; tm = 0.0
+        for q in 1:J
+            isfinite(rep.pitlw[i, q]) || continue
+            v = exp(rep.pitlw[i, q] - b)
+            tot += v
+            lo += v * rep.pit[1, i, q]
+            hi += v * rep.pit[2, i, q]
+            tm += v * rep.pit[3, i, q]
+        end
+        trace.pitlower[r, i] = lo / tot
+        trace.pitupper[r, i] = hi / tot
+        trace.pittime[r, i] = tm / tot
+    end
+    return nothing
 end
 
 # Tape hooks: every trace but the adjoint tape ignores them.

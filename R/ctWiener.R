@@ -178,3 +178,18 @@
   model$pars <- pars
   model
 }
+
+#' Contaminant trials need the longest response time they can take: WIENER's
+#' maxrt, filled from the data by `.ctWienerFillMaxrt()` where there are data.
+#' @noRd
+.ctWienerCheckMaxrt <- function(model) {
+  p <- model$pars
+  w <- p[p$matrix %in% 'WIENER' & model$manifesttype[p$row] %in% 5L, , drop = FALSE]
+  on <- w$row[w$col %in% 6L & (!is.na(w$param) | (!is.na(w$value) & w$value > 0))]
+  unset <- w$row[w$col %in% 7L & w$row %in% on & is.na(w$param) & w$value %in% 0]
+  if (length(unset)) stop('contaminant trials of ',
+    paste(model$manifestNames[unset], collapse = ', '), ' need the longest ',
+    'response time they can take: set the maxrt column of WIENER, or give ',
+    'datastruct the observed response times', call. = FALSE)
+  invisible(NULL)
+}

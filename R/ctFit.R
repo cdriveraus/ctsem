@@ -1413,8 +1413,10 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   }
 
   # A contaminant's largest response time, where left to the data.
-  if(any(ctstanmodel$manifesttype %in% 5))
+  if(any(ctstanmodel$manifesttype %in% 5)) {
     ctstanmodel <- .ctWienerFillMaxrt(ctstanmodel, datalong)
+    .ctWienerCheckMaxrt(ctstanmodel)
+  }
   setup <- .ctFitModelSetup(ctstanmodel, backend = backend,
     intoverpop = intoverpop, intoverstates = intoverstates, optimize = optimize,
     priors = priors, priorscope = priorscope, stationary = stationary,

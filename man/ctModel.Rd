@@ -170,15 +170,23 @@ shared across items or studies estimates one power from all of them.
 row, so \code{c(0.5, 'power')} suits integer data with one estimated
 transform. Julia backend only.}
 
-\item{WIENER}{Matrix with one row per manifest variable and three columns,
-the boundary separation, nondecision time (seconds) and relative start
-point (as a proportion of the boundary separation, from the lower boundary)
-of choice and response time indicators (manifesttype 5). Rows for other
+\item{WIENER}{Matrix with one row per manifest variable and seven columns
+for choice and response time indicators (manifesttype 5): the boundary
+separation, the nondecision time (seconds), the relative start point (as a
+proportion of the boundary separation, from the lower boundary), the width
+of a uniform distribution of the nondecision time over trials
+(\code{ndtrange}), the width of a uniform distribution of the start point
+over trials (\code{biasrange}), the proportion of contaminant trials
+(\code{contaminant}), and the largest response time of a contaminant
+(\code{maxrt}). A contaminant trial gives either response with equal
+probability, at a time uniform between 0 and \code{maxrt}. Rows for other
 indicators are not used. The default estimates the boundary and nondecision
-time and fixes the start at 0.5. Cells take parameter names, values, random
-effects and time dependent predictors as other matrices do, so
-\code{'a * exp(b_speed * speed)'} lets the boundary change with a speed
-instruction. \code{NA} keeps a default, and a length 3 vector fills every
+time, fixes the start at 0.5 and the next three at 0, and sets
+\code{maxrt} to the largest response time in the data. Cells take parameter
+names, values, random effects and time dependent predictors as other
+matrices do, so \code{'a * exp(b_speed * speed)'} lets the boundary change
+with a speed instruction. \code{NA} keeps a default. A matrix with three
+columns sets the first three, and a vector of length 3 or 7 fills every
 choice and response time row. Julia backend only.}
 
 \item{DRIFT}{n.latent*n.latent matrix of drift coefficients: auto effects on

@@ -47,7 +47,7 @@ end
 function _record_binary!(trace::CTSEMKalmanTrace, ws, pars, data, obs_col, rows, n)
     trace.pitwanted || return nothing
     isempty(rows) && return nothing
-    return CTSEMPITRecord(trace.pitlower, trace.pitupper, trace.pittime, zeros(0, 0),
+    return CTSEMPITRecord(trace.pitlower, trace.pitupper, trace.pittime, trace.pitlogz,
         trace.offset + Int(obs_col), collect(Int, rows), 0)
 end
 

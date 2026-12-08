@@ -104,6 +104,25 @@ function _record_binary!(tr::CTSEMMixtureTrace, ws, pars, data, obs_col, rows, n
         collect(Int, rows), 0)
 end
 
+# A mixture row's report (`CTSEMMixtureReport`): the trace's rows are the
+# subject's.
+_report_mixture_begin!(tr::CTSEMMixtureTrace, obs_col::Int, J::Int, observed) =
+    _report_mixture_new(tr, Float64, obs_col, obs_col, J, observed, tr.m)
+_trace_prior_y(tr::CTSEMMixtureTrace, r::Int) = view(tr.yP, r, :)
+_trace_prior_ycov(tr::CTSEMMixtureTrace, r::Int) = view(tr.yPcov, r, :, :)
+_trace_response_scale(::CTSEMMixtureTrace, ws, i::Int) = false
+function _trace_prior_state!(tr::CTSEMMixtureTrace, r::Int, m0, P0, n::Int)
+    @inbounds for i in 1:n
+        tr.etaP[r, i] = m0[i]
+        for j in 1:n
+            tr.etaPcov[r, i, j] = P0[i, j]
+        end
+    end
+    return nothing
+end
+_trace_linear_save(::CTSEMMixtureTrace, ::Int) = nothing
+_trace_linear_restore!(::CTSEMMixtureTrace, ::Int, ::Nothing) = nothing
+
 """The columns' factor `G` into the buffers, as `_hybrid_marginal!` computes
 it (`_hybrid_factor!`), and the scratch sized to its `rd` columns; false where
 it does not factor."""

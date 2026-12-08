@@ -13,6 +13,9 @@ ctModelDDM(
   random = c("drift", "boundary", "ndt"),
   dynamic = FALSE,
   sv = FALSE,
+  ndtrange = FALSE,
+  biasrange = FALSE,
+  contaminant = FALSE,
   ...
 )
 }
@@ -45,6 +48,17 @@ column sets the scale of its rate: trial number, or seconds.}
 \item{sv}{Whether to estimate trial to trial variability of the drift, as a
 standard deviation.}
 
+\item{ndtrange, biasrange}{Trial to trial variability of the nondecision time
+and of the start point, each uniform over a range of this width around
+its mean. \code{TRUE} estimates the width, \code{FALSE} leaves it out, and
+a number fixes it. The start point's width is on the scale of
+\code{bias}.}
+
+\item{contaminant}{The proportion of contaminant trials, which give either
+response at a time uniform between 0 and the largest response time in
+the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
+number fixes it.}
+
 \item{...}{Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 or \code{TIpredNames}.}
 }
@@ -63,9 +77,12 @@ indicators of the same latent process.
 The drift's parameters are named \code{drift_mean} (its mean, or
   with \code{dynamic = TRUE} \code{drift_cint}, \code{drift_auto} and
   \code{drift_diffusion} for the process's intercept, auto effect and
-  diffusion), \code{boundary}, \code{ndt} and \code{bias}, and each
-  predictor's effect \code{<parameter>_<predictor>}. The diffusion
-  coefficient of the decision process is 1.
+  diffusion), \code{boundary}, \code{ndt}, \code{bias}, \code{ndtrange},
+  \code{biasrange} and \code{contaminant}, and each predictor's effect
+  \code{<parameter>_<predictor>}. The diffusion coefficient of the decision
+  process is 1. The nondecision time and start point ranges are integrated
+  by quadrature, set by \code{nlcontrol$measurementnodes} in
+  \code{\link{ctFit}}.
 }
 \examples{
 m <- ctModelDDM(name = 'rt_signed', drift = ~ difficulty, boundary = ~ speed,

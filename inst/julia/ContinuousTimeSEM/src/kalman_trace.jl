@@ -110,6 +110,10 @@ mutable struct CTSEMKalmanTrace{T}
     ylinvar::Array{T,3}
     yextras::Array{Vector{Float64},3}
     ykind::Vector{Int}
+    # Each non-Gaussian observation's log predictive probability, which a
+    # mixture row's bounds are weighted by (`CTSEMMixtureReport`); sized with
+    # the bounds.
+    pitlogz::Matrix{Float64}
 end
 
 function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
@@ -126,7 +130,7 @@ function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
         false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest),
         fill(NaN, nrows, nmanifest),
         false, zeros(T, 0, 0, 0), zeros(T, 0, 0, 0),
-        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest))
+        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest), zeros(0, 0))
 end
 
 """Have `trace` keep each non-Gaussian observation's linear predictor, its
@@ -523,6 +527,41 @@ function _record_row_update!(trace::CTSEMKalmanTrace, ws, pars, sp, context,
     return nothing
 end
 
+# A mixture row's report (`CTSEMMixtureReport`): the prior slot's moments and
+# state, and the plug-in linear predictor, which the components' stores
+# overwrite and the report puts back.
+_report_mixture_begin!(trace::CTSEMKalmanTrace{T}, obs_col::Int, J::Int,
+    observed) where {T} = _report_mixture_new(trace, T, obs_col, trace.offset + obs_col,
+        J, observed, trace.nmanifest)
+_trace_prior_y(trace::CTSEMKalmanTrace, r::Int) = view(trace.y, _CTSEM_KALMAN_PRIOR, r, :)
+_trace_prior_ycov(trace::CTSEMKalmanTrace, r::Int) =
+    view(trace.ycov, _CTSEM_KALMAN_PRIOR, r, :, :)
+_trace_response_scale(trace::CTSEMKalmanTrace, ws, i::Int) =
+    _is_response_scale(ws.sp.manifesttype, i)
+function _trace_prior_state!(trace::CTSEMKalmanTrace, r::Int, m0, P0, n::Int)
+    @inbounds for i in 1:n
+        trace.eta[_CTSEM_KALMAN_PRIOR, r, i] = m0[i]
+        for j in 1:n
+            trace.etacov[_CTSEM_KALMAN_PRIOR, r, i, j] = P0[i, j]
+        end
+    end
+    return nothing
+end
+function _trace_linear_save(trace::CTSEMKalmanTrace, r::Int)
+    trace.linearwanted || return nothing
+    k = _CTSEM_KALMAN_PRIOR
+    return (copy(view(trace.ylin, k, r, :)), copy(view(trace.ylinvar, k, r, :)),
+        trace.yextras[k, r, :])
+end
+_trace_linear_restore!(::CTSEMKalmanTrace, ::Int, ::Nothing) = nothing
+function _trace_linear_restore!(trace::CTSEMKalmanTrace, r::Int, saved)
+    k = _CTSEM_KALMAN_PRIOR
+    trace.ylin[k, r, :] .= saved[1]
+    trace.ylinvar[k, r, :] .= saved[2]
+    trace.yextras[k, r, :] .= saved[3]
+    return nothing
+end
+
 # The interval transition, composed as the filter composed it: the substeps
 # propagate x <- A_s x + b_s, so the interval Jacobian is A_S ... A_1. For a
 # state-independent JAx this equals the whole-interval exponential exactly; for
@@ -780,6 +819,7 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
     trace = CTSEMKalmanTrace(Float64, n, m, nrows, length(subjects), nall)
     wantedfields = fields isa AbstractString ? [fields] : collect(fields)
     trace.pitwanted = any(f -> f in ("pitlower", "pitupper", "pittime"), wantedfields)
+    trace.pitwanted && (trace.pitlogz = fill(NaN, size(trace.pitlower)))
     loglik = zeros(Float64, length(subjects))
 
     offset = 0
