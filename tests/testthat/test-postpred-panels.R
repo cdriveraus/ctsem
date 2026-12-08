@@ -283,3 +283,204 @@ test_that("clamping moves a band to the edge and filtering removes it", {
   expect_equal(ctsem:::.ctPlotViewClamp(other, views, "value")$value, c(-20, 5000))
   expect_equal(ctsem:::.ctPlotViewFilter(other, views, "value")$value, c(-20, 5000))
 })
+
+
+# Grouping with by=. A term that reads only the design gives each row one
+# group in every dataset. A term that reads an outcome is evaluated again on
+# each generated dataset from that dataset's own values, so a generated row
+# sits in the group its own value puts it in; copying the observed groups onto
+# generated rows would compare, say, generated correct responses with observed
+# errors.
+
+.pp_by_stan <- function() fit_cached("postpred-by-stan", {
+  set.seed(21)
+  suppressMessages(ctGenerateFromFit(ctstantestfit, nsamples = 20, cores = 1))
+})
+
+.pp_label <- function(prefix, x) {
+  out <- paste0(prefix, x)
+  out[is.na(x)] <- NA_character_
+  out
+}
+
+test_that("by on a design variable gives each row one group in every dataset (stan)", {
+  skip_on_cran()
+  withr::local_pdf(NULL)
+  f <- .pp_by_stan()
+  d <- suppressMessages(ctPostPredData(f, by = "TD1"))
+  expect_true(all(c("Group", "obsGroup") %in% names(d)))
+  expect_identical(d$Group, d$obsGroup)
+  td <- ctsem:::.ctFitLongData(f)$TD1
+  expect_identical(as.character(d$obsGroup), .pp_label("TD1: ", td[d$row]))
+  groups <- levels(d$Group)
+  expect_gt(length(groups), 1L)
+
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f, by = "TD1",
+    variables = "Y1", lags = 0:2, panels = c("Density", "ValueByTime",
+      "QuantileProbability", "LaggedCovariance"))))
+  expect_setequal(names(p), c("Density", paste0("ValueByTime_Y1_", groups),
+    "QuantileProbability_Y1", "LaggedCovariance_Y1"))
+  for (g in p) expect_no_error(ggplot2::ggplot_build(g))
+  expect_setequal(as.character(unique(p$Density$data$Group)), groups)
+
+  # Each group is its own cell here, so its share is 1, and its observed
+  # quantiles are those of its own rows.
+  tab <- data.table::as.data.table(p$QuantileProbability_Y1$data)
+  expect_true(all(tab$Share == 1))
+  y <- ctsem:::.ctFitObservedY(f)[, "Y1"]
+  for (g in groups) {
+    yg <- y[is.finite(y) & .pp_label("TD1: ", td) %in% g]
+    expect_equal(tab[Group == g]$Observed,
+      unname(quantile(yg, c(.1, .3, .5, .7, .9))))
+    expect_identical(unique(tab[Group == g]$n), length(yg))
+  }
+  expect_true(all(tab$QLo <= tab$QMid & tab$QMid <= tab$QHi))
+})
+
+test_that("a by term that reads an outcome is evaluated on each generated dataset (stan)", {
+  skip_on_cran()
+  withr::local_pdf(NULL)
+  f <- .pp_by_stan()
+  d <- suppressMessages(ctPostPredData(f, by = ~ I(Y1 > 5)))
+  ctm <- ctsem:::.ctFitModelObject(f)
+  gy <- matrix(f$generated$Y[, , which(ctm$manifestNames == "Y1")],
+    nrow = dim(f$generated$Y)[1])
+  yobs <- ctsem:::.ctFitObservedY(f)[, "Y1"]
+
+  # Every row of a dataset, LogLik and Y2 included, takes the group of that
+  # dataset's Y1 on the row; a row whose Y1 was not observed has none.
+  above <- gy[cbind(d$sample, d$row)] > 5
+  above[is.na(yobs[d$row])] <- NA
+  expect_identical(as.character(d$Group), .pp_label("Y1 > 5: ", above))
+  expect_identical(as.character(d$obsGroup),
+    .pp_label("Y1 > 5: ", yobs[d$row] > 5))
+  # The two differ on many rows, so this tells recomputing from copying.
+  expect_gt(mean(d$Group != d$obsGroup, na.rm = TRUE), .05)
+
+  # The panel's generated shares and quantiles are each dataset's own.
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability", variables = "Y1", by = ~ I(Y1 > 5))))
+  tab <- data.table::as.data.table(p$QuantileProbability_Y1$data)
+  seen <- is.finite(yobs)
+  hi <- tab[Group == "Y1 > 5: TRUE"]
+  expect_equal(unique(hi$Share), mean(yobs[seen] > 5))
+  expect_equal(unique(hi$ShareMid), stats::median(rowMeans(gy[, seen] > 5)))
+  expect_equal(hi[prob == .5]$QMid, stats::median(apply(gy[, seen], 1,
+    function(z) quantile(z[z > 5], .5, names = FALSE))))
+  expect_equal(hi[prob == .9]$Observed,
+    unname(quantile(yobs[seen & yobs > 5], .9)))
+})
+
+test_that("QuantileProbability takes shares within the design's cells (stan)", {
+  skip_on_cran()
+  withr::local_pdf(NULL)
+  f <- .pp_by_stan()
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability", variables = "Y1", by = ~ TD1 + I(Y1 > 5))))
+  tab <- data.table::as.data.table(p$QuantileProbability_Y1$data)
+  tab[, cell := sub(", Y1 > 5.*$", "", as.character(Group))]
+  shares <- unique(tab[, .(cell, Group, Share)])
+  expect_equal(shares[, sum(Share, na.rm = TRUE), by = cell]$V1,
+    rep(1, data.table::uniqueN(shares$cell)))
+  expect_true(all(tab$ShareLo <= tab$ShareMid & tab$ShareMid <= tab$ShareHi))
+  expect_match(p$QuantileProbability_Y1$labels$subtitle, "rows with the same TD1")
+  expect_identical(p$QuantileProbability_Y1$labels$x, "Share of rows")
+})
+
+test_that("bydata adds columns matched by id and time, and by refuses what it cannot group (stan)", {
+  skip_on_cran()
+  f <- .pp_by_stan()
+  ctm <- ctsem:::.ctFitModelObject(f)
+  idn <- ctm$subjectIDname
+  tn <- ctm$timeName
+  long <- ctsem:::.ctFitLongData(f)
+  bd <- data.frame(long[[idn]], long[[tn]])
+  names(bd) <- c(idn, tn)
+  cut <- stats::median(bd[[tn]])
+  bd$half <- ifelse(bd[[tn]] > cut, "late", "early")
+  set.seed(2)
+  bd <- bd[sample(nrow(bd)), ] # matched by id and time, not by order
+
+  d <- suppressMessages(ctPostPredData(f, by = "half", bydata = bd))
+  expect_identical(as.character(d$obsGroup),
+    paste0("half: ", ifelse(long[[tn]][d$row] > cut, "late", "early")))
+
+  expect_warning(suppressMessages(ctPostPredData(f, by = "half",
+    bydata = bd[-1, ])), "have no row in bydata")
+  expect_error(ctPostPredData(f, by = "half", bydata = bd[, c(idn, "half")]),
+    "id and time")
+  expect_error(ctPostPredData(f, by = "nosuch"), "not in the data")
+  # A group per value of a continuous outcome is not a grouping.
+  expect_error(ctPostPredData(f, by = ~ Y1), "takes [0-9]+ values")
+})
+
+# A choice and response time item: the panel splits by the boundary reached
+# unless by already reads the item, and shows the response time.
+
+.pp_ddm_data <- function(nsub = 6, ntrial = 50, a = 1.2, tau = 0.25,
+    seed = 12) {
+  set.seed(seed)
+  do.call(rbind, lapply(seq_len(nsub), function(i) {
+    x <- sample(c(-0.5, 0.5), ntrial, TRUE)
+    v <- stats::rnorm(1, 1, 0.4) + 0.5 * x
+    pos <- rep(a / 2, ntrial)
+    time <- rep(0, ntrial)
+    open <- rep(TRUE, ntrial)
+    dt <- 1e-3
+    while (any(open)) {
+      pos[open] <- pos[open] + v[open] * dt + stats::rnorm(sum(open), 0, sqrt(dt))
+      time[open] <- time[open] + dt
+      open <- open & pos > 0 & pos < a
+    }
+    data.frame(id = i, time = seq_len(ntrial), x = x,
+      rt = ifelse(pos >= a, 1, -1) * (time + tau))
+  }))
+}
+
+.pp_ddm_generated <- function() fit_cached("postpred-ddm", {
+  fit <- suppressWarnings(suppressMessages(ctFit(.pp_ddm_data(),
+    ctModelDDM(name = "rt", drift = ~ x), cores = 2)))
+  set.seed(3)
+  suppressMessages(ctGenerateFromFit(fit, nsamples = 30))
+})
+
+test_that("QuantileProbability splits a choice-RT item by the boundary reached (julia)", {
+  skip_without_julia()
+  withr::local_pdf(NULL)
+  f <- .pp_ddm_generated()
+  rt <- ctsem:::.ctFitObservedY(f)[, "rt"]
+  x <- ctsem:::.ctFitLongData(f)$x
+  probs <- c(.1, .3, .5, .7, .9)
+
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability")))
+  expect_named(p, "QuantileProbability_rt")
+  expect_identical(p$QuantileProbability_rt$labels$y, "Response time (rt)")
+  tab <- data.table::as.data.table(p$QuantileProbability_rt$data)
+  expect_identical(levels(tab$Group), c("lower", "upper"))
+  expect_equal(unique(tab[Group == "upper"]$Share), mean(rt > 0))
+  expect_equal(tab[Group == "lower"]$Observed,
+    unname(quantile(-rt[rt < 0], probs)))
+  expect_true(all(tab$QLo > 0))
+
+  # By condition: four groups, shares within each condition.
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability", by = "x")))
+  tab <- data.table::as.data.table(p$QuantileProbability_rt$data)
+  expect_identical(levels(tab$Group), c("x: -0.5, lower", "x: -0.5, upper",
+    "x: 0.5, lower", "x: 0.5, upper"))
+  for (xv in c(-0.5, 0.5)) {
+    g <- paste0("x: ", xv, ", upper")
+    expect_equal(unique(tab[Group == g]$Share), mean(rt[x == xv] > 0))
+    expect_equal(tab[Group == g]$Observed,
+      unname(quantile(rt[x == xv & rt > 0], probs)))
+  }
+  expect_match(p$QuantileProbability_rt$labels$subtitle, "rows with the same x")
+
+  # A by term that reads the item replaces the split by the boundary.
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability", by = ~ I(rt > 0))))
+  tab <- data.table::as.data.table(p$QuantileProbability_rt$data)
+  expect_identical(levels(tab$Group), c("rt > 0: FALSE", "rt > 0: TRUE"))
+  expect_true(all(tab$Observed > 0))
+})

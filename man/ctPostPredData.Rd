@@ -4,7 +4,7 @@
 \alias{ctPostPredData}
 \title{Create a data.table to compare data generated from a ctsem fit with the original data.}
 \usage{
-ctPostPredData(fit, residuals = FALSE, nsamples = NA)
+ctPostPredData(fit, residuals = FALSE, nsamples = NA, by = NULL, bydata = NULL)
 }
 \arguments{
 \item{fit}{A fitted ctsem model, from either backend.}
@@ -16,6 +16,10 @@ filter pass per generated dataset, so it is much slower than the default.}
 \item{nsamples}{Integer or NA. Number of generated datasets to use. If the fit carries
 more than this, draws are subsampled, and if it carries none, this many are generated.
 NA uses the datasets the fit carries, or the \code{\link{ctGenerateFromFit}} default.}
+
+\item{by, bydata}{Groups of rows, as in \code{\link{ctPostPredPlots}}. When given, the
+table has two more columns: \code{Group}, each row's group in the generated dataset it
+belongs to, and \code{obsGroup}, its group in the observed data.}
 }
 \value{
 A long data table with one row per generated draw x data row x variable, carrying
