@@ -2579,47 +2579,6 @@ function _jmap_carried_spread(from::CTSEMJointMap, to::CTSEMJointMap,
     return _jmap_units_spread(S, d)
 end
 
-# Where the units' spread passes `_JMAP_PLACE_BAR` at a stage's draws -- any
-# learning window, the check window, or the kept draws at any of the stopping
-# rule's checks -- the map places each unit of one block at its mode and
-# curvature at the evaluated parameters (`_jmap_place`) from there on; nested
-# units keep their summaries. Summaries fixed in the raw effects cannot follow
-# a unit whose conditional moves with the parameters, and placing follows it
-# at 9 to 20 times a gradient's cost, so it is switched on only where the
-# spread shows the units' conditionals moving
-# (review/SAMPLING-map-fit-report-2026-12-05.md, "The spread as the switch").
-# One window is not enough to read it: the sum moves slowly where the map does
-# not fit, and on mvmix window 3 read 1.0 to 10 over four runs and the kept
-# draws 3.6 to 16. Kept draws already made are dropped when it switches there,
-# since the kept draws all come after the last change of map.
-const _JMAP_PLACE_BAR = 3.0
-
-"""Whether the units' spread at a stage's draws says to place the units, for a
-map that has any unit to place: a unit of one block with coordinates."""
-struct _JMapPlaceSwitch
-    bar::Float64
-    ranges::Vector{UnitRange{Int}}
-end
-
-function (s::_JMapPlaceSwitch)(results::Vector{_ChainResult})
-    spread = _jmap_units_spread(_jmap_units_sums(results, s.ranges),
-        sum(length, s.ranges; init=0))
-    return isfinite(spread) && spread >= s.bar
-end
-
-"""Whether `m` has a unit the switch could place: one of one block with
-coordinates, on a map not placed already."""
-function _jmap_place_switchable(m::CTSEMJointMap, bar::Float64)
-    (m.placed || !isfinite(bar)) && return false
-    sampler = m.sampler
-    blocks = sampler.laplace.units.blocks
-    return any(U -> sampler.udims[U] > 0 && length(blocks[U]) == 1, 1:sampler.nunits)
-end
-
-"""Whether a stage's `reading` says to place the units of map `m`."""
-_jmap_place_now(m::CTSEMJointMap, bar::Float64, reading) =
-    _jmap_place_switchable(m, bar) && isfinite(reading.spread) && reading.spread >= bar
-
 """A reading's scalars, for the windows' record."""
 _jmap_fit_columns(r) = (split=r.split, units_spread=r.spread,
     units_link=isempty(r.link) ? NaN : maximum(abs, r.link))
@@ -3060,9 +3019,6 @@ chain from `starts`, then extended by the one stopping rule
 (`_sample_until_target`) judged on theta rather than on its latent
 coordinates. `_sample_to_target` with the map's pooling, in a function of its
 own so that its continuation captures nothing that is assigned again.
-`place`, given, is asked of the draws at each of the rule's checks
-(`_JMapPlaceSwitch`), and the run stops where it says to place the units
-(`stopped`).
 """
 function _jmap_final(m::CTSEMJointMap, counter::Threads.Atomic{Int}, nchains::Int,
     parallel::Bool, seed::Integer, centre::Vector{Float64}, metric::CTSEMMetric,
@@ -3070,7 +3026,7 @@ function _jmap_final(m::CTSEMJointMap, counter::Threads.Atomic{Int}, nchains::In
     maxdelta::Float64, init_scale::Float64, adapt_metric::Bool, adapt, eps::Float64,
     starts, min_ess::Float64, mean_ess::Float64, max_draws::Int, rhat_target::Float64,
     verbose::Bool, overwrite::Bool, progress_callback, progress_sink, t0::Float64,
-    coordinate; place=nothing)
+    coordinate)
     npar = m.npar
     held = Ref(_sample_chains(nchains, parallel, seed, centre, metric, nwarmup, ndraws,
         maxdepth, target_accept, maxdelta, init_scale, adapt_metric, adapt,
@@ -3085,11 +3041,10 @@ function _jmap_final(m::CTSEMJointMap, counter::Threads.Atomic{Int}, nchains::In
                 progress_sink=progress_sink))
         return nothing
     end
-    stop = place === nothing ? nothing : (() -> place(held[]))
     run = _sample_until_target(() -> _jmap_align!(m, _jmap_thetas(m, _pool_draws(held[], npar))),
         extend!, nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, verbose;
-        t0=t0, coordinate=coordinate, stop=stop)
-    return (results=held[], ndraws=run.total, trace=run.trace, stopped=run.stopped)
+        t0=t0, coordinate=coordinate)
+    return (results=held[], ndraws=run.total, trace=run.trace)
 end
 
 ################################################################################
@@ -3107,43 +3062,24 @@ end
 # variables being exact; refits at doubling intervals from more draws each
 # time are adaptation that diminishes, under which the chains still converge
 # to it (Roberts & Rosenthal 2007). A draw is read through the map that drew
-# it.
+# it. The units' functions are fitted to every exact solve made so far, each
+# refit solving at half `unit_draws` of the stretch just drawn: a solve
+# depends on theta alone.
 #
 # A leading stretch drawn under a map that fits poorly -- the units' spread at
-# `_JMAP_PLACE_BAR` or past it, the bar for placing them -- is dropped as
-# warm-up: the map still learns from it, and the estimate does not read it.
-# Kept, a stretch that mixes slowly lowers the estimated effective size of the
-# whole chain, whose estimate assumes one rate throughout, by more than its
-# own draws add: on the random-drift fixture a first stretch at a spread of 33
-# left 17 effective draws of 1,200 a chain, and 103 with it dropped.
-
-"""Diagnostic, temporary: after each refit during the kept draws the chains
-also go on under the map from before it (the shadow), drawing as many draws as
-under the new map and counted apart, and the next refit records the units'
-spread in the shadow's stretch beside the new map's (`shadow_spread`), so a
-stretch that fits worse after a refit can be told from the chains' own
-wandering. `ctsem_set_map_shadow!` sets it."""
-const _JMAP_SHADOW = Ref(false)
-
-"""Temporary switch: a refit during the kept draws keeps the map in use where
-the new map reads the stretch just drawn at more than this many times the
-units' spread the map in use reads it at (both carried, `_jmap_carried_spread`);
-`Inf`, never. `ctsem_set_map_refit_guard!` sets it."""
-const _JMAP_REFIT_GUARD = Ref(Inf)
-
-"""Set `_JMAP_REFIT_GUARD`; returns the previous value."""
-function ctsem_set_map_refit_guard!(r::Real)
-    previous = _JMAP_REFIT_GUARD[]
-    _JMAP_REFIT_GUARD[] = Float64(r)
-    return previous
-end
-
-"""Set `_JMAP_SHADOW`; returns the previous value."""
-function ctsem_set_map_shadow!(on::Bool)
-    previous = _JMAP_SHADOW[]
-    _JMAP_SHADOW[] = on
-    return previous
-end
+# `_JMAP_FIT_SPREAD_BAR` or past it -- is dropped as warm-up: the map still
+# learns from it, and the estimate does not read it. Kept, a stretch that
+# mixes slowly lowers the estimated effective size of the whole chain, whose
+# estimate assumes one rate throughout, by more than its own draws add: on the
+# random-drift fixture a first stretch at a spread of 33 left 17 effective
+# draws of 1,200 a chain, and 103 with it dropped.
+#
+# On the race of 2026-12-07/08 (review/SAMPLING-map-corrections-race-2026-12-07.md)
+# learning was level with a map fixed after the windows on the 11 test models
+# and ahead on the hc-wellbeing stand-ins, in rate and accuracy. A stretch
+# after a refit sometimes fit worse than the one before; the map from before
+# the refit, run beside it from the same states, had as many such stretches,
+# so no check at refit time is kept.
 
 """The kept draws' state under `keep_learning`: the map in use (`m`), the
 finished segments of draws, the map each was drawn under and whether it was
@@ -3151,8 +3087,8 @@ dropped, theta at each finished segment's draws chain by chain in the
 loadings' signs at the estimate (what the stopping rule reads), the segment
 under `m` (`held`), draws a chain in the finished segments, the draws a chain
 at which the next refit is due, the draws of theta that theta's triangular
-map is learnt from, the refits' cost in full passes, a record of each refit,
-and whether the units are to be placed (`place`)."""
+map is learnt from, the refits' cost in full passes and a record of each
+refit."""
 mutable struct _JMapKept{M<:CTSEMJointMap}
     m::M
     maps::Vector{M}
@@ -3165,11 +3101,6 @@ mutable struct _JMapKept{M<:CTSEMJointMap}
     pooled::Matrix{Float64}
     extra::Int
     log::Vector{NamedTuple}
-    place::Bool
-    shadow_base::Vector{_ChainResult}
-    shadow::Vector{_ChainResult}
-    shadow_map::M
-    shadow_grads::Threads.Atomic{Int}
 end
 
 """Theta at each chain's draws under `m`, a matrix a chain, in the loadings'
@@ -3258,73 +3189,31 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     n = size(results[1].draws, 2)
     th = _jmap_segment_thetas(m, results)
     reading = _jmap_fit_reading(results, reduce(hcat, th), npar, cfg.unitranges)
-    shadow_spread = isempty(st.shadow) ? NaN :
-        _jmap_fit_reading(st.shadow, reduce(hcat, _jmap_segment_thetas(st.shadow_map,
-            st.shadow)), npar, cfg.unitranges).spread
-    # Diagnostic: the map in use read on the shadow's draws, the shadow's map on
-    # the chains' own, and the map in use on its own draws carried as the others
-    # are (the carried reading's check against `reading.spread`).
-    cross_new = isempty(st.shadow) ? NaN :
-        _jmap_carried_spread(st.shadow_map, m, st.shadow, cfg.unitranges)
-    cross_old = isempty(st.shadow) ? NaN :
-        _jmap_carried_spread(m, st.shadow_map, results, cfg.unitranges)
-    guard = _JMAP_REFIT_GUARD[]
-    reads = _JMAP_SHADOW[] || isfinite(guard)
-    self_spread = reads ? _jmap_carried_spread(m, m, results, cfg.unitranges) : NaN
-    t_read = time() - at
-    st.shadow = _ChainResult[]
-    st.shadow_base = _ChainResult[]
     drop = cfg.drop && all(st.dropped) && isfinite(reading.spread) &&
-        reading.spread >= _JMAP_PLACE_BAR
+        reading.spread >= _JMAP_FIT_SPREAD_BAR
     push!(st.maps, m)
     push!(st.segments, results)
     push!(st.dropped, drop)
     push!(st.thetas, th)
     st.done += n
-    if drop && cfg.place && length(st.dropped) >= 2
-        st.place = true
-        push!(st.log, (draws=st.done, secs=time() - at, refit=0, rows=0,
-            units_spread=reading.spread, split=reading.split, dropped=drop,
-            scale_units=-1, matrix_units=-1, scale_sd=NaN, stepsize=NaN,
-            shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[],
-            cross_new=cross_new, cross_old=cross_old, self_spread=self_spread,
-            cand_spread=NaN, refused=false, t_read=t_read, t_summaries=0.0, t_tri=0.0,
-            t_solves=0.0, t_fns=0.0, t_scale=0.0, t_settle=0.0, solved=0, fnrows=0))
-        cfg.verbose && println(_console(), "  random effects' spread since the last ",
-            "refit ", round(reading.spread; sigdigits=3), " after ", st.done,
-            " kept draws a chain, the second stretch in a row the map cannot fit")
-        return nothing
-    end
     stages = [(map=st.maps[k], results=st.segments[k]) for k in eachindex(st.segments)]
-    t1 = time()
     Wl = _jmap_kept_rows(m, stages, cfg.maxrows)
     m2, refit, _, rows = _jmap_refit(m, Wl, rng; maxrows=cfg.maxrows)
-    t_summaries = time() - t1
     st.extra += rows
-    t1 = time()
     moved = _jmap_moved(results, npar)
     st.pooled = hcat(st.pooled, reduce(hcat, th[moved]))
     cfg.theta_map && (m2 = _jmap_learn_tri(m2, st.pooled; parallel=true))
-    t_tri = time() - t1
     nscale = -1
     nmatrix = -1
-    t_solves = 0.0
-    solved = 0
-    fnrows = 0
-    t1 = time()
     if cfg.unit_functions && !m2.placed
-        reuse = _JMAP_REUSE_SOLVES[] && !isempty(cfg.fncache.rows)
-        Thf, heldf = reuse ?
-            _jmap_fn_rows(((map=m, results=results),), cld(cfg.unit_draws, 2), npar) :
-            _jmap_fn_rows(stages, cfg.unit_draws, npar)
-        fnfit, fitinfo = _jmap_fit_unitfns(m2, Thf, heldf;
-            cache=_JMAP_REUSE_SOLVES[] ? cfg.fncache : nothing)
+        # The solves made before are kept (`cfg.fncache`); this stretch adds
+        # half as many as the first fit took, or the first fit's where there
+        # was none.
+        Thf, heldf = isempty(cfg.fncache.rows) ?
+            _jmap_fn_rows(stages, cfg.unit_draws, npar) :
+            _jmap_fn_rows(((map=m, results=results),), cld(cfg.unit_draws, 2), npar)
+        fnfit, fitinfo = _jmap_fit_unitfns(m2, Thf, heldf; cache=cfg.fncache)
         fitinfo === nothing || (st.extra += fitinfo.solves * (2 * length(m2.P) + 6))
-        if fitinfo !== nothing
-            t_solves = fitinfo.solve_secs
-            solved = fitinfo.solved
-            fnrows = fitinfo.rows
-        end
         if fnfit !== nothing
             mfn, chose = _jmap_choose_unitfns(m2, fnfit, stages)
             if chose !== nothing
@@ -3334,9 +3223,7 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             end
         end
     end
-    t_fns = time() - t1
     scale_sd = NaN
-    t1 = time()
     if cfg.unit_scale && !m2.placed
         total = sum(sg -> sum(r -> size(r.draws, 2), sg.results), stages)
         thinned = [_jmap_thin_stage(sg, max(1, round(Int,
@@ -3345,36 +3232,18 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         m2 = msc
         scaleinfo === nothing || (scale_sd = scaleinfo.sd)
     end
-    t_scale = time() - t1
-    cand_spread = reads ? _jmap_carried_spread(m, m2, results, cfg.unitranges) : NaN
-    # The check: the map in use is kept where the new one reads the stretch
-    # just drawn markedly worse than it does.
-    refused = isfinite(guard) && isfinite(cand_spread) && isfinite(self_spread) &&
-        cand_spread > guard * self_spread
-    refused && (m2 = m)
-    t1 = time()
     starts = _jmap_carry_all(m, m2, [r.x for r in results])
     eps = median([r.stepsize for r in results])
     st.held = _sample_chains(length(results), cfg.parallel, seed, cfg.centre, cfg.metric,
         cfg.nsettle, 0, cfg.maxdepth, cfg.target_accept, cfg.maxdelta, 0.0,
         cfg.adapt_metric, cfg.adapt, _jmap_density_for(m2, counter); init_eps=eps,
         starts=starts)
-    t_settle = time() - t1
     st.m = m2
-    if _JMAP_SHADOW[]
-        st.shadow_base = results
-        st.shadow_map = m
-    end
     st.next = 2 * st.done
     secs = time() - at
     push!(st.log, (draws=st.done, secs=secs, refit=refit, rows=rows,
         units_spread=reading.spread, split=reading.split, dropped=drop,
-        scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps,
-        shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[],
-        cross_new=cross_new, cross_old=cross_old, self_spread=self_spread,
-        cand_spread=cand_spread, refused=refused, t_read=t_read, t_summaries=t_summaries,
-        t_tri=t_tri, t_solves=t_solves, t_fns=t_fns, t_scale=t_scale, t_settle=t_settle,
-        solved=solved, fnrows=fnrows))
+        scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps))
     cfg.verbose && println(_console(), "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
         nscale >= 0 ? string(", units' functions in ", nscale, " (scale form) and ",
@@ -3383,19 +3252,8 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             round(scale_sd; sigdigits=2)) : "",
         "; random effects' spread since the last refit ",
         round(reading.spread; sigdigits=3),
-        isfinite(shadow_spread) ? string(" (under the map before it ",
-            round(shadow_spread; sigdigits=3), "; read through the other map: ",
-            round(cross_new; sigdigits=3), " and ", round(cross_old; sigdigits=3), ")") : "",
-        isfinite(cand_spread) ? string("; the new map reads those draws at ",
-            round(cand_spread; sigdigits=3), " (the map that drew them ",
-            round(self_spread; sigdigits=3), " carried)") : "",
-        refused ? ", so the map in use is kept" : "",
         drop ? ", so those draws are dropped as warm-up" : "",
-        " (", round(secs; digits=1), " s: summaries ", round(t_summaries; digits=1),
-        ", theta's map ", round(t_tri; digits=1), ", ", solved, " solves ",
-        round(t_solves; digits=1), " of the functions' ", round(t_fns; digits=1),
-        " on ", fnrows, ", scale ", round(t_scale; digits=1), ", settling ",
-        round(t_settle; digits=1), ")")
+        " (", round(secs; digits=1), " s)")
     return nothing
 end
 
@@ -3409,7 +3267,6 @@ function _jmap_kept_grow!(st::_JMapKept, counter::Threads.Atomic{Int}, rng, want
         have = st.done + size(st.held[1].draws, 2)
         if have >= st.next
             _jmap_kept_refit!(st, counter, rng, seed + 7919 * (length(st.maps) + 1), cfg)
-            st.place && return nothing
             have = st.done
         end
         k = min(left, st.next - have)
@@ -3419,13 +3276,6 @@ function _jmap_kept_grow!(st::_JMapKept, counter::Threads.Atomic{Int}, rng, want
                 cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.m, counter), st.held;
                 progress=cfg.verbose, overwrite=cfg.overwrite,
                 progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink))
-        if !isempty(st.shadow_base)
-            from = isempty(st.shadow) ? st.shadow_base : st.shadow
-            more = _continue_chains(length(from), cfg.parallel, seed + 17 * piece + 3, k,
-                cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.shadow_map, st.shadow_grads),
-                from; progress=false)
-            st.shadow = isempty(st.shadow) ? more : _merge_chains(st.shadow, more)
-        end
         left -= k
     end
     return nothing
@@ -3440,9 +3290,7 @@ drawn in pieces that stop at each refit (`_jmap_kept_grow!`). Returns the
 draws of every segment not dropped, chain by chain in order (draw `t` drawn
 under `maps[segment[t]]`) and their number a chain, the draws a chain the
 dropped segments held, the rule's trace, the refits' cost in full passes and
-their record, and the last map. Where `cfg.place` and a second stretch in a
-row is dropped, it stops there instead (`stopped`), with the chains of that
-stretch, for the caller to place the units and draw again.
+their record, and the last map.
 """
 function _jmap_final_learning(m::CTSEMJointMap, counter::Threads.Atomic{Int},
     nchains::Int, seed::Integer, nwarmup::Int, ndraws::Int, init_scale::Float64,
@@ -3456,23 +3304,13 @@ function _jmap_final_learning(m::CTSEMJointMap, counter::Threads.Atomic{Int},
         progress=cfg.verbose, overwrite=cfg.overwrite,
         progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink)
     st = _JMapKept(m, typeof(m)[], Vector{_ChainResult}[], Bool[],
-        Vector{Matrix{Float64}}[], held, 0, first_refit, pooled, 0, NamedTuple[], false,
-        _ChainResult[], _ChainResult[], m, Threads.Atomic{Int}(0))
+        Vector{Matrix{Float64}}[], held, 0, first_refit, pooled, 0, NamedTuple[])
     _jmap_kept_grow!(st, counter, rng, ndraws - first, seed + 500, cfg)
-    run = st.place ?
-        (total=st.done, trace=(draws=Int[], secs=Float64[], ess=Float64[], rhat=Float64[]),
-            stopped=true) :
-        _sample_until_target(() -> _jmap_kept_pool(st),
-            (wanted, attempt) -> _jmap_kept_grow!(st, counter, rng, wanted,
-                seed + 1000 * attempt, cfg),
-            nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, cfg.verbose; t0=t0,
-            coordinate=coordinate, stop=() -> st.place)
-    # Placing: every kept draw so far was drawn under a map that fits poorly,
-    # and the caller draws again on the placed map from where the chains are.
-    st.place && return (results=st.held, ndraws=st.done, drawn=run.total, dropped=st.done,
-        trace=run.trace, stopped=true, maps=[st.m],
-        segment=fill(1, size(st.held[1].draws, 2)), extra=st.extra, log=st.log,
-        final=st.m)
+    run = _sample_until_target(() -> _jmap_kept_pool(st),
+        (wanted, attempt) -> _jmap_kept_grow!(st, counter, rng, wanted,
+            seed + 1000 * attempt, cfg),
+        nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, cfg.verbose; t0=t0,
+        coordinate=coordinate)
     kept = [k for k in eachindex(st.segments) if !st.dropped[k]]
     parts = vcat(st.segments[kept], [st.held])
     maps = vcat(st.maps[kept], [st.m])
@@ -3481,7 +3319,7 @@ function _jmap_final_learning(m::CTSEMJointMap, counter::Threads.Atomic{Int},
     dropped = sum(k -> st.dropped[k] ? size(st.segments[k][1].draws, 2) : 0,
         eachindex(st.segments); init=0)
     return (results=results, ndraws=size(results[1].draws, 2), drawn=run.total,
-        dropped=dropped, trace=run.trace, stopped=false, maps=maps, segment=segment,
+        dropped=dropped, trace=run.trace, maps=maps, segment=segment,
         extra=st.extra, log=st.log, final=st.m)
 end
 
@@ -3640,26 +3478,23 @@ given, is called with `learnt` once learning ends, where it is not nothing,
 before the kept draws start.
 
 `placed` places every unit of one block at its mode and curvature at the
-evaluated parameters from the start (`_jmap_place`); otherwise the map places
-them from the first stage whose draws put the units' spread at `place_bar` or
-more (`_JMAP_PLACE_BAR`; `Inf` never), read from the check window on where
-`place_windows` is false. The record says where (`placed_at`: "start",
-"window w", "check", "kept" or ""), and what the kept draws dropped there cost
-(`dropped`).
+evaluated parameters (`_jmap_place`), at 9 to 20 times a gradient's cost; by
+name alone, since a switch on the units' spread fired where placing cost 18
+times the run (review/SAMPLING-map-corrections-race-2026-12-07.md).
 
 `unit_scale` learns a common scale on the units' latent coordinates after the
 check window (`_jmap_learn_scale`). `unit_functions` writes members' summaries
 as functions of theta, fitted to exact solves at `unit_draws` of the last full
 window's draws (`_jmap_fit_unitfns`) and taken unit by unit where they describe
-the last window's and the check window's draws better than today's summaries
+the last window's and the check window's draws better than the summaries
 (`_jmap_choose_unitfns`). The record says what each learnt (`scale`,
 `functions`).
 
 `keep_learning` goes on learning the map during the kept draws
 (`_jmap_final_learning`) and drops a leading stretch drawn under a map that
-fits poorly; where a second stretch in a row fits poorly it places the units
-there, if `place_bar` allows placing (`placed_at` "kept"); the record lists
-each refit (`relearned`) and the draws a chain dropped (`relearn_dropped`).
+fits poorly; the record lists each refit (`relearned`) and the draws a chain
+dropped (`relearn_dropped`). All three false are the map before 2026-12-08,
+the oracle.
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -3676,8 +3511,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     first_only::Bool=false, centre_bar::Real=0.0,
     resume::Union{Nothing,CTSEMMapStart}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
-    place_bar::Real=_JMAP_PLACE_BAR, place_windows::Bool=true, unit_scale::Bool=false,
-    unit_functions::Bool=false, unit_draws::Integer=320, keep_learning::Bool=false)
+    unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
+    keep_learning::Bool=true)
     _laplace_refuse_ti(laplace, "The map sampler")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -3731,8 +3566,6 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     metric = _metric_from_covariances(ranges, covs)
     adapt = [b == 1 for b in eachindex(ranges)]
     unitranges = ranges[2:end]
-    switch = _JMapPlaceSwitch(Float64(place_bar), unitranges)
-    placed_at = m.placed ? "start" : ""
     parnames = length(parameter_names) == npar ? String.(parameter_names) :
         [string("theta", j) for j in 1:npar]
     (verbose && resume === nothing) && println(_console(), "Sampling through a learnt map: ",
@@ -3818,12 +3651,6 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             map_secs = time() - at
         end
         extra += rows
-        # The units' spread past the bar: the units placed from the next stage.
-        switching = place_windows && _jmap_place_now(m2, switch.bar, reading)
-        if switching
-            m2 = _jmap_with(m2; placed=true)
-            placed_at = string("window ", w)
-        end
         starts = _jmap_restarts(m, m2, results, moved, Wl, rng)
         eps = median([r.stepsize for r in results[moved]])
         spread = _jmap_chain_spread(results, settled)
@@ -3835,8 +3662,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             " summaries refitted, step ", round(eps; sigdigits=3), " (settled ",
             round(spread.step_min; sigdigits=3), " to ", round(spread.step_max; sigdigits=3),
             ", tree depth up to ", round(spread.depth_max; digits=1), " on average)",
-            _jmap_fit_line(reading, parnames),
-            switching ? "; random effects placed at their modes from here on" : "")
+            _jmap_fit_line(reading, parnames))
         m = m2
     end
     # The members' summaries as functions of theta, fitted to exact solves at
@@ -3851,7 +3677,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             progress_overwrite, progress_sink, progress_callback, learning.logp)
         Thf, heldf = _jmap_fn_rows((fitstage,), Int(unit_draws), npar)
         fnfit, fitinfo = _jmap_fit_unitfns(m, Thf, heldf; progress=solving,
-            cache=(keep_learning && _JMAP_REUSE_SOLVES[]) ? fncache : nothing)
+            cache=keep_learning ? fncache : nothing)
         _progress_done(solving.reporter, @sprintf("%d solves",
             fitinfo === nothing ? 0 : fitinfo.solved))
         fitinfo === nothing || (extra += fitinfo.solves * (2 * length(m.P) + 6))
@@ -3869,20 +3695,11 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         Wl = _pool_draws(results[moved], D)
         checkstage = (map=mc, results=results)
         creading = _jmap_fit_reading(results, _jmap_fit_theta(mc, results), npar, unitranges)
-        mnext = _jmap_place_now(mc, switch.bar, creading) ?
-            _jmap_with(mc; placed=true, scale=nothing, fns=nothing) : mc
-        if mnext.placed && !mc.placed
-            placed_at = "check"
-            verbose && println(_console(), "  random effects placed at their modes ",
-                "after the check window (their spread ",
-                round(creading.spread; sigdigits=2), ")")
-        end
-        starts = _jmap_restarts(mc, mnext, results, moved, Wl, rng)
+        starts = _jmap_restarts(mc, mc, results, moved, Wl, rng)
         eps = median([r.stepsize for r in results[moved]])
         push!(windowlog, (window=0, stopped=count(!, moved), refit=0, shrink=NaN,
             stepsize=eps, refit_secs=0.0, map_secs=0.0, placed=mc.placed,
             _jmap_chain_spread(results, settled)..., _jmap_fit_columns(creading)...))
-        m = mnext
     end
     # Each unit takes the functions, in the form that describes the last full
     # window's and the check window's draws best, or keeps today's summaries.
@@ -3951,12 +3768,9 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     learned = time() - t0 + resumed_secs
     learn_gradients = counter[] + extra
 
-    # The kept draws, under the final map, to the targets, judged on theta.
-    # Where the units' spread in them passes the bar on a map with units to
-    # place, those drawn so far are dropped and the kept draws start again on
-    # the placed map from where the chains are: they count as learning.
+    # The kept draws, to the targets, judged on theta: under the final map, or
+    # under a map learnt on while they are drawn (`keep_learning`).
     kept_before = counter[]
-    dropped = (draws=0, gradients=0, secs=0.0, spread=NaN)
     relearned = NamedTuple[]
     relearn_dropped = 0
     point = nothing
@@ -3965,8 +3779,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         Float64(target_accept), Float64(maxdelta), Float64(init_scale), adapt_metric,
         adapt, eps, starts, Float64(min_ess), Float64(mean_ess),
         max(Int(max_draws), ndraws), Float64(rhat_target), verbose, progress_overwrite,
-        progress_callback, progress_sink, t0, coordinate;
-        place=_jmap_place_switchable(m, switch.bar) ? switch : nothing)
+        progress_callback, progress_sink, t0, coordinate)
     if keep_learning
         cfg = (parallel=parallel, centre=centre, metric=metric, nsettle=Int(nsettle),
             maxdepth=Int(maxdepth), target_accept=Float64(target_accept),
@@ -3975,7 +3788,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             unit_functions=unit_functions, unit_scale=unit_scale, unit_draws=Int(unit_draws),
             fncache=fncache, verbose=verbose, overwrite=progress_overwrite,
             progress_callback=progress_callback, progress_sink=progress_sink,
-            drop=coordinate === nothing, place=_jmap_place_switchable(m, switch.bar))
+            drop=coordinate === nothing)
         final = _jmap_final_learning(m, counter, nchains, seed,
             isempty(windows) ? nwarmup : Int(nsettle), ndraws, Float64(init_scale), eps,
             starts, Float64(min_ess), Float64(mean_ess), max(Int(max_draws), ndraws),
@@ -3985,31 +3798,6 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         relearn_dropped = final.dropped
         point = _jmap_draw_point(final.maps, final.segment, final.results)
         m = final.final
-    end
-    if final.stopped
-        mp = _jmap_with(m; placed=true, scale=nothing, fns=nothing)
-        moved = _jmap_moved(final.results, npar)
-        Wl = _pool_draws(final.results[moved], D)
-        dropped = (draws=final.ndraws, gradients=counter[] - kept_before,
-            secs=time() - t0 + resumed_secs - learned,
-            spread=_jmap_units_spread(_jmap_units_sums(final.results, unitranges),
-                sum(length, unitranges; init=0)))
-        verbose && println(_console(), "  random effects placed at their modes after ",
-            final.ndraws, " kept draws a chain (their spread ",
-            round(dropped.spread; sigdigits=2), "); the kept draws start again")
-        starts = _jmap_restarts(m, mp, final.results, moved, Wl, rng)
-        eps = median([r.stepsize for r in final.results[moved]])
-        placed_at = "kept"
-        point = nothing
-        m = mp
-        learned = time() - t0 + resumed_secs
-        learn_gradients = counter[] + extra
-        kept_before = counter[]
-        final = _jmap_final(m, counter, nchains, parallel, seed + 53, centre, metric,
-            Int(nsettle), ndraws, Int(maxdepth), Float64(target_accept), Float64(maxdelta),
-            Float64(init_scale), adapt_metric, adapt, eps, starts, Float64(min_ess),
-            Float64(mean_ess), max(Int(max_draws), ndraws), Float64(rhat_target), verbose,
-            progress_overwrite, progress_callback, progress_sink, t0, coordinate)
     end
     mf = m
     results = final.results
@@ -4044,8 +3832,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
               windows=windowlog, coordinates=D - npar, integrated=hybrid,
               kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
-              placed=mf.placed, placed_at=placed_at, dropped=dropped,
-              scale=scaleinfo, functions=fninfo, relearned=relearned,
+              placed=mf.placed, scale=scaleinfo, functions=fninfo, relearned=relearned,
               relearn_dropped=relearn_dropped,
               # The most free parameters one member's summary is coupled to:
               # those every subject reads, and its own sampled TI values.

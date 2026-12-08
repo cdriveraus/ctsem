@@ -583,19 +583,6 @@ function _jmap_fn_rows(stages, n::Int, npar::Int)
     return reduce(hcat, cols), held
 end
 
-"""Temporary switch: the kept draws' refits reuse the exact solves made at
-earlier refits and at the check window (they depend on theta alone), and solve
-afresh only at half of `unit_draws` of the stretch just drawn.
-`ctsem_set_map_reuse_solves!` sets it."""
-const _JMAP_REUSE_SOLVES = Ref(false)
-
-"""Set `_JMAP_REUSE_SOLVES`; returns the previous value."""
-function ctsem_set_map_reuse_solves!(on::Bool)
-    previous = _JMAP_REUSE_SOLVES[]
-    _JMAP_REUSE_SOLVES[] = on
-    return previous
-end
-
 """An empty store of exact solves for `_jmap_fit_unitfns`'s `cache`."""
 _jmap_solve_cache() = (rows=NamedTuple[], held=Bool[])
 
@@ -731,18 +718,6 @@ function _jmap_unitfns_build(m::CTSEMJointMap, fit, form::AbstractVector{Int})
     return _jmap_with(m; fns=_JMapUnitFns(fit.F, fnlist, slot))
 end
 
-"""How many standard errors a unit's gain a draw must clear to take a learnt
-form (`_jmap_choose_unitfns`); a temporary switch for the race of the bar.
-`ctsem_set_map_form_bar!` sets it."""
-const _JMAP_FORM_BAR = Ref(2.0)
-
-"""Set `_JMAP_FORM_BAR`; returns the previous value."""
-function ctsem_set_map_form_bar!(bar::Real)
-    previous = _JMAP_FORM_BAR[]
-    _JMAP_FORM_BAR[] = Float64(bar)
-    return previous
-end
-
 """
     _jmap_choose_unitfns(m, fit, stages; maxdraws, progress)
 
@@ -754,12 +729,11 @@ score, so the map that describes the draws best wins, heavy tails and all,
 where a comparison with the normal at each unit's mode prefers whatever
 matches that normal. Today's summaries were refitted from the last window's
 draws, so on those they are scored in sample: the choice leans their way. A
-form is taken only where its gain a draw clears twice its standard error, read
-from the spread of the chains' mean gains, since draws within a chain are
-correlated (a chain's draws in both stages are one group: the check window
-continues the window's chains): on the random-drift fixture, units taking a
-form on gains of hundredths of a nat a draw widened the kept draws' spread
-from 1.4 to 5. Draws are read in the loadings' signs at the estimate
+unit takes whichever of the three scores highest. Held to a gain of twice its
+standard error over the chains, as from 2026-12-06 to 12-08, the choice was
+level on the 11 test models and needed up to ten times the kept gradients an
+effective draw on the hc-wellbeing stand-ins, where many units sit near that
+bar (review/SAMPLING-map-corrections-race-2026-12-07.md). Draws are read in the loadings' signs at the estimate
 (`_jmap_reflect!`), where the map is used: today's summaries couple a member
 to the loadings linearly and the functions do not, so a flipped draw would
 count against today's alone.
@@ -836,18 +810,12 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     for U in units
         best = 0.0
         for k in 2:3
-            gains = [(score[k, U, c] - score[1, U, c]) / drawn[c] for c in chains]
-            all(isfinite, gains) || continue
             g = 0.0
             for c in chains
                 g += score[k, U, c] - score[1, U, c]
             end
-            g /= used
-            se = length(gains) > 1 ? std(gains) / sqrt(length(gains)) : Inf
-            bar = _JMAP_FORM_BAR[]
-            clear = bar == 0 ? g : g - bar * se
-            if clear > best
-                best = clear
+            if isfinite(g) && g > best
+                best = g
                 form[U] = k
             end
         end

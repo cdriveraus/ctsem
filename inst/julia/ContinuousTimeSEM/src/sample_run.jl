@@ -590,18 +590,13 @@ Returns the draws per chain at the end and a trace of every check: draws per
 chain, seconds since `t0`, the worst effective size (bulk or tail) and the
 worst R-hat -- which is how long a run took to reach a given size, whether or
 not R-hat then held it open.
-
-`stop()`, given, is asked at each check that would extend the chains while the
-targets are not met; true ends the run there (`stopped`), for a caller that
-will draw again some other way (the map sampler placing its units).
 """
 function _sample_until_target(pool, extend!, nchains::Int, ndraws::Int,
     min_ess::Float64, mean_ess::Float64, max_draws::Int, rhat_target::Float64,
-    verbose::Bool; t0::Float64=time(), coordinate=nothing, stop=nothing)
+    verbose::Bool; t0::Float64=time(), coordinate=nothing)
     total = ndraws
     attempt = 0
     was_met = false
-    stopped = false
     trace = (draws=Int[], secs=Float64[], ess=Float64[], rhat=Float64[])
     while coordinate !== nothing || min_ess > 0 || mean_ess > 0
         wanted = if coordinate !== nothing
@@ -633,15 +628,11 @@ function _sample_until_target(pool, extend!, nchains::Int, ndraws::Int,
             v.wanted
         end
         wanted <= 0 && break
-        if stop !== nothing && coordinate === nothing && !was_met && stop()
-            stopped = true
-            break
-        end
         attempt += 1
         extend!(wanted, attempt)
         total += wanted
     end
-    return (total=total, trace=trace, stopped=stopped)
+    return (total=total, trace=trace)
 end
 
 """

@@ -498,43 +498,39 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_length(kept$link, 3L)
   expect_true(all(names(kept$link) %in% colnames(r$map$estimate$rawposterior)))
   expect_true(all(abs(kept$link) <= 1))
-  # The units are placed at their modes from the first stage whose draws put
-  # their spread at the bar or past it (`placeUnits`, 3 by default): the rule,
-  # not whether this run's chains passed it.
+  # Each unit takes whichever of its summaries and the two forms of learnt
+  # functions scores highest on the draws (`_jmap_choose_unitfns`), so the
+  # chosen forms score at least as well as any one form for every unit: the
+  # rule, not which forms this run's units took.
   m <- r$map$sample$map
-  fired <- any(m$windows$units_spread >= 3, na.rm = TRUE) || isTRUE(m$dropped$spread >= 3)
-  expect_identical(nzchar(m$placed_at), fired)
-  expect_identical(m$placed, fired)
-  # At a bar of 0 they are placed after the first window, and the draws are
-  # the same posterior's.
+  fn <- m$functions
+  expect_false(is.null(fn$score_chosen))
+  expect_gt(fn$units, 0)
+  expect_lte(fn$scale + fn$matrix, fn$units)
+  best <- max(fn$score_today, fn$score_scale, fn$score_matrix)
+  expect_gte(fn$score_chosen, best - 1e-9 * abs(best))
+  # The map is refitted from every kept draw so far at 160, 320, 640, ...
+  # draws a chain, and a leading stretch drawn under a map that fits poorly
+  # (the units' spread at 3 or more) is dropped as warm-up: the rule, not
+  # whether this run's stretches fit.
+  rl <- m$relearned
+  expect_gte(nrow(rl), 1L)
+  expect_equal(rl$draws, 160 * 2^(seq_len(nrow(rl)) - 1))
+  poor <- !is.na(rl$units_spread) & rl$units_spread >= 3
+  lead <- cumprod(poor) == 1
+  expect_identical(as.logical(rl$dropped), lead)
+  expect_equal(m$relearn_dropped, sum(diff(c(0, rl$draws))[lead]))
+  expect_true(all(rl$refit > 0))
+  # Placed by name (`placeUnits`), every unit of one block at its mode at
+  # every evaluation from the start, and the draws are the same posterior's.
   placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
     intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
-      processes = FALSE, sampler = "map", placeUnits = 0))))
+      processes = FALSE, sampler = "map", placeUnits = TRUE))))
   pm <- placed$sample$map
-  expect_identical(pm$placed_at, "window 1")
   expect_true(pm$placed)
-  expect_identical(as.logical(pm$windows$placed), c(FALSE, TRUE, TRUE, TRUE))
+  expect_true(all(as.logical(pm$windows$placed)))
+  expect_null(pm$functions)
   expect_lt(.map_z(placed, r$ref), 4)
-  # And in the kept draws, where those drawn so far are dropped and the kept
-  # draws start again on the placed map.
-  kept_switch <- ctsem:::.ctJuliaEval(paste(
-    "(o, x, H) -> begin",
-    "  r = ContinuousTimeSEM.ctsem_sample_map(o, x; hessian = H, nchains = 2,",
-    "    ndraws = 60, windows = Int[], ncheck = 0, place_bar = 0.0, min_ess = 1000.0,",
-    "    max_draws = 120, seed = 3)",
-    "  (placed_at = r.map.placed_at, dropped = r.map.dropped.draws,",
-    "   dropped_gradients = r.map.dropped.gradients, kept = r.map.kept_gradients,",
-    "   draws = r.ndraws, finite = all(isfinite, r.draws))",
-    "end", sep = "\n"))(ctsem:::.ctJuliaObjective(fit),
-      ctsem:::.ctJuliaNumericVector(fit$estimate$raw),
-      ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)))
-  kept_switch <- ctsem:::.ctJuliaGet(kept_switch)
-  expect_identical(kept_switch$placed_at, "kept")
-  expect_equal(as.integer(kept_switch$dropped), 60L)
-  expect_gt(kept_switch$dropped_gradients, 0)
-  expect_gt(kept_switch$kept, 0)
-  expect_equal(as.integer(kept_switch$draws), 120L)
-  expect_true(isTRUE(kept_switch$finite))
   # Its Laplace marginal is not exact, so the map, which would sample the
   # joint in its place, is refused there by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",

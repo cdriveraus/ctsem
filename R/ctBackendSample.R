@@ -561,8 +561,7 @@
     dimension = as.integer(npar) + as.integer(m$coordinates),
     kept = .ctMapFitReading(m$kept, parnames),
     learnt = .ctMapFitReading(m$learnt, parnames),
-    placed = isTRUE(m$placed), placed_at = as.character(.ctJuliaOr(m$placed_at, "")),
-    dropped = if (!is.null(m$dropped)) lapply(m$dropped, as.numeric),
+    placed = isTRUE(m$placed),
     scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
     functions = if (!is.null(m$functions)) lapply(m$functions, as.numeric),
     relearned = if (length(m$relearned)) do.call(rbind, lapply(m$relearned, function(x)
@@ -743,19 +742,9 @@
   # Whether the map sampler places each unit of one block at its mode and
   # curvature given the parameters at every evaluation (`placed` in
   # `ctsem_sample_map`, sample_map.jl) rather than through its members'
-  # summaries: TRUE from the start, FALSE never, a number the units' spread
-  # past which it switches placing on, 'check' the engine's bar read from the
-  # check window on (`place_windows = FALSE`); by default the engine's bar
-  # (`_JMAP_PLACE_BAR`) at every stage. Read by `.ctBackendSampleControl()`.
-  "placeUnits",
-  # Whether the map sampler learns a common scale on its units' latent
-  # coordinates (`unit_scale`) and its members' summaries as functions of the
-  # parameters (`unit_functions`, sample_map_units.jl). Read by
+  # learnt summaries: TRUE, or FALSE (the default). Read by
   # `.ctBackendSampleControl()`.
-  "unitScale", "unitFunctions",
-  # Whether the map sampler goes on learning its map during the kept draws,
-  # keeping every draw (`keep_learning`, `_jmap_final_learning`).
-  "keepLearning",
+  "placeUnits",
   "callback")
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
@@ -1110,13 +1099,7 @@
     # accuracy nothing and `FALSE` is the oracle, as for the importance
     # sampler's coreset (`.ctCoresetLpg()`). Inert with fewer than two units.
     coreset = !isFALSE(control$coreset),
-    placed = isTRUE(control$placeUnits),
-    place_bar = if (isFALSE(control$placeUnits)) Inf else if (is.numeric(control$placeUnits))
-      as.numeric(control$placeUnits)[1L] else NULL,
-    place_windows = !identical(control$placeUnits, "check"),
-    unit_scale = isTRUE(control$unitScale),
-    unit_functions = isTRUE(control$unitFunctions),
-    keep_learning = isTRUE(control$keepLearning))
+    placed = isTRUE(control$placeUnits))
 
   # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
   # parameters' metric at the conditional curvature it was placed with, so
@@ -1564,12 +1547,6 @@
       "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
       "sampler = 'map'.", call. = FALSE)
   }
-  if ((isTRUE(settings$unit_scale) || isTRUE(settings$unit_functions) ||
-      isTRUE(settings$keep_learning)) && !mapped) {
-    stop("control$unitScale, control$unitFunctions and control$keepLearning are ",
-      "settings of the map sampler, and this run samples with control$sampler = '",
-      settings$sampler, "'. Drop them, or use sampler = 'map'.", call. = FALSE)
-  }
   objective <- .ctBackendSampleObjective(fit, target, settings$sampler)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1673,11 +1650,6 @@
       arguments$notice <- .ctMapFitNotice(parnames)
     }
     if (mapped && isTRUE(settings$placed)) arguments$placed <- TRUE
-    if (mapped && !is.null(settings$place_bar)) arguments$place_bar <- settings$place_bar
-    if (mapped && isFALSE(settings$place_windows)) arguments$place_windows <- FALSE
-    if (mapped && isTRUE(settings$unit_scale)) arguments$unit_scale <- TRUE
-    if (mapped && isTRUE(settings$unit_functions)) arguments$unit_functions <- TRUE
-    if (mapped && isTRUE(settings$keep_learning)) arguments$keep_learning <- TRUE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the

@@ -3805,15 +3805,19 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' \emph{The sampler.} \code{control$sampler} chooses it. For the joint
 #' posterior the default is \code{'map'}, NUTS through a transport map learnt
-#' during warmup, and \code{'nuts'} runs NUTS on the parameters and random
-#' effects together, which usually mixes poorly. Both integrate out exactly
-#' the random effects the Kalman filter can (on intercepts, initial means,
+#' during warmup and refined while it samples, and \code{'nuts'} runs NUTS on
+#' the parameters and random effects together, which usually mixes poorly.
+#' Both integrate out exactly the random effects the Kalman filter can (on
+#' intercepts, initial means,
 #' manifest means and time dependent predictor effects, in a linear Gaussian
 #' model), and report them drawn from their exact conditional distribution.
 #' \code{'saem'} draws every random effect by Metropolis-within-Gibbs and the
 #' parameters given them by NUTS. All three sample the same posterior, and
 #' \code{'map'} is usually the fastest to reach the effective sample size
-#' target.
+#' target. With \code{placeUnits = TRUE} the map sampler finds each
+#' subject's most likely random effects at every step. A step then costs about
+#' 10 to 20 times as much, and this can help where the default map samples
+#' slowly. It applies to random effects at a single level.
 #'
 #' A marginal posterior is sampled by tempered sequential Monte Carlo
 #' (\code{'smc'}) where the interval check found that the posterior departs
@@ -4008,7 +4012,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' For \code{method = 'sample'} the entries are the sampler settings in the
 #' Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 #' \code{saveEffects}, \code{processes}, \code{tipredMissing},
-#' \code{sampler}, \code{particles}, \code{coreset}, \code{placement},
+#' \code{sampler}, \code{placeUnits}, \code{particles}, \code{coreset},
+#' \code{placement},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 #' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
 #' \code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The
