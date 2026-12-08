@@ -48,6 +48,7 @@ function _tan_refusal(objective::CTSEMObjective, hybrid_mode::Integer=_HYBRID_PR
     sp.stationary && !sp.continuous_time && return "stationary moments in discrete time"
     _hybrid_on(sp.hybrid) && hybrid_mode == _HYBRID_FIXED &&
         return "deviations at fixed values"
+    _ctsem_mixture_active(sp) && return "the mixture measurement update"
     return nothing
 end
 

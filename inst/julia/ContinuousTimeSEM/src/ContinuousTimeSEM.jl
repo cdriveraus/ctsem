@@ -90,6 +90,9 @@ include("buffered_lyapunov.jl")
 include("series_discretization.jl")
 include("discrete_time_form.jl")
 include("log_likelihood.jl")
+# The mixture update's settings, buffers and record, before the workspace
+# and the tape hold them; its functions after the tape (mixture_update.jl).
+include("mixture_types.jl")
 include("workspace_buffers.jl")
 include("kalman_filters.jl")
 include("ctsem_backend.jl")
@@ -101,6 +104,7 @@ include("reverse_scratch.jl")
 # record type must exist when `CTSEMAdjointTape` is defined.
 include("adjoint_binary.jl")
 include("adjoint_ekf.jl")
+include("mixture_update.jl")
 include("hybrid_filter.jl")
 include("tangent_primitives.jl")
 include("tangent_kernels.jl")

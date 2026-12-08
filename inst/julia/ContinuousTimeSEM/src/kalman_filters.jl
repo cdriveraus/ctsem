@@ -393,6 +393,26 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         observed = view(ws.observed_buf, 1:n_observed)
     end
 
+    # A row whose items have a non-mean cell reading a state, or a Wiener
+    # item's hidden variables, is integrated over them (mixture_update.jl).
+    generate === nothing && context !== nothing && _ekf_mixture_row(ws, observed) &&
+        return _ekf_mixture_update!(ws, pars, data, obs_col, observed, log2π_const,
+            trace, context, steps)
+    return _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
+        generate, context, steps, learn)
+end
+
+"""
+    _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
+        generate, context, steps, learn)
+
+One row's update over its observed items `observed`: categorical items in
+sequence, then the Gaussian ones together (iterated where the measurement is
+nonlinear). `_ekf_update_observed!`'s body, and a mixture component's update
+(`_ekf_mixture_update!`).
+"""
+function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
+    obs_col::Int, observed, log2π_const, trace, generate, context, steps::Int, learn)
     # Binary rows first, on the predicted covariance, then the Gaussian ones
     # from there. The two groups are conditionally independent given the state,
     # so the order is statistically irrelevant, and taking binary first means
@@ -2629,7 +2649,7 @@ function _extended_kalman_filter_continuous!(
     _record_row_prior!(trace, ws, pars, 1)
     # The context only where the update iterates: passed to a linear model's
     # update, it had to be built at every row, 4-6 per cent of its gradient.
-    ll = ws.relinearise ?
+    ll = (ws.relinearise || _mixture_possible(ws.mix)) ?
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate,
             update_context, _ctsem_relin_steps(relin, 1), relin_learn) :
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate)
@@ -2722,7 +2742,7 @@ function _extended_kalman_filter_continuous!(
             _record_theta!(trace, pars, ws.manifest_dim)
         end
         _record_row_prior!(trace, ws, pars, t_idx)
-        row_ll = ws.relinearise ?
+        row_ll = (ws.relinearise || _mixture_possible(ws.mix)) ?
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate,
                 measurement_context, _ctsem_relin_steps(relin, t_idx), relin_learn) :
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate)

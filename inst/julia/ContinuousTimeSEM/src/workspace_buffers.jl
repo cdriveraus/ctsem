@@ -431,6 +431,8 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     mid_m0::ST
     mid_mh::ST
     mid_P0::Matrix{T}
+    # The mixture measurement update's buffers (mixture_types.jl).
+    mix::CTSEMMixture{T}
 end
 
 """
@@ -689,6 +691,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         _ctsem_moment_classes(sp, predict_param_indices, moment_avg, n) :
         CTSEMMomentClass[]
     npoints, ncols, ndvals = _ctsem_moment_sizes(moment_classes)
+    mixS, mixitems = _ctsem_mixture_states(sp, update_param_indices, n, m)
+    mixwiener = Bool[i <= length(manifesttype) && manifesttype[i] == 5 for i in 1:m]
     nm = moment ? n : 0
 
     return ContinuousEKFWorkspace(
@@ -760,6 +764,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zero(state),
         zero(state),
         zeros(T, nmid, nmid),
+        CTSEMMixture{T}(mixS, mixitems, mixwiener, n),
     )
 end
 

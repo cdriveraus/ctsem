@@ -440,6 +440,9 @@ mutable struct CTSEMAdjointTape{T}
     # A moment-matched prediction's cubature (`CTSEMMomentRecord`).
     moments::Vector{CTSEMMomentRecord{T}}
     nmoments::Int
+    # A row's mixture update (`CTSEMMixtureRecord`, mixture_update.jl).
+    mixtures::Vector{CTSEMMixtureRecord{T}}
+    nmixtures::Int
 end
 
 CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
@@ -449,7 +452,7 @@ CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
         CTSEMInitRecord{T}[], CTSEMBinaryRecord{T}[],
         CTSEMStationaryRecord{T}[], 0, 0, 0, 0, 0, 0, 0, 0,
         T[], CTSEMHybridTape{T}(), group_relevant, CTSEMRelinRecord{T}[], 0, T[],
-        CTSEMMomentRecord{T}[], 0)
+        CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0)
 
 """
 Transition growth above which a subject's gradient is taken by forward mode
@@ -695,6 +698,7 @@ function _tape_reset!(tape::CTSEMAdjointTape)
     tape.ngroups = 0; tape.nthetas = 0; tape.ninits = 0
     tape.nbinaries = 0; tape.nstationaries = 0; tape.nrelins = 0
     tape.nmoments = 0
+    tape.nmixtures = 0
     tape.hyb.active = false
     tape.hyb.fold = false
     return tape
@@ -2201,7 +2205,7 @@ previous derivation was 24% off, `H̄` to 2e-6 where it was 28% off.
 """
 function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄ca,
     record::CTSEMUpdateRecord{T}, n::Int, sc::CTSEMReverseScratch{T},
-    hyb::Union{Nothing,CTSEMHybridTape{T}}, xp̄::Vector{T}) where {T}
+    hyb::Union{Nothing,CTSEMHybridTape{T}}, xp̄::Vector{T}, llbar::T=one(T)) where {T}
     o = record.observed
     m = length(o)
     H = record.H
@@ -2336,9 +2340,11 @@ function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄c
     _ctsem_mulvec!(Ppx, Pp, x̄)
 
     # --- P̄ of the prediction
-    _ctsem_mulTN!(P̄_new, Wh, Wh, -T(0.5), false)
+    # `llbar` scales the log likelihood's terms: one, or a mixture
+    # component's share (`_reverse_mixture!`).
+    _ctsem_mulTN!(P̄_new, Wh, Wh, -T(0.5) * llbar, false)
     @inbounds for j in 1:n, i in 1:n
-        P̄_new[i, j] += T(0.5) * (We[i] * We[j] + x̄[i] * We[j] + We[i] * x̄[j] -
+        P̄_new[i, j] += T(0.5) * (llbar * We[i] * We[j] + x̄[i] * We[j] + We[i] * x̄[j] -
             HKx[i] * We[j] - We[i] * HKx[j])
     end
     _ctsem_mul!(nn1, Ps, M)
@@ -2370,7 +2376,7 @@ function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄c
     @inbounds for j in 1:n, i in 1:m
         Z[i, j] = Kb[j, i] - e[i] * Ky[j]                    # (I - ee') Kb'
     end
-    _ctsem_mul!(H̄, Ui, Z, -oneT, false)
+    _ctsem_mul!(H̄, Ui, Z, -llbar, false)
     @inbounds for j in 1:n, i in 1:m
         H̄[i, j] += a[i] * Ppx[j] - Kx[i] * Ky[j]
     end
@@ -2389,7 +2395,7 @@ function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄c
         for k in i:m
             acc += Ui[i, k] * Y[k, j]
         end
-        R̄[i, j] = -T(0.5) * acc
+        R̄[i, j] = -T(0.5) * llbar * acc
     end
     @inbounds for j in 1:m, i in 1:m
         R̄[i, j] -= T(0.5) * (Kx[i] * a[j] + a[i] * Kx[j])
@@ -2419,7 +2425,7 @@ function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄c
 
     # --- ỹ = y - (Λ x + μ), through x⁺ = x + K ỹ and the log-likelihood
     @inbounds for i in 1:m
-        ỹ̄[i] = Kx[i] - a[i]
+        ỹ̄[i] = Kx[i] - llbar * a[i]
     end
     hyb === nothing || _hybrid_accumulate!(ỹ̄, hyb.ybar)
     copyto!(x̄_new, x̄)
@@ -2646,117 +2652,19 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
     θ̄ca = CTSEMPars(θ̄, sp.parameter_axis)
     dyn = aws.diffusion_state_indices
 
-    for entry_index in length(tape.program):-1:1
+    entry_index = length(tape.program)
+    while entry_index >= 1
         kind, index = tape.program[entry_index]
-        if kind === :update
-            _reverse_update!(x̄, P̄, Θ̄, θ̄ca, tape.updates[index], n, aws.reverse_scratch,
-                _ekf_hybrid_tape(aws.ekf_ws, tape), tape.xp_bar)
-        elseif kind === :relin
-            # A step of an iterated update, between the row's final update and
-            # its update-group evaluations (`_ekf_iterated_rows!`).
-            _reverse_relin!(x̄, tape.xp_bar, P̄, Θ̄, θ̄ca, tape.relins[index], n,
-                aws.reverse_scratch)
-        elseif kind === :hybrid
-            # The integrated deviations' closing term; last in the forward, so
-            # first here (`CTSEMHybrid`).
-            _ekf_gaussian_call(aws.ekf_ws, _reverse_hybrid_marginal!, _ekf_hybrid_refused,
-                tape.hyb, n, _hybrid_items(sp.hybrid), sp.hybrid)
-        elseif kind === :binary
-            # After the Gaussian block of the same row, because the forward
-            # applied binary observations before it. By the workspace's type,
-            # so a model with no categorical indicator, whose tape never holds
-            # one, does not compile the categorical reverse; see
-            # `_ekf_categorical_call`.
-            _ekf_categorical_call(aws.ekf_ws, _reverse_binary!, x̄, P̄, θ̄ca,
-                tape.binaries[index], n)
-        elseif kind === :td
-            _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch)
-        elseif kind === :predict
-            _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws.lyap_buffer, aws,
-                _ekf_hybrid_tape(aws.ekf_ws, tape))
-        elseif kind === :moment
-            # Between its substep's prediction and the group at the mean.
-            _reverse_moment!(x̄, P̄, θ̄, θ̄ca, tape.moments[index], tape, sp, aws, n, m)
-        elseif kind === :midpoint
-            _reverse_midpoint!(x̄, P̄, aws)
-        elseif kind === :group
-            # Only a group that writes a JAx cell can consume a queued Fréchet
-            # contribution (its reverse zeroes that cell's cotangent).
-            # Flushing before *every* group instead would break the batch on
-            # ctsem's default model, whose individually varying MANIFESTMEANS
-            # puts a group between every pair of prediction substeps in an
-            # otherwise entirely linear model.
-            (aws.groups_write_jax || aws.groups_write_diffusion) &&
-                _flush_series!(aws, θ̄ca, n)
-            aws.groups_write_jax && _flush_frechet!(aws)
-            aws.groups_write_manifestvar && _flush_manifestvar!(aws, θ̄ca, m)
-            aws.groups_write_diffusion && _flush_diffusion!(aws, θ̄ca, n)
-            _reverse_group!(θ̄, x̄, tape.groups[index], sp, aws)
-        elseif kind === :theta
-            # Deferred rather than pushed back here; see `_defer_manifestvar!`.
-            _defer_manifestvar!(aws, tape.thetas[index].MANIFESTVAR, Θ̄, θ̄ca, m)
-            fill!(Θ̄, zero(T))
-        elseif kind === :stationary
-            _reverse_stationary!(x̄, P̄, θ̄ca, tape.stationaries[index], dyn, n, aws)
-        elseif kind === :stationary_elements
-            _reverse_stationary_elements!(x̄, P̄, θ̄ca, tape.stationaries[index], dyn,
-                n, aws, sp.stationary_elements)
-        elseif kind === :init
-            # Initial means folded into the first state (`_hybrid_fold!`): the
-            # factor's cotangent from the first state's, before either is
-            # handed on below.
-            tape.hyb.fold && _reverse_hybrid_fold!(tape.hyb, x̄, P̄, n,
-                _hybrid_items(sp.hybrid), sp.hybrid)
-            θ̄T0M = θ̄ca.T0MEANS
-            @inbounds for i in 1:n
-                θ̄T0M[i] += x̄[i]
-            end
-            fill!(x̄, zero(T))
-            # The population block first, while P̄ still holds its
-            # cotangent, then mask those rows and columns out so the T0VAR
-            # pullback sees only what survived the overwrite. See the note on
-            # `_apply_population_block!` in kalman_filters.jl for the forward
-            # order this mirrors.
-            popidx = aws.sp.population_indices
-            if !isempty(popidx)
-                k = length(popidx)
-                # The forward pass wrote `k_a k_b block[a,b]` into P, so the
-                # cotangent picks up the same factors on its way back. Missing
-                # them leaves the likelihood right and the gradient wrong.
-                popscale = aws.sp.population_scale
-                # Scratch rather than three new matrices per subject: nothing
-                # else in the walk is live at its start, and `k <= n`.
-                sc = aws.reverse_scratch
-                popbar = _rs(sc.nn1, k, k)
-                @inbounds for b in 1:k, a in 1:k
-                    popbar[a, b] = popscale[a] * popscale[b] *
-                        P̄[popidx[a], popidx[b]]
-                end
-                popsym = _symmetrize_into!(_rs(sc.nn3, k, k), popbar)
-                if aws.chunk_active && aws.chunk_pop
-                    _defer_population!(aws, tape.inits[index].POPRAW, popsym, θ̄, k)
-                else
-                    _pullback_population!(θ̄, tape.inits[index].POPRAW, popsym, aws, k)
-                end
-                @inbounds for sidx in popidx
-                    for j in 1:n
-                        P̄[sidx, j] = zero(T)
-                    end
-                    for i in 1:n
-                        P̄[i, sidx] = zero(T)
-                    end
-                end
-            end
-            sym = _symmetrize_into!(_rs(aws.reverse_scratch.sym, n, n), P̄)
-            if aws.chunk_active && aws.chunk_t0var
-                _defer_t0var!(aws, tape.inits[index].T0VAR, sym, θ̄ca, n)
-            else
-                _pullback_t0var!(θ̄ca, tape.inits[index].T0VAR, sym, aws, n)
-            end
-            fill!(P̄, zero(T))
+        if kind === :mixture
+            # A row's mixture update: `_reverse_mixture!` walks its components'
+            # entries and returns where the row's mixture began.
+            entry_index = _reverse_mixture!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape,
+                tape.mixtures[index], sp, aws, n, m, dyn)
         else
-            throw(ArgumentError("adjoint: unknown tape entry $(kind)"))
+            _reverse_entry!(kind, index, x̄, P̄, Θ̄, θ̄, θ̄ca, tape, sp, aws, n, m, dyn,
+                one(T))
         end
+        entry_index -= 1
     end
     # Before the diffusion's release, which the noise table's feeds. A batch
     # that spans the chunk's subjects stays pending; the chunk releases it.
@@ -2765,6 +2673,128 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
     (aws.chunk_active && aws.chunk_dvar) || _flush_diffusion!(aws, θ̄ca, n)
 
     return θ̄
+end
+
+"""
+    _reverse_entry!(kind, index, x̄, P̄, Θ̄, θ̄, θ̄ca, tape, sp, aws, n, m, dyn, llbar)
+
+Reverse one tape entry (`_ctsem_reverse_tape!`). `llbar` is the cotangent of
+the log likelihood an update entry adds: one, or inside a mixture component
+that component's share (`_reverse_mixture!`).
+"""
+function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T},
+    Θ̄::Matrix{T}, θ̄, θ̄ca, tape::CTSEMAdjointTape{T}, sp::EKFParameters, aws,
+    n::Int, m::Int, dyn, llbar::T) where {T}
+    if kind === :update
+        _reverse_update!(x̄, P̄, Θ̄, θ̄ca, tape.updates[index], n, aws.reverse_scratch,
+            _ekf_hybrid_tape(aws.ekf_ws, tape), tape.xp_bar, llbar)
+    elseif kind === :relin
+        # A step of an iterated update, between the row's final update and
+        # its update-group evaluations (`_ekf_iterated_rows!`).
+        _reverse_relin!(x̄, tape.xp_bar, P̄, Θ̄, θ̄ca, tape.relins[index], n,
+            aws.reverse_scratch)
+    elseif kind === :hybrid
+        # The integrated deviations' closing term; last in the forward, so
+        # first here (`CTSEMHybrid`).
+        _ekf_gaussian_call(aws.ekf_ws, _reverse_hybrid_marginal!, _ekf_hybrid_refused,
+            tape.hyb, n, _hybrid_items(sp.hybrid), sp.hybrid)
+    elseif kind === :binary
+        # After the Gaussian block of the same row, because the forward
+        # applied binary observations before it. By the workspace's type,
+        # so a model with no categorical indicator, whose tape never holds
+        # one, does not compile the categorical reverse; see
+        # `_ekf_categorical_call`.
+        _ekf_categorical_call(aws.ekf_ws, _reverse_binary!, x̄, P̄, θ̄ca,
+            tape.binaries[index], n, llbar)
+    elseif kind === :td
+        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch)
+    elseif kind === :predict
+        _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws.lyap_buffer, aws,
+            _ekf_hybrid_tape(aws.ekf_ws, tape))
+    elseif kind === :moment
+        # Between its substep's prediction and the group at the mean.
+        _reverse_moment!(x̄, P̄, θ̄, θ̄ca, tape.moments[index], tape, sp, aws, n, m)
+    elseif kind === :midpoint
+        _reverse_midpoint!(x̄, P̄, aws)
+    elseif kind === :group
+        # Only a group that writes a JAx cell can consume a queued Fréchet
+        # contribution (its reverse zeroes that cell's cotangent).
+        # Flushing before *every* group instead would break the batch on
+        # ctsem's default model, whose individually varying MANIFESTMEANS
+        # puts a group between every pair of prediction substeps in an
+        # otherwise entirely linear model.
+        (aws.groups_write_jax || aws.groups_write_diffusion) &&
+            _flush_series!(aws, θ̄ca, n)
+        aws.groups_write_jax && _flush_frechet!(aws)
+        aws.groups_write_manifestvar && _flush_manifestvar!(aws, θ̄ca, m)
+        aws.groups_write_diffusion && _flush_diffusion!(aws, θ̄ca, n)
+        _reverse_group!(θ̄, x̄, tape.groups[index], sp, aws)
+    elseif kind === :theta
+        # Deferred rather than pushed back here; see `_defer_manifestvar!`.
+        _defer_manifestvar!(aws, tape.thetas[index].MANIFESTVAR, Θ̄, θ̄ca, m)
+        fill!(Θ̄, zero(T))
+    elseif kind === :stationary
+        _reverse_stationary!(x̄, P̄, θ̄ca, tape.stationaries[index], dyn, n, aws)
+    elseif kind === :stationary_elements
+        _reverse_stationary_elements!(x̄, P̄, θ̄ca, tape.stationaries[index], dyn,
+            n, aws, sp.stationary_elements)
+    elseif kind === :init
+        # Initial means folded into the first state (`_hybrid_fold!`): the
+        # factor's cotangent from the first state's, before either is
+        # handed on below.
+        tape.hyb.fold && _reverse_hybrid_fold!(tape.hyb, x̄, P̄, n,
+            _hybrid_items(sp.hybrid), sp.hybrid)
+        θ̄T0M = θ̄ca.T0MEANS
+        @inbounds for i in 1:n
+            θ̄T0M[i] += x̄[i]
+        end
+        fill!(x̄, zero(T))
+        # The population block first, while P̄ still holds its
+        # cotangent, then mask those rows and columns out so the T0VAR
+        # pullback sees only what survived the overwrite. See the note on
+        # `_apply_population_block!` in kalman_filters.jl for the forward
+        # order this mirrors.
+        popidx = aws.sp.population_indices
+        if !isempty(popidx)
+            k = length(popidx)
+            # The forward pass wrote `k_a k_b block[a,b]` into P, so the
+            # cotangent picks up the same factors on its way back. Missing
+            # them leaves the likelihood right and the gradient wrong.
+            popscale = aws.sp.population_scale
+            # Scratch rather than three new matrices per subject: nothing
+            # else in the walk is live at its start, and `k <= n`.
+            sc = aws.reverse_scratch
+            popbar = _rs(sc.nn1, k, k)
+            @inbounds for b in 1:k, a in 1:k
+                popbar[a, b] = popscale[a] * popscale[b] *
+                    P̄[popidx[a], popidx[b]]
+            end
+            popsym = _symmetrize_into!(_rs(sc.nn3, k, k), popbar)
+            if aws.chunk_active && aws.chunk_pop
+                _defer_population!(aws, tape.inits[index].POPRAW, popsym, θ̄, k)
+            else
+                _pullback_population!(θ̄, tape.inits[index].POPRAW, popsym, aws, k)
+            end
+            @inbounds for sidx in popidx
+                for j in 1:n
+                    P̄[sidx, j] = zero(T)
+                end
+                for i in 1:n
+                    P̄[i, sidx] = zero(T)
+                end
+            end
+        end
+        sym = _symmetrize_into!(_rs(aws.reverse_scratch.sym, n, n), P̄)
+        if aws.chunk_active && aws.chunk_t0var
+            _defer_t0var!(aws, tape.inits[index].T0VAR, sym, θ̄ca, n)
+        else
+            _pullback_t0var!(θ̄ca, tape.inits[index].T0VAR, sym, aws, n)
+        end
+        fill!(P̄, zero(T))
+    else
+        throw(ArgumentError("adjoint: unknown tape entry $(kind)"))
+    end
+    return nothing
 end
 
 """

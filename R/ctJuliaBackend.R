@@ -2221,7 +2221,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   dynamic <- !is.na(p$param) & grepl("[", p$param, fixed = TRUE)
   predict_matrices <- c("PARS", "DRIFT", "CINT", "DIFFUSION", "JAx")
   update_matrices <- c("LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "Jy", "RESPONSE",
-    "WIENER")
+    "WIENER", "THRESHOLDS", "ASYMPTOTES")
   td_matrices <- c("TDPREDEFFECT", "Jtd")
   # A cell written as an expression is evaluated per row only where it reads a
   # latent state or a time dependent predictor, directly or through the cells

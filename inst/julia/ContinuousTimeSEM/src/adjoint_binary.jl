@@ -270,7 +270,7 @@ the state, covariance and moments the forward pass kept for each
 (`_record_binary_step!`).
 """
 function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
-    record::CTSEMBinaryRecord{T}, n::Int) where {T}
+    record::CTSEMBinaryRecord{T}, n::Int, llbar::T=one(T)) where {T}
     k = length(record.rows)
     k == 0 && return nothing
     # A reverse pass exists only for a forward pass that applied the whole row:
@@ -302,7 +302,7 @@ function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             # the gradient to point somewhere sensible.
             Jf = zeros(T, 3, 2 + length(τ))
             _category_floor_partials!(Jf, a, record.y[j], τ, record.kinds[j])
-            score = Jf[1, 1]
+            score = llbar * Jf[1, 1]
             θ̄Jy = θ̄ca.Jy
             @inbounds for i in 1:n
                 x̄[i] += score * λ[i]
@@ -317,7 +317,7 @@ function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             # degenerate here.
             if !isempty(τ) && record.kinds[j] != CTSEM_OBS_COUNT
                 _extras_cotangent!(θ̄ca, row, record.asymptoterows[j], τ,
-                    record.kinds[j], i -> Jf[1, 2 + i])
+                    record.kinds[j], i -> llbar * Jf[1, 2 + i])
             end
             continue
         end
@@ -370,7 +370,9 @@ function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         bbar += shrinkbar * (-one(T) / (b * b) + T(2) * v / (b * b * b))
 
         # Through the moment function, including the likelihood it returned.
-        logZbar = one(T)
+        # The row log likelihood's cotangent: one, or a mixture component's
+        # share of it (`_reverse_mixture!`).
+        logZbar = llbar
         abar += logZbar * dlogZ_da + mbar * dm_da + vbar * dv_da
         bbar += logZbar * dlogZ_db + mbar * dm_db + vbar * dv_db
 
