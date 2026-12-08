@@ -379,6 +379,28 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_lt(r$z, 4)
   expect_lt(r$effects, 0.5)
   expect_match(summary(r$map)$uncertaintyNote, "NUTS through a learnt map", fixed = TRUE)
+  # How well the map fits (`_jmap_fit_reading`): every effect integrated, so
+  # no unit keeps a coordinate and there is no random effects' spread to read.
+  # Learning ends with a word, and a direction, only where its last full
+  # window's steps split on a fifth of draws or more: the rule, not whether
+  # this run's chains met it.
+  expect_true(is.na(d$map$kept$spread))
+  expect_length(d$map$kept$link, 0L)
+  expect_true(d$map$kept$split >= 0 && d$map$kept$split <= 1)
+  last <- d$map$windows[d$map$windows$window > 0, ]
+  last <- last[nrow(last), ]
+  expect_identical(!is.null(d$map$learnt), last$split >= 0.2)
+  if (!is.null(d$map$learnt)) {
+    expect_true(all(names(d$map$learnt$direction) %in% colnames(r$map$estimate$rawposterior)))
+    expect_gt(d$map$learnt$direction_gradients, 0)
+  }
+  expect_gt(d$map$kept_gradients, 0)
+  expect_equal(d$map$cost, d$map$kept_gradients / min(d$ess))
+  expect_equal(d$map$cost_normal, d$map$cost / ctsem:::.ctMapNormalCost(d$map$dimension))
+  expect_true(all(c("split", "units_spread", "units_link") %in% names(d$map$windows)))
+  printed <- capture.output(print(d))
+  expect_true(any(grepl("gradients per effective draw", printed, fixed = TRUE)))
+  expect_false(any(grepl("E-BFMI", printed, fixed = TRUE)))
 
   # The exact Laplace marginal is the joint's with nothing left to draw, so the
   # map samples it too: the parameters alone, against the same reference.
@@ -469,11 +491,107 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_length(r$map$sample$effect_mean, length(r$saem$sample$effect_mean))
   expect_lt(r$z, 4)
   expect_lt(r$effects, 0.5)
+  # The random drift keeps a coordinate in each unit, so the kept draws read
+  # the units' spread and what it moves with, named.
+  kept <- r$map$sample$map$kept
+  expect_true(is.finite(kept$spread) && kept$spread > 0)
+  expect_length(kept$link, 3L)
+  expect_true(all(names(kept$link) %in% colnames(r$map$estimate$rawposterior)))
+  expect_true(all(abs(kept$link) <= 1))
+  # Each unit takes whichever of its summaries and the two forms of learnt
+  # functions scores highest on the draws (`_jmap_choose_unitfns`), so the
+  # chosen forms score at least as well as any one form for every unit: the
+  # rule, not which forms this run's units took.
+  m <- r$map$sample$map
+  fn <- m$functions
+  expect_false(is.null(fn$score_chosen))
+  expect_gt(fn$units, 0)
+  expect_lte(fn$scale + fn$matrix, fn$units)
+  best <- max(fn$score_today, fn$score_scale, fn$score_matrix)
+  expect_gte(fn$score_chosen, best - 1e-9 * abs(best))
+  # The map is refitted from every kept draw so far at 160, 320, 640, ...
+  # draws a chain, and a leading stretch drawn under a map that fits poorly
+  # (the units' spread at 3 or more) is dropped as warm-up: the rule, not
+  # whether this run's stretches fit.
+  rl <- m$relearned
+  expect_gte(nrow(rl), 1L)
+  expect_equal(rl$draws, 160 * 2^(seq_len(nrow(rl)) - 1))
+  poor <- !is.na(rl$units_spread) & rl$units_spread >= 3
+  lead <- cumprod(poor) == 1
+  expect_identical(as.logical(rl$dropped), lead)
+  expect_equal(m$relearn_dropped, sum(diff(c(0, rl$draws))[lead]))
+  expect_true(all(rl$refit > 0))
+  # Placed by name (`placeUnits`), every unit of one block at its mode at
+  # every evaluation from the start, and the draws are the same posterior's.
+  placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
+      processes = FALSE, sampler = "map", placeUnits = TRUE))))
+  pm <- placed$sample$map
+  expect_true(pm$placed)
+  expect_true(all(as.logical(pm$windows$placed)))
+  expect_null(pm$functions)
+  expect_lt(.map_z(placed, r$ref), 4)
+  # Each learnt correction can be turned off, and with all three off the map
+  # learns none of them and samples the same posterior.
+  plain <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
+      processes = FALSE, sampler = "map", unitScale = FALSE, unitFunctions = FALSE,
+      keepLearning = FALSE))))
+  pl <- plain$sample$map
+  expect_null(pl$functions)
+  expect_null(pl$scale)
+  expect_equal(NROW(pl$relearned), 0L)
+  expect_lt(.map_z(plain, r$ref), 4)
+  expect_error(ctsem:::.ctBackendSampleControl(list(unitFunctions = "no")),
+    "control$unitFunctions must be TRUE or FALSE", fixed = TRUE)
+  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
+    control = list(sampler = "nuts", keepLearning = FALSE)),
+    "control$keepLearning sets the map sampler", fixed = TRUE)
   # Its Laplace marginal is not exact, so the map, which would sample the
   # joint in its place, is refused there by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
     control = list(sampler = "map")),
     "the Laplace marginal, which is not exact here", fixed = TRUE)
+})
+
+test_that("a map that fits poorly says so after learning and at the end, naming parameters", {
+  # What the engine hands R once learning ends where its last full window
+  # reads the map as fitting poorly (`notice`): the units' spread and what it
+  # moves with, where steps split, and the direction the map fits worst along.
+  parnames <- c("cint1", "drift_eta1", "popsd_cint1", "mvar")
+  learnt <- list(draws = 640L, split = 0.25, split_at = c(2L, 1L, 3L),
+    split_shift = c(-1.2, 0.9, 0.1), spread = 4.2, link_at = c(1L, 2L, 3L),
+    link = c(0.8, -0.7, 0.1), direction_at = c(2L, 3L, 4L),
+    direction = c(1, -0.6, 0.1), direction_value = 25, direction_gradients = 240L)
+  said <- testthat::capture_messages(ctsem:::.ctMapFitNotice(parnames)(learnt))
+  expect_length(said, 1L)
+  expect_match(said, "fits this posterior poorly", fixed = TRUE)
+  expect_match(said, "changes with cint1 and drift_eta1.", fixed = TRUE)
+  expect_match(said, "moves drift_eta1 and popsd_cint1.", fixed = TRUE)
+  expect_false(grepl("mvar", said, fixed = TRUE))
+  # Where the units fit, steps splitting alone: nothing said of the units.
+  fitting <- utils::modifyList(learnt, list(spread = 1.1))
+  said <- testthat::capture_messages(ctsem:::.ctMapFitNotice(parnames)(fitting))
+  expect_false(grepl("random effects", said, fixed = TRUE))
+  expect_match(said, "moves drift_eta1 and popsd_cint1.", fixed = TRUE)
+  # Nothing the engine can hand it makes the notice throw into the engine.
+  expect_null(suppressMessages(ctsem:::.ctMapFitNotice(parnames)(list())))
+
+  # At the end: a sample short of its targets where an effective draw cost ten
+  # times a normal target's or more says why and names the parameters, in
+  # place of the advice to raise the draws; under ten it does not.
+  kept <- ctsem:::.ctMapFitReading(learnt[c("draws", "split", "split_at",
+    "split_shift", "spread", "link_at", "link")], parnames)
+  expect_equal(kept$link, c(cint1 = 0.8, drift_eta1 = -0.7, popsd_cint1 = 0.1))
+  text <- ctsem:::.ctMapFitShortText(list(map = list(cost_normal = 40, kept = kept)))
+  expect_match(text, "cost 40 times", fixed = TRUE)
+  expect_match(text, "changes with cint1 and drift_eta1", fixed = TRUE)
+  expect_match(text, "where drift_eta1 is low and cint1 is high", fixed = TRUE)
+  expect_null(ctsem:::.ctMapFitShortText(list(map = list(cost_normal = 5, kept = kept))))
+  expect_null(ctsem:::.ctMapFitShortText(list(map = NULL)))
+  # A normal target's cost: 2^depth - 1 at the depth measured for its size.
+  expect_equal(ctsem:::.ctMapNormalCost(10), 2^2.9 - 1)
+  expect_equal(ctsem:::.ctMapNormalCost(1e5), 2^5 - 1)
 })
 
 test_that("the map sampler draws a fit without random effects", {
@@ -568,11 +686,31 @@ test_that("the map couples each member to what its subject reads, its own TI val
   module <- ctsem:::.ctJuliaModule(spec$project)
   for (tri in c(FALSE, TRUE)) {
     check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
-      ctsem:::.ctJuliaNumericVector(x), tri = tri))
+      ctsem:::.ctJuliaNumericVector(x), tri = tri, scale = tri, fns = tri))
     expect_gt(check$coordinates, 0L)
     expect_lt(check$gradient, 1e-5)
     expect_lt(check$jacobian, 1e-6)
   }
+  # Placed at theta (`placed`), each subject's drift at its mode and curvature
+  # there, which move with the sampled TI values: exact too, and a point maps
+  # back to the latent it came from.
+  check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj,
+    ctsem:::.ctJuliaNumericVector(x), placed = TRUE))
+  expect_gt(check$coordinates, 0L)
+  expect_lt(check$gradient, 1e-5)
+  expect_lt(check$jacobian, 1e-6)
+  roundtrip <- ctsem:::.ctJuliaEval(paste(
+    "(o, x) -> begin",
+    "  C = ContinuousTimeSEM",
+    "  npar = length(x)",
+    "  sampler = C.ctsem_sampler(o, npar)",
+    "  m, _ = C._jmap_build(sampler, collect(Float64, x),",
+    "    Matrix{Float64}(C.I, npar, npar); cross = true, placed = true)",
+    "  xt = 0.4 .* sin.(1.3 .* (1:sampler.ndim))",
+    "  theta, u = C._jmap_point(m, xt)",
+    "  maximum(abs, C._jmap_inverse(m, theta, u) .- xt)",
+    "end", sep = "\n"))
+  expect_lt(as.numeric(roundtrip(obj, ctsem:::.ctJuliaNumericVector(x))), 1e-8)
 })
 
 # A nested unit's conditional precision in the learnt map is built and factored
@@ -594,6 +732,12 @@ test_that("a nested unit's map conditional is built and factored on its blocks",
   expect_gt(check$coordinates, 100L)
   expect_lt(check$gradient, 1e-7)
   expect_lt(check$jacobian, 1e-9)
+  # The units' common scale and the members' learnt summaries take a nested
+  # unit's blocked reverse pass too.
+  learnt <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj, x, nu = 20L,
+    scale = TRUE, fns = TRUE))
+  expect_lt(learnt$gradient, 1e-6)
+  expect_lt(learnt$jacobian, 1e-8)
   matched <- ctsem:::.ctJuliaEval(paste(
     "(o, x) -> begin",
     "  C = ContinuousTimeSEM",

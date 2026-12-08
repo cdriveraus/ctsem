@@ -3805,15 +3805,29 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' \emph{The sampler.} \code{control$sampler} chooses it. For the joint
 #' posterior the default is \code{'map'}, NUTS through a transport map learnt
-#' during warmup, and \code{'nuts'} runs NUTS on the parameters and random
-#' effects together, which usually mixes poorly. Both integrate out exactly
-#' the random effects the Kalman filter can (on intercepts, initial means,
+#' during warmup and refined while it samples, and \code{'nuts'} runs NUTS on
+#' the parameters and random effects together, which usually mixes poorly.
+#' Both integrate out exactly the random effects the Kalman filter can (on
+#' intercepts, initial means,
 #' manifest means and time dependent predictor effects, in a linear Gaussian
 #' model), and report them drawn from their exact conditional distribution.
 #' \code{'saem'} draws every random effect by Metropolis-within-Gibbs and the
 #' parameters given them by NUTS. All three sample the same posterior, and
 #' \code{'map'} is usually the fastest to reach the effective sample size
-#' target.
+#' target. With \code{placeUnits = TRUE} the map sampler finds each
+#' subject's most likely random effects at every step. A step then costs about
+#' 10 to 20 times as much, and this can help where the default map samples
+#' slowly. It applies to random effects at a single level.
+#'
+#' By default the map sampler also learns a common scale for the random
+#' effects (\code{unitScale}), learns how each subject's random effects
+#' depend on the population parameters (\code{unitFunctions}), and keeps
+#' refining the map while it samples (\code{keepLearning}). Each is
+#' \code{TRUE} by default and usually makes sampling faster and more accurate.
+#' The time and memory \code{unitFunctions} needs grow with the square of the
+#' number of random effects per subject. With many random effects per subject
+#' it can add hours and tens of GB, so set \code{unitFunctions = FALSE} there.
+#' Setting all three to \code{FALSE} gives the map without them.
 #'
 #' A marginal posterior is sampled by tempered sequential Monte Carlo
 #' (\code{'smc'}) where the interval check found that the posterior departs
@@ -4008,7 +4022,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' For \code{method = 'sample'} the entries are the sampler settings in the
 #' Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 #' \code{saveEffects}, \code{processes}, \code{tipredMissing},
-#' \code{sampler}, \code{particles}, \code{coreset}, \code{placement},
+#' \code{sampler}, \code{placeUnits}, \code{unitScale},
+#' \code{unitFunctions}, \code{keepLearning}, \code{particles},
+#' \code{coreset}, \code{placement},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 #' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
 #' \code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The
@@ -4066,6 +4082,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' split R-hat and effective sample size per parameter, divergences, tree
 #' depths, step sizes, E-BFMI (NUTS only), \code{sampler}, \code{converged},
 #' \code{diagnosis}, and \code{target}, which names the posterior sampled.
+#' A sample drawn by the map sampler also has \code{map}: the gradients each
+#' effective draw cost, as a number and as a multiple of the cost on a normal
+#' posterior of the same size, and how well the sampler's learnt map fits the
+#' posterior.
 #' This is what \code{ctFit(optimize = FALSE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
 #' predecessor of \code{method = 'stored'}. \code{\link{ctFit}} with
