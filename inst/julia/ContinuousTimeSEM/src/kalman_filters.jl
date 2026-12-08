@@ -643,9 +643,14 @@ function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
         v = ηbar + sqrt(s2 + sv * sv) * T(gen.base[row, r])
         u1 = rand(gen.rng)
         u2 = rand(gen.rng)
-        up, t = _wiener_draw(Float64(_primal(v)), Float64(_primal(a)),
-            Float64(_primal(w)), u1, u2)
-        y = T((t + _primal(tau)) * (up ? 1 : -1))
+        τd, wd, cont = _wiener_hidden_draw(pars, Float64(_primal(tau)),
+            Float64(_primal(w)), gen.rng)
+        if cont != 0.0
+            y = T(cont)
+        else
+            up, t = _wiener_draw(Float64(_primal(v)), Float64(_primal(a)), wd, u1, u2)
+            y = T((t + τd) * (up ? 1 : -1))
+        end
     elseif kind == CTSEM_OBS_COUNT
         # A count's marginal `∫ Poisson(y | e^η) φ(η; ηbar, s²) dη` has no closed
         # form, so it is drawn in the two stages that define it -- the linear

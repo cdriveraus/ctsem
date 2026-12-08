@@ -506,3 +506,28 @@ function _ctsem_mixture_active(sp::EKFParameters)
     return (cfg.nodes > 0 && !isempty(ws.mix.S)) ||
         (_mixture_hidden(cfg) && any(ws.mix.wiener))
 end
+
+# Generation: the trial's hidden variables drawn as the update integrates
+# them -- a contaminant with probability p, uniform on (0, contmax) at either
+# boundary (its signed time returned as `cont`, else 0), otherwise a
+# nondecision time uniform over tau +- st0/2 and a start uniform over
+# w +- sz/2. Draws nothing, and leaves the stream alone, when no hidden
+# variable is set.
+function _wiener_hidden_draw(pars, tau::Float64, w::Float64, rng)
+    cfg = _CTSEM_MIXTURE[]
+    _mixture_hidden(cfg) || return tau, w, 0.0
+    if cfg.pcont != (0, 0)
+        p = Float64(_primal(pars.PARS[cfg.pcont[1], cfg.pcont[2]]))
+        uc = rand(rng)
+        ut = rand(rng)
+        us = rand(rng)
+        uc < p && return tau, w, cfg.contmax * ut * (us < 0.5 ? -1.0 : 1.0)
+    end
+    if cfg.st0 != (0, 0)
+        tau += Float64(_primal(pars.PARS[cfg.st0[1], cfg.st0[2]])) * (rand(rng) - 0.5)
+    end
+    if cfg.sz != (0, 0)
+        w += Float64(_primal(pars.PARS[cfg.sz[1], cfg.sz[2]])) * (rand(rng) - 0.5)
+    end
+    return tau, w, 0.0
+end
