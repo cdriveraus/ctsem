@@ -876,7 +876,7 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
   interval = .95, probs = c(.1, .3, .5, .7, .9)){
   if(1 == 99) Group <- cell <- value <- share <- n <- q <- prob <- QLo <- NULL
   if(1 == 99) QMid <- QHi <- Share <- ShareLo <- ShareMid <- ShareHi <- NULL
-  if(1 == 99) Observed <- x <- y <- label <- NULL
+  if(1 == 99) Observed <- x <- y <- label <- ly <- lvjust <- xmin <- xmax <- ymin <- ymax <- NULL
 
   S <- arr$ndraws
   N <- nrow(arr$Yobs)
@@ -942,7 +942,7 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
   cellterms <- arr$cellterms
   qnote <- paste0('Quantiles ', paste(sub('^0', '', probs), collapse = ', '),
     ' of each group of rows, n rows in brackets',
-    if(split) paste0('. x: the group\'s share of ', if(length(cellterms))
+    if(split) paste0('.\nx: the group\'s share of ', if(length(cellterms))
       paste0('the rows with the same ', paste(cellterms, collapse = ' and ')) else
       'all rows'), '.')
   base <- theme_bw() + theme(legend.position = 'bottom',
@@ -962,6 +962,19 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
       ymin = min(c(QLo, Observed), na.rm = TRUE),
       ymax = max(c(QHi, Observed), na.rm = TRUE)), by = Group]
     col <- merge(col[is.finite(ymin) & is.finite(ymax)], glab, by = 'Group')
+    # Labels go below the columns, in as many rows as keep them apart. A
+    # label's width in shares is a guess for a panel about six inches wide.
+    setorder(col, x)
+    half <- nchar(col$label) * .0045 + .005
+    ends <- numeric(0)
+    rows <- integer(nrow(col))
+    for(i in seq_len(nrow(col))){
+      r <- which(ends < col$x[i] - half[i])[1]
+      if(is.na(r)) r <- length(ends) + 1L
+      ends[r] <- col$x[i] + half[i]
+      rows[i] <- r
+    }
+    col[, `:=`(ly = min(ymin), lvjust = 1.5 + 1.25 * (rows - 1L))]
     ggplot(tab) +
       geom_rect(data = col, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax,
         fill = 'Model'), alpha = .12) +
@@ -971,13 +984,13 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
         linewidth = .7) +
       geom_point(aes(x = Share, y = Observed, colour = 'Observed'), shape = 4,
         size = 2.4, stroke = 1) +
-      geom_text(data = col, aes(x = x, y = ymin, label = label), vjust = 1.6,
-        size = 2.6, colour = 'grey30', check_overlap = TRUE) +
+      geom_text(data = col, aes(x = x, y = ly, label = label, vjust = lvjust),
+        size = 2.6, colour = 'grey30') +
       cols +
       scale_fill_manual(name = '', values = .ctPostPredCols['Model'],
         labels = paste0('Model share, central ', pc)) +
       coord_cartesian(xlim = c(0, 1)) +
-      scale_y_continuous(expand = expansion(mult = c(.12, .05))) +
+      scale_y_continuous(expand = expansion(mult = c(.06 + .055 * max(rows), .05))) +
       labs(x = 'Share of rows', y = ylab, title = v, subtitle = qnote) + base
   } else {
     dodge <- position_dodge(width = .5)
