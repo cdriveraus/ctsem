@@ -3271,6 +3271,7 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     guard = _JMAP_REFIT_GUARD[]
     reads = _JMAP_SHADOW[] || isfinite(guard)
     self_spread = reads ? _jmap_carried_spread(m, m, results, cfg.unitranges) : NaN
+    t_read = time() - at
     st.shadow = _ChainResult[]
     st.shadow_base = _ChainResult[]
     drop = cfg.drop && all(st.dropped) && isfinite(reading.spread) &&
@@ -3287,21 +3288,30 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             scale_units=-1, matrix_units=-1, scale_sd=NaN, stepsize=NaN,
             shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[],
             cross_new=cross_new, cross_old=cross_old, self_spread=self_spread,
-            cand_spread=NaN, refused=false))
+            cand_spread=NaN, refused=false, t_read=t_read, t_summaries=0.0, t_tri=0.0,
+            t_solves=0.0, t_fns=0.0, t_scale=0.0, t_settle=0.0, solved=0, fnrows=0))
         cfg.verbose && println(_console(), "  random effects' spread since the last ",
             "refit ", round(reading.spread; sigdigits=3), " after ", st.done,
             " kept draws a chain, the second stretch in a row the map cannot fit")
         return nothing
     end
     stages = [(map=st.maps[k], results=st.segments[k]) for k in eachindex(st.segments)]
+    t1 = time()
     Wl = _jmap_kept_rows(m, stages, cfg.maxrows)
     m2, refit, _, rows = _jmap_refit(m, Wl, rng; maxrows=cfg.maxrows)
+    t_summaries = time() - t1
     st.extra += rows
+    t1 = time()
     moved = _jmap_moved(results, npar)
     st.pooled = hcat(st.pooled, reduce(hcat, th[moved]))
     cfg.theta_map && (m2 = _jmap_learn_tri(m2, st.pooled; parallel=true))
+    t_tri = time() - t1
     nscale = -1
     nmatrix = -1
+    t_solves = 0.0
+    solved = 0
+    fnrows = 0
+    t1 = time()
     if cfg.unit_functions && !m2.placed
         reuse = _JMAP_REUSE_SOLVES[] && !isempty(cfg.fncache.rows)
         Thf, heldf = reuse ?
@@ -3310,6 +3320,11 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         fnfit, fitinfo = _jmap_fit_unitfns(m2, Thf, heldf;
             cache=_JMAP_REUSE_SOLVES[] ? cfg.fncache : nothing)
         fitinfo === nothing || (st.extra += fitinfo.solves * (2 * length(m2.P) + 6))
+        if fitinfo !== nothing
+            t_solves = fitinfo.solve_secs
+            solved = fitinfo.solved
+            fnrows = fitinfo.rows
+        end
         if fnfit !== nothing
             mfn, chose = _jmap_choose_unitfns(m2, fnfit, stages)
             if chose !== nothing
@@ -3319,7 +3334,9 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             end
         end
     end
+    t_fns = time() - t1
     scale_sd = NaN
+    t1 = time()
     if cfg.unit_scale && !m2.placed
         total = sum(sg -> sum(r -> size(r.draws, 2), sg.results), stages)
         thinned = [_jmap_thin_stage(sg, max(1, round(Int,
@@ -3328,18 +3345,21 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         m2 = msc
         scaleinfo === nothing || (scale_sd = scaleinfo.sd)
     end
+    t_scale = time() - t1
     cand_spread = reads ? _jmap_carried_spread(m, m2, results, cfg.unitranges) : NaN
     # The check: the map in use is kept where the new one reads the stretch
     # just drawn markedly worse than it does.
     refused = isfinite(guard) && isfinite(cand_spread) && isfinite(self_spread) &&
         cand_spread > guard * self_spread
     refused && (m2 = m)
+    t1 = time()
     starts = _jmap_carry_all(m, m2, [r.x for r in results])
     eps = median([r.stepsize for r in results])
     st.held = _sample_chains(length(results), cfg.parallel, seed, cfg.centre, cfg.metric,
         cfg.nsettle, 0, cfg.maxdepth, cfg.target_accept, cfg.maxdelta, 0.0,
         cfg.adapt_metric, cfg.adapt, _jmap_density_for(m2, counter); init_eps=eps,
         starts=starts)
+    t_settle = time() - t1
     st.m = m2
     if _JMAP_SHADOW[]
         st.shadow_base = results
@@ -3352,7 +3372,9 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps,
         shadow_spread=shadow_spread, shadow_grads=st.shadow_grads[],
         cross_new=cross_new, cross_old=cross_old, self_spread=self_spread,
-        cand_spread=cand_spread, refused=refused))
+        cand_spread=cand_spread, refused=refused, t_read=t_read, t_summaries=t_summaries,
+        t_tri=t_tri, t_solves=t_solves, t_fns=t_fns, t_scale=t_scale, t_settle=t_settle,
+        solved=solved, fnrows=fnrows))
     cfg.verbose && println(_console(), "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
         nscale >= 0 ? string(", units' functions in ", nscale, " (scale form) and ",
@@ -3369,7 +3391,11 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
             round(self_spread; sigdigits=3), " carried)") : "",
         refused ? ", so the map in use is kept" : "",
         drop ? ", so those draws are dropped as warm-up" : "",
-        " (", round(secs; digits=1), " s)")
+        " (", round(secs; digits=1), " s: summaries ", round(t_summaries; digits=1),
+        ", theta's map ", round(t_tri; digits=1), ", ", solved, " solves ",
+        round(t_solves; digits=1), " of the functions' ", round(t_fns; digits=1),
+        " on ", fnrows, ", scale ", round(t_scale; digits=1), ", settling ",
+        round(t_settle; digits=1), ")")
     return nothing
 end
 
