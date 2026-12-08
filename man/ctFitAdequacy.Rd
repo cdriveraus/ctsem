@@ -216,7 +216,10 @@ p-values are approximate, with a message.
 For a binary, ordinal, count or censored item, the error is replaced by
 its randomised probability integral transform, mapped through the normal
 quantile function. Under the model these are independent standard normal,
-so every family uses them as it uses Gaussian errors. The latent family's
+so every family uses them as it uses Gaussian errors. A choice and response
+time item (\code{\link{ctModelDDM}}) has two errors: its choice, transformed
+in the same way, and its response time given the choice, reported as a
+variable named with \code{_rt} added. The latent family's
 updates on such rows rest on the filter's Gaussian approximation for the
 item, so its p-values are approximate there, with a message. The
 \code{pairs} family does not pair a non-Gaussian item with a Gaussian one.

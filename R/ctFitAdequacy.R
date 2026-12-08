@@ -141,7 +141,10 @@
 #' For a binary, ordinal, count or censored item, the error is replaced by
 #' its randomised probability integral transform, mapped through the normal
 #' quantile function. Under the model these are independent standard normal,
-#' so every family uses them as it uses Gaussian errors. The latent family's
+#' so every family uses them as it uses Gaussian errors. A choice and response
+#' time item (\code{\link{ctModelDDM}}) has two errors: its choice, transformed
+#' in the same way, and its response time given the choice, reported as a
+#' variable named with \code{_rt} added. The latent family's
 #' updates on such rows rest on the filter's Gaussian approximation for the
 #' item, so its p-values are approximate there, with a message. The
 #' \code{pairs} family does not pair a non-Gaussian item with a Gaussian one.
@@ -316,7 +319,13 @@ ctFitAdequacy <- function(fit, covariates = NULL,
     neederr <- length(setdiff(c(moments, intersect(families, 'dependence')), 'effects')) > 0
     t0 <- proc.time()[['elapsed']]
     err <- if (neederr) .ctAdequacyErrors(fit, cores = cores) else NULL
-    if (!is.null(err)) errors <- .ctAdequacyErrorRows(err)
+    if (!is.null(err)) {
+      errors <- .ctAdequacyErrorRows(err)
+      none <- err$vars[colSums(is.finite(err$E)) == 0 & colSums(!is.na(err$Y)) > 0]
+      if (length(none)) warning("No errors for ", paste(none, collapse = ', '),
+        "; the families that read errors leave ", if (length(none) > 1) 'them' else 'it',
+        " out.", call. = FALSE)
+    }
     setup <- if (neederr) .ctAdequacySetup(err, gaps, periods,
       if ('tvcovariates' %in% moments) .ctAdequacyTVCovariates(fit, err, tvcovariates)) else NULL
     if (!is.null(err$ess) && any(is.finite(err$ess)) && min(err$ess, na.rm = TRUE) < 20)
@@ -481,7 +490,7 @@ ctFitAdequacy <- function(fit, covariates = NULL,
     spec <- .ctBackendSpec(fit)
     k <- suppressMessages(.ctBackendWithMaxChunks(cores, .ctBackendKalmanRaw(fit, raw,
       subjectmatrices = FALSE,
-      fields = if (categorical) c('pitlower', 'pitupper') else 'subject',
+      fields = if (categorical) c('pitlower', 'pitupper', 'pittime') else 'subject',
       sequential = if (mixture) 'mixture' else sequential, compact = TRUE)))
     nrows <- length(spec$times)
     Y <- matrix(t(spec$manifest_data), nrows, m)
@@ -517,8 +526,14 @@ ctFitAdequacy <- function(fit, covariates = NULL,
   if (.ctFitIsJulia(fit) && mixture && length(k$pitgauss) == nrows * m) {
     G <- matrix(k$pitgauss, nrows, m); Gs <- matrix(k$pitseq, nrows, m)
   }
-  E <- matrix(NA_real_, nrows, m, dimnames = list(NULL, vars))
-  R <- array(NA_real_, c(nrows, m, m))
+  # A choice-RT item has two errors: its choice, in the item's own column, and
+  # its response time given the choice, in a column of its own after the
+  # items (`<item>_rt`).
+  wiener <- which(types == 5L)
+  vars <- c(vars, if (length(wiener)) paste0(vars[wiener], '_rt'))
+  p <- length(vars)
+  E <- matrix(NA_real_, nrows, p, dimnames = list(NULL, vars))
+  R <- array(NA_real_, c(nrows, p, p))
   Q <- rep(NA_real_, nrows); d <- integer(nrows)
   gauss <- types == 0L
   # A non-Gaussian item's error is its randomised probability integral
@@ -540,14 +555,26 @@ ctFitAdequacy <- function(fit, covariates = NULL,
     draw <- matrix(stats::runif(nrows * m), nrows, m)
     restore()
     U <- lo + draw * (hi - lo)
+    # A choice-RT item's response time given its choice: the probability of
+    # the boundary reached within the decision time over the boundary's
+    # probability (`_wiener_item_cdf`). Uniform under the model given the
+    # choice, so independent of the choice's transform.
+    if (length(wiener)) {
+      J <- matrix(k$pittime, nrows, m)[, wiener, drop = FALSE]
+      U2 <- J / (hi[, wiener, drop = FALSE] - lo[, wiener, drop = FALSE])
+    }
   }
   for (r in seq_len(nrows)) {
     obs <- which(!is.na(Y[r, ]) & gauss)
     cats <- if (categorical) which(!is.na(Y[r, ]) & !gauss & is.finite(U[r, ])) else integer()
-    if (length(cats)) {
-      E[r, cats] <- stats::qnorm(pmin(pmax(U[r, cats], 1e-12), 1 - 1e-12))
-      R[r, cats, cats] <- diag(1, length(cats))
-      if (!length(obs)) { Q[r] <- sum(E[r, cats]^2); d[r] <- length(cats) }
+    rts <- if (length(wiener))
+      which(!is.na(Y[r, wiener]) & is.finite(U2[r, ])) else integer()
+    if (length(cats)) E[r, cats] <- stats::qnorm(pmin(pmax(U[r, cats], 1e-12), 1 - 1e-12))
+    if (length(rts)) E[r, m + rts] <- stats::qnorm(pmin(pmax(U2[r, rts], 1e-12), 1 - 1e-12))
+    nongauss <- c(cats, m + rts)
+    if (length(nongauss)) {
+      R[r, nongauss, nongauss] <- diag(1, length(nongauss))
+      if (!length(obs)) { Q[r] <- sum(E[r, nongauss]^2); d[r] <- length(nongauss) }
     }
     if (!length(obs)) next
     v <- Y[r, obs] - yp[r, obs]
@@ -610,6 +637,9 @@ ctFitAdequacy <- function(fit, covariates = NULL,
   if (length(labels) < max(unit)) labels <- as.character(seq_len(max(unit)))
   list(E = E, R = R, Q = Q, d = d, Z = Z, unit = unit, nunits = max(unit), time = time,
     eta = eta, vars = vars, labels = labels,
+    # What was observed, per error column, so a caller can tell an item
+    # without errors from one not observed.
+    Y = cbind(Y, Y[, wiener, drop = FALSE]),
     approximate = isTRUE(sequential) && !mixture && .ctAdequacyApproximate(fit),
     # With non-Gaussian items a latent update rests on the filter's Gaussian
     # projection after each of them, so its reference is approximate: on

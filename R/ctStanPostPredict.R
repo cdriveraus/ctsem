@@ -29,8 +29,8 @@
 
 # Panel groups. 'all' is both, in this order.
 .ctPostPredGroups <- list(
-  structure = c('Density', 'MeanTrajectory', 'ValueByTime', 'ValueByOccasion',
-    'ChangeByValue', 'ChangeByTime', 'LaggedCovariance'),
+  structure = c('Density', 'QuantileProbability', 'MeanTrajectory', 'ValueByTime',
+    'ValueByOccasion', 'ChangeByValue', 'ChangeByTime', 'LaggedCovariance'),
   calibration = c('PredictedVsObserved', 'IntervalCoverage', 'PIT',
     'CalibrationByInterval', 'CalibrationBySubject', 'SubjectLogLik')
 )
@@ -129,9 +129,26 @@
       'a variance component absorbing the noise. The rug marks the individual ',
       'subjects; CalibrationBySubject names which are which. The observed ',
       'totals are evaluated at the point estimate, so they carry no parameter ',
-      'uncertainty while the replicates do.')
+      'uncertainty while the replicates do.'),
+    QuantileProbability = paste0(
+      'Quantiles .1, .3, .5, .7 and .9 of the values in each group of rows. ',
+      'Black: the observed data. Blue bars: the central ', pc, ' of the same ',
+      'quantile over ', ndraws, ' generated datasets. Where the groups split ',
+      'rows by their own values, the x axis is a group\'s share of the rows that ',
+      'agree with it on the other by terms, and the shaded column is the central ',
+      pc, ' of the generated shares. Each generated dataset is split by its own ',
+      'values. A ',
+      'choice and response time variable shows the response time, split by the ',
+      'boundary reached, which makes this the quantile probability plot of a ',
+      'drift diffusion model.')
   )
 }
+
+# Added to the LaggedCovariance caption when `by` has terms it cannot apply:
+# the lagged covariances are computed by ctFitCheckCov(), whose split is the
+# observed data's for every generated dataset.
+.ctPostPredByCovNote <- paste0(' The by terms that read a manifest variable ',
+  'are not applied in this panel.')
 
 # The observed row log-likelihood is evaluated at the point estimate while the
 # generated ones vary over draws, so the LogLik facet is not symmetric between
@@ -169,6 +186,10 @@
 #' more than this, draws are subsampled, and if it carries none, this many are generated.
 #' NA uses the datasets the fit carries, or the \code{\link{ctGenerateFromFit}} default.
 #'
+#' @param by,bydata Groups of rows, as in \code{\link{ctPostPredPlots}}. When given, the
+#' table has two more columns: \code{Group}, each row's group in the generated dataset it
+#' belongs to, and \code{obsGroup}, its group in the observed data.
+#'
 #' @return A long data table with one row per generated draw x data row x variable, carrying
 #' the generated \code{value}, the corresponding \code{obsValue}, and the \code{id},
 #' \code{Time} and \code{TimeInterval} of that data row. \code{LogLik} appears as an extra
@@ -180,7 +201,17 @@
 #' data_comparison <- ctPostPredData(ctstantestfit)
 #'
 #' @export
-ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
+ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
+  bydata = NULL){
+  fit <- .ctPostPredGenerated(fit, nsamples)
+  groups <- if(!is.null(by)) .ctPostPredBy(fit, by, bydata, parent.frame())
+  .ctPostPredTable(fit, residuals, groups)
+}
+
+# The fit with its generated datasets: generated if it has none, and
+# subsampled to `nsamples` if it has more. Every panel of ctPostPredPlots()
+# reads the one set this returns.
+.ctPostPredGenerated <- function(fit, nsamples = NA){
   if(is.null(fit$generated)){
     fit <- if(is.na(nsamples)) ctGenerateFromFit(fit) else
       ctGenerateFromFit(fit, nsamples = nsamples)
@@ -190,6 +221,13 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
     fit$generated$Y <- fit$generated$Y[keep, , , drop = FALSE]
     fit$generated$llrow <- fit$generated$llrow[keep, , drop = FALSE]
   }
+  fit
+}
+
+# The long table of ctPostPredData(). `groups` is .ctPostPredBy()'s result or
+# NULL; with it the table gains `Group` and `obsGroup`.
+.ctPostPredTable <- function(fit, residuals = FALSE, groups = NULL){
+  if(1 == 99) Group <- obsGroup <- NULL
 
   ll <- melt(
     data.table(sample=1:nrow(fit$generated$llrow),(fit$generated$llrow)),
@@ -273,22 +311,213 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
     dat <- rbind(dat,stderrprior[,colnames(dat),with=FALSE])
   }
 
+  if(!is.null(groups)){
+    gen <- if(is.null(groups$gen)) groups$obs[dat$row] else
+      groups$gen[cbind(dat$sample, dat$row)]
+    dat[, Group := factor(groups$labels[gen], levels = groups$labels)]
+    dat[, obsGroup := factor(groups$labels[groups$obs[row]], levels = groups$labels)]
+  }
+
   return(dat)
+}
+
+
+# Groups of rows for ctPostPredPlots(by=). `by` is a character vector of
+# column names or a one-sided formula; each of its variables (formula terms
+# in the sense of `terms()`'s `variables`) is evaluated on a data frame of the
+# fitted rows -- id, time, manifest variables and predictors, plus the columns
+# of `bydata` -- and every combination of their values is a group. A term
+# that reads a manifest variable is evaluated again on each generated dataset,
+# its manifest columns replaced by that dataset's values with the observed
+# data's missingness, since a generated row's outcome is not the observed
+# row's: copying the observed split onto generated rows would put generated
+# correct responses in the error group. Returns
+#   labels   the group labels, in the order of each term's values, first term
+#            slowest
+#   obs      each row's group in the observed data, as an index into labels,
+#            NA where a term is NA
+#   gen      draws x rows, each row's group in each generated dataset, or NULL
+#            where no term reads a manifest variable (obs then holds for all)
+#   cell     each row's group on the terms that read no manifest variable, as
+#            a label: the rows a QuantileProbability share is taken over
+#   cellterms  the labels of those terms
+#   reads    the manifest variables the terms read
+#   outcome  whether any term reads one
+.ctPostPredBy <- function(fit, by, bydata = NULL, env = parent.frame()){
+  ctm <- .ctFitModelObject(fit)
+  mans <- ctm$manifestNames
+  Yobs <- .ctFitObservedY(fit)
+  Ygen <- fit$generated$Y
+  N <- nrow(Yobs)
+  rows <- as.data.frame(.ctFitLongData(fit))
+  if(nrow(rows) != N) stop('ctPostPredPlots(): the fitted data have ', nrow(rows),
+    ' rows and the filter ', N, '. This is a bug, please report it.', call. = FALSE)
+  rows[mans] <- as.data.frame(Yobs)
+  if(!is.null(bydata)) rows <- .ctPostPredByData(rows, bydata, ctm)
+
+  if(inherits(by, 'formula')){
+    if(length(by) != 2L) stop('by must be a one-sided formula, such as ~ condition.',
+      call. = FALSE)
+    terms <- as.list(attr(stats::terms(by), 'variables'))[-1L]
+    env <- environment(by)
+  } else if(is.character(by) && length(by)){
+    bad <- setdiff(by, names(rows))
+    if(length(bad)) stop('by names columns that are not in the data: ',
+      paste(bad, collapse = ', '), '. Available: ', paste(names(rows), collapse = ', '),
+      '. Further columns can be supplied with bydata.', call. = FALSE)
+    terms <- lapply(by, as.name)
+  } else stop('by must be a character vector of column names or a one-sided formula.',
+    call. = FALSE)
+  if(!length(terms)) stop('by has no terms.', call. = FALSE)
+
+  labs <- vapply(terms, function(e){
+    if(is.call(e) && identical(e[[1L]], as.name('I'))) e <- e[[2L]]
+    paste(deparse(e, width.cutoff = 500L), collapse = ' ')
+  }, character(1))
+  reads <- lapply(terms, function(e) intersect(all.vars(e), mans))
+  outcome <- lengths(reads) > 0L
+
+  evalterm <- function(k, data){
+    v <- tryCatch(eval(terms[[k]], data, env), error = function(e) stop(
+      'by term ', labs[k], ' could not be evaluated: ', conditionMessage(e),
+      call. = FALSE))
+    if(length(v) == 1L) v <- rep(v, N)
+    if(length(v) != N) stop('by term ', labs[k], ' gave ', length(v),
+      ' values for ', N, ' rows.', call. = FALSE)
+    v
+  }
+  obsv <- lapply(seq_along(terms), evalterm, data = rows)
+  # A term read on each generated dataset groups by its values there, so it
+  # must take few: a group per value of a response time is not a grouping.
+  for(k in which(outcome)){
+    nv <- length(unique(obsv[[k]][!is.na(obsv[[k]])]))
+    if(nv > 20) stop('by term ', labs[k], ' reads ', paste(reads[[k]], collapse = ', '),
+      ' and takes ', nv, ' values in the data. Give it a few, for example with a ',
+      'condition such as ', reads[[k]][1], ' > 0 or with cut() and fixed breaks.',
+      call. = FALSE)
+  }
+
+  # Each generated dataset's values of the terms that read it, as character,
+  # draws x rows.
+  genv <- vector('list', length(terms))
+  if(any(outcome)){
+    S <- dim(Ygen)[1]
+    missing <- is.na(Yobs)
+    data <- as.list(rows)
+    for(k in which(outcome)) genv[[k]] <- matrix(NA_character_, S, N)
+    flevels <- vector('list', length(terms))
+    for(s in seq_len(S)){
+      ys <- matrix(Ygen[s, , ], nrow = N)
+      ys[missing] <- NA
+      for(j in seq_along(mans)) data[[mans[j]]] <- ys[, j]
+      for(k in which(outcome)){
+        v <- evalterm(k, data)
+        if(is.factor(v)) flevels[[k]] <- union(flevels[[k]], levels(v))
+        genv[[k]][s, ] <- as.character(v)
+      }
+    }
+  }
+
+  # Codes per term, over the values either side takes: a factor's levels in
+  # its order, otherwise the values sorted.
+  nlev <- numeric(length(terms))
+  obsc <- genc <- levs <- vector('list', length(terms))
+  for(k in seq_along(terms)){
+    o <- obsv[[k]]
+    if(is.factor(o)) lv <- levels(o) else {
+      u <- unique(o[!is.na(o)])
+      lv <- as.character(sort(u))
+    }
+    if(outcome[k]){
+      g <- genv[[k]]
+      extra <- setdiff(unique(c(flevels[[k]], g[!is.na(g)])), lv)
+      if(length(extra) && !is.factor(o)){
+        num <- suppressWarnings(as.numeric(c(lv, extra)))
+        lgl <- c(lv, extra) %in% c('TRUE', 'FALSE')
+        lv <- if(!anyNA(num)) c(lv, extra)[order(num)] else if(all(lgl))
+          intersect(c('FALSE', 'TRUE'), c(lv, extra)) else sort(c(lv, extra))
+      } else lv <- c(lv, extra)
+      genc[[k]] <- matrix(match(g, lv), nrow(g))
+    }
+    obsc[[k]] <- match(as.character(o), lv)
+    levs[[k]] <- lv
+    nlev[k] <- length(lv)
+  }
+
+  # Combined codes, first term slowest, and labels for those that occur.
+  combine <- function(ks, codes){
+    out <- 0
+    for(k in ks){
+      mult <- prod(nlev[ks[ks > k]])
+      out <- out + (codes[[k]] - 1) * mult
+    }
+    out + 1
+  }
+  label <- function(ks, code){
+    vapply(code, function(cc){
+      parts <- vapply(ks, function(k){
+        mult <- prod(nlev[ks[ks > k]])
+        paste0(labs[k], ': ', levs[[k]][((cc - 1) %/% mult) %% nlev[k] + 1])
+      }, character(1))
+      paste(parts, collapse = ', ')
+    }, character(1))
+  }
+  ks <- seq_along(terms)
+  obscode <- combine(ks, obsc)
+  gencode <- NULL
+  if(any(outcome)){
+    S <- dim(Ygen)[1]
+    gcodes <- lapply(ks, function(k) if(outcome[k]) genc[[k]] else
+      matrix(obsc[[k]], S, N, byrow = TRUE))
+    gencode <- combine(ks, gcodes)
+  }
+  occur <- sort(unique(c(obscode, as.vector(gencode))))
+  occur <- occur[!is.na(occur)]
+  design <- which(!outcome)
+  cell <- if(length(design)){
+    cc <- combine(design, obsc)
+    out <- rep(NA_character_, N)
+    out[!is.na(cc)] <- label(design, cc[!is.na(cc)])
+    out
+  } else rep('All', N)
+
+  list(labels = label(ks, occur), obs = match(obscode, occur),
+    gen = if(!is.null(gencode)) matrix(match(gencode, occur), nrow(gencode)),
+    cell = cell, cellterms = labs[design], reads = unique(unlist(reads)),
+    outcome = any(outcome))
+}
+
+# The fitted rows with the columns of `bydata` they lack, matched by id and
+# time. Columns the fitted data hold are read from the fitted data.
+.ctPostPredByData <- function(rows, bydata, ctm){
+  idn <- ctm$subjectIDname
+  tn <- ctm$timeName
+  bd <- as.data.frame(bydata)
+  if(!all(c(idn, tn) %in% names(bd))) stop('bydata must hold the id and time ',
+    'columns, ', idn, ' and ', tn, '.', call. = FALSE)
+  extra <- setdiff(names(bd), names(rows))
+  if(!length(extra)) return(rows)
+  key <- function(d) paste(as.character(d[[idn]]), sprintf('%.15g', as.numeric(d[[tn]])),
+    sep = '\r')
+  bkey <- key(bd)
+  if(anyDuplicated(bkey)) stop('bydata has more than one row for some id and time.',
+    call. = FALSE)
+  i <- match(key(rows), bkey)
+  if(all(is.na(i))) stop('No row of bydata matches the fitted data by ', idn,
+    ' and ', tn, '.', call. = FALSE)
+  if(anyNA(i)) warning(sum(is.na(i)), ' of ', length(i), ' fitted rows have no row ',
+    'in bydata, and are left out of the groups that read its columns.', call. = FALSE)
+  rows[extra] <- bd[i, extra, drop = FALSE]
+  rows
 }
 
 
 # The generated and observed data as aligned arrays, for the panels that need
 # per-row structure rather than the long table -- the derivatives especially,
 # where a row has to be differenced against the right neighbouring row.
-.ctPostPredArrays <- function(fit, nsamples = NA, datarows = 'all'){
-  if(is.null(fit$generated)){
-    fit <- if(is.na(nsamples)) ctGenerateFromFit(fit) else
-      ctGenerateFromFit(fit, nsamples = nsamples)
-  }
+.ctPostPredArrays <- function(fit, nsamples = NA, datarows = 'all', groups = NULL){
+  fit <- .ctPostPredGenerated(fit, nsamples)
   Ygen <- fit$generated$Y
-  if(!is.na(nsamples) && dim(Ygen)[1] > nsamples){
-    Ygen <- Ygen[sort(sample.int(dim(Ygen)[1], nsamples)), , , drop = FALSE]
-  }
   Yobs <- .ctFitObservedY(fit)
   time <- .ctFitRowTime(fit)
   subject <- .ctFitRowSubject(fit)
@@ -302,13 +531,24 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
   # Subset ONCE. The old ctPostPredict() subset Ygen and Ydat and then indexed
   # the results by datarows a second time, so any actual subset threw
   # 'subscript out of bounds' -- the argument had never worked.
+  # The groups are taken on every row first and subset after, so a term that
+  # reads the whole dataset (a median, say) reads all of it.
+  S <- dim(Ygen)[1]
+  if(is.null(groups)) groups <- list(labels = 'All', obs = rep(1L, nrows),
+    gen = NULL, cell = rep('All', nrows), cellterms = character(0))
   list(
     Ygen = Ygen[, datarows, , drop = FALSE],
     Yobs = Yobs[datarows, , drop = FALSE],
     time = time[datarows],
     subject = subject[datarows],
     varnames = colnames(Yobs),
-    ndraws = dim(Ygen)[1]
+    ndraws = S,
+    labels = groups$labels,
+    obsGroup = groups$obs[datarows],
+    genGroup = if(is.null(groups$gen)) matrix(groups$obs[datarows], S,
+      length(datarows), byrow = TRUE) else groups$gen[, datarows, drop = FALSE],
+    cell = groups$cell[datarows],
+    cellterms = groups$cellterms
   )
 }
 
@@ -612,9 +852,158 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
   }
 
   mid <- (arr$time[j] + arr$time[j + lag]) / 2
+  # A pair is in the group of its later row, in each dataset, as ctFitCheckCov
+  # places a pair.
   list(obsx = obsx, obsy = obsy,
     modx = as.vector(modx), mody = as.vector(mody),
-    midtime = mid, modmidtime = rep(mid, each = S))
+    midtime = mid, modmidtime = rep(mid, each = S),
+    obsg = arr$obsGroup[j + lag],
+    modg = as.vector(arr$genGroup[, j + lag, drop = FALSE]))
+}
+
+
+# The QuantileProbability panel for one variable: quantiles of its values in
+# each group of rows, observed against the same quantiles of each generated
+# dataset, on the observed rows. Where the groups split rows by their own
+# values -- a term of `by` reads a manifest variable (`reads`), or the
+# variable is a choice and response time, which is split by the boundary its
+# value reached unless `by` already reads it -- each group sits at its share
+# of the rows of its cell, the rows that agree with it on the terms that read
+# no manifest variable. With accuracy coding and the condition as the cell,
+# that is the quantile probability plot. Otherwise the groups are places on a
+# discrete axis. A choice and response time shows the response time.
+.ctPostPredQuantiles <- function(arr, v, wiener = FALSE, reads = NULL,
+  interval = .95, probs = c(.1, .3, .5, .7, .9)){
+  if(1 == 99) Group <- cell <- value <- share <- n <- q <- prob <- QLo <- NULL
+  if(1 == 99) QMid <- QHi <- Share <- ShareLo <- ShareMid <- ShareHi <- NULL
+  if(1 == 99) Observed <- x <- y <- label <- ly <- lvjust <- xmin <- xmax <- ymin <- ymax <- NULL
+
+  S <- arr$ndraws
+  N <- nrow(arr$Yobs)
+  y <- arr$Yobs[, v]
+  gen <- matrix(arr$Ygen[, , which(arr$varnames == v)], nrow = S)
+  seen <- is.finite(y)
+  if(!any(seen)) return(NULL)
+  og <- arr$obsGroup
+  mg <- arr$genGroup
+  labels <- arr$labels
+  split <- length(reads) > 0L
+  if(wiener && !v %in% reads){
+    side <- c('lower', 'upper')
+    og <- (og - 1L) * 2L + (y > 0) + 1L
+    mg <- (mg - 1L) * 2L + (gen > 0) + 1L
+    labels <- if(identical(labels, 'All')) side else
+      paste0(rep(labels, each = 2L), ', ', rep(side, length(labels)))
+    split <- TRUE
+  }
+  if(wiener){
+    y <- abs(y)
+    gen <- abs(gen)
+  }
+
+  ok <- seen & !is.na(og)
+  if(!any(ok)) return(NULL)
+  od <- data.table(Group = og[ok], cell = arr$cell[ok], value = y[ok])
+  gm <- matrix(seen, S, N, byrow = TRUE) & !is.na(mg)
+  gd <- data.table(sample = rep(seq_len(S), N)[gm], Group = mg[gm],
+    cell = rep(arr$cell, each = S)[gm], value = gen[gm])
+
+  # Shares within each cell. A group a dataset has no row of has a share of 0
+  # there, not none.
+  oshare <- od[, .(n = .N), by = .(Group, cell)][, Share := n / sum(n), by = cell]
+  gcell <- unique(rbind(od[, .(Group, cell)], gd[, .(Group, cell)]))
+  gshare <- gd[, .(n = .N), by = .(sample, Group, cell)][
+    , share := n / sum(n), by = .(sample, cell)]
+  gshare <- gshare[CJ(sample = seq_len(S), Group = gcell$Group), on = .(sample, Group)]
+  gshare[is.na(share), share := 0]
+  qlo <- (1 - interval) / 2
+  sband <- gshare[, .(ShareLo = quantile(share, qlo, names = FALSE),
+    ShareMid = stats::median(share),
+    ShareHi = quantile(share, 1 - qlo, names = FALSE)), by = Group]
+
+  oq <- od[, .(prob = probs, Observed = quantile(value, probs, names = FALSE)),
+    by = Group]
+  gq <- gd[, .(prob = probs, q = quantile(value, probs, names = FALSE)),
+    by = .(sample, Group)]
+  qband <- gq[, .(QLo = quantile(q, qlo, names = FALSE), QMid = stats::median(q),
+    QHi = quantile(q, 1 - qlo, names = FALSE)), by = .(Group, prob)]
+
+  tab <- merge(oq, qband, by = c('Group', 'prob'), all = TRUE)
+  tab <- merge(tab, oshare[, .(Group, n, Share)], by = 'Group', all.x = TRUE)
+  tab <- merge(tab, sband, by = 'Group', all.x = TRUE)
+  tab[is.na(n), n := 0L]
+  tab[, variable := v]
+  tab[, Group := factor(labels[Group], levels = labels)]
+  setorder(tab, Group, prob)
+  tab <- tab[, c('variable', 'Group', 'prob', 'Observed', 'QLo', 'QMid', 'QHi', 'n',
+    'Share', 'ShareLo', 'ShareMid', 'ShareHi'), with = FALSE]
+
+  ylab <- if(wiener) paste0('Response time (', v, ')') else v
+  cellterms <- arr$cellterms
+  qnote <- paste0('Quantiles ', paste(sub('^0', '', probs), collapse = ', '),
+    ' of each group of rows, n rows in brackets',
+    if(split) paste0('.\nx: the group\'s share of ', if(length(cellterms))
+      paste0('the rows with the same ', paste(cellterms, collapse = ' and ')) else
+      'all rows'), '.')
+  base <- theme_bw() + theme(legend.position = 'bottom',
+    plot.subtitle = element_text(size = rel(.8), colour = 'grey30'))
+  pc <- paste0(round(interval * 100, 1), '%')
+  cols <- scale_colour_manual(name = '', values = .ctPostPredCols,
+    breaks = c('Observed', 'Model'), labels = c('Observed',
+      paste0('Model quantile, central ', pc)))
+  glab <- tab[, .(label = paste0(Group[1], ' (', n[1], ')')), by = Group]
+
+  if(split){
+    # Lines join each quantile's model median across groups, in order of
+    # share, as a quantile probability plot draws them. The model's shares are
+    # a shaded column behind each group.
+    col <- tab[, .(xmin = ShareLo[1], xmax = ShareHi[1],
+      x = if(is.na(Share[1])) ShareMid[1] else Share[1],
+      ymin = min(c(QLo, Observed), na.rm = TRUE),
+      ymax = max(c(QHi, Observed), na.rm = TRUE)), by = Group]
+    col <- merge(col[is.finite(ymin) & is.finite(ymax)], glab, by = 'Group')
+    # Labels go below the columns, in as many rows as keep them apart. A
+    # label's width in shares is a guess for a panel about six inches wide.
+    setorder(col, x)
+    half <- nchar(col$label) * .0045 + .005
+    ends <- numeric(0)
+    rows <- integer(nrow(col))
+    for(i in seq_len(nrow(col))){
+      r <- which(ends < col$x[i] - half[i])[1]
+      if(is.na(r)) r <- length(ends) + 1L
+      ends[r] <- col$x[i] + half[i]
+      rows[i] <- r
+    }
+    col[, `:=`(ly = min(ymin), lvjust = 1.5 + 1.25 * (rows - 1L))]
+    ggplot(tab) +
+      geom_rect(data = col, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax,
+        fill = 'Model'), alpha = .12) +
+      geom_line(aes(x = ShareMid, y = QMid, group = prob, colour = 'Model'),
+        linewidth = .35, alpha = .6) +
+      geom_linerange(aes(x = ShareMid, ymin = QLo, ymax = QHi, colour = 'Model'),
+        linewidth = .7) +
+      geom_point(aes(x = Share, y = Observed, colour = 'Observed'), shape = 4,
+        size = 2.4, stroke = 1) +
+      geom_text(data = col, aes(x = x, y = ly, label = label, vjust = lvjust),
+        size = 2.6, colour = 'grey30') +
+      cols +
+      scale_fill_manual(name = '', values = .ctPostPredCols['Model'],
+        labels = paste0('Model share, central ', pc)) +
+      coord_cartesian(xlim = c(0, 1)) +
+      scale_y_continuous(expand = expansion(mult = c(.06 + .055 * max(rows), .05))) +
+      labs(x = 'Share of rows', y = ylab, title = v, subtitle = qnote) + base
+  } else {
+    dodge <- position_dodge(width = .5)
+    ggplot(tab, aes(x = Group, group = prob)) +
+      geom_linerange(aes(ymin = QLo, ymax = QHi, colour = 'Model'),
+        position = dodge, linewidth = .7) +
+      geom_point(aes(y = Observed, colour = 'Observed'), position = dodge,
+        shape = 4, size = 2.4, stroke = 1) +
+      cols +
+      scale_x_discrete(labels = stats::setNames(glab$label, as.character(glab$Group))) +
+      labs(x = if(identical(labels, 'All')) NULL else 'Group', y = ylab, title = v,
+        subtitle = qnote) + base
+  }
 }
 
 
@@ -651,6 +1040,18 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 #' correlations, which are usually easier to read; FALSE shows covariances.
 #' @param notes Logical. If TRUE (the default), each panel carries a caption saying what it
 #' shows and what a departure from its reference line means. Set FALSE for bare plots.
+#' @param by Groups of rows to draw each panel for. Either a character vector of column
+#' names, or a one-sided formula such as \code{~ condition + I(rt > 0)}. Each combination of the
+#' values of the columns or formula terms is a group. Columns can be the id, time,
+#' manifest variables and predictors of the fitted data, and the columns of \code{bydata}.
+#' A term that reads a manifest variable is evaluated on each generated dataset as well as
+#' on the observed data, so a generated row is in the group its own generated value puts
+#' it in. Such a term can take at most 20 values. NULL, the default, draws each panel
+#' once for all rows.
+#' @param bydata Data frame with further columns for \code{by}, such as a condition the
+#' model does not use. It must contain the id and time columns, and its rows are matched
+#' to the fitted data by them. The fitted data's own columns are used where both have a
+#' column, so the data the model was fitted to can be passed whole.
 #' @param plot Logical. If TRUE, prints the panels and returns them invisibly. If FALSE (the
 #' default) returns the list without printing.
 #' @param wait Logical. If TRUE and \code{plot=TRUE}, waits for a keypress between panels.
@@ -659,8 +1060,9 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 #' Two families of panel are produced.
 #'
 #' \strong{structure} panels check whether the model reproduces the shape of
-#' the data: \code{Density} (marginal distributions), \code{MeanTrajectory}
-#' (the mean over subjects against time), \code{ValueByTime} and
+#' the data: \code{Density} (marginal distributions),
+#' \code{QuantileProbability} (quantiles of each group's values),
+#' \code{MeanTrajectory} (the mean over subjects against time), \code{ValueByTime} and
 #' \code{ValueByOccasion} (the model's predictive intervals for each variable
 #' at each time and occasion number, with the observed data as points and their
 #' smoothed mean and central 95\% as lines),
@@ -670,6 +1072,25 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 #' plane. A linear model implies a straight band with a constant slope there,
 #' so curvature in the observed points relative to the model shading suggests
 #' nonlinear dynamics.
+#'
+#' \code{QuantileProbability} shows the .1, .3, .5, .7 and .9 quantiles of each
+#' variable's values in each group of rows, against the central interval of
+#' the same quantiles over the generated datasets. Without \code{by} there is
+#' one group. When \code{by} splits the rows by their values, the x axis is
+#' each group's share of the rows that have the same values of the other
+#' terms. For a choice and response time variable (\code{manifesttype = 5}) the
+#' panel shows the response time, with the rows also split by the boundary
+#' reached. With accuracy coding and \code{by} naming the condition, this is the
+#' quantile probability plot of a drift diffusion model.
+#'
+#' With \code{by}, each panel is drawn for each group, in facets or as separate
+#' plots whose names end in the group. A row's group can depend on its observed
+#' value, and then each generated dataset is grouped by its own values. The
+#' calibration panels then compare an observation with the generated values of
+#' its row in the datasets where that row is in the same group. In the
+#' rate of change panels a pair of observations is in the group of the later
+#' one. \code{LaggedCovariance} applies only the terms that do not read a
+#' manifest variable.
 #'
 #' \code{ValueByTime} shows where the model expects individual observations,
 #' so its band is as wide as the data. \code{MeanTrajectory} shows where it
@@ -721,11 +1142,17 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA){
 #' \donttest{
 #' plots <- ctPostPredPlots(ctstantestfit)
 #' print(plots$PIT)
+#'
+#' # Panels for rows with and without the time dependent predictor, and with Y1
+#' # above and below 5 within each.
+#' plots <- ctPostPredPlots(ctstantestfit, panels = c('Density', 'QuantileProbability'),
+#'   by = ~ TD1 + I(Y1 > 5))
+#' print(plots$QuantileProbability_Y1)
 #' }
 ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
   nsamples = NA, datarows = 'all', diffsize = 1, interval = .95,
   resolution = 100, jitter = 0, residuals = FALSE, timebins = 10,
-  lags = 0:5, lagcor = TRUE, notes = TRUE,
+  lags = 0:5, lagcor = TRUE, notes = TRUE, by = NULL, bydata = NULL,
   plot = FALSE, wait = FALSE){
 
   if(!inherits(fit, c('ctStanFit','ctJuliaFit'))) stop('Not a ctsem fit object', call.=FALSE)
@@ -741,12 +1168,22 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
     mid <- obsF <- gensub <- obssub <- NULL
     variable <- row <- id <- nout <- Nobs <- se <- NULL
     MeanLo <- MeanMid <- MeanHi <- ObsLo <- ObsHi <- TimeMid <- NULL
-    Observed <- m <- rowbin <- x <- NULL
+    Observed <- m <- rowbin <- x <- Group <- obsGroup <- Panel <- NULL
   }
 
-  dat <- ctPostPredData(fit, residuals = residuals, nsamples = nsamples)
+  # One set of generated datasets for every panel. Each part used to generate
+  # its own where the fit carried none, so the panels compared different draws.
+  fit <- .ctPostPredGenerated(fit, nsamples)
+  groups <- if(!is.null(by)) .ctPostPredBy(fit, by, bydata, parent.frame())
+  grouped <- !is.null(groups)
+  dat <- .ctPostPredTable(fit, residuals, groups)
+  if(!grouped) dat[, `:=`(Group = factor('All'), obsGroup = factor('All'))]
   if(!identical(datarows[1], 'all')) dat <- dat[row %in% as.integer(datarows)]
   ndraws <- length(unique(dat$sample))
+
+  # Every facetted panel is split by group when there are groups.
+  facet <- function(scales) if(grouped) facet_wrap(vars(variable, Group),
+    scales = scales) else facet_wrap(vars(variable), scales = scales)
 
   # Manifest variables first, residuals next, LogLik last, so every facetted
   # panel orders its strips the same way and LogLik does not land in the middle.
@@ -769,19 +1206,26 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
   # `sum(obsValue > value)/.N` counted only strict exceedances, which is biased
   # downward whenever values tie (rounded, ordinal or binary data), and divided
   # by the group size including comparisons that were NA.
+  # With groups that read the data, a row's predictive is its generated values
+  # in the datasets where it fell in the group it fell in observed: the
+  # predictive given the group, which the observed value is a draw from.
   qlo <- (1 - interval) / 2
   dat[, c('PIT','med','lo','hi') := {
     o <- obsValue[1L]
-    v <- value[is.finite(value)]
+    keep <- is.finite(value)
+    if(grouped && !is.na(obsGroup[1L])) keep <- keep & Group %in% obsGroup[1L]
+    v <- value[keep]
     if(!length(v)) list(NA_real_, NA_real_, NA_real_, NA_real_) else
       list(if(is.finite(o)) (sum(v < o) + .5 * sum(v == o)) / length(v) else NA_real_,
         median(v), quantile(v, qlo, names = FALSE), quantile(v, 1 - qlo, names = FALSE))
   }, by = .(variable, row)]
 
-  # One row per observation, which is the unit every calibration panel works in.
-  obs <- unique(dat[, .(variable, row, id, Time, TimeInterval, obsValue, PIT, med, lo, hi)])
+  # One row per observation, which is the unit every calibration panel works
+  # in, in its observed group.
+  obs <- unique(dat[, .(variable, row, id, Time, TimeInterval, obsValue, PIT, med,
+    lo, hi, Group = obsGroup)])[!is.na(Group)]
   obs[, Outside := is.finite(obsValue) & (obsValue > hi | obsValue < lo)]
-  obs[, Rank := rank(med, ties.method = 'first'), by = variable]
+  obs[, Rank := rank(med, ties.method = 'first'), by = .(variable, Group)]
 
   # Which variables have a predictive wide enough to make a shared axis
   # useless, and by how much -- see R/ctPlotView.R. Computed once over the
@@ -800,8 +1244,8 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
 
   if('Density' %in% panels){
     dd <- rbind(
-      dat[, .(value = value, variable, DataType = 'Model')],
-      obs[, .(value = obsValue, variable, DataType = 'Observed')])
+      dat[!is.na(Group), .(value = value, variable, Group, DataType = 'Model')],
+      obs[, .(value = obsValue, variable, Group, DataType = 'Observed')])
     # Filtered rather than clamped: a density has to be estimated on the values
     # it is drawn over, and clamping the tail onto the boundary would put a
     # spike there that the model does not have.
@@ -810,10 +1254,27 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
       geom_density(alpha = .25, linewidth = .8) +
       scale_colour_manual(name = '', values = .ctPostPredCols) +
       scale_fill_manual(name = '', values = .ctPostPredCols) +
-      facet_wrap(vars(variable), scales = 'free') +
+      facet('free') +
       theme_bw() + labs(x = 'Value', y = 'Density') +
       theme(legend.position = 'bottom')
     gglist$Density <- cap(g, 'Density', .ctPlotViewNote(views))
+  }
+
+  if(any(c('QuantileProbability', 'ValueByTime', 'ValueByOccasion', 'ChangeByValue',
+    'ChangeByTime') %in% panels)){
+    arr <- .ctPostPredArrays(fit, datarows = datarows, groups = groups)
+  }
+
+  if('QuantileProbability' %in% panels){
+    ctm <- .ctFitModelObject(fit)
+    types <- rep_len(if(is.null(ctm$manifesttype)) 0L else ctm$manifesttype,
+      length(mans))
+    for(v in intersect(arr$varnames, lev)){
+      g <- .ctPostPredQuantiles(arr, v, wiener = types[match(v, mans)] == 5,
+        reads = if(grouped) groups$reads, interval = interval)
+      if(!is.null(g)) gglist[[paste0('QuantileProbability_', v)]] <-
+          cap(g, 'QuantileProbability')
+    }
   }
 
   if('MeanTrajectory' %in% panels){
@@ -856,32 +1317,35 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
       # dataset. One value per draw, so the spread over draws is the model's
       # own predictive distribution for this statistic -- the same argument
       # SubjectLogLik makes for comparing against replicates.
-      bmean <- tj[, .(m = mean(value)), by = .(variable, Bin, sample)][
+      # With groups, the bins are the same for every group, and a dataset's bin
+      # mean is over the rows in the group in that dataset.
+      bmean <- tj[!is.na(Group), .(m = mean(value)), by = .(variable, Group, Bin, sample)][
         , .(MeanLo = quantile(m, qlo, names = FALSE),
             MeanMid = median(m),
-            MeanHi = quantile(m, 1 - qlo, names = FALSE)), by = .(variable, Bin)]
+            MeanHi = quantile(m, 1 - qlo, names = FALSE)), by = .(variable, Group, Bin)]
 
       # Spread of individual generated observations in the bin, pooled over
       # draws: the data variation, for scale.
-      bobs <- tj[, .(ObsLo = quantile(value, qlo, names = FALSE),
-        ObsHi = quantile(value, 1 - qlo, names = FALSE)), by = .(variable, Bin)]
+      bobs <- tj[!is.na(Group), .(ObsLo = quantile(value, qlo, names = FALSE),
+        ObsHi = quantile(value, 1 - qlo, names = FALSE)), by = .(variable, Group, Bin)]
 
       # One row per observation before averaging. dat holds each observed value
       # once per draw, so the repetition leaves the mean alone but would make n
       # a multiple of the real observation count -- and n is reported, in the
       # subtitle and to anyone reading the returned data.
-      bemp <- unique(tj[, .(variable, row, Bin, Time, obsValue)])[
+      bemp <- unique(tj[!is.na(obsGroup), .(variable, row, Bin, Time, obsValue,
+        Group = obsGroup)])[
         , .(Observed = mean(obsValue), TimeMid = mean(Time), n = .N),
-        by = .(variable, Bin)]
+        by = .(variable, Group, Bin)]
 
-      tjs <- merge(merge(bemp, bmean, by = c('variable','Bin')), bobs,
-        by = c('variable','Bin'))
+      tjs <- merge(merge(bemp, bmean, by = c('variable', 'Group', 'Bin')), bobs,
+        by = c('variable', 'Group', 'Bin'))
       # Clamped rather than filtered: every bin keeps its point, and a band
       # running past the axis is drawn running past it. Dropping a bin would
       # take its observed mean with it, which is the one thing the panel is for.
       tjs <- .ctPlotViewClamp(tjs, views,
         c('MeanLo','MeanMid','MeanHi','ObsLo','ObsHi'))
-      setorder(tjs, variable, TimeMid)
+      setorder(tjs, variable, Group, TimeMid)
       g <- ggplot(tjs, aes(x = TimeMid)) +
         geom_ribbon(aes(ymin = ObsLo, ymax = ObsHi,
           fill = 'Model, individual observations'), alpha = .5) +
@@ -897,7 +1361,7 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         scale_colour_manual(name = '', values = c(
           'Model mean' = .ctPostPredCols[['Model']],
           'Observed mean' = .ctPostPredCols[['Observed']])) +
-        facet_wrap(vars(variable), scales = 'free_y') +
+        facet('free_y') +
         theme_bw() +
         labs(x = 'Time (mean within bin)', y = 'Mean over subjects',
           subtitle = paste0(tbins, ' equal-count bins of time, ',
@@ -909,10 +1373,14 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
   }
 
   if(any(c('ValueByTime','ValueByOccasion','ChangeByValue','ChangeByTime') %in% panels)){
-    arr <- .ctPostPredArrays(fit, nsamples = nsamples, datarows = datarows)
     S <- dim(arr$Ygen)[1]
     occ <- stats::ave(seq_along(arr$subject), arr$subject, FUN = seq_along)
     dvars <- intersect(arr$varnames, lev)
+    # One plot per variable and group, the group's name in the title and the
+    # list name.
+    gname <- function(gi) if(grouped) paste0('_', arr$labels[gi]) else ''
+    gtitle <- function(t, gi) if(grouped) paste0(t, ', ', arr$labels[gi]) else t
+    genlab <- as.vector(arr$genGroup)
 
     for(v in dvars){
       gen <- arr$Ygen[, , which(arr$varnames == v)]
@@ -921,18 +1389,24 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
       # The model's values on the observed rows only, as MeanTrajectory takes
       # them: generated values exist for every row, the missing ones too.
       seen <- rep(is.finite(arr$Yobs[, v]), each = S)
-      if('ValueByTime' %in% panels){
-        g <- .ctPostPredBand(arr$time, arr$Yobs[, v],
-          rep(arr$time, each = S)[seen], as.vector(gen)[seen],
-          xlab = 'Time', ylab = v, title = v, resolution = resolution)
-        if(!is.null(g)) gglist[[paste0('ValueByTime_', v)]] <- cap(g, 'ValueByTime')
-      }
-      if('ValueByOccasion' %in% panels){
-        g <- .ctPostPredBand(occ, arr$Yobs[, v],
-          rep(occ, each = S)[seen], as.vector(gen)[seen],
-          xlab = 'Occasion within subject', ylab = v, title = v,
-          resolution = resolution)
-        if(!is.null(g)) gglist[[paste0('ValueByOccasion_', v)]] <- cap(g, 'ValueByOccasion')
+      for(gi in seq_along(arr$labels)){
+        og <- arr$obsGroup %in% gi
+        mg <- seen & genlab %in% gi
+        if('ValueByTime' %in% panels){
+          g <- .ctPostPredBand(arr$time[og], arr$Yobs[og, v],
+            rep(arr$time, each = S)[mg], as.vector(gen)[mg],
+            xlab = 'Time', ylab = v, title = gtitle(v, gi), resolution = resolution)
+          if(!is.null(g)) gglist[[paste0('ValueByTime_', v, gname(gi))]] <-
+              cap(g, 'ValueByTime')
+        }
+        if('ValueByOccasion' %in% panels){
+          g <- .ctPostPredBand(occ[og], arr$Yobs[og, v],
+            rep(occ, each = S)[mg], as.vector(gen)[mg],
+            xlab = 'Occasion within subject', ylab = v, title = gtitle(v, gi),
+            resolution = resolution)
+          if(!is.null(g)) gglist[[paste0('ValueByOccasion_', v, gname(gi))]] <-
+              cap(g, 'ValueByOccasion')
+        }
       }
 
       for(k in diffsize){
@@ -940,17 +1414,25 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         d <- .ctPostPredDiff(arr, v, k, jitter = jitter)
         if(is.null(d)) next
         sfx <- if(length(diffsize) > 1) paste0('_lag', k) else ''
-        if('ChangeByValue' %in% panels){
-          g <- .ctPostPredDensity2d(d$obsx, d$obsy, d$modx, d$mody,
-            xlab = v, ylab = paste0('d(', v, ')/dt'),
-            title = paste0(v, ', lag ', k), resolution = resolution)
-          if(!is.null(g)) gglist[[paste0('ChangeByValue_', v, sfx)]] <- cap(g, 'ChangeByValue')
-        }
-        if('ChangeByTime' %in% panels){
-          g <- .ctPostPredDensity2d(d$midtime, d$obsy, d$modmidtime, d$mody,
-            xlab = 'Time (interval midpoint)', ylab = paste0('d(', v, ')/dt'),
-            title = paste0(v, ', lag ', k), resolution = resolution, trimx = c(0, 1))
-          if(!is.null(g)) gglist[[paste0('ChangeByTime_', v, sfx)]] <- cap(g, 'ChangeByTime')
+        for(gi in seq_along(arr$labels)){
+          oi <- d$obsg %in% gi
+          mi <- d$modg %in% gi
+          if('ChangeByValue' %in% panels){
+            g <- .ctPostPredDensity2d(d$obsx[oi], d$obsy[oi], d$modx[mi], d$mody[mi],
+              xlab = v, ylab = paste0('d(', v, ')/dt'),
+              title = gtitle(paste0(v, ', lag ', k), gi), resolution = resolution)
+            if(!is.null(g)) gglist[[paste0('ChangeByValue_', v, sfx, gname(gi))]] <-
+                cap(g, 'ChangeByValue')
+          }
+          if('ChangeByTime' %in% panels){
+            g <- .ctPostPredDensity2d(d$midtime[oi], d$obsy[oi], d$modmidtime[mi],
+              d$mody[mi], xlab = 'Time (interval midpoint)',
+              ylab = paste0('d(', v, ')/dt'),
+              title = gtitle(paste0(v, ', lag ', k), gi), resolution = resolution,
+              trimx = c(0, 1))
+            if(!is.null(g)) gglist[[paste0('ChangeByTime_', v, sfx, gname(gi))]] <-
+                cap(g, 'ChangeByTime')
+          }
         }
       }
     }
@@ -962,16 +1444,30 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
     # panels above, so they go into gglist under the same suffixed naming.
     # Only manifest variables: the lagged covariance is defined against the
     # observed data, and LogLik and the residual pseudo-variables are neither.
+    # Groups go to ctFitCheckCov()'s split, which takes the observed data's
+    # split for every generated dataset, so only the terms that read no
+    # manifest variable (the cells) are applied.
     lagvars <- intersect(mans, lev)
     if(length(lagvars)){
+      split <- grouped && length(unique(stats::na.omit(groups$cell))) > 1L
+      splitdata <- NULL
+      if(split){
+        ctm <- .ctFitModelObject(fit)
+        long <- .ctFitLongData(fit)
+        splitdata <- data.frame(long[[ctm$subjectIDname]], long[[ctm$timeName]],
+          groups$cell)
+        names(splitdata) <- c(ctm$subjectIDname, ctm$timeName, '.ctgroup')
+      }
       cc <- ctFitCheckCov(fit, cor = lagcor, plot = FALSE, lags = lags,
-        variables = lagvars,
-        nsamples = if(is.na(nsamples)) NULL else nsamples)
+        variables = lagvars, splitby = if(split) '.ctgroup',
+        splitdata = splitdata, split = if(split) 'factor')
       ccg <- ctFitCovCheckPlot(cc, maxlag = max(lags), vars = lagvars,
         cor = lagcor)
       for(nm in names(ccg)){
-        gglist[[paste0('LaggedCovariance_', nm)]] <- cap(ccg[[nm]],
-          'LaggedCovariance')
+        g <- ccg[[nm]]
+        if(split) g <- g + guides(colour = guide_legend(title = 'Group', order = 1))
+        gglist[[paste0('LaggedCovariance_', nm)]] <- cap(g, 'LaggedCovariance',
+          if(grouped && groups$outcome) .ctPostPredByCovNote)
       }
     }
   }
@@ -995,7 +1491,7 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         'Model median' = .ctPostPredCols[['Model']],
         'Observed' = .ctPostPredCols[['Observed']],
         'Observed, outside interval' = '#D95F02')) +
-      facet_wrap(vars(variable), scales = 'free') +
+      facet('free') +
       theme_bw() +
       labs(x = 'Observations, ordered by predicted median', y = 'Value') +
       theme(legend.position = 'bottom')
@@ -1006,8 +1502,9 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
   if('IntervalCoverage' %in% panels){
     cv <- obs[is.finite(obsValue) & is.finite(med)]
     if(nrow(cv)){
-      cv[, Bin := .ctPostPredBin(med, 10), by = variable]
-      cs <- cv[, .(Mid = mean(med), n = .N, nout = sum(Outside)), by = .(variable, Bin)]
+      cv[, Bin := .ctPostPredBin(med, 10), by = .(variable, Group)]
+      cs <- cv[, .(Mid = mean(med), n = .N, nout = sum(Outside)),
+        by = .(variable, Group, Bin)]
       ci <- .ctPostPredBinomCI(cs$nout, cs$n)
       cs[, Rate := nout / n][, RateLo := ci[[1]]][, RateHi := ci[[2]]]
       g <- ggplot(cs, aes(x = Mid)) +
@@ -1015,7 +1512,7 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         geom_linerange(aes(ymin = RateLo, ymax = RateHi), colour = .ctPostPredCols[['Model']]) +
         geom_point(aes(y = Rate), colour = .ctPostPredCols[['Model']], size = 1.8) +
         scale_linetype_manual(name = '', values = c('Nominal rate' = 'dashed')) +
-        facet_wrap(vars(variable), scales = 'free_x') +
+        facet('free_x') +
         coord_cartesian(ylim = c(0, 1)) +
         theme_bw() +
         labs(x = 'Predicted median (bin mean)',
@@ -1033,11 +1530,12 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
     p <- obs[is.finite(PIT)]
     if(nrow(p)){
       p[, Bin := pmin(floor(PIT * nb) + 1L, nb)]
-      ps <- p[, .(Count = .N), by = .(variable, Bin)]
-      ps <- ps[CJ(variable = unique(p$variable), Bin = seq_len(nb), unique = TRUE),
-        on = .(variable, Bin)]
+      ps <- p[, .(Count = .N), by = .(variable, Group, Bin)]
+      ps <- ps[unique(p[, .(variable, Group)])[, .(Bin = seq_len(nb)),
+        by = .(variable, Group)], on = .(variable, Group, Bin)]
       ps[is.na(Count), Count := 0L]
-      ps <- merge(ps, p[, .(Nobs = .N), by = variable], by = 'variable')
+      ps <- merge(ps, p[, .(Nobs = .N), by = .(variable, Group)],
+        by = c('variable', 'Group'))
       ps[, Expected := Nobs / nb]
       ps[, BandLo := qbinom(.025, Nobs, 1 / nb)]
       ps[, BandHi := qbinom(.975, Nobs, 1 / nb)]
@@ -1052,7 +1550,7 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         geom_line(aes(y = BandLo), colour = 'grey25', linewidth = .4) +
         geom_line(aes(y = BandHi), colour = 'grey25', linewidth = .4) +
         geom_line(aes(y = Expected), colour = 'grey10', linetype = 'dashed') +
-        facet_wrap(vars(variable), scales = 'free_y') +
+        facet('free_y') +
         theme_bw() +
         labs(x = 'PIT: fraction of generated values below the observed one',
           y = 'Observations') +
@@ -1064,9 +1562,9 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
   if('CalibrationByInterval' %in% panels){
     di <- obs[is.finite(PIT) & is.finite(TimeInterval) & TimeInterval > 0]
     if(nrow(di)){
-      di[, Bin := .ctPostPredBin(TimeInterval, 10), by = variable]
+      di[, Bin := .ctPostPredBin(TimeInterval, 10), by = .(variable, Group)]
       ds <- di[, .(Mid = mean(TimeInterval), SubjMean = mean(PIT),
-        se = sd(PIT) / sqrt(.N)), by = .(variable, Bin)]
+        se = sd(PIT) / sqrt(.N)), by = .(variable, Group, Bin)]
       ds[!is.finite(se), se := 0]
       g <- ggplot(ds, aes(x = Mid)) +
         geom_hline(aes(yintercept = .5, linetype = 'Correct (0.5)'), colour = 'grey20') +
@@ -1074,7 +1572,7 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
           colour = .ctPostPredCols[['Model']]) +
         geom_point(aes(y = SubjMean), colour = .ctPostPredCols[['Model']], size = 1.8) +
         scale_linetype_manual(name = '', values = c('Correct (0.5)' = 'dashed')) +
-        facet_wrap(vars(variable), scales = 'free_x') +
+        facet('free_x') +
         coord_cartesian(ylim = c(0, 1)) +
         theme_bw() +
         labs(x = 'Time interval since previous observation (bin mean)', y = 'Mean PIT') +
@@ -1084,9 +1582,10 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
   }
 
   if('CalibrationBySubject' %in% panels){
-    sb <- obs[is.finite(PIT), .(SubjMean = mean(PIT), n = .N), by = .(variable, id)]
+    sb <- obs[is.finite(PIT), .(SubjMean = mean(PIT), n = .N),
+      by = .(variable, Group, id)]
     if(nrow(sb)){
-      sb[, Rank := rank(SubjMean, ties.method = 'first'), by = variable]
+      sb[, Rank := rank(SubjMean, ties.method = 'first'), by = .(variable, Group)]
       # Under independence the mean of n uniforms has sd sqrt(1/(12n)). Within a
       # subject the PITs are not independent -- a random effect or a persistent
       # state makes them agree -- so this band is narrower than the truth. Drawn
@@ -1098,7 +1597,7 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         geom_hline(aes(yintercept = .5, linetype = 'Correct (0.5)'), colour = 'grey20') +
         geom_point(aes(y = SubjMean), colour = .ctPostPredCols[['Model']], size = 1.4) +
         scale_linetype_manual(name = '', values = c('Correct (0.5)' = 'dashed')) +
-        facet_wrap(vars(variable), scales = 'free_x') +
+        facet('free_x') +
         coord_cartesian(ylim = c(0, 1)) +
         theme_bw() +
         labs(x = 'Subjects, ordered by mean PIT', y = 'Mean PIT') +
@@ -1121,21 +1620,35 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
     ll <- dat[as.character(variable) == 'LogLik' & is.finite(obsValue) & is.finite(value)]
     # Both sides must total the same rows, or the totals are not comparable.
     ll <- ll[, if(all(is.finite(value)) && is.finite(obsValue[1L])) .SD, by = .(row)]
-    gensub <- ll[, .(ll = sum(value)), by = .(sample, id)]
-    obssub <- unique(ll[, .(row, id, obsValue)])[, .(ll = sum(obsValue)), by = id]
-    if(nrow(obssub) > 2 && nrow(gensub) > 0){
-      grid <- seq(min(c(gensub$ll, obssub$ll)), max(c(gensub$ll, obssub$ll)),
-        length.out = 200)
-      ecdfs <- vapply(split(gensub$ll, gensub$sample),
+    # With groups, a subject's total over its rows in the group, in each
+    # dataset its rows in that dataset's group.
+    gensub <- ll[!is.na(Group), .(ll = sum(value)), by = .(Group, sample, id)]
+    obssub <- unique(ll[!is.na(obsGroup), .(row, id, obsValue, Group = obsGroup)])[
+      , .(ll = sum(obsValue)), by = .(Group, id)]
+    lband <- function(gs, os){
+      grid <- seq(min(c(gs$ll, os$ll)), max(c(gs$ll, os$ll)), length.out = 200)
+      ecdfs <- vapply(split(gs$ll, gs$sample),
         function(v) vapply(grid, function(g0) mean(v <= g0), numeric(1)),
         numeric(length(grid)))
       if(is.null(dim(ecdfs))) ecdfs <- matrix(ecdfs, nrow = length(grid))
-      band <- data.table(
+      data.table(
         x = grid,
         lo = apply(ecdfs, 1, quantile, qlo, na.rm = TRUE),
         mid = apply(ecdfs, 1, median, na.rm = TRUE),
         hi = apply(ecdfs, 1, quantile, 1 - qlo, na.rm = TRUE),
-        obsF = vapply(grid, function(g0) mean(obssub$ll <= g0), numeric(1)))
+        obsF = vapply(grid, function(g0) mean(os$ll <= g0), numeric(1)))
+    }
+    gl <- intersect(levels(droplevels(obssub$Group)), levels(droplevels(gensub$Group)))
+    gl <- gl[vapply(gl, function(g0) sum(obssub$Group == g0) > 2, logical(1))]
+    if(length(gl)){
+      band <- rbindlist(lapply(gl, function(g0){
+        b <- lband(gensub[Group == g0], obssub[Group == g0])
+        b[, Group := factor(g0, levels = levels(obssub$Group))]
+        b[, Panel := paste0(g0, ': outside the band over ',
+          round(100 * mean(obsF < lo | obsF > hi), 1), '% of the range')]
+      }))
+      obssub <- merge(obssub[Group %in% gl], unique(band[, .(Group, Panel)]),
+        by = 'Group')
       outside <- round(100 * mean(band$obsF < band$lo | band$obsF > band$hi), 1)
       g <- ggplot(band, aes(x = x)) +
         geom_ribbon(aes(ymin = lo, ymax = hi, fill = 'Model replicates'), alpha = .3) +
@@ -1150,11 +1663,13 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
         coord_cartesian(ylim = c(0, 1)) +
         theme_bw() +
         labs(x = 'Total log likelihood per subject', y = 'Cumulative proportion of subjects',
-          subtitle = paste0(nrow(obssub), ' subjects, ', ndraws,
+          subtitle = if(grouped) paste0(ndraws, ' replicate datasets.') else
+            paste0(nrow(obssub), ' subjects, ', ndraws,
             ' replicate datasets. Observed curve outside the band over ',
             outside, '% of the range.')) +
         theme(legend.position = 'bottom',
           plot.subtitle = element_text(size = rel(.8), colour = 'grey30'))
+      if(grouped) g <- g + facet_wrap(vars(Panel), scales = 'free_x')
       gglist$SubjectLogLik <- cap(g, 'SubjectLogLik')
     }
   }

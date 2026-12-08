@@ -418,6 +418,9 @@ ctACFresiduals <- function(fit,...){
 #' @details This function uses the \code{\link{ctKalmanArray}} function to calculate the standardized residuals
 #' and then extracts and formats them as a data table. The standardized residuals represent the differences
 #' between the observed and predicted values, divided by the standard errors of the observations.
+#' A choice and response time item (\code{\link{ctModelDDM}}) has the residual of its choice in its own
+#' column and the residual of its response time given the choice in a column named with \code{_rt} added:
+#' the normal quantile of the predicted distribution function at the observed time.
 #'
 #' @seealso \code{\link{ctKalmanArray}}
 #'
@@ -438,6 +441,16 @@ ctResiduals <- function(fit){
     ids <- as.character(map$original)
     k$Subject <- factor(ids[match(as.integer(as.character(k$Subject)),
       as.integer(map$new))], levels = unique(ids))
+  }
+  # A choice-RT item's response time given its choice, which its own column
+  # (the choice against its probability) does not carry: the error
+  # ctFitAdequacy tests (.ctAdequacyErrors).
+  model <- .ctFitModelObject(fit)
+  wiener <- model$manifestNames[as.integer(model$manifesttype) %in% 5L]
+  if (length(wiener) && .ctFitIsJulia(fit)) {
+    err <- .ctAdequacyErrors(fit)
+    at <- match(paste(k$Subject, k$Time), paste(err$labels[err$unit], err$time))
+    for (v in paste0(wiener, '_rt')) data.table::set(k, j = v, value = err$E[at, v])
   }
   k
 }

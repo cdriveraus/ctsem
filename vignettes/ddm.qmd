@@ -101,6 +101,28 @@ auto effect `drift_auto` and a diffusion `drift_diffusion` on the scale of the
 time column. `sv = TRUE` adds trial to trial variability of the drift, and
 `bias = ~ 1` estimates the start point.
 
+## Quantiles by condition
+
+`ctPostPredPlots()` compares data generated from the fit with the observed
+data. Its `QuantileProbability` panel shows the .1, .3, .5, .7 and .9
+quantiles of the response times, separately for responses at the lower
+boundary (errors here) and the upper boundary (correct responses). Each
+column is placed at the proportion of responses it holds. With `by` naming
+the conditions, the proportions are taken within each condition:
+
+```{r qp, fig.height = 5}
+pp <- ctPostPredPlots(fit, panels = 'QuantileProbability', by = ~ hard + speed)
+pp$QuantileProbability_rt
+```
+
+The crosses are the observed quantiles and the vertical lines the 95%
+intervals of the same quantiles over the generated datasets. The shaded
+columns show the 95% interval of each proportion. Errors are on the left and
+correct responses on the right. The hard and speeded conditions sit nearer
+the middle because they have more errors. Observed quantiles outside their intervals
+show where the model does not fit. `by` takes any variables in the data, and
+the other panels of `ctPostPredPlots()` are drawn for each group too.
+
 # A drift diffusion model related to another process
 
 Here a person's alertness drifts over a ten minute session, and the drift of
