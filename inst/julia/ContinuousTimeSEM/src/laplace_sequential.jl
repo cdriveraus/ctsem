@@ -247,9 +247,19 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 # or two. The same values as from the origin where the
                 # posterior has one mode (5e-9 on the pilot-shaped probe), and
                 # the probes still choose among maxima where it has more.
-                d > 0 && _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1)
+                # The exact curvature the solve formed at the mode to end on
+                # (`final`; nothing where that was repaired) is the term's, as
+                # in the objective's evaluation, and the effects' posterior
+                # precision below: the same matrix at the same point, formed
+                # once a prefix where it was formed three times (a sixth of the
+                # pass on the choice-RT records).
+                given = d > 0 ?
+                    _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1).final :
+                    nothing
+                Mgiven = given === nothing ? nothing : _laplace_block_dense(given, blocks, d)
                 u = copy(laplace.modes[U])
-                term = _laplace_unit_term(laplace, U, theta, Ls, u, aws)
+                term = _laplace_unit_primal(laplace, U, theta, Ls, u, aws;
+                    given=given).term
                 out.llrow[offset + t] = term - prevterm
                 prevterm = term
                 if fold
@@ -261,8 +271,9 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                     dhat = modes.dhat[1]
                     foldcov = _laplace_sequential_inverse(modes.A[1])
                     # The term's own curvature: the deviations integrated out.
-                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
-                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                    Mj = d == 0 ? zeros(Float64, 0, 0) : Mgiven !== nothing ? Mgiven :
+                        _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                            theta, Ls, u), blocks, d)
                 elseif c.hybrid
                     modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
                     modes === nothing && continue
@@ -274,8 +285,9 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                             layout).diag[1] :
                         modes.A[1]
                 else
-                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
-                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                    Mj = d == 0 ? zeros(Float64, 0, 0) : Mgiven !== nothing ? Mgiven :
+                        _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                            theta, Ls, u), blocks, d)
                 end
                 Sigma = _laplace_sequential_inverse(Mj)
             end
