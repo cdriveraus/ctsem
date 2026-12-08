@@ -53,6 +53,7 @@ mutable struct CTSEMMixtureTrace
     # and log predictive probability under this draw (item_pit.jl).
     pitlower::Matrix{Float64}
     pitupper::Matrix{Float64}
+    pittime::Matrix{Float64}
     pitlogz::Matrix{Float64}
     pitwanted::Bool
     # scratch
@@ -74,7 +75,8 @@ function CTSEMMixtureTrace(n::Int, m::Int, nrows::Int, hybrid::CTSEMHybrid)
         zeros(nrows, n), zeros(nrows, n, n), zeros(nrows, n), zeros(nrows, n, n),
         zeros(nrows, m), zeros(nrows, m, m), zeros(nrows, m), zeros(nrows, m, m),
         zeros(nrows), zeros(nrows),
-        fill(NaN, nrows, m), fill(NaN, nrows, m), fill(NaN, nrows, m), false,
+        fill(NaN, nrows, m), fill(NaN, nrows, m), fill(NaN, nrows, m),
+        fill(NaN, nrows, m), false,
         zeros(0, 0), zeros(0, 0), Float64[], Float64[], Float64[],
         zeros(n, 0), zeros(m, 0), zeros(m, m), zeros(m), zeros(Int, m),
         zeros(max(n, m), 0))
@@ -98,7 +100,7 @@ end
 # and log predictive probability, as the update applies it.
 function _record_binary!(tr::CTSEMMixtureTrace, ws, pars, data, obs_col, rows, n)
     (tr.pitwanted && !isempty(rows)) || return nothing
-    return CTSEMPITRecord(tr.pitlower, tr.pitupper, tr.pitlogz, Int(obs_col),
+    return CTSEMPITRecord(tr.pitlower, tr.pitupper, tr.pittime, tr.pitlogz, Int(obs_col),
         collect(Int, rows), 0)
 end
 
@@ -322,7 +324,10 @@ heuristic). `ess` is each unit's smallest effective sample size over its rows;
 integrating every effect it has). Single-level fits. With non-Gaussian indicators, each one's predictive
 distribution function just below and at what was observed, in the filter's
 order (`pitlower`, `pitupper`), for the probability integral transforms the
-misfit tests use in place of their errors (item_pit.jl).
+misfit tests use in place of their errors (item_pit.jl), and a choice-RT item's
+probability of its boundary within its decision time (`pittime`), averaged
+over the draws as the bounds are, so that its ratio to their difference is the
+response time's distribution function given the choice under the mixture.
 
 For the Gaussian items, the mixture's own distribution function at what was
 observed (`_mixture_gauss_pit!`): `pitgauss`, each item given the row's other
@@ -357,6 +362,7 @@ function ctsem_laplace_sequential_mixture(laplace::CTSEMLaplaceObjective,
         llrow=fill(NaN, nrows), subject=zeros(Int, nrows),
         ess=fill(NaN, length(units.members)),
         pitlower=fill(NaN, nrows, m), pitupper=fill(NaN, nrows, m),
+        pittime=fill(NaN, nrows, m),
         pitgauss=fill(NaN, nrows, m), pitseq=fill(NaN, nrows, m))
     for (i, r) in enumerate(rows)
         out.subject[(first_row[i] + 1):(first_row[i] + r)] .= i
@@ -471,13 +477,14 @@ function _laplace_mixture_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
     cats = [j for j in 1:m if _ekf_is_categorical(types, j)]
     nc = length(cats)
     PL = nc > 0 ? fill(NaN, K, T, nc) : zeros(0, 0, 0)
-    PH = similar(PL); PZ = similar(PL)
+    PH = similar(PL); PZ = similar(PL); PJ = similar(PL)
     LL = fill(-Inf, K, T)
     ok = falses(K)
     tr.pitwanted = nc > 0
     for k in 1:K
         if nc > 0
             fill!(tr.pitlower, NaN); fill!(tr.pitupper, NaN); fill!(tr.pitlogz, NaN)
+            fill!(tr.pittime, NaN)
         end
         ok[k] = pass!(k)
         ok[k] || continue
@@ -488,6 +495,7 @@ function _laplace_mixture_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
                 PL[k, t, c] = tr.pitlower[t, j]
                 PH[k, t, c] = tr.pitupper[t, j]
                 PZ[k, t, c] = tr.pitlogz[t, j]
+                PJ[k, t, c] = tr.pittime[t, j]
             end
         end
     end
@@ -533,15 +541,17 @@ function _laplace_mixture_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
             for c in 1:nc
                 any(k -> ok[k] && isfinite(PL[k, t, c]), 1:K) || continue
                 a = _logsumexp(logw)
-                lo = 0.0; hi = 0.0
+                lo = 0.0; hi = 0.0; J = 0.0
                 for k in 1:K
                     isfinite(logw[k]) || continue
                     w = exp(logw[k] - a)
                     lo += w * PL[k, t, c]
                     hi += w * PH[k, t, c]
+                    J += w * PJ[k, t, c]
                 end
                 out.pitlower[offset + t, cats[c]] = lo
                 out.pitupper[offset + t, cats[c]] = hi
+                isnan(J) || (out.pittime[offset + t, cats[c]] = J)
                 for k in 1:K
                     logw[k] += isfinite(PZ[k, t, c]) ? PZ[k, t, c] : -Inf
                 end

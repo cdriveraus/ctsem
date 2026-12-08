@@ -227,6 +227,7 @@
     if (mixture && !is.null(result$pitlower)) {
       result$pitlower <- seq$pitlower
       result$pitupper <- seq$pitupper
+      result$pittime <- seq$pittime
     }
     if (isTRUE(compact)) {
       for (f in c("eta12", "etavar12", "y1", "ycov1")) result[[f]] <- seq[[f]]

@@ -97,6 +97,9 @@ mutable struct CTSEMKalmanTrace{T}
     pitwanted::Bool
     pitlower::Matrix{Float64}
     pitupper::Matrix{Float64}
+    # A choice-RT item's probability of the boundary it reached within the
+    # observed decision time (`_wiener_item_cdf`); NaN elsewhere.
+    pittime::Matrix{Float64}
     # Each non-Gaussian observation's linear predictor, its variance and its
     # extras (`thresholds`), before the response map, for every pass: the
     # sequential predictive adds the effects' uncertainty to that variance and
@@ -121,6 +124,7 @@ function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
         [T[] for _ in 1:nsubjects],
         zeros(T, nall), zeros(T, nmanifest, nmanifest), 0, 0,
         false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest),
+        fill(NaN, nrows, nmanifest),
         false, zeros(T, 0, 0, 0), zeros(T, 0, 0, 0),
         Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest))
 end
@@ -723,6 +727,7 @@ function _ctsem_kalman_compact(out)
     return (eta12=out.eta[1:2, :, :], etavar12=etavar, y1=out.y[1, :, :],
         ycov1=out.ycov[1, :, :, :], llrow=out.llrow, subject=out.subject,
         pitlower=out.pitlower, pitupper=out.pitupper,
+        pittime=hasproperty(out, :pittime) ? out.pittime : zeros(0, 0),
         pitgauss=hasproperty(out, :pitgauss) ? out.pitgauss : zeros(0, 0),
         pitseq=hasproperty(out, :pitseq) ? out.pitseq : zeros(0, 0),
         ess=hasproperty(out, :ess) ? out.ess : Float64[])
@@ -774,7 +779,7 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
 
     trace = CTSEMKalmanTrace(Float64, n, m, nrows, length(subjects), nall)
     wantedfields = fields isa AbstractString ? [fields] : collect(fields)
-    trace.pitwanted = any(f -> f in ("pitlower", "pitupper"), wantedfields)
+    trace.pitwanted = any(f -> f in ("pitlower", "pitupper", "pittime"), wantedfields)
     loglik = zeros(Float64, length(subjects))
 
     offset = 0
@@ -847,7 +852,8 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
     end
     result = (eta=trace.eta, etacov=trace.etacov, y=trace.y, ycov=trace.ycov,
         llrow=trace.llrow, subject=trace.subject, subject_loglik=loglik,
-        transition=transitions, pitlower=trace.pitlower, pitupper=trace.pitupper)
+        transition=transitions, pitlower=trace.pitlower, pitupper=trace.pitupper,
+        pittime=trace.pittime)
     compact && return _ctsem_kalman_compact(result)
     # `fields` keeps only the named arrays. The covariance and transition
     # arrays are the bulk -- `etacov` alone is `nrows * nlatent^2` -- and a

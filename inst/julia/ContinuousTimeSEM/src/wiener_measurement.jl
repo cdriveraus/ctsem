@@ -303,16 +303,20 @@ end
 `P(T > t, lower boundary)` for a diffusion with drift `v` from `w a`: the
 large-time series of the density integrated from `t` to infinity,
 `(pi / a^2) e^{-v a w} sum_k k sin(k pi w) e^{-l_k t} / l_k`,
-`l_k = v^2/2 + k^2 pi^2 / 2a^2`, to 200 terms. Generation only.
+`l_k = v^2/2 + k^2 pi^2 / 2a^2`, to 200 terms, stopping once a term's bound
+with its sine at one is negligible: a term itself is zero wherever `k w` is an
+integer, every even `k` at `w = 1/2`, and stopping on one there ended the sum
+at `k = 12` before it converged for short times. For generation and the
+distribution function (`_wiener_item_cdf`), never the likelihood.
 """
 function _wiener_survival(t::Float64, v::Float64, a::Float64, w::Float64)
     total = 0.0
     for k in 1:200
         l = v * v / 2 + k * k * pi * pi / (2 * a * a)
         e = -v * a * w - l * t
-        term = k * sin(k * pi * w) * exp(min(e, 700.0)) / l
-        total += term
-        k > 10 && abs(term) < 1e-16 * abs(total) && break
+        bound = k * exp(min(e, 700.0)) / l
+        total += bound * sin(k * pi * w)
+        k > 10 && bound < 1e-16 * abs(total) && break
     end
     return pi / (a * a) * total
 end
@@ -362,4 +366,51 @@ function _wiener_choice_moments(ebar::T, s2::T, extras) where {T}
         m += T(weights[k]) / sqrt(T(pi)) * _wiener_upper_probability(v, a, w)
     end
     return (m, m * (1 - m))
+end
+
+"""
+    _wiener_item_cdf(ebar, s2, y, extras)
+
+A Wiener row's predictive distribution function, for the probability integral
+transforms the misfit tests use (item_pit.jl), whose drift predictor is
+`N(ebar, s2)` (`s2` holding `sv^2`, as the update has it): `(lower, upper, J)`.
+
+`lower` and `upper` are the choice's, the lower boundary ordered first, so
+`(0, P(lower))` for a response there and `(P(lower), 1)` for one at the upper;
+their difference is the probability of the boundary reached. `J` is the
+probability of reaching that boundary within the observed decision time
+`t = |y| - tau`, zero where `tau` passes the response. The response time's
+distribution function given the choice is `J / (upper - lower)`: uniform
+under the model given the choice, so independent of the choice's own
+transform. Each is averaged over the drift by 41 Gauss-Hermite nodes, as
+`_wiener_choice_moments`; the ratio is taken by the caller, after the mixture
+predictive has averaged the three over its draws.
+"""
+function _wiener_item_cdf(ebar::Float64, s2::Float64, y::Real, extras)
+    _, a, tau, w = _wiener_extras(extras)
+    a = Float64(_primal(a)); tau = Float64(_primal(tau)); w = Float64(_primal(w))
+    up = y > 0
+    t = abs(y) - tau
+    spread = sqrt(max(s2, 0.0))
+    nodes, weights = _gauss_hermite(41)
+    plower = 0.0
+    J = 0.0
+    @inbounds for k in eachindex(nodes)
+        v = ebar + sqrt(2.0) * spread * nodes[k]
+        wk = weights[k] / sqrt(pi)
+        # The lower boundary's probability as the upper one's of the
+        # reflected process, so it keeps its digits where it is small.
+        pl = _wiener_upper_probability(-v, a, 1 - w)
+        plower += wk * pl
+        if t > 0
+            # The upper boundary as the lower one with drift and start
+            # reflected (`_wiener_draw`).
+            pb, vv, ww = up ? (_wiener_upper_probability(v, a, w), -v, 1 - w) :
+                (pl, v, w)
+            J += wk * max(pb - _wiener_survival(t, vv, a, ww), 0.0)
+        end
+    end
+    plower = min(max(plower, 0.0), 1.0)
+    lower, upper = up ? (plower, 1.0) : (0.0, plower)
+    return (lower, upper, min(J, upper - lower))
 end

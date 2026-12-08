@@ -10,7 +10,8 @@
 # within the row, the items the filter has already applied (the categorical
 # items one at a time, in item order, and then the Gaussian block). That is the
 # Rosenblatt transform, so every row's values are independent of each other
-# and of every earlier row. Where y has probability mass -- a category, a
+# and of every earlier row. A choice-RT item gives two: its choice, and its
+# response time given the choice (`_wiener_item_cdf`). Where y has probability mass -- a category, a
 # count, a censored value, a value recorded to an interval -- F jumps there,
 # and a uniform drawn between the two sides (on the R side, from fixed draws,
 # so the result stays smooth in the parameters) is uniform again.
@@ -29,6 +30,10 @@ function bounds as the update applies it, in `rows` order.
 mutable struct CTSEMPITRecord
     lower::Matrix{Float64}
     upper::Matrix{Float64}
+    # A choice-RT item's probability of its boundary within its decision time
+    # (`_wiener_item_cdf`): the response time's distribution function given
+    # the choice is this over `upper - lower`.
+    time::Matrix{Float64}
     # Each observation's log predictive probability (or density), where a
     # caller needs it: empty otherwise.
     logz::Matrix{Float64}
@@ -42,7 +47,7 @@ end
 function _record_binary!(trace::CTSEMKalmanTrace, ws, pars, data, obs_col, rows, n)
     trace.pitwanted || return nothing
     isempty(rows) && return nothing
-    return CTSEMPITRecord(trace.pitlower, trace.pitupper, zeros(0, 0),
+    return CTSEMPITRecord(trace.pitlower, trace.pitupper, trace.pittime, zeros(0, 0),
         trace.offset + Int(obs_col), collect(Int, rows), 0)
 end
 
@@ -50,8 +55,14 @@ function _record_binary_step!(record::CTSEMPITRecord, ws, c, ηbar, s2, y, nodes
     weights, thresholds, kind, n)
     record.k += 1
     i = record.items[record.k]
-    lo, hi = _ctsem_item_cdf(Float64(_primal(ηbar)), Float64(_primal(s2)), y,
-        thresholds, kind, nodes, weights)
+    if kind == CTSEM_OBS_WIENER
+        lo, hi, J = _wiener_item_cdf(Float64(_primal(ηbar)), Float64(_primal(s2)), y,
+            thresholds)
+        @inbounds record.time[record.row, i] = J
+    else
+        lo, hi = _ctsem_item_cdf(Float64(_primal(ηbar)), Float64(_primal(s2)), y,
+            thresholds, kind, nodes, weights)
+    end
     @inbounds record.lower[record.row, i] = lo
     @inbounds record.upper[record.row, i] = hi
     moments = _binary_moments(ηbar, sqrt(s2), y, nodes, weights, thresholds, kind)
