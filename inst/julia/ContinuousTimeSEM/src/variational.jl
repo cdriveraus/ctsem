@@ -2234,10 +2234,18 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
     aws = _laplace_workspace!(laplace, Float64, length(theta))
     # The prior, N(0, I): where the approximation of the empty record is.
     lam = zeros(Float64, lay.p)
+    observed = _laplace_sequential_observed(full)
     prevterm = 0.0
     prevmodes = nothing
     try
         for t in 0:T
+            # A row with nothing observed leaves the approximation as it was;
+            # the pass from the last observed row records it, as on the
+            # Laplace path.
+            if t >= 1 && !observed[t]
+                out.llrow[offset + t] = 0.0
+                continue
+            end
             items = Int[]
             dhat = Float64[]
             foldcov = zeros(Float64, 0, 0)
@@ -2272,7 +2280,8 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
                 end
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
-                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov)
+                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov,
+                next=_laplace_sequential_next(observed, t))
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)
