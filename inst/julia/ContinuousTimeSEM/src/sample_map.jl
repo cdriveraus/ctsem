@@ -44,7 +44,8 @@ latent posterior is.
 # Learning
 
 The summaries start from the Laplace fit -- each member's curvature in `b_s` at
-its unit's mode, by central differences of its score, which also give `G_s` --
+its unit's mode, by the hand-coded sweeps along its raw effects, which also
+give `G_s` --
 and theta's whitening from the fit's covariance. In warm-up windows, from the
 chains' draws pooled over the chains that moved: theta's centre and `C` from
 their covariance shrunk toward the last (`_smc_shrunk_cov`), each member's
@@ -2167,47 +2168,57 @@ function _jmap_scores!(stats, m::CTSEMJointMap, flat::Vector{Int}, x::Vector{Flo
 end
 
 # Members `mine` of `flat`: each one's curvature in b_s at its unit's mode
-# `modes[U]` by central differences of its score, its coupling to its coupled
-# positions (`R`, then its own `own[s]`) from the same differences, and the
-# linear term that puts the summary's maximum at the mode.
+# `modes[U]`, its coupling to its coupled positions (`R`, then its own
+# `own[s]`) and the linear term that puts the summary's maximum at the mode.
+# All from the hand-coded second order (`_tan_laplace_seeded`): the score's
+# derivatives along the member's raw effects, a lane each, with what the filter
+# integrates as its exact integral, as `_jmap_score!` takes it. Central
+# differences of the score, two passes a raw effect, cost a member 1.6-3 times
+# as long on the 11 test models (one to three effects), 4 times on the
+# 1,000-person stand-in (11) and 7.6-7.9 times on the affect pilot (46 and
+# 81), where they were 85-93% of an exact solve's 224 and 349 s at 8 threads;
+# they agreed with the sweeps to 2e-7 of each quantity's size, their own error.
 function _jmap_curvature_range!(Lam, h, G, sampler, P, R, own, flat, th, Ls, modes, mine)
     laplace = sampler.laplace
-    aws = _laplace_workspace!(laplace, Float64, length(th))
-    ekf = _laplace_ekf_workspace!(laplace, Float64)
-    shifted = similar(th)
-    work = similar(th)
-    gplus = similar(th)
-    gminus = similar(th)
-    g0 = similar(th)
     nP = length(P)
+    W = _laplace_seeded_lanes(laplace)
+    D = zeros(length(th), W)
+    shifted = similar(th)
+    g0 = similar(th)
     for k in mine
         s = flat[k]
         U = sampler.flat_unit[s]
         mm = sampler.flat_member[s]
-        i = laplace.units.members[U][mm]
         _laplace_member_values!(shifted, th, laplace.spec, Ls, modes[U],
             laplace.units.offsets[U][mm])
-        isfinite(_jmap_score!(g0, laplace, i, aws, shifted, ekf)) || continue
         Rs = vcat(R, own[s])
         nR = length(Rs)
         H = zeros(nP, nP)
         Gt = zeros(nR, nP)
-        for j in 1:nP
-            p = P[j]
-            step = 1e-4 * max(1.0, abs(shifted[p]))
-            copyto!(work, shifted)
-            work[p] += step
-            _jmap_score!(gplus, laplace, i, aws, work, ekf)
-            work[p] -= 2step
-            _jmap_score!(gminus, laplace, i, aws, work, ekf)
-            for a in 1:nP
-                H[a, j] = -(gplus[P[a]] - gminus[P[a]]) / (2step)
+        ok = true
+        for j0 in 1:W:nP
+            nd = min(W, nP - j0 + 1)
+            fill!(D, 0.0)
+            for w in 1:nd
+                D[P[j0 + w - 1], w] = 1.0
             end
-            for a in 1:nR
-                Gt[a, j] = -(gplus[Rs[a]] - gminus[Rs[a]]) / (2step)
+            r = _tan_laplace_seeded(laplace, U, th, Ls, modes[U], (mm,), D, nd;
+                mode=_HYBRID_FULL)
+            ok = r.ok
+            ok || break
+            j0 == 1 && copyto!(g0, view(r.d0, :, 1))
+            for w in 1:nd
+                j = j0 + w - 1
+                for a in 1:nP
+                    H[a, j] = -r.d1c[P[a], w]
+                end
+                for a in 1:nR
+                    Gt[a, j] = -r.d1c[Rs[a], w]
+                end
             end
         end
-        (all(isfinite, H) && all(isfinite, Gt)) || continue
+        (ok && all(isfinite, H) && all(isfinite, Gt) && all(a -> isfinite(g0[a]), P)) ||
+            continue
         E = eigen(Symmetric((H .+ transpose(H)) ./ 2))
         Lam[s] = E.vectors * Diagonal(max.(E.values, 0.0)) * transpose(E.vectors)
         h[s] = g0[P] .+ Lam[s] * shifted[P]
@@ -2215,6 +2226,14 @@ function _jmap_curvature_range!(Lam, h, G, sampler, P, R, own, flat, th, Ls, mod
     end
     return true
 end
+
+"""What forming every member's summary at one point costs, in full passes over
+the subjects: a sweep of the curvature's lanes for every `W` raw effects, each
+one to two passes (1.0 on the affect pilot's simple model, 1.8 on the
+1,000-person stand-in), and about six for the units' mode solves (up to 17 on
+the pilot)."""
+_jmap_solve_passes(m::CTSEMJointMap) =
+    2 * cld(length(m.P), _laplace_seeded_lanes(m.sampler.laplace)) + 6
 
 """
     _jmap_member_update(Lp, Gp, st, thbar, thref)
@@ -2300,8 +2319,7 @@ function _jmap_build(sampler::CTSEMSampler, theta0::Vector{Float64},
     Ct = Matrix(cholesky(Symmetric(Matrix(S) + 1e-12 * max(tr(S), 1.0) / npar * I)).L)
     m = CTSEMJointMap(sampler, npar, P, row, R, own, members, Lam, h, G, copy(th),
         copy(theta0), Ct, nothing, placed, nothing, nothing)
-    # The differences' passes, and about five for the units' mode solves.
-    return m, isempty(flat) ? 0 : 2 * nP + 6
+    return m, isempty(flat) ? 0 : _jmap_solve_passes(m)
 end
 
 """
@@ -3172,7 +3190,7 @@ function _jmap_kept_learn(m::CTSEMJointMap, st::_JMapKept, stages, results, rng,
             cache=cfg.fncache)
         _progress_done(solving.reporter, @sprintf("%d solves",
             fitinfo === nothing ? 0 : fitinfo.solved))
-        fitinfo === nothing || (extra += fitinfo.solves * (2 * length(m1.P) + 6))
+        fitinfo === nothing || (extra += fitinfo.solves * _jmap_solve_passes(m1))
         if fnfit !== nothing
             choosing = report("choosing", "scoring the units' functions on draws")
             mfn, chose = _jmap_choose_unitfns(m1, fnfit, stages; progress=choosing)
@@ -3692,7 +3710,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             cache=keep_learning ? fncache : nothing)
         _progress_done(solving.reporter, @sprintf("%d solves",
             fitinfo === nothing ? 0 : fitinfo.solved))
-        fitinfo === nothing || (extra += fitinfo.solves * (2 * length(m.P) + 6))
+        fitinfo === nothing || (extra += fitinfo.solves * _jmap_solve_passes(m))
     end
     checkstage = nothing
     if checking
