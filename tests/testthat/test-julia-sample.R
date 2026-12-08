@@ -531,6 +531,22 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_true(all(as.logical(pm$windows$placed)))
   expect_null(pm$functions)
   expect_lt(.map_z(placed, r$ref), 4)
+  # Each learnt correction can be turned off, and with all three off the map
+  # learns none of them and samples the same posterior.
+  plain <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
+      processes = FALSE, sampler = "map", unitScale = FALSE, unitFunctions = FALSE,
+      keepLearning = FALSE))))
+  pl <- plain$sample$map
+  expect_null(pl$functions)
+  expect_null(pl$scale)
+  expect_equal(NROW(pl$relearned), 0L)
+  expect_lt(.map_z(plain, r$ref), 4)
+  expect_error(ctsem:::.ctBackendSampleControl(list(unitFunctions = "no")),
+    "control$unitFunctions must be TRUE or FALSE", fixed = TRUE)
+  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
+    control = list(sampler = "nuts", keepLearning = FALSE)),
+    "control$keepLearning sets the map sampler", fixed = TRUE)
   # Its Laplace marginal is not exact, so the map, which would sample the
   # joint in its place, is refused there by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",

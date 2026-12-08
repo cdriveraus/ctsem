@@ -3819,6 +3819,16 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' 10 to 20 times as much, and this can help where the default map samples
 #' slowly. It applies to random effects at a single level.
 #'
+#' By default the map sampler also learns a common scale for the random
+#' effects (\code{unitScale}), learns how each subject's random effects
+#' depend on the population parameters (\code{unitFunctions}), and keeps
+#' refining the map while it samples (\code{keepLearning}). Each is
+#' \code{TRUE} by default and usually makes sampling faster and more accurate.
+#' The time and memory \code{unitFunctions} needs grow with the square of the
+#' number of random effects per subject. With many random effects per subject
+#' it can add hours and tens of GB, so set \code{unitFunctions = FALSE} there.
+#' Setting all three to \code{FALSE} gives the map without them.
+#'
 #' A marginal posterior is sampled by tempered sequential Monte Carlo
 #' (\code{'smc'}) where the interval check found that the posterior departs
 #' from the Hessian's normal approximation, and otherwise by NUTS
@@ -4012,8 +4022,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' For \code{method = 'sample'} the entries are the sampler settings in the
 #' Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 #' \code{saveEffects}, \code{processes}, \code{tipredMissing},
-#' \code{sampler}, \code{placeUnits}, \code{particles}, \code{coreset},
-#' \code{placement},
+#' \code{sampler}, \code{placeUnits}, \code{unitScale},
+#' \code{unitFunctions}, \code{keepLearning}, \code{particles},
+#' \code{coreset}, \code{placement},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 #' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
 #' \code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The

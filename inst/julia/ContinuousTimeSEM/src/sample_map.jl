@@ -2550,35 +2550,6 @@ function _jmap_units_spread(S::AbstractVector{Float64}, d::Int)
     return sqrt(sum(x -> (x - mS)^2, S) / (n - 1) / (2 * d))
 end
 
-"""Diagnostic, temporary: the units' spread of the chains' draws (drawn under
-`from`) read through map `to`, each draw carried to it (`_jmap_carry`), at most
-`n` draws spread through each chain's."""
-function _jmap_carried_spread(from::CTSEMJointMap, to::CTSEMJointMap,
-    results::Vector{_ChainResult}, ranges::Vector{UnitRange{Int}}; n::Int=800)
-    d = sum(length, ranges; init=0)
-    (d > 0 && !isempty(results)) || return NaN
-    k = cld(n, length(results))
-    S = Float64[]
-    for r in results
-        X = _jmap_spread_columns(r.draws, k)
-        for t in axes(X, 2)
-            x = try
-                _jmap_carry(from, to, view(X, :, t))
-            catch err
-                _ctsem_must_propagate(err) && rethrow()
-                nothing
-            end
-            (x === nothing || !all(isfinite, x)) && continue
-            s = 0.0
-            for rg in ranges, j in rg
-                s += x[j]^2
-            end
-            push!(S, s)
-        end
-    end
-    return _jmap_units_spread(S, d)
-end
-
 """A reading's scalars, for the windows' record."""
 _jmap_fit_columns(r) = (split=r.split, units_spread=r.spread,
     units_link=isempty(r.link) ? NaN : maximum(abs, r.link))
@@ -3170,6 +3141,62 @@ function _jmap_kept_rows(m::CTSEMJointMap, stages, n::Int)
     return isempty(cols) ? zeros(D, 0) : reduce(hcat, cols)
 end
 
+"""A refit's learning during the kept draws: today's summaries from every
+kept draw so far, theta's triangular map, the units' functions (the solves
+made before kept in `cfg.fncache`, this stretch adding half as many as the
+first fit took, or the first fit's where there was none) and the common
+scale, each stage reporting its progress as the learning windows' do, which
+also lets an interrupt through. Returns the map and what each stage did."""
+function _jmap_kept_learn(m::CTSEMJointMap, st::_JMapKept, stages, results, rng, cfg)
+    npar = m.npar
+    report(phase, label) = _JMapStageReport(phase, label, cfg.verbose, cfg.overwrite,
+        cfg.progress_sink, cfg.progress_callback, NaN)
+    Wl = _jmap_kept_rows(m, stages, cfg.maxrows)
+    scoring = report("scoring", "refitting the map")
+    m1, refit, _, rows = _jmap_refit(m, Wl, rng; maxrows=cfg.maxrows, progress=scoring)
+    _progress_done(scoring.reporter, @sprintf("%d rows", rows))
+    extra = rows
+    if cfg.theta_map
+        mapping = report("mapping", "learning theta's map")
+        m1 = _jmap_learn_tri(m1, st.pooled; parallel=true, progress=mapping)
+        _progress_done(mapping.reporter, @sprintf("%d coordinates", npar))
+    end
+    nscale = -1
+    nmatrix = -1
+    if cfg.unit_functions && !m1.placed
+        Thf, heldf = isempty(cfg.fncache.rows) ?
+            _jmap_fn_rows(stages, cfg.unit_draws, npar) :
+            _jmap_fn_rows(((map=m, results=results),), cld(cfg.unit_draws, 2), npar)
+        solving = report("solving", "learning the units' functions")
+        fnfit, fitinfo = _jmap_fit_unitfns(m1, Thf, heldf; progress=solving,
+            cache=cfg.fncache)
+        _progress_done(solving.reporter, @sprintf("%d solves",
+            fitinfo === nothing ? 0 : fitinfo.solved))
+        fitinfo === nothing || (extra += fitinfo.solves * (2 * length(m1.P) + 6))
+        if fnfit !== nothing
+            choosing = report("choosing", "scoring the units' functions on draws")
+            mfn, chose = _jmap_choose_unitfns(m1, fnfit, stages; progress=choosing)
+            _progress_done(choosing.reporter, @sprintf("%d draws",
+                chose === nothing ? 0 : chose.draws))
+            if chose !== nothing
+                m1 = mfn
+                nscale = chose.scale
+                nmatrix = chose.matrix
+            end
+        end
+    end
+    scale_sd = NaN
+    if cfg.unit_scale && !m1.placed
+        total = sum(sg -> sum(r -> size(r.draws, 2), sg.results), stages)
+        thinned = [_jmap_thin_stage(sg, max(1, round(Int,
+            800 * sum(r -> size(r.draws, 2), sg.results) / total))) for sg in stages]
+        m1, scaleinfo = _jmap_scale_stage(m1, thinned...)
+        scaleinfo === nothing || (scale_sd = scaleinfo.sd)
+    end
+    return (m=m1, refit=refit, rows=rows, extra=extra, scale=nscale, matrix=nmatrix,
+        scale_sd=scale_sd)
+end
+
 """
     _jmap_kept_refit!(st, counter, rng, seed, cfg)
 
@@ -3197,41 +3224,26 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     push!(st.thetas, th)
     st.done += n
     stages = [(map=st.maps[k], results=st.segments[k]) for k in eachindex(st.segments)]
-    Wl = _jmap_kept_rows(m, stages, cfg.maxrows)
-    m2, refit, _, rows = _jmap_refit(m, Wl, rng; maxrows=cfg.maxrows)
-    st.extra += rows
     moved = _jmap_moved(results, npar)
     st.pooled = hcat(st.pooled, reduce(hcat, th[moved]))
-    cfg.theta_map && (m2 = _jmap_learn_tri(m2, st.pooled; parallel=true))
-    nscale = -1
-    nmatrix = -1
-    if cfg.unit_functions && !m2.placed
-        # The solves made before are kept (`cfg.fncache`); this stretch adds
-        # half as many as the first fit took, or the first fit's where there
-        # was none.
-        Thf, heldf = isempty(cfg.fncache.rows) ?
-            _jmap_fn_rows(stages, cfg.unit_draws, npar) :
-            _jmap_fn_rows(((map=m, results=results),), cld(cfg.unit_draws, 2), npar)
-        fnfit, fitinfo = _jmap_fit_unitfns(m2, Thf, heldf; cache=cfg.fncache)
-        fitinfo === nothing || (st.extra += fitinfo.solves * (2 * length(m2.P) + 6))
-        if fnfit !== nothing
-            mfn, chose = _jmap_choose_unitfns(m2, fnfit, stages)
-            if chose !== nothing
-                m2 = mfn
-                nscale = chose.scale
-                nmatrix = chose.matrix
-            end
-        end
+    # A refit that fails keeps the map the chains are on, so the draws kept so
+    # far are not lost with it.
+    learnt = try
+        _jmap_kept_learn(m, st, stages, results, rng, cfg)
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        cfg.verbose && println(_console(), "  refitting the map after ", st.done,
+            " kept draws a chain failed, so the map is kept as it was: ",
+            sprint(showerror, err))
+        (m=m, refit=0, rows=0, extra=0, scale=-1, matrix=-1, scale_sd=NaN)
     end
-    scale_sd = NaN
-    if cfg.unit_scale && !m2.placed
-        total = sum(sg -> sum(r -> size(r.draws, 2), sg.results), stages)
-        thinned = [_jmap_thin_stage(sg, max(1, round(Int,
-            800 * sum(r -> size(r.draws, 2), sg.results) / total))) for sg in stages]
-        msc, scaleinfo = _jmap_scale_stage(m2, thinned...)
-        m2 = msc
-        scaleinfo === nothing || (scale_sd = scaleinfo.sd)
-    end
+    m2 = learnt.m
+    refit = learnt.refit
+    rows = learnt.rows
+    nscale = learnt.scale
+    nmatrix = learnt.matrix
+    scale_sd = learnt.scale_sd
+    st.extra += learnt.extra
     starts = _jmap_carry_all(m, m2, [r.x for r in results])
     eps = median([r.stepsize for r in results])
     st.held = _sample_chains(length(results), cfg.parallel, seed, cfg.centre, cfg.metric,

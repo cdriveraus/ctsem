@@ -501,8 +501,8 @@ end
 
 """Every unit's mode at theta and each member's likelihood there as a quadratic
 in its raw effects (`Lam`, `h`), as `_jmap_build` forms them at the estimate,
-with the member's raw effects at the mode (`b`). `good` is false where some
-member's could not be formed."""
+with the member's raw effects at the mode (`b`). `bad` lists the members whose
+could not be formed, and `good` is false where none could."""
 function _jmap_exact_summaries(m::CTSEMJointMap, theta::AbstractVector)
     sampler = m.sampler
     laplace = sampler.laplace
@@ -531,26 +531,9 @@ function _jmap_exact_summaries(m::CTSEMJointMap, theta::AbstractVector)
             laplace.units.offsets[U][sampler.flat_member[s]])
         b[s] .= shifted[m.P]
     end
-    good = all(s -> all(isfinite, h[s]), flat)
-    return (th=th, Ls=Ls, Lam=Lam, h=h, b=b, good=good)
-end
-
-"""Each member's summary under the fitted functions at features `z`, in form
-`form` (1 scale, 2 matrix): curvature and linear term."""
-function _jmap_fn_summary(fit, k::Int, z::AbstractVector, form::Int, nP::Int)
-    y = transpose(fit.BE[k]) * z .+ fit.aE[k]
-    L = if form == 1
-        exp(clamp(dot(fit.BS[k][:, 1], z) + fit.aS[k][1], fit.srange[k][1] - 0.5,
-            fit.srange[k][2] + 0.5)) .* fit.Nbar[k]
-    else
-        ev = eigen(Symmetric(_jmap_unvech(transpose(fit.BW[k]) * z .+ fit.aW[k], nP)))
-        E = ev.vectors * Diagonal(exp.(clamp.(ev.values, fit.wrange[k][1] - 0.5,
-            fit.wrange[k][2] + 0.5))) * transpose(ev.vectors)
-        R = fit.parts[k].root
-        L0 = R * E * R
-        (L0 .+ transpose(L0)) ./ 2
-    end
-    return L, y[(nP + 1):end] .+ L * y[1:nP]
+    bad = Int[s for s in flat if !(all(isfinite, h[s]) && all(isfinite, Lam[s]) &&
+                                    all(isfinite, b[s]))]
+    return (th=th, Ls=Ls, Lam=Lam, h=h, b=b, bad=bad, good=length(bad) < length(flat))
 end
 
 """
@@ -630,8 +613,18 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
     rows, heldrows = cache === nothing ? (fresh, freshheld) :
         (append!(cache.rows, fresh), append!(cache.held, freshheld))
     n = length(rows)
-    info = (solves=n0, solved=length(fresh), rows=n, solve_secs=time() - t0)
-    (n >= 40 && 0 < count(heldrows) < n) || return nothing, merge(info, (penalty=Float64[],))
+    # A member whose summary could not be formed at some solve keeps today's
+    # summary, and the solve serves every other member: one person's failed
+    # solve at 1,233 members would otherwise lose the row for all of them.
+    failed = falses(length(sampler.flat_unit))
+    for r in rows, s in r.ex.bad
+        failed[s] = true
+    end
+    fitted = Int[s for s in flat if !failed[s]]
+    info = (solves=n0, solved=length(fresh), rows=n, members=length(fitted),
+        solve_secs=time() - t0)
+    (n >= 40 && 0 < count(heldrows) < n && !isempty(fitted)) ||
+        return nothing, merge(info, (penalty=Float64[],))
     Th = reduce(hcat, [r.theta for r in rows])
     F = _jmap_features_learn(m, view(Th, :, findall(!, heldrows)))
     Z = _jmap_feature_rows(F, Th)
@@ -645,7 +638,7 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
     parts = NamedTuple[]
     srange = Tuple{Float64,Float64}[]
     wrange = Tuple{Float64,Float64}[]
-    for s in flat
+    for s in fitted
         ye = zeros(n, 2nP)
         ys = zeros(n, 1)
         L0 = zeros(nP, nP)
@@ -681,7 +674,7 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
     BS, aS = _jmap_ridge(Z, YS, lamS)
     BW, aW = _jmap_ridge(Z, YW, lamW)
     kof = zeros(Int, length(sampler.flat_unit))
-    for (k, s) in enumerate(flat)
+    for (k, s) in enumerate(fitted)
         kof[s] = k
     end
     fit = (F=F, kof=kof, BE=BE, aE=aE, BS=BS, aS=aS, BW=BW, aW=aW, Nbar=Nbar,

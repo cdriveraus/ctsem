@@ -745,6 +745,15 @@
   # learnt summaries: TRUE, or FALSE (the default). Read by
   # `.ctBackendSampleControl()`.
   "placeUnits",
+  # The map sampler's three learnt corrections, each TRUE by default: a common
+  # scale on the units' latent coordinates (`unit_scale`), each member's
+  # summary as a function of the parameters fitted to exact solves
+  # (`unit_functions`, sample_map_units.jl), and refits during the kept draws
+  # (`keep_learning`). The functions' solves, memory and matrix form grow with
+  # the square of a member's random effects, so a wide model may need them off;
+  # all three FALSE is the map without them, the oracle. Read by
+  # `.ctBackendSampleControl()`.
+  "unitScale", "unitFunctions", "keepLearning",
   "callback")
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
@@ -1008,6 +1017,19 @@
   .ctJuliaOr(placement, "saem")
 }
 
+# One of the map sampler's learnt corrections (`unitScale`, `unitFunctions`,
+# `keepLearning`): TRUE unless the control says FALSE.
+#' @keywords internal
+#' @noRd
+.ctMapSwitch <- function(control, name) {
+  value <- control[[name]]
+  if (is.null(value)) return(TRUE)
+  if (!is.logical(value) || length(value) != 1L || is.na(value)) {
+    stop("control$", name, " must be TRUE or FALSE.", call. = FALSE)
+  }
+  value
+}
+
 # The sampler settings, from either spelling of the control list.
 #
 # `ctFit(optimize = FALSE)` took Stan's names for two of these and
@@ -1099,7 +1121,10 @@
     # accuracy nothing and `FALSE` is the oracle, as for the importance
     # sampler's coreset (`.ctCoresetLpg()`). Inert with fewer than two units.
     coreset = !isFALSE(control$coreset),
-    placed = isTRUE(control$placeUnits))
+    placed = isTRUE(control$placeUnits),
+    unit_scale = .ctMapSwitch(control, "unitScale"),
+    unit_functions = .ctMapSwitch(control, "unitFunctions"),
+    keep_learning = .ctMapSwitch(control, "keepLearning"))
 
   # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
   # parameters' metric at the conditional curvature it was placed with, so
@@ -1547,6 +1572,15 @@
       "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
       "sampler = 'map'.", call. = FALSE)
   }
+  switches <- c("unitScale", "unitFunctions", "keepLearning")
+  switches <- switches[switches %in% names(control)]
+  if (length(switches) && !mapped) {
+    stop("control$", paste(switches, collapse = " and control$"), " set",
+      if (length(switches) > 1L) "" else "s", " the map sampler, and this run samples ",
+      "with control$sampler = '", settings$sampler, "'. Drop ",
+      if (length(switches) > 1L) "them" else "it", ", or use sampler = 'map'.",
+      call. = FALSE)
+  }
   objective <- .ctBackendSampleObjective(fit, target, settings$sampler)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1650,6 +1684,9 @@
       arguments$notice <- .ctMapFitNotice(parnames)
     }
     if (mapped && isTRUE(settings$placed)) arguments$placed <- TRUE
+    if (mapped && !settings$unit_scale) arguments$unit_scale <- FALSE
+    if (mapped && !settings$unit_functions) arguments$unit_functions <- FALSE
+    if (mapped && !settings$keep_learning) arguments$keep_learning <- FALSE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the
