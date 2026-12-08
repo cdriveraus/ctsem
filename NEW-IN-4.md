@@ -126,6 +126,7 @@ with the drift as a latent process, constant or changing over the session.
 | `ctIdentify(data, model)` | see which parameters the data can inform, before fitting |
 | `ctScoreTest(fit)` | test whether the model is missing random effects, covariate effects or nonlinearity, without refitting ([vignette](https://cdriveraus.github.io/ctsem/articles/score-tests.html)) |
 | `ctFitAdequacy(fit)` | test the model's one-step-ahead predictions |
+| `ctPostPredPlots(fit, by = ~ condition)` | compare data generated from the fit with the observed data, in each group of rows. For a drift diffusion model, `panels = 'QuantileProbability'` gives the quantile probability plot by condition |
 | `ctModelImprove(fit)` | search for a better model step by step, guided by score tests |
 | `ctModelImprove(fit, reduceOnly = TRUE)` | simplify the parts of a model the data do not identify: parameters the data do not determine, or a random effects covariance of too high a rank |
 | `ctLOO(fit, method = 'psis')` | cross validation without refitting |
