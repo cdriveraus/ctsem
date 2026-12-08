@@ -134,8 +134,9 @@
 #'
 #' @param fit fit object from \code{\link{ctFit}}, from any backend.
 #' @param nsamples either NA (to extract all) or a positive integer from 1 to maximum samples in the fit.
-#' @param cores Integer number of cpu cores to use. Only needed if savescores was set to FALSE when fitting.
-#' \code{backend='stan'} only, and an error for a julia fit.
+#' @param cores Integer number of cpu cores to use. For a julia fit, the
+#' engine's threads, over which subjects are computed side by side. For a stan
+#' fit, only needed if savescores was set to FALSE when fitting.
 #' @param collapsefunc function to apply over samples, such as \code{mean}
 #' @param pointest If TRUE, uses the fit's point as the single sample: its
 #' estimate, or for a sampled fit the median of each raw parameter's draws.
@@ -191,22 +192,15 @@ ctKalmanArray <- function(fit,nsamples=NA,pointest=TRUE, collapsefunc=NA,cores=g
   # everything downstream of that is shared (see .ctKalmanArrayAssemble below
   # and R/ctBackendKalman.R).
   if(inherits(fit,'ctJuliaFit')){
-    # `cores` is a stan-path argument: it is handed to stan_constrainsamples()
-    # below to split the per-sample filter across R worker processes.
-    # ctBackendKalman() has no such parameter -- it walks the samples one at a
-    # time through the engine -- so a `cores` given here reached nothing and the
-    # call ran serially while reporting nothing. Refused rather than honoured:
-    # each worker would need its own Julia session, which is a design change and
-    # not a wiring-up.
-    if(!missing(cores)) stop(
-      "ctKalmanArray(cores=) is only available for backend='stan' fits: it ",
-      "splits the per-sample filter across R worker processes, and the julia ",
-      "path runs that loop serially in the engine. Drop it -- ctFit(cores=) is ",
-      "where the julia engine takes a thread count.", call.=FALSE)
-    return(ctBackendKalman(fit,subjects=subjects,timestep=timestep,maxtime=maxtime,
+    # `cores` is the engine's ceiling for the call: on a Laplace fit the
+    # predictions from each subject's earlier rows (ctsem_laplace_sequential,
+    # and its mixture) solve every subject's effects side by side. The samples
+    # go through the engine one at a time.
+    return(.ctBackendWithMaxChunks(cores, ctBackendKalman(fit,subjects=subjects,
+      timestep=timestep,maxtime=maxtime,
       removeObs=removeObs,pointest=pointest,nsamples=nsamples,collapsefunc=collapsefunc,
       standardisederrors=standardisederrors,subjectpars=subjectpars,
-      indvarstates=indvarstates,...))
+      indvarstates=indvarstates,...)))
   }
   if(!'ctStanFit' %in% class(fit)) stop('Not a fit from ctFit().')
   if(identical(subjects,'all')) subjects <- 1:max(fit$standata$subject)
