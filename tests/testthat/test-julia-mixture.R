@@ -108,3 +108,34 @@ test_that("a Wiener row's hidden variables and a latent boundary integrate, adjo
   expect_equal(g, fwd, tolerance = 1e-9)
   expect_true(all(abs(g[names(x) %in% c('st0', 'sz', 'pc', 'lbdiff')]) > 0))
 })
+
+test_that("two states read by WIENER take the product rule, adjoint exact", {
+  skip_on_cran()
+  skip_without_julia()
+  m <- suppressMessages(ctModel(type = 'ct', manifestNames = 'rt',
+    latentNames = c('v', 'lb', 'lt'), manifesttype = 5, LAMBDA = matrix(c(1, 0, 0), 1),
+    DRIFT = matrix(c('vdrift', 0, 0, 0, 'lbdrift', 0, 0, 0, 'ltdrift'), 3, byrow = TRUE),
+    DIFFUSION = matrix(c('vdiff', 0, 0, 0, 'lbdiff', 0, 0, 0, 'ltdiff'), 3, byrow = TRUE),
+    CINT = matrix(c(0.2, 0.05, -0.4), 3), T0MEANS = matrix(c(1, 0.18, -1.2), 3),
+    T0VAR = diag(c(0.5, 0.3, 0.2)), MANIFESTMEANS = matrix(0), MANIFESTVAR = matrix(0),
+    WIENER = c('exp(lb)', 'exp(lt)', 0.5)))
+  free <- c('vdrift', 'lbdrift', 'ltdrift', 'vdiff', 'lbdiff', 'ltdiff')
+  m$pars$transform[m$pars$param %in% free] <- 'param'
+  m$pars$indvarying <- FALSE
+  set.seed(7)
+  d <- do.call(rbind, lapply(1:2, function(i) data.frame(id = i,
+    time = cumsum(c(0, stats::rexp(11))),
+    rt = sample(c(-1, 1), 12, TRUE, prob = c(0.3, 0.7)) * stats::runif(12, 0.45, 1.4))))
+  spec <- .mixture_spec(m, d)
+  obj <- .ctJuliaObjective(spec)
+  withr::defer(.mixture_reset())
+  .mixture_helpers()
+  x <- .mixture_at(spec, c(vdrift = -0.2, lbdrift = -0.3, ltdrift = -0.4, vdiff = 0.3,
+    lbdiff = 0.25, ltdiff = 0.2))
+  xj <- .ctJuliaNumericVector(unname(x))
+  .ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture!(nodes = 4)')
+  g <- as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_grad', obj, xj))
+  fwd <- as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_forward', obj, xj))
+  expect_equal(g, fwd, tolerance = 1e-9)
+  expect_true(all(abs(g[names(x) %in% c('lbdiff', 'ltdiff')]) > 0))
+})
