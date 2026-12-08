@@ -79,6 +79,23 @@ test_that("the start moves with the data where the fixed default cannot", {
   expect_gt(large[["MANIFESTVAR[1,1]"]] / small[["MANIFESTVAR[1,1]"]], 100)
 })
 
+test_that("rows with nothing observed do not change the derived start", {
+  # The same records on a finer grid, an empty row between every two
+  # observations, so no two neighbouring rows are both observed.
+  d <- .datastart_gen(1)
+  m <- .datastart_model()
+  empty <- d
+  empty$time <- empty$time + 0.5
+  empty[, c("y1", "y2", "y3")] <- NA_real_
+  padded <- rbind(d, empty)
+  padded <- padded[order(padded$id, padded$time), ]
+  rownames(padded) <- NULL
+  plain <- .datastart_values(d, m)
+  withempty <- .datastart_values(padded, m)
+  expect_true(is.finite(plain[["DRIFT[1,1]"]]))
+  expect_equal(withempty, plain)
+})
+
 test_that("nothing derived escapes the clamps", {
   # A deliberately absurd scale: the answer must be bounded, not enormous.
   v <- .datastart_values(.datastart_gen(1e6), .datastart_model())
