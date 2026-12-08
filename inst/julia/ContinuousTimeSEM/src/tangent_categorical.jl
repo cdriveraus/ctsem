@@ -607,8 +607,15 @@ function _tan_cat_obs!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
     plan = mod.cat::TanCatPlan
     n = length(x.v)
     rec.nobs += 1
-    rec.nobs > length(rec.obs) &&
-        push!(rec.obs, TanCatObs(n, Val(W), max(5, 2 + plan.emax)))
+    # A sweep's records outlive the objective they were made for, and another
+    # model's rows can read more extras: a record too small is made again,
+    # where reused its Jacobian was written past its end.
+    p = max(5, 2 + plan.emax)
+    if rec.nobs > length(rec.obs)
+        push!(rec.obs, TanCatObs(n, Val(W), p))
+    elseif size(rec.obs[rec.nobs].Jv, 2) < p || length(rec.obs[rec.nobs].x.v) != n
+        rec.obs[rec.nobs] = TanCatObs(n, Val(W), p)
+    end
     o = rec.obs[rec.nobs]
     kind = plan.kind[i]
     o.i, o.kind, o.y = i, kind, yi
