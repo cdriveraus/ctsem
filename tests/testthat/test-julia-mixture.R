@@ -19,10 +19,13 @@
   setNames(unname(values[nm]), nm)
 }
 
-.mixture_helpers <- function() invisible(.ctJuliaEval(paste0(
-  'ContinuousTimeSEM.eval(:(_mixture_test_value(o, x) = ctsem_adjoint_gradient(o, x).value)); ',
-  'ContinuousTimeSEM.eval(:(_mixture_test_grad(o, x) = collect(ctsem_adjoint_gradient(o, x).gradient))); ',
-  'ContinuousTimeSEM.eval(:(_mixture_test_forward(o, x) = ForwardDiff.gradient(o, x)))')))
+.mixture_helpers <- function() {
+  .ctJuliaModule()
+  invisible(.ctJuliaEval(paste0(
+    'ContinuousTimeSEM.eval(:(_mixture_test_value(o, x) = ctsem_adjoint_gradient(o, x).value)); ',
+    'ContinuousTimeSEM.eval(:(_mixture_test_grad(o, x) = collect(ctsem_adjoint_gradient(o, x).gradient))); ',
+    'ContinuousTimeSEM.eval(:(_mixture_test_forward(o, x) = ForwardDiff.gradient(o, x)))')))
+}
 
 # The objective's value, adjoint gradient, forward-mode gradient, hand-coded
 # Hessian and central differences of the adjoint gradient, at `x`.
@@ -44,12 +47,12 @@
       .ctJuliaNumericVector(unname(x)))), differences = hd)
 }
 
-.mixture_noise_model <- function() {
+.mixture_noise_model <- function(variance = 'exp(v)', PARS = NULL) {
   m <- suppressMessages(ctModel(type = 'ct', manifestNames = 'y', latentNames = c('x', 'v'),
     LAMBDA = matrix(c(1, 0), 1), DRIFT = matrix(c('xdrift', 0, 0, 'vdrift'), 2, byrow = TRUE),
     DIFFUSION = matrix(c('xdiff', 0, 0, 'vdiff'), 2, byrow = TRUE), CINT = matrix(0, 2),
     T0MEANS = matrix(0, 2), T0VAR = matrix(c(1, 0, 0, 0.6), 2),
-    MANIFESTMEANS = matrix('mm'), MANIFESTVAR = matrix('exp(v)')))
+    MANIFESTMEANS = matrix('mm'), MANIFESTVAR = matrix(variance), PARS = PARS))
   m$pars$transform[m$pars$param %in% c('xdrift', 'vdrift', 'xdiff', 'vdiff', 'mm')] <- 'param'
   m$pars$indvarying <- FALSE
   m
@@ -87,6 +90,11 @@ test_that("a state read only by MANIFESTVAR is integrated, and its diffusion inf
   expect_true(abs(r$gradient[names(x) == 'vdiff']) > 1e-3)
   expect_equal(r$gradient, r$forward, tolerance = 1e-9)
   expect_equal(r$hessian, r$differences, tolerance = 1e-6)
+  # Read through a PARS cell, the variance is integrated as it is written
+  # directly: the PARS cell is evaluated at the nodes too.
+  viapars <- .mixture_spec(.mixture_noise_model('PARS[1,1]', matrix('exp(v)')), d, 7)
+  expect_equal(value(viapars), value(seven), tolerance = 1e-12)
+  expect_equal(grad(viapars), r$gradient, tolerance = 1e-10)
 })
 
 test_that("a latent boundary beside the Wiener item's hidden variables integrates", {
@@ -168,6 +176,62 @@ test_that("the Laplace gradient through mixture rows matches differences", {
   expect_equal(as.numeric(ev(x)$gradient), fd, tolerance = 1e-6)
 })
 
+test_that("the Kalman report of a mixture row is the mixture's", {
+  skip_on_cran()
+  skip_without_julia()
+  kal <- function(spec, x, fields) .ctJuliaGet(.ctJuliaCall('ContinuousTimeSEM.ctsem_kalman',
+    .ctJuliaObjective(spec), .ctJuliaNumericVector(unname(x)), subject_matrices = FALSE,
+    fields = fields))
+  m <- .mixture_noise_model()
+  d <- .mixture_noise_data()
+  seven <- .mixture_spec(m, d, 7)
+  x <- .mixture_at(seven, .mixture_noise_values)
+  # The predicted variance is the state's plus E[exp(2 v)] over v's prior,
+  # which seven nodes take to 1e-6; one node takes exp(2 v) at its mean.
+  k <- kal(seven, x, c('eta', 'etacov', 'ycov'))
+  expected <- k$etacov[1, , 1, 1] + exp(2 * k$eta[1, , 2] + 2 * k$etacov[1, , 2, 2])
+  expect_lt(max(abs(k$ycov[1, , 1, 1] / expected - 1)), 1e-5)
+  k1 <- kal(.mixture_spec(m, d, 1), x, c('eta', 'etacov', 'ycov'))
+  expect_equal(k1$ycov[1, , 1, 1], k1$etacov[1, , 1, 1] + exp(2 * k1$eta[1, , 2]),
+    tolerance = 1e-12)
+  # A choice and response time row with a latent boundary: its PIT bounds
+  # are the node mixture of the item's own distribution function.
+  mb <- suppressMessages(ctModel(type = 'ct', manifestNames = 'rt', latentNames = c('v', 'lb'),
+    manifesttype = 5, LAMBDA = matrix(c(1, 0), 1),
+    DRIFT = matrix(c('vdrift', 0, 0, 'lbdrift'), 2, byrow = TRUE),
+    DIFFUSION = matrix(c('vdiff', 0, 0, 'lbdiff'), 2, byrow = TRUE),
+    CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
+    T0VAR = matrix(c(0.5, 0.1, 0.1, 0.3), 2), MANIFESTMEANS = matrix(0),
+    MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz', 'pc', 3)))
+  mb$pars$transform[mb$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
+    'st0', 'sz', 'pc')] <- 'param'
+  mb$pars$indvarying <- FALSE
+  set.seed(5)
+  db <- data.frame(id = 1, time = cumsum(c(0, stats::rexp(9))),
+    rt = sample(c(-1, 1), 10, TRUE, prob = c(0.3, 0.7)) * c(0.33, 2.9,
+      stats::runif(8, 0.36, 1.4)))
+  sb <- .mixture_spec(mb, db, 5)
+  xb <- .mixture_at(sb, c(vdrift = -0.2, lbdrift = -0.3, vdiff = 0.3, lbdiff = 0.25,
+    tau = 0.3, w = 0.5, st0 = 0.2, sz = 0.3, pc = 0.05))
+  kb <- kal(sb, xb, c('eta', 'etacov', 'pitlower', 'pitupper', 'pittime'))
+  gh <- .ctJuliaGet(.ctJuliaEval('ContinuousTimeSEM._gauss_hermite(5)'))
+  z <- sqrt(2) * as.numeric(gh[[1]])
+  wz <- as.numeric(gh[[2]]) / sqrt(pi)
+  calls <- unlist(lapply(seq_len(nrow(db)), function(r) {
+    m0 <- kb$eta[1, r, ]
+    P0 <- kb$etacov[1, r, , ]
+    b <- P0[, 2] / sqrt(P0[2, 2])
+    xq <- outer(b, z) + m0
+    sprintf(paste0('collect(ContinuousTimeSEM._wiener_item_cdf(%.17e, %.17e, %.17e, ',
+      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 0.05, 3.0, 5.0)))'), xq[1, ],
+      P0[1, 1] - b[1]^2, db$rt[r], exp(xq[2, ]))
+  }))
+  f <- as.matrix(.ctJuliaEval(paste0('hcat(', paste(calls, collapse = ', '), ')')))
+  ref <- t(vapply(seq_len(nrow(db)), function(r)
+    f[, (r - 1) * length(z) + seq_along(z)] %*% wz, numeric(3)))
+  expect_lt(max(abs(cbind(kb$pitlower[, 1], kb$pitupper[, 1], kb$pittime[, 1]) - ref)), 1e-9)
+})
+
 test_that("a fit chooses its nodes with the substep levels and reports them", {
   skip_on_cran()
   skip_without_julia()
@@ -178,5 +242,5 @@ test_that("a fit chooses its nodes with the substep levels and reports them", {
   expect_true(is.integer(nodes) && nodes >= 3L && nodes <= 11L)
   expect_identical(fit$model_spec$measurement$nodes, nodes)
   expect_true(is.finite(fit$substeps$shift))
-  expect_true(is.finite(fit$loglik))
+  expect_true(is.finite(fit$estimate$loglik))
 })

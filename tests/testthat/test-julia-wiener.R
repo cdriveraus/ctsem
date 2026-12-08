@@ -129,8 +129,10 @@ test_that("the engine's Wiener density matches the large-time series", {
     ref_sv, tolerance = 1e-7)
 })
 
-# The density with a uniform nondecision time and start and contaminants, by
-# adaptive quadrature over the small- or large-time series.
+# The density from the small-time series where the decision time is short
+# against the boundary squared and the large-time series elsewhere, many terms
+# of each: a reference for the density with hidden variables and for the
+# distribution function.
 .wiener_density <- function(t, up, v, a, w) {
   if (t <= 0) return(0)
   if (up) {
@@ -147,6 +149,8 @@ test_that("the engine's Wiener density matches the large-time series", {
   }
   g / a^2 * exp(-v * a * w - v^2 * t / 2)
 }
+# The density with a uniform nondecision time and start and contaminants, by
+# adaptive quadrature.
 .wiener_hidden_reference <- function(rt, up, v, a, tau, w, st0, sz, pc, cmax) {
   f <- function(tt, ww) .wiener_density(rt - tt, up, v, a, ww)
   inner <- function(tt) vapply(tt, function(t1) {
@@ -176,6 +180,25 @@ test_that("variability of the nondecision time and start and contaminants integr
   expect_true(all(is.finite(ours(41))))
   expect_equal(ours(41), ref, tolerance = 1e-4)
   expect_lt(max(abs(ours(5) - ref)), 0.02)
+})
+
+test_that("contaminants need a longest response time, from the data or the design", {
+  skip_on_cran()
+  skip_without_julia()
+  m <- ctModelDDM(name = "rt", contaminant = 0.3, ndtrange = 0.1)
+  expect_error(ctsem:::.ctWienerCheckMaxrt(m), "maxrt")
+  expect_error(suppressMessages(ctGenerate(m, n = 2, Tpoints = 5)), "maxrt")
+  set.seed(2)
+  design <- data.frame(id = rep(1:4, each = 60), time = rep(1:60, 4),
+    rt = c(2.5, stats::runif(239, 0.4, 1.2)))
+  g <- suppressMessages(ctGenerate(m, datastruct = design,
+    values = c(boundary = 1.2, ndt = 0.3, drift_mean = 1)))
+  rt <- abs(g$rt)
+  expect_true(all(is.finite(rt) & rt > 0))
+  expect_lte(max(rt), 2.5)
+  # Contaminants are as fast as any decision; without them nothing is faster
+  # than the nondecision time's lower end.
+  expect_gt(sum(rt < 0.25), 0)
 })
 
 test_that("the Wiener objective's gradient matches differences on the Laplace route", {
@@ -219,26 +242,6 @@ test_that("a ctModelDDM fit recovers its parameters, predicts choices and genera
   expect_true(mean(y > 0) > 0.55 && mean(y > 0) < 0.95)
   expect_true(min(abs(y)) > 0.2)
 })
-
-# The density from the small-time series where the decision time is short
-# against the boundary squared and the large-time series elsewhere, many terms
-# of each: a reference for the distribution function.
-.wiener_density <- function(t, up, v, a, w) {
-  if (t <= 0) return(0)
-  if (up) {
-    v <- -v
-    w <- 1 - w
-  }
-  u <- t / a^2
-  g <- if (u < 1) {
-    k <- -20:20
-    sum((w + 2 * k) * exp(-(w + 2 * k)^2 / (2 * u))) / sqrt(2 * pi * u^3)
-  } else {
-    k <- 1:200
-    pi * sum(k * exp(-k^2 * pi^2 * u / 2) * sin(k * pi * w))
-  }
-  g / a^2 * exp(-v * a * w - v^2 * t / 2)
-}
 
 test_that("a choice-RT item's distribution function matches its density", {
   skip_on_cran()

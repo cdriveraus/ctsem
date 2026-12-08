@@ -2245,6 +2245,28 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   p$predicttransform[per_row & p$matrix %in% predict_matrices] <- .ctJuliaTDExpression(p$param[per_row & p$matrix %in% predict_matrices])
   p$updatetransform[per_row & p$matrix %in% update_matrices] <- .ctJuliaTDExpression(p$param[per_row & p$matrix %in% update_matrices])
   p$tdtransform[per_row & p$matrix %in% td_matrices] <- .ctJuliaTDExpression(p$param[per_row & p$matrix %in% td_matrices])
+  # A per-row PARS cell that a measurement cell reads, directly or through
+  # other PARS cells, is evaluated in the update group as well, so the
+  # measurement takes it at the state the update evaluates its own cells at:
+  # each iterate of the iterated update, each node of the mixture. In the
+  # predict group alone it kept the predicted state's value there, and a
+  # variance read through it never informed the state.
+  parsrows <- which(per_row & p$matrix %in% "PARS")
+  if (length(parsrows)) {
+    texts <- p$updatetransform[per_row & p$matrix %in% update_matrices]
+    cellpattern <- function(i) paste0("\\bPARS\\s*\\[\\s*", p$row[i],
+      if (p$col[i] == 1L) "\\s*(,\\s*1\\s*)?\\]" else
+        paste0("\\s*,\\s*", p$col[i], "\\s*\\]"))
+    taken <- logical(length(parsrows))
+    repeat {
+      hit <- !taken & vapply(parsrows, function(i)
+        any(grepl(cellpattern(i), texts, perl = TRUE)), logical(1))
+      if (!any(hit)) break
+      taken <- taken | hit
+      texts <- c(texts, p$predicttransform[parsrows[hit]])
+    }
+    p$updatetransform[parsrows[taken]] <- p$predicttransform[parsrows[taken]]
+  }
   p$param[dynamic] <- NA_character_
   bare <- free & is.na(p$transform)
   p$transform[bare] <- paste0("param[", p$parnumber[bare], "]")
