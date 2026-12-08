@@ -211,7 +211,15 @@ function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, pars, data::AbstractMa
                 lw += log(wa[ia])
             end
             if hsz
-                pars.WIENER[wrow, 3] = wbase + sz * (gb[ib] - 0.5)
+                wnode = wbase + sz * (gb[ib] - 0.5)
+                # A start outside (0, 1) is no start: the Wiener series reads
+                # anything there (+2.7e10 on a fit whose sz ran to 1e6).
+                if !(zero(T) < wnode < one(T))
+                    pars.WIENER[wrow, 2] = taub
+                    pars.WIENER[wrow, 3] = wbase
+                    return nothing
+                end
+                pars.WIENER[wrow, 3] = wnode
                 lw += log(wbw[ib])
             end
             _record_mixshift!(trace, jj)
