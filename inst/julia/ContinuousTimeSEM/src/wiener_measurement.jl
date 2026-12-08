@@ -366,7 +366,7 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
     end
     # The contaminant: either response, its time uniform on (0, cmax), and
     # nothing learnt about the drift.
-    if hcont && abs(Float64(y)) < _primal(cmax)
+    if hcont && abs(Float64(y)) <= _primal(cmax)
         A = log(pc) + log(0.5 / cmax)
         Ap = Float64(_primal(A))
         if Ap > ref
@@ -473,7 +473,7 @@ function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
         S1 += e * sc
         S2 += e * (sc * sc - inv(V))
     end
-    if _primal(pc) > 0 && abs(Float64(y)) < _primal(cmax)
+    if _primal(pc) > 0 && abs(Float64(y)) <= _primal(cmax)
         A = log(pc) + log(0.5 / cmax) + _WIENER_HALFLOG2PI
         Ap = Float64(_primal(A))
         if Ap > ref

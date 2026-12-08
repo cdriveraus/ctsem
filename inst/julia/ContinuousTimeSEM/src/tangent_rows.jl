@@ -506,6 +506,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     awsW.tape.nmoments = 0
     awsW.tape.nbinaries = 0
     awsW.tape.nstationaries = 0
+    awsW.tape.nmixtures = 0
     # The records the engine's own steps push their program entries to; this
     # sweep keeps its own program.
     empty!(awsW.tape.program)
@@ -562,6 +563,9 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     # conditions (`_ekf_midpoint_substep!`).
     midpoint = awsW.ekf_ws.midpoint && _CTSEM_MIDPOINT[] && mod.ct && mod.nh == 0
     cat = !isempty(mod.gmask)
+    # Rows whose items have a non-mean cell reading a state, as the filter
+    # takes them (`_ekf_mixture_row`; none beside the hybrid's columns).
+    mixture = _mixture_possible(awsW.ekf_ws) && !_tan_hcols(mod)
     for t in 1:T
         if t == 1
             # The predict group once at the first row, with no prediction.
@@ -632,6 +636,14 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         # conditioning (`tangent_categorical.jl`), then its Gaussian ones from
         # there.
         rec === nothing || _tan_record!(rec, 1, t, x, P, sw)
+        if mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)
+            _tan_rows_mixture!(x, P, R, sw, sp, so, i, t, times[t], dt, nl, Y) ||
+                return _TAN_INVALID
+            push!(R.prog, (12, awsW.tape.nmixtures, snap))
+            forward && _tan_llrow!(sw, t)
+            rec === nothing || _tan_record!(rec, 2, t, x, P, sw)
+            continue
+        end
         if cat
             st = _tan_cat_row!(x, P, sw, mod, view(Y, :, t), t)
             st == _TAN_OK || return st
@@ -732,6 +744,27 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             _tan_rows_from!(xbar, R.xbarW, nl, R)
             _tan_rows_from!(Pbar, R.PbarW, nl, R)
             continue
+        elseif kind == 12
+            # A mixture row, by the engine's own reverse at the Hessian's dual
+            # or the jet: each component's update and group, then the factor
+            # its prior was placed with. A measurement covariance no group
+            # writes takes its cotangent in `acc.R`, pulled back with the
+            # kernels' at the last flush.
+            _tan_rows_to!(R.xbarW, xbar, R)
+            _tan_rows_to!(R.PbarW, Pbar, R)
+            tbar = kw == 1 ? R.allbar : fill!(R.sbar, zero(DW))
+            Thbar = fill!(awsW.manifest_cov_bar, zero(DW))
+            _reverse_mixture!(R.xbarW, R.PbarW, Thbar, tbar,
+                CTSEMPars(tbar, sp.parameter_axis), awsW.tape, awsW.tape.mixtures[idx], sp,
+                awsW, n, sw.m, awsW.diffusion_state_indices)
+            if awsW.ekf_ws.manifestvar_static
+                kw == 1 || (Thbar .*= kw)
+                _tan_rows_add!(acc.R, Thbar, nl, R)
+            end
+            kw == 1 || (R.allbar .+= kw .* R.sbar)
+            _tan_rows_from!(xbar, R.xbarW, nl, R)
+            _tan_rows_from!(Pbar, R.PbarW, nl, R)
+            continue
         elseif kind == 7
             # A row's categorical observations.
             _tan_reverse_cat_row!(xbar, Pbar, sw, mod, acc, kw, idx)
@@ -805,6 +838,73 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     _ctsem_tipred_scatter!(vb, awsW, so.tipreds)
     _tan_rows_out!(Hb, g0, gS, vb, rows ? w : 1.0, nl, R)
     return _TAN_OK
+end
+
+"""Whether row `t` takes the mixture update: an observed item with a non-mean
+cell reading a state (`_ekf_mixture_row`)."""
+function _tan_mixture_row(ws, Y::AbstractMatrix, t::Int)
+    items = ws.mix.items
+    @inbounds for k in axes(Y, 1)
+        _ctsem_observed(Y[k, t]) && items[k] && return true
+    end
+    return false
+end
+
+"""
+A mixture row (`_ekf_mixture_update!`), the engine's own at the Hessian's dual
+or the jet on the subject's cells: the predicted moments in, each component's
+group and update recorded on the workspace's tape, the collapsed moments and
+the row's log likelihood back (program kind 12). `false` where a component's
+update fails.
+"""
+function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
+    sw::TanSweep{W}, sp, so, subject::Int, t::Int, time::Float64, dt::Float64, nl::Int,
+    Y::AbstractMatrix) where {W,DW}
+    awsW = R.awsW
+    ws = awsW.ekf_ws
+    n, m = sw.n, sw.m
+    _tan_rows_to!(ws.state, x, R)
+    _tan_rows_to!(ws.P_predict.data, P, R)
+    pars = CTSEMPars(R.allW, sp.parameter_axis)
+    # The measurement covariance no group writes, as the filter builds it once.
+    ws.manifestvar_static && sdcovsqrt2cov!(ws.bufferΘ, pars.MANIFESTVAR,
+        _ctsem_manifestvar_code(sp), m)
+    no = 0
+    @inbounds for k in 1:m
+        if _ctsem_observed(Y[k, t])
+            no += 1
+            ws.observed_buf[no] = k
+        end
+    end
+    ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t), R.tp[], time, dt,
+        subject, t)
+    ll = _ekf_mixture_update!(ws, pars, Y, t, view(ws.observed_buf, 1:no), log(2π),
+        awsW.tape, ctx, _ctsem_relin_steps(so.relin, t))
+    ll === nothing && return false
+    _tan_rows_from!(x, view(ws.state, 1:n), nl, R)
+    _tan_rows_from!(P, ws.P_update.data, nl, R)
+    _tan_rows_ll!(sw.ll, ll, nl, R)
+    return true
+end
+
+"""`ll += d`, a row's log likelihood at the engine's element type: its value,
+its lanes, and a jet's second part."""
+@inline function _tan_rows_ll!(ll::Vector{Float64}, d, nl::Int, R::TanRows)
+    ll[1] += ForwardDiff.value(d)
+    p = ForwardDiff.partials(d)
+    @inbounds for w in 1:nl
+        ll[1 + w] += p[w]
+    end
+    return ll
+end
+@inline function _tan_rows_ll!(ll::Vector{Float64}, d::CTSEMTraceJet{JW}, nl::Int,
+    R::TanRows{W,CTSEMTraceJet{JW}}) where {W,JW}
+    ll[1] += d.v
+    @inbounds for w in 1:nl
+        ll[1 + w] += d.d[R.lane0 + w]
+    end
+    ll[2 + W] += d.s
+    return ll
 end
 
 """

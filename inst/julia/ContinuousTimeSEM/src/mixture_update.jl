@@ -311,12 +311,3 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
     copyto!(P̄, P̄0)
     return rec.begin_entry
 end
-
-"""Whether an objective's model takes the mixture update: its Hessian is then
-differences of adjoint gradients, since the hand-coded second order has no
-mixture step."""
-function _ctsem_mixture_active(sp::EKFParameters)
-    sp.measurement.nodes > 1 || return false
-    ws = _init_continuous_ekf_workspace(Float64, sp)
-    return _mixture_possible(ws)
-end

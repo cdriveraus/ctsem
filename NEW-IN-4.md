@@ -62,20 +62,27 @@ choice with its response time, in any mix, set for each variable with
 | 2 | ordinal | `ncategories` |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax` |
-| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time and bias |
+| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, and contaminant trials |
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
 observations, added until more steps no longer change the estimates.
 `nlcontrol = list(maxtimestep = Inf)` takes one step per interval, and a
-number sets the longest step, as in version 3. See
+number sets the longest step, as in version 3. A measurement variance,
+threshold, asymptote or `WIENER` cell that depends on the state is averaged
+over the state's uncertainty at each observation, with quadrature nodes added
+until more no longer change the estimates.
+`nlcontrol = list(measurementnodes = 1)` evaluates it at the predicted state,
+as in version 3. See
 the vignettes on
 [measurement models](https://cdriveraus.github.io/ctsem/articles/measurement-models.html),
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
 and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html).
 
 `ctModelDDM()` builds a drift diffusion model of choices and response times
-with the drift as a latent process, constant or changing over the session.
+with the drift as a latent process, constant or changing over the session,
+and optionally variable nondecision times and starting points and contaminant
+trials.
 `ctResiduals()` and `ctFitAdequacy()` give each trial two residuals, one for
 the choice and one for the response time given the choice.
 
@@ -189,6 +196,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | `cores` when sampling | one per chain | `getOption('mc.cores', 2)` | `cores = 'maxneeded'` |
 | priors when sampling | none | normal(0,1) on every raw parameter | `priors = FALSE` |
 | integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
+| measurement variance or thresholds that depend on the state | evaluated at the predicted state | averaged over the state | `nlcontrol = list(measurementnodes = 1)` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |

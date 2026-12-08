@@ -1051,9 +1051,7 @@ function ctsem_hessian(objective::CTSEMObjective, values::AbstractVector;
     n = length(x)
     n == 0 && return zeros(Float64, 0, 0)
     H = zeros(Float64, n, n)
-    if isfinite(_CTSEM_ADJOINT_GROWTH[]) || _ctsem_mixture_active(objective.params)
-        # The mixture update has no hand-coded second order: differences of
-        # its adjoint gradients (mixture_update.jl).
+    if isfinite(_CTSEM_ADJOINT_GROWTH[])
         _ctsem_difference_columns!(H, objective, x, collect(1:n), Int(hybrid_mode),
             progress)
     else
@@ -1122,9 +1120,8 @@ function ctsem_hessian_columns(objective::CTSEMObjective, values::AbstractVector
     cols = collect(Int, columns)
     isempty(cols) && return zeros(Float64, length(x), 0)
     H = zeros(Float64, length(x), length(cols))
-    (isfinite(_CTSEM_ADJOINT_GROWTH[]) || _ctsem_mixture_active(objective.params)) &&
-        return _ctsem_difference_columns!(H, objective, x, cols, Int(hybrid_mode),
-            progress)
+    isfinite(_CTSEM_ADJOINT_GROWTH[]) && return _ctsem_difference_columns!(H, objective,
+        x, cols, Int(hybrid_mode), progress)
     _tan_hessian_columns!(H, objective, x, cols, progress, hybrid_mode)
     return H
 end

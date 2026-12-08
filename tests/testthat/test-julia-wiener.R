@@ -50,8 +50,12 @@ test_that("a choice and response time indicator gets WIENER defaults and checks"
   w <- .wiener_model()$pars
   w <- w[w$matrix %in% "WIENER", ]
   w <- w[order(w$col), ]
-  expect_identical(w$param, c("boundary_rt", "ndt_rt", NA))
-  expect_equal(w$value[3], 0.5)
+  expect_identical(w$param, c("boundary_rt", "ndt_rt", rep(NA, 5)))
+  expect_equal(w$value[3:7], c(0.5, 0, 0, 0, 0))
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 1.2, 0, 0)), "biasrange")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 1, 0)), "contaminant")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, -0.1, 0, 0, 0)), "ndtrange")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0)), "3 or 7")
   expect_error(suppressMessages(ctModel(type = "ct", manifestNames = "y",
     latentNames = "v", LAMBDA = matrix(1), WIENER = c(1, 0.2, 0.5))),
     "WIENER applies")
@@ -83,6 +87,18 @@ test_that("ctModelDDM writes the drift, boundary, ndt and bias cells", {
   s <- ctModelDDM(name = "rt")$pars
   expect_identical(s$param[s$matrix %in% "T0MEANS"], "drift_mean")
   expect_equal(s$value[s$matrix %in% "WIENER" & s$col == 3], 0.5)
+  h <- ctModelDDM(name = "rt", ndtrange = TRUE, biasrange = 0.2,
+    contaminant = TRUE)$pars
+  h <- h[h$matrix %in% "WIENER", ]
+  h <- h[order(h$col), ]
+  expect_identical(h$param[4:7], c("ndtrange", NA, "contaminant", NA))
+  expect_equal(h$value[c(5, 7)], c(0.2, 0))
+  expect_identical(ctsem:::.ctWienerHidden(h, 5), TRUE)
+  expect_false(ctsem:::.ctWienerHidden(s, 5))
+  filled <- ctsem:::.ctWienerFillMaxrt(ctModelDDM(name = "rt", contaminant = TRUE),
+    data.frame(rt = c(0.4, -1.7, 0.9)))$pars
+  expect_equal(filled$value[filled$matrix %in% "WIENER" & filled$col == 7], 1.7)
+  expect_error(ctModelDDM(biasrange = 1), "biasrange")
   expect_error(ctModelDDM(drift = ~ x:z), "interactions")
   expect_error(ctModelDDM(random = "bias"), "fixed bias")
   expect_error(ctModelDDM(LAMBDA = matrix(2)), "set by ctModelDDM")
@@ -113,12 +129,61 @@ test_that("the engine's Wiener density matches the large-time series", {
     ref_sv, tolerance = 1e-7)
 })
 
+# The density with a uniform nondecision time and start and contaminants, by
+# adaptive quadrature over the small- or large-time series.
+.wiener_density <- function(t, up, v, a, w) {
+  if (t <= 0) return(0)
+  if (up) {
+    v <- -v
+    w <- 1 - w
+  }
+  u <- t / a^2
+  g <- if (u < 1) {
+    k <- -20:20
+    sum((w + 2 * k) * exp(-(w + 2 * k)^2 / (2 * u))) / sqrt(2 * pi * u^3)
+  } else {
+    k <- 1:200
+    pi * sum(k * exp(-k^2 * pi^2 * u / 2) * sin(k * pi * w))
+  }
+  g / a^2 * exp(-v * a * w - v^2 * t / 2)
+}
+.wiener_hidden_reference <- function(rt, up, v, a, tau, w, st0, sz, pc, cmax) {
+  f <- function(tt, ww) .wiener_density(rt - tt, up, v, a, ww)
+  inner <- function(tt) vapply(tt, function(t1) {
+    if (sz > 0) stats::integrate(function(ww) vapply(ww, function(w1) f(t1, w1), 0),
+      w - sz / 2, w + sz / 2, rel.tol = 1e-11)$value / sz else f(t1, w)
+  }, 0)
+  d <- if (st0 > 0) stats::integrate(inner, tau - st0 / 2, min(tau + st0 / 2, rt),
+    rel.tol = 1e-11)$value / st0 else inner(tau)
+  log((1 - pc) * d + pc * 0.5 / cmax * (rt <= cmax))
+}
+
+test_that("variability of the nondecision time and start and contaminants integrate", {
+  skip_on_cran()
+  skip_without_julia()
+  ctsem:::.ctJuliaModule()
+  cases <- expand.grid(rt = c(0.45, 0.9, 3), up = c(FALSE, TRUE), v = c(-0.8, 1.5),
+    st0 = c(0, 0.25), sz = c(0, 0.3), pc = c(0, 0.05))
+  cases <- cases[cases$st0 + cases$sz + cases$pc > 0, ]
+  ours <- function(nodes) vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
+    as.numeric(ctsem:::.ctJuliaEval(sprintf(paste0(
+      "ContinuousTimeSEM._wiener_loglikelihood(%.17g, %.17g, ",
+      "(0.0, 1.3, 0.32, 0.45, %.17g, %.17g, %.17g, 3.0, %d.0))"), v,
+      if (up) rt else -rt, st0, sz, pc, nodes)))), numeric(1))
+  ref <- vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
+    .wiener_hidden_reference(rt, up, v, 1.3, 0.32, 0.45, st0, sz, pc, 3)), numeric(1))
+  # The slowest response, at maxrt, keeps its contaminant density.
+  expect_true(all(is.finite(ours(41))))
+  expect_equal(ours(41), ref, tolerance = 1e-4)
+  expect_lt(max(abs(ours(5) - ref)), 0.02)
+})
+
 test_that("the Wiener objective's gradient matches differences on the Laplace route", {
   skip_on_cran()
   skip_without_julia()
   dat <- .wiener_data(nsub = 4, ntrial = 30)
   m <- ctModelDDM(name = "rt", drift = ~ x, boundary = ~ x, bias = ~ 1,
-    sv = TRUE, dynamic = TRUE)
+    sv = TRUE, dynamic = TRUE, ndtrange = TRUE, biasrange = TRUE, contaminant = TRUE)
   prep <- suppressMessages(ctFit(dat, m, fit = FALSE))
   np <- ctsem:::.ctBackendNpar(prep)
   set.seed(5)
