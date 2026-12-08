@@ -44,6 +44,10 @@
 # type has lanes. A type of their own, as wide as a unit's coordinates, compiled
 # the filter again for each width at a user's first call.
 
+# TEMPORARY: old path for comparison within one build.
+const _SEQ_GIVEN = Ref(true)
+const _SEQ_REUSE = Ref(true)
+
 """Coordinate `a`'s value as a dual of a pass seeded in coordinates
 `offset + 1:offset + N`, its partial `a - offset` one where the pass carries
 it."""
@@ -227,6 +231,9 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
     aws = _laplace_workspace!(laplace, Float64, length(theta))
     prevterm = 0.0
     prevmodes = nothing
+    # The seeded passes' traces, sized to the whole record and written again by
+    # every prefix's pass (`_laplace_sequential_rows!`).
+    pool = CTSEMKalmanTrace{S}[]
     try
         for t in 0:T
             # The posterior of the effects given rows 1:t: mode, the observed
@@ -247,9 +254,19 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 # or two. The same values as from the origin where the
                 # posterior has one mode (5e-9 on the pilot-shaped probe), and
                 # the probes still choose among maxima where it has more.
-                d > 0 && _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1)
+                # The exact curvature the solve formed at the mode to end on
+                # (`final`, nothing where it ended on a repaired one) is the
+                # term's, as in the objective's evaluation, and the effects'
+                # posterior precision below: the same matrix at the same point,
+                # formed once a prefix where it was formed three times.
+                solved = d > 0 ?
+                    _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1).final :
+                    nothing
+                given = _SEQ_GIVEN[] ? solved : nothing
+                Mgiven = given === nothing ? nothing : _laplace_block_dense(given, blocks, d)
                 u = copy(laplace.modes[U])
-                term = _laplace_unit_term(laplace, U, theta, Ls, u, aws)
+                term = _laplace_unit_primal(laplace, U, theta, Ls, u, aws;
+                    given=given).term
                 out.llrow[offset + t] = term - prevterm
                 prevterm = term
                 if fold
@@ -261,8 +278,9 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                     dhat = modes.dhat[1]
                     foldcov = _laplace_sequential_inverse(modes.A[1])
                     # The term's own curvature: the deviations integrated out.
-                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
-                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                    Mj = d == 0 ? zeros(Float64, 0, 0) : Mgiven !== nothing ? Mgiven :
+                        _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                            theta, Ls, u), blocks, d)
                 elseif c.hybrid
                     modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
                     modes === nothing && continue
@@ -274,13 +292,14 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                             layout).diag[1] :
                         modes.A[1]
                 else
-                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
-                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                    Mj = d == 0 ? zeros(Float64, 0, 0) : Mgiven !== nothing ? Mgiven :
+                        _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                            theta, Ls, u), blocks, d)
                 end
                 Sigma = _laplace_sequential_inverse(Mj)
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
-                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov)
+                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov, pool=pool)
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)
@@ -310,7 +329,7 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer, ::Type{S},
     c, so, full, t::Integer, T::Integer, u::AbstractVector, items::AbstractVector,
     dhat::AbstractVector, Sigma::AbstractMatrix; fold::Bool=false,
-    foldcov::AbstractMatrix=zeros(Float64, 0, 0)) where {S}
+    foldcov::AbstractMatrix=zeros(Float64, 0, 0), pool=nothing) where {S}
     spec = laplace.spec
     d = length(u)
     W = c.W
@@ -367,7 +386,18 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
             b = B[p, k]
             iszero(b) || (x[lv.re_index[p]] += b * zd[d + ci])
         end
-        trace = _kalman_want_linear!(CTSEMKalmanTrace(S, c.n, c.m, tt, 1, c.nall))
+        # A pass writes every row it covers, and only rows `t` and `t + 1`
+        # are read (every row at `t == T`, where it covers them all), so a
+        # trace sized to the whole record serves every prefix: a fresh one a
+        # prefix was two matrices and three vectors a row, O(T^2) small
+        # allocations a subject.
+        trace = if pool !== nothing && _SEQ_REUSE[]
+            length(pool) < pass && push!(pool,
+                _kalman_want_linear!(CTSEMKalmanTrace(S, c.n, c.m, T, 1, c.nall)))
+            pool[pass]
+        else
+            _kalman_want_linear!(CTSEMKalmanTrace(S, c.n, c.m, tt, 1, c.nall))
+        end
         trace.offset = 0
         trace.current_subject = 1
         _laplace_sequential_pass!(trace, laplace, theta, c.i, x,
