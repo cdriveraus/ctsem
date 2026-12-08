@@ -315,9 +315,10 @@ test_that("NUTS samples the joint posterior through the same runner", {
 }
 
 .map_checked <- function(fit, against, draws = 300L) {
-  ask <- function(intoverpop = NULL, ...) suppressWarnings(suppressMessages(
-    ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
-      control = list(chains = 2, draws = draws, processes = FALSE, ...))))
+  ask <- function(intoverpop = NULL, chains = 2, size = draws, ...)
+    suppressWarnings(suppressMessages(
+      ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
+        control = list(chains = chains, draws = size, processes = FALSE, ...))))
   map <- ask(intoverpop = "none", sampler = "map", saveEffects = TRUE)
   ref <- do.call(ask, against)
   saem <- ask(intoverpop = "none")
@@ -348,7 +349,13 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   # move the parameters alone, and every effect is reported from its exact
   # conditional given each draw. Every unit being quadratic, the Laplace
   # marginal is exact, and NUTS on it is the reference for the parameters.
-  r <- .map_checked(fit, list(intoverpop = "laplace", sampler = "nuts"))
+  # It runs four chains to 600: z rests on both runs' reported effective
+  # sizes, and NUTS's here overstate its means' precision (their spread over
+  # seeds was up to 1.5 times what the sizes say at two chains to 300). At two
+  # to 300 z passed 4 at 2 of 150 seeds with a correct map, and at the default
+  # seed on CI's runners; at four to 600 its largest over 150 seeds was 3.4.
+  r <- .map_checked(fit, list(intoverpop = "laplace", sampler = "nuts",
+    chains = 4, size = 600L))
   expect_equal(r$check$coordinates, 0L)
   expect_lt(r$check$gradient, 1e-5)
   expect_lt(r$check$jacobian, 1e-6)
@@ -403,7 +410,12 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_identical(marg$sample$sampler, "map")
   expect_identical(marg$sample$target, "marginal")
   expect_null(marg$sample$effects)
-  expect_lt(.map_z(marg, r$ref), 4)
+  # Its bar is 5. On the diffusion both samplers' means vary over seeds more
+  # than their effective sizes say, bulk, tail or mean alike: by 1.2 (the map)
+  # to 1.5 (NUTS) times in sd, over 150 seeds against a 32,500-draw run, at
+  # any warmup or length tried. So with both correct this z passed 4 at 2 of
+  # 110 seeds (largest 4.41); z's spread there puts 5 near 1 in 1,000.
+  expect_lt(.map_z(marg, r$ref), 5)
 
   # Refused where it cannot apply, by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",

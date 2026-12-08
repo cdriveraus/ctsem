@@ -420,8 +420,9 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     # Stationary elements beside drivers that never settle; see
     # `CTSEMStationaryDrive`.
     stationary_drive::CTSEMStationaryDrive{T}
-    # Whether a JAx cell reads the state, so that each prediction substep is
-    # the midpoint step (`_ekf_midpoint_substep!`; `ctsem_set_midpoint!` the
+    # Whether a JAx cell reads the state, or in continuous time a DIFFUSION
+    # cell reads a moving state (`_ctsem_noise_moves`), so that each
+    # prediction substep is the midpoint step (`_ekf_midpoint_substep!`; `ctsem_set_midpoint!` the
     # oracle), and that step's start moments and midpoint mean; the means of
     # the state's own type, so that a step taken about the midpoint mean
     # (`_compute_discrete_time_form!`'s `state`) is the same method as one
@@ -679,6 +680,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         any(==(5), manifesttype) ? 4 : 0))
     relinearise = _ctsem_measurement_nonlinear(sp, update_param_indices, n)
     midpoint, moment = _ctsem_dynamics_jacobian(sp, predict_param_indices, n)
+    midpoint = midpoint ||
+        (sp.continuous_time && _ctsem_noise_moves(sp, predict_param_indices, n))
     nmid = midpoint ? n : 0
     moment_avg, moment_oth = moment ? _ctsem_moment_cells(sp, predict_param_indices) :
         (Int[], Int[])

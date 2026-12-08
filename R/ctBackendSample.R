@@ -2766,7 +2766,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   #
   # Any substep mesh does too, but the maxtimestep rule does not: the engine's
   # subject objective is typed on its substep policy, a `Float64` rule or a
-  # per-row `Vector{Int}` mesh. Under `nsubsteps = 'auto'` the placement
+  # per-row `Vector{Int}` mesh. Under `maxtimestep = 'auto'` the placement
   # replaces the rule with a mesh and the chains filter with that, so a worker
   # warmed at the rule compiled code no chain calls, then compiled the filter
   # and its gradient again when its chain began. Ones are a valid mesh on any

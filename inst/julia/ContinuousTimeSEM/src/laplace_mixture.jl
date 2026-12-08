@@ -308,8 +308,8 @@ end
     ctsem_laplace_sequential_mixture(laplace, values; particles=128, scale=1.15,
         seed=20261011)
 
-The output of `ctsem_laplace_sequential` -- predicted (leading index 1) and
-updated (2) states and observations with their covariances, and each row's log
+The output of `ctsem_laplace_sequential` but its smoothed rows -- predicted
+(leading index 1) and updated (2) states and observations with their covariances, and each row's log
 predictive density -- with the random effects integrated against their
 posterior given the subject's earlier rows by importance sampling rather than
 by the mode of each truncated record and the delta method. `particles` draws a

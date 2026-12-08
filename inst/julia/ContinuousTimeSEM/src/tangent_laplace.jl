@@ -494,6 +494,28 @@ function _tan_record!(rec::TanTraceRecorder, kind::Int, t::Int, x::TanVec, P::Ta
 end
 
 """
+Row `t`'s interval transition into the trace as the filter composes it
+(`_record_transition!`, `_record_td_transition!`): substep `s`'s transition
+`A` after the substeps before it, and a TD impulse's `Jtd` after them all.
+The smoother reads it (`_kalman_smooth!`); other recorders take none.
+"""
+function _tan_record_transition!(rec::TanTraceRecorder, t::Int, s::Int, A::TanMat)
+    tr = rec.trace
+    r = tr.offset + t
+    if s == 1
+        _tan_to_duals!(tr.transition[r], A)
+    else
+        M = _tan_to_duals!(similar(tr.transition[r]), A)
+        tr.transition[r] = M * tr.transition[r]
+    end
+    return nothing
+end
+@inline _tan_record_transition!(rec, t::Int, s::Int, A) = nothing
+_tan_record_td_transition!(rec::TanTraceRecorder, t::Int, Jtd::TanMat) =
+    _tan_record_transition!(rec, t, 2, Jtd)
+@inline _tan_record_td_transition!(rec, t::Int, Jtd) = nothing
+
+"""
 Subject `i`'s plug-in Kalman trace at the duals `xw` (the curvature's, their
 first `nl` lanes seeded), by the hand-coded forward sweep, into `trace`, as
 `_extended_kalman_filter_continuous!` at that dual writes it with the

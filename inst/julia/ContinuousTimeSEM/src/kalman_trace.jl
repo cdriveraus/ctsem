@@ -566,24 +566,52 @@ function _kalman_smooth_response!(trace::CTSEMKalmanTrace, ws, row::Int, Jyr,
     return nothing
 end
 
+"""
+Without a workspace (the sequential passes, `_laplace_sequential_rows!`) the
+smoothed linear predictor of each item the updated row kept one for, its
+variance and extras, into the trace's linear slots, for the caller to map
+(`_laplace_sequential_response!`); the response-scale `y` is left as the
+linear correction wrote it.
+"""
+function _kalman_smooth_response!(trace::CTSEMKalmanTrace, ::Nothing, row::Int, Jyr,
+    Δ, covsm, ysm, ycovsm)
+    trace.linearwanted || return nothing
+    @inbounds for i in 1:trace.nmanifest
+        isnan(_primal(trace.ylin[_CTSEM_KALMAN_UPD, row, i])) && continue
+        ηbar, s2 = _kalman_smooth_predictor(trace, row, i, Jyr, Δ, covsm)
+        trace.ylin[_CTSEM_KALMAN_SMOOTH, row, i] = ηbar
+        trace.ylinvar[_CTSEM_KALMAN_SMOOTH, row, i] = s2
+        trace.yextras[_CTSEM_KALMAN_SMOOTH, row, i] = trace.yextras[_CTSEM_KALMAN_UPD, row, i]
+    end
+    return nothing
+end
+
+"""Item `i`'s smoothed linear predictor and its variance: the updated one
+corrected by `Jy Δ`, and `Jy P_sm Jy'`."""
+function _kalman_smooth_predictor(trace::CTSEMKalmanTrace, row::Int, i::Int, Jyr, Δ,
+    covsm)
+    n = trace.nlatent
+    ηbar = trace.ylinear[row, i]
+    s2 = zero(eltype(covsm))
+    @inbounds for a in 1:n
+        ηbar += Jyr[i, a] * Δ[a]
+        inner = zero(eltype(covsm))
+        for b in 1:n
+            inner += covsm[a, b] * Jyr[i, b]
+        end
+        s2 += Jyr[i, a] * inner
+    end
+    return ηbar, s2
+end
+
 function _kalman_smooth_response_rows!(trace::CTSEMKalmanTrace, ws, row::Int, Jyr,
     Δ, covsm, ysm, ycovsm)
     types = ws.sp.manifesttype
     pars = ws.pars
-    n = trace.nlatent
     m = trace.nmanifest
     @inbounds for i in 1:m
         _is_response_scale(types, i) || continue
-        ηbar = trace.ylinear[row, i]
-        s2 = zero(eltype(covsm))
-        for a in 1:n
-            ηbar += Jyr[i, a] * Δ[a]
-            inner = zero(eltype(covsm))
-            for b in 1:n
-                inner += covsm[a, b] * Jyr[i, b]
-            end
-            s2 += Jyr[i, a] * inner
-        end
+        ηbar, s2 = _kalman_smooth_predictor(trace, row, i, Jyr, Δ, covsm)
         τ = _ordinal_thresholds!(ws, pars, i)
         value, variance = _response_moments(promote(ηbar, s2)..., Int(types[i]),
             τ)
@@ -609,7 +637,9 @@ written as one rather than disguised as part of the first.
 
 `ws` is here only for the response-scale rows: they need the manifest types and,
 for an ordinal variable, the subject's thresholds, which are constant within a
-subject and so are the ones the filter finished with.
+subject and so are the ones the filter finished with. With `ws = nothing` those
+rows keep their linear predictor for the caller to map (the sequential passes,
+which run this at a seeded dual: `_laplace_sequential_rows!`).
 """
 function _kalman_smooth!(trace::CTSEMKalmanTrace{T}, ws, first::Int,
     nobs::Int) where {T}
@@ -624,6 +654,15 @@ function _kalman_smooth!(trace::CTSEMKalmanTrace{T}, ws, first::Int,
             @inbounds trace.y[_CTSEM_KALMAN_SMOOTH, r, :] .= trace.y[_CTSEM_KALMAN_UPD, r, :]
             @inbounds trace.ycov[_CTSEM_KALMAN_SMOOTH, r, :, :] .=
                 trace.ycov[_CTSEM_KALMAN_UPD, r, :, :]
+            if trace.linearwanted
+                @inbounds for i in 1:trace.nmanifest
+                    trace.ylin[_CTSEM_KALMAN_SMOOTH, r, i] = trace.ylin[_CTSEM_KALMAN_UPD, r, i]
+                    trace.ylinvar[_CTSEM_KALMAN_SMOOTH, r, i] =
+                        trace.ylinvar[_CTSEM_KALMAN_UPD, r, i]
+                    trace.yextras[_CTSEM_KALMAN_SMOOTH, r, i] =
+                        trace.yextras[_CTSEM_KALMAN_UPD, r, i]
+                end
+            end
             continue
         end
         # gain = P_upd[r] A[r+1]' inv(P_prior[r+1]), with Stan's makesym() ridge

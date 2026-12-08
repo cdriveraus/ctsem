@@ -196,8 +196,9 @@
   result <- .ctBackendJuliaValue(do.call(module$ctsem_kalman, arguments))
   if (!is.null(result$subject)) result$subject <- as.integer(result$subject)
   # Predicted and updated passes from each subject's earlier data alone, and
-  # each row's log predictive density with them; the smoothed pass stays the
-  # plug-in one, conditional on the whole record. Asked for by the calls that
+  # each row's log predictive density with them; the smoothed pass from the
+  # whole record, the effects' uncertainty added as in the others (under
+  # 'mixture' it stays the plug-in one). Asked for by the calls that
   # return trajectories; the others compare like with like through the plug-in.
   # `sequential = 'mixture'`: the same rows from the model's exact predictive,
   # the random effects integrated by importance sampling against their
@@ -230,11 +231,14 @@
     if (isTRUE(compact)) {
       for (f in c("eta12", "etavar12", "y1", "ycov1")) result[[f]] <- seq[[f]]
     } else {
+      # The sequential pass has a smoothed slot; the mixture has none.
       for (f in c("eta", "y")) {
-        if (!is.null(result[[f]])) result[[f]][1:2, , ] <- seq[[f]]
+        if (!is.null(result[[f]])) result[[f]][seq_len(dim(seq[[f]])[1L]), , ] <- seq[[f]]
       }
       for (f in c("etacov", "ycov")) {
-        if (!is.null(result[[f]])) result[[f]][1:2, , , ] <- seq[[f]]
+        if (!is.null(result[[f]])) {
+          result[[f]][seq_len(dim(seq[[f]])[1L]), , , ] <- seq[[f]]
+        }
       }
     }
     if (!is.null(result$llrow)) result$llrow <- as.numeric(seq$llrow)
@@ -349,7 +353,7 @@
   }
 
   # With the fit's integration step and its TI predictor values. Re-preparing
-  # put a mesh from `nsubsteps = 'auto'` back to the maxtimestep rule, so every
+  # put a mesh from `maxtimestep = 'auto'` back to the maxtimestep rule, so every
   # prediction that selected subjects or interpolated a grid -- ctPredict()'s
   # defaults do both -- was integrated more coarsely than the fit. Preparation's
   # messages are about fitting these rows -- a population rank too high for two
@@ -485,8 +489,9 @@
 #'   With one level of random effects, left in, the predicted and updated
 #'   passes take each subject's effects at their posterior given its rows up
 #'   to each row (`ctsem_laplace_sequential`), and the smoothed pass at their
-#'   mode given its whole record. On a variational fit both take the mean and
-#'   covariance of the fitted approximation instead. Otherwise every pass
+#'   posterior given its whole record, the effects' uncertainty included in
+#'   every pass. On a variational fit both take the mean and covariance of the
+#'   fitted approximation instead. Otherwise every pass
 #'   takes the whole-record modes. A message says which once per call.
 #'
 #'   The whole-record modes are the ones the fit arrived at, and they stay
@@ -1230,7 +1235,7 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   # here) and the integration step. Cross-validation re-optimises against a
   # re-prepared specification, and a refit that quietly lost its priors or its
   # step size would not be the same model. A step chosen by
-  # `nsubsteps = 'auto'` is a count per fitted row, and goes only with those
+  # `maxtimestep = 'auto'` is a count per fitted row, and goes only with those
   # rows: ctPredictTIP()'s pseudo-subjects are none of them.
   prepared$priors <- spec$priors
   # And the route: a variational fit's data put under it are integrated by

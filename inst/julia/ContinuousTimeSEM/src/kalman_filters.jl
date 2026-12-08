@@ -983,9 +983,10 @@ _ctsem_dynamics_nonlinear(sp::EKFParameters, predict_indices::AbstractVector{Int
 Whether the drift's Jacobian reads the state, and whether it is nonlinear in
 it (`_ctsem_dynamics_nonlinear`), from one probe of the predict group at
 three states on a line: first and second differences of its JAx cells. A
-Jacobian that reads the state changes along a prediction, and only then does
-the step's midpoint stage (`_ekf_midpoint_substep!`) change anything. A group
-that throws at the probe is taken to read the state nonlinearly.
+Jacobian that reads the state changes along a prediction, as does noise that
+reads a moving state (`_ctsem_noise_moves`), and only then does the step's
+midpoint stage (`_ekf_midpoint_substep!`) change anything. A group that throws
+at the probe is taken to read the state nonlinearly.
 """
 function _ctsem_dynamics_jacobian(sp::EKFParameters,
     predict_indices::AbstractVector{Int}, n::Int)
@@ -1020,6 +1021,66 @@ function _ctsem_dynamics_jacobian(sp::EKFParameters,
         (abs(v2 - v1) > scale || abs(v3 - v2) > scale) && (reads = true)
     end
     return (reads, false)
+end
+
+"""
+    _ctsem_noise_moves(sp, predict_indices, n)
+
+Whether a DIFFUSION cell the predict group writes reads a state whose mean
+moves within an interval, so that the process noise changes along a
+prediction: the midpoint step (`_ekf_midpoint_substep!`), which takes the
+noise at the midpoint mean, is then second order in the substeps where the
+single step, which takes it at the start, is first. A state's mean moves where
+its row of DRIFT or JAx, or its CINT, holds a cell that is not fixed at zero;
+a random effect the augmented route carries as a state does not move, and
+noise that reads it is the same all along the interval. Asked by running the
+predict group, with the fixed cells at their values, at one state and with the
+moving states moved. A group that throws at the probe is taken to read them.
+"""
+function _ctsem_noise_moves(sp::EKFParameters, predict_indices::AbstractVector{Int},
+    n::Int)
+    isempty(predict_indices) && return false
+    dset = Set(_ctsem_component_positions(sp, :DIFFUSION))
+    noise = [i for i in predict_indices if i in dset]
+    isempty(noise) && return false
+    probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
+    map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
+    base = CTSEMPars(probe, sp.parameter_axis)
+    DRIFT, JAx, CINT = base.DRIFT, base.JAx, base.CINT
+    moving = fill(false, n)
+    for i in 1:n
+        moving[i] = !iszero(CINT[i]) || any(j -> !iszero(DRIFT[i, j]) ||
+            !iszero(JAx[i, j]), 1:n)
+    end
+    any(moving) || return false
+    ntd = hasproperty(base, :TDPREDEFFECT) ? size(base.TDPREDEFFECT, 2) : 0
+    tdpreds = collect(range(0.19, step=0.007, length=ntd))
+    a = reshape(collect(range(0.23, step=0.011, length=n)), n, 1)
+    values = Vector{Vector{Float64}}(undef, 2)
+    for k in 1:2
+        pk = copy(probe)
+        parsk = CTSEMPars(pk, sp.parameter_axis)
+        state = copy(a)
+        if k == 2
+            for i in 1:n
+                moving[i] && (state[i, 1] += 0.4 * (1 + 0.37 * (i - 1)))
+            end
+        end
+        ctx = CTSEMRowContext(state, parsk, tdpreds, _CTSEMProbePredictors(), 0.5, 0.25,
+            1, 2)
+        try
+            apply_complex_transforms_at_indices!(pk, predict_indices,
+                sp.predict_transforms, ctx)
+        catch
+            return true
+        end
+        values[k] = pk
+    end
+    for i in noise
+        v1, v2 = values[1][i], values[2][i]
+        abs(v2 - v1) > 1e-8 * (1 + abs(v1) + abs(v2)) && return true
+    end
+    return false
 end
 
 """

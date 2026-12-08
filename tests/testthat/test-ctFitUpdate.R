@@ -173,7 +173,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
 # Built once and reused. `optimised` takes every default but the prior, which
 # is `'randomCorr'`: the scope a replay can mistake for `priors = TRUE`, since
 # the logical it is reduced to reads TRUE. `meshed` chooses its substeps per
-# row, which it does only where the drift reads the state nonlinearly
+# row, which it does only where the drift or the noise reads the state
 # (`.ctJuliaDynamicsNonlinear()`), so its model's drift does.
 .update_fits <- local({
   cached <- NULL
@@ -188,7 +188,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
       intoverpop = "laplace", optimize = FALSE,
       sampleControl = list(chains = 1, warmup = 25, draws = 25)))
     meshed <- .quietly(ctFit(data, .update_model(nonlinear = TRUE), backend = "julia",
-      cores = 1, nlcontrol = list(nsubsteps = "auto"),
+      cores = 1, nlcontrol = list(maxtimestep = "auto"),
       optimcontrol = list(finishsamples = 20)))
     cached <<- list(optimised = optimised, sampled = sampled, meshed = meshed)
     cached

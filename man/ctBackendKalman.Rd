@@ -66,8 +66,9 @@ latent states are not computed and are \code{NA}.}
   With one level of random effects, left in, the predicted and updated
   passes take each subject's effects at their posterior given its rows up
   to each row (`ctsem_laplace_sequential`), and the smoothed pass at their
-  mode given its whole record. On a variational fit both take the mean and
-  covariance of the fitted approximation instead. Otherwise every pass
+  posterior given its whole record, the effects' uncertainty included in
+  every pass. On a variational fit both take the mean and covariance of the
+  fitted approximation instead. Otherwise every pass
   takes the whole-record modes. A message says which once per call.
 
   The whole-record modes are the ones the fit arrived at, and they stay

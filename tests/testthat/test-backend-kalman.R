@@ -147,7 +147,7 @@ test_that("tracing does not change the filter", {
   # has only the augmented route, while 'auto' takes laplace for this model's
   # DRIFT random effect.
   julia_fit <- suppressMessages(ctFit(data, model, backend = "julia", verbose = 0,
-    intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
+    intoverpop = "augmented", nlcontrol = list(maxtimestep = Inf)))
   # Compare the filters, not the optimizers: run both at Stan's estimate.
   julia_fit$estimate$raw <- stan_fit$stanfit$rawest
   list(stan = stan_fit, julia = julia_fit)
@@ -233,7 +233,7 @@ test_that("subject matrices match Stan's, and only the varying ones vary", {
   # state, whose smoothed value is compared, so julia filters as stan does.
   local_julia_ekf()
   spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
-    intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
+    intoverpop = "augmented", nlcontrol = list(maxtimestep = Inf)))
   npar <- max(c(spec$parameter_table$parnumber, spec$ti_effects$coefficient),
     na.rm = TRUE)
   set.seed(8)

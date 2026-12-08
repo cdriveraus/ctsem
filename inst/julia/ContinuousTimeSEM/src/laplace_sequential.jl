@@ -17,6 +17,15 @@
 # log predictive density is the difference of the subject's Laplace terms with
 # and without it, so a subject's rows sum to its term in the objective.
 #
+# The smoothed rows come from the passes over the whole record, at the
+# effects' posterior given all of it, the plug-in smoother run on those passes
+# at their dual so that the effects' uncertainty is added to them by the same
+# delta method. Without it a smoothed sd was the filter's at the modes alone:
+# at a subject's last row it read 0.0002 where the updated sd, which it must
+# equal, read 0.17 (a random initial level), and over a random rate the bands
+# outside the observed ages were half the exact smoother's width
+# (`scripts/review-mbr-ald-2026-12/exactsmooth.R` in the CT-SEM repository).
+#
 # A unit with no coordinate, whose effects the filter integrates whole, needs
 # none of that: its model is linear and Gaussian in the deviations, so one pass
 # gives every row (`_laplace_sequential_filtered!`), where the general path
@@ -125,8 +134,10 @@ end
 
 For every data row, the state and observation predicted from the subject's
 rows before it (leading index 1) and updated with it (2), each with the
-subject's random effects at their Laplace posterior given those rows alone, as
-the top of this file describes; `llrow` each row's log predictive density.
+subject's random effects at their Laplace posterior given those rows alone, and
+smoothed (3), given the whole record, as the top of this file describes;
+`llrow` each row's log predictive density. `effect` and `effectcov` have the
+first two.
 Single-level fits only: in a nested unit a person's truncated record moves the
 effects shared with the other members.
 """
@@ -162,8 +173,8 @@ function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
     # (1) and with it (2) -- what an augmented fit's carrier states are.
     k = nrandomeffects(laplace.spec.levels[1])
     out = (pitlower=fill(NaN, 0, 0), pitupper=fill(NaN, 0, 0),
-        eta=fill(NaN, 2, nrows, n), etacov=fill(NaN, 2, nrows, n, n),
-        y=fill(NaN, 2, nrows, m), ycov=fill(NaN, 2, nrows, m, m),
+        eta=fill(NaN, 3, nrows, n), etacov=fill(NaN, 3, nrows, n, n),
+        y=fill(NaN, 3, nrows, m), ycov=fill(NaN, 3, nrows, m, m),
         llrow=fill(NaN, nrows), subject=zeros(Int, nrows),
         effect=fill(NaN, 2, nrows, max(k, 1)),
         effectcov=fill(NaN, 2, nrows, max(k, 1), max(k, 1)))
@@ -368,6 +379,26 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
         SigmaP, D)
     t + 1 <= T && _laplace_sequential_record!(out, 1, offset + t + 1, traces, W,
         t + 1, SigmaP, D)
+    t == T && _laplace_sequential_smoothed!(out, offset, traces, W, T, SigmaP, D)
+    return nothing
+end
+
+"""
+Every row's smoothed values from the seeded passes over the whole record: the
+plug-in smoother on each pass's trace (`_kalman_smooth!` at the passes' dual,
+the transitions recorded by the sweep), the effects' uncertainty given the
+whole record added as for the other rows (`_laplace_sequential_record!`). The
+effects' own smoothed posterior is their updated one at the last row, which R
+reads from there (`effect`, `effectcov`).
+"""
+function _laplace_sequential_smoothed!(out, offset::Integer, traces::Vector, W::Integer,
+    T::Integer, Sigma::Matrix{Float64}, D::Integer, centre=nothing)
+    for tr in traces
+        _kalman_smooth!(tr, nothing, 1, T)
+    end
+    for r in 1:T
+        _laplace_sequential_record!(out, 3, offset + r, traces, W, r, Sigma, D, centre)
+    end
     return nothing
 end
 
@@ -492,6 +523,8 @@ function _laplace_sequential_filtered!(out, laplace::CTSEMLaplaceObjective, U::I
         t + 1 <= T && _laplace_sequential_record!(out, 1, offset + t + 1, traces, W,
             t + 1, Sigma, D, zhat)
     end
+    # The smoothed rows at the whole record's posterior, the loop's last.
+    _laplace_sequential_smoothed!(out, offset, traces, W, T, Sigma, D, zhat)
     return nothing
 end
 
