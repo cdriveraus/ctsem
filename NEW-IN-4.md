@@ -76,6 +76,8 @@ and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ord
 
 `ctModelDDM()` builds a drift diffusion model of choices and response times
 with the drift as a latent process, constant or changing over the session.
+`ctResiduals()` and `ctFitAdequacy()` give each trial two residuals, one for
+the choice and one for the response time given the choice.
 
 ## Covariates and weights
 
