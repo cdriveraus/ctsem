@@ -601,6 +601,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
                     _tan_predict!(x, P, sw.preds[npred], fw, mod, h, hs, sw.midh, true) ||
                         return _TAN_REFUSED
                     push!(R.prog, (2, npred, snap))
+                    rec === nothing || _tan_record_transition!(rec, t, s, sw.preds[npred].A)
                     continue
                 end
                 snap = _tan_rows_group!(R, 1, x, mod, sw, sp, so, i, t,
@@ -611,6 +612,9 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
                 npred > length(sw.preds) && push!(sw.preds, TanPredRec(n, sw.nh, W))
                 _tan_predict!(x, P, sw.preds[npred], fw, mod, h, hs) || return _TAN_REFUSED
                 push!(R.prog, (2, npred, snap))
+                # A discrete-time step's transition is JAx itself.
+                rec === nothing || _tan_record_transition!(rec, t, s,
+                    mod.ct ? sw.preds[npred].A : mod.JAx)
             end
         end
         dt = t == 1 ? 0.0 : times[t] - times[t - 1]
@@ -618,6 +622,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         if mod.ntd > 0
             _tan_td!(x, P, sw, mod, view(TD, :, t), t)
             push!(R.prog, (3, t, snap))
+            rec === nothing || t == 1 || _tan_record_td_transition!(rec, t, mod.Jtd)
         end
         snap = _tan_rows_group!(R, 3, x, mod, sw, sp, so, i, t, times[t], dt, snap, nl)
         t > length(sw.upds) && push!(sw.upds, TanUpdRec(n, sw.m, sw.nh, W))

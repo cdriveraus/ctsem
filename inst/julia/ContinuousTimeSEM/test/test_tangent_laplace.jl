@@ -206,7 +206,8 @@ end
 @testset "hand-coded sequential predictions' passes against the dual" begin
     # Each subject's seeded plug-in pass (`_tan_laplace_trace!`), which the
     # sequential predictions build from, against the filter at the curvature's
-    # dual on the same duals: the moments and row likelihoods it records, values
+    # dual on the same duals: the moments and row likelihoods it records, the
+    # interval transitions, and the rows the smoother makes from them, values
     # and lanes.
     C = ContinuousTimeSEM
     cases = [
@@ -247,13 +248,21 @@ end
                         length(sp.mutables))
                     tr.offset = 0
                     tr.current_subject = 1
-                    return tr
+                    return C._kalman_want_linear!(tr)
                 end
                 th, to = trace(), trace()
                 okh = C._tan_laplace_trace!(th, laplace, theta, i, x, W)
                 @test okh == _oracle_trace!(to, laplace, i, x)
                 okh || continue
-                for f in (:eta, :etacov, :y, :ycov, :llrow)
+                for get in (vals, (A -> lane(A, 1)), (A -> lane(A, W)))
+                    err = maximum(r -> maximum(abs, get(th.transition[r]) .-
+                        get(to.transition[r])), 2:T; init=0.0)
+                    big = maximum(r -> maximum(abs, get(to.transition[r])), 2:T; init=0.0)
+                    @test err <= 1e-9 * max(1.0, big)
+                end
+                C._kalman_smooth!(th, nothing, 1, T)
+                C._kalman_smooth!(to, nothing, 1, T)
+                for f in (:eta, :etacov, :y, :ycov, :llrow, :ylin, :ylinvar)
                     a, b = getfield(th, f), getfield(to, f)
                     for get in (vals, (A -> lane(A, 1)), (A -> lane(A, W)))
                         ga, gb = get(a), get(b)

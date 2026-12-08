@@ -2200,7 +2200,8 @@ and its mean and covariance in place of the mode and the inverse curvature.
 The deviations the filter integrates sit at their conditional modes given that
 mean (`_vf_sequential_joint`). Each row's log predictive density is the
 difference of the unit's bounds with and without it, so a subject's rows sum
-to its bound in the objective.
+to its bound in the objective. The smoothed rows take the approximation given
+the whole record.
 """
 ctsem_laplace_sequential(V::CTSEMVariational, values::AbstractVector;
     compact::Bool=false) = _laplace_sequential_run(V, V.laplace, values, compact)

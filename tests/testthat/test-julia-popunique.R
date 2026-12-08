@@ -1314,6 +1314,30 @@ test_that("sequential predictions are the fitted model's own, row by row", {
         tolerance = 1e-7)
       expect_equal(seq$y[2, last, , drop = FALSE], kal$y[2, last, , drop = FALSE],
         tolerance = 1e-7)
+      # Smoothed: the plug-in smoother's means at the modes, its covariance
+      # widened by the effects' posterior given the whole record, and at a
+      # subject's last row the updated values.
+      expect_equal(seq$eta[3, , , drop = FALSE], kal$eta[3, , , drop = FALSE],
+        tolerance = 1e-7)
+      expect_equal(seq$y[3, , , drop = FALSE], kal$y[3, , , drop = FALSE],
+        tolerance = 1e-7)
+      for (f in c("eta", "y")) {
+        expect_equal(seq[[f]][3, last, , drop = FALSE], seq[[f]][2, last, , drop = FALSE],
+          tolerance = 1e-10)
+      }
+      for (f in c("etacov", "ycov")) {
+        expect_equal(seq[[f]][3, last, , , drop = FALSE],
+          seq[[f]][2, last, , , drop = FALSE], tolerance = 1e-10)
+      }
+      # The manifest intercepts' uncertainty widens both the observations and
+      # the states inferred from them.
+      for (f in c("etacov", "ycov")) {
+        added <- lapply(seq_along(subject), function(r)
+          matrix(seq[[f]][3, r, , ] - kal[[f]][3, r, , ], dim(seq[[f]])[3]))
+        expect_gt(min(vapply(added, function(a) min(eigen(a, symmetric = TRUE,
+          only.values = TRUE)$values), numeric(1))), -1e-8)
+        expect_gt(max(vapply(added, function(a) sum(diag(a)), numeric(1))), 1e-3)
+      }
       if (case$linear && h) {
         first <- as.integer(tapply(seq_along(subject), subject, min))
         base <- ctsem:::.ctBackendJuliaValue(module$ctsem_kalman(o, xx,
@@ -1448,8 +1472,9 @@ test_that("a sequential prediction does not see the subject's later data", {
   full <- report(d)
   part <- report(cut)
   rows <- which(full$seq$subject == 1)[d$time[d$id == 1] <= 2]
-  at <- function(a) if (length(dim(a)) == 3L) a[, rows, , drop = FALSE] else
-    a[, rows, , , drop = FALSE]
+  # Predicted and updated; the smoothed rows condition on the whole record.
+  at <- function(a) if (length(dim(a)) == 3L) a[1:2, rows, , drop = FALSE] else
+    a[1:2, rows, , , drop = FALSE]
   for (f in c("eta", "etacov", "y", "ycov")) {
     expect_equal(at(full$seq[[f]]), at(part$seq[[f]]), tolerance = 1e-9, info = f)
   }
