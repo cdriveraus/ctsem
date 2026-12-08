@@ -815,14 +815,19 @@ end
 
 """One row's means and covariances from the seeded passes (`W` coordinates a
 pass): the filter's values at the effects' posterior means, its covariance plus
-`J Sigma J'`. A pass seeded at zero rather than at the means moves its values
-to them, `+ J centre`."""
+`J Sigma J'`. A pass seeded elsewhere moves its values to the means by their
+first derivatives, the filter's covariance as well as its mean: `+ J centre`,
+`centre` the means less the seeds (`_laplace_sequential_segment!`; zero
+derivatives in the covariance where it reads no effect, as on
+`_laplace_sequential_filtered!`'s linear models)."""
 function _laplace_sequential_record!(out, k::Integer, row::Integer, traces::Vector,
     W::Integer, r::Integer, Sigma::Matrix{Float64}, D::Integer, centre=nothing)
     trace = traces[1]
-    for (mean, cov, means, covs, parts) in (
-            (trace.eta, trace.etacov, out.eta, out.etacov, [tr.eta for tr in traces]),
-            (trace.y, trace.ycov, out.y, out.ycov, [tr.y for tr in traces]))
+    for (mean, cov, means, covs, parts, cparts) in (
+            (trace.eta, trace.etacov, out.eta, out.etacov, [tr.eta for tr in traces],
+                [tr.etacov for tr in traces]),
+            (trace.y, trace.ycov, out.y, out.ycov, [tr.y for tr in traces],
+                [tr.ycov for tr in traces]))
         p = size(mean, 3)
         J = zeros(Float64, p, D)
         @inbounds for a in 1:p
@@ -850,6 +855,12 @@ function _laplace_sequential_record!(out, k::Integer, row::Integer, traces::Vect
             acc = ForwardDiff.value(cov[k, r, a, bb])
             for c in 1:D
                 acc += JS[a, c] * J[bb, c]
+            end
+            if centre !== nothing
+                for b in 1:D
+                    pass, lane = _laplace_sequential_lane(b, W)
+                    acc += ForwardDiff.partials(cparts[pass][k, r, a, bb])[lane] * centre[b]
+                end
             end
             covs[k, row, a, bb] = acc
         end
@@ -889,6 +900,12 @@ function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Ve
             end
         end
         v = ForwardDiff.value(trace.ylinvar[k, r, a])
+        if centre !== nothing
+            for b in 1:D
+                pass, lane = _laplace_sequential_lane(b, W)
+                v += ForwardDiff.partials(traces[pass].ylinvar[k, r, a])[lane] * centre[b]
+            end
+        end
         for b in 1:D, c in 1:D
             s = Sigma[c, b]
             iszero(s) || (v += J[c] * s * J[b])

@@ -33,8 +33,9 @@ estimate, or for a sampled fit the median of each raw parameter's draws.}
 
 \item{collapsefunc}{function to apply over samples, such as \code{mean}}
 
-\item{cores}{Integer number of cpu cores to use. Only needed if savescores was set to FALSE when fitting.
-\code{backend='stan'} only, and an error for a julia fit.}
+\item{cores}{Integer number of cpu cores to use. For a julia fit, the
+engine's threads, over which subjects are computed side by side. For a stan
+fit, only needed if savescores was set to FALSE when fitting.}
 
 \item{subjects}{'all' (the default), or the subjects to compute for, as ids in the
 data (see \code{realid}). The output numbers them in the order given, sorted.}
