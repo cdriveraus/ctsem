@@ -215,21 +215,27 @@ end
 The largest step, in the posterior's own standard deviations
 (`sqrt(delta' M delta)`), that the sequential pass takes from a checkpoint by
 its expansion before it solves the truncated record's mode again
-(`_laplace_sequential_segment!`). 0 solves every prefix: the oracle.
+(`_laplace_sequential_segment!`). 0 solves every prefix: the oracle. On the
+speed/accuracy choice-RT model's first 800 trials (dev4, 2026-12-08), against
+solving every prefix (41.7 s): at 1, 1.3 s with predicted means up to 0.15
+and sds up to 12% off; at 0.7, 1.8 s, 0.02 and 5%, each row's log density
+within 0.04; at 0.5, 2.3 s and little closer. The largest differences were
+in the first 200 trials, where the posterior still moves most.
 """
-const _LAPLACE_SEQ_STEP = Ref(1.0)
+const _LAPLACE_SEQ_STEP = Ref(0.7)
 
 """
     ctsem_set_sequential_step!(x)
 
 The sequential pass's step bar (`_LAPLACE_SEQ_STEP`), in posterior standard
 deviations; 0 solves the mode of every prefix of a record, the oracle for the
-expansion between checkpoints.
+expansion between checkpoints. Returns the bar it replaces.
 """
 function ctsem_set_sequential_step!(x::Real)
     x >= 0 || throw(ArgumentError("the step bar is a number of standard deviations, at least 0"))
+    previous = _LAPLACE_SEQ_STEP[]
     _LAPLACE_SEQ_STEP[] = Float64(x)
-    return nothing
+    return previous
 end
 
 function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
@@ -344,12 +350,18 @@ term and the start of that checkpoint's Newton.
 The checkpoint's own rows are the passes' at its posterior. After it, the
 posterior given rows `1:t` is the checkpoint's moved by one Newton step on the
 rows since: their log likelihoods' gradients at the checkpoint, read off the
-same passes, and their curvature, from the gradients of passes moved `1e-3`
-posterior sds along each axis of the checkpoint's covariance. With `G` the
-gradients' sum and `M` the checkpoint's precision plus that curvature, the
-posterior is `N(z0 + M^-1 G, M^-1)`: the rows are the passes' values moved by
-`J M^-1 G` and widened by `J M^-1 J'`, and the term adds the rows' log
-likelihoods, `G' M^-1 G / 2` and the change in `-logdet M / 2`. The next
+same passes, and their curvature, from the gradients of passes moved a
+hundredth of a posterior sd either way along each axis of the checkpoint's
+covariance. With `G` the gradients' sum and `M` the checkpoint's precision
+plus that curvature, the mode moves by `delta = M^-1 G`, and the curvature
+there is `M` less the third derivatives along `delta`, of which the same
+passes give the axes' diagonal (the rest is of the order of the segment's
+share of the rows). Taken at the checkpoint instead, the posterior widened
+where the solves narrowed it, and each row's term came out high. With `M'`
+that curvature, the posterior is `N(z0 + delta, M'^-1)`: the rows are the
+passes' values, means and covariances, moved by their derivatives times
+`delta` and widened by `J M'^-1 J'`, and the term adds the rows' log
+likelihoods, `G' delta / 2` and the change in `-logdet / 2`. The next
 checkpoint is the first row whose step `sqrt(G' M^-1 G)` passes
 `_LAPLACE_SEQ_STEP[]`, where `M` is not positive definite, the record's last
 row (so a subject's rows still sum to its term), or the last row the passes
@@ -404,40 +416,60 @@ function _laplace_sequential_segment!(out, laplace::CTSEMLaplaceObjective, U::In
             G[a, r] = ForwardDiff.partials(traces[pass].llrow[tc + r])[lane]
         end
     end
-    # Their curvature, by the gradients at points moved along each axis of the
-    # checkpoint's covariance, `steps[j]` its sds: `DG[:, j, r]` is row r's
-    # Hessian times `steps[j] q_j`.
+    # Their curvature and third derivatives, by the gradients at points moved
+    # either way along each axis `q_j` of the checkpoint's covariance,
+    # `steps[j]` its sds: `DG[:, j, r]` is row r's Hessian times `steps[j] q_j`,
+    # `T3[:, j, r]` its third derivative along `q_j` twice, and `T3old` the
+    # same summed over the checkpoint's own rows.
     M0 = zeros(Float64, D, D)
     ldet0 = 0.0
     Q = zeros(Float64, D, D)
     steps = zeros(Float64, D)
     DG = zeros(Float64, D, D, nr)
+    T3 = zeros(Float64, D, D, nr)
+    T3old = zeros(Float64, D, D)
     if D > 0
         E = _ctsem_symeig(post.Sigma)
         Q .= E.vectors
-        moved = nothing
+        up = nothing
+        down = nothing
         for j in 1:D
             sd = sqrt(max(E.values[j], 1e-300))
-            steps[j] = 1e-3 * sd
+            steps[j] = 1e-2 * sd
             ldet0 -= 2 * log(sd)
             @inbounds for b in 1:D, a in 1:D
                 M0[a, b] += Q[a, j] * Q[b, j] / sd^2
             end
-            zj = post.z0 .+ steps[j] .* view(Q, :, j)
-            moved = _laplace_sequential_traces(laplace, U, theta, Ls, S, c, so, full,
-                tend, zj, d, post.pass_items, fold; reuse=moved, linear=false)
-            moved === nothing && return (tc + 1, prevterm, nothing)
-            @inbounds for r in 1:nr, a in 1:D
+            up = _laplace_sequential_traces(laplace, U, theta, Ls, S, c, so, full,
+                tend, post.z0 .+ steps[j] .* view(Q, :, j), d, post.pass_items, fold;
+                reuse=up, linear=false)
+            up === nothing && return (tc + 1, prevterm, nothing)
+            down = _laplace_sequential_traces(laplace, U, theta, Ls, S, c, so, full,
+                tend, post.z0 .- steps[j] .* view(Q, :, j), d, post.pass_items, fold;
+                reuse=down, linear=false)
+            down === nothing && return (tc + 1, prevterm, nothing)
+            @inbounds for r in 1:tend, a in 1:D
                 pass, lane = _laplace_sequential_lane(a, W)
-                DG[a, j, r] = ForwardDiff.partials(moved[pass].llrow[tc + r])[lane] - G[a, r]
+                gp = ForwardDiff.partials(up[pass].llrow[r])[lane]
+                gm = ForwardDiff.partials(down[pass].llrow[r])[lane]
+                g0 = ForwardDiff.partials(traces[pass].llrow[r])[lane]
+                t3 = (gp - 2 * g0 + gm) / steps[j]^2
+                if r <= tc
+                    T3old[a, j] += t3
+                else
+                    DG[a, j, r - tc] = (gp - gm) / 2
+                    T3[a, j, r - tc] = t3
+                end
             end
         end
     end
     lsum = 0.0
     Gs = zeros(Float64, D)
     DGs = zeros(Float64, D, D)
+    T3s = copy(T3old)
     Mt = zeros(Float64, D, D)
     delta = zeros(Float64, D)
+    shift = zeros(Float64, D)
     start = nothing
     for r in 1:nr
         t = tc + r
@@ -446,6 +478,7 @@ function _laplace_sequential_segment!(out, laplace::CTSEMLaplaceObjective, U::In
             Gs[a] += G[a, r]
             for j in 1:D
                 DGs[a, j] += DG[a, j, r]
+                T3s[a, j] += T3[a, j, r]
             end
         end
         # M = M0 - the rows' Hessian, `DGs` mapped back from the moved axes.
@@ -460,15 +493,35 @@ function _laplace_sequential_segment!(out, laplace::CTSEMLaplaceObjective, U::In
             F = _ctsem_cholesky(copy(Mt), D)
             issuccess(F) || return (t, prevterm, start)
             ldiv!(delta, F, Gs)
+        end
+        s2 = dot(Gs, delta)
+        start = post.z0[1:d] .+ delta[1:d]
+        (s2 > bar^2 || t == T || t == tend) && return (t, prevterm, start)
+        # The curvature at the moved mode: `M - T(delta)` to first order, `T`
+        # the third derivatives, on the axes' diagonal.
+        if D > 0
+            @inbounds for j in 1:D
+                cj = 0.0
+                for a in 1:D
+                    cj += delta[a] * T3s[a, j]
+                end
+                shift[j] = cj
+            end
+            @inbounds for b in 1:D, a in 1:D
+                h = 0.0
+                for j in 1:D
+                    h += shift[j] * Q[a, j] * Q[b, j]
+                end
+                Mt[a, b] -= h
+            end
+            F = _ctsem_cholesky(copy(Mt), D)
+            issuccess(F) || return (t, prevterm, start)
             ldet = logdet(F)
             Sigma = inv(F)
         else
             ldet = 0.0
             Sigma = zeros(Float64, 0, 0)
         end
-        s2 = dot(Gs, delta)
-        start = post.z0[1:d] .+ delta[1:d]
-        (s2 > bar^2 || t == T || t == tend) && return (t, prevterm, start)
         term = post.term + lsum + s2 / 2 - (ldet - ldet0) / 2
         out.llrow[offset + t] = term - prevterm
         prevterm = term
