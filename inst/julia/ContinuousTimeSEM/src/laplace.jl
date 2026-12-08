@@ -4375,9 +4375,8 @@ improve `g_U` is halved before the iteration gives up.
 
 `retain` per call is for a caller that chains related solves and owns what
 `laplace.modes[U]` holds between them: the sequential pass starts each
-truncated record it solves from where its expansion from the last one put the
-mode, and the first from the origin, so its result is still a function of
-theta alone.
+truncated record from the mode of the record one row shorter, and the first
+from the origin, so its result is still a function of theta alone.
 """
 _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}};

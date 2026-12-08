@@ -4,11 +4,11 @@
 # importance sampling, and the deviations the filter integrates (`CTSEMHybrid`)
 # integrated exactly within each draw.
 #
-# `ctsem_laplace_sequential` takes the effects at their mode given each
-# truncated record and adds their uncertainty by the delta method: exact where
-# the effects enter the predictions linearly, a little narrow and a little off
-# centre where they reach the dynamics or the variances. Its errors are then
-# not quite martingale differences under the
+# `ctsem_laplace_sequential` re-solves the effects' mode on every truncated
+# record and adds their uncertainty by the delta method: exact where the
+# effects enter the predictions linearly, a little narrow and a little off
+# centre where they reach the dynamics or the variances, and O(T^2) per
+# subject. Its errors are then not quite martingale differences under the
 # model, which a misfit test with the estimation removed sees: on data
 # generated from a pilot-shaped model (random drift and diffusion) the row
 # distances ran 1.5 per cent high and their mean rejected the correct model at
