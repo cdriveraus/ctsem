@@ -366,6 +366,49 @@ test_that("the note about smoothed trajectories is said where a trajectory is", 
   expect_equal(note(capture_messages(ctPredict(augmented, subjects = 1:2))), 0L)
 })
 
+test_that("sequential trajectories take a row with nothing observed as no new information", {
+  skip_without_julia()
+  # A random drift is a coordinate of each subject's unit, so the posterior
+  # given each subject's earlier rows is solved, not filtered
+  # (laplace_sequential.jl). A row with nothing observed leaves it as it was,
+  # and is recorded from the pass of the observed row before it.
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+    DRIFT = matrix("drift||TRUE"), CINT = matrix(0), T0MEANS = matrix(0),
+    T0VAR = matrix(0.5), MANIFESTMEANS = matrix("mmean||FALSE"))))
+  dat <- .laplace_test_data(nsubjects = 6, nobs = 5)
+  fit <- suppressMessages(suppressWarnings(ctFit(dat, model, backend = "julia",
+    intoverpop = "laplace", optimcontrol = list(estonly = TRUE))))
+  expect_gt(fit$model_spec$laplace$nrandom, 0L)
+  # The same records with empty rows between observations, two in a row, and
+  # after the last; the dynamics are linear given the effects, so a prediction
+  # over an interval in two steps is the prediction in one.
+  empty <- expand.grid(time = c(0.5, 2.25, 2.5, 6), id = unique(dat$id))
+  empty$Y1 <- NA_real_
+  padded <- rbind(dat, empty[, names(dat)])
+  padded <- padded[order(padded$id, padded$time), ]
+  plain <- suppressMessages(ctKalmanArray(fit))
+  withempty <- suppressMessages(ctKalmanArray(fit, newdata = padded))
+  observed <- !is.na(padded$Y1)
+  expect_equal(sum(observed), nrow(dat))
+  # The data rows of an array (its second dimension) that `keep` names.
+  rowsof <- function(a, keep) {
+    index <- rep(list(TRUE), length(dim(a)))
+    index[[2L]] <- keep
+    unname(do.call(`[`, c(list(a), index, drop = FALSE)))
+  }
+  for (element in c("yprior", "yupd", "ysmooth", "etaprior", "etaupd", "etasmooth",
+    "ypriorcov", "yupdcov", "ysmoothcov", "etapriorcov", "etasmoothcov", "llrow")) {
+    expect_equal(rowsof(withempty[[element]], observed), unname(plain[[element]]),
+      tolerance = 1e-6, label = element)
+  }
+  # An empty row adds nothing to the likelihood, and its update nothing to
+  # its prediction.
+  expect_equal(as.numeric(rowsof(withempty$llrow, !observed)), rep(0, sum(!observed)))
+  expect_equal(rowsof(withempty$etaupd, !observed),
+    rowsof(withempty$etaprior, !observed), tolerance = 1e-10)
+})
+
 # --- subjects nested in studies ----------------------------------------------
 
 .laplace_nested_model <- function() {
