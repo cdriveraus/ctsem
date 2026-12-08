@@ -590,16 +590,19 @@ _laplace_sequential_pass!(trace::CTSEMKalmanTrace, laplace::CTSEMLaplaceObjectiv
     _tan_laplace_trace!(trace, laplace, theta, Int(i), x, Int(nl), Int(mode))
 
 """
-    _laplace_sequential_effects!(out, offset, t, T, L, B, items, z0, Sigma, d, D)
+    _laplace_sequential_effects!(out, offset, t, T, L, B, items, z0, Sigma, d, D;
+        next = t + 1)
 
-The effects' posterior given rows `1:t` on the raw scale, recorded as row `t`'s
-updated value and row `t + 1`'s predicted one: each varying parameter's
-deviation `A z0` and covariance `A Sigma A'`, `A` the level's loading for the
-effects and `B`'s column (`_hybrid_dev_map`) for each integrated item.
+The effects' posterior given rows `1:t` on the raw scale, recorded as the
+updated value of rows `t` to `next - 1` and the predicted one of rows `t + 1`
+to `next` (`_laplace_sequential_rows!`): each varying parameter's deviation
+`A z0` and covariance `A Sigma A'`, `A` the level's loading for the effects and
+`B`'s column (`_hybrid_dev_map`) for each integrated item.
 """
 function _laplace_sequential_effects!(out, offset::Integer, t::Integer, T::Integer,
     L::AbstractMatrix, B::AbstractMatrix, items::Vector{Int},
-    z0::Vector{Float64}, Sigma::Matrix{Float64}, d::Integer, D::Integer)
+    z0::Vector{Float64}, Sigma::Matrix{Float64}, d::Integer, D::Integer;
+    next::Integer=t + 1)
     k = size(L, 1)
     k == 0 && return out
     A = zeros(Float64, k, D)
@@ -619,13 +622,13 @@ function _laplace_sequential_effects!(out, offset::Integer, t::Integer, T::Integ
     _ctsem_mul!(AS, A, Sigma)
     spread = zeros(Float64, k, k)
     _ctsem_mulNT!(spread, AS, A)
-    if t >= 1
-        out.effect[2, offset + t, 1:k] .= centre
-        out.effectcov[2, offset + t, 1:k, 1:k] .= spread
+    for r in max(t, 1):min(next - 1, T)
+        out.effect[2, offset + r, 1:k] .= centre
+        out.effectcov[2, offset + r, 1:k, 1:k] .= spread
     end
-    if t + 1 <= T
-        out.effect[1, offset + t + 1, 1:k] .= centre
-        out.effectcov[1, offset + t + 1, 1:k, 1:k] .= spread
+    for r in (t + 1):min(next, T)
+        out.effect[1, offset + r, 1:k] .= centre
+        out.effectcov[1, offset + r, 1:k, 1:k] .= spread
     end
     return out
 end
