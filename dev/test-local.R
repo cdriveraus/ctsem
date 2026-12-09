@@ -58,13 +58,21 @@ message("ready. tt('pattern'), tt_changed(), tt_fast(), tt_area('area')")
   why <- unlist(lapply(r, function(t) vapply(t$results, function(e)
     if (inherits(e, "expectation_skip")) conditionMessage(e) else NA_character_,
     character(1))))
+  # What each failure said, so a failure that does not recur alone can still
+  # be read: a categorical test failed once in an area run and its message was
+  # gone.
+  said <- unlist(lapply(r, function(t) vapply(t$results, function(e)
+    if (inherits(e, c("expectation_failure", "expectation_error")))
+      paste0(t$test, ": ", paste(utils::head(strsplit(conditionMessage(e), "\n")[[1]], 8),
+        collapse = "\n      ")) else NA_character_, character(1))))
   # A test that errors is a failure too. It was counted nowhere, so a file
   # whose one test died before its first expectation printed as ZERO
   # ASSERTIONS, the flag for a file that skipped, rather than as a failure --
   # test_behavGenNLcor.R, whose stan compile fails on Windows, read that way.
   list(file = file, secs = secs, aborted = FALSE, pass = sum(d$passed),
     fail = sum(d$failed) + sum(d$error), skip = sum(d$skipped),
-    bad = d[d$failed > 0 | d$error > 0, "test"], why = unique(why[!is.na(why)]))
+    bad = d[d$failed > 0 | d$error > 0, "test"], why = unique(why[!is.na(why)]),
+    said = said[!is.na(said)])
 }
 
 .tt_report <- function(o) {
@@ -80,6 +88,7 @@ message("ready. tt('pattern'), tt_changed(), tt_fast(), tt_area('area')")
   cat(sprintf("%-44s %6.1fs  pass=%-5d fail=%-3d skip=%-3d %s\n",
     o$file, o$secs, o$pass, o$fail, o$skip, flag))
   if (length(o$bad)) cat("    failing:", paste(o$bad, collapse = " | "), "\n")
+  for (m in o$said) cat("     ", m, "\n")
   if (identical(flag, "ZERO ASSERTIONS") && length(o$why))
     cat("    skipped:", paste(o$why, collapse = " | "), "\n")
   flush.console()
