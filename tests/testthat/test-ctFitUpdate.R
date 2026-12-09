@@ -307,9 +307,10 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
   # estimate and its curvature; a fit given as inits is not kept in the call.
   seen <- list()
   optimise <- ctsem:::.ctJuliaOptimise
-  testthat::local_mocked_bindings(.ctJuliaOptimise = function(...) {
-    seen[[length(seen) + 1L]] <<- list(...)[c("start", "inverse")]
-    optimise(...)
+  testthat::local_mocked_bindings(.ctJuliaOptimise = function(model_spec, start,
+    ..., inverse = NULL) {
+    seen[[length(seen) + 1L]] <<- list(start = start, inverse = inverse)
+    optimise(model_spec, start, ..., inverse = inverse)
   }, .package = "ctsem")
   refitted <- .quietly(ctFitUpdate(fit, refit = TRUE))
   expect_s3_class(refitted, "ctJuliaFit")
