@@ -384,9 +384,9 @@ effects (\code{unitScale}), learns how each subject's random effects
 depend on the population parameters (\code{unitFunctions}), and keeps
 refining the map while it samples (\code{keepLearning}). Each is
 \code{TRUE} by default and usually makes sampling faster and more accurate.
-The time and memory \code{unitFunctions} needs grow with the square of the
-number of random effects per subject. With many random effects per subject
-it can add hours and tens of GB, so set \code{unitFunctions = FALSE} there.
+The time \code{unitFunctions} needs grows with the number of random
+effects per subject. With many random effects per subject it can add
+hours, so set \code{unitFunctions = FALSE} there.
 Setting all three to \code{FALSE} gives the map without them.
 
 A marginal posterior is sampled by tempered sequential Monte Carlo

@@ -3824,10 +3824,14 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' depend on the population parameters (\code{unitFunctions}), and keeps
 #' refining the map while it samples (\code{keepLearning}). Each is
 #' \code{TRUE} by default and usually makes sampling faster and more accurate.
-#' The time and memory \code{unitFunctions} needs grow with the square of the
-#' number of random effects per subject. With many random effects per subject
-#' it can add hours and tens of GB, so set \code{unitFunctions = FALSE} there.
+#' The time \code{unitFunctions} needs grows with the number of random
+#' effects per subject. With many random effects per subject it can add
+#' hours, so set \code{unitFunctions = FALSE} there.
 #' Setting all three to \code{FALSE} gives the map without them.
+#' The map sampler also follows how the population parameters move each
+#' subject's random effects through the model's equations
+#' (\code{cellCoupling}, \code{TRUE} by default). Set it to \code{FALSE} to
+#' follow them by a linear approximation only.
 #'
 #' A marginal posterior is sampled by tempered sequential Monte Carlo
 #' (\code{'smc'}) where the interval check found that the posterior departs
@@ -4023,7 +4027,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 #' \code{saveEffects}, \code{processes}, \code{tipredMissing},
 #' \code{sampler}, \code{placeUnits}, \code{unitScale},
-#' \code{unitFunctions}, \code{keepLearning}, \code{particles},
+#' \code{unitFunctions}, \code{keepLearning}, \code{cellCoupling},
+#' \code{particles},
 #' \code{coreset}, \code{placement},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 #' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
