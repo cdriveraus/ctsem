@@ -191,12 +191,13 @@ function _ctsem_mixture_states(sp::EKFParameters, update_indices::AbstractVector
     catch
         return (Int[], fill(false, m), Vector{Int}[], Vector{Bool}[])
     end
-    # States that can covary: off the diagonal of the dynamics, the noise or
-    # the initial covariance at the probe (fixed cells at their values), the
-    # population block's states, and the states any one item touches, whose
-    # update couples them. Items touching one such set integrate together.
+    # States that can covary: off the diagonal of the dynamics, a TD
+    # impulse's Jacobian, the noise or the initial covariance at the probe
+    # (fixed cells at their values), the population block's states, and the
+    # states any one item touches, whose update couples them. Items touching
+    # one such set integrate together.
     lroot = collect(1:n)
-    for nm in (:DRIFT, :JAx, :DIFFUSION, :T0VAR)
+    for nm in (:DRIFT, :JAx, :Jtd, :DIFFUSION, :T0VAR)
         hasproperty(parsp, nm) || continue
         A = getproperty(parsp, nm)
         for c in CartesianIndices(A)
