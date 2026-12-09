@@ -991,7 +991,8 @@ T0VARredundancies <- function(ctm) {
 #' no longer move the estimates by more than \code{substeptol} standard
 #' errors (default 0.5). \code{maxsubsteps} (default 64) is the most steps
 #' for one interval. The steps chosen, and how far the last refinement moved
-#' the estimates, are reported in \code{fit$substeps}. When sampling, they are
+#' the estimates (\code{shift}, in standard errors) and the log likelihood
+#' (\code{llshift}), are reported in \code{fit$substeps}. When sampling, they are
 #' chosen at the optimised fit that starts the sampler, and kept for the
 #' chains.
 #' \code{measurementnodes} (julia backend) sets how many quadrature nodes are

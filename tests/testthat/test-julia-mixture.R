@@ -242,5 +242,7 @@ test_that("a fit chooses its nodes with the substep levels and reports them", {
   expect_true(is.integer(nodes) && nodes >= 3L && nodes <= 11L)
   expect_identical(fit$model_spec$measurement$nodes, nodes)
   expect_true(is.finite(fit$substeps$shift))
+  expect_true(is.finite(fit$substeps$llshift) && fit$substeps$llshift >= 0)
+  expect_match(ctsem:::.ctJuliaSubstepMessage(fit$substeps), "log likelihood by about")
   expect_true(is.finite(fit$estimate$loglik))
 })

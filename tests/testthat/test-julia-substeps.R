@@ -285,16 +285,21 @@ test_that("a level's move is read from the two levels' gradients, or from the st
   from <- c(0, 0)
   at <- c(0.3, -0.2)
   gradients <- list(coarse = c(1, 0.5), fine = c(0, 0))
+  values <- c(coarse = -10, fine = -10.3)
   local_mocked_bindings(.ctJuliaEvaluate = function(object, pars, ...)
-    list(value = 0, gradient = gradients[[object$level]]))
+    list(value = values[[object$level]], gradient = gradients[[object$level]]))
   coarse <- list(level = "coarse")
   fine <- list(level = "fine")
   # The Newton step on the difference, (0.25, 0.5), over the standard errors
-  # (0.5, 1).
-  expect_equal(.ctJuliaSubstepMove(coarse, fine, from, at, hessian), 0.5)
-  # (0.3, 0.2) over (0.5, 1).
+  # (0.5, 1), and the change in the log likelihood at `at`.
+  move <- .ctJuliaSubstepMove(coarse, fine, from, at, hessian)
+  expect_equal(as.numeric(move), 0.5)
+  expect_equal(attr(move, "loglik"), 0.3)
+  # (0.3, 0.2) over (0.5, 1), with no log likelihood to compare.
   gradients$fine <- c(NaN, 0)
-  expect_equal(.ctJuliaSubstepMove(coarse, fine, from, at, hessian), 0.6)
+  move <- .ctJuliaSubstepMove(coarse, fine, from, at, hessian)
+  expect_equal(as.numeric(move), 0.6)
+  expect_true(is.na(attr(move, "loglik")))
 })
 
 test_that("a nonlinear model gets refined intervals and a fit that runs", {

@@ -6274,12 +6274,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_) {
   split <- .ctBackendInformationSplit(hessian)
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
+  # The gradient at `at`, with the value as its attribute.
   gradient <- function(spec) {
-    g <- tryCatch(as.numeric(unlist(.ctJuliaEvaluate(structure(spec,
+    r <- tryCatch(.ctJuliaEvaluate(structure(spec,
       class = c("ctJuliaModel", "ctFitModel")), at, gradient = TRUE,
-      cores = cores)$gradient)), error = function(e) NULL)
+      cores = cores), error = function(e) NULL)
+    g <- as.numeric(unlist(r$gradient))
     if (length(g) < length(at) || !all(is.finite(g[seq_along(at)]))) NULL else
-      g[seq_along(at)]
+      structure(g[seq_along(at)], value = as.numeric(r$value)[1L])
   }
   Q <- split$vectors[, split$trusted, drop = FALSE]
   inverse <- 1 / split$values[split$trusted]
@@ -6290,7 +6292,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   gf <- if (!is.null(gc)) gradient(fine)
   step <- if (is.null(gf)) as.numeric(at) - as.numeric(from) else
     as.numeric(Q %*% (inverse * crossprod(Q, gc - gf)))
-  max(abs(step[use]) / se[use])
+  structure(max(abs(step[use]) / se[use]), loglik = if (!is.null(gf))
+    abs(attr(gf, "value") - attr(gc, "value")) else NA_real_)
 }
 
 # A curvature at `values` for `.ctJuliaSubstepMove()`, chosen as the finish
@@ -6423,8 +6426,11 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctJuliaSubstepMessage <- function(s) {
   shift <- as.numeric(.ctJuliaOr(s$shift, NA_real_))[1L]
   target <- as.numeric(.ctJuliaOr(s$target, NA_real_))[1L]
+  llshift <- as.numeric(.ctJuliaOr(s$llshift, NA_real_))[1L]
   bias <- if (is.finite(shift)) paste0("; their error moves the estimates by about ",
     signif(shift, 2), " standard errors",
+    if (is.finite(llshift)) paste0(" and the log likelihood by about ",
+      signif(llshift, 2)),
     if (is.finite(target) && shift > target) paste0(", more than substeptol = ",
       target, if (is.null(s$intervals)) "" else " (raise maxsubsteps)"))
   nodes <- if (!is.null(s$nodes)) paste0("measurement integrated at ", s$nodes,
@@ -8228,14 +8234,19 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       moved <- tryCatch(runstage(finer$spec, point), error = function(e) NULL)
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
-      # The coarser level's error, from the move to the next.
-      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+      # The coarser level's error, from the move to the next, in the
+      # estimates and in the log likelihood at the finer level's end.
+      move <- .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
         curvature, cores)
+      shift <- 2 * as.numeric(move)
+      llshift <- 2 * as.numeric(.ctJuliaOr(attr(move, "loglik"), NA_real_))
       substeps$shift <- shift
+      substeps$llshift <- llshift
       if (is.finite(shift) && shift <= leveltarget) break
       model_spec <- finer$spec
       substeps <- finer$summary
       substeps$shift <- shift / 2
+      substeps$llshift <- llshift / 2
       level <- level + 1L
       point <- moved
     }

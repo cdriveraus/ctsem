@@ -167,4 +167,4 @@
 "test-matsetup-freerows.R","source","core"
 "test-optimcontrol-names.R","source","core"
 "test-rd-parse.R","source","core"
-"test-julia-mixture.R","filter","extended"
+"test-julia-mixture.R","filter","core"
