@@ -190,7 +190,7 @@ test_that("a model on which Laplace is exact is screened and left alone", {
   expect_null(fits$quadrature$estimate$loglik_method)
 })
 
-test_that("the default checks and warns, and the correction it names is the fit-time one", {
+test_that("the default checks and warns, and the refined fit after it is the fit-time one", {
   skip_without_julia()
   fits <- .lc_fits("nonlinear")
   default <- fits$default
@@ -214,16 +214,15 @@ test_that("the default checks and warns, and the correction it names is the fit-
     tolerance = 1e-8)
   expect_identical(ctsem:::.ctFitOptimisedLoglik(default), fits$off$estimate$loglik)
   expect_identical(default$estimate$rawposterior, fits$off$estimate$rawposterior)
-  # Said once with both calls: a message below a standard error, a warning
-  # from one up.
+  # Said once with both calls, the variational fit and the joint sample: a
+  # message below a standard error, a warning from one up.
   said <- c(attr(default, "warned"), attr(default, "said"))
-  expect_true(any(grepl("ctFitUncertainty(fit, intoverpop = 'quadrature')",
-    said, fixed = TRUE)))
+  expect_true(any(grepl(.ctLaplaceVariationalCall, said, fixed = TRUE)))
   expect_true(any(grepl("intoverpop = 'none'", said, fixed = TRUE)))
   expect_true(any(grepl(corr$message, attr(default,
     if (corr$check$max_shift >= 1) "warned" else "said"), fixed = TRUE)))
   expect_true(any(grepl(corr$message, capture.output(print(default)), fixed = TRUE)))
-  # The correction it names is the fit-time one: the refined fit on the units
+  # The refined fit asked for after the fit is the fit-time one: on the units
   # its check named, from the same estimate, then its objective's curvature.
   shown <- testthat::capture_messages(corrected <- ctFitUncertainty(default,
     intoverpop = "quadrature", cores = 1, verbose = 1))
