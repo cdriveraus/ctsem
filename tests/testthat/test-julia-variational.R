@@ -474,8 +474,12 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
     cores = 1L)$value)
   at <- value(e$raw)
   # Outside a run an evaluation keeps nothing, so a line through the estimate
-  # reads the same whichever way it is walked, and without a jump.
-  grid <- e$raw[1] + seq(-2, 2, by = 0.25)
+  # reads the same whichever way it is walked, and without a jump. The
+  # loadings' spread is small at the estimate, so a step of a standard error
+  # in their mean moves every person's maximum several of its sds, past what
+  # Newton reaches from the fit's approximations: those units are solved
+  # again from their Laplace approximations.
+  grid <- e$raw[1] + seq(-2, 2, by = 0.25) * e$se[1]
   out <- vapply(grid, function(a) value(c(a, e$raw[2])), numeric(1))
   back <- rev(vapply(rev(grid), function(a) value(c(a, e$raw[2])), numeric(1)))
   expect_identical(out, back)
@@ -513,10 +517,27 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
 test_that("the refined fit from a variational fit reaches the integral's maximum far from the bound's", {
   skip_on_cran()
   skip_without_julia()
-  # The bound's maximum here has a wide spread of loadings, 7 nats below the
-  # integral's, where every person shares one sign and the bound is the
-  # integral. The fit stays at the bound's maximum and says the estimate would
-  # move, naming the refined fit; asked for, that ends where ctFit's does.
+  # The bound has two maxima here: a wide spread of loadings, 7 nats below the
+  # integral's maximum, and every person sharing one sign, where the bound is
+  # the integral. Each person started from their Laplace approximation, the
+  # fit reaches the second, which the random-effects check passes.
+  set.seed(1)
+  qf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "quadrature", cores = 2)))
+  set.seed(1)
+  lf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
+    backend = "julia", intoverpop = "variational", cores = 2)))
+  expect_identical(lf$variational$check$status, "passed")
+  expect_lt(abs(lf$estimate$loglik - qf$estimate$loglik), 0.01)
+  expect_lt(abs(lf$estimate$raw[1] - qf$estimate$raw[1]) / qf$estimate$se[1], 0.05)
+  # Started from the prior, the fit stays at the first and says the estimate
+  # would move, naming the refined fit; asked for, that ends where ctFit's
+  # does.
+  cache <- get(".ct_julia_cache", envir = asNamespace("ctsem"))
+  cache$objectives <- new.env(parent = emptyenv())
+  ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_set_variational_laplace_start!(false)")
+  on.exit(ctsem:::.ctJuliaEval(
+    "ContinuousTimeSEM.ctsem_set_variational_laplace_start!(true)"), add = TRUE)
   said <- character()
   set.seed(1)
   vf <- withCallingHandlers(ctFit(.vf_sign_data(), .vf_sign_model(),
@@ -529,9 +550,8 @@ test_that("the refined fit from a variational fit reaches the integral's maximum
       said <<- c(said, conditionMessage(m))
       invokeRestart("muffleMessage")
     })
-  set.seed(1)
-  qf <- suppressWarnings(suppressMessages(ctFit(.vf_sign_data(), .vf_sign_model(),
-    backend = "julia", intoverpop = "quadrature", cores = 2)))
+  ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_set_variational_laplace_start!(true)")
+  expect_gt(qf$estimate$loglik - vf$estimate$loglik, 3)
   expect_identical(vf$variational$check$status, "flagged")
   expect_true(any(grepl("ctFitUncertainty(fit, intoverpop = 'quadrature')", said,
     fixed = TRUE)))
