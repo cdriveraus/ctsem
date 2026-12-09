@@ -763,7 +763,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zero(state),
         zero(state),
         zeros(T, nmid, nmid),
-        CTSEMMixture{T}(mixS, mixitems, n, mixgroups, mixmembers),
+        _ctsem_mixture_cells!(CTSEMMixture{T}(mixS, mixitems, n, mixgroups, mixmembers),
+            sp, update_param_indices, n),
     )
 end
 

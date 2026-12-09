@@ -130,6 +130,56 @@ test_that("a latent boundary beside the Wiener item's hidden variables integrate
   expect_equal(r$hessian, r$differences, tolerance = 1e-6)
 })
 
+test_that("a mixture node evaluates only the update cells it can change", {
+  skip_on_cran()
+  skip_without_julia()
+  # The nondecision time and the manifest mean read a TD predictor and no
+  # state, so they take one value at every node of a row.
+  m <- suppressMessages(ctModel(type = 'ct', manifestNames = 'rt', latentNames = c('v', 'lb'),
+    manifesttype = 5, LAMBDA = matrix(c(1, 0), 1), TDpredNames = 'cond',
+    TDPREDEFFECT = matrix(0, 2, 1),
+    DRIFT = matrix(c('vdrift', 0, 0, 'lbdrift'), 2, byrow = TRUE),
+    DIFFUSION = matrix(c('vdiff', 0, 0, 'lbdiff'), 2, byrow = TRUE),
+    CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
+    T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix('vcond * cond'),
+    MANIFESTVAR = matrix(0), PARS = c('tau|param|FALSE', 'taucond||FALSE', 'vcond||FALSE'),
+    WIENER = c('exp(lb)', 'tau * exp(taucond * cond)', 'w', 'st0', 0, 'pc', 3)))
+  m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'w',
+    'st0', 'pc')] <- 'param'
+  m$pars$indvarying <- FALSE
+  set.seed(6)
+  d <- do.call(rbind, lapply(1:2, function(i) data.frame(id = i,
+    time = cumsum(c(0, stats::rexp(11))), cond = stats::rbinom(12, 1, 0.5),
+    rt = sample(c(-1, 1), 12, TRUE, prob = c(0.3, 0.7)) * stats::runif(12, 0.4, 1.4))))
+  spec <- .mixture_spec(m, d, 3)
+  x <- .mixture_at(spec, c(vdrift = -0.2, lbdrift = -0.3, vdiff = 0.3, lbdiff = 0.25,
+    tau = 0.3, taucond = 0.2, vcond = 0.4, w = 0.5, st0 = 0.2, pc = 0.05))
+  .mixture_helpers()
+  invisible(.ctJuliaEval(paste0('ContinuousTimeSEM.eval(:(_mixture_test_cells(o) = ',
+    '(ws = _init_continuous_ekf_workspace(Float64, o.params); ',
+    '[length(ws.mix.cells), length(ws.update_param_indices)])))')))
+  cells <- as.integer(.ctJuliaCall('ContinuousTimeSEM._mixture_test_cells',
+    .ctJuliaObjective(spec)))
+  expect_gt(cells[1], 0)
+  expect_lt(cells[1], cells[2])
+  r <- .mixture_derivatives(spec, x)
+  expect_equal(r$gradient, r$forward, tolerance = 1e-9)
+  # The whole group at every node, its components recorded in the forward
+  # pass as well: the old path, the same derivatives.
+  on.exit(.ctJuliaEval(paste0('ContinuousTimeSEM.ctsem_set_mixture_cells!(true); ',
+    'ContinuousTimeSEM.ctsem_set_mixture_forward_records!(false)')), add = TRUE)
+  .ctJuliaEval(paste0('ContinuousTimeSEM.ctsem_set_mixture_cells!(false); ',
+    'ContinuousTimeSEM.ctsem_set_mixture_forward_records!(true)'))
+  obj <- .ctJuliaObjective(spec)
+  xj <- .ctJuliaNumericVector(unname(x))
+  old <- list(value = as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_value', obj, xj)),
+    gradient = as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_grad', obj, xj)),
+    hessian = as.matrix(.ctJuliaCall('ContinuousTimeSEM.ctsem_hessian', obj, xj)))
+  expect_identical(r$value, old$value)
+  expect_equal(r$gradient, old$gradient, tolerance = 1e-12)
+  expect_equal(r$hessian, old$hessian, tolerance = 1e-12)
+})
+
 test_that("two states read by WIENER take the product rule, adjoint exact", {
   skip_on_cran()
   skip_without_julia()
@@ -229,6 +279,17 @@ test_that("items whose states never covary integrate apart, as one integral", {
   .ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_recompute!(true)')
   expect_equal(r$gradient, kept$gradient, tolerance = 1e-12)
   expect_equal(r$hessian, kept$hessian, tolerance = 1e-12)
+  # Their forward passes run the components with no trace; recorded and
+  # dropped, the same derivatives.
+  on.exit(.ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_forward_records!(false)'),
+    add = TRUE)
+  .ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_forward_records!(true)')
+  dropped <- list(gradient = as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_grad',
+    .ctJuliaObjective(apart), xj)), hessian = as.matrix(.ctJuliaCall(
+    'ContinuousTimeSEM.ctsem_hessian', .ctJuliaObjective(apart), xj)))
+  .ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_forward_records!(false)')
+  expect_equal(r$gradient, dropped$gradient, tolerance = 1e-12)
+  expect_equal(r$hessian, dropped$hessian, tolerance = 1e-12)
   coupled <- .mixture_spec(model(TRUE), d, 3)
   expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM._mixture_test_parts',
     .ctJuliaObjective(coupled))), 1L)

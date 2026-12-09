@@ -56,13 +56,23 @@ mutable struct CTSEMMixture{T}
     rz::Matrix{Float64}
     rlw::Vector{Float64}
     rkey::NTuple{3,Int}
+    # The update group's cells a node evaluates again (`_ctsem_mixture_cells`),
+    # on the workspace's own mixture: their places in the group, the positions
+    # they write, their expressions and what each reads. No expressions where a
+    # node evaluates the whole group.
+    cells::Vector{Int}
+    cell_indices::Vector{Int}
+    cell_exprs::Vector{CTSEMExpr}
+    cell_supports::Vector{Vector{Int}}
+    cell_tipred::Vector{Vector{Int}}
 end
 
 CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int) where {T} =
     CTSEMMixture{T}(S, items, zeros(T, n), zeros(T, n, n), zeros(T, n, n),
         zeros(T, n, length(S)), T[], T[], zeros(T, n, 0), zeros(T, n, n, 0),
         CTSEMMixture{T}[], zeros(Int, length(items)), zeros(Int, length(items)),
-        zeros(T, n, n), zeros(length(S)), zeros(0, 0), Float64[], (0, 0, 0))
+        zeros(T, n, n), zeros(length(S)), zeros(0, 0), Float64[], (0, 0, 0),
+        Int[], Int[], CTSEMExpr[], Vector{Int}[], Vector{Int}[])
 
 """
     _mixture_rule!(mix, rule)
@@ -186,6 +196,52 @@ function CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int,
             members[g][i] && (mix.part[i] = g)
         end
     end
+    return mix
+end
+
+"""
+    _ctsem_mixture_cells!(mix, sp, update_indices, n)
+
+Keep on `mix` the update group's cells a mixture row evaluates again at each
+node: those that read a state, and those that read a position one of those
+writes. The rest take the same value at every node, the value the group gave
+them at the row's prior, which the filter and the sweep evaluate before the
+row's update; so a node leaves them as they are, and their cotangents go back
+through that evaluation's record once rather than through every node's. On a
+Wiener mixture whose drift and boundary cells read the row's TD predictors two
+cells in three were of that kind. Only where the group is expressions
+(`CTSEMExpr`), whose states are known; compiled cells are all evaluated, as
+before.
+"""
+function _ctsem_mixture_cells!(mix::CTSEMMixture, sp::EKFParameters,
+    update_indices::AbstractVector{Int}, n::Int)
+    K = length(update_indices)
+    (K == 0 || isempty(mix.S)) && return mix
+    exprs = sp.update_transforms
+    exprs isa Vector{CTSEMExpr} || return mix
+    pars = CTSEMPars(zeros(length(sp.mutables)), sp.parameter_axis)
+    ntd = hasproperty(pars, :TDPREDEFFECT) ? size(pars.TDPREDEFFECT, 2) : 0
+    supports, tipred = _ctsem_complex_transform_supports(exprs, update_indices, sp, n, ntd)
+    node = [!isempty(exprs[k].states) || exprs[k].form === _XFORM_SCALED_STATE
+        for k in 1:K]
+    grow = true
+    while grow
+        grow = false
+        written = Set(update_indices[k] for k in 1:K if node[k])
+        for k in 1:K
+            node[k] && continue
+            any(in(written), supports[k]) || continue
+            node[k] = true
+            grow = true
+        end
+    end
+    sub = findall(node)
+    (isempty(sub) || length(sub) == K) && return mix
+    mix.cells = sub
+    mix.cell_indices = update_indices[sub]
+    mix.cell_exprs = exprs[sub]
+    mix.cell_supports = supports[sub]
+    mix.cell_tipred = tipred[sub]
     return mix
 end
 
