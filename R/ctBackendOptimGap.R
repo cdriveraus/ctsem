@@ -458,11 +458,8 @@
   }
   if (isTRUE(saturated) && isTRUE(gap$nflat > 0L)) {
     return(list(status = "saturated", certified = FALSE,
-      reason = paste0("a parameter transform has saturated, where the ",
-        "gradient underflows to zero and the curvature with it, so no ",
-        "tolerance here means anything for that coordinate. Nothing here says ",
-        "the estimate is not a maximum -- see fit$identifiability for which ",
-        "coordinate the data does not determine")))
+      reason = paste0("a parameter transform has saturated, so the data say ",
+        "nothing about that parameter there. fit$identifiability names it")))
   }
   if (!is.finite(gap$gap)) {
     return(list(status = "unknown", certified = FALSE,
@@ -1593,10 +1590,16 @@
       coords <- as.integer(attr(from, "coordinates"))
       name <- paste(.ctJuliaSaturatedNames(list(p = coords), spec, npar, "p"),
         collapse = ", ")
-      if (ok) message(name, " ran off to where the data say little about it. ",
-        "Refitting from the other end of its range raised the log likelihood from ",
-        format(round(value, 2), nsmall = 2), " to ",
-        format(round(as.numeric(resumed$maximum_loglik)[1L], 2), nsmall = 2), ".")
+      # Said without values: a stage's objective need not be the fit's (a
+      # rough level's nodes or mesh), and its values matched no value the fit
+      # reports. Not said where the escape came back to the same maximum. Of
+      # a class `ctFitFlatRetry()` leaves out, since it reports the whole
+      # refit's gain.
+      if (ok && as.numeric(resumed$maximum_loglik)[1L] - value >= .ctFlatRetryGain)
+        message(structure(class = c("ctsemRunoffMessage", "message", "condition"),
+          list(message = paste0(name, " ran off to where the data say little ",
+            "about it. Fitting again from the other end of its range found a ",
+            "higher maximum.\n"), call = NULL)))
     }
     if (!inherits(resumed, "try-error")) totals <- totals + .ctJuliaRunCounts(resumed)
     history[[length(history) + 1L]] <- list(attempt = attempt,

@@ -8661,16 +8661,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   #
   # Where the run-off escape could apply and was not asked for
   # (`optimcontrol$flatretry`, `.ctBackendStallEscape()`), the parameters it
-  # would hold, kept for `ctFitFlatRetry()`, and a message naming it. Not on
-  # the state-explicit target, where no escape runs.
+  # would hold, kept for `ctFitFlatRetry()`, which the closing warnings name
+  # (`.ctBackendFitWarnings()`). Not on the state-explicit target, where no
+  # escape runs.
   flatretry_parameters <- character()
   if (!isTRUE(optimcontrol$flatretry) && isTRUE(intoverstates)) {
     lead <- .ctBackendFlatRetryCandidates(result, model_spec, npar)
-    if (length(lead)) {
+    if (length(lead))
       flatretry_parameters <- .ctJuliaSaturatedNames(list(p = lead), model_spec,
         npar, "p")
-      message(.ctBackendFlatRetryMessage(flatretry_parameters))
-    }
   }
   optim_run <- list(
     converged = isTRUE(result$converged),

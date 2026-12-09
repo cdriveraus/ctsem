@@ -1033,6 +1033,23 @@ test_that("a stored fit's 'unidentified' reads as 'saturated' everywhere", {
   expect_warning(ctsem:::.ctBackendCertifyWarn(old),
     "This fit is a maximum, but a parameter transform has saturated.",
     fixed = TRUE)
+  # Beside the identifiability warning, which names the coordinate, it is
+  # not said again; alone, it is.
+  testthat::local_mocked_bindings(.ctBackendIdentifyWarn = function(identify, ...)
+    if (isTRUE(identify$nweak > 0L)) warning("identify", call. = FALSE))
+  said <- function(f) {
+    out <- character(0)
+    withCallingHandlers(ctsem:::.ctBackendFitWarnings(f),
+      warning = function(w) {
+        out <<- c(out, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      })
+    out
+  }
+  old$identifiability <- list(nweak = 1L)
+  expect_identical(said(old), "identify")
+  old$identifiability <- list(nweak = 0L)
+  expect_match(said(old), "^This fit is a maximum, but")
 })
 
 test_that("a Laplace spec is differentiated by ctsem_hessian whatever gradient says", {
