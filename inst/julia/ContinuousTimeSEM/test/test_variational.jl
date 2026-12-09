@@ -294,6 +294,99 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         @test i1.exact_iterations == i0.exact_iterations
     end
 
+    @testset "a unit starts from its Laplace approximation" begin
+        # The root on the unit's tree is the Laplace covariance's, and the
+        # family read at the start's parameters has the Laplace mode as its
+        # mean and that covariance, on one block, subjects in studies, three
+        # levels and a nonlinear nested unit.
+        for fresh in (_fresh_linear, _fresh_twolevel, _vf_threelevel_gauss,
+                _vf_nested_nonlinear)
+            laplace, values = fresh()
+            V = ctsem_variational(laplace; family="gauss")
+            ctx = _VF._vf_ctx(laplace, values)
+            for (U, lay) in enumerate(V.layouts)
+                blocks = laplace.units.blocks[U]
+                d = laplace.units.dims[U]
+                m = _VF._laplace_solve_unit_mode!(laplace, U, ctx.theta, ctx.Ls; retain=false)
+                @test m.converged
+                u = Vector{Float64}(m.u)
+                M = _VF._laplace_copy_blockmatrix(
+                    _VF._laplace_unit_curvature(laplace, U, ctx.theta, ctx.Ls, u))
+                R = _VF._vf_tree_root(blocks, M)
+                Rd = zeros(d, d)
+                for (b, blk) in enumerate(blocks), (c, Rbc) in R[b]
+                    Rd[(blk.offset + 1):(blk.offset + blk.size),
+                       (blocks[c].offset + 1):(blocks[c].offset + blocks[c].size)] .= Rbc
+                end
+                S = inv(_VF._laplace_block_dense(M, blocks, d))
+                @test Rd * transpose(Rd) ≈ S rtol = 1e-10
+                lam = _VF._vf_root_parameters(lay, blocks, u, R)
+                mean, cov = _VF._vf_unit_moments(lay, lam)
+                held = findall(>(0), lay.im)
+                @test mean[held] ≈ u[held] rtol = 1e-12
+                @test cov[held, held] ≈ S[held, held] rtol = 1e-10
+            end
+        end
+        # On a Gaussian integrand the Laplace approximation is the bound's
+        # maximum: no unit takes a Newton step, and the bound is the one the
+        # prior's start reaches.
+        for fresh in (_fresh_linear, _fresh_twolevel, _vf_threelevel_gauss)
+            laplace, values = fresh()
+            V = ctsem_variational(laplace; family="gauss", tol=1e-12)
+            started = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+            @test started.converged
+            @test _VF.ctsem_variational_info(V).exact_iterations == 0
+            previous = _VF.ctsem_set_variational_laplace_start!(false)
+            try
+                W = ctsem_variational(laplace; family="gauss", tol=1e-12)
+                prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
+                @test _VF.ctsem_variational_info(W).exact_iterations > 0
+                @test started.value ≈ prior.value atol = 1e-8
+                @test started.gradient ≈ prior.gradient atol = 1e-6
+            finally
+                _VF.ctsem_set_variational_laplace_start!(previous)
+            end
+        end
+        # On a nonlinear integrand it reaches the same maximum in fewer steps.
+        laplace, values = _vf_nested_nonlinear()
+        V = ctsem_variational(laplace; tol=1e-12)
+        started = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+        previous = _VF.ctsem_set_variational_laplace_start!(false)
+        try
+            W = ctsem_variational(laplace; tol=1e-12)
+            prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
+            @test started.value ≈ prior.value atol = 1e-8
+            @test _VF.ctsem_variational_info(V).exact_iterations <
+                _VF.ctsem_variational_info(W).exact_iterations
+        finally
+            _VF.ctsem_set_variational_laplace_start!(previous)
+        end
+    end
+
+    @testset "a unit short of its maximum makes the evaluation unconverged" begin
+        # One exact step from the prior reaches no unit's maximum here: the
+        # evaluation says so, its value is refused as the optimiser's, and the
+        # refusal names the units.
+        laplace, values = _fresh_nonlinear()
+        previous = _VF.ctsem_set_variational_laplace_start!(false)
+        try
+            V = ctsem_variational(laplace; maxit=1)
+            r = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+            @test !r.converged
+            short = _VF.ctsem_variational_info(V).unconverged
+            @test !isempty(short)
+            @test occursin("did not converge for unit", _VF._ctsem_optimise_refusal(V))
+            @test occursin(string(short[1]), _VF._ctsem_optimise_refusal(V))
+            @test isnan(ctsem_evaluate(V, values; gradient=false).value)
+            W = ctsem_variational(laplace)
+            @test _VF.ctsem_variational_evaluate(W, values; gradient=false).converged
+            @test isempty(_VF.ctsem_variational_info(W).unconverged)
+            @test _VF._ctsem_optimise_refusal(W) == ""
+        finally
+            _VF.ctsem_set_variational_laplace_start!(previous)
+        end
+    end
+
     @testset "optimised, and read after the run" begin
         for fresh in (_fresh_nonlinear, _vf_nested_nonlinear)
             laplace, values = fresh()

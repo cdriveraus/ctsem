@@ -80,6 +80,7 @@ Laplace objective underneath), which integrates nested units block by block.
 
 export ctsem_variational, ctsem_variational_info, ctsem_variational_reset!,
     ctsem_variational_choose!, ctsem_set_variational_predict!,
+    ctsem_set_variational_laplace_start!,
     ctsem_variational_snapshot, ctsem_variational_restore!,
     ctsem_variational_tolerance!, ctsem_variational_start!
 
@@ -1138,6 +1139,10 @@ mutable struct CTSEMVariational{L} <: CTSEMOptimisable
     # The last evaluation kept as the trial, for the call that asks again at
     # the same point (`_vf_evaluate`), or `nothing`.
     last::Any
+    # Whether each unit's solve at the last evaluation reached its tolerance.
+    # An evaluation with a unit short of it is not converged, and the
+    # optimiser refuses the point (`ctsem_evaluate`, `_ctsem_optimise_refusal`).
+    converged::Vector{Bool}
 end
 
 """
@@ -1186,17 +1191,201 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
         [Matrix{Float64}[] for _ in layouts], false, false, false, Float64(tol),
         Float64(kappa), Int(quasi), Float64(refresh), Int(maxit), fill(NaN, n), 0, 0, 0, 0,
         0, 0, 0, zeros(Int, length(_VF_GAVE_WAY)), nothing, pending, Float64(need), (copy(layouts), copy(pending)), nothing,
-        Float64[], Float64[], nothing)
+        Float64[], Float64[], nothing, fill(true, n))
+end
+
+const _VF_LAPLACE_START = Ref(true)
+
+"""
+    ctsem_set_variational_laplace_start!(on)
+
+Whether a unit with no approximation yet starts its solve from its Laplace
+approximation (`_vf_laplace_start`, the default) or from the prior, the oracle.
+Returns the previous setting.
+"""
+function ctsem_set_variational_laplace_start!(on::Bool)
+    previous = _VF_LAPLACE_START[]
+    _VF_LAPLACE_START[] = on
+    return previous
+end
+
+"""The lower root of `M`'s inverse laid out on the unit's tree as the Gaussian
+family's scale is (`_vf_tree_layout`): `R[b][c]`, block `b`'s rows on block
+`c`'s columns, for `c` block `b` itself (lower triangular) or one of its
+ancestors, so that `R R'` is `M`'s inverse. Blocks are eliminated deepest
+first, each given its ancestors as the elimination leaves it: its own rows are
+the root of its conditional covariance `D_b^-1`, and its rows on an
+ancestor's columns are its regression on the ancestors, `-D_b^-1 C_b`, taken
+through their rows. The tree's precision has no coupling between blocks on
+different branches, and the root has none either, which is what the family
+represents. A conditional curvature's eigenvalues are floored at the
+soft-direction rule's node floor (`_LAPLACE_SOFT_NODE_CURVATURE_FLOOR`)."""
+function _vf_tree_root(blocks::Vector{CTSEMLaplaceBlock}, M::CTSEMBlockMatrix{Float64})
+    nb = length(blocks)
+    D = [Matrix{Float64}(M.diag[b]) for b in 1:nb]
+    C = [[Matrix{Float64}(c) for c in M.coupling[b]] for b in 1:nb]
+    # A block's ancestors have fewer ancestors than it has: deepest first.
+    order = sortperm([length(blk.ancestors) for blk in blocks]; rev=true)
+    K = [Matrix{Float64}[] for _ in 1:nb]
+    own = Vector{Matrix{Float64}}(undef, nb)
+    for b in order
+        anc = blocks[b].ancestors
+        E = _ctsem_symeig(D[b])
+        X = E.vectors * Diagonal(1 ./ max.(E.values, _LAPLACE_SOFT_NODE_CURVATURE_FLOOR)) *
+            transpose(E.vectors)
+        X = (X .+ transpose(X)) ./ 2
+        F = copy(X)
+        _ctsem_cholesky!(F, size(F, 1)) ||
+            throw(ArgumentError("a conditional covariance did not factor"))
+        own[b] = Matrix(transpose(UpperTriangular(F)))
+        K[b] = [-(X * C[b][t]) for t in eachindex(anc)]
+        # The ancestors' curvature with this block eliminated.
+        for t in eachindex(anc), t2 in eachindex(anc)
+            a, a2 = anc[t], anc[t2]
+            if a == a2
+                D[a] .-= transpose(C[b][t]) * X * C[b][t]
+            else
+                s = findfirst(==(a2), blocks[a].ancestors)
+                s === nothing && continue
+                C[a][s] .-= transpose(C[b][t]) * X * C[b][t2]
+            end
+        end
+    end
+    R = [Dict{Int,Matrix{Float64}}() for _ in 1:nb]
+    for b in reverse(order)
+        anc = blocks[b].ancestors
+        R[b][b] = own[b]
+        for c in anc
+            acc = zeros(blocks[b].size, blocks[c].size)
+            for (t, a) in enumerate(anc)
+                haskey(R[a], c) && (acc .+= K[b][t] * R[a][c])
+            end
+            R[b][c] = acc
+        end
+    end
+    return R
+end
+
+"""The family's parameters at the Gaussian with mean `u` and scale `R`
+(`_vf_tree_root`): on the tree family each held coordinate's mean, log
+diagonal and row entries; on the shaped family its location and scale, its
+shape parameters at zero, where it is that Gaussian."""
+function _vf_root_parameters(lay::CTSEMVLayout, blocks::Vector{CTSEMLaplaceBlock},
+    u::Vector{Float64}, R)
+    lam = zeros(lay.p)
+    f = lay.shaped
+    if f !== nothing
+        L = R[1][1]
+        for i in 1:f.d
+            lam[f.im[i]] = u[i]
+            lam[f.ild[i]] = log(L[i, i])
+            for j in 1:(i - 1)
+                lam[f.ilo[i, j]] = L[i, j]
+            end
+        end
+        return lam
+    end
+    blockof = zeros(Int, lay.d)
+    localof = zeros(Int, lay.d)
+    for (b, blk) in enumerate(blocks), il in 1:blk.size
+        blockof[blk.offset + il] = b
+        localof[blk.offset + il] = il
+    end
+    for i in 1:lay.d
+        lay.im[i] == 0 && continue
+        b = blockof[i]
+        il = localof[i]
+        lam[lay.im[i]] = u[i]
+        lam[lay.ild[i]] = log(R[b][b][il, il])
+        for t in eachindex(lay.rowp[i])
+            j = lay.rowc[i][t]
+            lam[lay.rowp[i][t]] = R[b][blockof[j]][il, localof[j]]
+        end
+    end
+    return lam
+end
+
+# The approximation's scale halved, its mean kept.
+function _vf_halve_scale!(lam::Vector{Float64}, lay::CTSEMVLayout)
+    f = lay.shaped
+    if f !== nothing
+        for i in 1:f.d
+            lam[f.ild[i]] -= log(2.0)
+            for j in 1:(i - 1)
+                lam[f.ilo[i, j]] /= 2
+            end
+        end
+        return lam
+    end
+    for i in 1:lay.d
+        lay.ild[i] == 0 && continue
+        lam[lay.ild[i]] -= log(2.0)
+        for q in lay.rowp[i]
+            lam[q] /= 2
+        end
+    end
+    return lam
+end
+
+"""Unit `U`'s first approximation: its Laplace approximation at `ctx.theta`,
+the mean at the unit's Laplace mode and the scale the root of the inverse
+curvature there (`_vf_tree_root`), halved until every node of the unit's rule
+can be evaluated, with the gradient passes that took. `nothing` where the mode
+or its curvature cannot be found or no halving gives a finite bound: the
+solve then starts from the prior. Started from the prior, a unit whose
+posterior lies far from it (the dance-of-leadership dyads, 32 effects, a
+softest curvature 0.09 of the prior's) took Newton steps of a few
+thousandths, capped at `maxit` with its bound 600 nats under the unit's
+integral; from its Laplace approximation it converged in six
+(`review/PLACED-frozen-draws-climb-2026-12-09.md`)."""
+function _vf_laplace_start(V, U::Int, ctx::_VCtx)
+    lay = V.layouts[U]
+    laplace = V.laplace
+    (lay.p == 0 || laplace.units.dims[U] == 0) && return nothing
+    found = try
+        m = _laplace_solve_unit_mode!(laplace, U, ctx.theta, ctx.Ls; retain=false)
+        if m.converged && all(isfinite, m.u)
+            u = Vector{Float64}(m.u)
+            M = _laplace_unit_curvature(laplace, U, ctx.theta, ctx.Ls, u)
+            ok = all(all(isfinite, B) for B in M.diag) &&
+                all(all(isfinite, c) for row in M.coupling for c in row)
+            ok ? (u, _vf_tree_root(laplace.units.blocks[U], M)) : nothing
+        else
+            nothing
+        end
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
+    end
+    found === nothing && return nothing
+    lam = _vf_root_parameters(lay, laplace.units.blocks[U], found...)
+    gp = 0
+    for h in 0:12
+        h > 0 && _vf_halve_scale!(lam, lay)
+        e = _vf_unit_terms(V, U, ctx, lam, false)
+        gp += e.gpasses
+        isfinite(e.B) && return (lam=lam, gpasses=gp)
+    end
+    return nothing
 end
 
 function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64},
     GE::Matrix{Float64}, gps::Vector{Int}, hps::Vector{Int}, formed::Vector{Bool},
-    its::Vector{Int}, caps::Vector{Bool}, held::Vector{Int}, why::Vector{Int})
+    its::Vector{Int}, caps::Vector{Bool}, held::Vector{Int}, why::Vector{Int},
+    convs::Vector{Bool})
     r = if isempty(V.shares[U])
-        s = _vf_solve(V, U, ctx, V.lam[U])
-        (lam=s.lam, e=s.e, gpasses=s.gpasses, hpasses=s.hpasses, shares=s.shares,
+        # A unit with no approximation yet (all zeros, the prior) starts from
+        # its Laplace approximation; one handed an approximation starts there.
+        lam0 = V.lam[U]
+        gp0 = 0
+        if _VF_LAPLACE_START[] && all(iszero, lam0)
+            st = _vf_laplace_start(V, U, ctx)
+            st === nothing || ((lam0, gp0) = (st.lam, st.gpasses))
+        end
+        s = _vf_solve(V, U, ctx, lam0)
+        (lam=s.lam, e=s.e, gpasses=s.gpasses + gp0, hpasses=s.hpasses, shares=s.shares,
             formed=true, iterations=s.iterations, capped=s.capped, held=0,
-            why=length(_VF_GAVE_WAY))
+            why=length(_VF_GAVE_WAY), converged=s.converged)
     elseif V.dlam !== nothing && _VF_PREDICT[] && length(V.theta_acc) == size(V.dlam[U], 2)
         # The accepted approximation moved by its derivative from the last
         # Hessian: near where that was formed, off the solved one by the
@@ -1217,6 +1406,7 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
     caps[U] = r.capped
     held[U] = r.held
     why[U] = r.why
+    convs[U] = r.converged
     isfinite(r.e.B) || return false
     V.lam_trial[U] = r.lam
     V.shares_trial[U] = r.shares
@@ -1304,9 +1494,12 @@ function _vf_evaluate(V::CTSEMVariational, values::AbstractVector, gradient::Boo
     caps = fill(false, nunits)
     held = zeros(Int, nunits)
     why = zeros(Int, nunits)
+    convs = fill(true, nunits)
     ok = _laplace_parallel(laplace, us) do U
-        return _vf_unit!(V, ctx, U, unit, GE, gps, hps, formed, its, caps, held, why)
+        return _vf_unit!(V, ctx, U, unit, GE, gps, hps, formed, its, caps, held, why,
+            convs)
     end
+    V.converged[us] .= convs[us]
     V.gradient_passes += sum(gps)
     V.curvature_passes += sum(hps)
     V.curvature_formed += count(formed)
@@ -1330,7 +1523,7 @@ function _vf_evaluate(V::CTSEMVariational, values::AbstractVector, gradient::Boo
     gradient = (vec(sum(G; dims=2)) .+ gp)[1:npar]
     r = (value=sum(wts[U] * unit[U] for U in us; init=0.0) + prior,
         gradient=gradient, unit_loglik=unit,
-        unit_gradient=units ? G[1:npar, :] : zeros(npar, 0), converged=true)
+        unit_gradient=units ? G[1:npar, :] : zeros(npar, 0), converged=all(convs[us]))
     reuse && (V.last = (n=V.evaluations, x=collect(Float64, values), tol=V.tol,
         trial=V.theta_trial, r=r))
     return r
@@ -1383,7 +1576,7 @@ function ctsem_variational_info(V::CTSEMVariational)
     return (evaluations=V.evaluations, gradient_passes=V.gradient_passes,
         curvature_passes=V.curvature_passes, curvature_formed=V.curvature_formed,
         exact_iterations=V.exact_iterations, exact_capped=V.exact_capped,
-        held_steps=V.held_steps,
+        held_steps=V.held_steps, unconverged=findall(!, V.converged),
         fallbacks=copy(V.fallbacks), fallback_reasons=collect(String, _VF_GAVE_WAY),
         units=length(lay), dims=[l.d for l in lay], parameters=[l.p for l in lay],
         blocks=[length(l.pblocks) for l in lay],
@@ -1722,6 +1915,11 @@ end
 function ctsem_evaluate(V::CTSEMVariational, values::AbstractVector; gradient::Bool=true,
     contributions::Bool=false, gradient_method=:adjoint)
     r = ctsem_variational_evaluate(V, values; gradient=gradient)
+    # A unit short of its maximum has a bound that depends on where its solve
+    # started, so the point is refused, as the Laplace route refuses one whose
+    # inner mode did not converge (`_ctsem_optimise_refusal` names the units).
+    # Taken, a capped unit's bound made the dance-of-leadership fit's value at
+    # one point differ by 81 nats with the evaluations before it.
     value = r.converged ? r.value : NaN
     contributions || return (value=value, gradient=r.gradient)
     return (value=value, gradient=r.gradient,
@@ -1775,7 +1973,7 @@ function ctsem_hessian(V::CTSEMVariational, values::AbstractVector; chunk::Integ
     nunits = length(V.layouts)
     kept = (copy(V.lam_trial), copy(V.shares_trial), V.has_trial, copy(V.unit_value),
         copy(V.theta_trial))
-    r0 = ctsem_variational_evaluate(V, x; gradient=false)
+    r0 = _vf_evaluate_solved(V, x; gradient=false)
     lam = [copy(l) for l in V.lam_trial]
     V.lam_trial, V.shares_trial, V.has_trial, V.unit_value, V.theta_trial = kept
     isfinite(r0.value) || return _vf_hessian_differenced(V, x; step=step)
@@ -1881,6 +2079,26 @@ function ctsem_variational_tolerance!(V::CTSEMVariational, tol::Real)
     return old
 end
 
+"""`ctsem_variational_evaluate` at a point where every unit must reach its
+maximum, a Hessian's: where one does not, the units are solved again with four
+and then sixteen times `maxit`, as a Laplace Hessian's point is
+(`_laplace_hessian_point`)."""
+function _vf_evaluate_solved(V::CTSEMVariational, x::AbstractVector; kwargs...)
+    r = ctsem_variational_evaluate(V, x; kwargs...)
+    budget = V.maxit
+    try
+        for k in 1:2
+            r.converged && break
+            V.maxit = budget * 4^k
+            V.last = nothing
+            r = ctsem_variational_evaluate(V, x; kwargs...)
+        end
+    finally
+        V.maxit = budget
+    end
+    return r
+end
+
 """The fit's Hessian by central differences of the exact gradient, every unit
 solved from the accepted approximations at each point: the oracle for
 `ctsem_hessian`'s implicit one."""
@@ -1898,8 +2116,8 @@ function _vf_hessian_differenced(V::CTSEMVariational, values::AbstractVector;
         xp[j] += step
         xm = copy(x)
         xm[j] -= step
-        gpl = ctsem_variational_evaluate(V, xp).gradient
-        gmi = ctsem_variational_evaluate(V, xm).gradient
+        gpl = _vf_evaluate_solved(V, xp).gradient
+        gmi = _vf_evaluate_solved(V, xm).gradient
         H[:, j] .= (gpl .- gmi) ./ (2 * step)
     end
     V.lam_trial, V.shares_trial, V.has_trial, V.unit_value, V.theta_trial = kept
@@ -1948,9 +2166,29 @@ function _ctsem_anchor_start!(V::CTSEMVariational, x::AbstractVector;
     resume_units=nothing, resume_values=nothing)
     resume_units === nothing || resume_values === nothing ||
         ctsem_variational_start!(V, x, resume_units, resume_values)
-    V.accepted || ctsem_variational_evaluate(V, x)
+    if !V.accepted
+        # A run's first solves start furthest from their maxima, and a unit
+        # that stops at `maxit` there makes the start refused: they take four
+        # times the budget, as a capped Laplace point is evaluated again with
+        # more (`_laplace_hessian_point`).
+        budget = V.maxit
+        V.maxit = 4 * budget
+        try
+            ctsem_variational_evaluate(V, x)
+        finally
+            V.maxit = budget
+        end
+    end
     V.running = true
     return nothing
+end
+
+function _ctsem_optimise_refusal(V::CTSEMVariational)
+    failed = findall(!, V.converged)
+    isempty(failed) && return ""
+    return string(": the variational approximation did not converge for unit",
+        length(failed) == 1 ? " " : "s ", join(failed, ", "), " of ",
+        length(V.converged))
 end
 
 function _ctsem_anchor_here!(V::CTSEMVariational)
