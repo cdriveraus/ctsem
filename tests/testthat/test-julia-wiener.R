@@ -182,6 +182,37 @@ test_that("variability of the nondecision time and start and contaminants integr
   expect_lt(max(abs(ours(5) - ref)), 0.02)
 })
 
+# The mixture's partials are by hand, and the sweeps take the row's second
+# order from them. Rows whose nondecision range lies below the response, ends
+# at it, and lies past it, each column against central differences.
+test_that("the Wiener mixture's partials match differences", {
+  skip_on_cran()
+  skip_without_julia()
+  ctsem:::.ctJuliaModule()
+  err <- as.numeric(ctsem:::.ctJuliaEval('
+    let M = ContinuousTimeSEM
+      worst = 0.0
+      for y in (0.9, -0.55, 0.36, 0.21, 0.19)
+        ex0 = [0.0, 1.2, 0.3, 0.45, 0.2, 0.3, 0.05, 3.0, 5.0]
+        f(eb, s, ex) = collect(M._wiener_mixture!(nothing, eb, s, y, Tuple(ex))[1:3])
+        J = zeros(3, 10)
+        M._wiener_mixture!(J, 0.8, 0.6, y, Tuple(ex0))
+        h = 1e-6
+        fd = zeros(3, 10)
+        fd[:, 1] = (f(0.8 + h, 0.6, ex0) - f(0.8 - h, 0.6, ex0)) / 2h
+        fd[:, 2] = (f(0.8, 0.6 + h, ex0) - f(0.8, 0.6 - h, ex0)) / 2h / (2 * 0.6)
+        for c in 4:10
+          e1 = copy(ex0); e1[c - 2] += h
+          e2 = copy(ex0); e2[c - 2] -= h
+          fd[:, c] = (f(0.8, 0.6, e1) - f(0.8, 0.6, e2)) / 2h
+        end
+        worst = max(worst, maximum(abs.(J - fd) ./ (1 .+ abs.(fd))))
+      end
+      worst
+    end'))
+  expect_lt(err, 1e-5)
+})
+
 # The Laplace gradient's trace terms run a row at a jet. Where a decision time
 # is a few milliseconds the large-time series is outside its range and held at
 # a floor; its log there was NaN in the jet's second part, and every unit fell

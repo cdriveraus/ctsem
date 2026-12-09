@@ -55,11 +55,11 @@ Gaussian observations: `k`-point Gauss-Legendre rules over the two uniforms,
 and the contaminant, whose posterior is the prior. Its moments are the
 mixture's, collapsed to a mean and a variance (`_wiener_mixture!`), with
 partials by hand, so the sweeps take the row's second order as for any other
-kind. A nondecision range that passes the response time is cut at the edge
-(`_WIENER_T0` before it), where the density ends, and its rule laid over what
-is left, weighted by the share kept: otherwise the nodes past the response
-take the continuation's charge and the objective follows whichever node
-crossed it.
+kind. The nondecision time's rule is laid in the log of the decision time it
+leaves (`_wiener_rule`), and a range that passes the response time ends at
+the edge (`_WIENER_T0` before it), where the density ends: otherwise the nodes
+past the response take the continuation's charge and the objective follows
+whichever node crossed it.
 
 # The edge
 
@@ -252,42 +252,65 @@ const _GL01_RULES = [_gauss_legendre01_build(k) for k in 1:_WIENER_GL_MAX]
 """
     _wiener_rule(tau, st0, sz, y, k)
 
-A row's rules over its nondecision time and start: `(ua, wa, ub, wb, cut, lo,
-span, lspan, lspan_tau, lspan_st0)`, the Gauss-Legendre nodes and weights on
-(0, 1) for each (one node where its width is zero), whether the nondecision
-range `(lo, lo + st0)` is cut at the edge, the span its rule covers, and the
-log share kept with its partials in `tau` and `st0`.
+A row's rules over its nondecision time and start: `(ua, wa, ub, wb, logt, rt,
+lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0)`, the Gauss-Legendre nodes and
+weights on (0, 1) for each (one node where its width is zero), and the
+nondecision time's range in the log of the decision time it leaves: from `xl`,
+the log of the shortest (`rt - lo - st0`, or `_WIENER_T0` where the range passes
+the response, as the density ends there), to `xl + D`, the log of the longest
+(`rt - lo`), with their partials in `tau` and `st0`. The density rises from
+nothing at short decision times steeply in the decision time and smoothly in
+its log: on the same nodes the rule in the nondecision time erred 10 to 17
+times as much. `logt` is false where the whole range is past the response
+(the nodes then lie over it, each taking the continuation's charge).
 """
 @inline function _wiener_rule(tau::T, st0, sz, y::Real, k::Int) where {T}
     hst0 = _primal(st0) > 0
     ua, wa = _gauss_legendre01(hst0 ? k : 1)
     ub, wb = _gauss_legendre01(_primal(sz) > 0 ? k : 1)
+    rt = abs(Float64(y))
     lo = tau - st0 / 2
-    edge = abs(Float64(y)) - _WIENER_T0
-    cut = hst0 && _primal(lo) < edge < _primal(lo + st0)
-    span = cut ? edge - lo : zero(T) + st0
-    lspan = cut ? log(span / st0) : zero(T)
-    lspan_tau = cut ? -inv(span) : zero(T)
-    lspan_st0 = cut ? inv(2 * span) - inv(st0) : zero(T)
-    return (ua, wa, ub, wb, cut, lo, span, lspan, lspan_tau, lspan_st0)
+    top = rt - lo
+    bot = top - st0
+    logt = hst0 && _primal(top) > _WIENER_T0
+    floor = _primal(bot) < _WIENER_T0
+    xh = logt ? log(top) : zero(T)
+    xl = !logt ? zero(T) : floor ? zero(T) + log(_WIENER_T0) : log(bot)
+    xh_tau = logt ? -inv(top) : zero(T)
+    xh_st0 = logt ? inv(2 * top) : zero(T)
+    xl_tau = logt && !floor ? -inv(bot) : zero(T)
+    xl_st0 = logt && !floor ? -inv(2 * bot) : zero(T)
+    return (ua, wa, ub, wb, logt, rt, lo, xl, xh - xl, xl_tau, xl_st0, xh_tau, xh_st0)
 end
 
 """
-Node `(i, j)` of a row's rules (`_wiener_rule`): its nondecision time and
-start, and their partials, `taui` in `tau` and `st0`, `wj` in `sz` (in `w`,
-one).
+Node `(i, j)` of a row's rules (`_wiener_rule`): `(taui, wj, ta, ts, wsz, lw,
+lw_tau, lw_st0)`, its nondecision time and start and their partials (`taui` in
+`tau` and `st0`, `wj` in `sz`; in `w`, one), and the nondecision node's log
+weight beyond its rule weight -- the change of variable and the uniform's
+density -- with its partials in `tau` and `st0`.
 """
 @inline function _wiener_node(rule, tau::T, w, st0, sz, i::Int, j::Int) where {T}
-    ua, _, ub, _, cut, lo, span = rule
+    ua, _, ub, _, logt, rt, lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0 = rule
     u = @inbounds ua[i]
     v = @inbounds ub[j]
-    hst0 = length(ua) > 1 || _primal(st0) > 0
-    taui = !hst0 ? zero(T) + tau : cut ? lo + span * u : lo + st0 * u
-    ta = !hst0 ? one(T) : cut ? one(T) - u : one(T)
-    ts = !hst0 ? zero(T) : cut ? -(one(T) - u) / 2 : T(u - 0.5)
     wj = length(ub) > 1 ? w + sz * (v - 0.5) : zero(T) + w
     wsz = length(ub) > 1 ? T(v - 0.5) : zero(T)
-    return (taui, wj, ta, ts, wsz)
+    if !(length(ua) > 1 || _primal(st0) > 0)
+        return (zero(T) + tau, wj, one(T), zero(T), wsz, zero(T), zero(T), zero(T))
+    end
+    logt || return (lo + st0 * u, wj, one(T), T(u - 0.5), wsz, zero(T), zero(T),
+        zero(T))
+    # t0 = rt - e^x, x uniform in its rule over (xl, xl + D): the weight is
+    # D e^x / st0.
+    x = xl + D * u
+    et = exp(x)
+    x_tau = xl_tau + (xh_tau - xl_tau) * u
+    x_st0 = xl_st0 + (xh_st0 - xl_st0) * u
+    lw = log(D) + x - log(st0)
+    lw_tau = (xh_tau - xl_tau) / D + x_tau
+    lw_st0 = (xh_st0 - xl_st0) / D + x_st0 - inv(st0)
+    return (rt - et, wj, -et * x_tau, -et * x_st0, wsz, lw, lw_tau, lw_st0)
 end
 
 """
@@ -300,8 +323,9 @@ collapsed. With a `J`, zero on entry, its partials by hand in the columns
 `_wiener_partials!` lays out, the extras' `(sv, a, tau, w, st0, sz, pc, cmax,
 k)` -- `sv` and `k` not read; with `nothing`, the moments alone.
 
-Each component `c` has a log weight `A_c` -- its rule weights, the cut's share
-kept and `log(1 - pc)` (or `log pc`), plus its Gaussian observation's `logZ` --
+Each component `c` has a log weight `A_c` -- its rule weights, its node's
+change of variable (`_wiener_node`) and `log(1 - pc)` (or `log pc`), plus its
+Gaussian observation's `logZ` --
 and moments `m_c`, `v_c`. The sums `sum e^A`, `sum e^A m` and `sum e^A (v +
 m^2)`, and their partials `sum e^A dA`, `sum e^A (dA m + dm)` and `sum e^A (dA
 (v + m^2) + dv + 2 m dm)` in `J`'s rows, are taken against a running maximum
@@ -316,7 +340,7 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
     partials = J !== nothing
     b = s * s
     rule = _wiener_rule(tau, st0, sz, y, k)
-    ua, wa, ub, wb, _, _, _, lspan, lspan_tau, lspan_st0 = rule
+    ua, wa, ub, wb = rule
     hcont = _primal(pc) > 0
     lnc = hcont ? log1p(-pc) : zero(T)
     lnc_pc = hcont ? -inv(1 - pc) : zero(T)
@@ -325,7 +349,7 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
     M0 = zero(T)
     Q0 = zero(T)
     @inbounds for i in eachindex(ua), j in eachindex(ub)
-        taui, wj, ta, ts, wsz = _wiener_node(rule, tau, w, st0, sz, i, j)
+        taui, wj, ta, ts, wsz, lw, lw_tau, lw_st0 = _wiener_node(rule, tau, w, st0, sz, i, j)
         (0 < _primal(wj) < 1) || return (T(-Inf), zero(T), zero(T), true)
         z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, taui, wj)
         V = q + b
@@ -333,7 +357,7 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
         ll = h - dev * dev / (2 * V) - log(V) / 2 - _WIENER_HALFLOG2PI
         m = dev * b / V
         v = b * q / V
-        A = log(wa[i] * wb[j]) + lspan + lnc + ll
+        A = log(wa[i] * wb[j]) + lw + lnc + ll
         Ap = Float64(_primal(A))
         if Ap > ref
             f = isfinite(ref) ? exp(ref - Ap) : 0.0
@@ -362,9 +386,9 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
         _wiener_mix_add!(J, 1, e, dev / V, -b / V, zero(T), m, vm)
         _wiener_mix_add!(J, 2, e, L, dev * q / (V * V), (q / V)^2, m, vm)
         _wiener_mix_add!(J, 4, e, h_a - (dev / V) * z_a, r * z_a, zero(T), m, vm)
-        _wiener_mix_add!(J, 5, e, lt * ta + lspan_tau, mt * ta, vt * ta, m, vm)
+        _wiener_mix_add!(J, 5, e, lt * ta + lw_tau, mt * ta, vt * ta, m, vm)
         _wiener_mix_add!(J, 6, e, lw, mw, zero(T), m, vm)
-        _wiener_mix_add!(J, 7, e, lt * ts + lspan_st0, mt * ts, vt * ts, m, vm)
+        _wiener_mix_add!(J, 7, e, lt * ts + lw_st0, mt * ts, vt * ts, m, vm)
         _wiener_mix_add!(J, 8, e, lw * wsz, mw * wsz, zero(T), m, vm)
         _wiener_mix_add!(J, 9, e, lnc_pc, zero(T), zero(T), m, vm)
     end
@@ -450,7 +474,7 @@ function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
     st0, sz, pc, cmax = extras[5], extras[6], extras[7], extras[8]
     k = round(Int, Float64(_primal(extras[9])))
     rule = _wiener_rule(tau, st0, sz, y, k)
-    ua, wa, ub, wb, _, _, _, lspan = rule
+    ua, wa, ub, wb = rule
     lnc = _primal(pc) > 0 ? log1p(-pc) : zero(T)
     ref = -Inf
     S0 = zero(T)
@@ -458,12 +482,12 @@ function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
     S2 = zero(T)
     terms = Iterators.product(eachindex(ua), eachindex(ub))
     for (i, j) in terms
-        taui, wj = _wiener_node(rule, tau, w, st0, sz, i, j)
+        taui, wj, _, _, _, lw = _wiener_node(rule, tau, w, st0, sz, i, j)
         (0 < _primal(wj) < 1) || return (zero(T), one(T))
         z, q, h = _wiener_kernel(y, a, taui, wj)
         V = q + sv * sv
         dev = z - eta
-        A = @inbounds(log(wa[i] * wb[j])) + lspan + lnc + h - dev * dev / (2 * V) -
+        A = @inbounds(log(wa[i] * wb[j])) + lw + lnc + h - dev * dev / (2 * V) -
             log(V) / 2
         Ap = Float64(_primal(A))
         if Ap > ref
