@@ -57,9 +57,9 @@ mixture's, collapsed to a mean and a variance (`_wiener_mixture!`), with
 partials by hand, so the sweeps take the row's second order as for any other
 kind. The nondecision time's rule is laid in the log of the decision time it
 leaves (`_wiener_rule`), and a range that passes the response time ends at
-the edge (`_WIENER_T0` before it), where the density ends: otherwise the nodes
-past the response take the continuation's charge and the objective follows
-whichever node crossed it.
+the edge (held smoothly above `_WIENER_T0`), where the density ends: otherwise
+the nodes past the response take the continuation's charge and the objective
+follows whichever node crossed it.
 
 # The edge
 
@@ -256,13 +256,21 @@ A row's rules over its nondecision time and start: `(ua, wa, ub, wb, logt, rt,
 lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0)`, the Gauss-Legendre nodes and
 weights on (0, 1) for each (one node where its width is zero), and the
 nondecision time's range in the log of the decision time it leaves: from `xl`,
-the log of the shortest (`rt - lo - st0`, or `_WIENER_T0` where the range passes
-the response, as the density ends there), to `xl + D`, the log of the longest
-(`rt - lo`), with their partials in `tau` and `st0`. The density rises from
-nothing at short decision times steeply in the decision time and smoothly in
-its log: on the same nodes the rule in the nondecision time erred 10 to 17
-times as much. `logt` is false where the whole range is past the response
-(the nodes then lie over it, each taking the continuation's charge).
+the log of the shortest (`rt - lo - st0`, held above `_WIENER_T0` where the
+range passes the response, as the density ends there), to `xl + D`, the log of
+the longest (`rt - lo`), with their partials in `tau` and `st0`. The density
+rises from nothing at short decision times steeply in the decision time and
+smoothly in its log: on the same nodes the rule in the nondecision time erred
+10 to 17 times as much. `logt` is false where the whole range is past the
+response (the nodes then lie over it, each taking the continuation's charge).
+
+The shortest is held above the edge smoothly, on the kernel's own scale
+(`_WIENER_EDGE`), where the kernel's charge leaves no density. Held by a
+switch, the rule's lower end stopped moving with `tau` as it reached the edge,
+and the rule's slope in `tau` jumped there by its own error: at 3 nodes from
+-2.9 to -18.5 a second, 0.05 at 5 and 0.001 at 9. A unit's inner mode then
+sat on the jump, where Newton cannot end (a person with three responses at
+0.416 s on the speed/accuracy data, at the fit's start).
 """
 @inline function _wiener_rule(tau::T, st0, sz, y::Real, k::Int) where {T}
     hst0 = _primal(st0) > 0
@@ -272,14 +280,16 @@ times as much. `logt` is false where the whole range is past the response
     lo = tau - st0 / 2
     top = rt - lo
     bot = top - st0
-    logt = hst0 && _primal(top) > _WIENER_T0
-    floor = _primal(bot) < _WIENER_T0
+    kb = _WIENER_EDGE * (bot - _WIENER_T0)
+    low = _WIENER_T0 + _wiener_softplus(kb) / _WIENER_EDGE
+    low_bot = _logistic(kb)
+    logt = hst0 && _primal(top) > _primal(low)
     xh = logt ? log(top) : zero(T)
-    xl = !logt ? zero(T) : floor ? zero(T) + log(_WIENER_T0) : log(bot)
+    xl = logt ? log(low) : zero(T)
     xh_tau = logt ? -inv(top) : zero(T)
     xh_st0 = logt ? inv(2 * top) : zero(T)
-    xl_tau = logt && !floor ? -inv(bot) : zero(T)
-    xl_st0 = logt && !floor ? -inv(2 * bot) : zero(T)
+    xl_tau = logt ? -low_bot / low : zero(T)
+    xl_st0 = logt ? -low_bot / (2 * low) : zero(T)
     return (ua, wa, ub, wb, logt, rt, lo, xl, xh - xl, xl_tau, xl_st0, xh_tau, xh_st0)
 end
 

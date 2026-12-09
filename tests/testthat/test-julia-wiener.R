@@ -213,6 +213,28 @@ test_that("the Wiener mixture's partials match differences", {
   expect_lt(err, 1e-5)
 })
 
+# Where a nondecision range's shortest decision time reaches the edge, the
+# rule's lower end stops moving with tau. A rule's slope that jumps there by
+# its own error puts a unit's mode on the jump at few nodes, where Newton
+# cannot end; the slope either side of the edge must agree.
+test_that("the Wiener mixture's slope in the nondecision time is continuous at the edge", {
+  skip_on_cran()
+  skip_without_julia()
+  ctsem:::.ctJuliaModule()
+  jump <- as.numeric(ctsem:::.ctJuliaEval('
+    let M = ContinuousTimeSEM
+      worst = 0.0
+      for k in (3.0, 5.0), y in (0.416, -0.6)
+        tc = abs(y) - 0.05 - M._WIENER_T0
+        slope(t) = (J = zeros(3, 10);
+          M._wiener_mixture!(J, 1.5, 0.5, y, (0.0, 1.2, t, 0.5, 0.1, 0.0, 0.05, 2.0, k)); J[1, 5])
+        worst = max(worst, abs(slope(tc + 1e-6) - slope(tc - 1e-6)))
+      end
+      worst
+    end'))
+  expect_lt(jump, 0.05)
+})
+
 # A row's second order seeds only the inputs some parameter moves: here the
 # bias and the longest response time are fixed between free inputs, and seven
 # free ones take two passes of the moment function.
