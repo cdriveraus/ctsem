@@ -363,6 +363,10 @@ mutable struct TanCatScratch{W}
     taud2::Vector{_TanCatDual2}
     Jd2::Matrix{_TanCatDual2}
     taub::Vector{TanS{W}}
+    # The inputs some lane moves, and each input's place among them
+    # (`_tan_cat_moments!`).
+    live::Vector{Int}
+    slot::Vector{Int}
     # A jet sweep's extras and Jacobian as jets, at the sweep's width and at
     # two (`_tan_cat_moments_jet!`).
     jet::Any
@@ -371,7 +375,7 @@ end
 TanCatScratch(n::Int, ::Val{W}) where {W} = TanCatScratch{W}(TanVec{W}(n), TanVec{W}(n),
     TanVec{W}(n), TanVec{W}(n), TanVec{W}(n), TanVec{W}(0), _TanCatDual[],
     zeros(_TanCatDual, 3, 2), _TanCatDual2[], zeros(_TanCatDual2, 3, 2), TanS{W}[],
-    nothing, nothing)
+    zeros(Int, 2), zeros(Int, 2), nothing, nothing)
 
 function _tan_cat_scratch!(cs::TanCatScratch{W}, emax::Int) where {W}
     if length(cs.tau.v) < emax
@@ -381,6 +385,8 @@ function _tan_cat_scratch!(cs::TanCatScratch{W}, emax::Int) where {W}
         resize!(cs.taud2, emax)
         cs.Jd2 = zeros(_TanCatDual2, 3, 2 + emax)
         resize!(cs.taub, emax)
+        resize!(cs.live, 2 + emax)
+        resize!(cs.slot, 2 + emax)
         cs.jet = nothing
         cs.jet2 = nothing
     end
@@ -449,8 +455,10 @@ end
 Observation `o`'s moments and their Jacobian at its `a`, `b` and the row's
 `e` assembled extras `tau`: the moment function at `_TanCatDual`, an input it
 reads a partial, its moments' tangents along the lanes and its Jacobian's
-contracted from the partials. A row reading more than five inputs (a Wiener
-row with variability) takes them five at a time, each pass seeding its own.
+contracted from the partials. Only the inputs some lane moves are seeded, five
+at a time: a Wiener row with variability reads eleven, of which its
+variability, the longest response time and the node count move along no lane,
+nor does a fixed cell; each further pass runs the whole rule again.
 A status code: `_TAN_REFUSED` where the partials are not the rule's own
 (`_binary_moment_partials!`), `_TAN_INVALID` where the observation has no
 support.
@@ -465,38 +473,49 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
     a, b = o.a, o.b
     # The inputs' tangents: `a`'s, `b`'s, the extras read.
     du(j::Int, w::Int) = j == 1 ? a.d[w] : j == 2 ? b.d[w] : @inbounds(tau.d[w, o.lo + j - 3])
-    seed(j::Int, j0::Int) = ForwardDiff.Partials(ntuple(q -> q == j - j0 + 1 ? 1.0 : 0.0, Val(5)))
+    live, slot = cs.live, cs.slot
+    nl = 0
+    @inbounds for j in 1:p
+        moves = false
+        for w in 1:W
+            moves |= !iszero(du(j, w))
+        end
+        slot[j] = moves ? (nl += 1) : 0
+        moves && (live[nl] = j)
+    end
+    seed(c::Int, c0::Int) = ForwardDiff.Partials(ntuple(q -> q == c - c0 + 1 ? 1.0 : 0.0, Val(5)))
+    dual(v::Float64, j::Int, c0::Int, c1::Int) = (c = @inbounds(slot[j]);
+        c0 <= c <= c1 ? D(v, seed(c, c0)) : D(v))
     zl = ntuple(_ -> 0.0, Val(W))
     dlogZ, dm, dv = zl, zl, zl
-    for j0 in 1:5:p
-        j1 = min(j0 + 4, p)
+    # One pass at least, for the values, where nothing moves.
+    for c0 in 1:5:max(nl, 1)
+        c1 = min(c0 + 4, nl)
         @inbounds for t in 1:e
             q = t - o.lo + 3
-            taud[t] = 3 <= q <= p && j0 <= q <= j1 ? D(tau.v[t], seed(q, j0)) : D(tau.v[t])
+            taud[t] = 3 <= q <= p ? dual(tau.v[t], q, c0, c1) : D(tau.v[t])
         end
         fill!(Jd, zero(D))
-        ad = j0 <= 1 <= j1 ? D(a.v, seed(1, j0)) : D(a.v)
-        bd = j0 <= 2 <= j1 ? D(b.v, seed(2, j0)) : D(b.v)
-        logZ, m, v, handled = _binary_moment_partials!(Jd, ad, bd, o.y, nodes, weights,
-            view(taud, 1:e), o.kind)
+        logZ, m, v, handled = _binary_moment_partials!(Jd, dual(a.v, 1, c0, c1),
+            dual(b.v, 2, c0, c1), o.y, nodes, weights, view(taud, 1:e), o.kind)
         handled || return _TAN_REFUSED
         isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
-        dlogZ = _tan_cat_contract(dlogZ, logZ, du, j0, j1)
-        dm = _tan_cat_contract(dm, m, du, j0, j1)
-        dv = _tan_cat_contract(dv, v, du, j0, j1)
-        if j0 == 1
+        dlogZ = _tan_cat_contract(dlogZ, logZ, du, live, c0, c1)
+        dm = _tan_cat_contract(dm, m, du, live, c0, c1)
+        dv = _tan_cat_contract(dv, v, du, live, c0, c1)
+        if c0 == 1
             o.logZ = TanS{W}(ForwardDiff.value(logZ), zl, 0.0)
             o.m = TanS{W}(ForwardDiff.value(m), zl, 0.0)
             o.v = TanS{W}(ForwardDiff.value(v), zl, 0.0)
         end
         @inbounds for cc in 1:p, r in 1:3
             x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
-            j0 == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
+            c0 == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
             h = ForwardDiff.partials(x)
             for w in 1:W
-                acc = j0 == 1 ? 0.0 : o.Jd[w, r, cc]
-                for j in j0:j1
-                    acc = muladd(h[j - j0 + 1], du(j, w), acc)
+                acc = c0 == 1 ? 0.0 : o.Jd[w, r, cc]
+                for c in c0:c1
+                    acc = muladd(h[c - c0 + 1], du(live[c], w), acc)
                 end
                 o.Jd[w, r, cc] = acc
             end
@@ -509,14 +528,14 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
 end
 
 """A moment at the dual's tangents along the lanes, `d` plus its partials for
-inputs `j0:j1` contracted with their tangents `du`."""
-@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F, j0::Int,
-    j1::Int) where {W,F}
+the live inputs `live[c0:c1]` contracted with their tangents `du`."""
+@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F,
+    live::Vector{Int}, c0::Int, c1::Int) where {W,F}
     h = ForwardDiff.partials(x)
     return ntuple(Val(W)) do w
         acc = d[w]
-        for j in j0:j1
-            acc = muladd(h[j - j0 + 1], du(j, w), acc)
+        for c in c0:c1
+            acc = muladd(h[c - c0 + 1], du(@inbounds(live[c]), w), acc)
         end
         acc
     end

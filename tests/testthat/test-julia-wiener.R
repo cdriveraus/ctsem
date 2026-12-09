@@ -213,6 +213,36 @@ test_that("the Wiener mixture's partials match differences", {
   expect_lt(err, 1e-5)
 })
 
+# A row's second order seeds only the inputs some parameter moves: here the
+# bias and the longest response time are fixed between free inputs, and seven
+# free ones take two passes of the moment function.
+test_that("the hand-coded Hessian of a Wiener row with variability matches differences", {
+  skip_on_cran()
+  skip_without_julia()
+  dat <- .wiener_data(nsub = 3, ntrial = 25)
+  m <- ctModelDDM(name = "rt", drift = ~ x, sv = TRUE, ndtrange = TRUE,
+    biasrange = TRUE, contaminant = TRUE)
+  m$pars$indvarying <- FALSE
+  prep <- suppressMessages(ctFit(dat, m, fit = FALSE, priors = FALSE, cores = 1))
+  obj <- ctsem:::.ctJuliaObjective(prep)
+  invisible(ctsem:::.ctJuliaEval(paste0('ContinuousTimeSEM.eval(:(_wiener_test_grad(o, x) = ',
+    'collect(ctsem_adjoint_gradient(o, x).gradient)))')))
+  grad <- function(z) as.numeric(ctsem:::.ctJuliaCall('ContinuousTimeSEM._wiener_test_grad',
+    obj, ctsem:::.ctJuliaNumericVector(z)))
+  set.seed(4)
+  x <- stats::rnorm(ctsem:::.ctBackendNpar(prep), 0, 0.3)
+  hess <- as.matrix(ctsem:::.ctJuliaCall('ContinuousTimeSEM.ctsem_hessian', obj,
+    ctsem:::.ctJuliaNumericVector(x)))
+  fd <- vapply(seq_along(x), function(k) {
+    h <- 1e-5
+    xp <- xm <- x
+    xp[k] <- xp[k] + h
+    xm[k] <- xm[k] - h
+    (grad(xp) - grad(xm)) / (2 * h)
+  }, numeric(length(x)))
+  expect_equal(hess, fd, tolerance = 1e-6)
+})
+
 # The Laplace gradient's trace terms run a row at a jet. Where a decision time
 # is a few milliseconds the large-time series is outside its range and held at
 # a floor; its log there was NaN in the jet's second part, and every unit fell

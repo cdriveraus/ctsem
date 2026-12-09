@@ -201,7 +201,7 @@ test_that("the Kalman report of a mixture row is the mixture's", {
     DRIFT = matrix(c('vdrift', 0, 0, 'lbdrift'), 2, byrow = TRUE),
     DIFFUSION = matrix(c('vdiff', 0, 0, 'lbdiff'), 2, byrow = TRUE),
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
-    T0VAR = matrix(c(0.5, 0.1, 0.1, 0.3), 2), MANIFESTMEANS = matrix(0),
+    T0VAR = matrix(c(0.5, 0.1, 0, 0.3), 2), MANIFESTMEANS = matrix(0),
     MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz', 'pc', 3)))
   mb$pars$transform[mb$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
