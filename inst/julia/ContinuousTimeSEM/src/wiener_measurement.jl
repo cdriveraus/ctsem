@@ -99,10 +99,15 @@ const _WIENER_HALFLOG2PI = 0.5 * log(2 * pi)
 """`log(1 + e^x)` without overflow, at any number type the engine runs."""
 @inline _wiener_softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
 
-"""A series sum held at `floor` where it is not positive: there the series is
-outside its range and the blend gives it no weight."""
-@inline _wiener_floorpos(S, floor::Float64) =
-    _primal(S) > floor ? (S, true) : (zero(S) + floor, false)
+"""
+The log of a series sum, and whether the sum was above `floor`. Below it the
+series is outside its range and the blend gives it no weight, and the log is
+the constant `log(floor)`: the log of a floored number has a second
+derivative `-1 / floor^2`, which overflows at 1e-300 and made a trace jet's
+second part 0 * Inf, NaN, wherever a decision time was under about 8 ms.
+"""
+@inline _wiener_logpos(S, floor::Float64) =
+    _primal(S) > floor ? (log(S), true) : (zero(S) + log(floor), false)
 
 """
     _wiener_logS_small(u, ws)
@@ -127,9 +132,9 @@ outside its range and the blend gives it no weight."""
         Su += term * c / (u * u)
         Sw += e - term * (2 * k) / u
     end
-    S, ok = _wiener_floorpos(S, 1e-12)
-    ok || return (log(S), zero(S), zero(S))
-    return (log(S), Su / S, Sw / S)
+    lS, ok = _wiener_logpos(S, 1e-12)
+    ok || return (lS, zero(lS), zero(lS))
+    return (lS, Su / S, Sw / S)
 end
 
 """
@@ -152,9 +157,8 @@ in `u` and `ws`.
         Lu -= k * e * s * r
         Lw += k * e * c * k * pi
     end
-    L, ok = _wiener_floorpos(L, 1e-300)
-    value = _WIENER_LARGE_C + 1.5 * log(u) + ws * ws / (2 * u) - pi * pi / 2 * u +
-        log(L)
+    lL, ok = _wiener_logpos(L, 1e-300)
+    value = _WIENER_LARGE_C + 1.5 * log(u) + ws * ws / (2 * u) - pi * pi / 2 * u + lL
     du = 1.5 / u - ws * ws / (2 * u * u) - pi * pi / 2
     dw = ws / u
     ok && (du += Lu / L; dw += Lw / L)

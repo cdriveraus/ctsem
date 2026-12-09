@@ -182,6 +182,33 @@ test_that("variability of the nondecision time and start and contaminants integr
   expect_lt(max(abs(ours(5) - ref)), 0.02)
 })
 
+# The Laplace gradient's trace terms run a row at a jet. Where a decision time
+# is a few milliseconds the large-time series is outside its range and held at
+# a floor; its log there was NaN in the jet's second part, and every unit fell
+# back to differences of its term, 20 to 90 times the cost.
+test_that("a Wiener row is finite at a trace jet for responses just past the nondecision time", {
+  skip_on_cran()
+  skip_without_julia()
+  ctsem:::.ctJuliaModule()
+  expect_true(ctsem:::.ctJuliaEval('
+    let M = ContinuousTimeSEM, J = M.CTSEMTraceJet{2}
+      fin(x) = isfinite(x.v) && all(isfinite, x.d) && isfinite(x.s)
+      kernel = all(Iterators.product((0.004, 0.01, 0.04), (0.36, 0.5, 0.64))) do (t, w)
+        all(fin, M._wiener_kernel(0.3 + t, J(1.2, (1.0, 0.3), 0.1),
+          J(0.3, (0.5, 1.0), 0.2), J(w, (0.0, 0.2), 0.0)))
+      end
+      mixture = all(Iterators.product((0.31, 0.35, -0.33), (1.0, 5.0))) do (y, k)
+        ex = [J(x) for x in (0.0, 1.2, 0.3, 0.5, 0.2, 0.3, 0.05, 3.0, k)]
+        ex[2] = J(1.2, (1.0, 0.3), 0.1)
+        Jm = zeros(J, 3, 10)
+        r = M._wiener_mixture!(Jm, J(0.8, (0.2, 0.1), 0.05), J(0.5, (0.0, 0.1), 0.0),
+          y, ex)
+        all(fin, r[1:3]) && all(fin, Jm)
+      end
+      kernel && mixture
+    end'))
+})
+
 test_that("contaminants need a longest response time, from the data or the design", {
   skip_on_cran()
   skip_without_julia()
