@@ -51,13 +51,131 @@ mutable struct CTSEMMixture{T}
     obs::Vector{Int}
     Prow::Matrix{T}
     z::Vector{Float64}
+    # The rule over `S` (`_mixture_rule!`): its points' standard normal
+    # coordinates, their log weights, and the settings it was made for.
+    rz::Matrix{Float64}
+    rlw::Vector{Float64}
+    rkey::NTuple{3,Int}
 end
 
 CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int) where {T} =
     CTSEMMixture{T}(S, items, zeros(T, n), zeros(T, n, n), zeros(T, n, n),
         zeros(T, n, length(S)), T[], T[], zeros(T, n, 0), zeros(T, n, n, 0),
         CTSEMMixture{T}[], zeros(Int, length(items)), zeros(Int, length(items)),
-        zeros(T, n, n), zeros(length(S)))
+        zeros(T, n, n), zeros(length(S)), zeros(0, 0), Float64[], (0, 0, 0))
+
+"""
+    _mixture_rule!(mix, rule)
+
+The points a mixture over `mix`'s states takes, as their standard normal
+coordinates (one column a point) and log weights summing to one, kept on `mix`
+for the settings `rule` (`CTSEMMeasurementRule`). The product Gauss-Hermite
+rule at `rule.nodes` a state, unless `rule.points` is positive and the product
+rule has more points than the lattice-t set at `rule.points` a shift, as the
+refined fit chooses a block's rule (`_rule_block_product`): then that set
+(`_mixture_lattice_rule`). The product rule's points grow as the nodes to the
+power of the states; the lattice's do not.
+"""
+function _mixture_rule!(mix::CTSEMMixture, rule)
+    r = length(mix.S)
+    key = (r, rule.nodes, rule.points)
+    mix.rkey == key && return mix.rz, mix.rlw
+    q = rule.nodes
+    choice = CTSEMRuleChoice(rule.points > 0 ? :mixed : :product, q, rule.points)
+    if _rule_block_product(choice, r)
+        Z, lw = _mixture_product_rule(r, q)
+    else
+        Z, lw = _mixture_lattice_rule(r, rule.points)
+    end
+    mix.rz = Z
+    mix.rlw = lw
+    mix.rkey = key
+    return Z, lw
+end
+
+"""
+    ctsem_mixture_lattice(objective)
+
+The widest group of states the measurement integrates together on the lattice
+rule rather than the product rule (`_mixture_rule!`), as its count of states
+and its points; zeros where every group takes the product rule. What a fit's
+message names.
+"""
+function ctsem_mixture_lattice(objective)
+    sp = _ctsem_params(objective)
+    rule = sp.measurement
+    out = [0, 0]
+    (rule.nodes > 1 && rule.points > 0) || return out
+    ws = _init_continuous_ekf_workspace(Float64, sp)
+    mixes = isempty(ws.mix.parts) ? [ws.mix] : ws.mix.parts
+    choice = CTSEMRuleChoice(:mixed, rule.nodes, rule.points)
+    for mix in mixes
+        r = length(mix.S)
+        (r == 0 || r <= out[1] || _rule_block_product(choice, r)) && continue
+        out = [r, length(_mixture_rule!(mix, rule)[2])]
+    end
+    return out
+end
+
+"""The product Gauss-Hermite rule over `r` standard normal coordinates, `q`
+nodes each: `q^r` points, the first coordinate varying fastest."""
+function _mixture_product_rule(r::Int, q::Int)
+    gx, gw = _gauss_hermite(q)
+    J = q^r
+    Z = Matrix{Float64}(undef, r, J)
+    lw = zeros(J)
+    for jj in 1:J
+        k = jj - 1
+        for d in 1:r
+            id = k % q + 1
+            k = k ÷ q
+            Z[d, jj] = sqrt(2.0) * gx[id]
+            lw[jj] += log(gw[id] / sqrt(pi))
+        end
+    end
+    return Z, lw
+end
+
+"""
+    _mixture_lattice_rule(r, n)
+
+The refined fit's lattice-t set over `r` standard normal coordinates
+(`_point_set_lattice`: a rank-1 lattice through t4 marginals, `n` points a
+shift, `n` a power of two, eight shifts and a tenth more points from the
+normal), placed at the origin on the unit scale and weighed for the normal,
+the weights normalised. Its points are then moved by the one affine map that
+gives them, under those weights, mean zero and covariance the identity, as the
+product rule's have: a row whose items do not read the states keeps its prior's
+moments exactly, and the rule integrates every polynomial of degree two.
+"""
+function _mixture_lattice_rule(r::Int, n::Int)
+    ispow2(n) || throw(ArgumentError("a mixture's lattice takes a power of two points a shift"))
+    ps = _point_set_lattice(r, n, (:mixture, r))
+    E = Matrix{Float64}(LinearAlgebra.I, r, r)
+    pl = _point_set_place(ps, zeros(r), E, E, 0.0)
+    Z = copy(pl.Z)
+    J = size(Z, 2)
+    lw = Vector{Float64}(undef, J)
+    for j in 1:J
+        s = 0.0
+        for d in 1:r
+            s += Z[d, j]^2
+        end
+        lw[j] = pl.logw[j] - s / 2 - r * log(2pi) / 2
+    end
+    top = maximum(lw)
+    tot = 0.0
+    for j in 1:J
+        tot += exp(lw[j] - top)
+    end
+    lw .-= top + log(tot)
+    w = exp.(lw)
+    zbar = Z * w
+    Z .-= zbar
+    C = (Z .* transpose(w)) * transpose(Z)
+    L = cholesky(Symmetric(C)).L
+    return Matrix(L \ Z), lw
+end
 
 function CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int,
     groups::Vector{Vector{Int}}, members::Vector{Vector{Bool}}) where {T}

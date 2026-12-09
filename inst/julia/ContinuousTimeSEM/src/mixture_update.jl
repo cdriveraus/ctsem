@@ -169,8 +169,6 @@ function _mixture_rows_report(ws, parts, pars, context, trace, obs_col::Int, obs
     m0 = ws.mix.m0
     P0 = ws.mix.Prow
     Pp = ws.P_predict.data
-    nq = ws.sp.measurement.nodes
-    gx, gw = _gauss_hermite(nq)
     done = fill(false, m)
     linear = Any[]
     for g in eachindex(parts)
@@ -188,17 +186,14 @@ function _mixture_rows_report(ws, parts, pars, context, trace, obs_col::Int, obs
         ybar = zeros(T, m)
         M2 = zeros(T, m, m)
         z = zeros(rr)
-        J = nq^rr
+        Zr, lwr = _mixture_rule!(part, ws.sp.measurement)
+        J = length(lwr)
         grep = _report_mixture_new(trace, T, rep.row, r, J, observed, m)
         wq = zeros(J)
         for jj in 1:J
-            q = jj - 1
-            w = 1.0
+            w = exp(lwr[jj])
             for d in 1:rr
-                id = q % nq + 1
-                q = q ÷ nq
-                z[d] = sqrt(2.0) * gx[id]
-                w *= gw[id] / sqrt(pi)
+                z[d] = Zr[d, jj]
             end
             for i in 1:n
                 acc = m0[i]
@@ -438,8 +433,8 @@ function _ekf_mixture_components!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
     all_params = getdata(pars)
     R = mix.S
     r = length(R)
-    nq = ws.sp.measurement.nodes
-    J = nq^r
+    Zr, lwr = _mixture_rule!(mix, ws.sp.measurement)
+    J = length(lwr)
 
     # The prior, symmetric from its lower triangle, its factor over S, and
     # the covariance given S.
@@ -481,19 +476,14 @@ function _ekf_mixture_components!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
     means = mix.means
     covs = mix.covs
 
-    gx, gw = _gauss_hermite(nq)
     record = _record_mixture_begin!(trace, J, r, n, R)
     report = _report_mixture_begin!(trace, obs_col, J, observed)
     length(mix.z) == r || resize!(mix.z, r)
     z = mix.z
     for jj in 1:J
-        q = jj - 1
-        lw = zero(T)
+        lw = zero(T) + lwr[jj]
         for d in 1:r
-            id = q % nq + 1
-            q = q ÷ nq
-            z[d] = sqrt(2.0) * gx[id]
-            lw += log(gw[id] / sqrt(pi))
+            z[d] = Zr[d, jj]
         end
         @inbounds for i in 1:n
             acc = m0[i]

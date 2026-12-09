@@ -5265,8 +5265,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # Sent only where there is something to integrate, so every other model
   # builds exactly as it did.
   if (!is.null(spec$measurement)) {
-    if (isTRUE(spec$measurement$nodes > 1L))
+    if (isTRUE(spec$measurement$nodes > 1L)) {
       arguments$measurement_nodes <- as.integer(spec$measurement$nodes)
+      if (isTRUE(spec$measurement$points > 0L))
+        arguments$measurement_points <- as.integer(spec$measurement$points)
+    }
     if (any(spec$measurement$hidden))
       arguments$wiener_hidden <- V(as.logical(spec$measurement$hidden))
   }
@@ -6130,10 +6133,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # (`.ctSubstepLevel()`), judged by the same `substeptol`, where there is a rule
 # to refine (`auto`); a contaminant alone has none. One node is the update at
 # the predicted state, and the nondecision time and start at their centres.
+# Under 'auto' a level also sets `points`: a group of states integrated
+# together whose product rule, nodes to the power of its states, would take
+# more points than the refined fit's lattice-t set at `points` a shift takes
+# that set instead (`_mixture_rule!`), whose points do not grow with the
+# states. A number of nodes keeps the product rule (`points` 0).
 # `hidden` says, per manifest, which Wiener items carry their extra cells.
 # NULL where there is nothing to integrate.
 .ctMeasurementNodesStart <- 3L
 .ctMeasurementNodesMax <- 11L
+.ctMeasurementPointsStart <- 16L
 .ctJuliaMeasurementRule <- function(model, table) {
   hidden <- .ctWienerHidden(model$pars, model$manifesttype)
   cells <- as.character(table$matrix) %in% c("MANIFESTVAR", "THRESHOLDS",
@@ -6146,6 +6155,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   given <- .ctJuliaOr(model$nlcontrol$measurementnodes, "auto")
   auto <- identical(given, "auto")
   list(nodes = if (auto) .ctMeasurementNodesStart else as.integer(given),
+    points = if (auto) .ctMeasurementPointsAt(0L) else 0L,
     auto = auto && (reads || ranges), max = .ctMeasurementNodesMax,
     target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
     reads = reads, hidden = hidden)
@@ -6155,6 +6165,13 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctMeasurementNodesAt <- function(level) {
   as.integer(min(.ctMeasurementNodesStart + 2L * as.integer(level),
     .ctMeasurementNodesMax))
+}
+
+# The lattice rule's points a shift at refinement level `level`, from the
+# refined fit's start (`_LATTICE_START`), doubling while the levels' nodes rise.
+.ctMeasurementPointsAt <- function(level) {
+  top <- (.ctMeasurementNodesMax - .ctMeasurementNodesStart) %/% 2L
+  as.integer(.ctMeasurementPointsStart * 2^min(as.integer(level), top))
 }
 
 .ctJuliaSubstepInput <- function(rule) {
@@ -6240,8 +6257,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     spec$substeps$tol <- max(tol, .ctSubstepMinTol)
     spec$substeps$uniform <- as.integer(min(2^as.integer(level), spec$substeps$max))
   }
-  if (isTRUE(spec$measurement$auto))
+  if (isTRUE(spec$measurement$auto)) {
     spec$measurement$nodes <- .ctMeasurementNodesAt(level)
+    spec$measurement$points <- .ctMeasurementPointsAt(level)
+  }
   spec
 }
 
@@ -6372,8 +6391,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # way, and is carried the same way.
 .ctJuliaCarrySubsteps <- function(spec, fitted, values) {
   values <- as.numeric(values)[seq_len(.ctBackendNpar(spec))]
-  if (!is.null(spec$measurement) && !is.null(fitted$measurement$nodes))
+  if (!is.null(spec$measurement) && !is.null(fitted$measurement$nodes)) {
     spec$measurement$nodes <- fitted$measurement$nodes
+    spec$measurement$points <- fitted$measurement$points
+  }
   if (length(fitted$relinsteps)) {
     rows <- .ctJuliaFittedRows(spec, fitted)
     spec <- if (is.null(rows)) .ctJuliaRelinPlan(spec, values) else {
@@ -6431,7 +6452,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (is.finite(target) && shift > target) paste0(", more than substeptol = ",
       target, if (is.null(s$intervals)) "" else " (raise maxsubsteps)"))
   nodes <- if (!is.null(s$nodes)) paste0("measurement integrated at ", s$nodes,
-    " nodes")
+    " nodes", if (isTRUE(s$lattice[1L] > 0L)) paste0(" a state, and over ", s$lattice[1L],
+      " states together by a lattice of ", s$lattice[2L], " points"))
   if (is.null(s$intervals)) return(paste0("Integration: ", nodes, bias, "."))
   if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
   each <- if (isTRUE(s$uniform > 1L)) paste0(s$uniform, " to ", s$max_substeps,
@@ -8136,8 +8158,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # The measurement's nodes take the same levels (`.ctSubstepLevel()`).
   nodelevels <- isTRUE(model_spec$measurement$auto)
   if (nodelevels && is.null(substeps)) substeps <- list(finite = TRUE)
-  if (!is.null(model_spec$measurement))
+  if (!is.null(model_spec$measurement)) {
     substeps$nodes <- as.integer(model_spec$measurement$nodes)
+    substeps$points <- as.integer(.ctJuliaOr(model_spec$measurement$points, 0L))
+  }
   targeted <- !is.null(substeps) && isTRUE(substeps$finite) &&
     (!is.null(model_spec$substeps) || nodelevels) &&
     is.null(jointobjective) && is.null(checkpoint$hessian)
@@ -8202,8 +8226,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         summary <- chosen$summary
       }
       if (identical(out$max_timestep, spec$max_timestep) &&
-          identical(out$measurement$nodes, spec$measurement$nodes)) return(NULL)
-      if (!is.null(out$measurement)) summary$nodes <- as.integer(out$measurement$nodes)
+          identical(out$measurement$nodes, spec$measurement$nodes) &&
+          identical(out$measurement$points, spec$measurement$points)) return(NULL)
+      if (!is.null(out$measurement)) {
+        summary$nodes <- as.integer(out$measurement$nodes)
+        summary$points <- as.integer(.ctJuliaOr(out$measurement$points, 0L))
+      }
       if (replan && length(out$relinsteps))
         out <- .ctJuliaRelinPlan(out, at, cores = cores)
       .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
@@ -8351,6 +8379,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       cores = cores)$value)[1L], error = function(e) NA_real_)
     substeps$llshift <- 2 * abs(value(nextspec) - value(model_spec))
   }
+  # The widest group of states on the lattice, which the message names.
+  if (isTRUE(substeps$points > 0L))
+    substeps$lattice <- as.integer(.ctJuliaCall("ContinuousTimeSEM.ctsem_mixture_lattice",
+      heldobjective(model_spec)))
   if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # Random restarts, when asked for, only for a fit still not converged -- see
   # R/ctBackendRestarts.R for when they run and when they deliberately do not

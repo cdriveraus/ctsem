@@ -159,38 +159,45 @@ test_that("two states read by WIENER take the product rule, adjoint exact", {
   expect_true(all(abs(g[names(x) %in% c('lbdiff', 'ltdiff')]) > 0))
 })
 
-test_that("items whose states never covary integrate apart, as one integral", {
-  skip_on_cran()
-  skip_without_julia()
-  # Two processes, each measured by an item whose sd is its own volatility
-  # state, and a plain item on the first; with `coupled` their noises covary.
+# Two processes, each measured by an item whose sd is its own volatility
+# state, and a plain item on the first; with `coupled` their noises covary.
+.mixture_vol_model <- function(coupled) {
   chdiag <- function(x) {
     m <- matrix('0', length(x), length(x))
     diag(m) <- x
     m
   }
-  model <- function(coupled) {
-    m <- suppressMessages(ctModel(type = 'ct', manifestNames = c('y1', 'y2', 'y3'),
-      latentNames = c('x1', 'x2', 'v1', 'v2'),
-      LAMBDA = rbind(c(1, 0, 0, 0), c(0, 1, 0, 0), c('l3', 0, 0, 0)),
-      DRIFT = chdiag(c('xd', 'xd', 'vd', 'vd')),
-      DIFFUSION = if (coupled) matrix(c('xs', 0, 0, 0, 'xc', 'xs', 0, 0, 0, 0, 'vs', 0,
-        0, 0, 'vc', 'vs'), 4, byrow = TRUE) else chdiag(c('xs', 'xs', 'vs', 'vs')),
-      CINT = matrix(0, 4), T0MEANS = matrix(0, 4), T0VAR = diag(c(1, 1, 0.5, 0.5)),
-      MANIFESTMEANS = matrix(0, 3), MANIFESTVAR = chdiag(c('exp(v1)', 'exp(v2)', 'e3'))))
-    m$pars$transform[m$pars$param %in% c('xd', 'vd', 'xs', 'vs', 'xc', 'vc', 'l3', 'e3')] <-
-      'param'
-    m$pars$indvarying <- FALSE
-    m
-  }
+  m <- suppressMessages(ctModel(type = 'ct', manifestNames = c('y1', 'y2', 'y3'),
+    latentNames = c('x1', 'x2', 'v1', 'v2'),
+    LAMBDA = rbind(c(1, 0, 0, 0), c(0, 1, 0, 0), c('l3', 0, 0, 0)),
+    DRIFT = chdiag(c('xd', 'xd', 'vd', 'vd')),
+    DIFFUSION = if (coupled) matrix(c('xs', 0, 0, 0, 'xc', 'xs', 0, 0, 0, 0, 'vs', 0,
+      0, 0, 'vc', 'vs'), 4, byrow = TRUE) else chdiag(c('xs', 'xs', 'vs', 'vs')),
+    CINT = matrix(0, 4), T0MEANS = matrix(0, 4), T0VAR = diag(c(1, 1, 0.5, 0.5)),
+    MANIFESTMEANS = matrix(0, 3), MANIFESTVAR = chdiag(c('exp(v1)', 'exp(v2)', 'e3'))))
+  m$pars$transform[m$pars$param %in% c('xd', 'vd', 'xs', 'vs', 'xc', 'vc', 'l3', 'e3')] <-
+    'param'
+  m$pars$indvarying <- FALSE
+  m
+}
+.mixture_vol_data <- function() {
   set.seed(4)
-  d <- do.call(rbind, lapply(1:2, function(i) {
+  do.call(rbind, lapply(1:2, function(i) {
     v <- cumsum(stats::rnorm(15, 0, 0.3))
     data.frame(id = i, time = cumsum(c(0, stats::rexp(14))),
       y1 = stats::rnorm(15, 0, exp(v)), y2 = stats::rnorm(15, 0, exp(0.8 * v)),
       y3 = stats::rnorm(15))
   }))
-  vals <- c(xd = -0.6, vd = -0.4, xs = 0.8, vs = 0.5, xc = 0.4, vc = 0.35, l3 = 0.7, e3 = 0.6)
+}
+.mixture_vol_values <- c(xd = -0.6, vd = -0.4, xs = 0.8, vs = 0.5, xc = 0.4, vc = 0.35,
+  l3 = 0.7, e3 = 0.6)
+
+test_that("items whose states never covary integrate apart, as one integral", {
+  skip_on_cran()
+  skip_without_julia()
+  model <- .mixture_vol_model
+  d <- .mixture_vol_data()
+  vals <- .mixture_vol_values
   .mixture_helpers()
   on.exit(.ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_groups!(true)'), add = TRUE)
   joint <- function(spec, x, on) {
@@ -225,6 +232,59 @@ test_that("items whose states never covary integrate apart, as one integral", {
   coupled <- .mixture_spec(model(TRUE), d, 3)
   expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM._mixture_test_parts',
     .ctJuliaObjective(coupled))), 1L)
+})
+
+test_that("coupled states take a lattice where the product rule has more points", {
+  skip_on_cran()
+  skip_without_julia()
+  d <- .mixture_vol_data()
+  m <- .mixture_vol_model(TRUE)
+  # 'auto' starts the lattice at 16 points a shift, doubling with the levels.
+  auto <- .mixture_spec(m, d)
+  expect_identical(auto$measurement$points, 16L)
+  expect_identical(ctsem:::.ctSubstepLevel(auto, 2L)$measurement$points, 64L)
+  expect_match(ctsem:::.ctJuliaSubstepMessage(list(nodes = 5L, lattice = c(6L, 288L))),
+    "5 nodes a state, and over 6 states together by a lattice of 288 points")
+  expect_match(ctsem:::.ctJuliaSubstepMessage(list(nodes = 5L)), "at 5 nodes[.]")
+  .mixture_helpers()
+  .ctJuliaEval(paste0(
+    'ContinuousTimeSEM.eval(:(function _mixture_test_rule(o)\n',
+    '  ws = _init_continuous_ekf_workspace(Float64, o.params)\n',
+    '  Z, lw = _mixture_rule!(ws.mix, o.params.measurement)\n',
+    '  w = exp.(lw)\n',
+    '  E = Z * w\n',
+    '  C = (Z .* transpose(w)) * transpose(Z) - LinearAlgebra.I\n',
+    '  [length(w), maximum(abs, E), maximum(abs, C), abs(sum(w) - 1)]\n',
+    'end))'))
+  rule <- function(spec) as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_rule',
+    .ctJuliaObjective(spec)))
+  value <- function(spec, x) as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_value',
+    .ctJuliaObjective(spec), .ctJuliaNumericVector(unname(x))))
+  exact <- .mixture_spec(m, d, 21)
+  x <- .mixture_at(exact, .mixture_vol_values)
+  # 15 nodes a state are 225 points, more than 16 a shift's lattice: it takes
+  # the lattice, its 144 points with the normal's mean and covariance exactly.
+  lat <- .mixture_spec(m, d, 15)
+  lat$measurement$points <- 16L
+  r <- rule(lat)
+  expect_identical(r[1], 144)
+  expect_lt(max(r[2:4]), 1e-12)
+  expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM.ctsem_mixture_lattice',
+    .ctJuliaObjective(lat))), c(2L, 144L))
+  # It removes nearly all of the plug-in update's error (its accuracy is
+  # measured in CT-SEM/scripts/mixture-update-2026-12/35_coupled_generated.R).
+  plug <- .mixture_spec(m, d, 1)
+  expect_lt(abs(value(lat, x) - value(exact, x)), 0.1 * abs(value(plug, x) - value(exact, x)))
+  # 9 nodes a state, 81 points, fewer than the lattice's: the product rule.
+  prod <- .mixture_spec(m, d, 9)
+  prod$measurement$points <- 16L
+  expect_identical(rule(prod)[1], 81)
+  expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM.ctsem_mixture_lattice',
+    .ctJuliaObjective(prod))), c(0L, 0L))
+  expect_equal(value(prod, x), value(.mixture_spec(m, d, 9), x), tolerance = 1e-14)
+  der <- .mixture_derivatives(lat, x)
+  expect_equal(der$gradient, der$forward, tolerance = 1e-9)
+  expect_equal(der$hessian, der$differences, tolerance = 1e-6)
 })
 
 test_that("the Laplace gradient through mixture rows matches differences", {

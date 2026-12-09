@@ -1001,9 +1001,12 @@ T0VARredundancies <- function(ctm) {
 #' time indicator with \code{ndtrange} or \code{biasrange}. The default,
 #' \code{'auto'}, starts at 3 and adds nodes in the same refinement as the
 #' substeps, until more no longer move the estimates by more than
-#' \code{substeptol} standard errors. The number used is reported in
-#' \code{fit$substeps}. A number fixes it, and 1 evaluates such cells at the
-#' predicted state, as in earlier versions.
+#' \code{substeptol} standard errors. Where several such states covary, so
+#' that nodes per state would multiply into many points, \code{'auto'} uses a
+#' lattice rule instead, starting at 144 points and doubling in the same
+#' refinement. The numbers used are reported in \code{fit$substeps}. A number
+#' fixes the nodes per state, and 1 evaluates such cells at the predicted
+#' state, as in earlier versions.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 #' free of the filter's approximations, and needs a small \code{maxtimestep}. See also

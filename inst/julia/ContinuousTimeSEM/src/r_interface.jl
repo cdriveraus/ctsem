@@ -433,7 +433,8 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     compile_transforms::Bool=false, stationary_mean=Int[], stationary_block=Int[],
     stationary_closure=Int[], stationary_drivers=Int[], stationary_given_mean=Int[],
     stationary_given_cov=Int[], stationary_reevaluate::Bool=false, nfree::Integer=0,
-    anchor_values=Float64[], measurement_nodes::Integer=1, wiener_hidden=Bool[])
+    anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
+    wiener_hidden=Bool[])
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -574,6 +575,8 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     end
     measurement_nodes >= 1 || throw(ArgumentError("measurement_nodes is at least one"))
     sp.measurement.nodes = Int(measurement_nodes)
+    measurement_points >= 0 || throw(ArgumentError("measurement_points is not negative"))
+    sp.measurement.points = Int(measurement_points)
     sp.measurement.wienerhidden = Bool.(collect(wiener_hidden))
     return sp
 end

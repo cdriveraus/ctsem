@@ -502,16 +502,20 @@ CTSEMCovZeros() = CTSEMCovZeros(CTSEMZeroCells(), CTSEMZeroCells(), CTSEMZeroCel
 How a row integrates what its measurement does not take as a mean: `nodes`,
 the quadrature nodes per state a variance, threshold, asymptote or Wiener cell
 reads (`_ekf_mixture_update!`; one is the plug-in update, at the predicted
-state) and per Wiener variability (`_wiener_mixture!`), and `wienerhidden`,
+state) and per Wiener variability (`_wiener_mixture!`); `points`, where
+positive, the points a shift of a lattice rule a group of states the mixture
+integrates together takes where its product rule, `nodes` to the power of its
+states, has more (`_mixture_rule!`); and `wienerhidden`,
 per manifest, whether a Wiener item has variability or contaminant cells
 (WIENER's fourth to seventh columns), whose extras then carry them. From the
 specification (`ekf_from_columns`), so a fit's objective is its own.
 """
 mutable struct CTSEMMeasurementRule
     nodes::Int
+    points::Int
     wienerhidden::Vector{Bool}
 end
-CTSEMMeasurementRule() = CTSEMMeasurementRule(1, Bool[])
+CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[])
 
 """
 A covariance construction code with the matrix's solved zero cells, which
