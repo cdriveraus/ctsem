@@ -45,21 +45,27 @@ cells. The moments read the last three (`_extras_read`).
 # Variability and contaminants
 
 A row whose item has variability or contaminants (`EKFParameters.wienerhidden`)
-carries five more: `(st0, sz, pc, cmax, k)`, WIENER's fourth to seventh cells
-and the rule's node count. The nondecision time is uniform over `tau +- st0/2`,
-the relative start uniform over `w +- sz/2`, and with probability `pc` the
-trial is a contaminant: either response, with a response time uniform on
-`(0, cmax)`. Given the boundary, nondecision time and start a trial is the
+carries seven more: `(st0, sz, pc, cmax, pd, dmax, k)`, WIENER's fourth to
+ninth cells and the rule's node count. The nondecision time is uniform over
+`tau +- st0/2`, the relative start uniform over `w +- sz/2`, and with
+probability `pc` the trial is a contaminant: either response, with a response
+time uniform on `(0, cmax)`. With probability `pd` a trial that is not a
+contaminant is a delayed decision: its nondecision time gets a further delay
+uniform on `(0, dmax)`, and its response and decision time are the
+diffusion's. Given the boundary, nondecision time and start a trial is the
 exact Gaussian observation of the drift above, so the row is a mixture of
-Gaussian observations: `k`-point Gauss-Legendre rules over the two uniforms,
-and the contaminant, whose posterior is the prior. Its moments are the
+Gaussian observations: `k`-point Gauss-Legendre rules over the uniforms (the
+delay's at each node of the nondecision time's, over that time to `dmax`
+past it), and the contaminant, whose posterior is the prior. Its moments are the
 mixture's, collapsed to a mean and a variance (`_wiener_mixture!`), with
 partials by hand, so the sweeps take the row's second order as for any other
-kind. The nondecision time's rule is laid in the log of the decision time it
-leaves (`_wiener_rule`), and a range that passes the response time ends at
-the edge (held smoothly above `_WIENER_T0`), where the density ends: otherwise
-the nodes past the response take the continuation's charge and the objective
-follows whichever node crossed it.
+kind. The nondecision time's rule, and the delay's, is laid in the log of
+the decision time it leaves (`_wiener_rule`), and a range that passes the
+response time ends at the edge (held smoothly above `_WIENER_T0`), where the
+density ends: otherwise the nodes past the response take the continuation's
+charge and the objective follows whichever node crossed it. A delay of a
+second or more passes most responses, so its rule mostly covers the decision
+times from the edge to the response.
 
 # The edge
 
@@ -223,15 +229,22 @@ they are, for the reason `_censor_limits` gives."""
 @inline _wiener_extras(extras) = (extras[1], extras[2], extras[3], extras[4])
 
 """
-Whether a Wiener row's extras carry variability or a contaminant that is not
-zero: `(st0, sz, pc, cmax, k)` after `(sv, a, tau, w)` (the module's header).
-Decided on the values, so a row whose cells are all zero is the plain
-kernel's to the last bit; a free cell's transform does not reach zero.
+Whether a Wiener row's extras carry variability, a contaminant or delayed
+decisions that are not zero: `(st0, sz, pc, cmax, pd, dmax, k)` after
+`(sv, a, tau, w)` (the module's header). Decided on the values, so a row whose
+cells are all zero is the plain kernel's to the last bit; a free cell's
+transform does not reach zero.
 """
 @inline function _wiener_mixed(extras)
-    length(extras) >= 9 || return false
-    return _primal(extras[5]) > 0 || _primal(extras[6]) > 0 || _primal(extras[7]) > 0
+    length(extras) >= _WIENER_HIDDEN_EXTRAS || return false
+    return _primal(extras[5]) > 0 || _primal(extras[6]) > 0 ||
+        _primal(extras[7]) > 0 || _primal(extras[9]) > 0
 end
+
+"""The extras a Wiener row with variability, contaminants or delayed decisions
+carries: `(sv, a, tau, w, st0, sz, pc, cmax, pd, dmax, k)`, WIENER's nine
+cells between `sv` and the rule's node count."""
+const _WIENER_HIDDEN_EXTRAS = 11
 
 # Gauss-Legendre rules on (0, 1), by Golub-Welsch, built with the module: read
 # per row, so a table rather than a locked cache.
@@ -326,27 +339,27 @@ end
 """
     _wiener_mixture!(J, ebar, s, y, extras)
 
-`(logZ, mean - ebar, variance, true)` for a Wiener row with variability or a
-contaminant (the module's header) under `eta ~ N(ebar, s^2)`, `s^2` holding
-`sv^2`: the mixture of the rules' Gaussian observations and the contaminant,
-collapsed. With a `J`, zero on entry, its partials by hand in the columns
-`_wiener_partials!` lays out, the extras' `(sv, a, tau, w, st0, sz, pc, cmax,
-k)` -- `sv` and `k` not read; with `nothing`, the moments alone.
+`(logZ, mean - ebar, variance, true)` for a Wiener row with variability, a
+contaminant or delayed decisions (the module's header) under
+`eta ~ N(ebar, s^2)`, `s^2` holding `sv^2`: the mixture of the rules'
+Gaussian observations and the contaminant, collapsed. With a `J`, zero on
+entry, its partials by hand in the columns `_wiener_partials!` lays out, the
+extras' `(sv, a, tau, w, st0, sz, pc, cmax, pd, dmax, k)` -- `sv` and `k` not
+read; with `nothing`, the moments alone.
 
-Each component `c` has a log weight `A_c` -- its rule weights, its node's
-change of variable (`_wiener_node`) and `log(1 - pc)` (or `log pc`), plus its
-Gaussian observation's `logZ` --
-and moments `m_c`, `v_c`. The sums `sum e^A`, `sum e^A m` and `sum e^A (v +
-m^2)`, and their partials `sum e^A dA`, `sum e^A (dA m + dm)` and `sum e^A (dA
-(v + m^2) + dv + 2 m dm)` in `J`'s rows, are taken against a running maximum
-and rescaled as it rises; `logZ`, the mean and the variance and their partials
-follow from them. A start outside (0, 1) has no density: the row is then not
-finite, an invalid point.
+Trials that are neither contaminants nor delayed take the rules over the
+nondecision time and start, at weight `(1 - pc)(1 - pd)`. Delayed ones, at
+weight `(1 - pc) pd`, take at each node of the nondecision time's rule the
+same kind of rule over that time to `dmax` past it (`_wiener_rule` at the
+delay's centre), so their nondecision time is the trial's own plus a uniform
+delay. Each component is `_wiener_mix_component!`'s. A start outside (0, 1)
+has no density: the row is then not finite, an invalid point.
 """
 function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
     _, a, tau, w = _wiener_extras(extras)
-    st0, sz, pc, cmax = extras[5], extras[6], extras[7], extras[8]
-    k = round(Int, Float64(_primal(extras[9])))
+    st0, sz, pc, cmax, pd, dmax = extras[5], extras[6], extras[7], extras[8],
+        extras[9], extras[10]
+    k = round(Int, Float64(_primal(extras[11])))
     partials = J !== nothing
     b = s * s
     rule = _wiener_rule(tau, st0, sz, y, k)
@@ -354,54 +367,41 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
     hcont = _primal(pc) > 0
     lnc = hcont ? log1p(-pc) : zero(T)
     lnc_pc = hcont ? -inv(1 - pc) : zero(T)
-    ref = -Inf
-    S0 = zero(T)
-    M0 = zero(T)
-    Q0 = zero(T)
+    hdel = _primal(pd) > 0
+    lnd = hdel ? log1p(-pd) : zero(T)
+    lnd_pd = hdel ? -inv(1 - pd) : zero(T)
+    none = zero(T)
+    sums = (-Inf, zero(T), zero(T), zero(T))
     @inbounds for i in eachindex(ua), j in eachindex(ub)
         taui, wj, ta, ts, wsz, lw, lw_tau, lw_st0 = _wiener_node(rule, tau, w, st0, sz, i, j)
         (0 < _primal(wj) < 1) || return (T(-Inf), zero(T), zero(T), true)
-        z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, taui, wj)
-        V = q + b
-        dev = z - ebar
-        ll = h - dev * dev / (2 * V) - log(V) / 2 - _WIENER_HALFLOG2PI
-        m = dev * b / V
-        v = b * q / V
-        A = log(wa[i] * wb[j]) + lw + lnc + ll
-        Ap = Float64(_primal(A))
-        if Ap > ref
-            f = isfinite(ref) ? exp(ref - Ap) : 0.0
-            S0 *= f
-            M0 *= f
-            Q0 *= f
-            partials && (J .*= f)
-            ref = Ap
-        end
-        e = exp(A - ref)
-        vm = v + m * m
-        S0 += e
-        M0 += e * m
-        Q0 += e * vm
-        partials || continue
-        # The component's partials in `ebar`, `b`, `a`, its own nondecision
-        # time and start (`_wiener_partials!`), then through the node maps.
-        L = (dev * dev - V) / (2 * V * V)
-        r = b / V
-        mq = -dev * b / (V * V)
-        lt = h_tau - (dev / V) * z_tau + L * q_tau
-        mt = r * z_tau + mq * q_tau
-        vt = r * r * q_tau
-        lw = h_w - (dev / V) * z_w
-        mw = r * z_w
-        _wiener_mix_add!(J, 1, e, dev / V, -b / V, zero(T), m, vm)
-        _wiener_mix_add!(J, 2, e, L, dev * q / (V * V), (q / V)^2, m, vm)
-        _wiener_mix_add!(J, 4, e, h_a - (dev / V) * z_a, r * z_a, zero(T), m, vm)
-        _wiener_mix_add!(J, 5, e, lt * ta + lw_tau, mt * ta, vt * ta, m, vm)
-        _wiener_mix_add!(J, 6, e, lw, mw, zero(T), m, vm)
-        _wiener_mix_add!(J, 7, e, lt * ts + lw_st0, mt * ts, vt * ts, m, vm)
-        _wiener_mix_add!(J, 8, e, lw * wsz, mw * wsz, zero(T), m, vm)
-        _wiener_mix_add!(J, 9, e, lnc_pc, zero(T), zero(T), m, vm)
+        sums = _wiener_mix_component!(J, sums, y, a, b, ebar, taui, wj,
+            log(wa[i] * wb[j]) + lw + lnc + lnd, ta, ts, none, lw_tau, lw_st0, none,
+            wsz, lnc_pc, lnd_pd, hdel, false)
     end
+    if hdel
+        lnp = lnc + log(pd)
+        lnp_pd = inv(pd)
+        @inbounds for i in eachindex(ua)
+            # The trial's own nondecision time at node `i`, then the delay's
+            # rule over that time to `dmax` past it, centred at `mid`.
+            taui, _, ta, ts, _, lw, lw_tau, lw_st0 = _wiener_node(rule, tau, w, st0,
+                sz, i, 1)
+            mid = taui + dmax / 2
+            drule = _wiener_rule(mid, dmax, sz, y, k)
+            ud, wd = drule[1], drule[2]
+            for l in eachindex(ud), j in eachindex(ub)
+                t0, wj, dm, dd, wsz, lwd, lwd_m, lwd_d = _wiener_node(drule, mid, w,
+                    dmax, sz, l, j)
+                (0 < _primal(wj) < 1) || return (T(-Inf), zero(T), zero(T), true)
+                sums = _wiener_mix_component!(J, sums, y, a, b, ebar, t0, wj,
+                    log(wa[i] * wd[l] * wb[j]) + lw + lwd + lnp, dm * ta, dm * ts,
+                    dm / 2 + dd, lw_tau + lwd_m * ta, lw_st0 + lwd_m * ts,
+                    lwd_m / 2 + lwd_d, wsz, lnc_pc, lnp_pd, true, true)
+            end
+        end
+    end
+    ref, S0, M0, Q0 = sums
     # The contaminant: either response, its time uniform on (0, cmax), and
     # nothing learnt about the drift.
     if hcont && abs(Float64(y)) <= _primal(cmax)
@@ -438,6 +438,67 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
         end
     end
     return (logZ, M, E2 - M * M, true)
+end
+
+"""
+One Gaussian component of `_wiener_mixture!`, at nondecision time `t0`, start
+`wj` and log weight `lwt` beyond its kernel, added to the running sums
+`(ref, sum e^A, sum e^A m, sum e^A (v + m^2))`, taken against the running
+maximum `ref` and rescaled as it rises; returns the sums. With a `J`, the
+component's partials go into `J`'s rows as the module's header describes,
+through `t0` and `lwt` in `tau`, `st0` and `dmax` (`t0_*`, `lw_*`), through
+the start in `w` (one) and `sz` (`wsz`), and through the weight in `pc` and
+`pd` (`lw_pc`, `lw_pd`): `pd`'s only where the row has delayed decisions
+(`hdel`), `dmax`'s only for a delayed component (`delayed`).
+"""
+function _wiener_mix_component!(J, sums, y::Real, a, b, ebar::T, t0, wj, lwt,
+    t0_tau, t0_st0, t0_dmax, lw_tau, lw_st0, lw_dmax, wsz, lw_pc, lw_pd,
+    hdel::Bool, delayed::Bool) where {T}
+    ref, S0, M0, Q0 = sums
+    z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, t0, wj)
+    V = q + b
+    dev = z - ebar
+    ll = h - dev * dev / (2 * V) - log(V) / 2 - _WIENER_HALFLOG2PI
+    m = dev * b / V
+    v = b * q / V
+    A = lwt + ll
+    Ap = Float64(_primal(A))
+    if Ap > ref
+        f = isfinite(ref) ? exp(ref - Ap) : 0.0
+        S0 *= f
+        M0 *= f
+        Q0 *= f
+        J === nothing || (J .*= f)
+        ref = Ap
+    end
+    e = exp(A - ref)
+    vm = v + m * m
+    S0 += e
+    M0 += e * m
+    Q0 += e * vm
+    J === nothing && return (ref, S0, M0, Q0)
+    # The component's partials in `ebar`, `b`, `a`, its own nondecision time
+    # and start (`_wiener_partials!`), then through the node maps.
+    L = (dev * dev - V) / (2 * V * V)
+    r = b / V
+    mq = -dev * b / (V * V)
+    lt = h_tau - (dev / V) * z_tau + L * q_tau
+    mt = r * z_tau + mq * q_tau
+    vt = r * r * q_tau
+    lw = h_w - (dev / V) * z_w
+    mw = r * z_w
+    _wiener_mix_add!(J, 1, e, dev / V, -b / V, zero(T), m, vm)
+    _wiener_mix_add!(J, 2, e, L, dev * q / (V * V), (q / V)^2, m, vm)
+    _wiener_mix_add!(J, 4, e, h_a - (dev / V) * z_a, r * z_a, zero(T), m, vm)
+    _wiener_mix_add!(J, 5, e, lt * t0_tau + lw_tau, mt * t0_tau, vt * t0_tau, m, vm)
+    _wiener_mix_add!(J, 6, e, lw, mw, zero(T), m, vm)
+    _wiener_mix_add!(J, 7, e, lt * t0_st0 + lw_st0, mt * t0_st0, vt * t0_st0, m, vm)
+    _wiener_mix_add!(J, 8, e, lw * wsz, mw * wsz, zero(T), m, vm)
+    _wiener_mix_add!(J, 9, e, lw_pc, zero(T), zero(T), m, vm)
+    hdel && _wiener_mix_add!(J, 11, e, lw_pd, zero(T), zero(T), m, vm)
+    delayed && _wiener_mix_add!(J, 12, e, lt * t0_dmax + lw_dmax, mt * t0_dmax,
+        vt * t0_dmax, m, vm)
+    return (ref, S0, M0, Q0)
 end
 
 """A component's partials in column `c` into `_wiener_mixture!`'s sums at
@@ -481,36 +542,38 @@ end
 
 function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
     sv, a, tau, w = _wiener_extras(extras)
-    st0, sz, pc, cmax = extras[5], extras[6], extras[7], extras[8]
-    k = round(Int, Float64(_primal(extras[9])))
+    st0, sz, pc, cmax, pd, dmax = extras[5], extras[6], extras[7], extras[8],
+        extras[9], extras[10]
+    k = round(Int, Float64(_primal(extras[11])))
     rule = _wiener_rule(tau, st0, sz, y, k)
     ua, wa, ub, wb = rule
     lnc = _primal(pc) > 0 ? log1p(-pc) : zero(T)
-    ref = -Inf
-    S0 = zero(T)
-    S1 = zero(T)
-    S2 = zero(T)
-    terms = Iterators.product(eachindex(ua), eachindex(ub))
-    for (i, j) in terms
+    hdel = _primal(pd) > 0
+    lnd = hdel ? log1p(-pd) : zero(T)
+    sums = (-Inf, zero(T), zero(T), zero(T))
+    for i in eachindex(ua), j in eachindex(ub)
         taui, wj, _, _, _, lw = _wiener_node(rule, tau, w, st0, sz, i, j)
         (0 < _primal(wj) < 1) || return (zero(T), one(T))
-        z, q, h = _wiener_kernel(y, a, taui, wj)
-        V = q + sv * sv
-        dev = z - eta
-        A = @inbounds(log(wa[i] * wb[j])) + lw + lnc + h - dev * dev / (2 * V) -
-            log(V) / 2
-        Ap = Float64(_primal(A))
-        if Ap > ref
-            f = isfinite(ref) ? exp(ref - Ap) : 0.0
-            S0 *= f; S1 *= f; S2 *= f
-            ref = Ap
-        end
-        e = exp(A - ref)
-        sc = dev / V
-        S0 += e
-        S1 += e * sc
-        S2 += e * (sc * sc - inv(V))
+        sums = _wiener_score_component(sums, y, a, sv, eta, taui, wj,
+            @inbounds(log(wa[i] * wb[j])) + lw + lnc + lnd)
     end
+    if hdel
+        # Delayed decisions, laid as `_wiener_mixture!` lays them.
+        lnp = lnc + log(pd)
+        for i in eachindex(ua)
+            taui, _, _, _, _, lw = _wiener_node(rule, tau, w, st0, sz, i, 1)
+            mid = taui + dmax / 2
+            drule = _wiener_rule(mid, dmax, sz, y, k)
+            ud, wd = drule[1], drule[2]
+            for l in eachindex(ud), j in eachindex(ub)
+                t0, wj, _, _, _, lwd = _wiener_node(drule, mid, w, dmax, sz, l, j)
+                (0 < _primal(wj) < 1) || return (zero(T), one(T))
+                sums = _wiener_score_component(sums, y, a, sv, eta, t0, wj,
+                    @inbounds(log(wa[i] * wd[l] * wb[j])) + lw + lwd + lnp)
+            end
+        end
+    end
+    ref, S0, S1, S2 = sums
     if _primal(pc) > 0 && abs(Float64(y)) <= _primal(cmax)
         A = log(pc) + log(0.5 / cmax) + _WIENER_HALFLOG2PI
         Ap = Float64(_primal(A))
@@ -524,6 +587,26 @@ function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
     isfinite(ref) || return (zero(T), one(T))
     score = S1 / S0
     return (score, max(score * score - S2 / S0, T(1e-8)))
+end
+
+"""A component of `_wiener_mixture_score` at nondecision time `t0`, start `wj`
+and log weight `lwt`, added to the running sums `(ref, sum e^A, sum e^A score,
+sum e^A (score^2 - 1/V))`."""
+@inline function _wiener_score_component(sums, y::Real, a, sv, eta, t0, wj, lwt)
+    ref, S0, S1, S2 = sums
+    z, q, h = _wiener_kernel(y, a, t0, wj)
+    V = q + sv * sv
+    dev = z - eta
+    A = lwt + h - dev * dev / (2 * V) - log(V) / 2
+    Ap = Float64(_primal(A))
+    if Ap > ref
+        f = isfinite(ref) ? exp(ref - Ap) : 0.0
+        S0 *= f; S1 *= f; S2 *= f
+        ref = Ap
+    end
+    e = exp(A - ref)
+    sc = dev / V
+    return (ref, S0 + e, S1 + e * sc, S2 + e * (sc * sc - inv(V)))
 end
 
 """
@@ -661,13 +744,13 @@ end
 """
     _wiener_hidden(extras)
 
-A Wiener row's `(st0, sz, pc, cmax, k)` (the module's header), zeros and one
-node where the row carries none.
+A Wiener row's `(st0, sz, pc, cmax, pd, dmax, k)` (the module's header), zeros
+and one node where the row carries none.
 """
 @inline function _wiener_hidden(extras)
-    length(extras) >= 9 || return (0.0, 0.0, 0.0, 0.0, 1)
-    return (extras[5], extras[6], extras[7], extras[8],
-        round(Int, Float64(_primal(extras[9]))))
+    length(extras) >= _WIENER_HIDDEN_EXTRAS || return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1)
+    return (extras[5], extras[6], extras[7], extras[8], extras[9], extras[10],
+        round(Int, Float64(_primal(extras[11]))))
 end
 
 """
@@ -676,12 +759,14 @@ end
 Generation's draw of a trial's hidden variables, as the update integrates
 them: a contaminant with probability `pc`, uniform on `(0, cmax)` at either
 boundary (its signed time returned third, else 0), otherwise a nondecision
-time uniform over `tau +- st0/2` and a start uniform over `w +- sz/2`. Draws
-nothing, and leaves the stream alone, where the row has none.
+time uniform over `tau +- st0/2` and a start uniform over `w +- sz/2`, and
+with probability `pd` a delay uniform on `(0, dmax)` added to the nondecision
+time. Draws nothing, and leaves the stream alone, where the row has none.
 """
 function _wiener_hidden_draw(extras, tau::Float64, w::Float64, rng)
     _wiener_mixed(extras) || return tau, w, 0.0
-    st0, sz, pc, cmax = map(x -> Float64(_primal(x)), _wiener_hidden(extras)[1:4])
+    st0, sz, pc, cmax, pd, dmax = map(x -> Float64(_primal(x)),
+        _wiener_hidden(extras)[1:6])
     if pc > 0
         uc = rand(rng)
         ut = rand(rng)
@@ -690,6 +775,11 @@ function _wiener_hidden_draw(extras, tau::Float64, w::Float64, rng)
     end
     st0 > 0 && (tau += st0 * (rand(rng) - 0.5))
     sz > 0 && (w += sz * (rand(rng) - 0.5))
+    if pd > 0
+        ud = rand(rng)
+        uw = rand(rng)
+        ud < pd && (tau += dmax * uw)
+    end
     return tau, w, 0.0
 end
 
@@ -733,23 +823,28 @@ probability of reaching that boundary within the observed decision time
 distribution function given the choice is `J / (upper - lower)`: uniform
 under the model given the choice, so independent of the choice's own
 transform. Each is averaged over the drift by 41 Gauss-Hermite nodes, as
-`_wiener_choice_moments`, and over the nondecision time, start and
-contaminant where the row has them; the ratio is taken by the caller, after the mixture
-predictive has averaged the three over its draws.
+`_wiener_choice_moments`, and over the nondecision time, start, contaminant
+and delay where the row has them; the ratio is taken by the caller, after the
+mixture predictive has averaged the three over its draws. A delayed decision
+reaches the boundary within `t` when its decision time is under `t` less the
+delay, so its `J` is that probability averaged over the delays short of `t`.
 """
 function _wiener_item_cdf(ebar::Float64, s2::Float64, y::Real, extras)
     _, a, tau, w = _wiener_extras(extras)
-    st0, sz, pc, cmax = map(x -> Float64(_primal(x)), _wiener_hidden(extras)[1:4])
+    st0, sz, pc, cmax, pd, dmax = map(x -> Float64(_primal(x)),
+        _wiener_hidden(extras)[1:6])
     a = Float64(_primal(a)); tau = Float64(_primal(tau)); w = Float64(_primal(w))
     up = y > 0
     spread = sqrt(max(s2, 0.0))
     nodes, weights = _gauss_hermite(41)
-    # The nondecision time and start over 15-node rules where they vary: a
-    # diagnostic, so one rule whatever the fit's.
+    # The nondecision time, start and delay over 15-node rules where they
+    # vary: a diagnostic, so one rule whatever the fit's.
     ua, wa = _gauss_legendre01(st0 > 0 ? 15 : 1)
     ub, wb = _gauss_legendre01(sz > 0 ? 15 : 1)
+    ud, wd = _gauss_legendre01(15)
     plower = 0.0
     J = 0.0
+    Jd = 0.0
     @inbounds for j in eachindex(ub), k in eachindex(nodes)
         v = ebar + sqrt(2.0) * spread * nodes[k]
         wj = sz > 0 ? w + sz * (ub[j] - 0.5) : w
@@ -765,11 +860,23 @@ function _wiener_item_cdf(ebar::Float64, s2::Float64, y::Real, extras)
         for i in eachindex(ua)
             t = abs(y) - (st0 > 0 ? tau + st0 * (ua[i] - 0.5) : tau)
             t > 0 || continue
-            J += wa[i] * wk * max(pb - _wiener_survival(t, vv, a, ww), 0.0)
+            Jt = max(pb - _wiener_survival(t, vv, a, ww), 0.0)
+            J += wa[i] * wk * Jt
+            pd > 0 || continue
+            if dmax > 0
+                span = min(t, dmax)
+                for l in eachindex(ud)
+                    Jd += wa[i] * wk * span / dmax * wd[l] *
+                        max(pb - _wiener_survival(t - span * ud[l], vv, a, ww), 0.0)
+                end
+            else
+                Jd += wa[i] * wk * Jt
+            end
         end
     end
     # A contaminant: either response, its time uniform on (0, cmax).
     plower = (1 - pc) * plower + pc / 2
+    pd > 0 && (J = (1 - pd) * J + pd * Jd)
     J = (1 - pc) * J + (cmax > 0 ? pc / 2 * min(abs(y) / cmax, 1.0) : 0.0)
     plower = min(max(plower, 0.0), 1.0)
     lower, upper = up ? (plower, 1.0) : (0.0, plower)

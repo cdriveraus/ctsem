@@ -430,7 +430,7 @@ test_that("the Kalman report of a mixture row is the mixture's", {
     b <- P0[, 2] / sqrt(P0[2, 2])
     xq <- outer(b, z) + m0
     sprintf(paste0('collect(ContinuousTimeSEM._wiener_item_cdf(%.17e, %.17e, %.17e, ',
-      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 0.05, 3.0, 5.0)))'), xq[1, ],
+      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 0.05, 3.0, 0.0, 0.0, 5.0)))'), xq[1, ],
       P0[1, 1] - b[1]^2, db$rt[r], exp(xq[2, ]))
   }))
   f <- as.matrix(.ctJuliaEval(paste0('hcat(', paste(calls, collapse = ', '), ')')))

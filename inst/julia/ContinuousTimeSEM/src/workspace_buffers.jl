@@ -679,7 +679,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         size(pars.THRESHOLDS, 2) : 0,
         any(==(4), manifesttype) ? (hasproperty(pars, :RESPONSE) ? 5 : 3) : 0,
         any(==(3), manifesttype) ? 1 : 0, any(>(0), sp.asymptoterow) ? 2 : 0,
-        any(==(5), manifesttype) ? (any(sp.measurement.wienerhidden) ? 9 : 4) : 0))
+        any(==(5), manifesttype) ? (any(sp.measurement.wienerhidden) ? _WIENER_HIDDEN_EXTRAS : 4) : 0))
     relinearise = _ctsem_measurement_nonlinear(sp, update_param_indices, n)
     midpoint, moment = _ctsem_dynamics_jacobian(sp, predict_param_indices, n)
     midpoint = midpoint ||

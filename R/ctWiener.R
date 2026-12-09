@@ -8,21 +8,23 @@
 # drift variability is the MANIFESTVAR diagonal (a standard deviation, as a
 # count's dispersion is); boundary separation, nondecision time and relative
 # start are the indicator's row of WIENER, and so are the widths of a uniform
-# nondecision time and start, the share of contaminant trials and the largest
-# response time a contaminant can have (`.ctWienerFillMaxrt()`).
+# nondecision time and start, the share of contaminant trials, the largest
+# response time a contaminant can have (`.ctWienerFillMaxrt()`), the share of
+# delayed decisions among the other trials, and the longest delay.
 
 .ctWienerColumns <- c('boundary', 'ndt', 'bias', 'ndtrange', 'biasrange',
-  'contaminant', 'maxrt')
-.ctWienerDefaults <- c('1', '0', '0.5', '0', '0', '0', '0')
+  'contaminant', 'maxrt', 'delayed', 'maxdelay')
+.ctWienerDefaults <- c('1', '0', '0.5', '0', '0', '0', '0', '0', '0')
 
 #' Check the WIENER matrix argument.
 #'
 #' One row per manifest variable, columns `.ctWienerColumns`, so the engine
 #' reads a row by the manifest's own index. The rows of other indicators are
 #' unread and sit at fixed defaults. NA, or no matrix, gives a Wiener row a free
-#' boundary and nondecision time, an unbiased start, and no variability or
-#' contaminants. A vector of length 3 or 7 fills every Wiener row, and a
-#' matrix may have 3 columns, the rest at their defaults.
+#' boundary and nondecision time, an unbiased start, and no variability,
+#' contaminants or delayed decisions. A vector of length 3, 7 or 9 fills every
+#' Wiener row, and a matrix may have 3 or 7 columns, the rest at their
+#' defaults.
 #' @noRd
 .ctCheckWienerMatrix <- function(WIENER, manifesttype, manifestNames) {
   wiener <- manifesttype %in% 5L
@@ -38,13 +40,13 @@
     dimnames = list(manifestNames, .ctWienerColumns))
   out[wiener, 1] <- paste0('boundary_', manifestNames[wiener])
   out[wiener, 2] <- paste0('ndt_', manifestNames[wiener])
-  widths <- paste0('3 or ', nc, ' columns (', paste(.ctWienerColumns,
+  widths <- paste0('3, 7 or ', nc, ' columns (', paste(.ctWienerColumns,
     collapse = ', '), ')')
   if (given) {
     if (!is.matrix(WIENER)) {
-      if (!length(WIENER) %in% c(3L, nc)) stop('WIENER must be a matrix with ',
-        'one row per manifest variable and ', widths, ', or a vector of ',
-        'length 3 or ', nc, ' applied to every choice and response time ',
+      if (!length(WIENER) %in% c(3L, 7L, nc)) stop('WIENER must be a matrix ',
+        'with one row per manifest variable and ', widths, ', or a vector of ',
+        'length 3, 7 or ', nc, ' applied to every choice and response time ',
         'indicator', call. = FALSE)
       k <- length(WIENER)
       fill <- matrix(as.character(WIENER), sum(wiener), k, byrow = TRUE)
@@ -53,7 +55,7 @@
       part[!blank] <- fill[!blank]
       out[wiener, seq_len(k)] <- part
     } else {
-      if (nrow(WIENER) != n || !ncol(WIENER) %in% c(3L, nc)) stop('WIENER needs ',
+      if (nrow(WIENER) != n || !ncol(WIENER) %in% c(3L, 7L, nc)) stop('WIENER needs ',
         'one row per manifest variable (', n, ') and ', widths, '; got ',
         paste(dim(WIENER), collapse = ' * '), call. = FALSE)
       k <- ncol(WIENER)
@@ -92,6 +94,10 @@
     'contaminant share lies in [0, 1)', call. = FALSE)
   if (any(col(7) < 0, na.rm = TRUE)) stop('a fixed WIENER maxrt cannot be ',
     'negative', call. = FALSE)
+  if (any(col(8) < 0 | col(8) >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
+    'delayed share lies in [0, 1)', call. = FALSE)
+  if (any(col(9) < 0, na.rm = TRUE)) stop('a fixed WIENER maxdelay cannot be ',
+    'negative', call. = FALSE)
   invisible(NULL)
 }
 
@@ -107,9 +113,11 @@
       call. = FALSE)
     return(invisible(NULL))
   }
-  if (!nrow(r) || max(r$row) != length(manifesttype)) stop('choice and response ',
-    'time indicators need a WIENER matrix with one row per manifest variable; ',
-    'rebuild the model with ctModel()', call. = FALSE)
+  if (!nrow(r) || max(r$row) != length(manifesttype) ||
+      max(r$col) < length(.ctWienerColumns)) stop('choice and response time ',
+    'indicators need a WIENER matrix with one row per manifest variable and ',
+    length(.ctWienerColumns), ' columns; rebuild the model with ctModel()',
+    call. = FALSE)
   if (any(!is.na(r$param) & !r$row %in% wiener)) stop('WIENER applies to choice ',
     'and response time indicators only (manifesttype 5); rows ',
     paste(unique(r$row[!is.na(r$param) & !r$row %in% wiener]), collapse = ', '),
@@ -147,14 +155,14 @@
 }
 
 #' Per manifest variable, whether a choice and response time indicator has
-#' variability of its nondecision time or start, or contaminants: WIENER's
-#' ndtrange, biasrange or contaminant free or fixed above zero. The engine then
-#' integrates them (`_wiener_mixture!`); otherwise its rows take the plain
-#' density. A WIENER matrix of three columns has none.
+#' variability of its nondecision time or start, contaminants or delayed
+#' decisions: WIENER's ndtrange, biasrange, contaminant or delayed free or
+#' fixed above zero. The engine then integrates them (`_wiener_mixture!`);
+#' otherwise its rows take the plain density.
 #' @noRd
 .ctWienerHidden <- function(pars, manifesttype) {
   out <- logical(length(manifesttype))
-  r <- pars[pars$matrix %in% 'WIENER' & pars$col %in% 4:6, , drop = FALSE]
+  r <- pars[pars$matrix %in% 'WIENER' & pars$col %in% c(4:6, 8), , drop = FALSE]
   if (!nrow(r)) return(out)
   on <- !is.na(r$param) | (!is.na(r$value) & r$value != 0)
   out[unique(r$row[on])] <- TRUE
@@ -181,15 +189,23 @@
 
 #' Contaminant trials need the longest response time they can take: WIENER's
 #' maxrt, filled from the data by `.ctWienerFillMaxrt()` where there are data.
+#' Delayed decisions need the longest delay, WIENER's maxdelay, which has no
+#' value from the data: at 0 the share of delayed decisions is not identified.
 #' @noRd
 .ctWienerCheckMaxrt <- function(model) {
   p <- model$pars
   w <- p[p$matrix %in% 'WIENER' & model$manifesttype[p$row] %in% 5L, , drop = FALSE]
-  on <- w$row[w$col %in% 6L & (!is.na(w$param) | (!is.na(w$value) & w$value > 0))]
-  unset <- w$row[w$col %in% 7L & w$row %in% on & is.na(w$param) & w$value %in% 0]
-  if (length(unset)) stop('contaminant trials of ',
-    paste(model$manifestNames[unset], collapse = ', '), ' need the longest ',
+  on <- function(col) w$row[w$col %in% col &
+    (!is.na(w$param) | (!is.na(w$value) & w$value > 0))]
+  unset <- function(col) w$row[w$col %in% col & is.na(w$param) & w$value %in% 0]
+  missing <- intersect(on(6L), unset(7L))
+  if (length(missing)) stop('contaminant trials of ',
+    paste(model$manifestNames[missing], collapse = ', '), ' need the longest ',
     'response time they can take: set the maxrt column of WIENER, or give ',
     'datastruct the observed response times', call. = FALSE)
+  missing <- intersect(on(8L), unset(9L))
+  if (length(missing)) stop('delayed decisions of ',
+    paste(model$manifestNames[missing], collapse = ', '), ' need the longest ',
+    'delay: set the maxdelay column of WIENER', call. = FALSE)
   invisible(NULL)
 }
