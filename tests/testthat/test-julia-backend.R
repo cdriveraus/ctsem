@@ -450,7 +450,9 @@ test_that("Julia preparation rejects non-constant TI predictors", {
 # parameter slot nothing had written. It needs no Stan to pin: with one
 # occasion per subject the state at the measurement is T0MEANS, which is fixed
 # here, so the state-dependent cell must give exactly what the same model gives
-# with that cell fixed at the transform's value there.
+# with that cell fixed at the transform's value there. That holds for the update
+# at the predicted state, one measurement node: by default the row is a mixture
+# over the state's spread at T0VAR (`_ekf_mixture_update!`), another value.
 test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", {
   skip_without_julia()
 
@@ -474,7 +476,8 @@ test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", 
   set.seed(11)
   dat <- data.frame(id = 1:8, time = 0, Y1 = stats::rnorm(8, t0, 1))
 
-  specA <- suppressMessages(ctFit(dat, statedep, backend = "julia", fit = FALSE))
+  specA <- suppressMessages(ctFit(dat, statedep, backend = "julia", fit = FALSE,
+    nlcontrol = list(measurementnodes = 1)))
   specB <- suppressMessages(ctFit(dat, equivalent, backend = "julia", fit = FALSE))
 
   npar <- max(specA$parameter_table$parnumber, na.rm = TRUE)
@@ -570,7 +573,8 @@ test_that("the construction code map resolves every accepted name and no other",
 # is the raw parameter under the identity transform -- a known value. The
 # consumer is MANIFESTVAR rather than LAMBDA because the manifest covariance
 # does not enter Jy, so the two models agree exactly rather than to a
-# linearisation.
+# linearisation. One measurement node, as above: the carrier is a state the
+# variance reads, so by default the row is a mixture over its spread.
 test_that("a PARS cell is transformed before row 1's update group reads it", {
   skip_without_julia()
 
@@ -593,7 +597,7 @@ test_that("a PARS cell is transformed before row 1's update group reads it", {
 
   # Augmented by name, all three: the PARS carrier is that route's.
   specA <- suppressMessages(ctFit(dat, .m("PARS[1,1]"), backend = "julia", fit = FALSE,
-    intoverpop = "augmented"))
+    intoverpop = "augmented", nlcontrol = list(measurementnodes = 1)))
   ptab <- specA$parameter_table
   npar <- max(ptab$parnumber, na.rm = TRUE)
 
