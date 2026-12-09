@@ -199,7 +199,7 @@ test_that("variability of the nondecision time and start and contaminants integr
   ours <- function(nodes) vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
     as.numeric(ctsem:::.ctJuliaEval(sprintf(paste0(
       "ContinuousTimeSEM._wiener_loglikelihood(%.17g, %.17g, ",
-      "(0.0, 1.3, 0.32, 0.45, %.17g, %.17g, %.17g, 3.0, %d.0))"), v,
+      "(0.0, 1.3, 0.32, 0.45, %.17g, %.17g, %.17g, 3.0, 0.0, 0.0, %d.0))"), v,
       if (up) rt else -rt, st0, sz, pc, nodes)))), numeric(1))
   ref <- vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
     .wiener_hidden_reference(rt, up, v, 1.3, 0.32, 0.45, st0, sz, pc, 3)), numeric(1))
@@ -226,6 +226,14 @@ test_that("delayed decisions integrate", {
       dmax)), numeric(1))
   expect_equal(ours(41), ref, tolerance = 1e-4)
   expect_lt(max(abs(ours(5) - ref)), 0.02)
+  # The density over both responses and every time integrates to one.
+  total <- as.numeric(ctsem:::.ctJuliaEval("
+    let M = ContinuousTimeSEM, h = 1e-3
+      [sum(exp(M._wiener_loglikelihood(0.8, s * r,
+        (0.0, 1.3, 0.32, 0.45, st0, 0.0, 0.0, 3.0, 0.3, 1.5, 11.0)))
+        for s in (-1, 1), r in (h / 2):h:15.0) * h for st0 in (0.0, 0.25)]
+    end"))
+  expect_equal(total, c(1, 1), tolerance = 1e-4)
 })
 
 # The mixture's partials are by hand, and the sweeps take the row's second
@@ -373,8 +381,15 @@ test_that("the Wiener objective's gradient matches differences on the Laplace ro
     delayed = TRUE)
   prep <- suppressMessages(ctFit(dat, m, fit = FALSE))
   np <- ctsem:::.ctBackendNpar(prep)
+  nm <- ctsem:::.ctBackendRawParameterNames(list(model_spec = prep), np)
+  # The other parameters where every unit has one maximum; elsewhere a unit
+  # can change basin within a difference step.
+  delay <- c("delayed", "maxdelay")
+  x <- setNames(numeric(np), nm)
   set.seed(5)
-  x <- stats::rnorm(np, 0, 0.3)
+  x[setdiff(nm, delay)] <- stats::rnorm(np - 2, 0, 0.3)
+  x[delay] <- c(-0.3, 0.2)
+  x <- unname(x)
   g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_len(np), function(k) {
     h <- 1e-5
