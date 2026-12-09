@@ -17,6 +17,23 @@ end
 # `ctsem_set_mixture_groups!`.
 const _CTSEM_MIXTURE_GROUPS = Ref(true)
 
+# Whether the adjoint tape keeps a mixture update's inputs and runs it again in
+# the reverse pass (`CTSEMMixtureCheck`); `ctsem_set_mixture_recompute!`.
+const _CTSEM_MIXTURE_RECOMPUTE = Ref(true)
+
+"""
+    ctsem_set_mixture_recompute!(on)
+
+Whether the reverse pass runs a mixture update again from its inputs (`true`,
+the default: `CTSEMMixtureCheck`), so the tape holds one row's components at a
+time, or keeps every component's records from the forward pass (`false`): the
+oracle, the same gradient. Read at every row.
+"""
+function ctsem_set_mixture_recompute!(on::Bool)
+    _CTSEM_MIXTURE_RECOMPUTE[] = on
+    return on
+end
+
 """
     ctsem_set_mixture_groups!(on)
 
@@ -270,8 +287,150 @@ the rows and columns of `S`), evaluates the update group there and runs the
 row's ordinary update (`_ekf_update_kinds!`), giving `L_q` and a posterior.
 The row's log likelihood is `log sum_q w_q L_q`, its posterior the mixture
 collapsed to its mean and covariance.
+
+On the adjoint tape the components' records are dropped once the update is
+done, and what it read is kept instead (`CTSEMMixtureCheck`); the reverse pass
+runs it again from that and walks the components back
+(`_reverse_mixture_check!`). Kept, a subject's records grew with its rows times
+the components, 13 times the plug-in's on a 20-state model at 49 components:
+3 GB a hand-coded Hessian at 200 rows a subject.
 """
 function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
+    pars, data::AbstractMatrix, obs_col::Int, observed, log2π_const, trace, context,
+    steps::Int)
+    check = _mixture_check_begin!(trace, ws, mix, pars, obs_col, observed, log2π_const,
+        context, steps)
+    L = _ekf_mixture_components!(ws, mix, pars, data, obs_col, observed, log2π_const,
+        trace, context, steps)
+    check === nothing || L === nothing || _mixture_check_end!(trace, check)
+    return L
+end
+
+"""The parameter positions the predict, TD and update groups write by row, in
+that order; every other position holds its subject's value all pass."""
+@inline _mixture_written(ws) = (ws.predict_param_indices, ws.td_param_indices,
+    ws.update_param_indices)
+
+"""Which of the workspace's mixtures `mix` is: 0 its own, `g` its group `g`."""
+function _mixture_part(ws, mix)
+    mix === ws.mix && return 0
+    parts = ws.mix.parts
+    for g in eachindex(parts)
+        parts[g] === mix && return g
+    end
+    throw(ArgumentError("a mixture that is not the workspace's"))
+end
+
+@inline _mixture_check_begin!(::Any, args...) = nothing
+
+"""Keep a mixture update's inputs on the tape (`CTSEMMixtureCheck`) and return
+its index with the tape's mark before the update (`_tape_mark`); `nothing`
+where the tape keeps the components (`ctsem_set_mixture_recompute!`)."""
+function _mixture_check_begin!(tape::CTSEMAdjointTape{T}, ws, mix, pars, obs_col::Int,
+    observed, log2π_const, context, steps::Int) where {T}
+    _CTSEM_MIXTURE_RECOMPUTE[] || return nothing
+    eltype(ws.state) === T || return nothing
+    index = (tape.nmixchecks += 1)
+    index > length(tape.mixchecks) && push!(tape.mixchecks, CTSEMMixtureCheck{T}())
+    c = tape.mixchecks[index]
+    c.part = _mixture_part(ws, mix)
+    k = length(observed)
+    length(c.obs) < k && resize!(c.obs, k)
+    @inbounds for i in 1:k
+        c.obs[i] = observed[i]
+    end
+    c.nobs = k
+    n = ws.state_dim
+    resize!(c.m0, n)
+    @inbounds for i in 1:n
+        c.m0[i] = ws.state[i]
+    end
+    c.P0 = _mixture_keep(c.P0, ws.P_predict.data)
+    all_params = getdata(pars)
+    nv = 0
+    for idx in _mixture_written(ws)
+        nv += length(idx)
+    end
+    resize!(c.vals, nv)
+    v = 0
+    for idx in _mixture_written(ws)
+        @inbounds for p in idx
+            v += 1
+            c.vals[v] = all_params[p]
+        end
+    end
+    c.time = context.time
+    c.dt = context.dt
+    c.subject = context.subject
+    c.row = context.row
+    c.obs_col = obs_col
+    c.log2pi = log2π_const
+    c.steps = steps
+    return (index, _tape_mark(tape))
+end
+
+"""Drop the components' records and keep the update's inputs in their place."""
+function _mixture_check_end!(tape::CTSEMAdjointTape, check)
+    index, mark = check
+    _tape_truncate!(tape, mark)
+    _tape_push!(tape, :mixcheck, index)
+    return nothing
+end
+
+"""
+    _reverse_mixture_check!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, c, sp, aws, n, m, dyn, replay)
+
+Reverse a mixture update the tape kept as its inputs (`CTSEMMixtureCheck`):
+the cells the predict, TD and update groups wrote by row set back to the row's
+values, the prior and the row's context restored on the subject's own inputs
+(`CTSEMMixtureReplay`), the update run again with its records on the tape,
+walked back (`_reverse_mixture!`), and dropped. The parameter values are put
+back as they were after.
+"""
+function _reverse_mixture_check!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄, θ̄ca,
+    tape::CTSEMAdjointTape{T}, c::CTSEMMixtureCheck{T}, sp, aws, n::Int, m::Int, dyn,
+    replay) where {T}
+    ws = replay.ws
+    pars = replay.pars
+    all_params = getdata(pars)
+    keep = tape.mixkeep
+    resize!(keep, length(c.vals))
+    v = 0
+    for idx in _mixture_written(ws)
+        @inbounds for p in idx
+            v += 1
+            keep[v] = all_params[p]
+            all_params[p] = c.vals[v]
+        end
+    end
+    @inbounds for i in 1:n
+        ws.state[i] = c.m0[i]
+    end
+    copyto!(ws.P_predict.data, c.P0)
+    mix = c.part == 0 ? ws.mix : ws.mix.parts[c.part]
+    context = CTSEMRowContext(ws.state, pars, view(replay.tdpreds, :, c.row),
+        replay.tipreds, c.time, c.dt, c.subject, c.row)
+    mark = _tape_mark(tape)
+    L = _ekf_mixture_components!(ws, mix, pars, replay.data, c.obs_col,
+        view(c.obs, 1:c.nobs), c.log2pi, tape, context, c.steps)
+    L === nothing && throw(ErrorException(
+        "a mixture row that the forward pass evaluated failed when run again"))
+    _reverse_mixture!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.mixtures[tape.nmixtures], sp, aws, n,
+        m, dyn)
+    _tape_truncate!(tape, mark)
+    # Back in the opposite order, so a position two groups write ends as it was.
+    for idx in reverse(_mixture_written(ws))
+        @inbounds for j in length(idx):-1:1
+            all_params[idx[j]] = keep[v]
+            v -= 1
+        end
+    end
+    return nothing
+end
+
+"""The components of `_ekf_mixture_update!`, and the collapse, recorded on
+`trace` as they run."""
+function _ekf_mixture_components!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
     pars, data::AbstractMatrix, obs_col::Int, observed, log2π_const, trace, context,
     steps::Int)
     T = eltype(ws.state)

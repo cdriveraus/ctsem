@@ -155,6 +155,49 @@ function _mixture_scratch!(sc::CTSEMMixtureScratch{T}, n::Int, r::Int, J::Int) w
     return sc
 end
 
+"""
+What the adjoint tape keeps of one mixture update (`_ekf_mixture_update!`) in
+place of its components' records: the inputs that give the update again. The
+reverse pass runs the update again from them, walks its components back and
+drops their records (`_reverse_mixture_check!`), so a subject's tape holds one
+row's components at a time instead of every row's. `part` is the mixture (0
+the workspace's own, `g` its group `g`), `obs` the row's items in it, `m0` and
+`P0` its prior, `vals` the parameter vector at the positions the predict, TD
+and update groups write by row (`_mixture_written`), then the row's context.
+"""
+mutable struct CTSEMMixtureCheck{T}
+    part::Int
+    obs::Vector{Int}
+    nobs::Int
+    m0::Vector{T}
+    P0::Matrix{T}
+    vals::Vector{T}
+    time::Float64
+    dt::Float64
+    subject::Int
+    row::Int
+    obs_col::Int
+    log2pi::Float64
+    steps::Int
+end
+
+CTSEMMixtureCheck{T}() where {T} = CTSEMMixtureCheck{T}(0, Int[], 0, T[], zeros(T, 0, 0),
+    T[], 0.0, 0.0, 0, 0, 0, 0.0, 0)
+
+"""
+The subject's own inputs to its filter, which a mixture update's run again
+reads as the forward did (`_reverse_mixture_check!`): the filter workspace, the
+parameter object the filter's cells write, the data, TD predictors and TI
+predictor values, the same objects so the update runs at the same types.
+"""
+struct CTSEMMixtureReplay{WS,P,D,TD,TI}
+    ws::WS
+    pars::P
+    data::D
+    tdpreds::TD
+    tipreds::TI
+end
+
 """`dest` holding `src`'s values, made again only where the shapes differ."""
 @inline function _mixture_keep(dest::Array{T,N}, src::Array{T,N}) where {T,N}
     size(dest) == size(src) || (dest = similar(src))

@@ -514,6 +514,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     awsW.tape.nupdates = 0
     awsW.tape.nthetas = 0
     awsW.tape.nrelins = 0
+    awsW.tape.nmixchecks = 0
     # The records the engine's own steps push their program entries to; this
     # sweep keeps its own program.
     empty!(awsW.tape.program)
@@ -764,12 +765,23 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             Thbar = fill!(awsW.manifest_cov_bar, zero(DW))
             tcab = CTSEMPars(tbar, sp.parameter_axis)
             tape = awsW.tape
+            # A mixture update kept as its inputs runs again on the row's own:
+            # the cells as the forward pass wrote them, the measurement
+            # covariance no group writes as it built it.
+            replay = CTSEMMixtureReplay(awsW.ekf_ws, CTSEMPars(R.allW, sp.parameter_axis), Y,
+                so.tdpreds, R.tp[])
+            awsW.ekf_ws.manifestvar_static && sdcovsqrt2cov!(awsW.ekf_ws.bufferΘ,
+                replay.pars.MANIFESTVAR, _ctsem_manifestvar_code(sp), sw.m)
             e = idx - 1
             while e > tape.program[idx][2]
                 ek, ei = tape.program[e]
                 if ek === :mixture
                     e = _reverse_mixture!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
                         tape.mixtures[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices)
+                elseif ek === :mixcheck
+                    _reverse_mixture_check!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
+                        tape.mixchecks[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices,
+                        replay)
                 else
                     _reverse_entry!(ek, ei, R.xbarW, R.PbarW, Thbar, tbar, tcab, tape, sp,
                         awsW, n, sw.m, awsW.diffusion_state_indices, one(DW))

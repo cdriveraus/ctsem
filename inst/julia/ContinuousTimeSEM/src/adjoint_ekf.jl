@@ -444,6 +444,12 @@ mutable struct CTSEMAdjointTape{T}
     mixtures::Vector{CTSEMMixtureRecord{T}}
     nmixtures::Int
     mixscratch::CTSEMMixtureScratch{T}
+    # What a mixture update keeps in place of its components' records
+    # (`CTSEMMixtureCheck`), and the parameter values a run of it again sets
+    # aside.
+    mixchecks::Vector{CTSEMMixtureCheck{T}}
+    nmixchecks::Int
+    mixkeep::Vector{T}
 end
 
 CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
@@ -453,7 +459,8 @@ CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
         CTSEMInitRecord{T}[], CTSEMBinaryRecord{T}[],
         CTSEMStationaryRecord{T}[], 0, 0, 0, 0, 0, 0, 0, 0,
         T[], CTSEMHybridTape{T}(), group_relevant, CTSEMRelinRecord{T}[], 0, T[],
-        CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0, CTSEMMixtureScratch{T}())
+        CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0, CTSEMMixtureScratch{T}(),
+        CTSEMMixtureCheck{T}[], 0, T[])
 
 """
 Transition growth above which a subject's gradient is taken by forward mode
@@ -700,6 +707,7 @@ function _tape_reset!(tape::CTSEMAdjointTape)
     tape.nbinaries = 0; tape.nstationaries = 0; tape.nrelins = 0
     tape.nmoments = 0
     tape.nmixtures = 0
+    tape.nmixchecks = 0
     tape.hyb.active = false
     tape.hyb.fold = false
     return tape
@@ -707,6 +715,22 @@ end
 
 @inline _tape_push!(tape::CTSEMAdjointTape, kind::Symbol, index::Int) =
     push!(tape.program, (kind, index))
+
+"""The tape's length and its records' counts, for `_tape_truncate!`."""
+@inline _tape_mark(tape::CTSEMAdjointTape) = (length(tape.program), tape.npredicts,
+    tape.ntds, tape.nupdates, tape.ngroups, tape.nthetas, tape.ninits, tape.nbinaries,
+    tape.nstationaries, tape.nrelins, tape.nmoments, tape.nmixtures)
+
+"""Drop what was recorded since `mark` (`_tape_mark`); the records stay
+allocated for the next to write."""
+function _tape_truncate!(tape::CTSEMAdjointTape, mark)
+    resize!(tape.program, mark[1])
+    tape.npredicts = mark[2]; tape.ntds = mark[3]; tape.nupdates = mark[4]
+    tape.ngroups = mark[5]; tape.nthetas = mark[6]; tape.ninits = mark[7]
+    tape.nbinaries = mark[8]; tape.nstationaries = mark[9]; tape.nrelins = mark[10]
+    tape.nmoments = mark[11]; tape.nmixtures = mark[12]
+    return tape
+end
 
 """
     _tape_fill!(destination, source)
@@ -2613,10 +2637,12 @@ function _reverse_relin!(x̄::Vector{T}, xp̄::Vector{T}, P̄::Matrix{T}, Θ̄::
 end
 
 """
-    _ctsem_reverse_tape!(tape, sp, aws, n, m)
+    _ctsem_reverse_tape!(tape, sp, aws, n, m, replay)
 
 Walk one subject's tape backwards, *accumulating* into `aws.theta_bar`, the
-cotangent of the materialized parameter matrices.
+cotangent of the materialized parameter matrices. `replay` holds the
+subject's inputs to its filter (`CTSEMMixtureReplay`), which a mixture
+update's run again reads.
 
 Deliberately stops there rather than going on to the free parameters: whether
 `theta_bar` can be shared across subjects (and the parameter layer therefore
@@ -2627,7 +2653,7 @@ one tape. See `_ctsem_parameter_layer_shareable`.
 whole point.
 """
 function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
-    sp::EKFParameters, aws, n::Int, m::Int) where {T}
+    sp::EKFParameters, aws, n::Int, m::Int, replay) where {T}
     x̄ = aws.x_bar
     P̄ = aws.P_bar
     Θ̄ = aws.manifest_cov_bar
@@ -2661,6 +2687,10 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
             # entries and returns where the row's mixture began.
             entry_index = _reverse_mixture!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape,
                 tape.mixtures[index], sp, aws, n, m, dyn)
+        elseif kind === :mixcheck
+            # The same, run again from what the row kept (`CTSEMMixtureCheck`).
+            _reverse_mixture_check!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.mixchecks[index], sp,
+                aws, n, m, dyn, replay)
         else
             _reverse_entry!(kind, index, x̄, P̄, Θ̄, θ̄, θ̄ca, tape, sp, aws, n, m, dyn,
                 one(T))

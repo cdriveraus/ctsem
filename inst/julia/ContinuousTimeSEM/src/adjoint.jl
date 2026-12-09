@@ -731,7 +731,9 @@ function _ctsem_adjoint_chunk_body!(gradient::Vector{T}, totals::Vector{T},
         w == 1 || _ctsem_scale_accumulators!(gradient, aws, shared, inv(w))
         shared || fill!(aws.theta_bar, zero(T))
         _ctsem_tipred_bar_reset!(aws, subject_objective.tipreds, length(tipred_vec))
-        _ctsem_reverse_tape!(tape, subject_objective.params, aws, aws.n, aws.m)
+        _ctsem_reverse_tape!(tape, subject_objective.params, aws, aws.n, aws.m,
+            CTSEMMixtureReplay(ws, ws.pars, subject_objective.data,
+                subject_objective.tdpreds, tipred_vec))
         # Per subject and straight onto raw positions, so before or after a
         # shared parameter layer alike (`CTSEMHybrid`, a sampled TI predictor
         # a cell reads).

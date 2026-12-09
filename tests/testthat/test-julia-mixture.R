@@ -210,6 +210,18 @@ test_that("items whose states never covary integrate apart, as one integral", {
   expect_equal(joint(apart, x, FALSE), joint(apart, x, TRUE), tolerance = 1e-12)
   r <- .mixture_derivatives(apart, x)
   expect_equal(r$hessian, r$differences, tolerance = 1e-6)
+  # The reverse passes run each mixture update again from what its row kept;
+  # with every component's records kept from the forward pass instead, the
+  # same derivatives.
+  on.exit(.ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_recompute!(true)'), add = TRUE)
+  .ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_recompute!(false)')
+  xj <- .ctJuliaNumericVector(unname(x))
+  kept <- list(gradient = as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_grad',
+    .ctJuliaObjective(apart), xj)), hessian = as.matrix(.ctJuliaCall(
+    'ContinuousTimeSEM.ctsem_hessian', .ctJuliaObjective(apart), xj)))
+  .ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_recompute!(true)')
+  expect_equal(r$gradient, kept$gradient, tolerance = 1e-12)
+  expect_equal(r$hessian, kept$hessian, tolerance = 1e-12)
   coupled <- .mixture_spec(model(TRUE), d, 3)
   expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM._mixture_test_parts',
     .ctJuliaObjective(coupled))), 1L)
@@ -234,7 +246,9 @@ test_that("the Laplace gradient through mixture rows matches differences", {
   expect_equal(as.numeric(ev(x)$gradient), fd, tolerance = 1e-6)
   # The curvature sweeps keep their workspace between calls, and a mixture
   # row's components record through the engine's own steps: their records are
-  # counted from each subject's start, so the tape stops growing.
+  # counted from each subject's start, so the tape stops growing, and the
+  # reverse pass runs each row's update again, so it holds one row's
+  # components, not every row's.
   invisible(.ctJuliaEval(paste0(
     'ContinuousTimeSEM.eval(:(_mixture_test_tape(o) = sum((length(c.awsW.tape.updates) ',
     'for st in o.workspaces for (k, c) in st if k isa Tuple && first(k) === :tan_curvature); ',
@@ -244,6 +258,7 @@ test_that("the Laplace gradient through mixture rows matches differences", {
   first <- tape()
   for (i in 1:3) ev(x)
   expect_gt(first, 0)
+  expect_lt(first, 15)
   expect_equal(tape(), first)
 })
 
