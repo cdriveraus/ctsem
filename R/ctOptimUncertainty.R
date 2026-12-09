@@ -3853,9 +3853,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' the chains start. \code{'fit'} starts them around the fit's estimate, and
 #' is the default. If the random-effects check finds that the Laplace
 #' approximation moves an estimate by a standard error or more, the joint
-#' posterior can lie far from that estimate, so the fit is first refined as
-#' with \code{intoverpop = 'quadrature'} and the chains start at the refined
-#' estimate. A fit with no check on record is checked first. Leaving
+#' posterior can lie far from that estimate, so the model is first fitted
+#' again with \code{intoverpop = 'variational'}, from the Laplace estimate,
+#' and the chains start at the variational estimate. A fit with no check on
+#' record is checked first. Leaving
 #' \code{'randomeffects'} out of \code{checks} starts the chains at the
 #' Laplace estimate. \code{'saem'} is for \code{sampler = 'saem'}, and its
 #' default there: it runs SAEM from the fit's estimate and starts each chain
@@ -3970,12 +3971,14 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{'randomeffects'}, \code{'intervals'} and \code{'maximum'}. The
 #' random-effects check (julia, \code{intoverpop = 'laplace'}) scores the
 #' Laplace approximation for each subject or group, and gives a message
-#' suggesting \code{intoverpop = 'quadrature'} where integrating the random
-#' effects more exactly would move an estimate, or a warning where it would
-#' move one by a standard error or more. A fit that has been checked
-#' already is not checked again. With \code{method = 'sample'} on the joint
-#' posterior, a fit whose check finds a move of a standard error or more is
-#' refined first (see Sampling). The interval check (julia,
+#' suggesting a fit with \code{intoverpop = 'variational'} where integrating
+#' the random effects more exactly would move an estimate, or a warning where
+#' it would move one by a standard error or more. On a variational fit it
+#' checks that approximation and suggests \code{intoverpop = 'quadrature'}.
+#' A fit that has been checked already is not checked again. With
+#' \code{method = 'sample'} on the joint posterior, a Laplace fit whose check
+#' finds a move of a standard error or more is fitted again with
+#' \code{intoverpop = 'variational'} first (see Sampling). The interval check (julia,
 #' \code{method = 'hessian'}) compares the Hessian's normal approximation
 #' with the posterior's gradients, records the result in
 #' \code{$uncertainty$details$normalcheck}, and reports in a message and in
@@ -4201,8 +4204,8 @@ ctFitUncertainty <- function(fit,
   }
   # The maximum check, made from the joint sampler's first draws
   # (R/ctBackendMaximumCheck.R), and the random-effects check, read before a
-  # joint sample, whose chains start from the refined fit where it flags a
-  # standard error or more (`.ctSampleRefined()`).
+  # joint sample, whose chains start from a variational fit where it flags a
+  # standard error or more (`.ctSampleStart()`).
   if(julia && identical(method, 'sample')) {
     control$maximumcheck <- 'maximum' %in% checks
     control$randomeffectscheck <- 'randomeffects' %in% checks

@@ -322,7 +322,8 @@ decides what an interval describes.
   Every `uncertainty` method above, `is` included, then describes this
   integrated objective and its approximation. Each fit checks the Laplace
   approximation and says if it affects the estimates, and
-  `intoverpop = 'quadrature'` refines the fit. The interval is still a normal
+  `intoverpop = 'variational'` or `'quadrature'` integrates the random
+  effects more exactly. The interval is still a normal
   approximation at a mode, and a population standard deviation estimated from
   few subjects usually has a skewed posterior.
 - **Sampled**: `optimize = FALSE`, or `ctFitUncertainty(fit, 'sample')` after

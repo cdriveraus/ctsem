@@ -581,10 +581,25 @@
 
 # What a fit the check flagged and nothing corrected says, in its message and
 # in print(): how far correcting would move the estimates, the parameter it
-# moves most, and the two calls -- the refined fit for corrected estimates to
-# build a model on, sampling the joint posterior, which has no Laplace error,
-# for intervals to report. The log likelihood's own error is left to print(),
-# whose log likelihood line gives both values.
+# moves most, and the two calls -- a variational fit from the estimate for
+# estimates to build a model on, sampling the joint posterior, which has no
+# Laplace error, for intervals to report. The log likelihood's own error is
+# left to print(), whose log likelihood line gives both values.
+#
+# The variational fit, not the refined fit, is named first (Charles,
+# 2026-12-09). Where the check flags a Laplace fit, the variational fit alone
+# ended within a few hundredths of a nat of the best point found, at a third
+# to a tenth of the time of a Laplace fit and its refinement (gD3, anomS1,
+# gB8, gA14; on the map-regions analogue 0.2 se from the refined fit in 361 s
+# against 3,547), and the refinement from the variational estimate was the
+# faster of the two starts on anomS1 (268 s against 1,854; but 3,438 against
+# 1,305 on gD3), the two ending 0.02-0.3 se apart
+# (review/DESIGN-unit-bound-2026-11-26.md, "Against the refined fit";
+# review/VARIATIONAL-refinement-from-each-route-2026-11-27.md). At width
+# (wideb, gN1) the bound stops 0.1-0.4 nats short, and its own check says so
+# and names the refined fit (`.ctVariationalShiftMessage()`). The refined
+# fit's frozen draws can keep a wide unit cycling between placements
+# (review/PLACED-frozen-draws-climb-2026-12-09.md).
 #
 # Some Laplace error is the usual case with random effects on dynamics or
 # noise, so below a standard error it is said as a message (Charles,
@@ -604,23 +619,28 @@
 # posterior mean was 1.9 posterior sds away and Laplace's interval held 1 per
 # cent of the mass (review/REVIEW-fit-uncertainty-2026-10-29.md, section 6).
 #
-# Past a standard error the message says to sample the refined fit, and a
-# joint sample of a fit flagged so refines it first (`.ctSampleRefined()`,
-# which says why).
+# A joint sample of a fit flagged a standard error or more starts from a
+# variational fit made first (`.ctSampleStart()`, which says why), so the
+# sample call is the same either way.
 .ctLaplaceShiftMessage <- function(shift, worst) {
-  refine <- "ctFitUncertainty(fit, intoverpop = 'quadrature')"
+  variational <- .ctLaplaceVariationalCall
   sample <- "ctFitUncertainty(fit, 'sample', intoverpop = 'none')"
   if (shift < 1) return(paste0("Correcting for Laplace approximation error would ",
     "move some estimates by about ", format(shift, digits = 2), " standard errors ",
-    "(most: ", worst, "). ", refine, " gives corrected estimates, and ", sample,
-    " intervals to report."))
+    "(most: ", worst, "). ", variational, " gives more accurate estimates, and ",
+    sample, " intervals to report."))
   paste0("Correcting for Laplace approximation error would move some estimates ",
     "by a standard error or more (most: ", worst, "), so they and their ",
     "intervals are approximate. This error comes from random effects on the ",
     "dynamics, noise or categorical items, and is larger with few observations ",
-    "per unit. Fewer such random effects reduce it. ", refine, " gives corrected ",
-    "estimates, and ", sample, " on the corrected fit gives intervals to report.")
+    "per unit. Fewer such random effects reduce it. ", variational, " gives more ",
+    "accurate estimates, and ", sample, " intervals to report.")
 }
+
+# The call that fits a Laplace fit again by the variational route, from its
+# estimate and curvature (`ctFitUpdate()` hands a julia fit to `ctFit()` as
+# `inits`).
+.ctLaplaceVariationalCall <- "ctFitUpdate(fit, refit = TRUE, intoverpop = 'variational')"
 
 # The log posterior the quadrature correction would report at `values`, from
 # its own screen (`ctsem_laplace_continuation`): quadrature for every unit,
@@ -665,7 +685,7 @@
 # adds units to those the refined fit integrates whatever the screen says: a
 # correction asked for after such a fit forces the units its check named.
 # `quiet` keeps the check's advice (a flag, a jump) in the record alone, for a
-# caller that acts on it itself (`.ctSampleRefined()`); a check that could not
+# caller that acts on it itself (`.ctSampleStart()`); a check that could not
 # be made is still said.
 .ctLaplaceContinue <- function(fit, cores = 1L, verbose = 0L,
   control = .ctLaplaceContinueDefaults, method = NULL, uncertaintycontrol = NULL,

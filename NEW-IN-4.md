@@ -34,8 +34,10 @@ while the engine compiles.
   `ctFit()` warns when that method meets nonlinear dynamics.
 - Each fit checks the approximation and says if it affects the estimates, with
   a warning when they would move by a standard error or more.
-  `intoverpop = 'quadrature'` then refines the fit, and
-  `ctFitUncertainty(fit, 'sample')` samples the full posterior instead.
+  `ctFitUpdate(fit, refit = TRUE, intoverpop = 'variational')` then fits a
+  more accurate approximation, `intoverpop = 'quadrature'` refines the fit
+  further, and `ctFitUncertainty(fit, 'sample')` samples the full posterior
+  instead.
 - `intoverpop = 'variational'` (experimental) integrates the random effects
   with an approximation to each subject's posterior that is fitted during the
   optimisation. Like a Laplace fit, it is checked afterwards, and
@@ -113,7 +115,8 @@ the choice and one for the response time given the choice.
   `ctFit(optimize = FALSE)` fits again from that point and
   `ctFitUncertainty(fit, 'sample')` gives a warning.
 - If the approximation for the random effects would move an estimate by a
-  standard error or more, sampling refines the fit first and starts there.
+  standard error or more, sampling first fits the model again with
+  `intoverpop = 'variational'` and starts there.
 - The sampler shortens its steps itself where they would lose accuracy,
   splitting a step into shorter ones inside a trajectory where needed (the
   WALNUTS algorithm), so divergent transitions are rare. `summary()` gives

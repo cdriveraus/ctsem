@@ -456,7 +456,18 @@ ctFitUpdate <- function(oldfit, data=NA, recompile=FALSE,refit=FALSE,...){
     args[[n]] <- dots[[n]]
   }
   args$fit <- refit
-  args$inits <- .ctFitRawEstimate(oldfit)
+  # From the fit's estimate unless other starting values are given. A julia
+  # fit refitted on its own data is handed over whole, so the optimiser also
+  # starts from its curvature (`.ctJuliaInverseFromFit()`): a variational fit
+  # from a Laplace fit, the refit the random-effects check suggests, took 427
+  # iterations from the estimate alone and 76 from the fit
+  # (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md, part 20).
+  # Until 2026-12-09 `inits` given here was overwritten by the estimate.
+  if(is.null(dots$inits)) {
+    args$inits <- if(julia && refit && !newdata &&
+        !identical(as.character(args$backend)[1L], 'stan')) oldfit else
+      .ctFitRawEstimate(oldfit)
+  }
   args$model <- basemodel
   args$ctstanmodel <- NULL
   # The data the fit was made with, unless replacement data is given.

@@ -251,7 +251,7 @@ test_that("the default checks and warns, and the correction it names is the fit-
   expect_error(ctFitUncertainty(fits$quadrature, "is", intoverpop = "quadrature", control = list(correctEstimate = TRUE)), "already corrected")
 })
 
-test_that("a joint sample of a fit flagged a standard error or more starts from the refined fit", {
+test_that("a joint sample of a fit flagged a standard error or more starts from a variational fit", {
   skip_without_julia()
   fits <- .lc_fits("nonlinear")
   default <- fits$development
@@ -262,7 +262,7 @@ test_that("a joint sample of a fit flagged a standard error or more starts from 
   flagged$laplace$correction$check$max_shift <-
     max(1.5, default$laplace$correction$check$max_shift)
   # The joint by name: the fixture named intoverpop = 'laplace', whose own
-  # sample is the Laplace marginal, which the refined fit does not place.
+  # sample is the Laplace marginal, which the variational fit does not place.
   said <- character()
   out <- suppressWarnings(withCallingHandlers(ctFitUncertainty(flagged, "sample",
       intoverpop = "none", cores = 1,
@@ -271,20 +271,58 @@ test_that("a joint sample of a fit flagged a standard error or more starts from 
       said <<- c(said, conditionMessage(m))
       invokeRestart("muffleMessage")
     }))
-  expect_true(any(grepl("refined by quadrature first", said, fixed = TRUE)))
-  # The chains start where ctFit(intoverpop = 'quadrature') ends, and the
-  # sampled fit carries the refined fit's record.
-  expect_true(.ctLaplaceIsCorrected(out))
-  expect_equal(out$estimate$placed_raw, as.numeric(fits$quadrature$estimate$raw),
+  expect_true(any(grepl("a variational fit is made first", said, fixed = TRUE)))
+  # The chains start where the variational fit from the Laplace fit ends, and
+  # the sampled fit is that fit.
+  vfit <- suppressWarnings(suppressMessages(.ctSampleVariationalFit(flagged,
+    cores = 1, verbose = 0)))
+  expect_true(.ctBackendVariational(vfit$model_spec))
+  expect_true(.ctBackendVariational(out$model_spec))
+  expect_equal(out$estimate$placed_raw, as.numeric(vfit$estimate$raw),
     tolerance = 1e-5)
+  expect_gt(max(abs(as.numeric(vfit$estimate$raw) -
+    as.numeric(default$estimate$raw))), 1e-4)
   expect_false(is.null(out$sample))
-  # Below a standard error, and on a fit already refined, the fit is left as
-  # it is, with no check made again.
+  # Below a standard error, and on a fit already refined or variational, the
+  # fit is left as it is, with no check made again.
   below <- default
   below$laplace$correction$check$max_shift <- 0.5
-  expect_identical(.ctSampleRefined(below, cores = 1, verbose = 0), below)
-  expect_identical(.ctSampleRefined(fits$quadrature, cores = 1, verbose = 0),
+  expect_identical(.ctSampleStart(below, cores = 1, verbose = 0), below)
+  expect_identical(.ctSampleStart(fits$quadrature, cores = 1, verbose = 0),
     fits$quadrature)
+  expect_identical(.ctSampleStart(vfit, cores = 1, verbose = 0), vfit)
+  # A variational fit that cannot be made leaves the fit as it was, and says so.
+  expect_message(kept <- .ctSampleStart(flagged, cores = 1, verbose = 0,
+    refit = function(fit) stop("no variational fit")),
+    "variational fit stopped (no variational fit)", fixed = TRUE)
+  expect_identical(kept, flagged)
+})
+
+test_that("ctFit(optimize = FALSE) samples from a variational placement where the check flags a standard error", {
+  skip_without_julia()
+  # The placement's check, made quietly before sampling, read as a move of a
+  # standard error or more: the placement is then made again on the
+  # variational specification, from the Laplace placement, and sampled.
+  checked <- 0L
+  testthat::local_mocked_bindings(.ctLaplaceContinue = function(fit, ...) {
+    checked <<- checked + 1L
+    fit$laplace$correction <- list(method = "quadrature", status = "flagged",
+      applied = FALSE, check = list(max_shift = 1.5, worst = "drift"))
+    fit
+  })
+  said <- character()
+  fit <- suppressWarnings(withCallingHandlers(ctFit(.lc_nonlinear_data(),
+      .lc_nonlinear_model(), backend = "julia", optimize = FALSE, chains = 1,
+      cores = 1, sampleControl = list(iter = 60L, warmup = 30L)),
+    message = function(m) {
+      said <<- c(said, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    }))
+  expect_identical(checked, 1L)
+  expect_true(any(grepl("a variational fit is made first", said, fixed = TRUE)))
+  expect_true(.ctBackendVariational(fit$model_spec))
+  expect_false(is.null(fit$sample))
+  expect_identical(fit$args$resolved$intoverpop, "none")
 })
 
 test_that("the check integrates the units its gate passes by Laplace's expansion, within its bound", {
@@ -856,33 +894,35 @@ test_that("a corrected fit reports how far its objective is from the exact margi
   expect_true(is.na(.ctLaplaceIntegrationError(list(error = NA_real_))$se))
 })
 
-test_that("draws' defaults reach the engine, and a flag names both corrections", {
+test_that("draws' defaults reach the engine, and a flag names the variational fit and sampling", {
   # No julia needed.
   control <- .ctLaplaceContinueDefaults
   expect_identical(control$draws_se, 0.05)
   expect_identical(control$draws_max, 16384L)
   expect_identical(control$draws_df, 4)
   expect_identical(.ctLaplaceContinuationArgs(control)$draws_df, 4)
-  # Both corrections are named, whatever the move.
+  # The variational fit and the joint sample are named, whatever the move;
+  # the refined fit is the variational fit's own check's to name.
   plain <- .ctLaplaceShiftMessage(0.63, "popsd_drift")
   wide <- .ctLaplaceShiftMessage(2.3, "popsd_mm_Y5")
   for (said in c(plain, wide)) {
-    expect_match(said, "ctFitUncertainty(fit, intoverpop = 'quadrature')", fixed = TRUE)
-    expect_match(said, "intoverpop = 'none'", fixed = TRUE)
+    expect_match(said, "ctFitUpdate(fit, refit = TRUE, intoverpop = 'variational')",
+      fixed = TRUE)
+    expect_match(said, "ctFitUncertainty(fit, 'sample', intoverpop = 'none')", fixed = TRUE)
+    expect_no_match(said, "'quadrature'", fixed = TRUE)
     expect_match(said, "Laplace approximation error", fixed = TRUE)
   }
+  expect_match(.ctVariationalShiftMessage(1.4, "drift_x"),
+    "ctFitUncertainty(fit, intoverpop = 'quadrature')", fixed = TRUE)
   # The step is a linearisation: a size below one standard error, a range
   # past it, where it has read moves of 10 se as 1 and of 1.6 as 3.8.
   expect_match(plain, "by about 0.63 standard errors (most: popsd_drift)", fixed = TRUE)
   expect_match(wide, "by a standard error or more (most: popsd_mm_Y5)", fixed = TRUE)
   expect_no_match(plain, "or more", fixed = TRUE)
   expect_no_match(wide, "2.3", fixed = TRUE)
-  # Past a standard error: where the error comes from, that fewer such effects
-  # reduce it, and that the corrected fit is the one to sample, since the
-  # sampler starts at the fit's estimate, which may then be far from the mass.
+  # Past a standard error: where the error comes from, and that fewer such
+  # effects reduce it.
   expect_match(wide, "Fewer such random effects reduce it", fixed = TRUE)
-  expect_match(wide, "on the corrected fit", fixed = TRUE)
-  expect_no_match(plain, "corrected fit", fixed = TRUE)
   expect_no_match(plain, "Fewer", fixed = TRUE)
 })
 
