@@ -232,6 +232,19 @@ test_that("the Laplace gradient through mixture rows matches differences", {
     (ev(xp, FALSE)$value - ev(xm, FALSE)$value) / (2 * h)
   }, numeric(1))
   expect_equal(as.numeric(ev(x)$gradient), fd, tolerance = 1e-6)
+  # The curvature sweeps keep their workspace between calls, and a mixture
+  # row's components record through the engine's own steps: their records are
+  # counted from each subject's start, so the tape stops growing.
+  invisible(.ctJuliaEval(paste0(
+    'ContinuousTimeSEM.eval(:(_mixture_test_tape(o) = sum((length(c.awsW.tape.updates) ',
+    'for st in o.workspaces for (k, c) in st if k isa Tuple && first(k) === :tan_curvature); ',
+    'init = 0)))')))
+  tape <- function() as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_tape',
+    .ctJuliaObjective(spec)))
+  first <- tape()
+  for (i in 1:3) ev(x)
+  expect_gt(first, 0)
+  expect_equal(tape(), first)
 })
 
 test_that("the Kalman report of a mixture row is the mixture's", {

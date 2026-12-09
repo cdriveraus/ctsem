@@ -443,6 +443,7 @@ mutable struct CTSEMAdjointTape{T}
     # A row's mixture update (`CTSEMMixtureRecord`, mixture_update.jl).
     mixtures::Vector{CTSEMMixtureRecord{T}}
     nmixtures::Int
+    mixscratch::CTSEMMixtureScratch{T}
 end
 
 CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
@@ -452,7 +453,7 @@ CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
         CTSEMInitRecord{T}[], CTSEMBinaryRecord{T}[],
         CTSEMStationaryRecord{T}[], 0, 0, 0, 0, 0, 0, 0, 0,
         T[], CTSEMHybridTape{T}(), group_relevant, CTSEMRelinRecord{T}[], 0, T[],
-        CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0)
+        CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0, CTSEMMixtureScratch{T}())
 
 """
 Transition growth above which a subject's gradient is taken by forward mode

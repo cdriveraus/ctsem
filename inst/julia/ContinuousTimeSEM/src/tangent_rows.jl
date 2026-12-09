@@ -507,6 +507,13 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     awsW.tape.nbinaries = 0
     awsW.tape.nstationaries = 0
     awsW.tape.nmixtures = 0
+    # A mixture row's components record updates, measurement covariances and
+    # relinearisations through the engine's own steps; counted from zero at
+    # each subject, as the gradient's reset counts them, or each pushed a new
+    # record and the tape grew by every component of every row.
+    awsW.tape.nupdates = 0
+    awsW.tape.nthetas = 0
+    awsW.tape.nrelins = 0
     # The records the engine's own steps push their program entries to; this
     # sweep keeps its own program.
     empty!(awsW.tape.program)

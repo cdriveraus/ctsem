@@ -325,7 +325,8 @@ function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
     gx, gw = _gauss_hermite(nq)
     record = _record_mixture_begin!(trace, J, r, n, R)
     report = _report_mixture_begin!(trace, obs_col, J, observed)
-    z = zeros(r)
+    length(mix.z) == r || resize!(mix.z, r)
+    z = mix.z
     for jj in 1:J
         q = jj - 1
         lw = zero(T)
@@ -587,7 +588,8 @@ function _record_mixture_begin!(tape::CTSEMAdjointTape{T}, J::Int, r::Int, n::In
     rec.begin_entry = length(tape.program)
     resize!(rec.starts, J)
     resize!(rec.stops, J)
-    rec.S = collect(Int, R)
+    resize!(rec.S, r)
+    copyto!(rec.S, R)
     size(rec.z) == (r, J) || (rec.z = zeros(r, J))
     return rec
 end
@@ -604,11 +606,11 @@ end
 
 function _record_mixture_end!(tape::CTSEMAdjointTape{T}, rec::CTSEMMixtureRecord{T},
     mix) where {T}
-    rec.logw = copy(mix.logw)
-    rec.lls = copy(mix.lls)
-    rec.means = copy(mix.means)
-    rec.covs = copy(mix.covs)
-    rec.B = copy(mix.B)
+    rec.logw = _mixture_keep(rec.logw, mix.logw)
+    rec.lls = _mixture_keep(rec.lls, mix.lls)
+    rec.means = _mixture_keep(rec.means, mix.means)
+    rec.covs = _mixture_keep(rec.covs, mix.covs)
+    rec.B = _mixture_keep(rec.B, mix.B)
     _tape_push!(tape, :mixture, tape.program[rec.begin_entry][2])
     return nothing
 end
@@ -638,29 +640,37 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
     r = length(rec.S)
     means = rec.means
     covs = rec.covs
+    sc = _mixture_scratch!(tape.mixscratch, n, r, J)
     amax = T(-Inf)
     for j in 1:J
         a = rec.logw[j] + rec.lls[j]
         a > amax && (amax = a)
     end
-    π = zeros(T, J)
+    π = sc.π
+    tot = zero(T)
     for j in 1:J
         π[j] = exp(rec.logw[j] + rec.lls[j] - amax)
+        tot += π[j]
     end
-    π ./= sum(π)
-    μ = zeros(T, n)
+    for j in 1:J
+        π[j] /= tot
+    end
+    μ = fill!(sc.μ, zero(T))
     for j in 1:J
         iszero(π[j]) && continue
         for i in 1:n
             μ[i] += π[j] * means[i, j]
         end
     end
-    μ̄ = copy(x̄)
-    Σ̄ = copy(P̄)
-    Σ̄s = Σ̄ .+ transpose(Σ̄)
-    d = zeros(T, n)
-    Σ̄d = zeros(T, n)
-    h = zeros(T, J)
+    μ̄ = copyto!(sc.μ̄, x̄)
+    Σ̄ = copyto!(sc.Σ̄, P̄)
+    Σ̄s = sc.Σ̄s
+    @inbounds for b in 1:n, a in 1:n
+        Σ̄s[a, b] = Σ̄[a, b] + Σ̄[b, a]
+    end
+    d = fill!(sc.d, zero(T))
+    Σ̄d = fill!(sc.Σ̄d, zero(T))
+    h = fill!(sc.h, zero(T))
     for j in 1:J
         iszero(π[j]) && continue
         hj = zero(T)
@@ -673,10 +683,13 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
         end
         h[j] = hj
     end
-    hbar = sum(π .* h)
-    x̄0 = zeros(T, n)
-    P̄0 = zeros(T, n, n)
-    B̄ = zeros(T, n, r)
+    hbar = zero(T)
+    for j in 1:J
+        hbar += π[j] * h[j]
+    end
+    x̄0 = fill!(sc.x̄0, zero(T))
+    P̄0 = fill!(sc.P̄0, zero(T))
+    B̄ = fill!(sc.B̄, zero(T))
     for j in 1:J
         iszero(π[j]) && continue
         abar = π[j] * (one(T) + h[j] - hbar)
@@ -687,7 +700,9 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
         for i in 1:n
             x̄[i] = π[j] * (μ̄[i] + Σ̄d[i])
         end
-        P̄ .= π[j] .* Σ̄
+        @inbounds for b in 1:n, a in 1:n
+            P̄[a, b] = π[j] * Σ̄[a, b]
+        end
         e = rec.stops[j]
         while e >= rec.starts[j]
             kind, idx = tape.program[e]
@@ -705,7 +720,9 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
             P̄[s, i] = zero(T)
             P̄[i, s] = zero(T)
         end
-        P̄0 .+= P̄
+        @inbounds for b in 1:n, a in 1:n
+            P̄0[a, b] += P̄[a, b]
+        end
         for dd in 1:r, i in 1:n
             acc = zero(T)
             for k in 1:n
@@ -715,8 +732,9 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
         end
     end
     if r > 0
-        ms = (G=zeros(T, n, r), U=zeros(T, r, r), Ubar=zeros(T, r, r), Pp=zeros(T, r, r),
-            cholB=zeros(T, r, r), cholZ=zeros(T, r, r))
+        ms = (G=fill!(sc.G, zero(T)), U=fill!(sc.U, zero(T)), Ubar=fill!(sc.Ubar, zero(T)),
+            Pp=fill!(sc.Pp, zero(T)), cholB=fill!(sc.cholB, zero(T)),
+            cholZ=fill!(sc.cholZ, zero(T)))
         _moment_class_factor_pullback!(P̄0, rec.B, B̄, rec.S, 0, n, ms)
     end
     copyto!(x̄, x̄0)

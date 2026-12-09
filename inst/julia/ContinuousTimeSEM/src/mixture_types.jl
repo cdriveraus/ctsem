@@ -50,13 +50,14 @@ mutable struct CTSEMMixture{T}
     part::Vector{Int}
     obs::Vector{Int}
     Prow::Matrix{T}
+    z::Vector{Float64}
 end
 
 CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int) where {T} =
     CTSEMMixture{T}(S, items, zeros(T, n), zeros(T, n, n), zeros(T, n, n),
         zeros(T, n, length(S)), T[], T[], zeros(T, n, 0), zeros(T, n, n, 0),
         CTSEMMixture{T}[], zeros(Int, length(items)), zeros(Int, length(items)),
-        zeros(T, n, n))
+        zeros(T, n, n), zeros(length(S)))
 
 function CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int,
     groups::Vector{Vector{Int}}, members::Vector{Vector{Bool}}) where {T}
@@ -95,6 +96,71 @@ end
 
 CTSEMMixtureRecord{T}() where {T} = CTSEMMixtureRecord{T}(0, Int[], Int[], Int[],
     zeros(0, 0), zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), zeros(T, 0, 0, 0))
+
+"""
+The mixture reverse's scratch, one set a tape (`_reverse_mixture!`): the
+components' posterior weights and the cotangents it forms, sized by
+`_mixture_scratch!` as rows of other shapes arrive. Allocated per row, the
+gradient of a two-state model at 7 nodes allocated 2 MB a call and the
+hand-coded Hessian 99 MB.
+"""
+mutable struct CTSEMMixtureScratch{T}
+    π::Vector{T}
+    μ::Vector{T}
+    μ̄::Vector{T}
+    Σ̄::Matrix{T}
+    Σ̄s::Matrix{T}
+    d::Vector{T}
+    Σ̄d::Vector{T}
+    h::Vector{T}
+    x̄0::Vector{T}
+    P̄0::Matrix{T}
+    B̄::Matrix{T}
+    G::Matrix{T}
+    U::Matrix{T}
+    Ubar::Matrix{T}
+    Pp::Matrix{T}
+    cholB::Matrix{T}
+    cholZ::Matrix{T}
+end
+
+CTSEMMixtureScratch{T}() where {T} = CTSEMMixtureScratch{T}(T[], T[], T[],
+    zeros(T, 0, 0), zeros(T, 0, 0), T[], T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0),
+    zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
+    zeros(T, 0, 0))
+
+"""The scratch sized for a row of `n` states, `r` read and `J` components:
+each buffer made again only where its size changes."""
+function _mixture_scratch!(sc::CTSEMMixtureScratch{T}, n::Int, r::Int, J::Int) where {T}
+    length(sc.π) == J || (resize!(sc.π, J); resize!(sc.h, J))
+    if length(sc.μ) != n
+        for v in (sc.μ, sc.μ̄, sc.d, sc.Σ̄d, sc.x̄0)
+            resize!(v, n)
+        end
+        sc.Σ̄ = zeros(T, n, n)
+        sc.Σ̄s = zeros(T, n, n)
+        sc.P̄0 = zeros(T, n, n)
+    end
+    if size(sc.B̄) != (n, r)
+        sc.B̄ = zeros(T, n, r)
+        sc.G = zeros(T, n, r)
+    end
+    if size(sc.U) != (r, r)
+        sc.U = zeros(T, r, r)
+        sc.Ubar = zeros(T, r, r)
+        sc.Pp = zeros(T, r, r)
+        sc.cholB = zeros(T, r, r)
+        sc.cholZ = zeros(T, r, r)
+    end
+    return sc
+end
+
+"""`dest` holding `src`'s values, made again only where the shapes differ."""
+@inline function _mixture_keep(dest::Array{T,N}, src::Array{T,N}) where {T,N}
+    size(dest) == size(src) || (dest = similar(src))
+    copyto!(dest, src)
+    return dest
+end
 
 """
     _ctsem_mixture_states(sp, update_indices, n, m)
