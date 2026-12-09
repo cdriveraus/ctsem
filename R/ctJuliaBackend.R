@@ -6274,14 +6274,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_) {
   split <- .ctBackendInformationSplit(hessian)
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
-  # The gradient at `at`, with the value as its attribute.
   gradient <- function(spec) {
-    r <- tryCatch(.ctJuliaEvaluate(structure(spec,
+    g <- tryCatch(as.numeric(unlist(.ctJuliaEvaluate(structure(spec,
       class = c("ctJuliaModel", "ctFitModel")), at, gradient = TRUE,
-      cores = cores), error = function(e) NULL)
-    g <- as.numeric(unlist(r$gradient))
+      cores = cores)$gradient)), error = function(e) NULL)
     if (length(g) < length(at) || !all(is.finite(g[seq_along(at)]))) NULL else
-      structure(g[seq_along(at)], value = as.numeric(r$value)[1L])
+      g[seq_along(at)]
   }
   Q <- split$vectors[, split$trusted, drop = FALSE]
   inverse <- 1 / split$values[split$trusted]
@@ -6292,8 +6290,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   gf <- if (!is.null(gc)) gradient(fine)
   step <- if (is.null(gf)) as.numeric(at) - as.numeric(from) else
     as.numeric(Q %*% (inverse * crossprod(Q, gc - gf)))
-  structure(max(abs(step[use]) / se[use]), loglik = if (!is.null(gf))
-    abs(attr(gf, "value") - attr(gc, "value")) else NA_real_)
+  max(abs(step[use]) / se[use])
 }
 
 # A curvature at `values` for `.ctJuliaSubstepMove()`, chosen as the finish
@@ -8145,6 +8142,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     (!is.null(model_spec$substeps) || nodelevels) &&
     is.null(jointobjective) && is.null(checkpoint$hessian)
   reanchored <- FALSE
+  # The level after the one kept, where the levels stopped on a comparison.
+  nextspec <- NULL
   if (targeted) {
     # L-BFGS stages with no finish on meshes a level apart (`.ctSubstepLevel()`:
     # twice the substeps an interval, a quarter of the indicator's tolerance),
@@ -8234,19 +8233,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       moved <- tryCatch(runstage(finer$spec, point), error = function(e) NULL)
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
-      # The coarser level's error, from the move to the next, in the
-      # estimates and in the log likelihood at the finer level's end.
-      move <- .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+      # The coarser level's error, from the move to the next.
+      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
         curvature, cores)
-      shift <- 2 * as.numeric(move)
-      llshift <- 2 * as.numeric(.ctJuliaOr(attr(move, "loglik"), NA_real_))
       substeps$shift <- shift
-      substeps$llshift <- llshift
-      if (is.finite(shift) && shift <= leveltarget) break
+      if (is.finite(shift) && shift <= leveltarget) {
+        nextspec <- finer$spec
+        break
+      }
       model_spec <- finer$spec
       substeps <- finer$summary
       substeps$shift <- shift / 2
-      substeps$llshift <- llshift / 2
       level <- level + 1L
       point <- moved
     }
@@ -8340,6 +8337,19 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (certifying) {
     correction <- correct(result)
     result <- correction$result
+  }
+  # The kept level's error in the log likelihood: twice the next level's
+  # value at the estimate less its own, as the move in the estimates is twice
+  # the move to the next. Read at a rough stage's end it was 2 nats on a DDM
+  # where at the estimate it was 0.013
+  # (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten loadings
+  # are other coordinates than the next level's.
+  if (!is.null(nextspec) && !reanchored) {
+    at <- as.numeric(result$minimizer)[seq_len(npar)]
+    value <- function(spec) tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
+      class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
+      cores = cores)$value)[1L], error = function(e) NA_real_)
+    substeps$llshift <- 2 * abs(value(nextspec) - value(model_spec))
   }
   if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # Random restarts, when asked for, only for a fit still not converged -- see
