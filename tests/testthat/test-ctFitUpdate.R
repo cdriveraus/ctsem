@@ -303,9 +303,27 @@ test_that("ctPredict(newdata) predicts new and cut-short records under the fit",
 test_that("a julia refit starts from the estimate and keeps the estimator", {
   skip_without_julia()
   fit <- .update_fits()$optimised
+  # Handed the fit itself as inits, so the first stage starts from the
+  # estimate and its curvature; a fit given as inits is not kept in the call.
+  seen <- list()
+  optimise <- ctsem:::.ctJuliaOptimise
+  testthat::local_mocked_bindings(.ctJuliaOptimise = function(...) {
+    seen[[length(seen) + 1L]] <<- list(...)[c("start", "inverse")]
+    optimise(...)
+  }, .package = "ctsem")
   refitted <- .quietly(ctFitUpdate(fit, refit = TRUE))
   expect_s3_class(refitted, "ctJuliaFit")
-  expect_equal(refitted$args$input$inits, as.numeric(fit$estimate$raw))
+  expect_null(refitted$args$input$inits)
+  H <- fit$uncertainty$hessian
+  expect_equal(seen[[1L]]$inverse, chol2inv(chol(-(H + t(H)) / 2)))
+  expect_equal(as.numeric(seen[[1L]]$start), as.numeric(fit$estimate$raw))
+  # Starting values given to the update are the ones used.
+  given <- as.numeric(fit$estimate$raw) + 0.05
+  seen <- list()
+  moved <- .quietly(ctFitUpdate(fit, refit = TRUE, inits = given))
+  expect_equal(moved$args$input$inits, given)
+  expect_equal(as.numeric(seen[[1L]]$start), given)
+  expect_null(seen[[1L]]$inverse)
   # Starting values turn the prior warm-up off, as they do on stan.
   expect_false(isTRUE(refitted$optim$carefulfit))
   # The prior the fit was estimated under, not one on every coordinate.
