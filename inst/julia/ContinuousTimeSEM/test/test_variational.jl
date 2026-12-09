@@ -299,10 +299,11 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         # family read at the start's parameters has the Laplace mode as its
         # mean and that covariance, on one block, subjects in studies, three
         # levels and a nonlinear nested unit.
-        for fresh in (_fresh_linear, _fresh_twolevel, _vf_threelevel_gauss,
-                _vf_nested_nonlinear)
+        for (fresh, family) in ((_fresh_linear, "gauss"), (_fresh_twolevel, "gauss"),
+                (_vf_threelevel_gauss, "gauss"), (_vf_nested_nonlinear, "gauss"),
+                (_fresh_nonlinear, "skew"))
             laplace, values = fresh()
-            V = ctsem_variational(laplace; family="gauss")
+            V = ctsem_variational(laplace; family=family)
             ctx = _VF._vf_ctx(laplace, values)
             for (U, lay) in enumerate(V.layouts)
                 blocks = laplace.units.blocks[U]
@@ -322,27 +323,33 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
                 @test Rd * transpose(Rd) ≈ S rtol = 1e-10
                 lam = _VF._vf_root_parameters(lay, blocks, u, R)
                 mean, cov = _VF._vf_unit_moments(lay, lam)
-                held = findall(>(0), lay.im)
+                held = lay.shaped === nothing ? findall(>(0), lay.im) : collect(1:lay.d)
+                @test !isempty(held)
                 @test mean[held] ≈ u[held] rtol = 1e-12
                 @test cov[held, held] ≈ S[held, held] rtol = 1e-10
             end
         end
         # On a Gaussian integrand the Laplace approximation is the bound's
-        # maximum: no unit takes a Newton step, and the bound is the one the
-        # prior's start reaches.
+        # maximum: no unit takes a Newton step, and value and gradient are the
+        # integral's, which the prior's start reaches to its tolerance (a
+        # decrement under 1e-12 leaves the approximation about 1e-6 off, and
+        # the gradient by as much).
         for fresh in (_fresh_linear, _fresh_twolevel, _vf_threelevel_gauss)
             laplace, values = fresh()
+            exact = ctsem_laplace_evaluate(laplace, values; gradient=true)
             V = ctsem_variational(laplace; family="gauss", tol=1e-12)
             started = _VF.ctsem_variational_evaluate(V, values; gradient=true)
             @test started.converged
             @test _VF.ctsem_variational_info(V).exact_iterations == 0
+            @test started.unit_loglik ≈ exact.unit_loglik atol = 1e-8
+            @test started.gradient ≈ exact.gradient atol = 1e-7
             previous = _VF.ctsem_set_variational_laplace_start!(false)
             try
                 W = ctsem_variational(laplace; family="gauss", tol=1e-12)
                 prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
                 @test _VF.ctsem_variational_info(W).exact_iterations > 0
                 @test started.value ≈ prior.value atol = 1e-8
-                @test started.gradient ≈ prior.gradient atol = 1e-6
+                @test started.gradient ≈ prior.gradient atol = 1e-5
             finally
                 _VF.ctsem_set_variational_laplace_start!(previous)
             end
