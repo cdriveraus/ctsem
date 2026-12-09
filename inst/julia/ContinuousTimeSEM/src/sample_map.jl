@@ -705,34 +705,68 @@ end
 """
     _JMapUnitFn
 
-Member `s`'s summary as a function of theta (`_jmap_fit_unitfns`): its raw
-effects at its unit's mode and its own gradient there, `B' phi + a` (features
-by `2|P|`), and its curvature, either `exp(t) N` with `t = sa + sb' phi` held
-to `[lo, hi]` (`matrix` false), or `root exp(A) root` with `A` the symmetric
-matrix whose lower triangle is `Wa + WB' phi`, its eigenvalues held to
-`[lo, hi]`.
+Member `s`'s summary as a function of theta (`_jmap_fit_unitfns`), read off
+the combinations `z` of theta's features that every member shares
+(`_JMapUnitFns`): its raw effects at its unit's mode and its own gradient
+there, `B' z + a`, and its curvature `exp(t) (R2 + V (exp(M) - I) V')`, with
+`t = ta + tb' z` held to `[tlo, thi]` and `M` the `q x q` symmetric matrix
+whose lower triangle is `Ma + MB' z`, its eigenvalues held to `[lo, hi]`.
+`R2 = Rr Rr'` is the member's mean curvature over the solves and `V = Rr U`,
+`U` the directions its whitened log curvature varied in most
+(`_JMapBasis`): with `q` 0 the function scales the mean curvature, and with
+`q` the curvature's rank it is the whole matrix.
 """
 struct _JMapUnitFn
     s::Int
-    matrix::Bool
     B::Matrix{Float64}
     a::Vector{Float64}
-    sb::Vector{Float64}
-    sa::Float64
+    tb::Vector{Float64}
+    ta::Float64
+    tlo::Float64
+    thi::Float64
+    MB::Matrix{Float64}
+    Ma::Vector{Float64}
     lo::Float64
     hi::Float64
-    N::Matrix{Float64}
-    WB::Matrix{Float64}
-    Wa::Vector{Float64}
-    root::Matrix{Float64}
+    R2::Matrix{Float64}
+    V::Matrix{Float64}
 end
 
-"""The members whose summaries are functions of theta, and each flat member's
-place among them (0 for none)."""
+"""The members whose summaries are functions of theta, each flat member's
+place among them (0 for none), and the combinations of theta's features they
+read, `z = a0 + A' phi` (`A` features by combinations)."""
 struct _JMapUnitFns
     features::_JMapFeatures
+    A::Matrix{Float64}
+    a0::Vector{Float64}
     fns::Vector{_JMapUnitFn}
     slot::Vector{Int}
+end
+
+"""
+A member's coupling to theta through the model cells its effects reach
+(sample_map_cells.jl): its subject, the cells the likelihood reads that read
+its raw effects (`cells`, positions in the layer, and `want` over the layer),
+theta's coupled positions that the cells read (`moved`: `R`, then the
+member's own), the coefficients `B` that carry a change in those cells into
+the summary's linear term, the member's values at the map's reference
+(`vref`) and the cells there (`gref`), the layer's transform supports
+(`supports`, one vector for every member of a model), and each cell's inverse
+(`tx`, `tu`, `ts`: knots in the cell's value, the move of its linearisation
+there and its slope; `_jmap_cell_inverse`).
+"""
+struct _JMapCells
+    subject::Int
+    cells::Vector{Int}
+    moved::Vector{Int}
+    want::Vector{Bool}
+    B::Matrix{Float64}
+    vref::Vector{Float64}
+    gref::Vector{Float64}
+    supports::Vector{Vector{Int}}
+    tx::Vector{Vector{Float64}}
+    tu::Vector{Vector{Float64}}
+    ts::Vector{Vector{Float64}}
 end
 
 """
@@ -744,7 +778,9 @@ parameters outside its effects that its subject reads: `theta[R]`, those every
 subject reads, then `theta[own[s]]`, its subject's own sampled TI predictor
 values (`_jmap_layout`). `P` are the raw positions varying at some level,
 `row` a raw position's row of `P`, `thref` the parameters (extended) the
-couplings are centred at.
+couplings are centred at. Where `cells` is built, a member's linear term
+follows theta through the cells its effects reach (`_jmap_cells_at!`), and
+`G` holds what the cells' slopes do not span.
 """
 struct CTSEMJointMap{S}
     sampler::S
@@ -768,12 +804,16 @@ struct CTSEMJointMap{S}
     # (sample_map_units.jl), where learnt.
     scale::Union{Nothing,_JMapScale}
     fns::Union{Nothing,_JMapUnitFns}
+    # Each member's coupling through the cells its effects reach
+    # (sample_map_cells.jl), where built; `nothing` for a member whose cells
+    # read nothing theta moves.
+    cells::Union{Nothing,Vector{Union{Nothing,_JMapCells}}}
 end
 
 _jmap_with(m::CTSEMJointMap; Lam=m.Lam, h=m.h, G=m.G, theta0=m.theta0, Ct=m.Ct,
-    tri=m.tri, placed=m.placed, scale=m.scale, fns=m.fns) =
+    tri=m.tri, placed=m.placed, scale=m.scale, fns=m.fns, cells=m.cells) =
     CTSEMJointMap(m.sampler, m.npar, m.P, m.row, m.R, m.own, m.members, Lam, h, G,
-        m.thref, theta0, Ct, tri, placed, scale, fns)
+        m.thref, theta0, Ct, tri, placed, scale, fns, cells)
 
 """Member `s`'s coupled positions, `R` then its own: the columns of `G[s]`."""
 _jmap_coupled(m::CTSEMJointMap, s::Int) = vcat(m.R, m.own[s])
@@ -1594,7 +1634,7 @@ function (d::CTSEMJointMapDensity)(g::AbstractVector{Float64}, xt::AbstractVecto
         fill!(g, 0.0)
         return -Inf
     end
-    fnat === nothing || _jmap_at_pullback!(gtheta, m, theta, fnat, fnbar)
+    fnat === nothing || _jmap_at_pullback!(gtheta, m, theta, fnat, fnbar::_JMapFnBar)
     fill!(g, 0.0)
     for U in 1:sampler.nunits
         r = _sample_urange(sampler, U)
@@ -2126,6 +2166,7 @@ function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls,
     R = m.R
     nP = length(P)
     nR = length(R)
+    bt = zeros(nP)
     for k in mine
         s = flat[k]
         U = sampler.flat_unit[s]
@@ -2137,14 +2178,17 @@ function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls,
         isfinite(v) || continue
         (all(a -> isfinite(gsub[a]), P) && all(a -> isfinite(gsub[a]), R) &&
             all(a -> isfinite(gsub[a]), own)) || continue
+        @inbounds for a in 1:nP
+            bt[a] = shifted[P[a]]
+        end
         st = stats[s]
         st.n += 1
         @inbounds for a in 1:nP
-            ba = shifted[P[a]]
+            ba = bt[a]
             st.sb[a] += ba
             st.ss[a] += gsub[P[a]]
             for c in 1:nP
-                st.bb[a, c] += ba * shifted[P[c]]
+                st.bb[a, c] += ba * bt[c]
                 st.bs[a, c] += ba * gsub[P[c]]
             end
         end
@@ -2152,7 +2196,7 @@ function _jmap_scores_range!(stats, m::CTSEMJointMap, flat::Vector{Int}, th, Ls,
             t = gsub[c <= nR ? R[c] : own[c - nR]]
             st.st[c] += t
             for a in 1:nP
-                st.bt[a, c] += shifted[P[a]] * t
+                st.bt[a, c] += bt[a] * t
             end
         end
     end
@@ -2283,14 +2327,17 @@ end
 _jmap_flat(m::CTSEMJointMap) = reduce(vcat, m.members; init=Int[])
 
 """
-    _jmap_build(sampler, theta0, cov; cross)
+    _jmap_build(sampler, theta0, cov; cross, placed, cells)
 
 The map from the Laplace fit: every unit's mode at `theta0`, each member's
-curvature there, theta whitened by `cov`. Returns the map and its cost in
-full passes over the subjects.
+curvature there, theta whitened by `cov`. With `cells` (and `cross`), each
+member is coupled to theta through the cells its effects reach as well
+(`_jmap_cells_build!`). Returns the map and its cost in full passes over the
+subjects.
 """
 function _jmap_build(sampler::CTSEMSampler, theta0::Vector{Float64},
-    cov::AbstractMatrix{Float64}; cross::Bool=false, placed::Bool=false)
+    cov::AbstractMatrix{Float64}; cross::Bool=false, placed::Bool=false,
+    cells::Bool=false)
     laplace = sampler.laplace
     npar = sampler.npar
     _laplace_ensure_pool!(laplace)
@@ -2316,9 +2363,11 @@ function _jmap_build(sampler::CTSEMSampler, theta0::Vector{Float64},
     _laplace_partition((mine, _w) -> _jmap_curvature_range!(Lam, h, G, sampler, P, R, own,
         flat, th, Ls, modes, mine), laplace, length(flat))
     S = Symmetric((Matrix{Float64}(cov) .+ transpose(Matrix{Float64}(cov))) ./ 2)
+    coupling = (cross && cells) ?
+        _jmap_cells_build!(G, sampler, P, row, R, own, flat, th, Ls, modes, S) : nothing
     Ct = Matrix(cholesky(Symmetric(Matrix(S) + 1e-12 * max(tr(S), 1.0) / npar * I)).L)
     m = CTSEMJointMap(sampler, npar, P, row, R, own, members, Lam, h, G, copy(th),
-        copy(theta0), Ct, nothing, placed, nothing, nothing)
+        copy(theta0), Ct, nothing, placed, nothing, nothing, coupling)
     return m, isempty(flat) ? 0 : _jmap_solve_passes(m)
 end
 
@@ -2361,14 +2410,25 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
     h = copy(m.h)
     G = copy(m.G)
     refit = 0
+    # A member coupled through its cells: its rows fit its coupling's slope
+    # whole, which is moved into its cells at the rows' centre
+    # (`_jmap_cells_refit`).
+    jacs = m.cells === nothing ? nothing : _jmap_cells_jacobians(m, theta0, flat)
+    cells = m.cells === nothing ? nothing : copy(m.cells)
     for s in flat
         cpos = _jmap_coupled(m, s)
         upd = _jmap_member_update(m.Lam[s], m.G[s], stats[s], theta0[cpos], m.thref[cpos])
         upd === nothing && continue
         Lam[s], h[s], G[s] = upd
+        if jacs !== nothing && jacs[s] !== nothing
+            J, y = jacs[s]
+            cells[s], G[s], h[s] = _jmap_cells_refit(cells[s]::_JMapCells, G[s], h[s], J, y,
+                theta0[cpos] .- m.thref[cpos])
+        end
         refit += 1
     end
-    return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct), refit, shrunk.lambda, rows
+    return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct, cells=cells), refit,
+        shrunk.lambda, rows
 end
 
 """Which chains moved over their last window: one whose draws spread, in
@@ -3179,10 +3239,9 @@ function _jmap_kept_learn(m::CTSEMJointMap, st::_JMapKept, stages, results, rng,
         m1 = _jmap_learn_tri(m1, st.pooled; parallel=true, progress=mapping)
         _progress_done(mapping.reporter, @sprintf("%d coordinates", npar))
     end
-    nscale = -1
-    nmatrix = -1
+    ntaken = -1
     if cfg.unit_functions && !m1.placed
-        Thf, heldf = isempty(cfg.fncache.rows) ?
+        Thf, heldf = _jmap_cache_empty(cfg.fncache) ?
             _jmap_fn_rows(stages, cfg.unit_draws, npar) :
             _jmap_fn_rows(((map=m, results=results),), cld(cfg.unit_draws, 2), npar)
         solving = report("solving", "learning the units' functions")
@@ -3198,8 +3257,7 @@ function _jmap_kept_learn(m::CTSEMJointMap, st::_JMapKept, stages, results, rng,
                 chose === nothing ? 0 : chose.draws))
             if chose !== nothing
                 m1 = mfn
-                nscale = chose.scale
-                nmatrix = chose.matrix
+                ntaken = chose.taken
             end
         end
     end
@@ -3211,8 +3269,7 @@ function _jmap_kept_learn(m::CTSEMJointMap, st::_JMapKept, stages, results, rng,
         m1, scaleinfo = _jmap_scale_stage(m1, thinned...)
         scaleinfo === nothing || (scale_sd = scaleinfo.sd)
     end
-    return (m=m1, refit=refit, rows=rows, extra=extra, scale=nscale, matrix=nmatrix,
-        scale_sd=scale_sd)
+    return (m=m1, refit=refit, rows=rows, extra=extra, taken=ntaken, scale_sd=scale_sd)
 end
 
 """
@@ -3253,13 +3310,12 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
         cfg.verbose && println(_console(), "  refitting the map after ", st.done,
             " kept draws a chain failed, so the map is kept as it was: ",
             sprint(showerror, err))
-        (m=m, refit=0, rows=0, extra=0, scale=-1, matrix=-1, scale_sd=NaN)
+        (m=m, refit=0, rows=0, extra=0, taken=-1, scale_sd=NaN)
     end
     m2 = learnt.m
     refit = learnt.refit
     rows = learnt.rows
-    nscale = learnt.scale
-    nmatrix = learnt.matrix
+    ntaken = learnt.taken
     scale_sd = learnt.scale_sd
     st.extra += learnt.extra
     starts = _jmap_carry_all(m, m2, [r.x for r in results])
@@ -3273,11 +3329,10 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     secs = time() - at
     push!(st.log, (draws=st.done, secs=secs, refit=refit, rows=rows,
         units_spread=reading.spread, split=reading.split, dropped=drop,
-        scale_units=nscale, matrix_units=nmatrix, scale_sd=scale_sd, stepsize=eps))
+        function_units=ntaken, scale_sd=scale_sd, stepsize=eps))
     cfg.verbose && println(_console(), "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
-        nscale >= 0 ? string(", units' functions in ", nscale, " (scale form) and ",
-            nmatrix, " (matrix form)") : "",
+        ntaken >= 0 ? string(", units' functions in ", ntaken, " units") : "",
         isfinite(scale_sd) ? string(", units' scale moving with sd ",
             round(scale_sd; sigdigits=2)) : "",
         "; random effects' spread since the last refit ",
@@ -3525,6 +3580,10 @@ the last window's and the check window's draws better than the summaries
 fits poorly; the record lists each refit (`relearned`) and the draws a chain
 dropped (`relearn_dropped`). All three false are the map before 2026-12-08,
 the oracle.
+
+`cell_coupling` (with `cross`) couples each member to theta through the model
+cells its effects reach (sample_map_cells.jl); false is the map's straight
+line in theta alone, the oracle.
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -3542,7 +3601,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     resume::Union{Nothing,CTSEMMapStart}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
-    keep_learning::Bool=true)
+    keep_learning::Bool=true, cell_coupling::Bool=true)
     _laplace_refuse_ti(laplace, "The map sampler")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -3575,12 +3634,12 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         end
         _jmap_build(sampler, theta0,
             _conditional_population_covariance(sampler, th0, Ls0, nothing); cross=cross,
-            placed=placed)
+            placed=placed, cells=cell_coupling)
     else
         H = Matrix{Float64}(hessian)[1:npar, 1:npar]
         _jmap_build(sampler, theta0,
             _prior_bounded_covariance(Symmetric(-(H .+ transpose(H)) ./ 2), prec); cross=cross,
-            placed=placed)
+            placed=placed, cells=cell_coupling)
     end
     m, extra = built
     counter = Threads.Atomic{Int}(0)
@@ -3746,9 +3805,10 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
                 starts = _jmap_carry_all(m, mfn, starts)
                 m = mfn
             end
-            verbose && println(_console(), "  the units' functions: ", chose.scale, " of ",
-                chose.units, " units in the scale form, ", chose.matrix,
-                " in the matrix form (log density a draw ",
+            verbose && println(_console(), "  the units' functions: ", chose.taken, " of ",
+                chose.units, " units take them (", fitinfo.combinations,
+                " combinations of theta's features, curvatures varying in ",
+                round(fitinfo.q_mean; digits=1), " directions on average; log density a draw ",
                 round(chose.score_chosen - chose.score_today; sigdigits=3),
                 " above today's summaries over ", chose.draws, " draws)")
         end
@@ -3895,11 +3955,13 @@ entry. Both near zero say the change of variables is exact; for tests. `tri`
 puts a random triangular map on theta. `reflect` is the joint density's
 change, relative, when every loading column and its units' coordinates are
 negated (`_jmap_reflect!`): zero, or NaN without a reduced-rank level.
+`cells` builds the members' coupling through their cells, as sampling does
+(`cells` in the result counts the members it couples).
 """
 function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     hessian::Union{Nothing,AbstractMatrix}=nothing, cross::Bool=true, seed::Integer=1,
     nu::Integer=6, h::Real=1e-5, tri::Bool=false, placed::Bool=false, scale::Bool=false,
-    fns::Bool=false)
+    fns::Bool=false, cells::Bool=true)
     sampler = ctsem_sampler(laplace, length(values))
     npar = sampler.npar
     theta0 = collect(Float64, values)[1:npar]
@@ -3910,7 +3972,7 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
         H = Matrix{Float64}(hessian)[1:npar, 1:npar]
         _prior_bounded_covariance(Symmetric(-(H .+ transpose(H)) ./ 2), prec)
     end
-    m, _ = _jmap_build(sampler, theta0, cov; cross=cross, placed=placed)
+    m, _ = _jmap_build(sampler, theta0, cov; cross=cross, placed=placed, cells=cells)
     D = sampler.ndim
     rng = Random.Xoshiro(UInt64(seed))
     if tri
@@ -3948,6 +4010,7 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
     zt, e = _jmap_scaled(m, theta, xt)
     _, logjac, _ = _jmap_effects(mt, theta, zt)
     m.scale === nothing || (logjac += sum(sampler.udims; init=0) * e / 2)
+    ncells = m.cells === nothing ? 0 : count(!isnothing, m.cells)
     expected = sum(log, diag(m.Ct)) + ltheta + logjac
     numeric = logabsdet(J)[1]
     th0, x0 = _jmap_point(m, xt)
@@ -3961,7 +4024,7 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
     end
     return (gradient=gerr / max(maximum(abs, g[idx]), 1e-300),
         jacobian=abs(numeric - expected) / max(abs(expected), 1.0), ndim=D,
-        coordinates=D - npar, reflect=reflect)
+        coordinates=D - npar, reflect=reflect, cells=ncells)
 end
 
 export ctsem_sample_map_check

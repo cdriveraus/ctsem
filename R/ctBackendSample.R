@@ -754,6 +754,10 @@
   # all three FALSE is the map without them, the oracle. Read by
   # `.ctBackendSampleControl()`.
   "unitScale", "unitFunctions", "keepLearning",
+  # Each member coupled to the parameters through the model cells its effects
+  # reach, not by a straight line in the parameters alone (`cell_coupling`,
+  # sample_map_cells.jl): TRUE by default, FALSE the oracle.
+  "cellCoupling",
   "callback")
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
@@ -1017,8 +1021,8 @@
   .ctJuliaOr(placement, "saem")
 }
 
-# One of the map sampler's learnt corrections (`unitScale`, `unitFunctions`,
-# `keepLearning`): TRUE unless the control says FALSE.
+# One of the map sampler's corrections (`unitScale`, `unitFunctions`,
+# `keepLearning`, `cellCoupling`): TRUE unless the control says FALSE.
 #' @keywords internal
 #' @noRd
 .ctMapSwitch <- function(control, name) {
@@ -1124,7 +1128,8 @@
     placed = isTRUE(control$placeUnits),
     unit_scale = .ctMapSwitch(control, "unitScale"),
     unit_functions = .ctMapSwitch(control, "unitFunctions"),
-    keep_learning = .ctMapSwitch(control, "keepLearning"))
+    keep_learning = .ctMapSwitch(control, "keepLearning"),
+    cell_coupling = .ctMapSwitch(control, "cellCoupling"))
 
   # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
   # parameters' metric at the conditional curvature it was placed with, so
@@ -1572,7 +1577,7 @@
       "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
       "sampler = 'map'.", call. = FALSE)
   }
-  switches <- c("unitScale", "unitFunctions", "keepLearning")
+  switches <- c("unitScale", "unitFunctions", "keepLearning", "cellCoupling")
   switches <- switches[switches %in% names(control)]
   if (length(switches) && !mapped) {
     stop("control$", paste(switches, collapse = " and control$"), " set",
@@ -1687,6 +1692,7 @@
     if (mapped && !settings$unit_scale) arguments$unit_scale <- FALSE
     if (mapped && !settings$unit_functions) arguments$unit_functions <- FALSE
     if (mapped && !settings$keep_learning) arguments$keep_learning <- FALSE
+    if (mapped && !settings$cell_coupling) arguments$cell_coupling <- FALSE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the

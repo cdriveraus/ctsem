@@ -498,17 +498,21 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_length(kept$link, 3L)
   expect_true(all(names(kept$link) %in% colnames(r$map$estimate$rawposterior)))
   expect_true(all(abs(kept$link) <= 1))
-  # Each unit takes whichever of its summaries and the two forms of learnt
-  # functions scores highest on the draws (`_jmap_choose_unitfns`), so the
-  # chosen forms score at least as well as any one form for every unit: the
-  # rule, not which forms this run's units took.
+  # Each unit takes whichever of its summaries and its learnt functions
+  # scores higher on the draws (`_jmap_choose_unitfns`), so the choice scores
+  # at least as well as either for every unit: the rule, not which units this
+  # run's took. The functions read a few combinations of theta's features,
+  # chosen on held-out solves, and predict those solves at least as well as
+  # their mean does.
   m <- r$map$sample$map
   fn <- m$functions
   expect_false(is.null(fn$score_chosen))
   expect_gt(fn$units, 0)
-  expect_lte(fn$scale + fn$matrix, fn$units)
-  best <- max(fn$score_today, fn$score_scale, fn$score_matrix)
+  expect_lte(fn$taken, fn$units)
+  best <- max(fn$score_today, fn$score_functions)
   expect_gte(fn$score_chosen, best - 1e-9 * abs(best))
+  expect_lte(fn$combinations, fn$features)
+  expect_lte(fn$heldout, 1)
   # The map is refitted from every kept draw so far at 160, 320, 640, ...
   # draws a chain, and a leading stretch drawn under a map that fits poorly
   # (the units' spread at 3 or more) is dropped as warm-up: the rule, not
@@ -711,6 +715,83 @@ test_that("the map couples each member to what its subject reads, its own TI val
     "  maximum(abs, C._jmap_inverse(m, theta, u) .- xt)",
     "end", sep = "\n"))
   expect_lt(as.numeric(roundtrip(obj, ctsem:::.ctJuliaNumericVector(x))), 1e-8)
+})
+
+# A member is coupled to theta through the cells its effects reach
+# (sample_map_cells.jl). A study's shift on a person's drift written as a
+# spread times one value a study is a product of two parameters inside the
+# drift's transform, which the members' straight lines in each raw parameter
+# follow only near the map's reference. The coupling keeps the change of
+# variables exact, and reads each cell's move through its inverse along the
+# effects: for `-log1p_exp(a)` that is `-logistic(a_ref) (a - a_ref)`, which
+# the tabulated inverse matches where the cell's own move does not.
+test_that("the map follows a product of parameters inside a cell", {
+  skip_without_julia()
+  set.seed(11)
+  dat <- do.call(rbind, lapply(1:8, function(id) {
+    d <- data.frame(id = id, time = cumsum(rexp(8, 1)), Y1 = cumsum(rnorm(8, 0, .4)))
+    d$st1 <- as.numeric(id <= 4)
+    d$st2 <- 1 - d$st1
+    d
+  }))
+  model <- suppressWarnings(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
+    manifestNames = "Y1", latentNames = "e1", LAMBDA = diag(1),
+    DRIFT = matrix("-log1p_exp(dr + sdst * (st1 * z1 + st2 * z2))", 1, 1),
+    DIFFUSION = matrix("df|log1p_exp(param)", 1, 1), CINT = matrix(0, 1, 1),
+    T0MEANS = matrix(0, 1, 1), MANIFESTMEANS = matrix("mm", 1, 1),
+    MANIFESTVAR = matrix("mv", 1, 1), TIpredNames = c("st1", "st2"),
+    tipredDefault = FALSE, silent = TRUE,
+    PARS = matrix(c("dr|param|TRUE", "sdst|log1p_exp(param)|FALSE", "z1|param|FALSE",
+      "z2|param|FALSE"), ncol = 1)))
+  spec <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
+    intoverpop = "laplace", fit = FALSE, cores = 2)))
+  obj <- ctsem:::.ctJuliaObjective(spec)
+  module <- ctsem:::.ctJuliaModule(spec$project)
+  npar <- ctsem:::.ctBackendNpar(spec)
+  set.seed(3)
+  x <- ctsem:::.ctJuliaNumericVector(rnorm(npar, 0, .3))
+  for (extra in c(FALSE, TRUE)) {
+    check <- ctsem:::.ctJuliaGet(module$ctsem_sample_map_check(obj, x, nu = 12L,
+      cells = TRUE, tri = extra, scale = extra, fns = extra))
+    expect_equal(as.integer(check$cells), 8L)
+    expect_lt(check$gradient, 1e-6)
+    expect_lt(check$jacobian, 1e-8)
+  }
+  prod <- which(ctsem:::.ctBackendRawParameterNames(list(model_spec = spec), npar) %in%
+    c("sdst", "z1", "z2"))
+  expect_length(prod, 3L)
+  inverse <- ctsem:::.ctJuliaEval(paste(
+    "(o, x, step, prod) -> begin",
+    "  C = ContinuousTimeSEM",
+    "  npar = length(x)",
+    "  s = C.ctsem_sampler(o, npar)",
+    "  x = collect(Float64, x)",
+    "  m = C._jmap_build(s, x, Matrix{Float64}(C.I, npar, npar); cross = true,",
+    "    cells = true)[1]",
+    "  theta = copy(x); theta[Int.(prod)] .+= step",
+    "  lap = s.laplace",
+    "  th = C._laplace_extend(lap, theta)",
+    "  w = C._JMapCellWork(lap, length(th))",
+    "  err = 0.0; line = 0.0",
+    "  for c in m.cells",
+    "    c === nothing && continue",
+    "    y = zeros(length(c.cells))",
+    "    C._jmap_cells_eval!(y, w, lap, c, C._jmap_cells_theta!(zeros(length(th)), c, th))",
+    "    for k in eachindex(y)",
+    "      aref = log(expm1(-c.gref[k]))",
+    "      want = -(log(expm1(-y[k])) - aref) / (1 + exp(-aref))",
+    "      err = max(err, abs(first(C._jmap_cell_inverse(c, k, y[k])) - want))",
+    "      line = max(line, abs(y[k] - c.gref[k] - want))",
+    "    end",
+    "  end",
+    "  [err, line]",
+    "end", sep = "\n"))
+  for (step in c(.5, 2)) {
+    r <- inverse(obj, x, step, ctsem:::.ctJuliaNumericVector(prod))
+    if (!is.numeric(r)) r <- ctsem:::.ctJuliaGet(r)
+    expect_lt(r[1], 1e-4)
+    expect_gt(r[2], 100 * r[1])
+  }
 })
 
 # A nested unit's conditional precision in the learnt map is built and factored
