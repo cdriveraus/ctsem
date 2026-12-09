@@ -1012,7 +1012,8 @@ share of their own, held and updated alike. The curvature is formed afresh (`_vf
 decrement is above `refresh`, a step had to be cut below a quarter, or
 `quasi` steps did not converge."""
 function _vf_solve_held(V, U::Int, ctx::_VCtx, lam0::Vector{Float64},
-    shares0::Vector{Matrix{Float64}}; fallback::Union{Nothing,Vector{Float64}}=nothing)
+    shares0::Vector{Matrix{Float64}}; fallback::Union{Nothing,Vector{Float64}}=nothing,
+    alternative=nothing)
     lay = V.layouts[U]
     lam = copy(lam0)
     shares = [copy(S) for S in shares0]
@@ -1039,7 +1040,7 @@ function _vf_solve_held(V, U::Int, ctx::_VCtx, lam0::Vector{Float64},
             dec = dot(e.g, D)
             if dec / 2 < V.tol && !shifted
                 return (lam=lam, e=e, converged=true, gpasses=gp, hpasses=0, shares=shares,
-                    formed=false, iterations=0, capped=false, held=it, why=0)
+                    formed=false, iterations=0, capped=false, held=it, why=0, laplace=false)
             end
             (it == 0 && dec / 2 > V.refresh) && (why = 1; break)
             it >= V.quasi && (why = 2; break)
@@ -1069,10 +1070,29 @@ function _vf_solve_held(V, U::Int, ctx::_VCtx, lam0::Vector{Float64},
             lam, e = lam1, e1
         end
     end
+    # A start too far from the maximum for the held curvature (`refresh`), or
+    # one that cannot be evaluated, gives way to `alternative` (the unit's
+    # Laplace approximation at the point, `_vf_unit!`) where its bound is the
+    # higher. The exact solve that follows costs a curvature at every node a
+    # step, and the alternative about a thirtieth of one: on the
+    # dance-of-leadership model 0.25 raw units from the accepted
+    # approximations every dyad's held start gave way and took 8.6 exact
+    # steps on average, from the Laplace approximation at the estimate 3.9.
+    swapped = false
+    if alternative !== nothing && (why == 1 || !isfinite(e.B))
+        alt = alternative()
+        if alt !== nothing
+            gp += alt.gpasses
+            if !isfinite(e.B) || alt.B > e.B
+                lam = alt.lam
+                swapped = true
+            end
+        end
+    end
     r = _vf_solve(V, U, ctx, lam)
     return (lam=r.lam, e=r.e, converged=r.converged, gpasses=r.gpasses + gp,
         hpasses=r.hpasses, shares=r.shares, formed=true, iterations=r.iterations,
-        capped=r.capped, held=it, why=why)
+        capped=r.capped, held=it, why=why, laplace=swapped)
 end
 
 """Why a unit's solve formed its curvature, as counted in `fallbacks`
@@ -1118,9 +1138,10 @@ mutable struct CTSEMVariational{L} <: CTSEMOptimisable
     exact_capped::Int
     # Held steps, and why a unit's solve formed its curvature (`_VF_GAVE_WAY`).
     held_steps::Int
-    # Solves that did not converge from the unit's approximation and were
-    # solved again from its Laplace approximation (`_vf_unit!`).
-    restarts::Int
+    # Solves of a unit with an approximation of its own that started from
+    # its Laplace approximation at the point: far from the approximation, or
+    # not converging from it (`_vf_unit!`).
+    laplace_starts::Int
     fallbacks::Vector{Int}
     lbfgs::Union{Nothing,CTSEMLBFGSMemory}
     # Units whose family is chosen by need (`family = "auto"`, one block of two
@@ -1367,7 +1388,7 @@ function _vf_laplace_start(V, U::Int, ctx::_VCtx)
         h > 0 && _vf_halve_scale!(lam, lay)
         e = _vf_unit_terms(V, U, ctx, lam, false)
         gp += e.gpasses
-        isfinite(e.B) && return (lam=lam, gpasses=gp)
+        isfinite(e.B) && return (lam=lam, gpasses=gp, B=e.B)
     end
     return nothing
 end
@@ -1377,7 +1398,9 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
     its::Vector{Int}, caps::Vector{Bool}, held::Vector{Int}, why::Vector{Int},
     convs::Vector{Bool}, rest::Vector{Bool})
     started = false
-    r = if isempty(V.shares[U])
+    first = isempty(V.shares[U])
+    alternative = _VF_LAPLACE_START[] ? (() -> _vf_laplace_start(V, U, ctx)) : nothing
+    r = if first
         # A unit with no approximation yet (all zeros, the prior) starts from
         # its Laplace approximation; one handed an approximation starts there.
         lam0 = V.lam[U]
@@ -1389,7 +1412,7 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
         s = _vf_solve(V, U, ctx, lam0)
         (lam=s.lam, e=s.e, gpasses=s.gpasses + gp0, hpasses=s.hpasses, shares=s.shares,
             formed=true, iterations=s.iterations, capped=s.capped, held=0,
-            why=length(_VF_GAVE_WAY), converged=s.converged)
+            why=length(_VF_GAVE_WAY), converged=s.converged, laplace=started)
     elseif V.dlam !== nothing && _VF_PREDICT[] && length(V.theta_acc) == size(V.dlam[U], 2)
         # The accepted approximation moved by its derivative from the last
         # Hessian: near where that was formed, off the solved one by the
@@ -1399,17 +1422,21 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
         # the fallback where the start cannot be evaluated.
         n = length(V.theta_acc)
         start = V.lam[U] .+ V.dlam[U] * (view(ctx.theta, 1:n) .- V.theta_acc)
-        _vf_solve_held(V, U, ctx, start, V.shares[U]; fallback=V.lam[U])
+        _vf_solve_held(V, U, ctx, start, V.shares[U]; fallback=V.lam[U],
+            alternative=alternative)
     else
-        _vf_solve_held(V, U, ctx, V.lam[U], V.shares[U])
+        _vf_solve_held(V, U, ctx, V.lam[U], V.shares[U]; alternative=alternative)
     end
-    # A solve that did not converge from the unit's approximation, at a point
-    # far from where that was fitted, is solved again from the unit's Laplace
-    # approximation here, and takes that where it converges. Where the first
-    # converges the unit keeps following its own maximum. On the sign fixture
-    # of test-julia-variational.R, at an estimate with a loading's sd of 0.03,
-    # a mean 0.25 away put each person's approximation 8 sds from its maximum
-    # and every solve stopped at `maxit`.
+    # A unit with an approximation of its own that solved from its Laplace
+    # approximation at the point (`_vf_solve_held`'s alternative).
+    first || (rest[U] = r.laplace)
+    started |= r.laplace
+    # A solve that did not converge from the unit's approximation is solved
+    # again from the unit's Laplace approximation here, and takes that where
+    # it converges. Where the first converges the unit keeps following its own
+    # maximum. On the sign fixture of test-julia-variational.R, at an estimate
+    # with a loading's sd of 0.03, a mean 0.25 away put each person's
+    # approximation 8 sds from its maximum and every solve stopped at `maxit`.
     if !r.converged && _VF_LAPLACE_START[] && !started
         st = _vf_laplace_start(V, U, ctx)
         if st !== nothing
@@ -1419,7 +1446,7 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
                 r = (lam=s.lam, e=s.e, gpasses=r.gpasses + st.gpasses + s.gpasses,
                     hpasses=r.hpasses + s.hpasses, shares=s.shares, formed=true,
                     iterations=r.iterations + s.iterations, capped=r.capped,
-                    held=r.held, why=r.why, converged=true)
+                    held=r.held, why=r.why, converged=true, laplace=true)
             end
         end
     end
@@ -1524,7 +1551,7 @@ function _vf_evaluate(V::CTSEMVariational, values::AbstractVector, gradient::Boo
         return _vf_unit!(V, ctx, U, unit, GE, gps, hps, formed, its, caps, held, why,
             convs, rest)
     end
-    V.restarts += count(rest)
+    V.laplace_starts += count(rest)
     V.converged[us] .= convs[us]
     V.gradient_passes += sum(gps)
     V.curvature_passes += sum(hps)
@@ -1602,7 +1629,7 @@ function ctsem_variational_info(V::CTSEMVariational)
     return (evaluations=V.evaluations, gradient_passes=V.gradient_passes,
         curvature_passes=V.curvature_passes, curvature_formed=V.curvature_formed,
         exact_iterations=V.exact_iterations, exact_capped=V.exact_capped,
-        held_steps=V.held_steps, restarts=V.restarts,
+        held_steps=V.held_steps, laplace_starts=V.laplace_starts,
         unconverged=findall(!, V.converged),
         fallbacks=copy(V.fallbacks), fallback_reasons=collect(String, _VF_GAVE_WAY),
         units=length(lay), dims=[l.d for l in lay], parameters=[l.p for l in lay],
@@ -1721,7 +1748,7 @@ function ctsem_variational_reset!(V::CTSEMVariational)
     V.theta_acc = Float64[]
     V.theta_trial = Float64[]
     V.evaluations = V.gradient_passes = V.curvature_passes = V.curvature_formed = 0
-    V.exact_iterations = V.exact_capped = V.held_steps = V.restarts = 0
+    V.exact_iterations = V.exact_capped = V.held_steps = V.laplace_starts = 0
     fill!(V.fallbacks, 0)
     return nothing
 end

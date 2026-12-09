@@ -394,11 +394,11 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         end
     end
 
-    @testset "a unit far from its approximation is solved again from Laplace's" begin
+    @testset "a unit far from its approximation starts from Laplace's" begin
         # Each unit's approximation moved 40 prior sds off: Newton's steps,
         # capped at 5, cannot reach the maximum in `maxit` from there, and
-        # from the Laplace approximation at the point they do, to the bound a
-        # first evaluation reaches.
+        # from the Laplace approximation at the point, whose bound is the
+        # higher, they do, to the bound a first evaluation reaches.
         laplace, values = _fresh_nonlinear()
         ref = _VF.ctsem_variational_evaluate(ctsem_variational(laplace; tol=1e-12),
             values; gradient=true)
@@ -416,12 +416,12 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
                 r = _VF.ctsem_variational_evaluate(V, values; gradient=true)
                 if on
                     @test r.converged
-                    @test _VF.ctsem_variational_info(V).restarts >= 1
+                    @test _VF.ctsem_variational_info(V).laplace_starts == length(V.layouts)
                     @test r.value ≈ ref.value atol = 1e-6
                     @test r.gradient ≈ ref.gradient atol = 1e-4
                 else
                     @test !r.converged
-                    @test _VF.ctsem_variational_info(V).restarts == 0
+                    @test _VF.ctsem_variational_info(V).laplace_starts == 0
                 end
             finally
                 _VF.ctsem_set_variational_laplace_start!(previous)

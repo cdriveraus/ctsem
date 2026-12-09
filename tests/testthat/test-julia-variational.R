@@ -476,9 +476,9 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   # Outside a run an evaluation keeps nothing, so a line through the estimate
   # reads the same whichever way it is walked, and without a jump. The
   # loadings' spread is small at the estimate, so a step of a standard error
-  # in their mean moves every person's maximum several of its sds, past what
-  # Newton reaches from the fit's approximations: those units are solved
-  # again from their Laplace approximations.
+  # in their mean moves every person's maximum several of its sds, and a
+  # person far from its approximation starts from its Laplace approximation
+  # at the point.
   grid <- e$raw[1] + seq(-2, 2, by = 0.25) * e$se[1]
   out <- vapply(grid, function(a) value(c(a, e$raw[2])), numeric(1))
   back <- rev(vapply(rev(grid), function(a) value(c(a, e$raw[2])), numeric(1)))
