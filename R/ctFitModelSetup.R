@@ -786,6 +786,12 @@
   ctm$pars <- rbind(ctm$pars,jl2)
 
   ctm$pars <- ctModelStatesAndPARS(ctm$pars,statenames = ctm$latentNames,tdprednames=ctm$TDpredNames,tiprednames=ctm$TIpredNames) #replace any new state and par refs with square bracket refs
+  # The julia filter integrates a row over the states its measurement
+  # variance reads (`_ekf_mixture_update!`); the stan program evaluates the
+  # variance at the predicted state, as version 3 did.
+  if(!backend %in% 'julia' && .ctManifestVarReadsState(ctm$pars)) message(
+    'MANIFESTVAR depends on the latent state. The stan backend evaluates it at ',
+    'the predicted state. Use backend = "julia" to integrate over the state.')
 
   # The transform text as the model states it, keyed by cell, kept before
   # `ctModelTransformsToNum` replaces it with four numbers recovered from it by
@@ -1162,4 +1168,16 @@
   if(!nlcontrol$transition %in% c('exponential', 'euler')) stop("nlcontrol$transition must be 'exponential' or 'euler'")
   if(nlcontrol$transition == 'euler' && !backend %in% 'julia') stop("nlcontrol$transition = 'euler' requires backend = 'julia'")
   nlcontrol
+}
+
+# Whether a MANIFESTVAR cell reads a latent state, directly or through a PARS
+# cell that does, once setup has written states as `state[k]` and PARS
+# references as `PARS[r,c]`.
+.ctManifestVarReadsState <- function(pars) {
+  param <- ifelse(is.na(pars$param), '', as.character(pars$param))
+  reads <- grepl('state[', param, fixed = TRUE)
+  ref <- paste0('PARS[', pars$row, ',', pars$col, ']')[pars$matrix %in% 'PARS' & reads]
+  mv <- pars$matrix %in% 'MANIFESTVAR'
+  any(reads[mv]) || any(vapply(ref, function(r) any(grepl(r, param[mv], fixed = TRUE)),
+    logical(1)))
 }

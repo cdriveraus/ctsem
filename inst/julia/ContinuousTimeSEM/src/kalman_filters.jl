@@ -396,7 +396,7 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
     # A row whose items have a non-mean cell reading a state is integrated
     # over those states (mixture_update.jl).
     generate === nothing && context !== nothing && _ekf_mixture_row(ws, observed) &&
-        return _ekf_mixture_update!(ws, pars, data, obs_col, observed, log2π_const,
+        return _ekf_mixture_rows!(ws, pars, data, obs_col, observed, log2π_const,
             trace, context, steps)
     return _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
         generate, context, steps, learn)

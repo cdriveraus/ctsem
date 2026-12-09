@@ -691,7 +691,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         _ctsem_moment_classes(sp, predict_param_indices, moment_avg, n) :
         CTSEMMomentClass[]
     npoints, ncols, ndvals = _ctsem_moment_sizes(moment_classes)
-    mixS, mixitems = _ctsem_mixture_states(sp, update_param_indices, n, m)
+    mixS, mixitems, mixgroups, mixmembers = _ctsem_mixture_states(sp, update_param_indices, n, m)
     nm = moment ? n : 0
 
     return ContinuousEKFWorkspace(
@@ -763,7 +763,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zero(state),
         zero(state),
         zeros(T, nmid, nmid),
-        CTSEMMixture{T}(mixS, mixitems, n),
+        CTSEMMixture{T}(mixS, mixitems, n, mixgroups, mixmembers),
     )
 end
 

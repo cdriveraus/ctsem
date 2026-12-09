@@ -697,6 +697,12 @@ function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Ve
     p = size(trace.ylin, 3)
     J = zeros(Float64, D)
     @inbounds for a in 1:p
+        mix = k == _CTSEM_KALMAN_PRIOR ? get(trace.mixlinear, (r, a), nothing) : nothing
+        if mix !== nothing
+            _laplace_sequential_mixture_item!(out, k, row, traces, W, r, a, p, Sigma, D,
+                centre, J)
+            continue
+        end
         mean = ForwardDiff.value(trace.ylin[k, r, a])
         isnan(mean) && continue
         for b in 1:D
@@ -722,6 +728,49 @@ function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Ve
         out.y[k, row, a] = value
         out.ycov[k, row, a, a] = variance
     end
+    return nothing
+end
+
+"""
+A mixture row's non-Gaussian item (`CTSEMMixtureLinear`): each component's
+predictor mapped as `_laplace_sequential_response!` maps the row's, with the
+effects' uncertainty added on it, and the components' response moments mixed
+by their weights, the variance with the spread of their means.
+"""
+function _laplace_sequential_mixture_item!(out, k::Integer, row::Integer, traces::Vector,
+    W::Integer, r::Integer, a::Integer, p::Integer, Sigma::AbstractMatrix, D::Integer,
+    centre, J::Vector{Float64})
+    trace = traces[1]
+    mix = trace.mixlinear[(r, a)]
+    total = 0.0
+    second = 0.0
+    for q in eachindex(mix.w)
+        mean = ForwardDiff.value(mix.lin[q])
+        isnan(mean) && continue
+        for b in 1:D
+            pass, lane = _laplace_sequential_lane(b, W)
+            J[b] = ForwardDiff.partials(traces[pass].mixlinear[(r, a)].lin[q])[lane]
+        end
+        if centre !== nothing
+            for b in 1:D
+                mean += J[b] * centre[b]
+            end
+        end
+        v = ForwardDiff.value(mix.var[q])
+        for b in 1:D, c in 1:D
+            s = Sigma[c, b]
+            iszero(s) || (v += J[c] * s * J[b])
+        end
+        value, variance = _response_moments(mean, v, trace.ykind[a], mix.extras[q])
+        total += mix.w[q] * value
+        second += mix.w[q] * (variance + value^2)
+    end
+    for bb in 1:p
+        out.ycov[k, row, a, bb] = 0.0
+        out.ycov[k, row, bb, a] = 0.0
+    end
+    out.y[k, row, a] = total
+    out.ycov[k, row, a, a] = second - total^2
     return nothing
 end
 

@@ -51,6 +51,20 @@ const _CTSEM_KALMAN_UPD = 2
 const _CTSEM_KALMAN_SMOOTH = 3
 
 """
+A mixture row's non-Gaussian item before the response map, one entry a
+component (`CTSEMMixtureReport`): the components' weights, summing to one, and
+each one's linear predictor, its variance and its extras. The sequential
+predictive maps each with the effects' uncertainty added and mixes them
+(`_laplace_sequential_response!`).
+"""
+struct CTSEMMixtureLinear{T}
+    w::Vector{Float64}
+    lin::Vector{T}
+    var::Vector{T}
+    extras::Vector{Vector{Float64}}
+end
+
+"""
     CTSEMKalmanTrace(nlatent, nmanifest, nrows, nsubjects, nall)
 
 Sink for per-row Kalman output, indexed by *global* data row so that one
@@ -114,6 +128,9 @@ mutable struct CTSEMKalmanTrace{T}
     # mixture row's bounds are weighted by (`CTSEMMixtureReport`); sized with
     # the bounds.
     pitlogz::Matrix{Float64}
+    # A mixture row's items before the response map, by (row, item), for the
+    # prior pass when `linearwanted` (`CTSEMMixtureLinear`).
+    mixlinear::Dict{Tuple{Int,Int},CTSEMMixtureLinear{T}}
 end
 
 function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
@@ -130,7 +147,8 @@ function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
         false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest),
         fill(NaN, nrows, nmanifest),
         false, zeros(T, 0, 0, 0), zeros(T, 0, 0, 0),
-        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest), zeros(0, 0))
+        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest), zeros(0, 0),
+        Dict{Tuple{Int,Int},CTSEMMixtureLinear{T}}())
 end
 
 """Have `trace` keep each non-Gaussian observation's linear predictor, its
@@ -473,6 +491,7 @@ end
 
 function _record_row_prior!(trace::CTSEMKalmanTrace, ws, pars, row::Int)
     r = trace.offset + row
+    isempty(trace.mixlinear) || _mixlinear_clear!(trace, r)
     _kalman_store!(trace, _CTSEM_KALMAN_PRIOR, r, ws, pars, ws.state, ws.P_predict.data)
     trace.subject[r] = trace.current_subject
     return nothing
@@ -554,6 +573,24 @@ function _trace_linear_save(trace::CTSEMKalmanTrace, r::Int)
         trace.yextras[k, r, :])
 end
 _trace_linear_restore!(::CTSEMKalmanTrace, ::Int, ::Nothing) = nothing
+_trace_lin_wanted(trace::CTSEMKalmanTrace) = trace.linearwanted
+_trace_lin_wanted(::Any) = false
+_trace_prior_lin(trace::CTSEMKalmanTrace, r::Int) =
+    (view(trace.ylin, _CTSEM_KALMAN_PRIOR, r, :), view(trace.ylinvar, _CTSEM_KALMAN_PRIOR, r, :),
+        view(trace.yextras, _CTSEM_KALMAN_PRIOR, r, :))
+function _mixlinear_clear!(trace::CTSEMKalmanTrace, r::Int)
+    for i in 1:trace.nmanifest
+        delete!(trace.mixlinear, (r, i))
+    end
+    return nothing
+end
+_mixlinear_set!(::Any, args...) = nothing
+function _mixlinear_set!(trace::CTSEMKalmanTrace{T}, r::Int, i::Int, w, lin, var,
+    extras) where {T}
+    trace.mixlinear[(r, i)] = CTSEMMixtureLinear{T}(collect(Float64, w), collect(T, lin),
+        collect(T, var), collect(Vector{Float64}, extras))
+    return nothing
+end
 function _trace_linear_restore!(trace::CTSEMKalmanTrace, r::Int, saved)
     k = _CTSEM_KALMAN_PRIOR
     trace.ylin[k, r, :] .= saved[1]

@@ -24,7 +24,9 @@
   invisible(.ctJuliaEval(paste0(
     'ContinuousTimeSEM.eval(:(_mixture_test_value(o, x) = ctsem_adjoint_gradient(o, x).value)); ',
     'ContinuousTimeSEM.eval(:(_mixture_test_grad(o, x) = collect(ctsem_adjoint_gradient(o, x).gradient))); ',
-    'ContinuousTimeSEM.eval(:(_mixture_test_forward(o, x) = ForwardDiff.gradient(o, x)))')))
+    'ContinuousTimeSEM.eval(:(_mixture_test_forward(o, x) = ForwardDiff.gradient(o, x))); ',
+    'ContinuousTimeSEM.eval(:(_mixture_test_parts(o) = ',
+    'length(_init_continuous_ekf_workspace(Float64, o.params).mix.parts)))')))
 }
 
 # The objective's value, adjoint gradient, forward-mode gradient, hand-coded
@@ -157,6 +159,62 @@ test_that("two states read by WIENER take the product rule, adjoint exact", {
   expect_true(all(abs(g[names(x) %in% c('lbdiff', 'ltdiff')]) > 0))
 })
 
+test_that("items whose states never covary integrate apart, as one integral", {
+  skip_on_cran()
+  skip_without_julia()
+  # Two processes, each measured by an item whose sd is its own volatility
+  # state, and a plain item on the first; with `coupled` their noises covary.
+  chdiag <- function(x) {
+    m <- matrix('0', length(x), length(x))
+    diag(m) <- x
+    m
+  }
+  model <- function(coupled) {
+    m <- suppressMessages(ctModel(type = 'ct', manifestNames = c('y1', 'y2', 'y3'),
+      latentNames = c('x1', 'x2', 'v1', 'v2'),
+      LAMBDA = rbind(c(1, 0, 0, 0), c(0, 1, 0, 0), c('l3', 0, 0, 0)),
+      DRIFT = chdiag(c('xd', 'xd', 'vd', 'vd')),
+      DIFFUSION = if (coupled) matrix(c('xs', 0, 0, 0, 'xc', 'xs', 0, 0, 0, 0, 'vs', 0,
+        0, 0, 'vc', 'vs'), 4, byrow = TRUE) else chdiag(c('xs', 'xs', 'vs', 'vs')),
+      CINT = matrix(0, 4), T0MEANS = matrix(0, 4), T0VAR = diag(c(1, 1, 0.5, 0.5)),
+      MANIFESTMEANS = matrix(0, 3), MANIFESTVAR = chdiag(c('exp(v1)', 'exp(v2)', 'e3'))))
+    m$pars$transform[m$pars$param %in% c('xd', 'vd', 'xs', 'vs', 'xc', 'vc', 'l3', 'e3')] <-
+      'param'
+    m$pars$indvarying <- FALSE
+    m
+  }
+  set.seed(4)
+  d <- do.call(rbind, lapply(1:2, function(i) {
+    v <- cumsum(stats::rnorm(15, 0, 0.3))
+    data.frame(id = i, time = cumsum(c(0, stats::rexp(14))),
+      y1 = stats::rnorm(15, 0, exp(v)), y2 = stats::rnorm(15, 0, exp(0.8 * v)),
+      y3 = stats::rnorm(15))
+  }))
+  vals <- c(xd = -0.6, vd = -0.4, xs = 0.8, vs = 0.5, xc = 0.4, vc = 0.35, l3 = 0.7, e3 = 0.6)
+  .mixture_helpers()
+  on.exit(.ctJuliaEval('ContinuousTimeSEM.ctsem_set_mixture_groups!(true)'), add = TRUE)
+  joint <- function(spec, x, on) {
+    .ctJuliaEval(sprintf('ContinuousTimeSEM.ctsem_set_mixture_groups!(%s)', tolower(!on)))
+    obj <- .ctJuliaObjective(spec)
+    xj <- .ctJuliaNumericVector(unname(x))
+    k <- .ctJuliaGet(.ctJuliaCall('ContinuousTimeSEM.ctsem_kalman', obj, xj,
+      subject_matrices = FALSE, fields = c('y', 'ycov', 'etacov')))
+    list(value = as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_value', obj, xj)),
+      gradient = as.numeric(.ctJuliaCall('ContinuousTimeSEM._mixture_test_grad', obj, xj)),
+      y = k$y, ycov = k$ycov, etacov = k$etacov)
+  }
+  apart <- .mixture_spec(model(FALSE), d, 3)
+  x <- .mixture_at(apart, vals)
+  expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM._mixture_test_parts',
+    .ctJuliaObjective(apart))), 2L)
+  expect_equal(joint(apart, x, FALSE), joint(apart, x, TRUE), tolerance = 1e-12)
+  r <- .mixture_derivatives(apart, x)
+  expect_equal(r$hessian, r$differences, tolerance = 1e-6)
+  coupled <- .mixture_spec(model(TRUE), d, 3)
+  expect_identical(as.integer(.ctJuliaCall('ContinuousTimeSEM._mixture_test_parts',
+    .ctJuliaObjective(coupled))), 1L)
+})
+
 test_that("the Laplace gradient through mixture rows matches differences", {
   skip_on_cran()
   skip_without_julia()
@@ -230,6 +288,64 @@ test_that("the Kalman report of a mixture row is the mixture's", {
   ref <- t(vapply(seq_len(nrow(db)), function(r)
     f[, (r - 1) * length(z) + seq_along(z)] %*% wz, numeric(3)))
   expect_lt(max(abs(cbind(kb$pitlower[, 1], kb$pitupper[, 1], kb$pittime[, 1]) - ref)), 1e-9)
+})
+
+test_that("stan says it evaluates a MANIFESTVAR that reads the state at the prediction", {
+  skip_on_cran()
+  msgs <- function(m) {
+    out <- character()
+    withCallingHandlers(suppressWarnings(ctFit(.mixture_noise_data(), m, backend = 'stan',
+      fit = FALSE)), message = function(e) {
+        out <<- c(out, conditionMessage(e))
+        invokeRestart('muffleMessage')
+      })
+    any(grepl('MANIFESTVAR depends on the latent state', out))
+  }
+  expect_true(msgs(.mixture_noise_model()))
+  expect_true(msgs(.mixture_noise_model('PARS[1,1]', matrix('exp(v)'))))
+  expect_false(msgs(.mixture_noise_model('mvar')))
+})
+
+test_that("the Laplace sequential predictions of a mixture row are the mixture's", {
+  skip_on_cran()
+  skip_without_julia()
+  # With the random effect's sd near zero, each row's prediction from the
+  # earlier rows is the filter's report for the model without it: over the
+  # nodes for a Gaussian item whose variance reads a state, and mixed over the
+  # components' predictors for a choice and response time item.
+  check <- function(m, d, values, random) {
+    m0 <- m
+    m$pars$indvarying <- m$pars$param %in% random
+    s <- .mixture_spec(m, d, 5)
+    s0 <- .mixture_spec(m0, d, 5)
+    x <- .mixture_at(s, values)
+    x[is.na(x)] <- -12
+    sq <- .ctBackendJuliaValue(.ctJuliaModule()$ctsem_laplace_sequential(
+      .ctJuliaObjective(s), .ctJuliaNumericVector(unname(x))))
+    k <- .ctJuliaGet(.ctJuliaCall('ContinuousTimeSEM.ctsem_kalman', .ctJuliaObjective(s0),
+      .ctJuliaNumericVector(unname(.mixture_at(s0, values))), subject_matrices = FALSE,
+      fields = c('y', 'ycov')))
+    expect_lt(max(abs(sq$y[1, , 1] - k$y[1, , 1])), 1e-9)
+    expect_lt(max(abs(sq$ycov[1, , 1, 1] - k$ycov[1, , 1, 1])), 1e-9)
+  }
+  check(.mixture_noise_model(), .mixture_noise_data(nsub = 4, nobs = 10),
+    .mixture_noise_values, 'mm')
+  mw <- suppressMessages(ctModel(type = 'ct', manifestNames = 'rt', latentNames = c('v', 'lb'),
+    manifesttype = 5, LAMBDA = matrix(c(1, 0), 1),
+    DRIFT = matrix(c('vdrift', 0, 0, 'lbdrift'), 2, byrow = TRUE),
+    DIFFUSION = matrix(c('vdiff', 0, 0, 'lbdiff'), 2, byrow = TRUE),
+    CINT = matrix(c('vint', 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
+    T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix(0),
+    MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 0.3, 0.5)))
+  mw$pars$transform[mw$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'vint')] <-
+    'param'
+  mw$pars$indvarying <- FALSE
+  set.seed(5)
+  dw <- do.call(rbind, lapply(1:4, function(i) data.frame(id = i,
+    time = cumsum(c(0, stats::rexp(9))),
+    rt = sample(c(-1, 1), 10, TRUE, prob = c(0.3, 0.7)) * stats::runif(10, 0.4, 1.4))))
+  check(mw, dw, c(vdrift = -0.4, lbdrift = -0.3, vdiff = 0.4, lbdiff = 0.3, vint = 0.3),
+    'vint')
 })
 
 test_that("a fit chooses its nodes with the substep levels and reports them", {

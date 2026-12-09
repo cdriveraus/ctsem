@@ -13,12 +13,256 @@ observed item has a non-mean cell that reads a state."""
     return false
 end
 
+# Whether a row's groups of items are integrated in turn (`_ekf_mixture_rows!`);
+# `ctsem_set_mixture_groups!`.
+const _CTSEM_MIXTURE_GROUPS = Ref(true)
+
 """
-    _ekf_mixture_update!(ws, pars, data, obs_col, observed, log2π_const, trace,
+    ctsem_set_mixture_groups!(on)
+
+Whether a mixture row takes its items in stages (`true`, the default:
+`_ekf_mixture_rows!`), each group of items whose states covary over its own
+states, or integrates every state any item reads together (`false`), at
+`nodes^states` components: the oracle, equal to roundoff. Read at every row.
+"""
+function ctsem_set_mixture_groups!(on::Bool)
+    _CTSEM_MIXTURE_GROUPS[] = on
+    return on
+end
+
+"""
+    _ekf_mixture_rows!(ws, pars, data, obs_col, observed, log2π_const, trace,
         context, steps)
 
-One row's mixture update. With `S` the states read by a non-mean cell of an
-observed item (`_ctsem_mixture_states`), `B` the factor columns over `S`
+A mixture row in stages. The observed items outside every group of
+`ws.mix.parts` -- no non-mean cell of theirs or of any item whose states
+covary with theirs reads a state -- take the ordinary update first; then each
+group with an observed item, a mixture over that group's states
+(`_ekf_mixture_update!`), from the moments the stage before left. The groups'
+states never covary, so the prior and every stage's posterior factor over
+them and the stages are the joint integral, at the sum of the groups'
+`nodes^states` where one mixture over every state costs their product. The
+log likelihood is the stages' sum. A reporting trace keeps the items'
+predicted moments from the row's prior (`_mixture_rows_report`).
+"""
+function _ekf_mixture_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
+    obs_col::Int, observed, log2π_const, trace, context, steps::Int)
+    mix = ws.mix
+    parts = mix.parts
+    (_CTSEM_MIXTURE_GROUPS[] && !isempty(parts)) ||
+        return _ekf_mixture_update!(ws, mix, pars, data, obs_col, observed, log2π_const,
+            trace, context, steps)
+    part = mix.part
+    obs = mix.obs
+    nplain = 0
+    for i in observed
+        @inbounds part[i] == 0 && (nplain += 1)
+    end
+    stages = 0
+    only = 0
+    for g in eachindex(parts)
+        for i in observed
+            @inbounds part[i] == g && (stages += 1; only = g; break)
+        end
+    end
+    nplain == 0 && stages == 1 &&
+        return _ekf_mixture_update!(ws, parts[only], pars, data, obs_col, observed,
+            log2π_const, trace, context, steps)
+
+    T = eltype(ws.state)
+    n = ws.state_dim
+    Pp = ws.P_predict.data
+    Prow = mix.Prow
+    @inbounds for j in 1:n
+        mix.m0[j] = ws.state[j]
+        for i in 1:n
+            Prow[i, j] = _ctsem_lower(Pp, i, j)
+        end
+    end
+    report = _mixture_rows_report(ws, parts, pars, context, trace, obs_col, observed)
+    ll = zero(T)
+    started = false
+    if nplain > 0
+        k = 0
+        for i in observed
+            @inbounds part[i] == 0 && (k += 1; obs[k] = i)
+        end
+        # The update group and the measurement covariance at the row's prior,
+        # recorded as a component records them, so the row's reverse walks
+        # its own entries alone.
+        all_params = getdata(pars)
+        if !isempty(ws.update_param_indices)
+            _record_group!(trace, 3, ws.update_param_indices, all_params, context)
+            apply_complex_transforms_at_indices!(all_params, ws.update_param_indices,
+                ws.sp.update_transforms, context)
+        end
+        if !ws.manifestvar_static
+            ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferΘ, pars.MANIFESTVAR,
+                _ctsem_manifestvar_code(ws.sp), ws.manifest_dim)
+            _record_theta!(trace, pars, ws.manifest_dim)
+        end
+        lp = _ekf_update_kinds!(ws, pars, data, obs_col, view(obs, 1:k), log2π_const,
+            trace, nothing, context, steps, nothing)
+        lp === nothing && return nothing
+        ll += lp
+        started = true
+    end
+    for g in eachindex(parts)
+        k = 0
+        for i in observed
+            @inbounds part[i] == g && (k += 1; obs[k] = i)
+        end
+        k == 0 && continue
+        started && copyto!(Pp, ws.P_update.data)
+        lg = _ekf_mixture_update!(ws, parts[g], pars, data, obs_col, view(obs, 1:k),
+            log2π_const, trace, context, steps)
+        lg === nothing && return nothing
+        ll += lg
+        started = true
+    end
+    copyto!(Pp, Prow)
+    _mixture_rows_report_end!(report, trace, ws, mix.m0, Prow)
+    return ll
+end
+
+"""
+    _mixture_rows_report(ws, parts, pars, context, trace, obs_col, observed)
+
+A staged row's predicted moments, as a reporting trace keeps them: each
+group's items over that group's states' nodes at the row's prior, by the
+nodes' weights, the covariance with the spread of the means, their
+covariances with the items not yet taken from the same nodes; the other items
+as the trace stored them at the predicted state. Every other trace keeps
+nothing. The stages' own reports then keep each non-Gaussian item's
+distribution function bounds, conditioned on the items before it, and
+`_mixture_rows_report_end!` puts these moments and the row's prior back.
+"""
+function _mixture_rows_report(ws, parts, pars, context, trace, obs_col::Int, observed)
+    rep = _report_mixture_begin!(trace, obs_col, 1, observed)
+    rep === nothing && return nothing
+    T = eltype(ws.state)
+    n = ws.state_dim
+    r = rep.r
+    y = copy(_trace_prior_y(trace, r))
+    Y = copy(_trace_prior_ycov(trace, r))
+    m = length(y)
+    all_params = getdata(pars)
+    psave = copy(all_params)
+    Θsave = copy(ws.bufferΘ.out)
+    m0 = ws.mix.m0
+    P0 = ws.mix.Prow
+    Pp = ws.P_predict.data
+    nq = ws.sp.measurement.nodes
+    gx, gw = _gauss_hermite(nq)
+    done = fill(false, m)
+    linear = Any[]
+    for g in eachindex(parts)
+        part = parts[g]
+        any(i -> part.items[i], observed) || continue
+        R = part.S
+        rr = length(R)
+        B = zeros(T, n, rr)
+        _moment_class_factor!(B, P0, R, 0, n) || continue
+        Pc = P0 - B * transpose(B)
+        for s in R, i in 1:n
+            Pc[s, i] = zero(T)
+            Pc[i, s] = zero(T)
+        end
+        ybar = zeros(T, m)
+        M2 = zeros(T, m, m)
+        z = zeros(rr)
+        J = nq^rr
+        grep = _report_mixture_new(trace, T, rep.row, r, J, observed, m)
+        wq = zeros(J)
+        for jj in 1:J
+            q = jj - 1
+            w = 1.0
+            for d in 1:rr
+                id = q % nq + 1
+                q = q ÷ nq
+                z[d] = sqrt(2.0) * gx[id]
+                w *= gw[id] / sqrt(pi)
+            end
+            for i in 1:n
+                acc = m0[i]
+                for d in 1:rr
+                    acc += B[i, d] * z[d]
+                end
+                ws.state[i] = acc
+            end
+            copyto!(Pp, Pc)
+            isempty(ws.update_param_indices) ||
+                apply_complex_transforms_at_indices!(all_params, ws.update_param_indices,
+                    ws.sp.update_transforms, context)
+            ws.manifestvar_static || ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferΘ,
+                pars.MANIFESTVAR, _ctsem_manifestvar_code(ws.sp), ws.manifest_dim)
+            _record_row_prior!(trace, ws, pars, rep.row)
+            _report_mixture_linear!(grep, trace, jj)
+            wq[jj] = w
+            yq = _trace_prior_y(trace, r)
+            Yq = _trace_prior_ycov(trace, r)
+            for j in 1:m
+                ybar[j] += w * yq[j]
+                for i in 1:m
+                    M2[i, j] += w * (Yq[i, j] + yq[i] * yq[j])
+                end
+            end
+        end
+        for i in 1:m
+            part.items[i] || continue
+            y[i] = ybar[i]
+            for j in 1:m
+                done[j] && continue
+                v = M2[i, j] - ybar[i] * ybar[j]
+                Y[i, j] = v
+                Y[j, i] = v
+            end
+        end
+        for i in 1:m
+            part.items[i] && (done[i] = true)
+        end
+        push!(linear, (grep, wq, copy(part.items)))
+    end
+    copyto!(view(ws.state, 1:n), m0)
+    copyto!(Pp, P0)
+    copyto!(all_params, psave)
+    copyto!(ws.bufferΘ.out, Θsave)
+    return (rep, y, Y, linear)
+end
+
+_mixture_rows_report_end!(::Nothing, args...) = nothing
+function _mixture_rows_report_end!(saved, trace, ws, m0, P0)
+    rep, y, Y, linear = saved
+    r = rep.r
+    m = length(y)
+    copyto!(_trace_prior_y(trace, r), y)
+    copyto!(_trace_prior_ycov(trace, r), Y)
+    # A response-scale item's covariances with the others stay zero, as the
+    # trace reports them (`_kalman_store_response_rows!`).
+    Yt = _trace_prior_ycov(trace, r)
+    @inbounds for i in 1:m
+        _trace_response_scale(trace, ws, i) || continue
+        for j in 1:m
+            j == i && continue
+            Yt[i, j] = 0
+            Yt[j, i] = 0
+        end
+    end
+    _trace_prior_state!(trace, r, m0, P0, ws.state_dim)
+    _trace_linear_restore!(trace, r, rep.saved)
+    _trace_lin_wanted(trace) && _mixlinear_clear!(trace, r)
+    for (grep, wq, which) in linear
+        _report_mixture_linear_end!(grep, trace, wq, which)
+    end
+    return nothing
+end
+
+"""
+    _ekf_mixture_update!(ws, mix, pars, data, obs_col, observed, log2π_const,
+        trace, context, steps)
+
+One row's mixture update over `mix`'s states. With `S` the states read by a
+non-mean cell of an observed item (`_ctsem_mixture_states`), `B` the factor columns over `S`
 (`_moment_class_factor!`: rows `S` the prior's Cholesky factor there, the other
 rows the other states' regression on `S`) and `z_q` the product Gauss-Hermite
 nodes, component `q` starts from the prior `m0 + B z_q`, `P0 - B B'` (zero in
@@ -27,10 +271,10 @@ row's ordinary update (`_ekf_update_kinds!`), giving `L_q` and a posterior.
 The row's log likelihood is `log sum_q w_q L_q`, its posterior the mixture
 collapsed to its mean and covariance.
 """
-function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
-    obs_col::Int, observed, log2π_const, trace, context, steps::Int)
+function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
+    pars, data::AbstractMatrix, obs_col::Int, observed, log2π_const, trace, context,
+    steps::Int)
     T = eltype(ws.state)
-    mix = ws.mix
     n = ws.state_dim
     all_params = getdata(pars)
     R = mix.S
@@ -184,6 +428,11 @@ mutable struct CTSEMMixtureReport{T}
     pit::Array{Float64,3}   # lower, upper, time; item; component
     pitlw::Matrix{Float64}
     saved::Any              # the plug-in linear predictor (`_trace_linear_save`)
+    # Each component's linear predictor, its variance and extras, item by
+    # component, where the trace keeps them (`_trace_lin_wanted`).
+    lin::Matrix{T}
+    linvar::Matrix{T}
+    linext::Matrix{Vector{Float64}}
 end
 
 @inline _report_mixture_begin!(::Any, args...) = nothing
@@ -193,13 +442,42 @@ end
 
 function _report_mixture_new(trace, ::Type{T}, row::Int, r::Int, J::Int, observed,
     m::Int) where {T}
+    k = _trace_lin_wanted(trace) ? J : 0
     return CTSEMMixtureReport{T}(row, r, collect(Int, observed), zeros(J), zeros(T, m, J),
         zeros(T, m, m, J), fill(NaN, 3, m, J), fill(-Inf, m, J),
-        _trace_linear_save(trace, r))
+        _trace_linear_save(trace, r), fill(T(NaN), m, k), fill(T(NaN), m, k),
+        [Float64[] for _ in 1:m, _ in 1:k])
+end
+
+"""Component `jj`'s linear predictors as the trace stored them at its node."""
+function _report_mixture_linear!(rep::CTSEMMixtureReport, trace, jj::Int)
+    size(rep.lin, 2) == 0 && return nothing
+    lin, var, ext = _trace_prior_lin(trace, rep.r)
+    @inbounds for i in axes(rep.lin, 1)
+        rep.lin[i, jj] = lin[i]
+        rep.linvar[i, jj] = var[i]
+        rep.linext[i, jj] = copy(ext[i])
+    end
+    return nothing
+end
+
+"""Each item's components into the trace (`CTSEMMixtureLinear`), by the
+weights `w`, for the items in `which` (all where `nothing`) whose linear
+predictor the trace keeps."""
+function _report_mixture_linear_end!(rep::CTSEMMixtureReport, trace, w, which=nothing)
+    size(rep.lin, 2) == 0 && return nothing
+    for i in axes(rep.lin, 1)
+        which === nothing || which[i] || continue
+        any(q -> !isnan(_primal(rep.lin[i, q])), axes(rep.lin, 2)) || continue
+        _mixlinear_set!(trace, rep.r, i, w, view(rep.lin, i, :), view(rep.linvar, i, :),
+            view(rep.linext, i, :))
+    end
+    return nothing
 end
 
 function _report_mixture_prior!(rep::CTSEMMixtureReport, trace, ws, pars, jj::Int, lw)
     _record_row_prior!(trace, ws, pars, rep.row)
+    _report_mixture_linear!(rep, trace, jj)
     y = _trace_prior_y(trace, rep.r)
     Y = _trace_prior_ycov(trace, rep.r)
     rep.lw[jj] = Float64(_primal(lw))
@@ -271,6 +549,7 @@ function _report_mixture_end!(rep::CTSEMMixtureReport{T}, trace, ws, mix) where 
     end
     _trace_prior_state!(trace, r, mix.m0, mix.P0, n)
     _trace_linear_restore!(trace, r, rep.saved)
+    _report_mixture_linear_end!(rep, trace, w)
     trace.pitwanted || return nothing
     @inbounds for i in rep.items
         b = maximum(view(rep.pitlw, i, :))

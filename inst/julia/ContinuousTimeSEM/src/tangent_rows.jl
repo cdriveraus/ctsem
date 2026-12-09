@@ -637,9 +637,9 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         # there.
         rec === nothing || _tan_record!(rec, 1, t, x, P, sw)
         if mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)
-            _tan_rows_mixture!(x, P, R, sw, sp, so, i, t, times[t], dt, nl, Y) ||
+            _tan_rows_mixture!(x, P, R, sw, sp, so, i, t, times[t], dt, nl, Y, rec) ||
                 return _TAN_INVALID
-            push!(R.prog, (12, awsW.tape.nmixtures, snap))
+            push!(R.prog, (12, length(awsW.tape.program), snap))
             forward && _tan_llrow!(sw, t)
             rec === nothing || _tan_record!(rec, 2, t, x, P, sw)
             continue
@@ -746,17 +746,29 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             continue
         elseif kind == 12
             # A mixture row, by the engine's own reverse at the Hessian's dual
-            # or the jet: each component's update and group, then the factor
-            # its prior was placed with. A measurement covariance no group
-            # writes takes its cotangent in `acc.R`, pulled back with the
-            # kernels' at the last flush.
+            # or the jet: its stages' entries walked back from the row's
+            # `:mixrow` mark (`_tan_rows_mixture!`), each mixture's components'
+            # update and group, then the factor its prior was placed with. A
+            # measurement covariance no group writes takes its cotangent in
+            # `acc.R`, pulled back with the kernels' at the last flush.
             _tan_rows_to!(R.xbarW, xbar, R)
             _tan_rows_to!(R.PbarW, Pbar, R)
             tbar = kw == 1 ? R.allbar : fill!(R.sbar, zero(DW))
             Thbar = fill!(awsW.manifest_cov_bar, zero(DW))
-            _reverse_mixture!(R.xbarW, R.PbarW, Thbar, tbar,
-                CTSEMPars(tbar, sp.parameter_axis), awsW.tape, awsW.tape.mixtures[idx], sp,
-                awsW, n, sw.m, awsW.diffusion_state_indices)
+            tcab = CTSEMPars(tbar, sp.parameter_axis)
+            tape = awsW.tape
+            e = idx - 1
+            while e > tape.program[idx][2]
+                ek, ei = tape.program[e]
+                if ek === :mixture
+                    e = _reverse_mixture!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
+                        tape.mixtures[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices)
+                else
+                    _reverse_entry!(ek, ei, R.xbarW, R.PbarW, Thbar, tbar, tcab, tape, sp,
+                        awsW, n, sw.m, awsW.diffusion_state_indices, one(DW))
+                end
+                e -= 1
+            end
             if awsW.ekf_ws.manifestvar_static
                 kw == 1 || (Thbar .*= kw)
                 _tan_rows_add!(acc.R, Thbar, nl, R)
@@ -855,11 +867,13 @@ A mixture row (`_ekf_mixture_update!`), the engine's own at the Hessian's dual
 or the jet on the subject's cells: the predicted moments in, each component's
 group and update recorded on the workspace's tape, the collapsed moments and
 the row's log likelihood back (program kind 12). `false` where a component's
-update fails.
+update fails. A forward pass that writes a Kalman trace (`TanTraceRecorder`)
+hands the mixture that trace instead, so its report -- the predicted moments
+over the nodes, each component's linear predictor -- is the filter's.
 """
 function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
     sw::TanSweep{W}, sp, so, subject::Int, t::Int, time::Float64, dt::Float64, nl::Int,
-    Y::AbstractMatrix) where {W,DW}
+    Y::AbstractMatrix, rec=nothing) where {W,DW}
     awsW = R.awsW
     ws = awsW.ekf_ws
     n, m = sw.n, sw.m
@@ -878,14 +892,18 @@ function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
     end
     ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t), R.tp[], time, dt,
         subject, t)
-    ll = _ekf_mixture_update!(ws, pars, Y, t, view(ws.observed_buf, 1:no), log(2π),
-        awsW.tape, ctx, _ctsem_relin_steps(so.relin, t))
+    start = length(awsW.tape.program)
+    ll = _ekf_mixture_rows!(ws, pars, Y, t, view(ws.observed_buf, 1:no), log(2π),
+        _tan_mixture_trace(rec, awsW.tape), ctx, _ctsem_relin_steps(so.relin, t))
     ll === nothing && return false
+    _tape_push!(awsW.tape, :mixrow, start)
     _tan_rows_from!(x, view(ws.state, 1:n), nl, R)
     _tan_rows_from!(P, ws.P_update.data, nl, R)
     _tan_rows_ll!(sw.ll, ll, nl, R)
     return true
 end
+
+_tan_mixture_trace(rec, tape) = tape
 
 """`ll += d`, a row's log likelihood at the engine's element type: its value,
 its lanes, and a jet's second part."""

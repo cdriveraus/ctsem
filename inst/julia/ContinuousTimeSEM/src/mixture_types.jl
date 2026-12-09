@@ -10,13 +10,30 @@
 # mean and covariance (`_ekf_mixture_update!`, mixture_update.jl). The node
 # count per state is the specification's (`EKFParameters.measurement`); one
 # node is the plug-in update.
+#
+# Items whose states never covary with each other's need not be integrated
+# together. They fall into groups -- items joined by a measurement covariance,
+# or by touching states that can covary: loaded or read by their cells, and
+# joined through the dynamics, the noise, the initial covariance, the
+# population block or another item's loadings -- and a row updates the items
+# of groups with no non-mean cell reading a state first, then each other group
+# in turn, a mixture over that group's states alone (`_ekf_mixture_rows!`): a
+# sum of `nodes^states` over the groups where integrating every state together
+# takes their product, and the same integral, since the prior and every
+# posterior factor over the groups. Groups whose states covary integrated in
+# turn are not: each stage's collapse to moments loses what the next needs,
+# and on two processes with correlated noise and volatility that cost 3.5e-3
+# nats a row at any node count (CT-SEM/review/FILTER-mixture-update-built-2026-12-08.md).
 
 """
 A filter workspace's mixture buffers. `S` the states a non-mean measurement
 cell reads and `items` the manifest variables with such a cell
 (`_ctsem_mixture_states`); then a row's prior, its factor columns over `S` and
 conditional covariance, and each component's log likelihood, log weight,
-posterior mean and covariance.
+posterior mean and covariance. The workspace's own also holds `parts`, one
+for each group of items (`S` that group's states, `items` its members, those
+sharing its noise included), `part` each manifest's group (0 for none), and
+the row's items of one stage and its prior covariance (`obs`, `Prow`).
 """
 mutable struct CTSEMMixture{T}
     S::Vector{Int}
@@ -29,11 +46,29 @@ mutable struct CTSEMMixture{T}
     logw::Vector{T}
     means::Matrix{T}
     covs::Array{T,3}
+    parts::Vector{CTSEMMixture{T}}
+    part::Vector{Int}
+    obs::Vector{Int}
+    Prow::Matrix{T}
 end
 
 CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int) where {T} =
     CTSEMMixture{T}(S, items, zeros(T, n), zeros(T, n, n), zeros(T, n, n),
-        zeros(T, n, length(S)), T[], T[], zeros(T, n, 0), zeros(T, n, n, 0))
+        zeros(T, n, length(S)), T[], T[], zeros(T, n, 0), zeros(T, n, n, 0),
+        CTSEMMixture{T}[], zeros(Int, length(items)), zeros(Int, length(items)),
+        zeros(T, n, n))
+
+function CTSEMMixture{T}(S::Vector{Int}, items::Vector{Bool}, n::Int,
+    groups::Vector{Vector{Int}}, members::Vector{Vector{Bool}}) where {T}
+    mix = CTSEMMixture{T}(S, items, n)
+    for g in eachindex(groups)
+        push!(mix.parts, CTSEMMixture{T}(groups[g], members[g], n))
+        for i in eachindex(members[g])
+            members[g][i] && (mix.part[i] = g)
+        end
+    end
+    return mix
+end
 
 """Whether a workspace's rows can take the mixture update: a state read by a
 non-mean measurement cell, and more than one node a state."""
@@ -64,21 +99,29 @@ CTSEMMixtureRecord{T}() where {T} = CTSEMMixtureRecord{T}(0, Int[], Int[], Int[]
 """
     _ctsem_mixture_states(sp, update_indices, n, m)
 
-The states a non-mean measurement cell reads, and the manifest variables with
-such a cell: the update group run in order at a probe state and with each
-state moved in turn, comparing MANIFESTVAR, THRESHOLDS, ASYMPTOTES and WIENER
-cell by cell, as `_ctsem_moment_classes` probes the predict group. A group that
-throws at the probe gives none, and the plug-in update.
+The states a non-mean measurement cell reads, the manifest variables with
+such a cell, and their groups: the update group run in order at a probe state
+and with each state moved in turn, comparing MANIFESTVAR, THRESHOLDS,
+ASYMPTOTES and WIENER cell by cell, as `_ctsem_moment_classes` probes the
+predict group. Items are joined where their cells read a common state or a
+MANIFESTVAR cell between them is not zero at the probe; a group is each set
+so joined that holds an item with such a cell, its states those its items'
+cells read. A group that throws at the probe gives none, and the plug-in
+update.
 """
 function _ctsem_mixture_states(sp::EKFParameters, update_indices::AbstractVector{Int},
     n::Int, m::Int)
     items = fill(false, m)
-    isempty(update_indices) && return (Int[], items)
+    none = (Int[], items, Vector{Int}[], Vector{Bool}[])
+    isempty(update_indices) && return none
+    # Fixed cells at their values, so a measurement covariance fixed at zero
+    # joins no items.
     probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
+    map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
     parsp = CTSEMPars(copy(probe), sp.parameter_axis)
     names = Symbol[nm for nm in (:MANIFESTVAR, :THRESHOLDS, :ASYMPTOTES, :WIENER)
         if hasproperty(parsp, nm)]
-    isempty(names) && return (Int[], items)
+    isempty(names) && return none
     ntd = hasproperty(parsp, :TDPREDEFFECT) ? size(parsp.TDPREDEFFECT, 2) : 0
     run = function (state)
         pk = copy(probe)
@@ -91,12 +134,26 @@ function _ctsem_mixture_states(sp::EKFParameters, update_indices::AbstractVector
     end
     base = reshape(collect(range(0.23, step=0.011, length=n)), n, 1)
     S = Int[]
+    reads_of = [Int[] for _ in 1:m]
+    touch = [Int[] for _ in 1:m]
+    root = collect(1:m)
+    means = Symbol[nm for nm in (:LAMBDA, :MANIFESTMEANS) if hasproperty(parsp, nm)]
     try
         at = run(base)
         for k in 1:n
             moved = copy(base)
             moved[k, 1] += 0.37
             pk = run(moved)
+            # A mean cell that reads the state touches it too.
+            for nm in means
+                A = getproperty(at, nm)
+                Bm = getproperty(pk, nm)
+                for c in CartesianIndices(A)
+                    A[c] == Bm[c] && continue
+                    i = Tuple(c)[1]
+                    i <= m && push!(touch[i], k)
+                end
+            end
             reads = false
             for nm in names
                 A = getproperty(at, nm)
@@ -106,21 +163,95 @@ function _ctsem_mixture_states(sp::EKFParameters, update_indices::AbstractVector
                     reads = true
                     i, j = Tuple(c)
                     if nm === :MANIFESTVAR
-                        i <= m && (items[i] = true)
-                        j <= m && (items[j] = true)
+                        _mixture_mark!(items, reads_of, i, k, m)
+                        _mixture_mark!(items, reads_of, j, k, m)
                     elseif nm === :ASYMPTOTES
                         for q in eachindex(sp.asymptoterow)
-                            sp.asymptoterow[q] == i && q <= m && (items[q] = true)
+                            sp.asymptoterow[q] == i && _mixture_mark!(items, reads_of, q, k, m)
                         end
                     else
-                        i <= m && (items[i] = true)
+                        _mixture_mark!(items, reads_of, i, k, m)
                     end
                 end
             end
             reads && push!(S, k)
         end
+        V = at.MANIFESTVAR
+        for c in CartesianIndices(V)
+            i, j = Tuple(c)
+            (i != j && i <= m && j <= m && !iszero(V[c])) && _mixture_join!(root, i, j)
+        end
+        if hasproperty(at, :LAMBDA)
+            L = at.LAMBDA
+            for c in CartesianIndices(L)
+                i, k = Tuple(c)
+                (i <= m && k <= n && !iszero(L[c])) && push!(touch[i], k)
+            end
+        end
     catch
-        return (Int[], fill(false, m))
+        return (Int[], fill(false, m), Vector{Int}[], Vector{Bool}[])
     end
-    return (S, items)
+    # States that can covary: off the diagonal of the dynamics, the noise or
+    # the initial covariance at the probe (fixed cells at their values), the
+    # population block's states, and the states any one item touches, whose
+    # update couples them. Items touching one such set integrate together.
+    lroot = collect(1:n)
+    for nm in (:DRIFT, :JAx, :DIFFUSION, :T0VAR)
+        hasproperty(parsp, nm) || continue
+        A = getproperty(parsp, nm)
+        for c in CartesianIndices(A)
+            i, j = Tuple(c)
+            (i != j && i <= n && j <= n && !iszero(A[c])) && _mixture_join!(lroot, i, j)
+        end
+    end
+    pop = sp.population_indices
+    for a in 2:length(pop)
+        _mixture_join!(lroot, pop[1], pop[a])
+    end
+    for i in 1:m
+        append!(touch[i], reads_of[i])
+        for a in 2:length(touch[i])
+            _mixture_join!(lroot, touch[i][1], touch[i][a])
+        end
+    end
+    first = zeros(Int, n)
+    for i in 1:m, k in touch[i]
+        c = _mixture_root(lroot, k)
+        first[c] == 0 ? (first[c] = i) : _mixture_join!(root, i, first[c])
+    end
+    groups = Vector{Int}[]
+    members = Vector{Bool}[]
+    seen = Int[]
+    for i in 1:m
+        items[i] || continue
+        g = _mixture_root(root, i)
+        g in seen && continue
+        push!(seen, g)
+        mem = [_mixture_root(root, j) == g for j in 1:m]
+        st = Int[]
+        for j in 1:m
+            mem[j] && append!(st, reads_of[j])
+        end
+        push!(groups, sort!(unique!(st)))
+        push!(members, mem)
+    end
+    return (S, items, groups, members)
 end
+
+"""Item `i` has a non-mean cell that reads state `k`."""
+function _mixture_mark!(items, reads_of, i::Int, k::Int, m::Int)
+    i <= m || return nothing
+    items[i] = true
+    (isempty(reads_of[i]) || last(reads_of[i]) != k) && push!(reads_of[i], k)
+    return nothing
+end
+
+function _mixture_root(root::Vector{Int}, i::Int)
+    while root[i] != i
+        i = root[i]
+    end
+    return i
+end
+
+_mixture_join!(root::Vector{Int}, i::Int, j::Int) =
+    (root[_mixture_root(root, i)] = _mixture_root(root, j); nothing)

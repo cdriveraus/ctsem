@@ -471,6 +471,8 @@ struct TanTraceRecorder{TR,WS,V,SO,SP}
     tp::Base.RefValue{AbstractVector}   # the TI predictors the cells read
 end
 
+_tan_mixture_trace(rec::TanTraceRecorder, tape) = rec.trace
+
 function _tan_record!(rec::TanTraceRecorder, kind::Int, t::Int, x::TanVec, P::TanMat,
     sw::TanSweep{W}) where {W}
     ws, sp = rec.ws, rec.sp
