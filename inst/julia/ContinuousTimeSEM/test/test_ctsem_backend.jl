@@ -2215,6 +2215,59 @@ end
     @test out.hessian == rounding && out.hessian_at == x0
 end
 
+@testset "a held Hessian whose softest curvature is not the point's is formed again at the point" begin
+    C = ContinuousTimeSEM
+    # A maximum at (0.3, -0.2), with curvature 1 along the first coordinate
+    # and, along the second, 0.01 at the maximum rising as 0.01 + 12 u^2 with
+    # u = p2 + 0.2: a soft direction whose curvature changes quickly, as a
+    # population sd's does on the shoulder of a plateau. The Hessian held at
+    # u = 0.05 has curvature 0.04 there, a standard error of 5, so the walk's
+    # move towards the maximum is about 0.01 standard errors and the distance
+    # keeps it; at the point the walk ends the curvature is a third to a
+    # quarter of the held matrix's.
+    q = p -> -0.5 * (p[1] - 0.3)^2 - 0.005 * (p[2] + 0.2)^2 - (p[2] + 0.2)^4
+    x0 = [0.3, -0.15]
+    held = ForwardDiff.hessian(q, x0)
+    kw = (curvature=:chord, hessian0=held, hessian0_at=x0, tol=5e-9,
+        certify_tol=5e-7)
+    m = _endgame_mock(q)
+    refused = C.ctsem_opcounts().hessian_curved
+    out = _endgame_run(m, x0; kw...)
+    @test C.ctsem_opcounts().hessian_curved > refused
+    @test m.hessians[] >= 1
+    @test out.hessian_at != x0
+    @test abs(out.x[2] + 0.2) < 0.01
+    # The Hessian kept for the point is one formed after the refusal, whose
+    # curvature along the soft direction is the point's within 1 + reuse_se.
+    @test out.hessian ≈ ForwardDiff.hessian(q, out.hessian_at)
+    r = out.hessian[2, 2] / ForwardDiff.hessian(q, out.x)[2, 2]
+    @test 1 / 1.3 <= r <= 1.3
+    # The same move on a quadratic, whose curvature is the held matrix's
+    # everywhere: kept, and no Hessian formed.
+    quad = p -> -0.5 * (p[1] - 0.3)^2 - 0.02 * (p[2] + 0.2)^2
+    m = _endgame_mock(quad)
+    refused = C.ctsem_opcounts().hessian_curved
+    out = _endgame_run(m, x0; kw..., hessian0=ForwardDiff.hessian(quad, x0))
+    @test m.hessians[] == 0
+    @test C.ctsem_opcounts().hessian_curved == refused
+    @test out.hessian_at == x0 && out.x != x0
+    # The check itself, on the information (the minimised objective's
+    # Hessian) and a gradient that differences exactly: kept within a factor
+    # 1 + reuse_se of the held curvature along its softest direction, the
+    # first coordinate's at 1 being far stiffer.
+    split = C._ctsem_information_split(Matrix(Diagonal([1.0, 0.04])))
+    for (c, kept) in ((0.04, true), (0.05, true), (0.031, true), (0.053, false),
+            (0.03, false), (-0.01, false))
+        g = p -> [p[1] - 0.3, c * p[2]]
+        fg!(F, G, p) = (G .= g(p); 0.0)
+        x = [0.3, 0.0]
+        r = C._ctsem_kept_curvature(nothing, fg!, x, g(x), split, 0.3)
+        @test r.kept == kept
+        @test r.ratio ≈ c / 0.04 rtol = 1e-6
+        @test r.gradients == 1
+    end
+end
+
 @testset "a stage that starts within its held Hessian's reach goes to the finish" begin
     C = ContinuousTimeSEM
     q = p -> -0.5 * ((p[1] - 3.0)^2 + 4 * (p[2] + 2.5)^2)
