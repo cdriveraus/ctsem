@@ -89,10 +89,11 @@
   # (`.ctJuliaLost()`). One poll of the socket, which returns at once.
   .ctJuliaCheckAlive()
   .ctJuliaEnsureStarted(wire)
+  # However the call ends, error and Escape included (`.ctJuliaForgetCallbacks()`).
   registered <- wire$pkgLocal$lastCallbackId
+  on.exit(.ctJuliaForgetCallbacks(wire, registered), add = TRUE)
   result <- .ctJuliaExchange(wire, name, args)
   .ctJuliaReleaseRefs(wire)
-  .ctJuliaForgetCallbacks(wire, registered)
   result
 }
 
@@ -374,7 +375,7 @@
   invisible(NULL)
 }
 
-# Drops the R functions a call handed Julia once the call has returned.
+# Drops the R functions a call handed Julia once the call has ended.
 # JuliaConnectoR keeps each in `pkgLocal$callbacks` until Julia reports it
 # finalised, and Julia never does: its side keys the function in a plain `Dict`
 # (`registered_callbacks`), so the finaliser that would report it never runs. A
@@ -384,7 +385,9 @@
 # session's life. No engine call keeps a function past its return. `before` is
 # `lastCallbackId` before the call: the ids registered since follow it in
 # sequence, modulo the integer maximum, and a call made from a callback has
-# dropped its own already.
+# dropped its own already. A call Escape interrupted needs them no longer:
+# while its reply is settled, Julia's callbacks are refused unread
+# (`.ctJuliaTakeMessage()`).
 .ctJuliaForgetCallbacks <- function(wire, before) {
   local <- wire$pkgLocal
   after <- local$lastCallbackId

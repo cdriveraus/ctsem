@@ -159,9 +159,16 @@ test_that("an argument Julia cannot take leaves the connection usable", {
 test_that("callbacks are answered, and one that fails does not take the session", {
   skip_without_julia()
   ctJuliaSetup()
+  registry <- get("pkgLocal", asNamespace("JuliaConnectoR"))$callbacks
+  before <- ls(registry, all.names = TRUE)
   expect_equal(ctsem:::.ctJuliaCall("map", function(x) x + 1, c(1, 2, 3)), c(2, 3, 4))
   expect_error(ctsem:::.ctJuliaCall("map", function(x) stop("boom"), c(1, 2)), "boom")
   expect_equal(ctsem:::.ctJuliaEval("2 + 2"), 4)
+  # JuliaConnectoR keeps a function handed to Julia, with the frame it was made
+  # in, until Julia reports it finalised, which it never does. The bridge drops
+  # it when its call ends, an error included: a refit whose first try stopped
+  # with one kept that try's objective through its progress callback.
+  expect_identical(setdiff(ls(registry, all.names = TRUE), before), character())
 })
 
 test_that("stopping Julia outright ends its process and the next call starts anew", {
