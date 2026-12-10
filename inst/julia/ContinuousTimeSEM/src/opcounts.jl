@@ -55,6 +55,12 @@ one after another, so these are exact at any thread count.
 member's value and gradient at fixed deviations. It is atomic, so exact at any
 thread count.
 
+`hessian_saddle` counts the times the keep rule (`_ctsem_hessian_kept`)
+refused a Hessian within `hessianreuse` of where it was taken because it
+curves downward past a flat direction. The Newton finish asks at each step of
+a walk as well as at its end, so this is not a count of Hessians; zero says
+the rule changed nothing.
+
 `choice_points` is the refined fit's rule choice's own work
 (`_placed_choose_unit`): each unit evaluation it makes counted at its rule's
 cost in member evaluations (`_rule_cost`), a value and a value with its
@@ -97,6 +103,7 @@ const _CTSEM_OPCOUNT = (
     overshoot_samples = Ref(0),
     overshoot_units = Ref(0),
     overshoot_screened = Ref(0),
+    hessian_saddle = Ref(0),
     fold_passes = Threads.Atomic{Int}(0),
     choice_points = Threads.Atomic{Int}(0),
 )

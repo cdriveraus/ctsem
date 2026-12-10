@@ -1674,6 +1674,32 @@ end
     @test dist(H, [0.0, 0.0]) == 0.0
 end
 
+@testset "a Hessian curved downward past a flat direction is kept only at its own point" begin
+    C = ContinuousTimeSEM
+    kept(H, d) = C._ctsem_hessian_kept(C._ctsem_information_split(H),
+        zeros(length(d)), d, C._CTSEM_HESSIAN_REUSE_SE)
+    # The update test's fixture with 20 subjects, reduced to two directions:
+    # a curvature of -0.084 against 4540 is a saddle's, and is not the
+    # Hessian 0.2 standard errors away, nor 0.155 raw units along its
+    # negative direction, though both are within the distance.
+    saddle = Matrix(Diagonal([4540.0, -0.084]))
+    for d in ([0.003, 0.0], [0.0, 0.155])
+        @test C._ctsem_hessian_distance(C._ctsem_information_split(saddle),
+            zeros(2), d) <= C._CTSEM_HESSIAN_REUSE_SE
+        @test !kept(saddle, d)
+    end
+    @test kept(saddle, [0.0, 0.0])
+    # A curvature zero by symmetry, at rounding of either sign: the affect
+    # pilot's population loading, -0.16 against about 2.2e6, is kept.
+    a = 0.02
+    R = [cos(a) -sin(a); sin(a) cos(a)]
+    rounding = R * Diagonal([2.2e6, -0.16]) * transpose(R)
+    @test kept(rounding, 0.0046 .* R[:, 2])
+    # Negative definite: kept by the distance alone.
+    @test kept(Matrix(Diagonal([4540.0, 0.035])), [0.0, 0.155])
+    @test !kept(Matrix(Diagonal([4540.0, 0.035])), [0.0, 2.0])
+end
+
 @testset "the finish leaves a plateau on a curved ridge where the route allows it" begin
     m = _endgame_mock(_ridge)
     x0 = [-4.0, _ridge_c(-4.0)]
@@ -2157,6 +2183,36 @@ end
     far = _endgame_mock(q)
     out = _endgame_run(far, [3.0, 1.0]; kw..., hessian0_at=[3.0, 1.0])
     @test far.hessians[] == 1 && out.hessian_at == out.x
+end
+
+@testset "a held Hessian curved downward past a flat direction is formed again at the point" begin
+    C = ContinuousTimeSEM
+    # A maximum at (0.3, -0.2), curved along both coordinates. The held
+    # Hessian, as a hand-over point's can be, curves downward along the
+    # second (-0.05 against 1). The walk converges 0.02 standard errors from
+    # where it was taken, and the saddle ladder at the point finds nothing
+    # along the second coordinate, so by distance alone the finish returned
+    # the held matrix, whose standard errors leave that direction out.
+    q = p -> -0.5 * ((p[1] - 0.3)^2 + 4 * (p[2] + 0.2)^2)
+    x0 = [0.32, -0.2]
+    held = Matrix(Diagonal([-1.0, 0.05]))   # of the maximised objective
+    kw = (curvature=:chord, hessian0=held, hessian0_at=x0, tol=5e-7, certify_tol=5e-5)
+    m = _endgame_mock(q)
+    refused = C.ctsem_opcounts().hessian_saddle
+    out = _endgame_run(m, x0; kw...)
+    @test C.ctsem_opcounts().hessian_saddle > refused
+    @test m.hessians[] == 1
+    @test out.hessian_at == out.x
+    @test out.hessian ≈ ForwardDiff.hessian(q, out.x)
+    @test !out.saddle
+    # At rounding along a direction flat at the maximum, as a loading's that
+    # is zero by symmetry, it is kept.
+    flat = p -> -0.5 * (p[1] - 0.3)^2 - (p[2] + 0.2)^4
+    rounding = Matrix(Diagonal([-1.0, 5e-8]))
+    m = _endgame_mock(flat)
+    out = _endgame_run(m, x0; kw..., hessian0=rounding)
+    @test m.hessians[] == 0
+    @test out.hessian == rounding && out.hessian_at == x0
 end
 
 @testset "a stage that starts within its held Hessian's reach goes to the finish" begin
