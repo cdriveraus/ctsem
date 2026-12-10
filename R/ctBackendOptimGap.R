@@ -1218,9 +1218,11 @@
 # review/bench/2026-11-17-se-vs-distance.md. The optimiser aims to be within
 # a tenth of it before a Hessian is formed (`_CTSEM_REACH_MARGIN`).
 # The engine's finish keeps the Hessian it took at the hand-over when its steps
-# moved the estimate less than this, and everything that reuses a stored
-# Hessian asks the same question (`.ctBackendStoredHessian()`), so one number
-# serves both sides and the engine is passed this one.
+# moved the estimate less than this and the curvature at the estimate along
+# that Hessian's softest direction is within a factor 1 + this of its own
+# (`_ctsem_kept_curvature`). Everything in R that reuses a stored Hessian asks
+# the distance (`.ctBackendStoredHessian()`), so one number serves both sides
+# and the engine is passed this one.
 #' @keywords internal
 .ctBackendHessianReuse <- function(optimcontrol = list(), default = 0.3) {
   value <- if (is.null(optimcontrol)) NULL else optimcontrol$hessianreuse
@@ -1263,6 +1265,12 @@
 # point (`.ctBackendSaddleCurvature()`): the engine's finish does not keep one
 # (`_ctsem_hessian_kept`), since its standard errors leave out a direction the
 # other point can have curvature along.
+#
+# The engine's finish also checks, before keeping a Hessian taken elsewhere,
+# that the curvature at its final point along the Hessian's softest direction
+# is the Hessian's own (`_ctsem_kept_curvature`), which needs the objective.
+# At a fit's own estimate that check has been made; at another point, such as
+# a sampled fit's posterior median, this asks the distance and the saddle only.
 #' @keywords internal
 .ctBackendStoredHessian <- function(fit, est) {
   stored <- fit$uncertainty$hessian

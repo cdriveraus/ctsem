@@ -2229,8 +2229,11 @@ of however much it is not. A Hessian `d` standard errors away is off by about
 from a Hessian taken this far away differ from the estimate's own by the
 figures in `review/bench/2026-11-17-se-vs-distance.md`. The finish keeps an
 exact Hessian this far from where it was taken, whether or not its walk
-converged, and anything that reuses a stored one asks the same question. R's
-`.ctBackendHessianReuse()` is the same default and is what the fit passes in.
+converged, where the curvature at its final point along the Hessian's softest
+direction is within a factor of one plus this of the Hessian's
+(`_ctsem_kept_curvature`); R reuses a stored one by the distance
+(`.ctBackendStoredHessian()`). R's `.ctBackendHessianReuse()` is the same
+default and is what the fit passes in.
 """
 const _CTSEM_HESSIAN_REUSE_SE = 0.3
 

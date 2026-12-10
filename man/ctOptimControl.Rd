@@ -188,8 +188,10 @@ is a misspelled name. Settings left unset take the backend's default.
  \item{\code{hessianreuse}}{Default 0.3. How far, in standard errors, the
  estimate may be from where a Hessian was computed for that Hessian still
  to give the standard errors. A Hessian from this far away adds roughly
- this fraction to the error of the standard errors. Computing a new one
- costs a gradient per parameter, or two with
+ this fraction to the error of the standard errors. It is computed again
+ at the estimate if the curvature there, along the direction with the
+ largest standard error, differs from it by more than this fraction.
+ Computing a new one costs a gradient per parameter, or two with
  \code{intoverpop = 'laplace'}. 0 always computes it at the estimate.}
  \item{\code{innergaptol}}{The gain that a less reliable prediction (from
  L-BFGS, or from a Newton step on a Hessian computed elsewhere) must fall
