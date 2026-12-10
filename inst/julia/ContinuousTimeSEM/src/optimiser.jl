@@ -2501,8 +2501,8 @@ tolerance short of the best start's maximum
 (`review/bench/2026-12-10-hessreuse.md`).
 
 A refusal is a measurement that the curvature near `x` changes faster than
-the distance assumes, so the finish that asked keeps no Hessian taken
-elsewhere from then on (`_ctsem_newton_finish`, `keep_se`).
+the distance assumes, so from then on the finish that asked returns only a
+Hessian formed at its final point (`_ctsem_newton_finish`, `keep_se`).
 """
 function _ctsem_kept_curvature(objective, fg!, x::Vector{Float64},
         G::Vector{Float64}, split, reuse_se::Real)
@@ -3819,8 +3819,9 @@ it was evaluated is kept (`hessian_at` and `distance` say where, and how far
 that is -- `_ctsem_hessian_distance`), unless it curves downward past a flat
 direction (`_ctsem_hessian_kept`) or the curvature at the final point along
 its softest direction is not its own (`_ctsem_kept_curvature`, one
-Hessian-vector product); once that check has refused one, the finish keeps
-no Hessian taken elsewhere. Whatever the steps used, a step the
+Hessian-vector product); once that check has refused one, every Hessian the
+finish returns is one formed at its final point. Whatever the steps used, a
+step the
 trust region cannot make on a stale matrix is answered with the exact Hessian.
 A subset Hessian, or a chord one whose steps converged farther away, is
 replaced by the exact Hessian at the final point and the chord walked again on
@@ -4286,9 +4287,11 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
         f, maximum(abs, G; init=0.0), g, x))
     # The distance a Hessian is kept over in this finish: `reuse_se` until the
     # check at a final keep refuses one (`_ctsem_kept_curvature`), and zero
-    # from then on. A refusal measures that the curvature near here changes
-    # faster than the distance assumes, so no Hessian taken elsewhere is
-    # judged by it again. Judged by it after a refusal on the update test's
+    # from then on, so that every Hessian the finish then returns is formed
+    # at its final point (below: a refused keep forms the Hessian where the
+    # walk stands, and a walk on it that moves forms another). A refusal
+    # measures that the curvature near here changes faster than the distance
+    # assumes. Judged by the distance after a refusal on the update test's
     # fixture (20 subjects, 40 starts, 2026-12-10), each rewalk moved 0.003 to
     # 0.009 standard errors and its new Hessian was refused in turn, so fits
     # formed up to 12 Hessians where they had formed 2 or 3; and in 10 of the
@@ -4774,7 +4777,8 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             # And the curvature here along its softest direction is its
             # own (`_ctsem_kept_curvature`): where it is not, the distance's
             # premise fails, and the gap and standard errors read on it are
-            # another point's. The finish then keeps none (`keep_se`).
+            # another point's. From then on the finish returns only a Hessian
+            # formed at its final point (`keep_se`).
             if keep
                 kc = _ctsem_kept_curvature(objective, fg!, x, G, keep_split,
                     reuse_se)
