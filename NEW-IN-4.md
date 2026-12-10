@@ -63,7 +63,7 @@ choice with its response time, in any mix, set for each variable with
 | 1 | binary | optional `ASYMPTOTES` for guessing and ceiling |
 | 2 | ordinal | `ncategories` |
 | 3 | count | |
-| 4 | censored | `censormin`, `censormax` |
+| 4 | censored | `censormin`, `censormax`, and optional `RESPONSE` for the width a recorded value stands for and the transform to the latent scale, a power or an estimated monotone shape |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, contaminant trials and delayed decisions |
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
@@ -182,7 +182,9 @@ values, and of persons with chosen values of a time independent predictor, as
 - `s()` in a cell is a smooth function of a latent state or time dependent
   predictor, with its smoothness estimated from the data. For example
   `CINT = 's(eta1)'` beside a linear drift lets a process change at a rate that
-  depends on its level in any smooth way.
+  depends on its level in any smooth way. `s(x, name = 'f')` in several cells
+  is one function, `ds(x, name = 'f')` its slope, and `s(x, monotone = TRUE)`
+  a function that only rises or only falls.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage

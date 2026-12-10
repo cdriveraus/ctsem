@@ -144,11 +144,11 @@
 #' shared across items or studies estimates one power from all of them.
 #' \code{NA} keeps the default, and a length 2 vector fills every censored
 #' row, so \code{c(0.5, 'power')} suits integer data with one estimated
-#' transform. \code{'s(k = 6)'} in the power column estimates the shape of
-#' the transform as well: a penalised monotone smooth in
-#' \eqn{\log(1 + r - L)} with \code{k} knots, whose smoothest form is close
-#' to the power transform. \code{"s(k = 6, name = 'face')"} in several rows
-#' estimates one shape for those items. Julia backend only.
+#' transform. \code{'s(k = 6)'} in the power column also estimates the shape
+#' of the transform, as a penalised monotone smooth in \eqn{\log(1 + r - L)}
+#' with \code{k} knots. Its smoothest form is close to the power transform.
+#' \code{"s(k = 6, name = 'face')"} in several rows estimates one shape for
+#' those items. Julia backend only.
 #' @param WIENER Matrix with one row per manifest variable and nine columns
 #' for choice and response time indicators (manifesttype 5): the boundary
 #' separation, the nondecision time (seconds), the relative start point (as a
