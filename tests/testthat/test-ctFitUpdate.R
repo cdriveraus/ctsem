@@ -315,9 +315,14 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
   refitted <- .quietly(ctFitUpdate(fit, refit = TRUE))
   expect_s3_class(refitted, "ctJuliaFit")
   expect_null(refitted$args$input$inits)
-  H <- fit$uncertainty$hessian
-  expect_equal(seen[[1L]]$inverse, chol2inv(chol(-(H + t(H)) / 2)))
-  expect_equal(as.numeric(seen[[1L]]$start), as.numeric(fit$estimate$raw))
+  # The inverse the fit's curvature gives, which the next test checks against
+  # a Hessian at the estimate. The shared fit keeps a Hessian taken up to
+  # `hessianreuse` standard errors away, which on one CI runner did not
+  # factor, and then no inverse is handed.
+  raw <- as.numeric(fit$estimate$raw)
+  expect_equal(seen[[1L]]$inverse,
+    ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, length(raw), raw))
+  expect_equal(as.numeric(seen[[1L]]$start), raw)
   # Starting values given to the update are the ones used.
   given <- as.numeric(fit$estimate$raw) + 0.05
   seen <- list()
