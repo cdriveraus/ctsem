@@ -2215,7 +2215,7 @@ end
     @test out.hessian == rounding && out.hessian_at == x0
 end
 
-@testset "a held Hessian whose softest curvature is not the point's is formed again at the point" begin
+@testset "a held Hessian whose softest curvature is not the point's is formed again, and none is kept after" begin
     C = ContinuousTimeSEM
     # A maximum at (0.3, -0.2), with curvature 1 along the first coordinate
     # and, along the second, 0.01 at the maximum rising as 0.01 + 12 u^2 with
@@ -2224,7 +2224,10 @@ end
     # u = 0.05 has curvature 0.04 there, a standard error of 5, so the walk's
     # move towards the maximum is about 0.01 standard errors and the distance
     # keeps it; at the point the walk ends the curvature is a third to a
-    # quarter of the held matrix's.
+    # quarter of the held matrix's. Once refused, the finish keeps no Hessian
+    # taken elsewhere: the one it returns is the final point's, though the
+    # one formed at the refusal is within the distance and its curvature
+    # within 1 + reuse_se of the final point's.
     q = p -> -0.5 * (p[1] - 0.3)^2 - 0.005 * (p[2] + 0.2)^2 - (p[2] + 0.2)^4
     x0 = [0.3, -0.15]
     held = ForwardDiff.hessian(q, x0)
@@ -2233,15 +2236,11 @@ end
     m = _endgame_mock(q)
     refused = C.ctsem_opcounts().hessian_curved
     out = _endgame_run(m, x0; kw...)
-    @test C.ctsem_opcounts().hessian_curved > refused
-    @test m.hessians[] >= 1
-    @test out.hessian_at != x0
+    @test C.ctsem_opcounts().hessian_curved == refused + 1
+    @test m.hessians[] >= 2
+    @test out.hessian_at == out.x
+    @test out.hessian ≈ ForwardDiff.hessian(q, out.x)
     @test abs(out.x[2] + 0.2) < 0.01
-    # The Hessian kept for the point is one formed after the refusal, whose
-    # curvature along the soft direction is the point's within 1 + reuse_se.
-    @test out.hessian ≈ ForwardDiff.hessian(q, out.hessian_at)
-    r = out.hessian[2, 2] / ForwardDiff.hessian(q, out.x)[2, 2]
-    @test 1 / 1.3 <= r <= 1.3
     # The same move on a quadratic, whose curvature is the held matrix's
     # everywhere: kept, and no Hessian formed.
     quad = p -> -0.5 * (p[1] - 0.3)^2 - 0.02 * (p[2] + 0.2)^2

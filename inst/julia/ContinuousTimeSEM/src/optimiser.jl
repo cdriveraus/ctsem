@@ -2496,6 +2496,10 @@ certification read on that matrix was under its tolerance where the point's
 own Hessian put it over in 17 of them, and those fits stopped 4 to 33 times
 the tolerance short of the best start's maximum
 (`review/bench/2026-12-10-hessreuse.md`).
+
+A refusal is a measurement that the curvature near `x` changes faster than
+the distance assumes, so the finish that asked keeps no Hessian taken
+elsewhere from then on (`_ctsem_newton_finish`, `keep_se`).
 """
 function _ctsem_kept_curvature(objective, fg!, x::Vector{Float64},
         G::Vector{Float64}, split, reuse_se::Real)
@@ -3812,7 +3816,8 @@ it was evaluated is kept (`hessian_at` and `distance` say where, and how far
 that is -- `_ctsem_hessian_distance`), unless it curves downward past a flat
 direction (`_ctsem_hessian_kept`) or the curvature at the final point along
 its softest direction is not its own (`_ctsem_kept_curvature`, one
-Hessian-vector product). Whatever the steps used, a step the
+Hessian-vector product); once that check has refused one, the finish keeps
+no Hessian taken elsewhere. Whatever the steps used, a step the
 trust region cannot make on a stale matrix is answered with the exact Hessian.
 A subset Hessian, or a chord one whose steps converged farther away, is
 replaced by the exact Hessian at the final point and the chord walked again on
@@ -4276,6 +4281,20 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
     end
     report(g, steps, f, G, x) = callback === nothing || callback(CTSEMIterate(iteration0 + steps,
         f, maximum(abs, G; init=0.0), g, x))
+    # The distance a Hessian is kept over in this finish: `reuse_se` until the
+    # check at a final keep refuses one (`_ctsem_kept_curvature`), and zero
+    # from then on. A refusal measures that the curvature near here changes
+    # faster than the distance assumes, so no Hessian taken elsewhere is
+    # judged by it again. Judged by it after a refusal on the update test's
+    # fixture (20 subjects, 40 starts, 2026-12-10), each rewalk moved 0.003 to
+    # 0.009 standard errors and its new Hessian was refused in turn, so fits
+    # formed up to 12 Hessians where they had formed 2 or 3; and in 10 of the
+    # 11 that kept one where the check then passed, the point's curvature was
+    # 0.2 to 2 times the kept matrix's in other directions, and the gap read
+    # on it was a fifth to a half of the point's own, which was over the
+    # tolerance (`review/bench/2026-12-10-hessreuse.md`).
+    curved = Ref(false)
+    keep_se() = curved[] ? 0.0 : Float64(reuse_se)
     # Whether the exact Hessian `Hm` taken at `from` is the Hessian at `to` by
     # the keep rule below (`_ctsem_hessian_kept`): where it is, `Hm` is the
     # Hessian the finish returns for `to` and the certification reads, so the
@@ -4288,7 +4307,7 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             c = (Hm, _ctsem_information_split(Hm; rtol=flat_rtol, negative=negative))
             nearsplit[] = c
         end
-        return _ctsem_hessian_kept(c[2], from, to, reuse_se)
+        return _ctsem_hessian_kept(c[2], from, to, keep_se())
     end
     # A Hessian the caller holds, where Hessians are dear: `hessian0` (of the
     # MAXIMISED objective, as the finish returns it) at `hessian0_at`, walked
@@ -4511,7 +4530,7 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
                 recent = (walk_values[half + 1] - f) / (k - half)
                 if recent * (hessian_cost + k) < walk_values[1] - f &&
                         nt.known > hessian_cost * recent &&
-                        !_ctsem_hessian_kept(walk_split, hat, x, reuse_se)
+                        !_ctsem_hessian_kept(walk_split, hat, x, keep_se())
                     break
                 end
             end
@@ -4748,16 +4767,17 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             keep_split = _ctsem_information_split(H; rtol=flat_rtol,
                 negative=negative)
             keep = curvature !== :exact && exact &&
-                _ctsem_hessian_kept(keep_split, hat, x, reuse_se)
+                _ctsem_hessian_kept(keep_split, hat, x, keep_se())
             # And the curvature here along its softest direction is its
             # own (`_ctsem_kept_curvature`): where it is not, the distance's
             # premise fails, and the gap and standard errors read on it are
-            # another point's.
+            # another point's. The finish then keeps none (`keep_se`).
             if keep
                 kc = _ctsem_kept_curvature(objective, fg!, x, G, keep_split,
                     reuse_se)
                 gcalls += kc.gradients
                 keep = kc.kept
+                keep || (curved[] = true)
             end
             # Kept with its walk's steps used up: what it still reads as
             # left is what the objective did not give in those steps, so it
