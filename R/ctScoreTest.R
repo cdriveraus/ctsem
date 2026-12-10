@@ -943,6 +943,12 @@ ctScoreTest <- function(fit, covariates = NULL,
   list(inv = inv, rank = sum(keep))
 }
 
+# Whether a variance estimate has a negative direction, beyond rounding.
+.ctScoreIndefinite <- function(V, rtol = 1e-10) {
+  ev <- eigen((V + t(V)) / 2, symmetric = TRUE, only.values = TRUE)$values
+  min(ev) < -rtol * max(abs(ev), .Machine$double.eps)
+}
+
 # A joint test of the score `U` with covariance `V`: its statistic, the rank
 # it is on, and its p-value, from a studentised bootstrap of the units'
 # contributions `C` when the variance is theirs, else from the chi-square.
@@ -1035,6 +1041,18 @@ ctScoreTest <- function(fit, covariates = NULL,
     V <- if (variance == 'robust') .ctScoreSpread(X) else info
     mix <- .ctScoreMixture(U, V)
     q <- ncol(X) - 1L
+    # What cannot be tested says so, rather than reading as LM 0 beside a size.
+    # The model variance is the information less estimation's share, D' I^-1
+    # D, and with many parameters beside few subjects that share is mostly
+    # the noise of D: on a 17-person DDM, 2 to 67 times the information, where
+    # the projection on 1800 trials a person should take about a thousandth.
+    # Its pseudo-inverse then read the negative directions as no evidence.
+    # The robust spread of n subjects spans n - 1 directions at most, and a
+    # test on that many reads nothing (.ctScoreJoint()).
+    note <- if (determined) 'determined by the fitted parameters' else
+      if (variance == 'model' && .ctScoreIndefinite(V)) 'model-based variance not positive' else
+      if (variance == 'robust' && ncol(X) >= n - 1L) 'more terms than the subjects span' else
+      NA_character_
     # Where the new effect is independent of what varies, the covariances only
     # widen the test's reference: on the drift fixture of test-ctScoreTest.R,
     # p .043 against the variance alone's under .01, and a default model's
@@ -1049,7 +1067,7 @@ ctScoreTest <- function(fit, covariates = NULL,
         -log(.ctScoreMixtureP(m$LM, m$q)), na.rm = TRUE)
     }
     z <- zalone(U, V)
-    p <- if (determined) NA_real_ else if (q == 0L) {
+    p <- if (!is.na(note)) NA_real_ else if (q == 0L) {
       if (variance == 'robust') .ctScoreBoot(X, nboot, onesided = TRUE) else
         stats::pnorm(z, lower.tail = FALSE)
     } else if (variance == 'robust') .ctScoreBoot(X, nboot, statistic = function(Y)
@@ -1069,12 +1087,12 @@ ctScoreTest <- function(fit, covariates = NULL,
     }
     sdraw <- if (!is.finite(tau)) NA_real_ else if (tau > 0) sqrt(tau) else
       if (q > 0L) NA_real_ else 0
-    if (determined) mix$LM <- z <- NA_real_
+    if (!is.na(note)) mix$LM <- z <- NA_real_
     row <- data.frame(parameter = it$name, matrix = it$matrix, row = it$row,
       col = it$col, LM = mix$LM, df = q + 1L, z = z, p = p, sd = sdraw,
       sd_natural = abs(it$slope) * sdraw,
       with = if (length(R)) paste(ptab$name[R], collapse = ', ') else NA_character_,
-      stringsAsFactors = FALSE)
+      note = note, stringsAsFactors = FALSE)
     # For likeness between tests, each subject's share of the statistic's
     # direction.
     attr(row, 'contribution') <- if (q == 0L) X[, 1] else
@@ -1355,7 +1373,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       keep <- vapply(seq_along(idx), function(k) !.ctScoreDetermined(X[, k], raw[, k]),
         logical(1))
       if (!any(keep)) return(data.frame(blocks = blocks, LM = NA_real_, df = 0L,
-        p = NA_real_, stringsAsFactors = FALSE))
+        p = NA_real_, note = 'determined by the fitted parameters', stringsAsFactors = FALSE))
       kept <- which(keep)
       X <- X[, kept, drop = FALSE]
       j <- if (variance == 'robust') .ctScoreJoint(colSums(X), .ctScoreSpread(X), X, nboot) else {
@@ -1370,15 +1388,18 @@ ctScoreTest <- function(fit, covariates = NULL,
         }
         Dk <- D[, kept, drop = FALSE]
         info <- info - t(Dk) %*% Iinv %*% Dk
+        if (.ctScoreIndefinite(info)) return(data.frame(blocks = blocks, LM = NA_real_,
+          df = length(kept), p = NA_real_, note = 'model-based variance not positive',
+          stringsAsFactors = FALSE))
         .ctScoreJoint(colSums(X), (info + t(info)) / 2, NULL, nboot)
       }
-      data.frame(blocks = blocks, LM = j$LM, df = j$df, p = j$p, stringsAsFactors = FALSE)
+      data.frame(blocks = blocks, LM = j$LM, df = j$df, p = j$p, note = NA_character_,
+        stringsAsFactors = FALSE)
     }))
   }
   # Pairs of blocks whose covariances are in the model already
   # (`.ctScoreBlockPairs()`): said, not tested.
-  if (NROW(nested)) covariance <- rbind(if (!is.null(covariance))
-    cbind(covariance, note = NA_character_, stringsAsFactors = FALSE),
+  if (NROW(nested)) covariance <- rbind(covariance,
     do.call(rbind, lapply(seq_len(nrow(nested)), function(r) {
       a <- plan[[nested[r, 1]]]$name; b <- plan[[nested[r, 2]]]$name
       data.frame(blocks = paste(a, b, sep = ' x '), LM = NA_real_, df = 0L,
@@ -2790,9 +2811,13 @@ print.ctScoreTest <- function(x, digits = 3, top = 10, ...) {
     cat("\nUnmodelled heterogeneity (LM: the variance with its covariances, against an\n",
       "equal mixture of chi-square on df - 1 and df; z: the variance alone, one sided;\n",
       "p: the stronger of the two; sd: the one-step estimate, raw scale):\n", sep = "")
-    fmt(h[, withclass(h, c('parameter', 'LM', 'df', 'z', 'p', 'p_adj', 'sd', 'sd_natural'))])
+    untested <- if (is.null(h$note)) rep(FALSE, nrow(h)) else !is.na(h$note)
+    fmt(h[!untested, withclass(h, c('parameter', 'LM', 'df', 'z', 'p', 'p_adj', 'sd',
+      'sd_natural')), drop = FALSE])
     w <- unique(unlist(strsplit(stats::na.omit(h$with), ', ', fixed = TRUE)))
     if (length(w)) cat("Covariances with: ", paste(w, collapse = ', '), "\n", sep = "")
+    for (why in unique(h$note[untested])) cat("Not tested, ", why, ": ",
+      paste(h$parameter[untested & h$note %in% why], collapse = ', '), "\n", sep = "")
   }
   if (!is.null(x$dimension)) {
     d <- x$dimension

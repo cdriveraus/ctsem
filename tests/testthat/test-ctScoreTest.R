@@ -141,6 +141,47 @@ test_that("a parameter that varies over subjects is found", {
   expect_gt(h$sd_natural[h$parameter == 'drift_eta1'], 0)
 })
 
+test_that("with few subjects, a heterogeneity test that cannot be made says so", {
+  x <- fit_cached('scoretest null 10 subjects', {
+    d <- .score_data('null', nsub = 10L, nobs = 50L)
+    list(data = d, fit = suppressMessages(ctFit(d[, c('id', 'time', 'Y1')], .score_model(),
+      backend = 'julia', cores = 1, verbose = 0)))
+  })
+  real <- ctsem:::.ctScoreHeterogeneity
+  captured <- NULL
+  local_mocked_bindings(.ctScoreHeterogeneity = function(pieces, ptab, items, ...) {
+    captured <<- list(pieces = pieces, ptab = ptab, items = items)
+    real(pieces, ptab, items, ...)
+  })
+  st <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', variance = 'model',
+    cores = 1, verbose = FALSE))
+  expect_setequal(st$heterogeneity$parameter, c('drift_eta1', 'diff_eta1', 'mvarY1'))
+  # The model variance is the information less estimation's share,
+  # D' I^-1 D. With I a hundredth of the fit's, that share is a hundred times
+  # what it was and exceeds the information: no variance, no test, and the
+  # row says so instead of reading as LM 0.
+  pieces <- captured$pieces
+  pieces$Hsum <- pieces$Hsum / 100
+  h <- real(pieces, captured$ptab, captured$items, 'model', 199L)
+  out <- h$note %in% 'model-based variance not positive'
+  expect_true(any(out))
+  expect_true(all(is.na(h$LM[out]) & is.na(h$z[out]) & is.na(h$p[out]) &
+    is.na(h$p_adj[out])))
+  tested <- st$heterogeneity
+  st$heterogeneity <- h
+  printed <- capture.output(print(st))
+  expect_true(any(grepl(paste0('^Not tested, model-based variance not positive: ',
+    paste(h$parameter[out], collapse = ', '), '$'), printed)))
+  # A search does not propose what was not tested, and takes what was.
+  model <- ctsem:::.ctFitBaseModel(x$fit)
+  keys <- function(h) vapply(ctsem:::.ctImproveProposals(list(heterogeneity = h), model,
+    alpha = 1), `[[`, '', 'key')
+  expect_false(any(paste0('het:', h$parameter[out]) %in% keys(h)))
+  expect_true(any(is.na(tested$note)))
+  expect_setequal(keys(tested),
+    paste0('het:', tested$parameter[which(is.na(tested$note) & tested$p_adj < 1)]))
+})
+
 test_that("a varying intercept is tested with its covariance with the initial state", {
   # 'null' data have a random manifest mean (sd 1). Fitted with the level in
   # CINT and no random effects, CINT varying alone is subjects drifting apart
