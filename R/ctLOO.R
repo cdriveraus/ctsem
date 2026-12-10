@@ -814,12 +814,12 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
     trainingfit
   }
   # No later call sees this fold's training data, so its objectives leave the
-  # cache with the fold (`.ctJuliaForgetObjective()`), and a collection lets
-  # R release their proxies now rather than whenever it next collects.
+  # cache with the fold (`.ctJuliaForgetObjective()`) and Julia frees them
+  # (`.ctJuliaFree()`).
   on.exit(if (!is.null(trainingfit)) {
     .ctJuliaForgetObjective(trainingfit)
     trainingfit <- NULL
-    invisible(gc(verbose = FALSE))
+    .ctJuliaFree()
   }, add = TRUE)
   influence <- NA_real_
   stepped <- FALSE

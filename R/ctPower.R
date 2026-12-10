@@ -596,16 +596,8 @@ print.ctPower <- function(x, digits = 3, ...) {
   # Each generation and fit caches its objective and layout, keyed by its
   # data; nothing reads them again, and over thousands of datasets they would
   # hold the session's memory.
-  caches <- list(.ct_julia_cache$objectives, .ct_julia_cache$layouts)
-  before <- lapply(caches, function(env)
-    if (is.environment(env)) ls(env, all.names = TRUE) else character())
-  on.exit({
-    for (k in seq_along(caches)) if (is.environment(caches[[k]])) {
-      added <- setdiff(ls(caches[[k]], all.names = TRUE), before[[k]])
-      if (length(added)) rm(list = added, envir = caches[[k]])
-    }
-    invisible(gc(verbose = FALSE))
-  }, add = TRUE)
+  before <- .ctJuliaCacheKeys()
+  on.exit(.ctJuliaCacheTrim(before), add = TRUE)
 
   analyses <- names(job$analyses)
   fitrow <- function(a, status, seconds = NA_real_, fit = NULL, warnings =

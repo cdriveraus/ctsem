@@ -1106,6 +1106,33 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   objective
 }
 
+# The keys a fit's or specification's objectives are cached under: the fit's
+# own (the hybrid where the filter integrates some effects), the layer
+# (`layer = TRUE`), and a variational fit's bound. The state-explicit
+# objective's key starts with the marginal one's (`.ctJuliaJointObjective()`),
+# and the readers below match on that start.
+.ctJuliaObjectiveKeys <- function(object) {
+  spec <- if (inherits(object, "ctJuliaFit")) object$model_spec else object
+  if (!is.list(spec) || is.null(spec$parameter_table)) return(character())
+  keys <- .ctJuliaObjectiveKey(spec)
+  if (!is.null(spec$laplace$variational)) {
+    keys <- c(keys, .ctJuliaVariationalKey(spec))
+    spec$laplace$variational <- NULL
+    keys <- c(keys, .ctJuliaObjectiveKey(spec))
+  }
+  if (!is.null(spec$laplace$hybrid)) {
+    spec$laplace$hybrid <- NULL
+    keys <- c(keys, .ctJuliaObjectiveKey(spec))
+  }
+  unique(keys)
+}
+
+# Whether each cache key is one of `keys`, or a state-explicit key built on one.
+.ctJuliaKeyIn <- function(cached, keys) {
+  if (!length(cached)) return(logical())
+  sub("\\|.*$", "", cached) %in% keys
+}
+
 # Drops a specification's objectives from the cache -- the one whose own
 # variances the filter integrates and the layer (`layer = TRUE`) -- so
 # that once no caller holds them, R's collector releases the proxies and
@@ -1114,16 +1141,53 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # cache would otherwise hold for the rest of the session with every workspace
 # it grew.
 .ctJuliaForgetObjective <- function(object) {
-  spec <- if (inherits(object, "ctJuliaFit")) object$model_spec else object
-  for (hybrid in c(FALSE, TRUE)) {
-    variant <- spec
-    if (!hybrid && !is.null(variant$laplace$hybrid)) variant$laplace$hybrid <- NULL
-    key <- .ctJuliaObjectiveKey(variant)
-    if (exists(key, envir = .ct_julia_cache$objectives, inherits = FALSE)) {
-      rm(list = key, envir = .ct_julia_cache$objectives)
-    }
+  keys <- .ctJuliaObjectiveKeys(object)
+  for (env in list(.ct_julia_cache$objectives, .ct_julia_cache$layouts)) {
+    cached <- ls(env, all.names = TRUE)
+    drop <- cached[.ctJuliaKeyIn(cached, keys)]
+    if (length(drop)) rm(list = drop, envir = env)
   }
   invisible(NULL)
+}
+
+# What the objective and layout caches hold now, for `.ctJuliaCacheTrim()`.
+.ctJuliaCacheKeys <- function() list(objectives = ls(.ct_julia_cache$objectives,
+  all.names = TRUE), layouts = ls(.ct_julia_cache$layouts, all.names = TRUE))
+
+# Frees in Julia what R no longer refers to: R collects, which queues the
+# proxies' references, one call sends them back, and Julia makes a full
+# collection, about 0.05 s. Without the collection the memory comes back only
+# when Julia next collects of its own accord, which an idle session does not:
+# between the refits of a 17-person DDM search its Julia held 6.8 GB instead of
+# 2.4, and that is what it holds while worker processes refit. Not while an
+# interrupt unwinds, where a call would wait for the interrupted one.
+.ctJuliaFree <- function() {
+  invisible(gc(verbose = FALSE))
+  if (is.null(.ct_julia_cache$inflight) && .ctJuliaEngineLoaded()) try({
+    .ctJuliaEval("nothing")
+    .ctJuliaEval("GC.gc(); nothing")
+  }, silent = TRUE)
+  invisible(NULL)
+}
+
+# Drops what the caches gained since `before` (`.ctJuliaCacheKeys()`), except
+# the objectives of the fits or specifications in `keep`, and frees what they
+# held (`.ctJuliaFree()`). For a loop that builds objectives per model or per
+# dataset and reads few of them again (`ctModelImprove()`, `.ctPowerJob()`):
+# each objective keeps the workspaces it grew for every subject.
+.ctJuliaCacheTrim <- function(before, keep = list()) {
+  keys <- unique(unlist(lapply(keep, .ctJuliaObjectiveKeys)))
+  dropped <- 0L
+  for (nm in c("objectives", "layouts")) {
+    env <- .ct_julia_cache[[nm]]
+    if (!is.environment(env)) next
+    added <- setdiff(ls(env, all.names = TRUE), before[[nm]])
+    added <- added[!.ctJuliaKeyIn(added, keys)]
+    if (length(added)) rm(list = added, envir = env)
+    if (nm == "objectives") dropped <- length(added)
+  }
+  if (dropped) .ctJuliaFree()
+  invisible(dropped)
 }
 
 .ctJuliaTuneBridge <- function() {

@@ -89,8 +89,10 @@
   # (`.ctJuliaLost()`). One poll of the socket, which returns at once.
   .ctJuliaCheckAlive()
   .ctJuliaEnsureStarted(wire)
+  registered <- wire$pkgLocal$lastCallbackId
   result <- .ctJuliaExchange(wire, name, args)
   .ctJuliaReleaseRefs(wire)
+  .ctJuliaForgetCallbacks(wire, registered)
   result
 }
 
@@ -364,10 +366,35 @@
   try({
     ids <- .ctJuliaExchange(wire, "RConnector.decrefcounts",
       list(local$communicator, refs))
+    ids <- intersect(as.character(ids), ls(local$callbacks, all.names = TRUE))
     if (length(ids)) rm(envir = local$callbacks, list = ids)
   }, silent = TRUE)
   rest <- local$finalizedRefs
   local$finalizedRefs <- if (length(rest) > sent) rest[-seq_len(sent)] else NULL
+  invisible(NULL)
+}
+
+# Drops the R functions a call handed Julia once the call has returned.
+# JuliaConnectoR keeps each in `pkgLocal$callbacks` until Julia reports it
+# finalised, and Julia never does: its side keys the function in a plain `Dict`
+# (`registered_callbacks`), so the finaliser that would report it never runs. A
+# closure keeps the frame it was made in, and the optimiser's progress callback
+# is made where the objective is, so each refit of a 17-person DDM
+# `ctModelImprove()` search kept its objective, about a gigabyte, for the
+# session's life. No engine call keeps a function past its return. `before` is
+# `lastCallbackId` before the call: the ids registered since follow it in
+# sequence, modulo the integer maximum, and a call made from a callback has
+# dropped its own already.
+.ctJuliaForgetCallbacks <- function(wire, before) {
+  local <- wire$pkgLocal
+  after <- local$lastCallbackId
+  if (is.null(before) || is.null(after) || identical(after, before)) return(invisible(NULL))
+  n <- (as.numeric(after) - as.numeric(before)) %% 2147483647
+  if (!is.finite(n) || n > 1e5) return(invisible(NULL))
+  # Through integer, as JuliaConnectoR names them: as.character(1e5) is "1e+05".
+  ids <- as.character(as.integer((as.numeric(before) + seq_len(n)) %% 2147483647))
+  ids <- intersect(ids, ls(local$callbacks, all.names = TRUE))
+  if (length(ids)) rm(list = ids, envir = local$callbacks)
   invisible(NULL)
 }
 

@@ -343,9 +343,22 @@ ctModelImprove <- function(fit, covariates = NULL,
     'ad', 'stopped', 'slowest')
   stage <- list(round = 0L, searched = FALSE, pruned = FALSE, reduced = FALSE)
   here <- environment()
-  checkpointed <- function() if (!is.null(checkpoint)) .ctImproveCheckpointSave(checkpoint,
-    list(identity = identity, stage = stage,
-      state = mget(carried, envir = here, inherits = FALSE)))
+  # The objectives the search builds and does not read again -- the screens'
+  # extended models, the adequacy checks', the structural candidates' scores --
+  # leave the cache once a round's proposals are made and at the end of every
+  # stage, all but the current fit's and what the cache held before the search
+  # (`.ctJuliaCacheTrim()`); refits drop their own (`.ctImproveRefit()`). Kept,
+  # these and the refits' objectives took a 17-person DDM search's Julia to
+  # 118 GB in five rounds.
+  cachebefore <- .ctJuliaCacheKeys()
+  trim <- function() .ctJuliaCacheTrim(cachebefore, list(current))
+  on.exit(trim(), add = TRUE)
+  checkpointed <- function() {
+    trim()
+    if (!is.null(checkpoint)) .ctImproveCheckpointSave(checkpoint,
+      list(identity = identity, stage = stage,
+        state = mget(carried, envir = here, inherits = FALSE)))
+  }
   if (!is.null(checkpoint) && file.exists(checkpoint)) {
     saved <- readRDS(checkpoint)
     if (!identical(saved$identity, identity)) stop("The checkpoint ", checkpoint,
@@ -413,6 +426,7 @@ ctModelImprove <- function(fit, covariates = NULL,
         say("Round ", step, ": scoring the cycle")
       proposals <- .ctImproveScoreStructural(current, proposals, data, covariates, cores)
     }
+    trim()
     # Ranked by each test's own asymptotic p-value: the bootstrap's floors at
     # 1 / (nboot + 1), and strong signals would tie there. Of relaxations the
     # tests cannot tell apart (one class), only the strongest is refitted this
@@ -2159,6 +2173,12 @@ print.ctModelProposals <- function(x, digits = 3, ...) {
 # refit that fails from there is tried once from ctsem's own start.
 .ctImproveRefit <- function(current, model, data, cores, start = NULL, args = NULL,
     progress = NULL) {
+  # Nothing reads a refit's objectives after it returns: refits are compared on
+  # their stored values, and a kept one's next screen builds its objective
+  # again. Each grew workspaces for every subject, so they leave the cache with
+  # the refit, as do the objectives the run rebuilt with new known modes.
+  cached <- .ctJuliaCacheKeys()
+  on.exit(.ctJuliaCacheTrim(cached, list(current)), add = TRUE)
   prepared <- .ctImproveSpec(current, model, data, cores, args)
   args <- prepared$args
   # A refit can run for hours, and says nothing while it does unless asked.
