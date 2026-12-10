@@ -371,13 +371,13 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
     end
 
     @testset "a unit short of its maximum makes the evaluation unconverged" begin
-        # One exact step from the prior reaches no unit's maximum here: the
-        # evaluation says so, its value is refused as the optimiser's, and the
-        # refusal names the units.
+        # One exact step from the prior, and no held steps, reach no unit's
+        # maximum here: the evaluation says so, its value is refused as the
+        # optimiser's, and the refusal names the units.
         laplace, values = _fresh_nonlinear()
         previous = _VF.ctsem_set_variational_laplace_start!(false)
         try
-            V = ctsem_variational(laplace; maxit=1)
+            V = ctsem_variational(laplace; maxit=1, quasi=0)
             r = _VF.ctsem_variational_evaluate(V, values; gradient=true)
             @test !r.converged
             short = _VF.ctsem_variational_info(V).unconverged

@@ -914,8 +914,11 @@ end
 """Newton on the bound's exact Hessian (the members' curvature at every node
 of every point it evaluates), the step capped, Armijo backtracking;
 converged where half the decrement is under `tol` on a definite matrix. A
-shaped unit at a saddle leaves along its most negative curvature."""
-function _vf_solve(V, U::Int, ctx::_VCtx, lam0::Vector{Float64})
+shaped unit at a saddle leaves along its most negative curvature. With
+`handback` above zero it stops (`handed`) at the first point where half the
+decrement on a definite matrix is under `handback` and not under `tol`,
+handing that point and its curvature to the held solve (`_vf_solve_formed`)."""
+function _vf_solve(V, U::Int, ctx::_VCtx, lam0::Vector{Float64}; handback::Float64=0.0)
     lay = V.layouts[U]
     lam = copy(lam0)
     gp = 0
@@ -926,21 +929,26 @@ function _vf_solve(V, U::Int, ctx::_VCtx, lam0::Vector{Float64})
     if !isfinite(e.B)
         start = _vf_finite_start(V, U, ctx)
         start === nothing && return (lam=lam, e=e, converged=false, gpasses=gp, hpasses=hp,
-            shares=Matrix{Float64}[], iterations=0, capped=false)
+            shares=Matrix{Float64}[], iterations=0, capped=false, handed=false)
         lam = start
         e = _vf_unit_terms(V, U, ctx, lam, true)
         gp += e.gpasses
         hp += e.hpasses
         isfinite(e.B) || return (lam=lam, e=e, converged=false, gpasses=gp, hpasses=hp,
-            shares=Matrix{Float64}[], iterations=0, capped=false)
+            shares=Matrix{Float64}[], iterations=0, capped=false, handed=false)
     end
     converged = lay.p == 0
+    handed = false
     it = 0
     while !converged
         M = _vf_assemble(lay, [-H for H in e.Hm], e.Hneg)
         D, shifted = _vf_block_step(M, lay.pblocks, e.g)
         D === nothing && break
         dec = dot(e.g, D)
+        if !shifted && dec / 2 >= V.tol && dec / 2 < handback
+            handed = true
+            break
+        end
         escape = false
         if dec / 2 < V.tol
             if !shifted
@@ -994,7 +1002,26 @@ function _vf_solve(V, U::Int, ctx::_VCtx, lam0::Vector{Float64})
         lam, e = lam1, e1
     end
     return (lam=lam, e=e, converged=converged, gpasses=gp, hpasses=hp,
-        shares=_vf_shares(lay, e), iterations=it, capped=it >= V.maxit)
+        shares=_vf_shares(lay, e), iterations=it, capped=!handed && it >= V.maxit,
+        handed=handed)
+end
+
+"""The solve that forms the curvature where the held one cannot go on: Newton
+on the exact Hessian until half its decrement is under `refresh`, then the
+held solve from that point and its curvature (SR1 on gradient passes alone),
+which forms the curvature again only by its own rules. A formed step costs
+the members' curvature at every node, about ten held steps on the
+dance-of-leadership model's dyads (curvature 170 ms a pass against a
+gradient's 10, dev4); continued to `tol`, Newton took about five formed
+steps a dyad from its Laplace approximation, its last few inside where the
+held solve converges."""
+function _vf_solve_formed(V, U::Int, ctx::_VCtx, lam0::Vector{Float64})
+    r = _vf_solve(V, U, ctx, lam0; handback=V.refresh)
+    r.handed || return merge(r, (held=0,))
+    h = _vf_solve_held(V, U, ctx, r.lam, r.shares; formed=false)
+    return (lam=h.lam, e=h.e, converged=h.converged, gpasses=r.gpasses + h.gpasses,
+        hpasses=r.hpasses + h.hpasses, shares=h.shares, iterations=r.iterations + h.iterations,
+        capped=h.capped, handed=false, held=h.held)
 end
 
 # The shares a solve hands to the held one: each member's negated curvature,
@@ -1013,7 +1040,7 @@ decrement is above `refresh`, a step had to be cut below a quarter, or
 `quasi` steps did not converge."""
 function _vf_solve_held(V, U::Int, ctx::_VCtx, lam0::Vector{Float64},
     shares0::Vector{Matrix{Float64}}; fallback::Union{Nothing,Vector{Float64}}=nothing,
-    alternative=nothing)
+    alternative=nothing, formed::Bool=true)
     lay = V.layouts[U]
     lam = copy(lam0)
     shares = [copy(S) for S in shares0]
@@ -1089,10 +1116,12 @@ function _vf_solve_held(V, U::Int, ctx::_VCtx, lam0::Vector{Float64},
             end
         end
     end
-    r = _vf_solve(V, U, ctx, lam)
+    # Called from the formed solve (`formed = false`), whose curvature this
+    # could not go on from, Newton runs to `tol`.
+    r = formed ? _vf_solve_formed(V, U, ctx, lam) : _vf_solve(V, U, ctx, lam)
     return (lam=r.lam, e=r.e, converged=r.converged, gpasses=r.gpasses + gp,
         hpasses=r.hpasses, shares=r.shares, formed=true, iterations=r.iterations,
-        capped=r.capped, held=it, why=why, laplace=swapped)
+        capped=r.capped, held=it + (formed ? r.held : 0), why=why, laplace=swapped)
 end
 
 """Why a unit's solve formed its curvature, as counted in `fallbacks`
@@ -1409,9 +1438,9 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
             st = _vf_laplace_start(V, U, ctx)
             st === nothing || ((lam0, gp0, started) = (st.lam, st.gpasses, true))
         end
-        s = _vf_solve(V, U, ctx, lam0)
+        s = _vf_solve_formed(V, U, ctx, lam0)
         (lam=s.lam, e=s.e, gpasses=s.gpasses + gp0, hpasses=s.hpasses, shares=s.shares,
-            formed=true, iterations=s.iterations, capped=s.capped, held=0,
+            formed=true, iterations=s.iterations, capped=s.capped, held=s.held,
             why=length(_VF_GAVE_WAY), converged=s.converged, laplace=started)
     elseif V.dlam !== nothing && _VF_PREDICT[] && length(V.theta_acc) == size(V.dlam[U], 2)
         # The accepted approximation moved by its derivative from the last
@@ -1440,13 +1469,13 @@ function _vf_unit!(V::CTSEMVariational, ctx::_VCtx, U::Int, unit::Vector{Float64
     if !r.converged && _VF_LAPLACE_START[] && !started
         st = _vf_laplace_start(V, U, ctx)
         if st !== nothing
-            s = _vf_solve(V, U, ctx, st.lam)
+            s = _vf_solve_formed(V, U, ctx, st.lam)
             if s.converged && isfinite(s.e.B)
                 rest[U] = true
                 r = (lam=s.lam, e=s.e, gpasses=r.gpasses + st.gpasses + s.gpasses,
                     hpasses=r.hpasses + s.hpasses, shares=s.shares, formed=true,
                     iterations=r.iterations + s.iterations, capped=r.capped,
-                    held=r.held, why=r.why, converged=true, laplace=true)
+                    held=r.held + s.held, why=r.why, converged=true, laplace=true)
             end
         end
     end
