@@ -4914,6 +4914,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # Wiener cells read, and a Wiener item's variability and contaminants
     # (`.ctJuliaMeasurementRule()`); NULL where there is nothing to integrate.
     measurement = .ctJuliaMeasurementRule(model, parameter_table),
+    # Shaped response transforms, s() in RESPONSE: per manifest the knot
+    # count, first knot and step (`.ctStateSmoothResponse()`); NULL for none.
+    response = .ctStateSmoothResponse(model),
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5272,6 +5275,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     }
     if (any(spec$measurement$hidden))
       arguments$wiener_hidden <- V(as.logical(spec$measurement$hidden))
+  }
+  if (!is.null(spec$response)) {
+    arguments$response_knots <- V(as.integer(spec$response$knots))
+    arguments$response_start <- V(as.numeric(spec$response$start))
+    arguments$response_step <- V(as.numeric(spec$response$step))
   }
   if (any(spec$asymptoterow > 0)) {
     arguments$asymptoterow <- V(as.integer(spec$asymptoterow))

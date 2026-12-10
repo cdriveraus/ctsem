@@ -505,17 +505,24 @@ reads (`_ekf_mixture_update!`; one is the plug-in update, at the predicted
 state) and per Wiener variability (`_wiener_mixture!`); `points`, where
 positive, the points a shift of a lattice rule a group of states the mixture
 integrates together takes where its product rule, `nodes` to the power of its
-states, has more (`_mixture_rule!`); and `wienerhidden`,
+states, has more (`_mixture_rule!`); `wienerhidden`,
 per manifest, whether a Wiener item has variability, contaminant or delay
-cells (WIENER's fourth to ninth columns), whose extras then carry them. From the
-specification (`ekf_from_columns`), so a fit's objective is its own.
+cells (WIENER's fourth to ninth columns), whose extras then carry them; and
+per manifest a censored item's shaped response transform (`_ResponseSpline`):
+`responseknots` its knot count, 0 for none, whose values are RESPONSE's
+columns from the third, and `responsestart` and `responsestep` its first knot
+and the step between knots. From the specification (`ekf_from_columns`), so a
+fit's objective is its own.
 """
 mutable struct CTSEMMeasurementRule
     nodes::Int
     points::Int
     wienerhidden::Vector{Bool}
+    responseknots::Vector{Int}
+    responsestart::Vector{Float64}
+    responsestep::Vector{Float64}
 end
-CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[])
+CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], Int[], Float64[], Float64[])
 
 """
 A covariance construction code with the matrix's solved zero cells, which

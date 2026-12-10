@@ -434,7 +434,8 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     stationary_closure=Int[], stationary_drivers=Int[], stationary_given_mean=Int[],
     stationary_given_cov=Int[], stationary_reevaluate::Bool=false, nfree::Integer=0,
     anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
-    wiener_hidden=Bool[])
+    wiener_hidden=Bool[], response_knots=Int[], response_start=Float64[],
+    response_step=Float64[])
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -578,6 +579,24 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     measurement_points >= 0 || throw(ArgumentError("measurement_points is not negative"))
     sp.measurement.points = Int(measurement_points)
     sp.measurement.wienerhidden = Bool.(collect(wiener_hidden))
+    sp.measurement.responseknots = Int.(collect(response_knots))
+    sp.measurement.responsestart = Float64.(collect(response_start))
+    sp.measurement.responsestep = Float64.(collect(response_step))
+    if any(>(0), sp.measurement.responseknots)
+        # Such a row reads RESPONSE's knot columns (`_ordinal_thresholds!`).
+        k = sp.measurement.responseknots
+        length(sp.measurement.responsestart) == length(k) &&
+            length(sp.measurement.responsestep) == length(k) ||
+            throw(ArgumentError("response_start and response_step need one entry " *
+                "per manifest variable, as response_knots has"))
+        all(i -> k[i] == 0 || (k[i] >= 2 && sp.measurement.responsestep[i] > 0),
+            eachindex(k)) || throw(ArgumentError("a shaped response transform " *
+                "needs two knots or more and a positive step"))
+        l = sp.parameter_axis
+        s = _layout_index(l, :RESPONSE)
+        (s != 0 && l.ncols[s] >= 2 + maximum(k)) || throw(ArgumentError("a " *
+            "shaped response transform needs RESPONSE's knot columns"))
+    end
     if any(sp.measurement.wienerhidden)
         # Such a row reads WIENER's nine columns (`_ordinal_thresholds!`).
         l = sp.parameter_axis

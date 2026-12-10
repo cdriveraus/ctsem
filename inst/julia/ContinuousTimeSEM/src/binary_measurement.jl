@@ -780,8 +780,155 @@ gradient of a model without RESPONSE through the general transform, whose
 of a standardised indicator with no censormin.
 """
 @inline function _censor_response(extras, ::Type{T}) where {T}
-    length(extras) >= 5 || return (zero(T), one(_primal_type(T)))
-    return (extras[4], extras[5])
+    n = length(extras)
+    n >= 5 || return (zero(T), one(_primal_type(T)))
+    n > 7 || return (extras[4], extras[5])
+    # A shaped transform: the knot values after the power, then the first
+    # knot and the step between knots, constants (`_ordinal_thresholds!`).
+    return (extras[4], _ResponseSpline(extras[5], view(extras, 6:(n - 2)),
+        Float64(_primal(extras[n - 1])), Float64(_primal(extras[n]))))
+end
+
+"""The most extras a censored row carries with a RESPONSE matrix: five, and
+a shaped transform's knot values, first knot and step."""
+function _response_extras(sp)
+    k = sp.measurement.responseknots
+    m = isempty(k) ? 0 : maximum(k)
+    return m > 0 ? 7 + m : 5
+end
+
+"""
+    _ResponseSpline(power, knots, start, step)
+
+A response transform with a shape: the monotone curve ctsem's `s(x,
+monotone = TRUE)` writes (R/ctStateSmooth.R), in `u = log(1 + r - origin)`
+and anchored at the origin, `G(r) = origin + f(u) - f(0)`. Its slope is a
+smooth blend of `exp(l_j)` at knots `t_j = start + (j - 1) step`,
+
+    f'(v) = sum_j exp(l_j) w_j(v),   l_j = power t_j + knots[j],
+
+with `w_j` the logistic partition of unity whose steps sit half way between
+knots, each over a width of half a step (`_RS_WIDTH`), the first and last
+running on past the end knots. The `w_j` integrate to differences of
+softplus terms, so `f` is exact, smooth in `u`, in the power and in the knot
+values, and increasing for any of them. `power` is the trend of the log slope
+in `u`, as it is the power transform's; R writes the knot values from
+penalised coefficients that leave out a constant and a line, which the
+origin's anchoring and the power carry. Passed where a plain power is
+otherwise, so every reader of the transform dispatches on it.
+"""
+struct _ResponseSpline{P,V}
+    power::P
+    knots::V
+    start::Float64
+    step::Float64
+end
+
+"""A monotone curve's transition width over its knot step (R/ctStateSmooth.R
+writes the same)."""
+const _RS_WIDTH = 0.5
+
+@inline _primal(s::_ResponseSpline) =
+    _ResponseSpline(_primal(s.power), _primals(s.knots), s.start, s.step)
+
+@inline _rs_knot(s::_ResponseSpline, j::Int) = s.start + (j - 1) * s.step
+@inline _rs_edge(s::_ResponseSpline, j::Int) = s.start + (j - 0.5) * s.step
+
+"""`log(1 + exp(x))` with no exponential above one, so its derivatives stay
+finite at a jet too."""
+@inline _rs_softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
+
+"""
+    _rs_terms(s, u, j)
+
+Knot `j`'s share of the curve at `u` before its slope is set to one at the
+origin: `exp(l_j)` and the integral from 0 to `u` and the value at `u` of its
+partition function. The integrals are differences of softplus terms at the
+edges between knots, the first knot's lower edge at minus infinity.
+"""
+@inline function _rs_terms(s::_ResponseSpline, u, j::Int)
+    m = length(s.knots)
+    τ = _RS_WIDTH * s.step
+    z = zero(s.power * s.knots[1]) * zero(u)
+    lower = j == 1 ? (u + z, one(z)) : _rs_edge_terms(s, u, j - 1, τ, z)
+    upper = j == m ? (z, z) : _rs_edge_terms(s, u, j, τ, z)
+    E = exp(s.power * _rs_knot(s, j) + s.knots[j])
+    return (E, lower[1] - upper[1], lower[2] - upper[2])
+end
+
+@inline function _rs_edge_terms(s::_ResponseSpline, u, j::Int, τ, z)
+    e = _rs_edge(s, j)
+    a = (u - e) / τ
+    return (τ * (_rs_softplus(a) - _rs_softplus(-e / τ)) + z, _logistic(a) + z)
+end
+
+"""
+    _rs_integral(s, u)
+
+The monotone curve at `u` with its slope set to one at the origin, `F(u) =
+f(u) / f'(0)`, its derivative in the power, its slope `F'(u)` and the slope's
+derivative in the power. `f(u) = sum_j exp(l_j) int_0^u w_j` (`_rs_terms`).
+One at the origin is the power transform's slope there, so the transform's
+scale is fixed as it is without a shape.
+"""
+function _rs_integral(s::_ResponseSpline, u)
+    z = zero(s.power * s.knots[1]) * zero(u)
+    f = z
+    fp = z
+    g = z
+    gp = z
+    g0 = z
+    g0p = z
+    @inbounds for j in eachindex(s.knots)
+        t = _rs_knot(s, j)
+        E, I, w = _rs_terms(s, u, j)
+        _, _, w0 = _rs_terms(s, zero(u), j)
+        f += E * I
+        fp += t * E * I
+        g += E * w
+        gp += t * E * w
+        g0 += E * w0
+        g0p += t * E * w0
+    end
+    return (f / g0, fp / g0 - f * g0p / g0^2, g / g0, gp / g0 - g * g0p / g0^2)
+end
+
+"""
+    _rs_knot_partials!(J, col0, w1, w2, w3, s, u, slope)
+
+Adds `w_r` times the curve's (`_rs_integral`) derivative in knot value `j` to
+`J[r, col0 + j]`, and with `slope` the log slope's, `log F'(u)`'s, to
+`J[1, col0 + j]`.
+"""
+function _rs_knot_partials!(J, col0::Int, w1, w2, w3, s::_ResponseSpline, u,
+    slope::Bool)
+    z = zero(s.power * s.knots[1]) * zero(u)
+    f = z
+    g = z
+    g0 = z
+    @inbounds for j in eachindex(s.knots)
+        E, I, w = _rs_terms(s, u, j)
+        _, _, w0 = _rs_terms(s, zero(u), j)
+        f += E * I
+        g += E * w
+        g0 += E * w0
+    end
+    @inbounds for j in eachindex(s.knots)
+        E, I, w = _rs_terms(s, u, j)
+        _, _, w0 = _rs_terms(s, zero(u), j)
+        _rs_knot_add!(J, col0 + j, w1, w2, w3, E * I / g0 - f * E * w0 / g0^2)
+        slope && (J[1, col0 + j] += E * w / g - E * w0 / g0)
+    end
+    return nothing
+end
+
+@inline function _rs_knot_add!(J, c, w1, w2, w3, g)
+    @inbounds begin
+        J[1, c] += w1 * g
+        J[2, c] += w2 * g
+        J[3, c] += w3 * g
+    end
+    return nothing
 end
 
 """
@@ -837,6 +984,54 @@ past the scale's end on that side, and the limits clip it.
     base = 1 + power * x
     base > 0 || return power > 0 ? oftype(float(z), -Inf) : oftype(float(z), Inf)
     return origin + expm1(log(base) / power)
+end
+
+@inline _response_transform(r, origin::Real, s::_ResponseSpline) =
+    origin + first(_rs_integral(s, log1p(r - origin)))
+
+@inline function _response_logslope(r, origin::Real, s::_ResponseSpline)
+    u = log1p(r - origin)
+    return log(_rs_integral(s, u)[3]) - u
+end
+
+@inline _is_linear_power(::_ResponseSpline) = false
+
+"""
+`G^{-1}(z)` for a shaped transform: the `u` where the curve (`_rs_integral`)
+reaches `z - origin`, by Newton steps kept inside a bracket on the primal
+values, then one Newton step at `z`'s and the curve's own type, which carries
+their derivatives. The curve is increasing with linear tails, so the bracket
+doubles out to it.
+"""
+function _response_inverse(z, origin::Real, s::_ResponseSpline)
+    target = z - origin
+    sp = _primal(s)
+    tp = Float64(_primal(target))
+    tp == 0 && return origin + zero(target)
+    lo, hi = 0.0, 0.0
+    width = tp > 0 ? 1.0 : -1.0
+    for _ in 1:200
+        f = first(_rs_integral(sp, width))
+        (tp > 0 ? f >= tp : f <= tp) && break
+        tp > 0 ? (lo = width) : (hi = width)
+        width *= 2
+        isfinite(width) || return oftype(float(target), tp > 0 ? Inf : -Inf)
+    end
+    tp > 0 ? (hi = width) : (lo = width)
+    v = (lo + hi) / 2
+    for _ in 1:100
+        f, _, g, _ = _rs_integral(sp, v)
+        step = (tp - f) / g
+        next = v + step
+        if abs(step) <= 1e-14 * max(1.0, abs(v))
+            v = next
+            break
+        end
+        f < tp ? (lo = v) : (hi = v)
+        v = lo < next < hi ? next : (lo + hi) / 2
+    end
+    f, _, g, _ = _rs_integral(s, v)
+    return origin + expm1(v + (target - f) / g)
 end
 
 """
@@ -1061,7 +1256,7 @@ function _censored_partials!(J::Matrix{T}, a::T, s::T, y::Real,
         z = dev / rootV
         u = response ? log1p(y - origin) : zero(T)
         logZ = -z * z / 2 - log(rootV) - log(sqrt(2 * T(pi))) +
-            (response ? (power - 1) * u : zero(T))
+            (response ? _censored_logslope(power, u) : zero(T))
         LV = (z * z - 1) / (2 * V)
         J[1, 1] = dev / V
         J[1, 2] = LV
@@ -1074,19 +1269,24 @@ function _censored_partials!(J::Matrix{T}, a::T, s::T, y::Real,
             J[3, 5] = 2 * sd * (s2 / V)^2
         end
         if response
-            J[1, 7] = -dev / V * gκ + u
+            J[1, 7] = -dev / V * gκ + _censored_logslope_power(power, u)
             J[2, 7] = s2 / V * gκ
         end
+        # A shaped transform's knot values (columns 8 on), as the power's.
+        power isa _ResponseSpline &&
+            _rs_knot_partials!(J, 7, -dev / V, s2 / V, zero(T), power, u, true)
         return (logZ, dev * s2 / V, s2 * sd2 / V, true)
     end
     # The interval's ends on the latent response, as `_response_interval`
     # places them, with their derivatives in the half-width and the power.
+    rlo = atupper ? upper - half : y - half > lower ? y - half : lower
+    rhi = atlower ? lower + half : y + half < upper ? y + half : upper
     lo, lo_h, lo_κ = atlower ? (zero(T), zero(T), zero(T)) :
-        _censored_end(atupper ? upper - half : y - half > lower ? y - half : lower,
-            atupper || y - half > lower ? -1 : 0, origin, power, response, T)
+        _censored_end(rlo, atupper || y - half > lower ? -1 : 0, origin, power,
+            response, T)
     hi, hi_h, hi_κ = atupper ? (zero(T), zero(T), zero(T)) :
-        _censored_end(atlower ? lower + half : y + half < upper ? y + half : upper,
-            atlower || y + half < upper ? 1 : 0, origin, power, response, T)
+        _censored_end(rhi, atlower || y + half < upper ? 1 : 0, origin, power,
+            response, T)
     α = (lo - a) / rootV
     β = (hi - a) / rootV
     logZ, m, d, ra, rb = _interval_terms(atlower ? nothing : α, atupper ? nothing : β)
@@ -1130,7 +1330,24 @@ function _censored_partials!(J::Matrix{T}, a::T, s::T, y::Real,
             J[3, 7] = -c2 * _censored_chain(D, eκ)
         end
     end
+    if power isa _ResponseSpline
+        atlower || _rs_knot_partials!(J, 7, L[1] / rootV, c1 * M[1] / rootV,
+            clamped ? zero(T) : -c2 * D[1] / rootV, power, log1p(rlo - origin), false)
+        atupper || _rs_knot_partials!(J, 7, L[2] / rootV, c1 * M[2] / rootV,
+            clamped ? zero(T) : -c2 * D[2] / rootV, power, log1p(rhi - origin), false)
+    end
     return (logZ, c1 * m, max(variance, zero(variance)), true)
+end
+
+"""The log slope of the response transform at `u = log(1 + y - origin)`."""
+@inline _censored_logslope(power, u) = (power - 1) * u
+@inline _censored_logslope(s::_ResponseSpline, u) = log(_rs_integral(s, u)[3]) - u
+
+"""The log slope's derivative in the power: `u` for the power transform."""
+@inline _censored_logslope_power(power, u) = u
+@inline function _censored_logslope_power(s::_ResponseSpline, u)
+    _, _, g, gp = _rs_integral(s, u)
+    return gp / g
 end
 
 """A moment's derivative through the two ends: `Q[1] x[1] + Q[2] x[2]`."""
@@ -1164,6 +1381,12 @@ not read.
     end
     e = expm1(κu)
     return (origin + e / power, slope, (u * (e + 1) - e / power) / power)
+end
+
+@inline function _response_partials(r, origin::Real, s::_ResponseSpline, general::Bool)
+    u = log1p(r - origin)
+    f, fp, g, _ = _rs_integral(s, u)
+    return (origin + f, g * exp(-u), fp)
 end
 
 """
@@ -2492,6 +2715,21 @@ sum here costs a handful of additions on a vector of length `K-1`.
                 ws.thresholds[4] = pars.RESPONSE[row, 1]
                 ws.thresholds[5] = pars.RESPONSE[row, 2]
             end
+            # A shaped transform's knot values, RESPONSE's columns from the
+            # third, and after them its first knot and step, constants of the
+            # item (`_censor_response`).
+            knots = ws.sp.measurement.responseknots
+            nk = row <= length(knots) ? @inbounds(knots[row]) : 0
+            if nk > 0 && length(ws.thresholds) >= 7 + nk
+                @inbounds begin
+                    for j in 1:nk
+                        ws.thresholds[5 + j] = pars.RESPONSE[row, 2 + j]
+                    end
+                    ws.thresholds[6 + nk] = ws.sp.measurement.responsestart[row]
+                    ws.thresholds[7 + nk] = ws.sp.measurement.responsestep[row]
+                end
+                return view(ws.thresholds, 1:(7 + nk))
+            end
             return view(ws.thresholds, 1:5)
         end
         return view(ws.thresholds, 1:3)
@@ -2875,7 +3113,10 @@ standard deviation (its limits are constants), and none for a count.
 @inline function _extras_read(y::Real, thresholds, kind::Int)
     n = length(thresholds)
     kind == CTSEM_OBS_COUNT && return 1:0
-    kind == CTSEM_OBS_CENSORED && return n >= 5 ? (3:5) : n >= 3 ? (3:3) : (1:0)
+    # A shaped transform's knot values follow its power; its first knot and
+    # step, the last two, are constants.
+    kind == CTSEM_OBS_CENSORED && return n > 7 ? (3:(n - 2)) : n >= 5 ? (3:5) :
+        n >= 3 ? (3:3) : (1:0)
     # A Wiener row's sv rides `b`, as a count's dispersion does; with
     # variability or a contaminant it reads them too, and not the rule's node
     # count, its last.

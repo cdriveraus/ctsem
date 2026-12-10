@@ -144,7 +144,11 @@
 #' shared across items or studies estimates one power from all of them.
 #' \code{NA} keeps the default, and a length 2 vector fills every censored
 #' row, so \code{c(0.5, 'power')} suits integer data with one estimated
-#' transform. Julia backend only.
+#' transform. \code{'s(k = 6)'} in the power column estimates the shape of
+#' the transform as well: a penalised monotone smooth in
+#' \eqn{\log(1 + r - L)} with \code{k} knots, whose smoothest form is close
+#' to the power transform. \code{"s(k = 6, name = 'face')"} in several rows
+#' estimates one shape for those items. Julia backend only.
 #' @param WIENER Matrix with one row per manifest variable and nine columns
 #' for choice and response time indicators (manifesttype 5): the boundary
 #' separation, the nondecision time (seconds), the relative start point (as a
@@ -308,6 +312,18 @@
 #' \code{backend = 'julia'}, and \code{summary()} reports their effective
 #' degrees of freedom. To test whether a smooth function is needed, compare
 #' the fit with a fit of the model without it.
+#'
+#' \code{s(x, name = 'f')} names the function. Every \code{s()} with the same
+#' name, in any cell and of any argument, is one function with one set of
+#' coefficients, so two partners can share a response function, or a mean and
+#' a variance one shape. \code{ds(x, name = 'f')} is the slope of the named
+#' function at \code{x}. \code{s(x, monotone = TRUE)} is a function that only
+#' rises or only falls over the whole range of \code{x}. Unlike the default
+#' form it includes its own scale and a trend, so it is the whole function of
+#' \code{x}, and the most it is smoothed to is an exponential curve, or a
+#' line where the data allow. For example \code{DRIFT = matrix(0)} with
+#' \code{CINT = matrix('s(eta1, monotone = TRUE)')} makes the rate of change
+#' of \code{eta1} any decreasing function of its level.
 #'
 #' A latent state or time dependent predictor name in a cell refers to that
 #' state or predictor, and any number of matrices may refer to the same one.
