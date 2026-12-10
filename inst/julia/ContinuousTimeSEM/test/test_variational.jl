@@ -294,6 +294,10 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         @test i1.exact_iterations == i0.exact_iterations
     end
 
+    # Steps taken in a unit's inner solves, formed and held.
+    _vf_steps(V) = _VF.ctsem_variational_info(V).exact_iterations +
+        _VF.ctsem_variational_info(V).held_steps
+
     @testset "a unit starts from its Laplace approximation" begin
         # The root on the unit's tree is the Laplace covariance's, and the
         # family read at the start's parameters has the Laplace mode as its
@@ -341,13 +345,14 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
             started = _VF.ctsem_variational_evaluate(V, values; gradient=true)
             @test started.converged
             @test _VF.ctsem_variational_info(V).exact_iterations == 0
+            @test _VF.ctsem_variational_info(V).held_steps == 0
             @test started.unit_loglik ≈ exact.unit_loglik atol = 1e-8
             @test started.gradient ≈ exact.gradient atol = 1e-7
             previous = _VF.ctsem_set_variational_laplace_start!(false)
             try
                 W = ctsem_variational(laplace; family="gauss", tol=1e-12)
                 prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
-                @test _VF.ctsem_variational_info(W).exact_iterations > 0
+                @test _vf_steps(W) > 0
                 @test started.value ≈ prior.value atol = 1e-8
                 @test started.gradient ≈ prior.gradient atol = 1e-5
             finally
@@ -363,8 +368,7 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
             W = ctsem_variational(laplace; tol=1e-12)
             prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
             @test started.value ≈ prior.value atol = 1e-8
-            @test _VF.ctsem_variational_info(V).exact_iterations <
-                _VF.ctsem_variational_info(W).exact_iterations
+            @test _vf_steps(V) < _vf_steps(W)
         finally
             _VF.ctsem_set_variational_laplace_start!(previous)
         end
