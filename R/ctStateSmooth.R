@@ -483,7 +483,10 @@
     y <- as.numeric(datalong[[name]])
     lower <- model$censormin[row]
     if (is.null(lower) || !is.finite(lower)) lower <- 0
-    values[[i]] <- log1p(y[!is.na(y)] - lower)
+    # Values one unit or more below the anchor are refused by the data check
+    # (`.ctDataCensored()`), which runs after this.
+    above <- y[!is.na(y)] - lower
+    values[[i]] <- log1p(above[above > -1])
   }
   fit <- NULL
   if (!all(response)) {
