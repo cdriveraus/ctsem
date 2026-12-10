@@ -2245,8 +2245,12 @@ _ctsem_lbfgs_hold!(V::CTSEMVariational, memory::CTSEMLBFGSMemory) =
 _ctsem_params(V::CTSEMVariational) = _ctsem_params(V.laplace)
 _ctsem_saturated_for(V::CTSEMVariational, minimizer) =
     _laplace_saturated_parameters(V.laplace, minimizer)
+# `inner_converged` and `inner_failures` as the Laplace route reports them, for
+# each unit's maximisation of its bound: R warns when the first is not true,
+# and a result without it read as not converged on every variational fit.
 _ctsem_optimise_result_extra(V::CTSEMVariational, final, log) =
-    (variational=ctsem_variational_info(V),)
+    (variational=ctsem_variational_info(V), inner_converged=all(V.converged),
+        inner_failures=count(!, V.converged))
 
 # Within an optimisation each evaluation starts from the approximations the
 # last accepted point left; the per-step callback accepts the last
