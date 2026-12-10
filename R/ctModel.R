@@ -319,9 +319,9 @@
 #' a variance one shape. \code{ds(x, name = 'f')} is the slope of the named
 #' function at \code{x}. \code{s(x, monotone = TRUE)} is a function that only
 #' rises or only falls over the whole range of \code{x}. Unlike the default
-#' form it includes its own scale and a trend, so it is the whole function of
-#' \code{x}, and the most it is smoothed to is an exponential curve, or a
-#' line where the data allow. For example \code{DRIFT = matrix(0)} with
+#' form it is the whole function of \code{x}, with its own scale, so the cell
+#' needs no separate linear term. At its smoothest it is an exponential curve
+#' in \code{x}, or a straight line. For example \code{DRIFT = matrix(0)} with
 #' \code{CINT = matrix('s(eta1, monotone = TRUE)')} makes the rate of change
 #' of \code{eta1} any decreasing function of its level.
 #'
