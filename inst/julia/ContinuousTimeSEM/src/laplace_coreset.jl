@@ -19,8 +19,9 @@ export ctsem_coreset_terms, ctsem_coreset_terms_gradient, ctsem_coreset_batch,
     ctsem_coreset_batch_gradient, ctsem_set_coreset_draw_parallel!
 
 """
-Whether a coreset's draws are evaluated several at once (`_laplace_coreset_each`).
-On; off evaluates them one after another, each over its units in parallel,
+Whether a coreset's draws are evaluated several at once (`_laplace_coreset_each`),
+and a variational objective's full batches (`_vf_each_draw`). On; off
+evaluates them one after another, each over its units in parallel,
 which gives the same numbers and is there to time against and to check that it
 does. `ctsem_set_coreset_draw_parallel!` sets it.
 """

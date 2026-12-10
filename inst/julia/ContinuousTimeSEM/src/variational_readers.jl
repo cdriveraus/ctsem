@@ -224,6 +224,92 @@ function ctsem_hessian_columns(V::CTSEMVariational, values::AbstractVector, colu
     return H
 end
 
+# ---- the full density at many draws -----------------------------------------------
+#
+# `ctsem_evaluate_batch` and `ctsem_evaluate_batch_gradient` on a variational
+# fit's objective, which the interval check, 'is' and 'checked' ask for: the
+# draws several at once, each on its own copy (`_vf_draw_copy`), as a Laplace
+# coreset's are. One at a time, a draw's units ran on every thread until its
+# last few units, which ran alone. On the dance-of-leadership fit (dev2, 10
+# threads, the variational fit's Hessian held, so each unit started from its
+# predicted approximation), eight draws took 1201 and 755 s one at a time and
+# 619 and 604 s several at once. The values are each draw's own evaluation,
+# as one at a time (`ctsem_set_coreset_draw_parallel!(false)` is the oracle);
+# the objective's own trial and accepted approximations are left as they were.
+
+function ctsem_evaluate_batch(V::CTSEMVariational, values::AbstractMatrix)
+    ncol = size(values, 2)
+    ncol >= 1 || throw(ArgumentError("values must have at least one column"))
+    out = Vector{Float64}(undef, ncol)
+    _vf_each_draw(V, values) do W, x, j
+        out[j] = _ctsem_probe_value(W, x)
+    end
+    return out
+end
+
+function ctsem_evaluate_batch_gradient(V::CTSEMVariational, values::AbstractMatrix)
+    n, ncol = size(values)
+    ncol >= 1 || throw(ArgumentError("values must have at least one column"))
+    out = fill(NaN, n + 1, ncol)
+    _vf_each_draw(V, values) do W, x, j
+        probe = _ctsem_probe_value_gradient(W, x)
+        out[1, j] = probe.value
+        probe.gradient === nothing || (out[2:end, j] .= probe.gradient)
+    end
+    return out
+end
+
+"""`f(W, x, j)` for each column `x` of `values`: on `V` itself one after
+another where draws are not evaluated at once or there is one, and otherwise
+on the pool, each on its own copy of `V` (`_vf_draw_copy`)."""
+function _vf_each_draw(f, V::CTSEMVariational, values::AbstractMatrix)
+    ncol = size(values, 2)
+    if !_LAPLACE_CORESET_DRAWS[] || ncol == 1
+        for j in 1:ncol
+            _ctsem_interrupt_check()
+            f(V, Vector{Float64}(view(values, :, j)), j)
+        end
+        return nothing
+    end
+    _laplace_ensure_pool!(V.laplace)
+    _laplace_parallel(V.laplace, 1:ncol) do j
+        f(_vf_draw_copy(V), Vector{Float64}(view(values, :, j)), j)
+        return true
+    end
+    return nothing
+end
+
+"""
+    _vf_draw_copy(V)
+
+`V` for one draw evaluated while others are. An evaluation reads the
+accepted approximations and their shares, the layouts and the last Hessian's
+derivatives, which every draw shares; it writes the trial approximations,
+the units' bounds and convergence flags, its counters and the Laplace
+objective's per-unit modes and flags (its Laplace starts), which each draw
+takes a copy of (`_laplace_draw_copy` for the Laplace objective's, whose
+modes it does not read: a Laplace start solves from the fit's held modes or
+from zero). The accepted approximations' containers are the copy's too, so a
+first evaluation's commit stays on it. The containers are copied, not their
+entries: an evaluation rebinds a unit's entry and never writes into it. Its
+counters stay on the copy.
+"""
+function _vf_draw_copy(V::CTSEMVariational)
+    units = collect(1:length(V.layouts))
+    draw = _ctsem_shallow_copy(V)
+    draw.laplace = _laplace_draw_copy(V.laplace, CTSEMCoreset(units, ones(length(units))))
+    draw.lam = copy(V.lam)
+    draw.shares = copy(V.shares)
+    draw.lam_trial = copy(V.lam_trial)
+    draw.shares_trial = copy(V.shares_trial)
+    draw.unit_value = copy(V.unit_value)
+    draw.theta_trial = copy(V.theta_trial)
+    draw.converged = copy(V.converged)
+    draw.fallbacks = copy(V.fallbacks)
+    draw.last = nothing
+    return draw
+end
+
 # ---- ctLaplaceCheck ----------------------------------------------------------------
 #
 # No coreset of the units' bounds for the samplers' densities: with one the

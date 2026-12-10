@@ -491,6 +491,37 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         @test V.dlam == dlam
     end
 
+    @testset "the full density at many draws" begin
+        # The interval check's batches: the draws evaluated several at once,
+        # each on a copy of what an evaluation writes, and one at a time give
+        # the same numbers, each the objective's at its draw, and neither
+        # moves the approximations the objective holds. Then again with the
+        # Hessian's derivatives held, from which each unit's start is
+        # predicted, as in the check.
+        laplace, values = _fresh_nonlinear()
+        V = ctsem_variational(laplace; tol=1e-12)
+        _VF.ctsem_variational_evaluate(V, values)
+        X = hcat(values, values .+ 0.03, values .- 0.02)
+        u = ctsem_unit_terms(V, X)
+        @test all(u.converged)
+        for derivatives in (false, true)
+            derivatives && ctsem_hessian(V, values)
+            @test (V.dlam !== nothing) == derivatives
+            lam = deepcopy(V.lam)
+            fv = ctsem_evaluate_batch(V, X)
+            fg = ctsem_evaluate_batch_gradient(V, X)
+            ctsem_set_coreset_draw_parallel!(false)
+            fv1 = ctsem_evaluate_batch(V, X)
+            fg1 = ctsem_evaluate_batch_gradient(V, X)
+            ctsem_set_coreset_draw_parallel!(true)
+            @test fv ≈ fv1 atol = 1e-10
+            @test fg ≈ fg1 atol = 1e-10
+            @test fv ≈ u.value atol = 1e-8
+            @test fg[1, :] ≈ fv atol = 1e-8
+            @test V.lam == lam
+        end
+    end
+
     @testset "ctLaplaceCheck's gap is against the bound" begin
         # The quadrature's integral less the bound (here within the
         # quadrature's own error of zero).
