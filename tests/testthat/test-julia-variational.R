@@ -84,6 +84,8 @@ test_that("on Gaussian units the variational fit is Laplace's", {
   lf <- .vf_fit("linear", "laplace")
   expect_identical(vf$args$resolved$intoverpop, "variational")
   expect_identical(vf$estimate$loglik_method, "variational")
+  # Every unit's bound reached its maximum, as the fit reports.
+  expect_true(vf$laplace$inner_converged)
   # One function: value, gradient and curvature at the point each fit
   # reached, and away from both.
   for (at in list(lf$estimate$raw, vf$estimate$raw, lf$estimate$raw + 0.1)) {
