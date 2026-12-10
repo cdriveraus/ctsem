@@ -553,34 +553,19 @@ function _jmap_cells_refit(c::_JMapCells, G::Matrix{Float64}, h::Vector{Float64}
         c.tx, c.tu, c.ts), G .- BJ, h2
 end
 
-"""The coupled members' cells at theta, for the reverse pass: the extended
-theta."""
-struct _JMapCellsAt
-    th::Vector{Float64}
-end
-
-"""What the reverse pass needs of the map at theta (`_jmap_at`): the learnt
-summaries' (`_JMapFnAt`) and the cells' (`_JMapCellsAt`), each `nothing` where
-the map has none."""
-struct _JMapAt
-    fn::Union{Nothing,_JMapFnAt}
-    cells::Union{Nothing,_JMapCellsAt}
-end
-
 """
     _jmap_cells_at!(h, m, theta)
 
 Each member coupled through its cells and without a learnt summary takes its
-linear term at theta, `h - B u(K(theta))`, into `h` (a copy of the
-map's, its entries replaced, never written in place). Returns what the
-reverse pass needs (`_JMapCellsAt`).
+linear term at theta, `h - B u(K(theta))`, into `h` (a copy of the map's, its
+entries replaced): its part of the map at theta (`_jmap_at`). Returns the tape
+its reverse pass reads (`_JMapCellsAt`).
 """
 function _jmap_cells_at!(h::Vector{Vector{Float64}}, m::CTSEMJointMap, theta::AbstractVector)
     laplace = m.sampler.laplace
     th = _laplace_extend(laplace, collect(Float64, theta))
     nP = length(m.P)
     flat = _jmap_flat(m)
-    slot = m.fns === nothing ? nothing : m.fns.slot
     cells = m.cells::Vector{Union{Nothing,_JMapCells}}
     _laplace_partition(laplace, length(flat)) do mine, _w
         w = _JMapCellWork(laplace, length(th))
@@ -588,7 +573,7 @@ function _jmap_cells_at!(h::Vector{Vector{Float64}}, m::CTSEMJointMap, theta::Ab
         for k in mine
             s = flat[k]
             c = cells[s]
-            (c === nothing || (slot !== nothing && slot[s] != 0)) && continue
+            (c === nothing || _jmap_learnt(m, s)) && continue
             _jmap_cells_term!(t, w, laplace, c, th)
             h[s] = m.h[s] .- t
         end
@@ -597,22 +582,12 @@ function _jmap_cells_at!(h::Vector{Vector{Float64}}, m::CTSEMJointMap, theta::Ab
     return _JMapCellsAt(th)
 end
 
-"""The cotangents the units' reverse pass recorded (`fb`) carried back through
-the learnt summaries and the cells to theta, added into `gtheta`."""
-function _jmap_at_pullback!(gtheta::Vector{Float64}, m::CTSEMJointMap,
-    theta::AbstractVector, at::_JMapAt, fb::_JMapFnBar)
-    at.fn === nothing || _jmap_at_pullback!(gtheta, m, theta, at.fn, fb)
-    at.cells === nothing || _jmap_cells_pullback!(gtheta, m, at.cells, fb)
-    return gtheta
-end
-
-# Each coupled member's linear term took `-B u(K(theta))`, so its
-# cotangent `linb` (`fb.cellh`) sends `-linb` to the term, carried to theta by
-# `_jmap_cells_reverse!`. The members on the pool, each worker summing into
-# its own vector.
+# Each coupled member's linear term took `-B u(K(theta))`, so its cotangent
+# `linb` (`bar.h`) sends `-linb` to the term, carried to theta by
+# `_jmap_cells_reverse!`; a member with a learnt summary took no cells' term.
+# The members on the pool, each worker summing into its own vector.
 function _jmap_cells_pullback!(gtheta::Vector{Float64}, m::CTSEMJointMap,
-    at::_JMapCellsAt, fb::_JMapFnBar)
-    isempty(fb.cellh) && return gtheta
+    at::_JMapCellsAt, bar::_JMapSummaryBar)
     laplace = m.sampler.laplace
     flat = _jmap_flat(m)
     nP = length(m.P)
@@ -626,10 +601,10 @@ function _jmap_cells_pullback!(gtheta::Vector{Float64}, m::CTSEMJointMap,
         tbar = zeros(nP)
         for k in mine
             s = flat[k]
-            hb = fb.cellh[s]
-            (isempty(hb) || all(iszero, hb)) && continue
             c = cells[s]
-            c === nothing && continue
+            (c === nothing || _jmap_learnt(m, s)) && continue
+            hb = bar.h[s]
+            all(iszero, hb) && continue
             @inbounds for a in 1:nP
                 tbar[a] = -hb[a]
             end
