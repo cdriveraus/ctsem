@@ -350,9 +350,11 @@ relaxations that matter before interpreting their sizes.
   the studentised statistic (\code{nboot} resamples, from a fixed random
   stream, so a call is reproducible and leaves the session's random
   numbers alone). This keeps each test valid when the model is wrong in
-  other ways. \code{variance = 'model'} uses the fitted model's curvature
-  for the variance and chi-square and normal reference distributions. It
-  is always used with fewer than 20 subjects.
+  other ways. With fewer than about 20 subjects these tests have little
+  power. \code{variance = 'model'} uses the fitted model's curvature for
+  the variance and chi-square and normal reference distributions. It has
+  more power, but rejects correct models too often, and a heterogeneity
+  test whose model-based variance is not positive is listed as not tested.
 }
 
 \section{Reading the results}{

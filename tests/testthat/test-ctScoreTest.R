@@ -153,8 +153,15 @@ test_that("with few subjects, a heterogeneity test that cannot be made says so",
     captured <<- list(pieces = pieces, ptab = ptab, items = items)
     real(pieces, ptab, items, ...)
   })
+  # The robust variance whatever the number of subjects.
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+    verbose = FALSE))
+  expect_identical(robust$info$variance, 'robust')
+  expect_true(all(is.na(robust$heterogeneity$note)))
+  expect_true(all(robust$heterogeneity$p > 0 & robust$heterogeneity$p <= 1))
   st <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', variance = 'model',
     cores = 1, verbose = FALSE))
+  expect_identical(st$info$variance, 'model')
   expect_setequal(st$heterogeneity$parameter, c('drift_eta1', 'diff_eta1', 'mvarY1'))
   # The model variance is the information less estimation's share,
   # D' I^-1 D. With I a hundredth of the fit's, that share is a hundred times

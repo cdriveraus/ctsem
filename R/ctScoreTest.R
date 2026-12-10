@@ -274,9 +274,11 @@
 #'   the studentised statistic (\code{nboot} resamples, from a fixed random
 #'   stream, so a call is reproducible and leaves the session's random
 #'   numbers alone). This keeps each test valid when the model is wrong in
-#'   other ways. \code{variance = 'model'} uses the fitted model's curvature
-#'   for the variance and chi-square and normal reference distributions. It
-#'   is always used with fewer than 20 subjects.
+#'   other ways. With fewer than about 20 subjects these tests have little
+#'   power. \code{variance = 'model'} uses the fitted model's curvature for
+#'   the variance and chi-square and normal reference distributions. It has
+#'   more power, but rejects correct models too often, and a heterogeneity
+#'   test whose model-based variance is not positive is listed as not tested.
 #'
 #' @section Reading the results: The tests are screens. A badly misspecified
 #'   model shows many significant tests at once, and the one-step sizes are
@@ -479,10 +481,10 @@ ctScoreTest <- function(fit, covariates = NULL,
   variance <- match.arg(variance)
   if (!is.numeric(exact) || length(exact) != 1L || is.na(exact) || exact < 0)
     stop("exact is a number of terms, 0 or more (Inf for every term).", call. = FALSE)
-  if (variance == 'robust' && .ctFitNsubjects(fit) < 20L) {
-    say("Fewer than 20 subjects: using the model-based variance.")
-    variance <- 'model'
-  }
+  # The robust variance at any number of subjects. Below 20 the model variance
+  # was used until 2026-12: in simulation it rejected correct models 11-18 per
+  # cent at .05 with 8 to 30 subjects, and on a 17-person DDM it could not
+  # make most heterogeneity tests (review/SCORETESTS-small-n-2026-12-10.md).
   # The bootstrap draws from its own stream, so a call gives the same answer
   # every time and leaves the caller's random numbers where they were.
   restore <- .ctStreamKeep(20261009L)
