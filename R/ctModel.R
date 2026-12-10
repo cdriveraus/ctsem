@@ -321,7 +321,10 @@
 #' rises or only falls over the whole range of \code{x}. Unlike the default
 #' form it is the whole function of \code{x}, with its own scale, so the cell
 #' needs no separate linear term. At its smoothest it is an exponential curve
-#' in \code{x}, or a straight line. For example \code{DRIFT = matrix(0)} with
+#' in \code{x}, or a straight line. It is zero at the middle of the range of
+#' \code{x}, so a constant elsewhere in the model, such as a free measurement
+#' intercept or \code{'cint + s(eta1, monotone = TRUE)'}, sets where it
+#' crosses zero. For example \code{DRIFT = matrix(0)} with
 #' \code{CINT = matrix('s(eta1, monotone = TRUE)')} makes the rate of change
 #' of \code{eta1} any decreasing function of its level.
 #'
