@@ -12436,7 +12436,8 @@ unit whose curvature cannot be factorized keeps its linearised mode, and the
 count of such units is warned about.
 
 Returns `ndraws x nsubjects x npar`, NaN at a draw whose population covariance
-does not factor (`_laplace_draw_popchols`).
+does not factor (`_laplace_draw_popchols`, and the hybrid's block,
+`_hybrid_dev_map`).
 """
 function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     draws::AbstractMatrix, thetahat::AbstractVector; ti_effects::Bool=true,
@@ -12483,8 +12484,10 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
             end
         end
         # After the effects' draws, so a draw left out does not move the
-        # others' stream. A draw outside the support stays NaN.
-        if _laplace_draw_popchols(theta, laplace.spec) === nothing
+        # others' stream. A draw outside the support stays NaN: a level's
+        # covariance, or the block the filter integrates, does not factor there.
+        if _laplace_draw_popchols(theta, laplace.spec) === nothing ||
+                (nh > 0 && any(isnan, _hybrid_dev_map(hyb, lv, theta)))
             out[s, :, :] .= NaN
             continue
         end
