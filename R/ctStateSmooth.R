@@ -20,8 +20,8 @@
 # vanish and the curve goes on along its line.
 #
 # Where `x` goes is read off the data the model first meets, by a fit with
-# every term at zero, whose filtered states `x` is evaluated at
-# (`.ctStateSmoothPlace()`). The basis is then kept on the model
+# every term at its smoothest, whose filtered states `x` is evaluated at
+# (`.ctStateSmoothPlace()`, `.ctStateSmoothPilot()`). The basis is then kept on the model
 # (`$statesmooths`), so a refit, prediction and generation from the fit
 # evaluate the same curve.
 #
@@ -413,23 +413,13 @@
     pars$param[r] <- paste(deparse(tree, width.cutoff = 500L), collapse = "")
   }
   coefs <- unique(unlist(lapply(terms, `[[`, "coefs"), use.names = FALSE))
-  first <- max(c(0L, as.integer(pars$row[pars$matrix %in% "PARS"])))
-  added <- pars[rep(1L, length(coefs)), , drop = FALSE]
-  added[] <- NA
-  added$matrix <- "PARS"
-  added$row <- first + seq_along(coefs)
-  added$col <- 1L
-  added$param <- coefs
   # A response transform's trend is its power, whose raw zero is 1, the
   # linear scale, as RESPONSE's own power cell has it.
   responsetrend <- unlist(lapply(terms, function(t) if (isTRUE(t$response))
     t$coefs[1L]))
-  added$transform <- ifelse(coefs %in% responsetrend, "1 + param", "param")
-  added$indvarying <- FALSE
-  if ("sdscale" %in% names(added)) added$sdscale <- 1
-  effects <- grep("_effect$", names(added), value = TRUE)
-  if (length(effects)) added[effects] <- FALSE
-  pars <- rbind(pars, added)
+  pars <- .ctStateSmoothDeclare(pars, coefs,
+    ifelse(coefs %in% responsetrend, "1 + param", "param"))
+  effects <- grep("_effect$", names(pars), value = TRUE)
   # The knot values of shaped response transforms, as RESPONSE's columns past
   # the power: expressions in their curve's coefficients for a shaped row, 0
   # for every other.
@@ -459,9 +449,26 @@
   model
 }
 
+# `pars` with PARS cells declaring `names`, fixed effects with `transform`.
+.ctStateSmoothDeclare <- function(pars, names, transform) {
+  first <- max(c(0L, as.integer(pars$row[pars$matrix %in% "PARS"])))
+  added <- pars[rep(1L, length(names)), , drop = FALSE]
+  added[] <- NA
+  added$matrix <- "PARS"
+  added$row <- first + seq_along(names)
+  added$col <- 1L
+  added$param <- names
+  added$transform <- transform
+  added$indvarying <- FALSE
+  if ("sdscale" %in% names(added)) added$sdscale <- 1
+  effects <- grep("_effect$", names(added), value = TRUE)
+  if (length(effects)) added[effects] <- FALSE
+  rbind(pars, added)
+}
+
 # `model` with every s() term's basis placed: kept where the model already
-# has one for each term, else from a fit of the model with every term at zero,
-# at whose filtered states each term's argument is evaluated. The fit is
+# has one for each term, else from a fit of the model with every term at its
+# smoothest (`.ctStateSmoothPilot()`), at whose filtered states each term's argument is evaluated. The fit is
 # returned as the attribute `pilot`, for the full fit to start from.
 .ctStateSmoothPlace <- function(model, datalong, cores = 1L, ...) {
   if (!.ctStateSmoothHas(model) || !is.null(.ctStateSmoothKept(model))) return(model)
@@ -480,7 +487,7 @@
   }
   fit <- NULL
   if (!all(response)) {
-    fit <- .ctStateSmoothPilot(model, datalong, cores = cores, ...)
+    fit <- .ctStateSmoothPilot(model, terms, datalong, cores = cores, ...)
     values[!response] <- .ctStateSmoothValues(model, terms[!response], fit)
   }
   # One basis a curve, over the values of every argument it is evaluated at.
@@ -501,15 +508,33 @@
   model
 }
 
-# A fit of `model` with every s() term at zero, and a response transform's at
-# the linear transform.
-.ctStateSmoothPilot <- function(model, datalong, cores = 1L, ...) {
+# A fit of `model` with each s() term at its smoothest: a plain term at zero, a
+# monotone one as the line `<curve>_scale * x` (its slope `<curve>_scale`), and
+# a response transform at the linear transform. A monotone curve's scale
+# carries into the full fit's start by name. Started at zero, where its shape
+# has no gradient, a cubic drift fitted as one monotone curve ended with its
+# smoothing parameter at the floor of 1e-8, two shape coefficients near -15
+# and the fit unconverged; from the pilot's slope it converged at a parameter
+# of 1.7 (2026-12-10).
+.ctStateSmoothPilot <- function(model, terms, datalong, cores = 1L, ...) {
   pilot <- model
+  curves <- .ctStateSmoothCurves(terms)
   rows <- which(grepl(.CT_STATESMOOTH_RE, .ctJuliaNoNA(as.character(pilot$pars$param), ""),
     perl = TRUE))
+  i <- 0L
+  scales <- character(0)
   for (r in rows) {
     zeroed <- .ctStateSmoothWalk(str2lang(as.character(pilot$pars$param[r])),
-      function(call) if (pilot$pars$matrix[r] %in% "RESPONSE") 1 else 0)
+      function(call) {
+        i <<- i + 1L
+        t <- terms[[i]]
+        if (isTRUE(t$response)) return(1)
+        if (!isTRUE(t$monotone)) return(0)
+        scale <- paste0(curves[i], "_scale")
+        scales <<- union(scales, scale)
+        if (isTRUE(t$deriv)) as.name(scale) else
+          call("*", as.name(scale), call("(", str2lang(t$x)))
+      })
     # A cell that was a term alone is the number its terms leave; as text it
     # would be read as a free parameter named "0".
     constant <- tryCatch(eval(zeroed, baseenv()), error = function(e) NULL)
@@ -520,6 +545,7 @@
     } else pilot$pars$param[r] <- paste(deparse(zeroed, width.cutoff = 500L),
       collapse = "")
   }
+  if (length(scales)) pilot$pars <- .ctStateSmoothDeclare(pilot$pars, scales, "param")
   pilot$statesmooths <- NULL
   suppressMessages(suppressWarnings(ctFit(datalong, pilot, cores = cores,
     verbose = 0, optimcontrol = list(estonly = TRUE), ...)))

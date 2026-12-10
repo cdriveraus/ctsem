@@ -1373,8 +1373,9 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   }
 
   # Smooth terms of states and time dependent predictors, s() in a cell: their
-  # bases, placed by a fit of the model with every term at zero where the
-  # model has none yet, and kept on the model the fit stores
+  # bases, placed by a fit of the model with every term at its smoothest where
+  # the model has none yet (`.ctStateSmoothPilot()`), and kept on the model
+  # the fit stores
   # (R/ctStateSmooth.R). That fit is where the full one starts.
   if(.ctStateSmoothHas(ctstanmodel)){
     if(!backend %in% 'julia') stop("Smooth terms, s(), need backend='julia'.",
