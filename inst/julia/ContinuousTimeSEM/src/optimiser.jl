@@ -2409,6 +2409,39 @@ function _ctsem_hessian_distance(split, from::AbstractVector, to::AbstractVector
 end
 
 """
+    _ctsem_hessian_kept(split, from, to, reuse_se)
+
+Whether a Hessian taken at `from`, decomposed as `split`, is the Hessian at
+`to`: `to` within `reuse_se` standard errors of `from`
+(`_ctsem_hessian_distance`), and no direction of it curved downward by more
+than `_CTSEM_FLAT_CANDIDATE_RTOL` of its largest curvature, the most a flat
+direction is. The finish keeps a Hessian by this rule (`_ctsem_newton_finish`)
+and R reuses a stored one by the same (`.ctBackendStoredHessian()`).
+
+A matrix curved downward past that is a saddle's. The finish reports a point
+only once it is a maximum, and the standard errors leave out a direction of
+negative curvature, so such a matrix kept at another point removes from them
+a direction the point's own Hessian has curvature along. On the update test's
+fixture with 20 subjects (data seed 11, dev2, 2026-12-10) the finish kept the
+Hessian of a point 0.155 standard errors away, with a curvature of -0.084
+against a largest of 4540; at the estimate that direction's curvature was
++0.035, and the standard errors from the kept matrix were 0.18 to 0.63 of
+the estimate's own (drift 0.82 against 4.43). A curvature that is zero by
+symmetry comes out at rounding of either sign and stays inside the bar: on
+the affect pilot's tied fit a population loading's was -0.16 against a
+largest of about 2.2e6, -7e-8 of it, so that matrix is kept as before.
+"""
+function _ctsem_hessian_kept(split, from::AbstractVector, to::AbstractVector,
+        reuse_se::Real)
+    from == to && return true
+    _ctsem_hessian_distance(split, from, to) <= reuse_se || return false
+    bar = -_CTSEM_FLAT_CANDIDATE_RTOL * split.scale
+    any(<(bar), split.values) || return true
+    _CTSEM_OPCOUNT.hessian_saddle[] += 1
+    return false
+end
+
+"""
     _ctsem_finish_first(hessian, at, x, G, reuse_se, flat_rtol)
 
 Whether a stage that starts at `x`, with gradient `G` there, holding
@@ -3707,7 +3740,8 @@ What the steps are taken against is `curvature`:
 The final Hessian is the exact one at the final point, with one exception: a
 chord Hessian whose steps converged within `reuse_se` standard errors of where
 it was evaluated is kept (`hessian_at` and `distance` say where, and how far
-that is -- `_ctsem_hessian_distance`). Whatever the steps used, a step the
+that is -- `_ctsem_hessian_distance`), unless it curves downward past a flat
+direction (`_ctsem_hessian_kept`). Whatever the steps used, a step the
 trust region cannot make on a stale matrix is answered with the exact Hessian.
 A subset Hessian, or a chord one whose steps converged farther away, is
 replaced by the exact Hessian at the final point and the chord walked again on
@@ -4171,11 +4205,11 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
     end
     report(g, steps, f, G, x) = callback === nothing || callback(CTSEMIterate(iteration0 + steps,
         f, maximum(abs, G; init=0.0), g, x))
-    # Whether `to` is within `reuse_se` standard errors of `from` by the exact
-    # Hessian `Hm` taken at `from`: where it is, `Hm` is the Hessian the finish
-    # returns for `to` and the certification reads (the keep rule below), so
-    # the walk judges by it there as the certification will (`near`). The
-    # split is kept while the matrix is the same one.
+    # Whether the exact Hessian `Hm` taken at `from` is the Hessian at `to` by
+    # the keep rule below (`_ctsem_hessian_kept`): where it is, `Hm` is the
+    # Hessian the finish returns for `to` and the certification reads, so the
+    # walk judges by it there as the certification will (`near`). The split is
+    # kept while the matrix is the same one.
     nearsplit = Ref{Any}(nothing)
     function within(Hm, from, to)
         local c = nearsplit[]
@@ -4183,7 +4217,7 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             c = (Hm, _ctsem_information_split(Hm; rtol=flat_rtol, negative=negative))
             nearsplit[] = c
         end
-        return _ctsem_hessian_distance(c[2], from, to) <= reuse_se
+        return _ctsem_hessian_kept(c[2], from, to, reuse_se)
     end
     # A Hessian the caller holds, where Hessians are dear: `hessian0` (of the
     # MAXIMISED objective, as the finish returns it) at `hessian0_at`, walked
@@ -4391,8 +4425,8 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             #   A walk still converging never meets this -- what is left
             #   shrinks with its steps' gains -- and one whose Hessian no
             #   longer describes the valley it walks meets it soon;
-            # - and the point is more than `reuse_se` standard errors from where
-            #   the Hessian was taken, or the fresh one would be the same.
+            # - and the Hessian is not the point's by the keep rule
+            #   (`_ctsem_hessian_kept`), or the fresh one would be the same.
             #
             # Each walk of a 529-parameter marginal fit (ECLS-K, dev2) gained
             # nine tenths of its total in its first 25 steps and then walked on
@@ -4406,7 +4440,7 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
                 recent = (walk_values[half + 1] - f) / (k - half)
                 if recent * (hessian_cost + k) < walk_values[1] - f &&
                         nt.known > hessian_cost * recent &&
-                        _ctsem_hessian_distance(walk_split, hat, x) > reuse_se
+                        !_ctsem_hessian_kept(walk_split, hat, x, reuse_se)
                     break
                 end
             end
@@ -4616,7 +4650,10 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
         # within `reuse_se` standard errors of here, is kept: the exact one at
         # this point would differ from it by less than the certification can
         # see, and on the Laplace route it would cost another `2 npar`
-        # gradients. Anything else is replaced by the exact Hessian here, and a
+        # gradients. Not one curved downward past a flat direction
+        # (`_ctsem_hessian_kept`), which is a saddle's: the standard errors
+        # would leave out a direction this point has curvature along. Anything
+        # else is replaced by the exact Hessian here, and a
         # kept or subset Hessian that judged the gain against itself is
         # followed by steps on the exact one until they agree -- otherwise the
         # certification finds the point unfinished and resumes the optimiser
@@ -4638,8 +4675,8 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             # resume on this Hessian, where forming it again would be the
             # same matrix to what a standard error can see.
             keep = curvature !== :exact && exact &&
-                _ctsem_hessian_distance(_ctsem_information_split(H;
-                    rtol=flat_rtol, negative=negative), hat, x) <= reuse_se
+                _ctsem_hessian_kept(_ctsem_information_split(H;
+                    rtol=flat_rtol, negative=negative), hat, x, reuse_se)
             # Kept with its walk's steps used up: what it still reads as
             # left is what the objective did not give in those steps, so it
             # is recorded as unresolved, as a refused step's is, and the

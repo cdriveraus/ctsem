@@ -1258,6 +1258,11 @@
 # `$estimate$raw` is what stops a sampled fit's Hessian, taken at the Laplace
 # estimate, being reused at its posterior mean -- a different point, and
 # usually farther away than that.
+#
+# Not a Hessian curved downward by more than a flat direction is, at another
+# point (`.ctBackendSaddleCurvature()`): the engine's finish does not keep one
+# (`_ctsem_hessian_kept`), since its standard errors leave out a direction the
+# other point can have curvature along.
 #' @keywords internal
 .ctBackendStoredHessian <- function(fit, est) {
   stored <- fit$uncertainty$hessian
@@ -1271,7 +1276,19 @@
   if (isTRUE(all.equal(as.numeric(at), est, tolerance = 0))) return(stored)
   moved <- .ctBackendHessianDistance(stored, at, est)
   reuse <- .ctBackendHessianReuse(.ctBackendFitOptimcontrol(fit))
-  if (isTRUE(moved <= reuse * (1 + 1e-8))) stored else NULL
+  if (isTRUE(moved <= reuse * (1 + 1e-8)) && !.ctBackendSaddleCurvature(stored))
+    stored else NULL
+}
+
+# Whether a Hessian curves downward along some direction by more than
+# `rtol` of its largest curvature: past the curvature a flat direction has
+# (the flat screen's candidates, `.ctOptimFlatDirectionScreen()`, and the
+# engine's `_CTSEM_FLAT_CANDIDATE_RTOL`; change them together), so the matrix
+# is a saddle's. Such a matrix describes its own point only.
+#' @keywords internal
+.ctBackendSaddleCurvature <- function(hessian, rtol = 1e-7) {
+  split <- .ctBackendInformationSplit(hessian, negative = rtol)
+  !is.null(split) && any(split$negative)
 }
 
 # The curvature's numbers from an optimiser result: the Hessian the engine's
