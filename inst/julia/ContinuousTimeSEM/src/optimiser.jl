@@ -2415,8 +2415,9 @@ Whether a Hessian taken at `from`, decomposed as `split`, is the Hessian at
 `to`: `to` within `reuse_se` standard errors of `from`
 (`_ctsem_hessian_distance`), and no direction of it curved downward by more
 than `_CTSEM_FLAT_CANDIDATE_RTOL` of its largest curvature, the most a flat
-direction is. The finish keeps a Hessian by this rule (`_ctsem_newton_finish`)
-and R reuses a stored one by the same (`.ctBackendStoredHessian()`).
+direction is. The finish's walk judges by this rule (`_ctsem_newton_finish`);
+the Hessian it returns for its final point is kept only where the curvature
+there agrees with it as well (`_ctsem_kept_curvature`).
 
 A matrix curved downward past that is a saddle's. The finish reports a point
 only once it is a maximum, and the standard errors leave out a direction of
@@ -2439,6 +2440,74 @@ function _ctsem_hessian_kept(split, from::AbstractVector, to::AbstractVector,
     any(<(bar), split.values) || return true
     _CTSEM_OPCOUNT.hessian_saddle[] += 1
     return false
+end
+
+"""
+    _ctsem_curvature_along(objective, fg!, x, G, v)
+
+The curvature of the MINIMISED objective at `x` along the unit vector `v`,
+`v' H(x) v`, and the gradients it took: a Hessian-vector product where the
+objective has one (`_ctsem_hvp_setup`, the Laplace route's, which solves the
+modes at `x` afresh and differences from them: two gradients), otherwise a
+forward difference of the gradient `fg!` from `G`, the gradient at `x`, over
+the step a Hessian column takes (`_ctsem_hvp_length`): one. `NaN` where the
+product could not be formed.
+"""
+function _ctsem_curvature_along(objective, fg!, x::Vector{Float64},
+        G::Vector{Float64}, v::Vector{Float64})
+    setup = _ctsem_hvp_setup(objective, x)
+    if setup !== nothing
+        Hv = _ctsem_hvp!(setup.context, v)
+        # Of the maximised objective, as the products are.
+        return (curvature=Hv === nothing ? NaN : -dot(v, Hv), gradients=2)
+    end
+    h = _ctsem_hvp_length(x, v, 1e-4)
+    h > 0 || return (curvature=NaN, gradients=0)
+    Gh = similar(G)
+    fg!(nothing, Gh, x .+ h .* v)
+    return (curvature=all(isfinite, Gh) ? dot(v, Gh .- G) / h : NaN, gradients=1)
+end
+
+"""
+    _ctsem_kept_curvature(objective, fg!, x, G, split, reuse_se)
+
+Whether a Hessian taken elsewhere, decomposed as `split` and already within
+`reuse_se` standard errors of `x` (`_ctsem_hessian_kept`), has the curvature
+at `x` along its softest direction: that direction's curvature at `x`
+(`_ctsem_curvature_along`, one product) within a factor `1 + reuse_se` of its
+own. The softest direction is the one with the least curvature above the flat
+bar (`_CTSEM_FLAT_CANDIDATE_RTOL` of the largest): it carries the largest
+standard errors, the remaining gain is mostly along it, and a given change in
+the Hessian changes its curvature most in proportion. Below the bar a
+direction is the flat walk's, not the standard errors'. Returns whether it is
+kept, the ratio, and the gradients the product took.
+
+The distance (`_ctsem_hessian_distance`) assumes the curvature is roughly
+constant over a standard error, so that a Hessian `d` standard errors away is
+off by about `d`; a Hessian off by more than `reuse_se` along a direction is
+then farther away, in what the rule is about, than it allows. Where the
+premise fails the distance cannot see it. On the update test's fixture with 20
+subjects (data seed 11, `priors = 'randomCorr'`, 40 seeded starts,
+2026-12-10), a population sd with no prior rises to a plateau, and 22 fits
+stopped on its shoulder had kept a Hessian taken 0.003 to 0.26 standard
+errors away along it. At the point the curvature along the kept matrix's
+softest direction was 1.8 to 55 times the kept matrix's, the gap the
+certification read on that matrix was under its tolerance where the point's
+own Hessian put it over in 17 of them, and those fits stopped 4 to 33 times
+the tolerance short of the best start's maximum
+(`review/bench/2026-12-10-hessreuse.md`).
+"""
+function _ctsem_kept_curvature(objective, fg!, x::Vector{Float64},
+        G::Vector{Float64}, split, reuse_se::Real)
+    bar = _CTSEM_FLAT_CANDIDATE_RTOL * split.scale
+    k = findfirst(>(bar), split.values)
+    k === nothing && return (kept=false, ratio=NaN, gradients=0)
+    v = collect(Float64, split.vectors[:, k])
+    c = _ctsem_curvature_along(objective, fg!, x, G, v)
+    ratio = c.curvature / split.values[k]
+    kept = isfinite(ratio) && ratio > 0 && max(ratio, inv(ratio)) <= 1 + reuse_se
+    kept || (_CTSEM_OPCOUNT.hessian_curved[] += 1)
+    return (kept=kept, ratio=ratio, gradients=c.gradients)
 end
 
 """
@@ -3741,7 +3810,9 @@ The final Hessian is the exact one at the final point, with one exception: a
 chord Hessian whose steps converged within `reuse_se` standard errors of where
 it was evaluated is kept (`hessian_at` and `distance` say where, and how far
 that is -- `_ctsem_hessian_distance`), unless it curves downward past a flat
-direction (`_ctsem_hessian_kept`). Whatever the steps used, a step the
+direction (`_ctsem_hessian_kept`) or the curvature at the final point along
+its softest direction is not its own (`_ctsem_kept_curvature`, one
+Hessian-vector product). Whatever the steps used, a step the
 trust region cannot make on a stale matrix is answered with the exact Hessian.
 A subset Hessian, or a chord one whose steps converged farther away, is
 replaced by the exact Hessian at the final point and the chord walked again on
@@ -4674,9 +4745,20 @@ function _ctsem_newton_finish(objective, x0, f0, G0, fg!; tol::Real=1e-8,
             # returned as the gain, for the certification to judge and
             # resume on this Hessian, where forming it again would be the
             # same matrix to what a standard error can see.
+            keep_split = _ctsem_information_split(H; rtol=flat_rtol,
+                negative=negative)
             keep = curvature !== :exact && exact &&
-                _ctsem_hessian_kept(_ctsem_information_split(H;
-                    rtol=flat_rtol, negative=negative), hat, x, reuse_se)
+                _ctsem_hessian_kept(keep_split, hat, x, reuse_se)
+            # And the curvature here along its softest direction is its
+            # own (`_ctsem_kept_curvature`): where it is not, the distance's
+            # premise fails, and the gap and standard errors read on it are
+            # another point's.
+            if keep
+                kc = _ctsem_kept_curvature(objective, fg!, x, G, keep_split,
+                    reuse_se)
+                gcalls += kc.gradients
+                keep = kc.kept
+            end
             # Kept with its walk's steps used up: what it still reads as
             # left is what the objective did not give in those steps, so it
             # is recorded as unresolved, as a refused step's is, and the

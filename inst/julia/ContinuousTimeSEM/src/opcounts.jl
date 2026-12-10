@@ -59,7 +59,10 @@ thread count.
 refused a Hessian within `hessianreuse` of where it was taken because it
 curves downward past a flat direction. The Newton finish asks at each step of
 a walk as well as at its end, so this is not a count of Hessians; zero says
-the rule changed nothing.
+the rule changed nothing. `hessian_curved` counts the finish's final keep
+decisions refused because the curvature at the point along the kept matrix's
+softest direction is not its own (`_ctsem_kept_curvature`): each is a Hessian
+formed that the distance alone would have saved.
 
 `choice_points` is the refined fit's rule choice's own work
 (`_placed_choose_unit`): each unit evaluation it makes counted at its rule's
@@ -104,6 +107,7 @@ const _CTSEM_OPCOUNT = (
     overshoot_units = Ref(0),
     overshoot_screened = Ref(0),
     hessian_saddle = Ref(0),
+    hessian_curved = Ref(0),
     fold_passes = Threads.Atomic{Int}(0),
     choice_points = Threads.Atomic{Int}(0),
 )
