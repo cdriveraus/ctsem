@@ -180,7 +180,7 @@ T(\theta) \;\approx\; \sum_{m \in U} \ell_m\big(v_m(\theta, \hat u)\big) \;-\; \
 <h2 id="when-the-approximation-is-exact">When the approximation is exact</h2>
 <p>When a random effect enters the state mean linearly, through an identity transform, in a linear Gaussian model, the integrand is exactly Gaussian in <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mi>u</mi><annotation encoding="application/x-tex">u</annotation></semantics></math> and the Laplace approximation gives the exact integral. <code>T0MEANS</code>, <code>CINT</code> and <code>MANIFESTMEANS</code> have identity transforms by default, so the model below is of this kind.</p>
 <p>The approximation is not exact when the effect enters through a nonlinear transform (<code>DRIFT</code>, <code>DIFFUSION</code>, and any state dependent parameter). It is better the more each subject’s data say about that subject’s own effects.</p>
-<p>By default <code>ctFit()</code> checks the size of that error (the random-effects check, <code>optimcontrol$checks</code>). It evaluates the integral for each subject, or for each outermost group when levels are nested, at draws from its posterior, and says so if computing the integrals exactly would move an estimate by a tenth of a standard error or more, with a warning from one standard error. <code>ctFitUncertainty(fit, intoverpop = &#39;quadrature&#39;)</code> then refines the fit, integrating the flagged units by quadrature and reporting the quadrature log likelihood, and <code>ctFit(intoverpop = &#39;quadrature&#39;)</code> does the same when fitting. <code>print(fit)</code> says when the estimate moved, or should have.</p>
+<p>By default <code>ctFit()</code> checks the size of that error (the random-effects check, <code>optimcontrol$checks</code>). It evaluates the integral for each subject, or for each outermost group when levels are nested, at draws from its posterior, and says so if computing the integrals exactly would move an estimate by a tenth of a standard error or more, with a warning from one standard error. <code>ctFitUpdate(fit, refit = TRUE, intoverpop = &#39;variational&#39;)</code> then fits the model again with a fitted approximation to each unit’s posterior in place of Laplace’s, which is checked in the same way. <code>ctFitUncertainty(fit, intoverpop = &#39;quadrature&#39;)</code> refines a Laplace or variational fit, integrating the flagged units by quadrature and reporting the quadrature log likelihood, and <code>ctFit(intoverpop = &#39;quadrature&#39;)</code> does the same when fitting. This is more exact than the variational fit and usually slower. <code>print(fit)</code> says when the estimate moved, or should have.</p>
 <p><code>ctLaplaceCheck()</code> reports the same check for any Laplace fit, as how far the estimate would move if the integral were computed exactly. Values of <code>delta_se</code> well below one mean the approximation does not limit the result, and values near or above one mean it does. Read <code>dropped_directions</code> as well. A direction the data do not identify well enough to correct along is also reported as a zero correction in <code>delta_se</code>, which then means the correction could not be estimated. <code>ctFitUncertainty(fit, &#39;is&#39;, intoverpop = &#39;quadrature&#39;)</code> importance samples against the quadrature posterior, which corrects the shape of the intervals as well as their centre.</p>
 <p>The refined fit has its own estimate and curvature, but its intervals are still a normal approximation at a mode, which understates the skew of a population standard deviation estimated from few groups. <code>ctFitUncertainty(fit, &#39;sample&#39;, intoverpop = &#39;none&#39;)</code> samples the parameters and every unit’s random effects jointly, which avoids the approximation. On a fit made with <code>intoverpop = &#39;laplace&#39;</code>, as here, <code>ctFitUncertainty(fit, &#39;sample&#39;)</code> without <code>intoverpop</code> samples the Laplace approximation of the marginal likelihood instead, and keeps its error. A short run is often enough to improve on the normal approximation (<code>vignette(&#39;uncertainty&#39;)</code>).</p>
 <h2 id="nesting">Nesting</h2>
@@ -266,71 +266,69 @@ T(\theta) \;\approx\; \sum_{m \in U} \ell_m\big(v_m(\theta, \hat u)\big) \;-\; \
 <span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Standardised residual covariance</span></span>
 <span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; --------------------------------</span></span>
-<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      Y1</span></span>
-<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Y1 0.15</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        Y1</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Y1 0.1499</span></span>
 <span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Note: on each subject&#39;s random effects estimated from their whole record, so</span></span>
 <span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       these are smoothed rather than filtered residuals</span></span>
 <span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Random-effects correlations (id)</span></span>
 <span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; --------------------------------</span></span>
-<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                       mean    sd   2.5%    50%  97.5%   mode</span></span>
-<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1__T0m_eta1 -0.488 0.179 -0.779 -0.506 -0.099 -0.509</span></span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                        mean     sd    2.5%     50%    97.5%</span></span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1__T0m_eta1 -0.4878 0.1794 -0.7794 -0.5093 -0.09859</span></span>
 <span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; System Matrices</span></span>
 <span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ---------------</span></span>
-<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              matrix row col     Mean       sd   2.5%    50%     97.5%   mode</span></span>
-<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 2           T0MEANS   1   1    0.349    0.122  0.116  0.344     0.575  0.345</span></span>
-<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 3            LAMBDA   1   1    1.000    0.000  1.000  1.000     1.000  1.000</span></span>
-<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 4             DRIFT   1   1   -0.512    0.086 -0.697 -0.504    -0.361 -0.508</span></span>
-<span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 6     MANIFESTMEANS   1   1    0.000    0.000  0.000  0.000     0.000  0.000</span></span>
-<span id="cb6-22"><a href="#cb6-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 7              CINT   1   1    0.462    0.273 -0.049  0.447     1.007  0.467</span></span>
-<span id="cb6-23"><a href="#cb6-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 9          asymCINT   1   1    0.904    0.531 -0.098  0.883     1.969  0.919</span></span>
-<span id="cb6-24"><a href="#cb6-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 10 asymDIFFUSIONcov   1   1    0.474    0.071  0.353  0.467     0.625  0.467</span></span>
-<span id="cb6-25"><a href="#cb6-25" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 11     DIFFUSIONcov   1   1    0.476    0.048  0.387  0.474     0.577  0.475</span></span>
-<span id="cb6-26"><a href="#cb6-26" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 12      MANIFESTcov   1   1 2192.632 5960.322  0.000  0.000 22532.628  0.000</span></span>
-<span id="cb6-27"><a href="#cb6-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 13            T0cov   1   1    0.467    0.122  0.268  0.459     0.741  0.455</span></span>
-<span id="cb6-28"><a href="#cb6-28" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 14          dtDRIFT   1   1    0.601    0.051  0.498  0.604     0.697  0.602</span></span>
+<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              matrix row col     Mean         sd     2.5%        50%      97.5%</span></span>
+<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 2           T0MEANS   1   1   0.349     0.1225   0.1162   0.345         0.5748</span></span>
+<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 3            LAMBDA   1   1   1         0        1        1             1     </span></span>
+<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 4             DRIFT   1   1  -0.5124    0.08578 -0.6969  -0.5078       -0.3609</span></span>
+<span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 6     MANIFESTMEANS   1   1   0         0        0        0             0     </span></span>
+<span id="cb6-22"><a href="#cb6-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 7              CINT   1   1   0.4619    0.2727  -0.04815  0.4666        1.006 </span></span>
+<span id="cb6-23"><a href="#cb6-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 9          asymCINT   1   1   0.9038    0.5301  -0.09602  0.8829        1.967 </span></span>
+<span id="cb6-24"><a href="#cb6-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 10 asymDIFFUSIONcov   1   1   0.4739    0.07124  0.3531   0.4673        0.6255</span></span>
+<span id="cb6-25"><a href="#cb6-25" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 11     DIFFUSIONcov   1   1   0.476     0.04841  0.3871   0.4745        0.5769</span></span>
+<span id="cb6-26"><a href="#cb6-26" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 12      MANIFESTcov   1   1 941.4    2813        1e-20    1.288e-05 10720     </span></span>
+<span id="cb6-27"><a href="#cb6-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 13            T0cov   1   1   0.467     0.1216   0.2689   0.4546        0.742 </span></span>
+<span id="cb6-28"><a href="#cb6-28" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 14          dtDRIFT   1   1   0.6012    0.05091  0.4981   0.6018        0.697 </span></span>
 <span id="cb6-29"><a href="#cb6-29" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb6-30"><a href="#cb6-30" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Random-effects standard deviations (id)</span></span>
 <span id="cb6-31"><a href="#cb6-31" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ---------------------------------------</span></span>
-<span id="cb6-32"><a href="#cb6-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;            mean    sd  2.5%   50% 97.5%  mode</span></span>
-<span id="cb6-33"><a href="#cb6-33" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_eta1  0.678 0.088 0.518 0.677 0.861 0.674</span></span>
-<span id="cb6-34"><a href="#cb6-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1 0.414 0.097 0.256 0.403 0.647 0.409</span></span>
+<span id="cb6-32"><a href="#cb6-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;             mean     sd   2.5%    50%  97.5%</span></span>
+<span id="cb6-33"><a href="#cb6-33" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_eta1  0.6777 0.0882 0.5186 0.6742 0.8614</span></span>
+<span id="cb6-34"><a href="#cb6-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1 0.4143 0.0975 0.256  0.4085 0.6465</span></span>
 <span id="cb6-35"><a href="#cb6-35" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb6-36"><a href="#cb6-36" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Random-effects standard deviations (study)</span></span>
 <span id="cb6-37"><a href="#cb6-37" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------</span></span>
-<span id="cb6-38"><a href="#cb6-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;            mean    sd  2.5%   50% 97.5%  mode</span></span>
-<span id="cb6-39"><a href="#cb6-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1 0.588 0.225 0.265 0.543 1.131 0.552</span></span>
+<span id="cb6-38"><a href="#cb6-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;             mean     sd   2.5%    50% 97.5%</span></span>
+<span id="cb6-39"><a href="#cb6-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1 0.5882 0.2246 0.2656 0.5522 1.131</span></span>
 <span id="cb6-40"><a href="#cb6-40" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb6-41"><a href="#cb6-41" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Fixed-effects / Population means</span></span>
 <span id="cb6-42"><a href="#cb6-42" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; --------------------------------</span></span>
-<span id="cb6-43"><a href="#cb6-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              mean     sd   2.5%    50%   97.5%   mode</span></span>
-<span id="cb6-44"><a href="#cb6-44" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_eta1    0.349  0.122  0.116  0.344   0.575  0.345</span></span>
-<span id="cb6-45"><a href="#cb6-45" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_eta1 -0.512  0.086 -0.697 -0.504  -0.361 -0.508</span></span>
-<span id="cb6-46"><a href="#cb6-46" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; diff_eta1   0.689  0.035  0.622  0.689   0.759  0.689</span></span>
-<span id="cb6-47"><a href="#cb6-47" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; mvarY1     22.405 41.138  0.000  0.009 150.109  0.004</span></span>
-<span id="cb6-48"><a href="#cb6-48" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1   0.462  0.273 -0.049  0.447   1.007  0.467</span></span>
+<span id="cb6-43"><a href="#cb6-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;               mean       sd     2.5%       50%    97.5%</span></span>
+<span id="cb6-44"><a href="#cb6-44" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_eta1    0.349   0.1225   0.1162   0.345      0.5748</span></span>
+<span id="cb6-45"><a href="#cb6-45" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_eta1 -0.5124  0.08578 -0.6969  -0.5078    -0.3609</span></span>
+<span id="cb6-46"><a href="#cb6-46" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; diff_eta1   0.6891  0.03506  0.6222   0.6889     0.7595</span></span>
+<span id="cb6-47"><a href="#cb6-47" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; mvarY1     13.66   27.49     1e-10    0.003589 103.5   </span></span>
+<span id="cb6-48"><a href="#cb6-48" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_eta1   0.4619  0.2727  -0.04815  0.4666     1.006 </span></span>
 <span id="cb6-49"><a href="#cb6-49" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-50"><a href="#cb6-50" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Note: Population values on the transformed scale. mode is the fit&#39;s estimate,</span></span>
-<span id="cb6-51"><a href="#cb6-51" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       the other columns its posterior draws.</span></span>
-<span id="cb6-52"><a href="#cb6-52" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------------------------------------</span></span>
-<span id="cb6-53"><a href="#cb6-53" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Units: 30 id within 5 study</span></span>
-<span id="cb6-54"><a href="#cb6-54" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Log posterior: -274.382</span></span>
-<span id="cb6-55"><a href="#cb6-55" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Number of parameters: 9</span></span>
-<span id="cb6-56"><a href="#cb6-56" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; AIC: 566.763</span></span>
-<span id="cb6-57"><a href="#cb6-57" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-58"><a href="#cb6-58" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Convergence: Predicted objective still available at this estimate: 4.63e-05</span></span>
-<span id="cb6-59"><a href="#cb6-59" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              (joint displacement 0.00962 in the information metric). Status:</span></span>
-<span id="cb6-60"><a href="#cb6-60" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              certified. Exact value: fit$uncertainty$certification$gap.</span></span>
-<span id="cb6-61"><a href="#cb6-61" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------------------------------------</span></span>
-<span id="cb6-62"><a href="#cb6-62" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Uncertainty draws: 1000</span></span>
-<span id="cb6-63"><a href="#cb6-63" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-64"><a href="#cb6-64" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Note: Julia backend; intervals from ctFitUncertainty(method = &#39;hessian&#39;) draws</span></span>
-<span id="cb6-65"><a href="#cb6-65" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       pushed through the transforms. Intervals are from the curvature at the</span></span>
-<span id="cb6-66"><a href="#cb6-66" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       estimate, and the posterior departs from that normal in 8 directions (the</span></span>
-<span id="cb6-67"><a href="#cb6-67" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       interval check, fit$uncertainty$details$normalcheck):</span></span>
-<span id="cb6-68"><a href="#cb6-68" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       ctFitUncertainty(fit, &#39;sample&#39;) samples it for intervals to report.</span></span>
-<span id="cb6-69"><a href="#cb6-69" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------------------------------------</span></span></code></pre></div>
+<span id="cb6-50"><a href="#cb6-50" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Note: Population values on the transformed scale.</span></span>
+<span id="cb6-51"><a href="#cb6-51" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------------------------------------</span></span>
+<span id="cb6-52"><a href="#cb6-52" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Units: 30 id within 5 study</span></span>
+<span id="cb6-53"><a href="#cb6-53" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Log posterior: -274.382</span></span>
+<span id="cb6-54"><a href="#cb6-54" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Number of parameters: 9</span></span>
+<span id="cb6-55"><a href="#cb6-55" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; AIC: 566.763</span></span>
+<span id="cb6-56"><a href="#cb6-56" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb6-57"><a href="#cb6-57" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Convergence: Predicted objective still available at this estimate: 2.62e-05</span></span>
+<span id="cb6-58"><a href="#cb6-58" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              (joint displacement 0.00723 in the information metric). Status:</span></span>
+<span id="cb6-59"><a href="#cb6-59" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              certified. Exact value: fit$uncertainty$certification$gap.</span></span>
+<span id="cb6-60"><a href="#cb6-60" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------------------------------------</span></span>
+<span id="cb6-61"><a href="#cb6-61" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Uncertainty draws: 1000</span></span>
+<span id="cb6-62"><a href="#cb6-62" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb6-63"><a href="#cb6-63" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Note: Julia backend; intervals from ctFitUncertainty(method = &#39;hessian&#39;) draws</span></span>
+<span id="cb6-64"><a href="#cb6-64" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       pushed through the transforms. The posterior is not normal in 8 of 9</span></span>
+<span id="cb6-65"><a href="#cb6-65" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       directions, so intervals from the curvature at the estimate are</span></span>
+<span id="cb6-66"><a href="#cb6-66" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       approximate. ctFitUncertainty(fit, &#39;sample&#39;) gives intervals to report.</span></span>
+<span id="cb6-67"><a href="#cb6-67" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ------------------------------------------------------------------------</span></span></code></pre></div>
 </div>
 <p>The parts specific to a hierarchy:</p>
 <p><strong><code>Random-effects standard deviations (id)</code></strong> and <strong><code>(study)</code></strong> are the spread of the random effects at each level, on the transformed parameter scale. With more than one level, each table is labelled with its level.</p>
@@ -341,9 +339,9 @@ T(\theta) \;\approx\; \sum_{m \in U} \ell_m\big(v_m(\theta, \hat u)\big) \;-\; \
 <span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">estimated =</span> <span class="fu">c</span>(<span class="at">id =</span> s<span class="sc">$</span>popsd.id[<span class="st">&#39;cint_eta1&#39;</span>, <span class="st">&#39;mean&#39;</span>],</span>
 <span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>                <span class="at">study =</span> s<span class="sc">$</span>popsd.study[<span class="st">&#39;cint_eta1&#39;</span>, <span class="st">&#39;mean&#39;</span>]),</span>
 <span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">truth =</span> <span class="fu">c</span>(<span class="at">id =</span> sd_sub_cint, <span class="at">study =</span> sd_study_cint))</span>
-<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              id study</span></span>
-<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; estimated 0.414 0.588</span></span>
-<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; truth     0.400 0.500</span></span></code></pre></div>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                  id     study</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; estimated 0.4143017 0.5882397</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; truth     0.4000000 0.5000000</span></span></code></pre></div>
 </div>
 <p><strong><code>Random-effects correlations (id)</code></strong> are correlations between random effects on the raw parameter scale. For parameters with identity transforms, like these, they are also the correlations of the transformed parameters, but for <code>DRIFT</code> or <code>DIFFUSION</code> they are not. The study level has only one effect here, so it has no correlation table.</p>
 <p><strong><code>Fixed-effects / Population means</code></strong> are the population values, the parameters before any random effects are added.</p>
@@ -379,7 +377,7 @@ T(\theta) \;\approx\; \sum_{m \in U} \ell_m\big(v_m(\theta, \hat u)\big) \;-\; \
 <div class="sourceCode cell-code" id="cb10"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="fu">c</span>(<span class="at">cint =</span> <span class="fu">cor</span>(sp[<span class="dv">1</span>, , <span class="st">&#39;cint_eta1&#39;</span>], truth<span class="sc">$</span>cint),</span>
 <span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">T0means =</span> <span class="fu">cor</span>(sp[<span class="dv">1</span>, , <span class="st">&#39;T0m_eta1&#39;</span>], truth<span class="sc">$</span>t0))</span>
 <span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      cint   T0means </span></span>
-<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 0.9687428 0.9503260</span></span></code></pre></div>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 0.9687428 0.9503261</span></span></code></pre></div>
 </div>
 <p>Because <code>cint_eta1</code> varies at both levels, the subject estimates include the study effects. Each study’s own value, the population value plus that study’s effect, comes from <code>level = &#39;study&#39;</code>:</p>
 <div class="cell">
@@ -489,7 +487,7 @@ T(\theta) \;\approx\; \sum_{m \in U} \ell_m\big(v_m(\theta, \hat u)\big) \;-\; \
 <span id="cb16-18"><a href="#cb16-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1] stats     graphics  grDevices utils     datasets  methods   base     </span></span>
 <span id="cb16-19"><a href="#cb16-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb16-20"><a href="#cb16-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; other attached packages:</span></span>
-<span id="cb16-21"><a href="#cb16-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1] ggplot2_4.0.3 ctsem_4.0.0   Rcpp_1.1.2   </span></span>
+<span id="cb16-21"><a href="#cb16-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1] ggplot2_4.0.5 ctsem_4.0.0   Rcpp_1.1.2   </span></span>
 <span id="cb16-22"><a href="#cb16-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb16-23"><a href="#cb16-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; loaded via a namespace (and not attached):</span></span>
 <span id="cb16-24"><a href="#cb16-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  [1] generics_0.1.4       lattice_0.23-1       digest_0.6.39       </span></span>
@@ -500,18 +498,18 @@ T(\theta) \;\approx\; \sum_{m \in U} \ell_m\big(v_m(\theta, \hat u)\big) \;-\; \
 <span id="cb16-29"><a href="#cb16-29" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [16] scales_1.4.0         codetools_0.2-20     cli_3.6.6           </span></span>
 <span id="cb16-30"><a href="#cb16-30" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [19] rlang_1.3.0          expm_1.0-1           parallelly_1.50.0   </span></span>
 <span id="cb16-31"><a href="#cb16-31" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [22] splines_4.6.0        withr_3.0.3          yaml_2.3.12         </span></span>
-<span id="cb16-32"><a href="#cb16-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [25] otel_0.2.0           StanHeaders_2.39.1.1 tools_4.6.0         </span></span>
+<span id="cb16-32"><a href="#cb16-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [25] otel_0.3.0           StanHeaders_2.39.1.1 tools_4.6.0         </span></span>
 <span id="cb16-33"><a href="#cb16-33" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [28] rstan_2.32.7         inline_0.3.21        parallel_4.6.0      </span></span>
-<span id="cb16-34"><a href="#cb16-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [31] rstantools_2.7.1     JuliaConnectoR_1.1.6 dplyr_1.2.1         </span></span>
-<span id="cb16-35"><a href="#cb16-35" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [34] cOde_1.1.1           Deriv_4.3.6          curl_8.1.0          </span></span>
-<span id="cb16-36"><a href="#cb16-36" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [37] vctrs_0.7.3          R6_2.6.1             matrixStats_1.5.0   </span></span>
-<span id="cb16-37"><a href="#cb16-37" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [40] stats4_4.6.0         lifecycle_1.0.5      V8_8.2.1            </span></span>
-<span id="cb16-38"><a href="#cb16-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [43] pkgconfig_2.0.3      RcppParallel_6.2.1   pillar_1.11.1       </span></span>
-<span id="cb16-39"><a href="#cb16-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [46] gtable_0.3.6         loo_2.10.1           data.table_1.18.6.1 </span></span>
-<span id="cb16-40"><a href="#cb16-40" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [49] glue_1.8.1           xfun_0.60            tibble_3.3.1        </span></span>
-<span id="cb16-41"><a href="#cb16-41" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [52] tidyselect_1.2.1     knitr_1.52           farver_2.1.2        </span></span>
-<span id="cb16-42"><a href="#cb16-42" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [55] htmltools_0.5.9      labeling_0.4.3       rmarkdown_2.32      </span></span>
-<span id="cb16-43"><a href="#cb16-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [58] compiler_4.6.0       S7_0.2.2             mize_0.3.0</span></span></code></pre></div>
+<span id="cb16-34"><a href="#cb16-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [31] rstantools_2.7.1     JuliaConnectoR_1.1.7 dplyr_1.2.1         </span></span>
+<span id="cb16-35"><a href="#cb16-35" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [34] cOde_1.1.1           Deriv_4.3.6          vctrs_0.7.3         </span></span>
+<span id="cb16-36"><a href="#cb16-36" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [37] R6_2.6.1             matrixStats_1.5.0    stats4_4.6.0        </span></span>
+<span id="cb16-37"><a href="#cb16-37" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [40] lifecycle_1.0.5      pkgconfig_2.0.3      RcppParallel_6.2.1  </span></span>
+<span id="cb16-38"><a href="#cb16-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [43] pillar_1.11.1        gtable_0.3.6         loo_2.10.1          </span></span>
+<span id="cb16-39"><a href="#cb16-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [46] data.table_1.18.6.1  glue_1.8.1           xfun_0.60           </span></span>
+<span id="cb16-40"><a href="#cb16-40" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [49] tibble_3.3.1         tidyselect_1.2.1     knitr_1.52          </span></span>
+<span id="cb16-41"><a href="#cb16-41" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [52] farver_2.1.2         htmltools_0.5.9      labeling_0.4.3      </span></span>
+<span id="cb16-42"><a href="#cb16-42" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [55] rmarkdown_2.32       compiler_4.6.0       S7_0.2.2            </span></span>
+<span id="cb16-43"><a href="#cb16-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [58] mize_0.3.0</span></span></code></pre></div>
 </div>
 
 
