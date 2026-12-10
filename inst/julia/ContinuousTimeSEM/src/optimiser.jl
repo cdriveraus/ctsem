@@ -2491,13 +2491,13 @@ off by about `d`; a Hessian off by more than `reuse_se` along a direction is
 then farther away, in what the rule is about, than it allows. Where the
 premise fails the distance cannot see it. On the update test's fixture with 20
 subjects (data seed 11, `priors = 'randomCorr'`, 40 seeded starts,
-2026-12-10), a population sd with no prior rises to a plateau, and 22 fits
+2026-12-10), a population sd with no prior rises to a plateau, and 21 fits
 stopped on its shoulder had kept a Hessian taken 0.003 to 0.26 standard
 errors away along it. At the point the curvature along the kept matrix's
 softest direction was 1.8 to 55 times the kept matrix's, the gap the
 certification read on that matrix was under its tolerance where the point's
-own Hessian put it over in 17 of them, and those fits stopped 4 to 33 times
-the tolerance short of the best start's maximum
+own Hessian put it over in 17 of them, and the 21 stopped 3 to 33 times the
+tolerance short of the best start's maximum
 (`review/bench/2026-12-10-hessreuse.md`).
 
 A refusal is a measurement that the curvature near `x` changes faster than
