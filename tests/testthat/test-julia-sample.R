@@ -314,14 +314,28 @@ test_that("NUTS samples the joint posterior through the same runner", {
   max(abs(colMeans(a) - colMeans(b)) / (sb * sqrt(1 / ess(x) + 1 / ess(ref))))
 }
 
-.map_checked <- function(fit, against, draws = 300L) {
+# A random drift beside the manifest mean, which the filter integrates.
+.map_drift_fixture <- function() fit_cached("map fixture: random drift", {
+  model <- laplace_fixture_model()
+  model$pars$indvarying[model$pars$matrix == "DRIFT"] <- TRUE
+  suppressWarnings(suppressMessages(ctsem::ctFit(laplace_fixture_data(), model,
+    backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
+    optimcontrol = list(finishsamples = 20))))
+})
+
+.map_checked <- function(fit, against = NULL, draws = 300L) {
   ask <- function(intoverpop = NULL, chains = 2, size = draws, ...)
     suppressWarnings(suppressMessages(
       ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
         control = list(chains = chains, draws = size, processes = FALSE, ...))))
   map <- ask(intoverpop = "none", sampler = "map", saveEffects = TRUE)
-  ref <- do.call(ask, against)
-  saem <- ask(intoverpop = "none")
+  # SAEM's kernel by name, since the joint default is the map itself: unnamed,
+  # from 2026-10-31 this compared the map with another run of the map. At two
+  # chains of 300 its effective sizes were 22-66 on these fixtures; at four of
+  # 1,000 they were 81-381, and over five seeds of each fixture its means stood
+  # within z 2.7 of the map's and its effects within 0.15 sd.
+  saem <- ask(intoverpop = "none", sampler = "saem", chains = 4, size = 1000L)
+  ref <- if (is.null(against)) saem else do.call(ask, against)
   # And with a random triangular map on theta (`_JMapTri`), whose log
   # Jacobian and pullback the learnt one uses.
   checks <- lapply(c(FALSE, TRUE), function(tri)
@@ -476,14 +490,8 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   # subjects' summaries, while the filter integrates the manifest mean beside
   # it. No exact marginal here, so the parameters' means are read against
   # SAEM's.
-  fit <- fit_cached("map fixture: random drift", {
-    model <- laplace_fixture_model()
-    model$pars$indvarying[model$pars$matrix == "DRIFT"] <- TRUE
-    suppressWarnings(suppressMessages(ctsem::ctFit(laplace_fixture_data(), model,
-      backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
-      optimcontrol = list(finishsamples = 20))))
-  })
-  r <- .map_checked(fit, list(intoverpop = "none"))
+  fit <- .map_drift_fixture()
+  r <- .map_checked(fit)
   expect_gte(r$check$coordinates, length(fit$model_spec$subject_starts))
   expect_lt(r$check$gradient, 1e-5)
   expect_lt(r$check$jacobian, 1e-6)
@@ -525,16 +533,6 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_identical(as.logical(rl$dropped), lead)
   expect_equal(m$relearn_dropped, sum(diff(c(0, rl$draws))[lead]))
   expect_true(all(rl$refit > 0))
-  # Placed by name (`placeUnits`), every unit of one block at its mode at
-  # every evaluation from the start, and the draws are the same posterior's.
-  placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
-    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
-      processes = FALSE, sampler = "map", placeUnits = TRUE))))
-  pm <- placed$sample$map
-  expect_true(pm$placed)
-  expect_true(all(as.logical(pm$windows$placed)))
-  expect_null(pm$functions)
-  expect_lt(.map_z(placed, r$ref), 4)
   # Each learnt correction can be turned off, and with all three off the map
   # learns none of them and samples the same posterior.
   plain <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
@@ -556,6 +554,24 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
     control = list(sampler = "map")),
     "the Laplace marginal, which is not exact here", fixed = TRUE)
+})
+
+test_that("units placed at their modes by name sample the same posterior", {
+  skip_without_julia()
+  # Every unit of one block at its mode at every evaluation from the start
+  # (`placeUnits`): an inner solve for each unit at each gradient, about 12
+  # minutes on this fixture where the default map takes half a minute.
+  skip_unless_slow("sampling with every unit placed at its mode")
+  fit <- .map_drift_fixture()
+  ask <- function(...) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
+    method = "sample", intoverpop = "none", cores = 1,
+    control = list(chains = 2, draws = 300L, processes = FALSE, ...))))
+  placed <- ask(sampler = "map", placeUnits = TRUE, seed = 3L)
+  pm <- placed$sample$map
+  expect_true(pm$placed)
+  expect_true(all(as.logical(pm$windows$placed)))
+  expect_null(pm$functions)
+  expect_lt(.map_z(placed, ask(sampler = "map", seed = 4L)), 4)
 })
 
 test_that("a map that fits poorly says so after learning and at the end, naming parameters", {
