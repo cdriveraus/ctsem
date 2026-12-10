@@ -1009,19 +1009,27 @@ end
 """The solve that forms the curvature where the held one cannot go on: Newton
 on the exact Hessian until half its decrement is under `refresh`, then the
 held solve from that point and its curvature (SR1 on gradient passes alone),
-which forms the curvature again only by its own rules. A formed step costs
-the members' curvature at every node, about ten held steps on the
-dance-of-leadership model's dyads (curvature 170 ms a pass against a
-gradient's 10, dev4); continued to `tol`, Newton took about five formed
-steps a dyad from its Laplace approximation, its last few inside where the
-held solve converges."""
+and where that converges the curvature formed once more at its end, where
+Newton on it checks the maximum and leaves the exact curvature as the shares
+the unit's next held solve starts from. A formed step costs the members'
+curvature at every node, about ten held steps on the dance-of-leadership
+model's dyads (curvature 170 ms a pass against a gradient's 10, dev4);
+continued to `tol`, Newton took about five formed steps a dyad from its
+Laplace approximation, its last few inside where the held solve converges.
+Left with the held solve's SR1 shares, the evaluations after the first solve
+at the estimate took 1.2-2 times as long."""
 function _vf_solve_formed(V, U::Int, ctx::_VCtx, lam0::Vector{Float64})
     r = _vf_solve(V, U, ctx, lam0; handback=V.refresh)
     r.handed || return merge(r, (held=0,))
     h = _vf_solve_held(V, U, ctx, r.lam, r.shares; formed=false)
-    return (lam=h.lam, e=h.e, converged=h.converged, gpasses=r.gpasses + h.gpasses,
-        hpasses=r.hpasses + h.hpasses, shares=h.shares, iterations=r.iterations + h.iterations,
-        capped=h.capped, handed=false, held=h.held)
+    (h.converged && !h.formed) || return (lam=h.lam, e=h.e, converged=h.converged,
+        gpasses=r.gpasses + h.gpasses, hpasses=r.hpasses + h.hpasses, shares=h.shares,
+        iterations=r.iterations + h.iterations, capped=h.capped, handed=false, held=h.held)
+    f = _vf_solve(V, U, ctx, h.lam)
+    return (lam=f.lam, e=f.e, converged=f.converged,
+        gpasses=r.gpasses + h.gpasses + f.gpasses, hpasses=r.hpasses + h.hpasses + f.hpasses,
+        shares=f.shares, iterations=r.iterations + h.iterations + f.iterations,
+        capped=f.capped, handed=false, held=h.held)
 end
 
 # The shares a solve hands to the held one: each member's negated curvature,
