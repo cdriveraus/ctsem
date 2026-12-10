@@ -321,10 +321,17 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
 
 test_that("a julia fit started from another takes its curvature as the first metric", {
   skip_without_julia()
-  fit <- .update_fits()$optimised
+  # A fit of its own with its Hessian at the estimate. The shared fit keeps a
+  # Hessian taken up to `hessianreuse` standard errors away, and on one CI
+  # runner that Hessian did not factor, so its inverse was NULL.
+  fit <- .quietly(ctFit(.update_data(), .update_model(), backend = "julia",
+    cores = 1, priors = "randomCorr",
+    optimcontrol = list(finishsamples = 20, hessianreuse = 0)))
   raw <- as.numeric(fit$estimate$raw)
   npar <- length(raw)
+  expect_equal(as.numeric(fit$uncertainty$evaluated_at), raw)
   H <- fit$uncertainty$hessian
+  expect_gt(min(eigen(-(H + t(H)) / 2, symmetric = TRUE, only.values = TRUE)$values), 0)
   expected <- chol2inv(chol(-(H + t(H)) / 2))
   expect_equal(ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, npar, raw),
     expected)
