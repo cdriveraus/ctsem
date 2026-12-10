@@ -506,8 +506,8 @@ state) and per Wiener variability (`_wiener_mixture!`); `points`, where
 positive, the points a shift of a lattice rule a group of states the mixture
 integrates together takes where its product rule, `nodes` to the power of its
 states, has more (`_mixture_rule!`); and `wienerhidden`,
-per manifest, whether a Wiener item has variability or contaminant cells
-(WIENER's fourth to seventh columns), whose extras then carry them. From the
+per manifest, whether a Wiener item has variability, contaminant or delay
+cells (WIENER's fourth to ninth columns), whose extras then carry them. From the
 specification (`ekf_from_columns`), so a fit's objective is its own.
 """
 mutable struct CTSEMMeasurementRule

@@ -329,7 +329,7 @@ therefore holds just the values at `tape.group_relevant[group]`, in that
 order.
 """
 mutable struct CTSEMGroupRecord{T}
-    group::Int               # 1 = predict, 2 = td, 3 = update
+    group::Int               # 1 = predict, 2 = td, 3 = update, 4 = a mixture node's
     params_before::Vector{T} # values at `group_relevant[group]`, pre-group
     state::Vector{T}
     tdpreds::Vector{T}
@@ -452,7 +452,7 @@ mutable struct CTSEMAdjointTape{T}
     mixkeep::Vector{T}
 end
 
-CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[]]) where {T} =
+CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[], Int[]]) where {T} =
     CTSEMAdjointTape{T}(
         Tuple{Symbol,Int}[], CTSEMPredictRecord{T}[], CTSEMTDRecord{T}[],
         CTSEMUpdateRecord{T}[], CTSEMGroupRecord{T}[], CTSEMThetaRecord{T}[],
@@ -3340,6 +3340,11 @@ function _reverse_group!(θ̄::Vector{T}, x̄::Vector{T}, record::CTSEMGroupReco
     elseif record.group == 2
         _reverse_group!(θ̄, x̄, record, sp, aws, sp.td_transforms,
             aws.td_indices, aws.td_supports, aws.td_tipred_supports)
+    elseif record.group == 4
+        # A mixture node's update cells (`_ctsem_mixture_cells!`).
+        mix = aws.ekf_ws.mix
+        _reverse_group!(θ̄, x̄, record, sp, aws, mix.cell_exprs, mix.cell_indices,
+            mix.cell_supports, mix.cell_tipred)
     else
         _reverse_group!(θ̄, x̄, record, sp, aws, sp.update_transforms,
             aws.update_indices, aws.update_supports, aws.update_tipred_supports)

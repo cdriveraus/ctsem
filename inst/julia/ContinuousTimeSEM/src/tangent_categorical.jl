@@ -176,10 +176,10 @@ function _tan_cat_each(f::F, sp) where {F}
                 s = _layout_index(l, :WIENER)
                 s == 0 && continue
                 nr = l.nrows[s]
-                # Variability and a contaminant too where the item has them
-                # (`_ordinal_thresholds!`).
+                # Variability, a contaminant and delayed decisions too where
+                # the item has them (`_ordinal_thresholds!`).
                 hidden = sp.measurement.wienerhidden
-                for j in 1:(i <= length(hidden) && hidden[i] ? 7 : 3)
+                for j in 1:(i <= length(hidden) && hidden[i] ? 9 : 3)
                     k += 1
                     f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
                 end
@@ -240,7 +240,7 @@ function _tan_cat_plan(sp, m::Int)
             ne[i] = 2 + ncell[i]
             i <= length(sp.censormin) && (lo[i] = sp.censormin[i])
             i <= length(sp.censormax) && (hi[i] = sp.censormax[i])
-        elseif kind[i] == CTSEM_OBS_WIENER && ncell[i] == 8
+        elseif kind[i] == CTSEM_OBS_WIENER && ncell[i] == _WIENER_HIDDEN_EXTRAS - 1
             ne[i] = ncell[i] + 1
         else
             ne[i] = ncell[i]

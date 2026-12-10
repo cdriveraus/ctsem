@@ -276,6 +276,7 @@ function CTSEMAdjointWorkspace(::Type{T}, sp::EKFParameters, nvalues::Integer,
         _ctsem_group_relevant(predict_supports, predict_indices),
         _ctsem_group_relevant(td_supports, td_indices),
         _ctsem_group_relevant(update_supports, update_indices),
+        _ctsem_group_relevant(ws.mix.cell_supports, ws.mix.cell_indices),
     ]
     group_scratch = fill(T(NaN), length(sp.mutables))
 

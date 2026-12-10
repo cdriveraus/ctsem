@@ -118,9 +118,6 @@ mutable struct TanRows{W,DW,A,M}
     PW::Matrix{DW}
     PbarW::Matrix{DW}
     cbar::TanVec{W}
-    # The subject's TI predictors as its cells read them: its row, or with
-    # sampled values the duals `_ctsem_tipred_fill!` builds.
-    tp::Base.RefValue{AbstractVector}
     # A jet sweep's chunk: its lanes sit at `lane0 + 1` on of the engine's jets.
     lane0::Int
     # The matrices a group's cells give, and the matrices' cotangents as duals
@@ -152,7 +149,7 @@ function TanRows(awsW, sp, n::Int, m::Int, ntd::Int, ::Val{W}, ::Type{DW}) where
         zeros(DW, nall), zeros(DW, n), zeros(DW, n), TanSnap{W,DW}[], TanSnap{W,DW}(n, m, ntd, nxc),
         NTuple{3,Int}[], 0, TanRelinRec{W}[], 0, TanSnap{W,DW}(n, m, ntd, nxc), TanVec{W}(n),
         TanVec{W}(n), zeros(DW, n, n), zeros(DW, n, n), TanVec{W}(n),
-        Ref{AbstractVector}(Float64[]), 0, mats, _tan_mats_alloc(DW, n, m, ntd, nxc),
+        0, mats, _tan_mats_alloc(DW, n, m, ntd, nxc),
         zeros(DW, n, n), (_tan_layer_mask(sp, awsW.predict_indices),
             _tan_layer_mask(sp, awsW.td_indices), _tan_layer_mask(sp, awsW.update_indices)),
         0, 0, 0, TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), TanMat{W}(n, n))
@@ -271,7 +268,8 @@ function _tan_rows_group_eval!(R::TanRows{W,DW}, g::Int, indices::Vector{Int},
     awsW = R.awsW
     _tan_rows_to!(R.xW, x, R)
     pars = CTSEMPars(R.allW, sp.parameter_axis)
-    ctx = CTSEMRowContext(R.xW, pars, view(so.tdpreds, :, t), R.tp[], time, dt,
+    ctx = CTSEMRowContext(R.xW, pars, view(so.tdpreds, :, t),
+        _tan_tipreds(awsW.tipreds, so.tipreds), time, dt,
         subject, t)
     slot = _record_group_slot!(awsW.tape, g, indices, R.allW, ctx)
     # One call per group: the three transform collections are different types.
@@ -322,8 +320,8 @@ function _tan_rows_moment!(R::TanRows{W,DW}, x::TanVec{W}, P::TanMat{W}, mod::Ta
     _tan_rows_to!(ws.state, x, R)
     _tan_rows_to!(R.PW, P, R)
     pars = CTSEMPars(R.allW, sp.parameter_axis)
-    ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t), R.tp[], time, dt,
-        subject, t)
+    ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t),
+        _tan_tipreds(awsW.tipreds, so.tipreds), time, dt, subject, t)
     _ekf_moment_cells!(ws, pars, sp, R.allW, ctx, awsW.tape, R.PW) || return snap
     _tan_rows_refresh!(mod, R, sp, nl)
     _tan_rows_from!(mod.mc, view(ws.moment_c, 1:sw.n), nl, R)
@@ -500,7 +498,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     kw = rows ? 1.0 : w
     shared || copyto!(R.allW, awsW.ekf_ws.all_params)
     shared || fill!(R.allbar, zero(DW))
-    R.tp[] = _ctsem_tipred_fill!(awsW.tipreds, so.tipreds, xw)
+    _ctsem_tipred_fill!(awsW.tipreds, so.tipreds, xw)
     _ctsem_tipred_bar_reset!(awsW, so.tipreds, _ctsem_tipred_length(so.tipreds))
     awsW.tape.ngroups = 0
     awsW.tape.nmoments = 0
@@ -769,7 +767,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             # the cells as the forward pass wrote them, the measurement
             # covariance no group writes as it built it.
             replay = CTSEMMixtureReplay(awsW.ekf_ws, CTSEMPars(R.allW, sp.parameter_axis), Y,
-                so.tdpreds, R.tp[])
+                so.tdpreds, _tan_tipreds(awsW.tipreds, so.tipreds))
             awsW.ekf_ws.manifestvar_static && sdcovsqrt2cov!(awsW.ekf_ws.bufferΘ,
                 replay.pars.MANIFESTVAR, _ctsem_manifestvar_code(sp), sw.m)
             e = idx - 1
@@ -909,8 +907,8 @@ function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
             ws.observed_buf[no] = k
         end
     end
-    ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t), R.tp[], time, dt,
-        subject, t)
+    ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t),
+        _tan_tipreds(awsW.tipreds, so.tipreds), time, dt, subject, t)
     start = length(awsW.tape.program)
     ll = _ekf_mixture_rows!(ws, pars, Y, t, view(ws.observed_buf, 1:no), log(2π),
         _tan_mixture_trace(rec, awsW.tape), ctx, _ctsem_relin_steps(so.relin, t))
@@ -923,6 +921,19 @@ function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
 end
 
 _tan_mixture_trace(rec, tape) = tape
+
+"""
+    _tan_tipreds(buffer, tipreds)
+
+The subject's TI predictors as its cells read them: its row, or with sampled
+values the buffer `_ctsem_tipred_fill!` filled at the start of the sweep. Of the
+subject's own type, so that a row's context and the calls taking it are
+static: held as an `AbstractVector`, every mixture row's update and reverse
+was a dynamic call, which boxed the filter workspace and the parameters, about
+a gigabyte an evaluation on a Wiener mixture at three nodes.
+"""
+@inline _tan_tipreds(buffer::AbstractVector, tipreds::AbstractVector) = tipreds
+@inline _tan_tipreds(buffer::AbstractVector, ::TIMissingRecipe) = buffer
 
 """`ll += d`, a row's log likelihood at the engine's element type: its value,
 its lanes, and a jet's second part."""

@@ -64,7 +64,7 @@ choice with its response time, in any mix, set for each variable with
 | 2 | ordinal | `ncategories` |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax` |
-| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, and contaminant trials |
+| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, contaminant trials and delayed decisions |
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
@@ -83,8 +83,8 @@ and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ord
 
 `ctModelDDM()` builds a drift diffusion model of choices and response times
 with the drift as a latent process, constant or changing over the session,
-and optionally variable nondecision times and starting points and contaminant
-trials.
+and optionally variable nondecision times and starting points, contaminant
+trials, and delayed decisions (slow responses with the diffusion's accuracy).
 `ctResiduals()` and `ctFitAdequacy()` give each trial two residuals, one for
 the choice and one for the response time given the choice.
 

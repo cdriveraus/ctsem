@@ -461,14 +461,14 @@ own (`_record_row_prior!`, `_record_row_update!`) at the cells the row's
 filter holds (`TanRows.allW`), so the trace is the filter's at the dual,
 response scale and all, without the filter there.
 """
-struct TanTraceRecorder{TR,WS,V,SO,SP}
+struct TanTraceRecorder{TR,WS,V,SO,SP,TB}
     trace::TR
     ws::WS
     cells::V
     so::SO
     sp::SP
     i::Int
-    tp::Base.RefValue{AbstractVector}   # the TI predictors the cells read
+    tpbuf::TB   # the sampled TI predictors' buffer (`_tan_tipreds`)
 end
 
 _tan_mixture_trace(rec::TanTraceRecorder, tape) = rec.trace
@@ -489,7 +489,8 @@ function _tan_record!(rec::TanTraceRecorder, kind::Int, t::Int, x::TanVec, P::Ta
     o = (t - 1) * (1 + W)
     ll = DC(sw.llrow[o + 1], ForwardDiff.Partials(ntuple(a -> sw.llrow[o + 1 + a], Val(W))))
     times = rec.so.timesteps
-    ctx = CTSEMRowContext(ws.state, pars, view(rec.so.tdpreds, :, t), rec.tp[], times[t],
+    ctx = CTSEMRowContext(ws.state, pars, view(rec.so.tdpreds, :, t),
+        _tan_tipreds(rec.tpbuf, rec.so.tipreds), times[t],
         t == 1 ? 0.0 : times[t] - times[t - 1], rec.i, t)
     _record_row_update!(rec.trace, ws, pars, sp, ctx, t, ll)
     return nothing
@@ -545,7 +546,7 @@ function _tan_laplace_trace_sweep!(trace::CTSEMKalmanTrace, ctx::TanLaplaceConte
     _tan_layer_fill!(mod, ctx.awsW, sp, xw, nl, so.tipreds, ctx.buf) || return _TAN_REFUSED
     ws = ctx.awsW.ekf_ws
     R = ctx.rows
-    rec = TanTraceRecorder(trace, ws, R.allW, so, sp, i, R.tp)
+    rec = TanTraceRecorder(trace, ws, R.allW, so, sp, i, ctx.awsW.tipreds)
     return _tan_sweep!(ctx.acc, ctx.Hb, sw, mod, R, objective, i, 1.0, xw, nl;
         forward=true, rec=rec)
 end

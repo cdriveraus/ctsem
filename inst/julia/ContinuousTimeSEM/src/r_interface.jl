@@ -578,6 +578,14 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     measurement_points >= 0 || throw(ArgumentError("measurement_points is not negative"))
     sp.measurement.points = Int(measurement_points)
     sp.measurement.wienerhidden = Bool.(collect(wiener_hidden))
+    if any(sp.measurement.wienerhidden)
+        # Such a row reads WIENER's nine columns (`_ordinal_thresholds!`).
+        l = sp.parameter_axis
+        s = _layout_index(l, :WIENER)
+        (s != 0 && l.ncols[s] >= 9) || throw(ArgumentError("a choice and " *
+            "response time item with variability, contaminants or delayed " *
+            "decisions needs WIENER's nine columns; rebuild the model with ctModel()"))
+    end
     return sp
 end
 

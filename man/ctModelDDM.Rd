@@ -16,6 +16,8 @@ ctModelDDM(
   ndtrange = FALSE,
   biasrange = FALSE,
   contaminant = FALSE,
+  delayed = FALSE,
+  maxdelay = TRUE,
   ...
 )
 }
@@ -59,6 +61,17 @@ response at a time uniform between 0 and the largest response time in
 the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
 number fixes it.}
 
+\item{delayed}{The proportion of delayed decisions among the trials that
+are not contaminants. A delayed decision is a trial of the diffusion whose
+nondecision time is longer by a delay uniform between 0 and
+\code{maxdelay}, so it gives slow responses with the diffusion's
+accuracy. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
+number fixes it.}
+
+\item{maxdelay}{The longest delay of a delayed decision, in seconds.
+\code{TRUE} estimates it and a number fixes it. Not used without
+\code{delayed}.}
+
 \item{...}{Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 or \code{TIpredNames}.}
 }
@@ -78,10 +91,11 @@ The drift's parameters are named \code{drift_mean} (its mean, or
   with \code{dynamic = TRUE} \code{drift_cint}, \code{drift_auto} and
   \code{drift_diffusion} for the process's intercept, auto effect and
   diffusion), \code{boundary}, \code{ndt}, \code{bias}, \code{ndtrange},
-  \code{biasrange} and \code{contaminant}, and each predictor's effect
+  \code{biasrange}, \code{contaminant}, \code{delayed} and
+  \code{maxdelay}, and each predictor's effect
   \code{<parameter>_<predictor>}. The diffusion coefficient of the decision
-  process is 1. The nondecision time and start point ranges are integrated
-  by quadrature, set by \code{nlcontrol$measurementnodes} in
+  process is 1. The nondecision time and start point ranges and the delay
+  are integrated by quadrature, set by \code{nlcontrol$measurementnodes} in
   \code{\link{ctFit}}.
 }
 \examples{

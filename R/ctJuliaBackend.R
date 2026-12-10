@@ -6149,7 +6149,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     "ASYMPTOTES", "WIENER") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
   reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
   if (!reads && !any(hidden)) return(NULL)
-  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:5 &
+  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% c(4, 5, 8) &
     model$pars$row %in% which(hidden), , drop = FALSE]
   ranges <- any(!is.na(w$param) | (!is.na(w$value) & w$value != 0))
   given <- .ctJuliaOr(model$nlcontrol$measurementnodes, "auto")

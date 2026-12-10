@@ -34,6 +34,39 @@ function ctsem_set_mixture_recompute!(on::Bool)
     return on
 end
 
+# Whether the forward pass of a mixture update the reverse runs again records
+# its components anyway, to be dropped; `ctsem_set_mixture_forward_records!`.
+const _CTSEM_MIXTURE_FORWARD_RECORDS = Ref(false)
+
+"""
+    ctsem_set_mixture_forward_records!(on)
+
+Whether the forward pass of a mixture update that the reverse pass runs again
+(`ctsem_set_mixture_recompute!`) records its components and drops the records
+once it is done (`true`), or runs them with no trace (`false`, the default):
+the oracle, the same values and gradient. Read at every row.
+"""
+function ctsem_set_mixture_forward_records!(on::Bool)
+    _CTSEM_MIXTURE_FORWARD_RECORDS[] = on
+    return on
+end
+
+# Whether a mixture node evaluates only the update cells it can change;
+# `ctsem_set_mixture_cells!`.
+const _CTSEM_MIXTURE_CELLS = Ref(true)
+
+"""
+    ctsem_set_mixture_cells!(on)
+
+Whether each node of a mixture row evaluates only the update group's cells a
+node can change (`true`, the default; `_ctsem_mixture_cells!`), or the whole
+group (`false`): the oracle, the same values and gradient. Read at every node.
+"""
+function ctsem_set_mixture_cells!(on::Bool)
+    _CTSEM_MIXTURE_CELLS[] = on
+    return on
+end
+
 """
     ctsem_set_mixture_groups!(on)
 
@@ -283,21 +316,26 @@ row's ordinary update (`_ekf_update_kinds!`), giving `L_q` and a posterior.
 The row's log likelihood is `log sum_q w_q L_q`, its posterior the mixture
 collapsed to its mean and covariance.
 
-On the adjoint tape the components' records are dropped once the update is
-done, and what it read is kept instead (`CTSEMMixtureCheck`); the reverse pass
-runs it again from that and walks the components back
-(`_reverse_mixture_check!`). Kept, a subject's records grew with its rows times
-the components, 13 times the plug-in's on a 20-state model at 49 components:
-3 GB a hand-coded Hessian at 200 rows a subject.
+On the adjoint tape the update keeps what it read instead of the components'
+records (`CTSEMMixtureCheck`), and the reverse pass runs it again from that and
+walks the components back (`_reverse_mixture_check!`). Kept, a subject's
+records grew with its rows times the components, 13 times the plug-in's on a
+20-state model at 49 components: 3 GB a hand-coded Hessian at 200 rows a
+subject. The forward pass then runs the components with no trace, so it
+records nothing and forms none of the partials a record holds: recorded and
+dropped, they were an eighth of a Laplace value and gradient on a Wiener
+row whose boundary reads a state (`ctsem_set_mixture_forward_records!`).
 """
 function _ekf_mixture_update!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
     pars, data::AbstractMatrix, obs_col::Int, observed, log2π_const, trace, context,
     steps::Int)
     check = _mixture_check_begin!(trace, ws, mix, pars, obs_col, observed, log2π_const,
         context, steps)
+    check === nothing && return _ekf_mixture_components!(ws, mix, pars, data, obs_col,
+        observed, log2π_const, trace, context, steps)
     L = _ekf_mixture_components!(ws, mix, pars, data, obs_col, observed, log2π_const,
-        trace, context, steps)
-    check === nothing || L === nothing || _mixture_check_end!(trace, check)
+        _CTSEM_MIXTURE_FORWARD_RECORDS[] ? trace : nothing, context, steps)
+    L === nothing || _mixture_check_end!(trace, check)
     return L
 end
 
@@ -494,7 +532,13 @@ function _ekf_mixture_components!(ws::ContinuousEKFWorkspace, mix::CTSEMMixture,
         end
         copyto!(Pp, Pc)
         start = _mixture_entry_count(trace) + 1
-        if !isempty(ws.update_param_indices)
+        cells = ws.mix
+        if _CTSEM_MIXTURE_CELLS[] && !isempty(cells.cell_exprs)
+            # The cells a node can change, alone (`_ctsem_mixture_cells!`).
+            _record_group!(trace, 4, cells.cell_indices, all_params, context)
+            apply_complex_transforms_at_indices!(all_params, cells.cell_indices,
+                cells.cell_exprs, context)
+        elseif !isempty(ws.update_param_indices)
             _record_group!(trace, 3, ws.update_param_indices, all_params, context)
             apply_complex_transforms_at_indices!(all_params, ws.update_param_indices,
                 ws.sp.update_transforms, context)
