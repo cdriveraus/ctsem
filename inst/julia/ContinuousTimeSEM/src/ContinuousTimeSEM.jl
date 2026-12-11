@@ -152,6 +152,8 @@ include("variational_readers.jl")
 # observation with the Gauss-Hermite rule defined there.
 include("binary_measurement.jl")
 include("wiener_measurement.jl")
+# A manifest's mixture components, over the kinds those two define.
+include("component_mixture.jl")
 # After binary_measurement.jl and kalman_trace.jl: the predictive distribution
 # function of a non-Gaussian observation, taken in the update for the trace.
 include("item_pit.jl")

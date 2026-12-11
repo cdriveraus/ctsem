@@ -526,6 +526,9 @@
   model <- .ctWienerFillMaxrt(model, if (is.null(design)) data.frame() else
     as.data.frame(design))
   .ctWienerCheckMaxrt(model)
+  model <- .ctMixtureFillMaxrt(model, if (is.null(design)) data.frame() else
+    as.data.frame(design))
+  .ctMixtureCheckMaxrt(model)
   prepared <- .ctGeneratePrepare(model, skeleton, values = values,
     project = project, quiet = quiet)
   handle <- prepared$handle

@@ -168,6 +168,36 @@
 #' instruction. \code{NA} keeps a default. A matrix with three or seven
 #' columns sets the first three or seven, and a vector of length 3, 7 or 9
 #' fills every choice and response time row. Julia backend only.
+#' @param manifestMixture A list of mixture components of manifest variables.
+#' Each component is a list that names its variable in \code{manifest}, and a
+#' single component can be given without the outer list. At each observation
+#' a variable with components is either the variable as specified or one of
+#' its components. A component has a \code{share}, the proportion of
+#' observations it takes of those not taken by the components listed before
+#' it, and one of the following.
+#' \itemize{
+#' \item \code{density = 'uniform'}. Every category is equally likely (binary
+#' and ordinal variables), the value is uniform between \code{censormin} and
+#' \code{censormax} (censored), or either response is given at a time uniform
+#' between 0 and \code{maxrt} (choice and response time). \code{maxrt} is the
+#' largest response time in the data unless given.
+#' \item \code{density = 'point'} with \code{at}. Every observation of the
+#' component has the value \code{at}: a category, a count, or the
+#' \code{censormin} or \code{censormax} of a censored variable. \code{at = 0}
+#' for a count gives a zero inflated count.
+#' \item \code{shift} and or replaced cells. The variable as specified, with
+#' \code{shift} added to its intercept, and with any of \code{MANIFESTVAR}
+#' (count, censored, choice and response time),
+#' \code{RESPONSE = c(halfwidth = , power = )} (censored) or
+#' \code{WIENER = c(boundary = , ndt = , bias = )} replaced.
+#' }
+#' \code{share}, \code{shift} and replaced cells take a parameter name, a
+#' value or an expression, as other cells do, and a name gives the parameter
+#' its name. For example
+#' \code{list(manifest = 'y', share = 'pzero', density = 'point', at = 0)}
+#' estimates the proportion \code{pzero} of structural zeros of the count
+#' \code{y}. \code{name} labels a component in printed output. For manifest
+#' types 1 to 5. Julia backend only.
 #'
 #' @param DRIFT n.latent*n.latent matrix of drift coefficients: auto effects on
 #' the diagonal and cross effects off it. The cell in row i and column j is the
@@ -398,7 +428,7 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   DRIFT="auto", CINT=0, DIFFUSION="auto",
   n.TDpred='auto', TDpredNames='auto', TDPREDEFFECT="auto", TDPREDMEANS="auto", TDPREDVAR="auto",
   n.TIpred='auto', TIpredNames='auto', tipredDefault=TRUE,
-  PARS=NULL, driftScaled=character()){
+  PARS=NULL, driftScaled=character(), manifestMixture=NULL){
   
   # keep track of whether Tpoints was explicitly provided by user
   TpointsProvided <- !is.null(Tpoints) && !is.na(Tpoints[1])
@@ -729,6 +759,10 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
     manifestNames)
   RESPONSE <- .ctCheckResponseMatrix(RESPONSE, manifesttype, manifestNames)
   WIENER <- .ctCheckWienerMatrix(WIENER, manifesttype, manifestNames)
+  # Mixture components, whose cells are rows of the matrix MIXTURE
+  # (R/ctMixture.R).
+  mixture <- .ctCheckManifestMixture(manifestMixture, manifesttype, manifestNames,
+    ncategories, censormin, censormax, hasresponse = !is.null(RESPONSE))
   
   
   
@@ -743,7 +777,7 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
      `censormin`=censormin, `censormax`=censormax,
      `ncategories`=ncategories,
      `THRESHOLDS`=THRESHOLDS, `ASYMPTOTES`=ASYMPTOTES, `RESPONSE`=RESPONSE,
-     `WIENER`=WIENER)
+     `WIENER`=WIENER, `MIXTURE`=mixture$MIXTURE)
   if(length(TIsmooths)) completemodel$TIsmooths <- TIsmooths
   
   
@@ -756,6 +790,10 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   }
   if(type %in% c('omx')) class(completemodel)<-'ctsemInit'
   if(TpointsProvided) completemodel$Tpoints <- Tpoints
+  if(!is.null(mixture)) {
+    if(type %in% 'omx') stop("manifestMixture needs type = 'ct' or 'dt'.", call. = FALSE)
+    completemodel$manifestMixture <- mixture$components
+  }
   if(length(covinput) && !type %in% 'omx') completemodel$covinput <- covinput
   
   return(completemodel)

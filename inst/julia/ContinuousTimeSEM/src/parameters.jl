@@ -334,7 +334,7 @@ axis used to view the flattened parameter vector as named model matrices.
 
 const _CTSEM_MATRIX_SLOTS = (:PARS, :T0MEANS, :LAMBDA, :DRIFT, :DIFFUSION,
     :MANIFESTVAR, :MANIFESTMEANS, :CINT, :T0VAR, :TDPREDEFFECT, :JAx, :Jy, :Jtd,
-    :THRESHOLDS, :ASYMPTOTES, :RESPONSE, :RAWPOPVAR, :WIENER)
+    :THRESHOLDS, :ASYMPTOTES, :RESPONSE, :RAWPOPVAR, :WIENER, :MIXTURE)
 
 @eval @inline function _matrix_slot(s::Symbol)
     $([:(s === $(QuoteNode(n)) && return $i) for (i, n) in enumerate(_CTSEM_MATRIX_SLOTS)]...)
@@ -499,6 +499,29 @@ end
 CTSEMCovZeros() = CTSEMCovZeros(CTSEMZeroCells(), CTSEMZeroCells(), CTSEMZeroCells())
 
 """
+One manifest variable's mixture components (ctModel's `manifestMixture`,
+component_mixture.jl), from the specification; no components for a variable
+without any. Component `k` has `body[k]`: 1 the variable's own density at
+replaced cells, 2 a uniform density, 3 all mass at the recorded value
+`value[k]` (a uniform over categories keeps their number there). `share[k]`
+is the column of the variable's row of MIXTURE that holds its share,
+`cell[k]` the column of its intercept's shift (body 1) or of a fixed
+density's parameter (a choice and response time's longest contaminant time),
+0 for none. `pos[k]` and `col[k]`, for body 1: the assembled extras it
+replaces (`_ordinal_thresholds!`) and the columns that hold their values.
+"""
+struct CTSEMItemMixture
+    body::Vector{Int}
+    value::Vector{Float64}
+    share::Vector{Int}
+    cell::Vector{Int}
+    pos::Vector{Vector{Int}}
+    col::Vector{Vector{Int}}
+end
+CTSEMItemMixture() = CTSEMItemMixture(Int[], Float64[], Int[], Int[], Vector{Int}[],
+    Vector{Int}[])
+
+"""
 How a row integrates what its measurement does not take as a mean: `nodes`,
 the quadrature nodes per state a variance, threshold, asymptote or Wiener cell
 reads (`_ekf_mixture_update!`; one is the plug-in update, at the predicted
@@ -507,15 +530,18 @@ positive, the points a shift of a lattice rule a group of states the mixture
 integrates together takes where its product rule, `nodes` to the power of its
 states, has more (`_mixture_rule!`); and `wienerhidden`,
 per manifest, whether a Wiener item has variability, contaminant or delay
-cells (WIENER's fourth to ninth columns), whose extras then carry them. From the
+cells (WIENER's fourth to ninth columns), whose extras then carry them; and
+`mixtures`, per manifest, its mixture components (`CTSEMItemMixture`), empty
+for a model without any. From the
 specification (`ekf_from_columns`), so a fit's objective is its own.
 """
 mutable struct CTSEMMeasurementRule
     nodes::Int
     points::Int
     wienerhidden::Vector{Bool}
+    mixtures::Vector{CTSEMItemMixture}
 end
-CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[])
+CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[])
 
 """
 A covariance construction code with the matrix's solved zero cells, which
