@@ -153,9 +153,17 @@ test_that("with few subjects, a heterogeneity test that cannot be made says so",
     captured <<- list(pieces = pieces, ptab = ptab, items = items)
     real(pieces, ptab, items, ...)
   })
-  # The robust variance whatever the number of subjects.
-  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+  # By default the heterogeneity tests take the Gaussian information whatever
+  # the number of subjects, and every one is made.
+  st0 <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
     verbose = FALSE))
+  expect_identical(st0$info$variance, 'auto')
+  expect_true(all(is.na(st0$heterogeneity$note)))
+  expect_true(all(st0$heterogeneity$p > 0 & st0$heterogeneity$p <= 1))
+  expect_equal(st0$heterogeneity, real(captured$pieces, captured$ptab, captured$items,
+    'information', 1999L))
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity',
+    variance = 'robust', cores = 1, verbose = FALSE))
   expect_identical(robust$info$variance, 'robust')
   expect_true(all(is.na(robust$heterogeneity$note)))
   expect_true(all(robust$heterogeneity$p > 0 & robust$heterogeneity$p <= 1))
@@ -187,6 +195,32 @@ test_that("with few subjects, a heterogeneity test that cannot be made says so",
   expect_true(any(is.na(tested$note)))
   expect_setequal(keys(tested),
     paste0('het:', tested$parameter[which(is.na(tested$note) & tested$p_adj < 1)]))
+})
+
+test_that("with few subjects, a parameter that varies over subjects is found", {
+  # The spread of a variance's contributions grows with the heterogeneity, so
+  # with 12 subjects the robust variance's z stays near sqrt(12 / 2) however
+  # large the effect. The Gaussian information does not grow with it. Refitted
+  # with the drift varying, these data gain 7.8 in log likelihood; at seeds 4
+  # to 6, 4.9 to 23.9, with the default p .002 or less and the robust .09 to
+  # .2.
+  x <- fit_cached('scoretest het 12 subjects', {
+    d <- .score_data('het', nsub = 12L, nobs = 100L)
+    list(data = d, fit = suppressMessages(ctFit(d[, c('id', 'time', 'Y1')], .score_model(),
+      backend = 'julia', cores = 1, verbose = 0)))
+  })
+  st <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+    verbose = FALSE))
+  h <- st$heterogeneity
+  drift <- h$parameter == 'drift_eta1'
+  expect_lt(h$p[drift], 0.01)
+  expect_identical(h$parameter[1], 'drift_eta1')
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity',
+    variance = 'robust', cores = 1, verbose = FALSE))$heterogeneity
+  expect_lt(h$p[drift], robust$p[robust$parameter == 'drift_eta1'])
+  # Its p is not a bootstrap's, so it is printed as it is, without a floor.
+  printed <- capture.output(print(st))
+  expect_false(any(grepl('<', printed[grepl('^ *drift_eta1', printed)])))
 })
 
 test_that("a varying intercept is tested with its covariance with the initial state", {
@@ -589,9 +623,12 @@ test_that("joint heterogeneity: a dimension test beside the per-parameter ones",
   expect_true(is.finite(d$lambda))
   expect_true(d$p > 0 && d$p <= 1)
   expect_setequal(names(d$direction), st$heterogeneity$parameter)
-  # The largest eigenvalue of the standardised score matrix is at least its
-  # largest diagonal, each variance's own z.
-  expect_gte(d$lambda, max(st$heterogeneity$z, na.rm = TRUE) - 1e-8)
+  # The largest eigenvalue of the score matrix, each variance standardised by
+  # the subjects' spread, is at least its largest diagonal: each variance's
+  # own z under the robust variance.
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+    verbose = FALSE, nboot = 499, variance = 'robust'))
+  expect_gte(d$lambda, max(robust$heterogeneity$z, na.rm = TRUE) - 1e-8)
   expect_true('class' %in% names(st$heterogeneity))
   expect_output(print(st), 'new dimension')
 })

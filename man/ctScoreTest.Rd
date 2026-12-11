@@ -13,7 +13,7 @@ ctScoreTest(
   df = 3,
   parameters = NULL,
   order = 2L,
-  variance = c("robust", "model"),
+  variance = c("auto", "robust", "model"),
   nboot = 1999L,
   exact = 5L,
   intoverpop = c("laplace", "quadrature"),
@@ -54,8 +54,8 @@ drift coefficient varying linearly with each state. 3 adds variation with
 products and squares of states, which is needed to see a symmetric
 dependence, such as regulation that strengthens at both extremes.}
 
-\item{variance}{\code{'robust'} (the default) or \code{'model'}; see the
-section on variance.}
+\item{variance}{\code{'auto'} (the default), \code{'robust'} or
+\code{'model'}; see the section on variance.}
 
 \item{nboot}{Bootstrap resamples for the robust p-values.}
 
@@ -344,17 +344,24 @@ relaxations that matter before interpreting their sizes.
 }
 
 \section{Variance and p-values}{
- By default (\code{variance = 'robust'}) the
-  variance of each test is the spread over subjects of their projected
-  contributions, and its p-value comes from a bootstrap over subjects of
-  the studentised statistic (\code{nboot} resamples, from a fixed random
-  stream, so a call is reproducible and leaves the session's random
-  numbers alone). This keeps each test valid when the model is wrong in
-  other ways. With fewer than about 20 subjects these tests have little
-  power. \code{variance = 'model'} uses the fitted model's curvature for
-  the variance and chi-square and normal reference distributions. It has
-  more power, but rejects correct models too often, and a heterogeneity
-  test whose model-based variance is not positive is listed as not tested.
+ By default (\code{variance = 'auto'}) the
+  heterogeneity tests take their variance from the curvature of each
+  subject's log likelihood, and their p-values from the normal and
+  chi-square distributions. The other tests take their variance from the spread over
+  subjects of their projected contributions, and their p-values from a
+  bootstrap over subjects of the studentised statistic (\code{nboot}
+  resamples, from a fixed random stream, so a call is reproducible and
+  leaves the session's random numbers alone). This keeps those tests valid
+  when the model is wrong in other ways. A heterogeneity test is
+  significant whenever the information about its parameter departs from
+  what the model expects (Chesher, 1984), so on a model that is wrong in
+  other ways it can be significant without any heterogeneity. Relax what
+  stands out most, refit, and test again. \code{variance = 'robust'} uses
+  the spread for the heterogeneity tests too, which gives them little
+  power with fewer than about 30 subjects. \code{variance = 'model'} uses
+  the fitted model's curvature for every test. It rejects correct models
+  too often, and a heterogeneity test whose model-based variance is not
+  positive is listed as not tested.
 }
 
 \section{Reading the results}{

@@ -122,9 +122,9 @@ subject starts makes subjects drift apart from a common start, while the same
 intercept correlated with the initial state is a random intercept. `z` tests
 the variance alone, and `p` is the smaller of the two tests' p-values.
 
-The drift of `eta1` is flagged on its variance alone (`z`). Other rows are
-flagged too, mostly through their covariances (`LM` large where `z` is small):
-the cross effect of `eta2` on `eta1`, and the diffusion of `eta2`. This is
+The drift of `eta1` is flagged on its variance alone (`z`). The diffusion of
+`eta1` is flagged on its variance alone too, and the cross effect of `eta2` on
+`eta1` mostly through its covariances (`LM` large where `z` is small). This is
 expected. When a drift varies between subjects but is fixed in the model, how
 each subject's data relate to their starting point and intercepts changes,
 and the scores of other parameters pick up some of that. The test shows that
@@ -185,7 +185,8 @@ For each covariate, the joint test asks whether it matters for any parameter.
 Each parameter's row then gives the effect a refit with that covariate would
 be expected to estimate, per unit of the covariate. `age` is found, on the
 intercept of `Y1` and on the cross effect, at about the sizes it was generated
-with, and `w` is not. The effects are estimated jointly, so a covariate that
+with, and `w` is not. The screen also gives `age` an effect on the initial
+level of `eta1`, which the data were generated without. The effects are estimated jointly, so a covariate that
 moves one parameter is not attributed to another parameter correlated with
 it. They are also estimated with the other parameters held at their fitted
 values. The model without `age` has already absorbed some of its effect, as
@@ -209,8 +210,14 @@ model2b <- ctModel(type = "ct", silent = TRUE,
   LAMBDA = diag(2), TIpredNames = "age")
 fit2b <- ctFit(d2, model2b, backend = "julia", cores = 2)
 effects <- summary(fit2b)$tipreds
-effects[grepl("mm_Y1|drift_eta2_eta1", rownames(effects)), ]
+effects[grepl("mm_Y1|drift_eta2_eta1|T0m_eta1", rownames(effects)), ]
 ```
+
+The refit estimates the effects on the intercept of `Y1` and on the cross
+effect close to their generating values. It also estimates the effect on the
+initial level of `eta1`, at about the screen's size. That effect is a chance
+feature of this sample. In data generated from the same model for 4000
+subjects, the first observations depend on age as much as the later ones.
 
 ## 3. Dynamics that depend on the state
 
@@ -254,10 +261,9 @@ summary(fit3b)$popmeans[c("dr11", "dstate"), ]
 
 The refit's `dstate` is a little smaller than the screen's estimate, because
 the generating `tanh` flattens away from zero and a linear term averages over
-the whole range of `eta2`. The first screen also flagged two weaker terms in
-the equation for `eta1`, `eta1*eta1` and `eta2*eta2`. These are probably
-echoes of the same moderation, since `eta1` and `eta2` are correlated through
-the cross effect. Testing the refitted model shows nothing left once the tests
+the whole range of `eta2`. The first screen also flagged a weaker term in the
+equation for `eta1`, `eta1*eta1`. This is probably an echo of the same
+moderation, since `eta1` and `eta2` are correlated through the cross effect. Testing the refitted model shows nothing left once the tests
 are adjusted for their number:
 
 ```{r sdep-retest}
@@ -287,7 +293,7 @@ ctScoreTest(fit3, tests = "instability")
 ```
 
 Ordered by the predicted state of `eta2`, the drift and the diffusion of
-`eta1` stand out. The moderation that generated the data is found without
+`eta1` stand out most. The moderation that generated the data is found without
 specifying its form.
 Ordered by time, nothing stands out. The test needs each observation's score,
 which takes a pass of the filter for every eight parameters, so it only runs
@@ -307,10 +313,11 @@ ctScoreTest(fit3)
 The state dependence stands out, in the drift of `eta1` and in the size of
 its innovations. So does the measurement error covariance between `Y1` and
 `Y2`, although the data were generated without one, probably as another effect
-of the missing moderation. The heterogeneity tests stay quiet here, but need
-not. A drift that changes with the state can also look like a drift that
-differs between subjects, and in simulations a missing nonlinearity did affect
-them. A badly misspecified model can show up in several tests at once, so free
+of the missing moderation. The heterogeneity tests flag the cross effect of
+`eta2` on `eta1`, although no parameter varies between subjects in these data.
+A drift that changes with the state can look like a drift that differs between
+subjects, and the heterogeneity tests also respond to other kinds of misfit. A
+badly misspecified model can show up in several tests at once, so free
 what stands out most, refit, and test again.
 
 ## Do the model's predictions look like the data?
@@ -390,7 +397,7 @@ ctFitAdequacy(fit3)
 
 Only the `pairs` family fails, on the same measurement error covariance the
 score tests flagged, and the remaining correlations are within the close-fit
-bound. The state dependence that the score test found (adjusted p of 2e-6)
+bound. The state dependence that the score test found (adjusted p of 9e-7)
 does not show. A moderated drift, averaged over the data,
 still decays much like a single exponential, so the errors it leaves are
 nearly uncorrelated and the root mean square residual correlation is close to
@@ -438,16 +445,15 @@ imp
 ```
 
 Each round shows what was tried, the score test that proposed it, and the
-result of the refit. The first round added `age` as a predictor of the
-intercept of `Y1`, and the second the moderation. The third let the cross
-effect vary between subjects, together with its covariances with the initial
-states. Once `age` is in the model, its effects on the other parameters are
-tested too, and the fourth round added its effect on the cross effect. When
-the search then tried removing each kept change, the random effect on the
+result of the refit. The first round let the cross effect vary between
+subjects, together with its covariances with the initial states, since
+subjects differ in it through their age. The second added `age` as a
+predictor of the intercept of `Y1` and of the cross effect, and the third the
+moderation. When the search then tried removing each kept change, the random effect on the
 cross effect was no longer needed, because age explains how subjects differ in
 it, and it was dropped. The other changes were kept, and every adequacy check
 passed. The final model includes each effect that generated the data, with age
-effects of 0.58 on the intercept of `Y1` and 0.32 on the cross effect, against
+effects of 0.56 on the intercept of `Y1` and 0.29 on the cross effect, against
 0.6 and 0.3 in the generating model. A search that decides at `alpha = 0.05`
 will sometimes keep effects that are not there, and `alpha = 0.01` is
 stricter.
