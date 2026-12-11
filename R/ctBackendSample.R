@@ -262,9 +262,7 @@
 # 3,547, and every chain from it stayed in the region with the mass
 # (review/DESIGN-unit-bound-2026-11-26.md); on four smaller models its joint
 # samples agreed with the Laplace start's to 0.13 posterior sds and were up
-# to 3.6 times shorter (review/VARIATIONAL-downstream-2026-11-27.md). The
-# refined fit's frozen draws can also keep a wide unit cycling between
-# placements for hours (review/PLACED-frozen-draws-climb-2026-12-09.md).
+# to 3.6 times shorter (review/VARIATIONAL-downstream-2026-11-27.md).
 # Below a standard error the estimate is near the mass and a new fit would
 # only add its cost. A variational or refined fit, or a sampled one, is
 # sampled from where it is. A fit with no check on record (`ctFit(optimize =

@@ -2,9 +2,8 @@
 # (`laplace_placed.jl`): `ctsem_laplace_placed_optimize` climbs the placed
 # objective from the Laplace estimate, L-BFGS and then the Newton finish on a
 # Hessian of differenced exact gradients, and the uncertainty is drawn on that
-# same objective, whose gradient is its value's. Units on frozen draws are
-# placed again only where their weights' effective size has collapsed, the
-# run's L-BFGS memory dropped. Option B of
+# same objective, whose gradient is its value's. Block trees deeper than a
+# root over leaves keep their frozen rules for the whole run. Option B of
 # review/SURVEY-quadrature-2026-10-30.md, which replaced the rounds
 # (review/PLACED-rules-race-2026-10-30.md).
 
@@ -13,7 +12,7 @@
 # `tol`. `hessian`, the fit's curvature at `est` where it has one, lets the
 # engine size each lattice rule for the estimate before it climbs
 # (`ctsem_laplace_placed_optimize`'s slope check). Returns the engine's result
-# (`ctsem_optimize`'s, with `replacements`).
+# (`ctsem_optimize`'s, with `restarts`).
 .ctLaplacePlacedClimb <- function(module, placed, est, tol, control, verbose = 0L,
   sink = NULL, certify = TRUE, hessian = NULL) {
   climb_sink <- if (is.null(sink)) NULL else function(text, kind = "update")
@@ -119,7 +118,7 @@
     record$optimiser <- list(iterations = as.integer(res$iterations),
       f_calls = as.integer(res$f_calls), g_calls = as.integer(res$g_calls),
       converged = isTRUE(res$converged), hessians = as.integer(res$newton_hessians),
-      replacements = as.integer(res$replacements),
+      restarts = as.integer(res$restarts),
       raised = as.integer(.ctJuliaOr(res$raised, 0L)),
       multimodal = as.integer(.ctJuliaOr(res$multimodal, 0L)),
       slope_sd = as.numeric(.ctJuliaOr(res$slope_sd, NA_real_)))

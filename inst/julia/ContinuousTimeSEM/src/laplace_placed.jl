@@ -78,10 +78,14 @@ continuous through a fold. A unit of one root block over leaves is placed as the
 places it, the root at the joint mode and eliminated precision and each leaf
 at its conditional mode at every root node (`_placed_nested_unit!`), which
 chains a second implicit derivative; each block on its own set, the same set
-for a leaf at every root node. A unit on importance draws keeps its frozen
-draws, as does a deeper tree for now: their rules are the continuation's as
-placed, with its Fisher gradient. The other units keep their Laplace terms
-(`o.rest`), and the prior is theirs.
+for a leaf at every root node. So is a unit no rule reached its target on,
+on the finest rule the continuation tried (`_continuation_refine!`): frozen
+draws do not move with the parameters, and a climb on them gained what their
+weights over-read as it moved, then lost it when they were placed again
+(`CT-SEM/review/PLACED-frozen-draws-climb-2026-12-09.md`). A deeper tree keeps
+the continuation's rule as placed, frozen for the whole run, with its Fisher
+gradient. The other units keep their Laplace terms (`o.rest`), and the prior
+is theirs.
 
 # Deviations the filter integrates
 
@@ -139,10 +143,6 @@ mutable struct CTSEMLaplacePlaced{C} <: CTSEMOptimisable
     seconds_gradients::Float64
     seconds_hessian::Float64
     lbfgs::Union{Nothing,CTSEMLBFGSMemory}
-    # Per frozen rule, its effective number of nodes or draws at the last
-    # evaluation and at the first after its placement (`_placed_drifted`).
-    ess::Vector{Float64}
-    ess_placed::Vector{Float64}
     # Per placed unit, its rule's effective points at the last evaluation and
     # at the first after its sets were made (`_placed_rough`).
     unit_ess::Vector{Float64}
@@ -159,9 +159,9 @@ end
 
 The placed objective from the continuation `o`, its flagged set and rules as
 `o` holds them: every flagged unit of one block, or of one root block over
-leaves (`_placed_two_level`), whose rule is not draws is placed at every
-evaluation, on the point sets of the rule `o` chose for it (`o.unit_rules`,
-`_rule_sets`); the rest of the flagged units keep `o`'s frozen rules. Each
+leaves (`_placed_placeable`), is placed at every evaluation, on the point
+sets of the rule `o` chose for it (`o.unit_rules`, `_rule_sets`); the rest of
+the flagged units keep `o`'s frozen rules. Each
 placed unit's anchors start at the maxima a search at `o`'s centre finds
 (`_laplace_solve_unit_mode!`), its mode first, so at the centre a unit with
 one maximum takes `o`'s placed value.
@@ -173,9 +173,7 @@ function ctsem_laplace_placed(o::CTSEMLaplaceContinuation)
     frozen = Int[]
     sets = [CTSEMPointSet[] for _ in 1:nunits]
     for (f, U) in enumerate(o.flagged)
-        blocks = laplace.units.blocks[U]
-        if !o.importance[U] && ((length(blocks) == 1 && blocks[1].size >= 1) ||
-                _placed_two_level(laplace, U))
+        if _placed_placeable(laplace, U)
             push!(placed, U)
             sets[U] = _rule_sets(laplace, U, _continuation_choice(o, U))
         else
@@ -186,8 +184,7 @@ function ctsem_laplace_placed(o::CTSEMLaplaceContinuation)
     P = CTSEMLaplacePlaced{typeof(o)}(o, placed, frozen, sets, fill(NaN, nunits),
         [Float64[] for _ in 1:nunits], none(), [Float64[] for _ in 1:nunits], none(),
         zeros(Int, nunits), false, nothing, nothing, 0, 0, 0.0, 0.0, 0.0, nothing,
-        fill(NaN, length(frozen)), fill(NaN, length(frozen)), fill(NaN, nunits),
-        fill(NaN, nunits), Float64[], Float64[])
+        fill(NaN, nunits), fill(NaN, nunits), Float64[], Float64[])
     _placed_search!(P, copy(o.centre); join=false)
     return P
 end
@@ -1152,6 +1149,13 @@ function _placed_root_points!(s::_PlacedSum, P::CTSEMLaplacePlaced, U::Int, kids
     return true
 end
 
+"""Whether the placed objective places unit `U` at every evaluation
+(`ctsem_laplace_placed`): one block, or one root block over leaves
+(`_placed_two_level`). A deeper tree keeps its frozen rule."""
+_placed_placeable(laplace::CTSEMLaplaceObjective, U::Integer) =
+    (length(laplace.units.blocks[U]) == 1 && laplace.units.blocks[U][1].size >= 1) ||
+    _placed_two_level(laplace, U)
+
 """Whether unit `U`'s block tree is one root over leaves, the shape
 `_placed_nested_unit!` places."""
 function _placed_two_level(laplace::CTSEMLaplaceObjective, U::Integer)
@@ -1384,9 +1388,6 @@ function _placed_frozen(P::CTSEMLaplacePlaced, theta::Vector{Float64}, Ls, dL,
         r.ok || return false
         values[i] = r.value
         want_gradient && (rows[i] .= r.gradient)
-        # Each task its own entries.
-        P.ess[i] = r.ess
-        isnan(P.ess_placed[i]) && isfinite(r.ess) && (P.ess_placed[i] = r.ess)
         return true
     end
     return (values=values, rows=rows, ok=ok)
@@ -1395,8 +1396,7 @@ end
 """
     _placed_frozen_term(o, f, theta, Ls, dL, positions, want_gradient)
 
-Frozen rule `f`'s term at `theta`, its gradient (unweighted) and its draws'
-effective number (the least over its roots): each root by
+Frozen rule `f`'s term at `theta` and its gradient (unweighted): each root by
 `_continuation_rule_value`, or where the rule has one root of many evaluations,
 its nodes in ranges on the slots the pool has free (`_placed_ranges`,
 `_continuation_node_sum`), merged in order, as `_continuation_flagged` splits
@@ -1410,56 +1410,50 @@ function _placed_frozen_term(o::CTSEMLaplaceContinuation, f::Int,
     U = rule.unit
     npar = length(theta)
     d = laplace.units.dims[U]
-    failure = (ok=false, value=NaN, gradient=Float64[], ess=NaN)
+    failure = (ok=false, value=NaN, gradient=Float64[])
     ranges = length(rule.roots) == 1 ?
         _placed_ranges(size(rule.roots[1].points, 2), rule.evaluations) : UnitRange{Int}[]
     if length(ranges) > 1
         root = rule.roots[1]
         peaks = fill(-Inf, length(ranges))
         accs = zeros(length(ranges))
-        acc2s = zeros(length(ranges))
         grads = [want_gradient ? zeros(npar) : Float64[] for _ in ranges]
         ok = _laplace_parallel(laplace, eachindex(ranges)) do q
-            _placed_frozen_range!(peaks, accs, acc2s, grads, q, o, U, root, theta, Ls,
-                dL, positions, d, want_gradient, ranges[q])
+            _placed_frozen_range!(peaks, accs, grads, q, o, U, root, theta, Ls, dL,
+                positions, d, want_gradient, ranges[q])
         end
         ok || return failure
         top = maximum(peaks)
         isfinite(top) || return failure
         A = 0.0
-        A2 = 0.0
         g = want_gradient ? zeros(npar) : Float64[]
         for q in eachindex(ranges)
             e = exp(peaks[q] - top)
             A += accs[q] * e
-            A2 += acc2s[q] * e * e
             want_gradient && (g .+= e .* grads[q])
         end
         want_gradient && (g ./= A)
-        return (ok=true, value=top + log(A) + root.constant, gradient=g,
-            ess=A^2 / max(A2, eps()))
+        return (ok=true, value=top + log(A) + root.constant, gradient=g)
     end
     aws = _laplace_workspace!(laplace, Float64, npar)
     scratch = _continuation_scratch(laplace, npar)
     u = zeros(d)
     total = 0.0
-    ess = Inf
     g = want_gradient ? zeros(npar) : Float64[]
     for root in rule.roots
         r = _continuation_rule_value(o, U, theta, Ls, dL, positions, root, u, aws,
             scratch, want_gradient)
         isfinite(r.value) || return failure
         total += r.value
-        ess = min(ess, r.ess)
         want_gradient && (g .+= r.gradient)
     end
-    return (ok=true, value=total, gradient=g, ess=ess)
+    return (ok=true, value=total, gradient=g)
 end
 
 """One range of a frozen root's nodes (`_placed_frozen_term`) summed by
-`_continuation_node_sum` into its entries of `peaks`, `accs`, `acc2s` and
-`grads`, on the slot that runs it, with its own `u`."""
-function _placed_frozen_range!(peaks, accs, acc2s, grads, q::Int,
+`_continuation_node_sum` into its entries of `peaks`, `accs` and `grads`, on
+the slot that runs it, with its own `u`."""
+function _placed_frozen_range!(peaks, accs, grads, q::Int,
     o::CTSEMLaplaceContinuation, U::Int, root, theta::Vector{Float64}, Ls, dL,
     positions, d::Int, want_gradient::Bool, range::UnitRange{Int})
     laplace = o.laplace
@@ -1471,7 +1465,6 @@ function _placed_frozen_range!(peaks, accs, acc2s, grads, q::Int,
     a.failed && return false
     peaks[q] = a.peak
     accs[q] = a.acc
-    acc2s[q] = a.acc2
     want_gradient && (grads[q] .= a.gacc)
     return true
 end
@@ -1612,14 +1605,14 @@ end
 
 """What the last evaluation left besides its value: the maxima it reached, the
 placed units' and the Laplace part's (`_laplace_mode_snapshot`), and the
-rules' errors and effective sizes, which a run's stop and its end read
-(`_placed_rough`, `_placed_drifted`); copied, and put back by
+placed rules' errors and effective sizes, which a run's stop and its end read
+(`_placed_rough`); copied, and put back by
 `_placed_restore_modes!` where a cached evaluation is returned. Without them
 a run's end read a later trial's effective sizes at the point it returned to,
 found nothing to raise there, and handed back a run its stop had ended."""
 _placed_mode_snapshot(P::CTSEMLaplacePlaced) = (modes=deepcopy(P.modes),
     alt=deepcopy(P.alt_modes), live=copy(P.live), se=copy(P.se),
-    unit_ess=copy(P.unit_ess), ess=copy(P.ess), values=copy(P.mode_values),
+    unit_ess=copy(P.unit_ess), values=copy(P.mode_values),
     rest=_laplace_mode_snapshot(P.cont.rest))
 function _placed_restore_modes!(P::CTSEMLaplacePlaced, s)
     P.modes = deepcopy(s.modes)
@@ -1628,7 +1621,6 @@ function _placed_restore_modes!(P::CTSEMLaplacePlaced, s)
     P.live = copy(s.live)
     P.se = copy(s.se)
     P.unit_ess = copy(s.unit_ess)
-    length(s.ess) == length(P.ess) && (P.ess = copy(s.ess))
     _laplace_restore_modes!(P.cont.rest, s.rest)
     P.running || _placed_anchor_here!(P)
     return nothing
@@ -1874,49 +1866,6 @@ function ctsem_laplace_placed_hessian(P::CTSEMLaplacePlaced, values::AbstractVec
 end
 
 """
-    _placed_drifted(P, ratio)
-
-Whether any frozen rule's effective number of nodes or draws has fallen under
-`ratio` of what it was at its placement (`_placed_frozen` records both): a
-property of the draws, not of a value compared across placements.
-"""
-_placed_drifted(P::CTSEMLaplacePlaced, ratio::Real) =
-    any(i -> isfinite(P.ess[i]) && isfinite(P.ess_placed[i]) &&
-        P.ess[i] < ratio * P.ess_placed[i], eachindex(P.frozen))
-
-"""
-    _placed_replace!(P, values, ratio)
-
-Place again, at `values`, the frozen rules that have drifted
-(`_placed_drifted`), each as its unit keeps it -- its rule, or draws
-(`_continuation_unit_rule`). Returns how many were placed.
-"""
-function _placed_replace!(P::CTSEMLaplacePlaced, values::AbstractVector, ratio::Real)
-    o = P.cont
-    laplace = o.laplace
-    theta = _laplace_extend(laplace, collect(Float64, values))
-    Ls = _laplace_popchols(theta, laplace.spec)
-    opts = _continuation_opts(o)
-    which = [i for i in eachindex(P.frozen) if isfinite(P.ess[i]) &&
-        isfinite(P.ess_placed[i]) && P.ess[i] < ratio * P.ess_placed[i]]
-    placed = 0
-    for i in which
-        f = P.frozen[i]
-        U = o.rules[f].unit
-        uopts = o.importance[U] ? merge(opts, (draw_units=(U,),)) : opts
-        r = _continuation_unit_rule(laplace, U, theta, Ls,
-            _laplace_workspace!(laplace, Float64, length(theta)), uopts)
-        r === nothing && continue
-        o.rules[f] = r.rule
-        P.ess_placed[i] = NaN
-        placed += 1
-    end
-    P.cache = nothing
-    P.value_cache = nothing
-    return placed
-end
-
-"""
 How far past its target a placed rule's error may grow before the run raises
 its count (`_placed_rough`): four times `draws_se`, a rule the climb has
 taken somewhere it plainly does not serve. A rule's count is chosen where the
@@ -2122,7 +2071,7 @@ function _placed_finer(c::CTSEMRuleChoice)
         (nodes, points) == (c.nodes, c.points) && return nothing
         return CTSEMRuleChoice(:mixed, nodes, points)
     end
-    c.points < _LATTICE_MAX || return nothing
+    c.points < _PLACED_LATTICE_MAX || return nothing
     return CTSEMRuleChoice(c.family, c.nodes, 2 * c.points)
 end
 
@@ -2180,7 +2129,12 @@ chose by the value's error (`_continuation_refine!`), which the lattice
 meets far sooner than its gradient: on w4s every unit took a 128-point
 lattice there, and the estimate needed about 2,000 points a unit, where the
 625 of the 5-node product rule did as well. A unit no rule takes there keeps
-the one with the smallest share. Returns how many units changed rule; with
+the one with the smallest share. A unit the refine left unsettled, its finest
+rule's error past `draws_se`, is not tried: no count the refine tried met
+the value's targets there, the targets a candidate must meet here, so the
+choice evaluated each of its rules with a gradient and kept its own. The
+run's start raises it instead (`_placed_rules!`).
+Returns how many units changed rule; with
 `known`, each unit's two gradients on the rule it took and the rule that
 measured it go there, for the slope check that follows at `values`
 (`_placed_slope_check`).
@@ -2193,10 +2147,11 @@ function _placed_choose!(P::CTSEMLaplacePlaced, values::AbstractVector,
     spec = laplace.spec
     x = collect(Float64, values)
     n = length(x)
-    units = Int[U for U in P.placed if length(laplace.units.blocks[U]) == 1]
+    single = Int[U for U in P.placed if length(laplace.units.blocks[U]) == 1]
+    units = Int[U for U in single if !(o.centre_error[U] > o.draws_se)]
     metric = isempty(units) ? nothing : _placed_metric(H, n)
     metric === nothing && return 0
-    budget = Float64(bar) / sqrt(length(units))
+    budget = Float64(bar) / sqrt(length(single))
     theta = _laplace_extend(laplace, x)
     Ls = _laplace_popchols(theta, spec)
     dL = _laplace_level_chol_derivatives(theta, spec)
@@ -2340,15 +2295,15 @@ end
 The placed lattice units whose points can still be doubled and whose rule, at
 the last evaluation, has an error (`P.se`, the shifts' spread) past `factor`
 times the target, or effective points under half what they were where its
-sets were made, as a frozen rule's drift is read (`_placed_drifted`). The
-spread is the late signal: on unit 30 of the round-9 stall a placed t
-component at the mode was climbed where it was weakest, its effective points
-falling from 87 to 1.5 of 1,280 while its spread moved from 0.100 to 0.112
-by the time the effective size had halved, and ended at 0.82 against a true
-error of 1.53 (`review/MIXTURE-multibasin-measure-2026-10-30.md`, section 3).
+sets were made. The spread is the late signal: on unit 30 of the round-9
+stall a placed t component at the mode was climbed where it was weakest, its
+effective points falling from 87 to 1.5 of 1,280 while its spread moved from
+0.100 to 0.112 by the time the effective size had halved, and ended at 0.82
+against a true error of 1.53 (`review/MIXTURE-multibasin-measure-2026-10-30.md`,
+section 3).
 """
 _placed_rough(P::CTSEMLaplacePlaced, factor::Real) = Int[U for U in P.placed if
-    any(ps -> ps.family === :lattice && ps.count < _LATTICE_MAX, P.sets[U]) &&
+    any(ps -> ps.family === :lattice && ps.count < _PLACED_LATTICE_MAX, P.sets[U]) &&
     ((isfinite(P.se[U]) && P.se[U] > factor * P.cont.draws_se) ||
      (isfinite(P.unit_ess[U]) && isfinite(P.unit_ess_placed[U]) &&
       P.unit_ess[U] < P.unit_ess_placed[U] / 2))]
@@ -2357,8 +2312,8 @@ _placed_rough(P::CTSEMLaplacePlaced, factor::Real) = Int[U for U in P.placed if
     _placed_raise!(P, values, units)
 
 Each of `units`' lattice points doubled, at `values`, until its error there is
-within the target or its points are the most a lattice takes
-(`_LATTICE_MAX`), or with `times` doubled that many times (to the most); a
+within the target or its points are the most a placed lattice takes
+(`_PLACED_LATTICE_MAX`), or with `times` doubled that many times (to the most); a
 product rule's nodes are stepped by two `times` times, once at least, to
 `_CONTINUATION_NODES_MAX`. The continuation keeps the new rule
 (`o.unit_rules`), so counts only rise and a unit never switches back. Returns
@@ -2373,9 +2328,14 @@ function _placed_raise!(P::CTSEMLaplacePlaced, values::AbstractVector,
     positions = [_laplace_level_positions(laplace.spec, l)
         for l in eachindex(laplace.spec.levels)]
     rules = copy(o.unit_rules)
-    row = zeros(length(theta))
-    for U in units
+    # The units side by side, each writing its own slots: the run's start
+    # raises every unit the refine left unsettled (`_placed_rules!`), 40 of
+    # the dance-of-leadership model's at 2,048 and 4,096 points a shift.
+    _laplace_parallel(laplace, eachindex(units)) do i
+        local U, choice, row, previous, r, finer
+        U = units[i]
         choice = rules[U]
+        row = zeros(length(theta))
         # Each step's change in the unit's value, the coarser rule's node or
         # count step, stands as the new rule's systematic error
         # (`o.centre_error`, `ctsem_laplace_placed_error`).
@@ -2392,7 +2352,7 @@ function _placed_raise!(P::CTSEMLaplacePlaced, values::AbstractVector,
             r.ok && choice.family !== :product && (P.se[U] = r.se)
             P.unit_ess_placed[U] = NaN
         else
-            while choice.points < _LATTICE_MAX
+            while choice.points < _PLACED_LATTICE_MAX
                 choice = CTSEMRuleChoice(choice.family, choice.nodes, 2 * choice.points)
                 P.sets[U] = _rule_sets(laplace, U, choice)
                 P.unit_ess_placed[U] = NaN
@@ -2405,6 +2365,7 @@ function _placed_raise!(P::CTSEMLaplacePlaced, values::AbstractVector,
             end
         end
         rules[U] = choice
+        return true
     end
     o.unit_rules = rules
     P.cache = nothing
@@ -2419,9 +2380,16 @@ end
 # read every flagged unit).
 function _placed_rules!(P::CTSEMLaplacePlaced, x::Vector{Float64}, H::Matrix{Float64},
     bar::Float64, kwargs)
+    o = P.cont
+    # The lattice units the refine left unsettled, which the choice does not
+    # try: their points doubled on to the placed most (`_PLACED_LATTICE_MAX`).
+    unsettled = Int[U for U in P.placed if length(o.laplace.units.blocks[U]) == 1 &&
+        o.centre_error[U] > o.draws_se && o.unit_rules[U].family === :lattice &&
+        o.unit_rules[U].points < _PLACED_LATTICE_MAX]
     known = Dict{Int,Tuple{Vector{Float64},Vector{Float64}}}()
     raised = _placed_choose!(P, x, H; known=known, bar=bar,
         progress=_placed_stage_progress(kwargs, "Refined fit, choosing rules"))
+    isempty(unsettled) || (raised += _placed_raise!(P, x, unsettled))
     ctsem_laplace_placed_evaluate(P, x; gradient=false)
     check = _placed_slope_check(P, x, H; known=known, bar=bar,
         progress=_placed_stage_progress(kwargs, "Refined fit, slope check"))
@@ -2431,7 +2399,7 @@ function _placed_rules!(P::CTSEMLaplacePlaced, x::Vector{Float64}, H::Matrix{Flo
 end
 
 """
-    ctsem_laplace_placed_optimize(P, start; drift=0.5, replacements=8,
+    ctsem_laplace_placed_optimize(P, start; restarts=8,
         slope_bar=_PLACED_SLOPE_BAR, kwargs...)
 
 `ctsem_optimize` on the placed objective from `start`, its keywords passed on.
@@ -2441,39 +2409,41 @@ accepted point, and a search where L-BFGS stops by its own rule, whose new
 maxima join the ones followed (`_ctsem_take_search_modes!`), the Laplace
 part's units with them. A unit with more than one maximum combines their
 rules (`_placed_mode_sum!`).
-The run stops where a frozen rule has drifted (`_placed_drifted`) or a placed
-rule's error has grown past `_PLACED_ROUGH` times its target (`_placed_rough`),
-and again where it ends with either, since its Newton finish does not consult
-the stop; the drifted rules are placed again there (`_placed_replace!`), the
-rough ones raised (`_placed_raise!`), and the run goes on from there, with
-its L-BFGS memory dropped where frozen rules were placed again; a run its
-stop ended goes on even where its end finds nothing to do. Where it ends
+The run stops where a placed rule's error has grown past `_PLACED_ROUGH` times
+its target (`_placed_rough`), and again where it ends with one, since its
+Newton finish does not consult the stop; the rough rules are raised there
+(`_placed_raise!`), and the run goes on from there with its L-BFGS memory; a
+run its stop ended goes on even where its end finds nothing to do. Where it
+ends
 on a Hessian, the slope check (`_placed_slope_check`) reads how far the
 rules' error can move the estimate; the units carrying more than
 `slope_bar` standard errors (`_PLACED_SLOPE_BAR`) have their points raised as many
 doublings as it says, and the run goes on with its memory, the objective
-having moved by less than the rules' error. At most `replacements` times in
-all, the last of them run to its end with no stop. With `hessian`, a curvature
+having moved by less than the rules' error. At most `restarts` times in all,
+the last of them run to its end with no stop. The frozen rules (block trees
+deeper than a root over leaves, on importance draws) stay as the continuation
+placed them for the whole run. With `hessian`, a curvature
 at `start` (the Laplace fit's), each unit of one block is first put on the
 cheapest rule whose share of the estimate's error is within `slope_bar`
-over the root of the units (`_placed_choose!`) and the whole is checked
-there, so that the run starts
+over the root of the units (`_placed_choose!`), a lattice unit the refine
+left unsettled has its points doubled to the placed most
+(`_PLACED_LATTICE_MAX`), and the whole is checked there, so that the run
+starts
 with the rules the estimate needs: checked only where each climb ended, w4s
 and w6 restarted eight times. The result is the last run's, with
-`replacements` the count, `raised` the units raised, `multimodal` the units
+`restarts` the count, `raised` the units raised, `multimodal` the units
 whose term took more than one maximum's share at the end, and `slope_sd` the slope
 check's last sd (`NaN` where none ran or it did not read every flagged unit).
 """
 function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVector;
-    drift::Real=0.5, replacements::Integer=8, hessian=nothing,
-    slope_bar::Real=_PLACED_SLOPE_BAR, kwargs...)
+    restarts::Integer=8, hessian=nothing, slope_bar::Real=_PLACED_SLOPE_BAR,
+    kwargs...)
     bar = Float64(slope_bar)
     x = collect(Float64, start)
     count = 0
     raised = 0
     pairs = get(kwargs, :lbfgs_pairs, nothing)
     rest = Dict{Symbol,Any}(k => v for (k, v) in kwargs if k !== :lbfgs_pairs)
-    ratio = Float64(drift)
     slope = NaN
     if hessian !== nothing
         chosen = _placed_rules!(P, x, Matrix{Float64}(hessian), bar, kwargs)
@@ -2482,20 +2452,19 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
     end
     try
         while true
-            last = count >= replacements
+            last = count >= restarts
             res = ctsem_optimize(P, x; rest..., lbfgs_pairs=pairs,
-                stop=last ? nothing : _PlacedStop(P, ratio))
+                stop=last ? nothing : _PlacedStop(P))
             x = collect(Float64, res.minimizer)
             # The last evaluation need not have been at the point returned.
             ctsem_laplace_placed_evaluate(P, x; gradient=false)
-            drifted = !isempty(P.frozen) && ratio > 0 && _placed_drifted(P, ratio)
             rough = _placed_rough(P, _PLACED_ROUGH)
             # A run its stop ended has not converged, whatever its end finds
             # to do: its end can have moved off the point the stop read.
             stopped = string(get(res, :stop_reason, "")) == "stopped"
             steep = Int[]
             doublings = 0
-            if !drifted && isempty(rough) && !stopped && res.hessian isa AbstractMatrix
+            if isempty(rough) && !stopped && res.hessian isa AbstractMatrix
                 check = _placed_slope_check(P, x, res.hessian; bar=bar,
                     progress=_placed_stage_progress(kwargs, "Refined fit, slope check"))
                 slope = check.complete ? check.sd : NaN
@@ -2503,17 +2472,13 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
                 steep = Int[U for U in check.units if
                     _placed_finer(P.cont.unit_rules[U]) !== nothing]
             end
-            if last || !(drifted || !isempty(rough) || !isempty(steep) || stopped)
-                return merge(res, (replacements=count, raised=raised,
+            if last || !(!isempty(rough) || !isempty(steep) || stopped)
+                return merge(res, (restarts=count, raised=raised,
                     multimodal=Base.count(U -> P.live[U] > 1, P.placed), slope_sd=slope))
             end
-            drifted && _placed_replace!(P, x, ratio)
             isempty(rough) || (raised += _placed_raise!(P, x, rough))
             isempty(steep) || (raised += _placed_raise!(P, x, steep; times=doublings))
             count += 1
-            # Frozen draws placed again change the objective by a rule's
-            # error; a raised rule only by its own, which the pairs outlive.
-            drifted && (pairs = nothing)
         end
     finally
         # A run an interrupt or an error ended leaves its anchors behind.
@@ -2521,15 +2486,13 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
     end
 end
 
-"""The stop `ctsem_laplace_placed_optimize` hands its run: a frozen rule
-drifted, or a placed rule's error past `_PLACED_ROUGH` times its target. A
-callable rather than a closure, so that nothing it reads is a captured local."""
+"""The stop `ctsem_laplace_placed_optimize` hands its run: a placed rule's
+error past `_PLACED_ROUGH` times its target. A callable rather than a closure,
+so that nothing it reads is a captured local."""
 struct _PlacedStop{P}
     placed::P
-    ratio::Float64
 end
-(s::_PlacedStop)(st) = (!isempty(s.placed.frozen) && s.ratio > 0 &&
-    _placed_drifted(s.placed, s.ratio)) || !isempty(_placed_rough(s.placed, _PLACED_ROUGH))
+(s::_PlacedStop)(st) = !isempty(_placed_rough(s.placed, _PLACED_ROUGH))
 
 """
     _placed_stage_progress(kwargs, label)
@@ -2610,10 +2573,14 @@ function ctsem_laplace_placed_error(P::CTSEMLaplacePlaced)
             nodes += units[U]
         end
     end
+    isplaced = falses(length(o.centre_error))
+    isplaced[P.placed] .= true
     for U in o.flagged
-        o.importance[U] && (random += o.centre_se[U]^2; continue)
-        U in P.placed && (any(ps -> ps.family === :lattice, P.sets[U]) ||
+        isplaced[U] && (any(ps -> ps.family === :lattice, P.sets[U]) ||
             P.live[U] > 1) && continue
+        # Draws only where the unit's rule is frozen: a placed unit's rule is
+        # its own, whatever the continuation scored it on.
+        o.importance[U] && !isplaced[U] && (random += o.centre_se[U]^2; continue)
         isfinite(o.centre_error[U]) && (nodes += o.centre_error[U])
     end
     draws = sqrt(random)
