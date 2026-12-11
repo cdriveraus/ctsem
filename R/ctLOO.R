@@ -66,13 +66,13 @@
 #' their mode given the fold's training rows, at the fold's parameters. With
 #' subject folds, the out-of-sample quantity is each held-out subject's
 #' Laplace marginal likelihood at the fold's parameters, returned as
-#' \code{outsampleLogLikSubject}, and \code{outsampleLogLikRow} is \code{NA},
-#' because the marginal likelihood does not split into rows. In a multilevel
-#' model, a subject's marginal likelihood is conditional on the rest of its
-#' outermost group, and subjects of one group held out together share it
-#' evenly. \code{insampleLogLik} is the Laplace marginal likelihood at the
-#' estimate for subject folds, and the sum over rows at the full data modes
-#' for row folds.
+#' \code{outsampleLogLikSubject}. The Laplace approximation gives a value for
+#' each subject and none for its rows, so \code{outsampleLogLikRow} is
+#' \code{NA}. In a multilevel model, a subject's marginal likelihood is
+#' conditional on the rest of its outermost group, and subjects of one group
+#' held out together share it evenly. \code{insampleLogLik} is the Laplace
+#' marginal likelihood at the estimate for subject folds, and the sum over rows
+#' at the full data modes for row folds.
 #'
 #' \strong{\code{casewiseApproximation}.} Each fold's refit is replaced by one
 #' Newton step from the full data estimate, \code{est - V \%*\% s}, where
@@ -494,7 +494,8 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
 # subject with every row withheld is exactly zero, so this is the subject's own
 # marginal; nested in a group, it is the subject's marginal *given its group
 # mates*, which is the quantity that leaves it out. Several held-out subjects in
-# one unit get their joint value, shared evenly -- the joint does not split.
+# one unit get their joint value, shared evenly: a split by the chain rule
+# would depend on the order the subjects were taken in.
 .ctBackendLOOHeldSubjects <- function(full, training, held) {
   if (!identical(full$unit, training$unit)) {
     stop("A fold's training data changed the grouping of subjects into units.",
@@ -628,9 +629,12 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
 
   llrowoos <- rep(NA_real_, ndatapoints)
   if (subjectlevel) {
-    # The marginal does not decompose into rows, so there is no per-row
-    # out-of-sample number that means what the subject value means; the rows
-    # stay NA rather than holding something else under the same name.
+    # The Laplace marginal is a value for the subject as a whole: its prior
+    # and curvature terms belong to no row. Row values that sum to it would be
+    # differences of the marginals of successive prefixes of the subject's
+    # rows (the chain rule, which the filter's llrow is on the augmented
+    # route), at one mode solve per row; they are not computed. The rows stay
+    # NA rather than holding something else under the same name.
     llrowoosSubject <- rep(NA_real_, length(subjects))
     for (foldi in which(usable)) {
       value <- folded[[foldi]]$subject
