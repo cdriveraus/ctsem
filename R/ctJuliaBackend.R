@@ -5812,8 +5812,7 @@ summary.ctJuliaFit <- function(object, timeinterval = 1, digits = NULL, parmatri
 
 #' @export
 ctExtract.ctJuliaFit <- function(object, subjectMatrices = FALSE, cores = getOption("mc.cores", 2L),
-  nsamples = "all", subjects = "all", state = NULL, realid = TRUE, linearise = TRUE,
-  ...) {
+  nsamples = "all", subjects = "all", state = NULL, realid = TRUE, ...) {
   if (!"all" %in% subjects)
     subjects <- sort(as.vector(.ctResolveSubjects(object, subjects, realid)))
   # `cores` was accepted and dropped. It is the engine's subject-chunk ceiling
@@ -5831,7 +5830,7 @@ ctExtract.ctJuliaFit <- function(object, subjectMatrices = FALSE, cores = getOpt
   resolved <- .ctResolveState(object, state)
   out <- .ctBackendWithMaxChunks(cores,
     .ctBackendExtract(object, subjectMatrices = subjectMatrices, nsamples = nsamples,
-      subjects = subjects, state = resolved$state, linearise = linearise, ...))
+      subjects = subjects, state = resolved$state, ...))
   # Recorded, not messaged: see ctExtract.ctStanFit.
   attr(out, "evaluatedAt") <- resolved$label
   out

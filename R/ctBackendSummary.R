@@ -633,23 +633,16 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     constrained$layout, constrained$flat)
 }
 
-# Said wherever subject values over draws are linearised about the estimate
-# (`ctsem_laplace_subject_values`), by the calls that take `linearise`.
-.ctLinearisedDrawsMessage <- function() message("Subject values at each draw ",
-  "are approximated by linearising about the estimate. linearise = FALSE is ",
-  "more accurate and slower.")
-
 # Each subject's raw vector before TI-predictor effects at every draw, for a
 # fit whose random effects are coordinates: draws x subjects x parameters, the
 # subjects those of `spec` (all of the fit's, or the ones `.ctBackendKalmanSpec`
 # kept). Plausible values, as `ctSubjectPars(uncertainty = 'total')` gives:
 # the effects drawn with the parameters where a sampled fit saved them, and
-# otherwise each subject's values linearised about the estimate, or with
-# `linearise = FALSE` a Newton step from there at each draw, plus a draw from
-# its conditional posterior (`ctsem_laplace_subject_values(conditional = TRUE)`).
+# otherwise each subject's values within a tenth of a posterior sd of its
+# modes at each draw plus a draw from its conditional posterior
+# (`ctsem_laplace_subject_values(conditional = TRUE)`).
 # NULL for one draw, or a fit whose effects are filter states.
-.ctBackendPlausibleValues <- function(fit, spec, samples, rows = NULL,
-  linearise = TRUE) {
+.ctBackendPlausibleValues <- function(fit, spec, samples, rows = NULL) {
   fitspec <- .ctBackendSpec(fit)
   if (is.null(fitspec$laplace) || nrow(samples) < 2L) return(NULL)
   module <- .ctJuliaModule(fitspec$project)
@@ -665,12 +658,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   } else {
     if (sampled) message("This fit sampled its random effects, but their draws ",
       "are not on it, so each subject's matrices come from its Laplace posterior ",
-      "about the mode. Sample with saveEffects=TRUE to report from the draws.")
-    if (isTRUE(linearise)) .ctLinearisedDrawsMessage()
+      "about the mode at each draw. Sample with saveEffects=TRUE to report from ",
+      "the draws.")
     raw <- module$ctsem_laplace_subject_values(objective,
       .ctJuliaPut(as.matrix(samples)), .ctJuliaNumericVector(fit$estimate$raw),
       conditional = TRUE, seed = sample.int(.Machine$integer.max, 1L),
-      ti_effects = FALSE, newton = !isTRUE(linearise))
+      ti_effects = FALSE)
   }
   # A subject's vector holds the stated means and integrated missing TI
   # values' positions after the free parameters.
@@ -702,7 +695,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 }
 
 .ctBackendExtract <- function(object, subjectMatrices = FALSE, nsamples = "all",
-  subjects = "all", linearise = TRUE, ...) {
+  subjects = "all", ...) {
   samples <- .ctBackendRawSamples(object)
   rows <- seq_len(nrow(samples))
   if (!identical(nsamples, "all")) {
@@ -727,8 +720,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     # are at that draw's plausible values: the population draw with the
     # subject's own uncertainty, as ctSubjectPars() reports. At the modes alone
     # a subject with little data would look as certain as the population.
-    plausible <- .ctBackendPlausibleValues(object, spec, samples, rows,
-      linearise = linearise)
+    plausible <- .ctBackendPlausibleValues(object, spec, samples, rows)
     # Every draw in one engine call where it applies; a call a draw cost a
     # bridge round trip each, most of the time for 10,000 draws.
     batch <- .ctBackendSubjectMatricesAll(spec, samples, plausible)
@@ -1804,7 +1796,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # use. Draws are the subject route's, at that level: the group's effects drawn
 # with the levels inside it, which are then dropped.
 .ctBackendGroupPars <- function(fit, level, pointest = TRUE, nsamples = "all",
-  uncertainty = "total", linearise = TRUE) {
+  uncertainty = "total") {
   spec <- .ctBackendSpec(fit)
   model <- .ctFitBaseModel(fit)
   levels <- c(model$subjectIDname, model$groupIDnames)
@@ -1814,7 +1806,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     "' or above, so every group's parameters are the population's.", call. = FALSE)
   values <- .ctBackendLaplaceSubjectPars(fit, spec, pointest = pointest,
     nsamples = nsamples, uncertainty = uncertainty, from_level = position,
-    params = params, linearise = linearise)
+    params = params)
 
   ids <- as.character(.ctFitIdMap(fit)$original)
   group <- as.character(spec$data[[level]][match(ids,
@@ -1838,22 +1830,21 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # reported on the same scale by construction.
 #
 # On an optimised fit the draws are a normal approximation's, and the modes are
-# linearised around the estimate, or with `linearise = FALSE` taken one Newton
-# step from there, rather than re-solved at every draw (see
-# `ctsem_laplace_subject_values`). A sampled fit on the joint posterior drew
+# linearised around the estimate and moved where that is not within a tenth of
+# a posterior sd of the modes at the draw, rather than re-solved at every draw
+# (see `ctsem_laplace_subject_values`). A sampled fit on the joint posterior drew
 # every subject's effects with the parameters, so it reports from those
 # instead: the point is the posterior mean of each subject's raw vector (the
 # mean parameters plus the mean deviations; both shifts are additive), and the
 # draws pair draw `s` of the parameters with draw `s` of the effects, as
 # generation does. Without the effect draws (`saveEffects = FALSE`, the
-# default) the draws fall back to the linearised modes, and say so.
+# default) the draws fall back to the Laplace posterior's, and say so.
 #
 # `from_level` > 1 builds each subject's vector from that level outward, with
 # no TI-predictor effects -- its group's values, `.ctBackendGroupPars()` --
 # for the parameters named in `params`.
 .ctBackendLaplaceSubjectPars <- function(fit, spec, pointest = TRUE,
-  nsamples = "all", uncertainty = "total", from_level = 1L, params = NULL,
-  linearise = TRUE) {
+  nsamples = "all", uncertainty = "total", from_level = 1L, params = NULL) {
   cells <- .ctBackendFreeParameterCells(fit)
   cells <- cells[!cells$randomeffect, , drop = FALSE]
   varying <- .ctBackendVaryingParameters(spec, cells)
@@ -1894,10 +1885,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       byrow = TRUE)
   }
   # The engine reports deviations its filter integrates at their conditional
-  # modes, and linearises them with the effects for draws
-  # (`.ctBackendHybridReports`); a variational fit reports its approximations'
-  # effects; a fit that sampled its effects has a draw of every coordinate, so
-  # it reads them from the layer holding them.
+  # modes, at each draw too (`.ctBackendHybridReports`); a variational fit
+  # reports its approximations' effects; a fit that sampled its effects has a
+  # draw of every coordinate, so it reads them from the layer holding them.
   objective <- .ctJuliaObjective(fit, layer = sampled ||
     !.ctBackendHybridReports(spec) || (!ti_effects && !.ctBackendVariational(spec)))
   effects <- NULL
@@ -1907,7 +1897,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       effects <- if (is.null(keep)) saved else saved[keep, , drop = FALSE]
     } else message("This fit sampled its random effects, but their draws are ",
       "not on it, so each subject's draws come from its Laplace posterior about ",
-      "the mode rather than from its sampled effects. Sample with ",
+      "the mode at each draw rather than from its sampled effects. Sample with ",
       "saveEffects=TRUE to report from the draws.")
   }
 
@@ -1931,16 +1921,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 
   # Draws. With sampled effects, each draw is its own parameters and effects.
   # Otherwise each subject's deviation is linearised around the estimate on the
-  # raw scale, the population factor with the random-effect mode, a
-  # matrix-vector product per draw. That is an approximation, and the message
-  # says so; `linearise = FALSE` takes one Newton step per subject from there
-  # at each draw (`ctsem_laplace_subject_values(newton = TRUE)`), at about the
-  # cost of one Newton iteration of the fit's objective a draw. Under
-  # 'conditional' every draw is the estimate, where neither has anything to do.
+  # raw scale, checked at each draw by a gradient, and moved where it is not
+  # within a tenth of a posterior sd of the modes there; see
+  # `ctsem_laplace_subject_values`.
   # Each subject's own uncertainty, drawn in the engine from its conditional
-  # posterior (`conditional`); the seed is R's, so set.seed() governs the draws.
-  moving <- is.null(effects) && !identical(uncertainty, "conditional")
-  if (moving && isTRUE(linearise)) .ctLinearisedDrawsMessage()
+  # posterior at the estimate (`conditional`); the seed is R's, so set.seed()
+  # governs the draws.
   raw <- .ctBackendJuliaValue(if (!is.null(effects))
     module$ctsem_laplace_subject_values(objective, .ctJuliaPut(as.matrix(draws)),
       .ctJuliaPut(as.matrix(effects)), from_level = from_level,
@@ -1948,7 +1934,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     module$ctsem_laplace_subject_values(objective, .ctJuliaPut(as.matrix(draws)),
       estimate, conditional = !identical(uncertainty, "population"),
       seed = sample.int(.Machine$integer.max, 1L), from_level = from_level,
-      ti_effects = ti_effects, newton = moving && !isTRUE(linearise)))
+      ti_effects = ti_effects))
   nsubjects <- length(spec$subject_starts)
   raw <- array(as.numeric(raw), dim = c(nrow(draws), nsubjects,
     .ctBackendSubjectWidth(fit)))
@@ -2116,11 +2102,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # summary reads -- so a random-effects CINT parameter is reported from `subj_
 # CINT`, transform applied, rather than from its raw carrier state.
 .ctBackendSubjectPars <- function(fit, pointest = TRUE, nsamples = "all",
-  uncertainty = "total", linearise = TRUE) {
+  uncertainty = "total") {
   spec <- .ctBackendSpec(fit)
   if (!is.null(spec$laplace)) {
-    return(.ctBackendLaplaceSubjectPars(fit, spec, pointest, nsamples, uncertainty,
-      linearise = linearise))
+    return(.ctBackendLaplaceSubjectPars(fit, spec, pointest, nsamples, uncertainty))
   }
   cells <- .ctBackendFreeParameterCells(fit)
   cells <- cells[!cells$randomeffect, , drop = FALSE]

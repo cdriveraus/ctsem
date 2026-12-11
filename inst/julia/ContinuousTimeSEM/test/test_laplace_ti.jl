@@ -150,9 +150,9 @@ end
 end
 
 @testset "subject values at draws with missing values, a reduced rank and a hybrid" begin
-    # As test_laplace.jl's check of the modes re-solved at a draw, here with
-    # each subject's integrated TI value, a loading level and deviations the
-    # filter integrates.
+    # As test_laplace.jl's check of subject values at draws, here with each
+    # subject's integrated TI value, a loading level and deviations the filter
+    # integrates.
     configs = [
         (drift_effect=true,),
         (drift_effect=true, levelkw=(re_index=[1, 2], sd_index=Int[], cor_index=Int[],
@@ -171,11 +171,16 @@ end
         # integrated TI value's mode derivative (`_laplace_hybrid_mode_jacobian`)
         # is off by about 0.7% of the step, which shows below a step of 0.05.
         @test r.errors[3] < r.errors[1] / 10
-        # After the Newton step the error falls 36-fold over two halvings with
-        # the hybrid, and 100-fold or more without.
-        n = _draws_values_check(f.lap, f.theta; newton=true)
-        @test n.errors[2] < 1e-3 * n.change
-        @test n.errors[3] < max(n.errors[1] / 20, 1e-9)
+        e = _draws_values_check(f.lap, f.theta; tolerance=1e-6, steps=(1.0, 0.5, 0.2))
+        @test maximum(e.errors) < 1e-6
+        # The default within about a tenth of each value's conditional sd. At
+        # the loading level the linearised deviation leaves the draw's
+        # loadings, by 33 sd at a step of 1.
+        r = _draws_values_check(f.lap, f.theta; steps=(1.0, 0.5, 0.2), sds=true)
+        d = _draws_values_check(f.lap, f.theta; tolerance=0.1, steps=(1.0, 0.5, 0.2),
+            sds=true)
+        @test r.ratios[1] > 0.5
+        @test maximum(d.ratios) < 0.2
     end
 end
 

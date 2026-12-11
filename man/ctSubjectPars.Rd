@@ -11,8 +11,7 @@ ctSubjectPars(
   cores = getOption("mc.cores", 2L),
   nsamples = "all",
   level = NULL,
-  uncertainty = NULL,
-  linearise = TRUE
+  uncertainty = NULL
 )
 }
 \arguments{
@@ -47,12 +46,6 @@ parameters at the estimate and draws only the subject's effects.
 subject at its estimate, which understates a subject's uncertainty when its
 own data are weak. A fit that sampled its random effects
 (\code{optimize=FALSE}) only supports \code{'total'}.}
-
-\item{linearise}{Logical. If TRUE (the default), each subject's values at a
-draw are approximated by linearising them about the estimate. If FALSE, they
-are recomputed at each draw, which is more accurate and slower. Only used
-for \code{backend='julia'} fits with \code{intoverpop='laplace'} and
-\code{pointest=FALSE}.}
 }
 \value{
 an nsamples by nsubjects by nparams array, with the subjects (or

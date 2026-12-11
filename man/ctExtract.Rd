@@ -13,7 +13,6 @@ ctExtract(
   subjects = "all",
   state = NULL,
   realid = TRUE,
-  linearise = TRUE,
   ...
 )
 }
@@ -46,12 +45,6 @@ the Kalman filter and are at each subject's last observed row.}
 \item{realid}{If TRUE (the default), subjects are read as the ids in the data,
 and integers that are not ids there are read as ctsem's numbering of the
 subjects, 1 to N, with a message. If FALSE, they are read as that numbering.}
-
-\item{linearise}{As for \code{\link{ctSubjectPars}}: with
-\code{subjectMatrices=TRUE} on a \code{backend='julia'} fit with
-\code{intoverpop='laplace'}, TRUE (the default) approximates each subject's
-values at a draw by linearising them about the estimate, and FALSE
-recomputes them at each draw, which is more accurate and slower.}
 
 \item{...}{not used.}
 }
