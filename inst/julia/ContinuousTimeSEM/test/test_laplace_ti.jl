@@ -165,12 +165,17 @@ end
         f = _ti_fixture(; kw...)
         r = _draws_values_check(f.lap, f.theta)
         @test r.change > 1e-3
-        @test r.errors[2] < 1e-3 * r.change
-        # With the hybrid the start is first-order right only: the integrated
-        # TI value's mode derivative (`_laplace_hybrid_mode_jacobian`) is off
-        # by about 0.7% of the step. After the Newton step the error still
-        # falls 36-fold over two halvings, against 16 for the start alone.
-        @test r.errors[3] < max(r.errors[1] / 20, 1e-9)
+        @test r.gap < 1e-10 * max(1.0, r.change)
+        @test r.errors[2] < 0.15 * r.change
+        # With the hybrid the linearisation is first-order right only: the
+        # integrated TI value's mode derivative (`_laplace_hybrid_mode_jacobian`)
+        # is off by about 0.7% of the step, which shows below a step of 0.05.
+        @test r.errors[3] < r.errors[1] / 10
+        # After the Newton step the error falls 36-fold over two halvings with
+        # the hybrid, and 100-fold or more without.
+        n = _draws_values_check(f.lap, f.theta; newton=true)
+        @test n.errors[2] < 1e-3 * n.change
+        @test n.errors[3] < max(n.errors[1] / 20, 1e-9)
     end
 end
 

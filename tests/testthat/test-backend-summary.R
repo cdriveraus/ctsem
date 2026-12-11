@@ -865,6 +865,41 @@ test_that("a draw whose population covariance does not factor is left out", {
   expect_true(all(is.finite(pars$result)))
 })
 
+test_that("subject values at draws are linearised or recomputed, as asked", {
+  skip_without_julia()
+  # Linearised, each subject's values at a draw are off by the expansion's
+  # second-order term; recomputed, they are the values at that draw's own
+  # modes, which for this fit's Gaussian effects one Newton step reaches. Its
+  # posterior draws move a subject's values by up to 12, and the
+  # linearisation's error there was 7.
+  fit <- ctsemtestfit
+  fast <- evaluate_promise(ctSubjectPars(fit, pointest = FALSE, nsamples = 5,
+    uncertainty = "population", linearise = TRUE))
+  expect_true(any(grepl("linearise = FALSE", fast$messages)))
+  slow <- evaluate_promise(ctSubjectPars(fit, pointest = FALSE, nsamples = 5,
+    uncertainty = "population", linearise = FALSE))
+  expect_false(any(grepl("linearise = FALSE", slow$messages)))
+
+  draws <- ctsem:::.ctBackendRawSamples(fit)
+  keep <- unique(round(seq(1, nrow(draws), length.out = 5)))
+  exact <- vapply(keep, function(k) {
+    at <- fit
+    at$estimate$raw <- draws[k, ]
+    at$estimate$rawposterior <- NULL
+    ctSubjectPars(at)[1, , ]
+  }, matrix(0, dim(slow$result)[2], dim(slow$result)[3]))
+  exact <- aperm(exact, c(3, 1, 2))
+  # The modes re-solved at the fit's own estimate, for the tests after this.
+  invisible(ctSubjectPars(fit))
+  expect_equal(unname(slow$result), unname(exact), tolerance = 1e-6)
+  expect_gt(max(abs(fast$result - exact)), 0.1)
+
+  extract <- evaluate_promise(ctExtract(fit, subjectMatrices = TRUE, nsamples = 5,
+    linearise = FALSE))
+  expect_false(any(grepl("linearise = FALSE", extract$messages)))
+  expect_equal(dim(extract$result$subj_DRIFT)[1], 5L)
+})
+
 test_that("the Stan summary path is unchanged by the shared refactor", {
   skip_without_julia()
   # ctSummaryMatrices.ctStanFit and ctDiscretePars now route through shared

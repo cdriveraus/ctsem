@@ -12389,37 +12389,41 @@ function _laplace_hybrid_mode_jacobian(laplace::CTSEMLaplaceObjective, U::Intege
 end
 
 """
-    ctsem_laplace_subject_values(laplace, draws, thetahat)
+    ctsem_laplace_subject_values(laplace, draws, thetahat; newton = false)
 
 Each subject's own raw parameter vector at every posterior draw.
 
-Each unit's effects are at their mode at the draw, to second order in the
-distance of its start from that mode: one Newton step on the exact curvature
-there (`_laplace_unit_newton_step`), from a start linearised about `thetahat`.
-The start linearises each subject's deviation from the population, `L u` at
-its mode, on the raw scale, the population root with the mode,
+Each subject's deviation from the population, `L u` at its mode, is
+linearised about `thetahat` on the raw scale, the population root with the
+mode:
 
     L(theta) uhat(theta) ~= Lhat uhat + Lhat J step + dL(step) uhat
 
 with `step = theta - thetahat`, `J` the mode's derivative
 (`_laplace_mode_jacobian`) and `dL` the root's
-(`_laplace_level_chol_derivatives`), and takes it back to the coordinates
-through the draw's root (`_laplace_draw_start`). The values are then built at
-the draw from the stepped mode, and the population vector is each draw's own.
+(`_laplace_level_chol_derivatives`). The population vector itself is each
+draw's own. The deviation, not the mode's coordinates, is what is linearised:
+a person whose data determine its values keeps them when a draw moves a
+population sd, while its coordinates go as one over that sd. With the root
+rebuilt exactly at each draw and only the coordinates linearised, the
+deviation scaled with each draw's sd: on a DDM fit of 17 persons with 1800
+trials each, draws of one person's speed effect on the boundary reached 3.8
+where the modes re-solved at those draws stayed between -0.18 and -0.12.
 
-The deviation, not the mode's coordinates, is what is linearised: a person
-whose data determine its values keeps them when a draw moves a population sd,
-while its coordinates go as one over that sd. With the root rebuilt exactly at
-each draw and only the coordinates linearised, the deviation scaled with each
-draw's sd: on a DDM fit of 17 persons with 1800 trials each, draws of one
-person's speed effect on the boundary reached 3.8 where the modes re-solved at
-those draws stayed between -0.18 and -0.12. The raw-scale linearisation alone
-was within 0.04 of them there, and within 0.23 for the speed effect on the
-drift. Solving the mode to convergence at every draw, as the single-vector
-method does, takes several Newton steps a unit.
-
-A unit whose step cannot be taken (a curvature that is not negative definite
-at the start, or no gain along four halvings of the step) keeps the
+The linearisation's error is second order in the step. On that fit it was up
+to 0.04 for the speed effect on the boundary and 0.23 on the drift (medians
+0.005 and 0.015), which moved the 95% intervals of ctSubjectPars' 'total'
+draws by about 5% of their width and its 'population' draws by up to 20%.
+`newton = true` takes one Newton step per unit at each draw, on the exact
+curvature there (`_laplace_unit_newton_step`), from the linearisation taken
+back to the coordinates through the draw's root (`_laplace_draw_start`), and
+builds the values at the draw from the stepped mode. Its error is the start's
+squared: on that fit 0.04 at most and 2e-5 at the median. It costs a gradient
+and a curvature of every unit at every draw, about one Newton iteration of the
+objective: 1 s a draw at 4 threads there, against 0.02 s linearised. Solving
+the mode to convergence, as the single-vector method does, takes several. A
+unit whose step cannot be taken (a curvature that is not negative definite at
+the start, or no gain along four halvings of the step) keeps the
 linearisation at that draw, and the count of such unit draws is warned about.
 
 `ti_effects` and `from_level` mean what they do for the other methods:
@@ -12429,16 +12433,16 @@ jointly over its levels and the inner ones then dropped, which leaves a draw
 from the group's marginal posterior; the same `seed` at two `from_level`s
 makes the same joint draw, so their difference is one level's share of it.
 
-Deviations each member's filter integrates (`CTSEMHybrid`) are at their
-conditional modes given the stepped effects (`_hybrid_member_modes`), mapped by
-the draw's `B` (`_hybrid_dev_map`); where the step was not taken they are
-linearised as the effects are, `B` to first order with their coordinates
-(`ctsem_laplace_mode_jacobian`).
+Deviations each member's filter integrates (`CTSEMHybrid`) are linearised as
+the effects are: their map `B` (`_hybrid_dev_map`) to first order with their
+coordinates (`ctsem_laplace_mode_jacobian`). With `newton = true` they are at
+their conditional modes given the stepped effects (`_hybrid_member_modes`),
+mapped by the draw's `B`.
 
 With `conditional = true` each draw also carries a draw of every unit's
 effects from their conditional posterior given its data, `N(0, M^-1)` in the
 unit's coordinates (`_laplace_effect_posterior`, deviations included), added
-to its values at the draw: plausible values, whose spread is the population
+to its values: plausible values, whose spread is the population
 parameters' uncertainty and each person's own. Without it the spread is the
 population parameters' alone, which for a person with little data is far too
 narrow. The posterior's covariance is taken at `thetahat`, as the mode's
@@ -12453,7 +12457,8 @@ does not factor (`_laplace_draw_popchols`, and the hybrid's block,
 """
 function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     draws::AbstractMatrix, thetahat::AbstractVector; ti_effects::Bool=true,
-    conditional::Bool=false, seed::Integer=1, from_level::Integer=1)
+    conditional::Bool=false, seed::Integer=1, from_level::Integer=1,
+    newton::Bool=false)
     # The Jacobian is computed here rather than handed in: it is a vector of
     # matrices, and round-tripping one through the R bridge only to send it
     # straight back costs two marshalling steps for no gain.
@@ -12512,18 +12517,20 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
         fill!(hooks, nothing)
         # Its locals are named apart from the loop's, which a closure would
         # otherwise share.
-        _laplace_parallel(laplace, eachindex(units.members)) do U
-            slotws = _laplace_workspace!(laplace, Float64, npar)
-            dU = units.dims[U]
-            ustart = _laplace_draw_start(laplace, U, linear.modes[U][1:dU], w[U][1:dU],
-                Ls, dLs, Lt)
-            unew = ustart === nothing ? nothing :
-                _laplace_unit_newton_step(laplace, U, theta, Lt, ustart, slotws)
-            hk = (unew === nothing || !hybrid) ? nothing :
-                _hybrid_member_modes(laplace, U, theta, Lt, unew, slotws)
-            stepped[U] = (hybrid && hk === nothing) ? nothing : unew
-            hooks[U] = hk
-            return true
+        if newton
+            _laplace_parallel(laplace, eachindex(units.members)) do U
+                slotws = _laplace_workspace!(laplace, Float64, npar)
+                dU = units.dims[U]
+                ustart = _laplace_draw_start(laplace, U, linear.modes[U][1:dU],
+                    w[U][1:dU], Ls, dLs, Lt)
+                unew = ustart === nothing ? nothing :
+                    _laplace_unit_newton_step(laplace, U, theta, Lt, ustart, slotws)
+                hk = (unew === nothing || !hybrid) ? nothing :
+                    _hybrid_member_modes(laplace, U, theta, Lt, unew, slotws)
+                stepped[U] = (hybrid && hk === nothing) ? nothing : unew
+                hooks[U] = hk
+                return true
+            end
         end
         # The linearisation, which a unit whose step was not taken keeps.
         shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
@@ -12547,7 +12554,7 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
         for U in eachindex(units.members)
             u1 = stepped[U]
             if u1 === nothing
-                linearised += 1
+                newton && (linearised += 1)
                 continue
             end
             ur = _laplace_restrict_levels(laplace, U, u1, from_level)

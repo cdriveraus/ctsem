@@ -241,6 +241,11 @@ ctStanContinuousPars <- ctSummaryMatrices
 #' subject at its estimate, which understates a subject's uncertainty when its
 #' own data are weak. A fit that sampled its random effects
 #' (\code{optimize=FALSE}) only supports \code{'total'}.
+#' @param linearise Logical. If TRUE (the default), each subject's values at a
+#' draw are approximated by linearising them about the estimate. If FALSE, they
+#' are recomputed at each draw, which is more accurate and slower. Only used
+#' for \code{backend='julia'} fits with \code{intoverpop='laplace'} and
+#' \code{pointest=FALSE}.
 #'
 #' @details This function returns the estimates of individual parameters, taking into account any
 #' covariates and random effects, at every level of a nested model.
@@ -292,7 +297,7 @@ ctStanContinuousPars <- ctSummaryMatrices
 #' }
 #' }
 ctSubjectPars <- function(fit,pointest=TRUE,cores=getOption("mc.cores", 2L),nsamples='all',level=NULL,
-  uncertainty=NULL){
+  uncertainty=NULL, linearise=TRUE){
 
   # `cores` is a stan-path argument: with pointest=FALSE it is handed to
   # ctExtract() to rebuild the subject matrices across R worker processes.
@@ -346,7 +351,8 @@ ctSubjectPars <- function(fit,pointest=TRUE,cores=getOption("mc.cores", 2L),nsam
         "with nested ids.", call.=FALSE)
       return(.ctBackendGroupPars(fit, level, pointest=pointest,
         nsamples=nsamples,
-        uncertainty=if(is.null(uncertainty)) 'total' else uncertainty))
+        uncertainty=if(is.null(uncertainty)) 'total' else uncertainty,
+        linearise=linearise))
     }
   }
 
@@ -355,7 +361,8 @@ ctSubjectPars <- function(fit,pointest=TRUE,cores=getOption("mc.cores", 2L),nsam
   # the spec rather than through matsetup; see R/ctBackendSummary.R.
   if(.ctFitIsJulia(fit)) return(.ctSubjectParsLabel(.ctBackendSubjectPars(fit,
     pointest=pointest, nsamples=nsamples,
-    uncertainty=if(is.null(uncertainty)) 'total' else uncertainty), fit))
+    uncertainty=if(is.null(uncertainty)) 'total' else uncertainty,
+    linearise=linearise), fit))
 
   if(!nsamples[1] %in% 'all') fit$stanfit$rawposterior <-
       fit$stanfit$rawposterior[sample(1:nrow(fit$stanfit$rawposterior),nsamples),,drop=FALSE]

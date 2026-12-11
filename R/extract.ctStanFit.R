@@ -25,6 +25,11 @@
 #' fit. No effect for a linear model. Only the \code{pop_*} arrays are
 #' affected. The subject matrices from \code{subjectMatrices=TRUE} come from
 #' the Kalman filter and are at each subject's last observed row.
+#' @param linearise As for \code{\link{ctSubjectPars}}: with
+#' \code{subjectMatrices=TRUE} on a \code{backend='julia'} fit with
+#' \code{intoverpop='laplace'}, TRUE (the default) approximates each subject's
+#' values at a draw by linearising them about the estimate, and FALSE
+#' recomputes them at each draw, which is more accurate and slower.
 #' @param ... not used.
 #' @return A list of posterior sample arrays. The point at which the
 #' \code{pop_*} matrices were evaluated is recorded in the
@@ -52,11 +57,11 @@
 #' attr(e, 'evaluatedAt')
 #' @export
 ctExtract <- function(object, subjectMatrices=FALSE, cores=getOption("mc.cores", 2L), nsamples='all', subjects='all',
-  state=NULL, realid=TRUE, ...) UseMethod("ctExtract")
+  state=NULL, realid=TRUE, linearise=TRUE, ...) UseMethod("ctExtract")
 
 #' @export
 ctExtract.ctStanFit <- function(object,subjectMatrices=FALSE,cores=getOption("mc.cores", 2L),nsamples='all', subjects='all',
-  state=NULL, realid=TRUE, ...){
+  state=NULL, realid=TRUE, linearise=TRUE, ...){
   # inherits(), not class() %in%: a fit carries both 'ctStanFit' and 'ctFit'
   # since the ctFit rename, and `if` on a length-2 condition is an error in
   # R >= 4.2 -- so this guard used to reject every fit it was given.

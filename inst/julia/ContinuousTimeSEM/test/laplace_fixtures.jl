@@ -227,14 +227,17 @@ the change at step 0.02 against twice the change at 0.01), the change at 0.02
 (`change`), and their largest error against the values at modes re-solved at
 steps 0.02 and 0.01 (`errors`). The modes are solved at `theta` again after.
 """
-function _draws_values_check(laplace, theta; from_level::Integer=1)
+function _draws_values_check(laplace, theta; from_level::Integer=1,
+    newton::Bool=false)
     S = ContinuousTimeSEM
     S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
     direction = normalize(collect(1.0:length(theta)))
     at(s) = S.ctsem_laplace_subject_values(laplace,
         reshape(theta .+ s .* direction, 1, :), theta; ti_effects=false,
-        from_level=from_level)[1, :, :]
+        from_level=from_level, newton=newton)[1, :, :]
     centre = at(0.0)
+    one = at(0.01)
+    two = at(0.02)
     errors = Float64[]
     change = 0.0
     for s in (0.2, 0.1, 0.05)
@@ -245,5 +248,6 @@ function _draws_values_check(laplace, theta; from_level::Integer=1)
         push!(errors, maximum(abs, drawn .- exact))
     end
     S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
-    return (change=change, errors=errors)
+    return (gap=maximum(abs, (two .- centre) .- 2 .* (one .- centre)),
+        change=change, errors=errors)
 end
