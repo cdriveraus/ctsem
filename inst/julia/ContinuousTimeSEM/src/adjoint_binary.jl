@@ -110,6 +110,10 @@ mode.
 """
 @inline function _extras_cotangent!(θ̄ca, row::Int, asymrow::Int, τ,
     kind::Int, cot::F) where {F}
+    # A row with mixture components: its own extras by the rules below, and
+    # the components' (component_mixture.jl).
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_extras_cotangent!(θ̄ca, row, asymrow, τ, kind, cot)
     if kind == CTSEM_OBS_CENSORED
         @inbounds θ̄ca.MANIFESTVAR[row, row] += cot(3)
         # A response scale's half-width and power are RESPONSE's two cells.
@@ -208,7 +212,7 @@ function _record_binary_rows!(tape, ws, pars, data, obs_col, rows, n)
         resize!(record.thresholds, length(rows))
     @inbounds for (k, i) in enumerate(rows)
         record.y[k] = data[i, obs_col]
-        record.kinds[k] = Int(ws.sp.manifesttype[i])
+        record.kinds[k] = _item_kind(ws.sp, i)
         record.asymptoterows[k] = _asymptote_row(ws, i)
         τ = _ordinal_thresholds!(ws, pars, i)
         if isassigned(record.thresholds, k)

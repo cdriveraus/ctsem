@@ -38,7 +38,8 @@ ctModel(
   TIpredNames = "auto",
   tipredDefault = TRUE,
   PARS = NULL,
-  driftScaled = character()
+  driftScaled = character(),
+  manifestMixture = NULL
 )
 }
 \arguments{
@@ -281,6 +282,37 @@ parameter, with its name, transform, random effects and predictor effects,
 moves to a new cell of \code{PARS}, and its original cell becomes an
 expression of that cell and the drift diagonal. Not available with
 \code{covmattransform = 'cholesky'}.}
+
+\item{manifestMixture}{A list of mixture components of manifest variables.
+Each component is a list that names its variable in \code{manifest}, and a
+single component can be given without the outer list. At each observation
+a variable with components is either the variable as specified or one of
+its components. A component has a \code{share}, the proportion of
+observations it takes of those not taken by the components listed before
+it, and one of the following.
+\itemize{
+\item \code{density = 'uniform'}. Every category is equally likely (binary
+and ordinal variables), the value is uniform between \code{censormin} and
+\code{censormax} (censored), or either response is given at a time uniform
+between 0 and \code{maxrt} (choice and response time). \code{maxrt} is the
+largest response time in the data unless given.
+\item \code{density = 'point'} with \code{at}. Every observation of the
+component has the value \code{at}: a category, a count, or the
+\code{censormin} or \code{censormax} of a censored variable. \code{at = 0}
+for a count gives a zero inflated count.
+\item \code{shift} and or replaced cells. The variable as specified, with
+\code{shift} added to its intercept, and with any of \code{MANIFESTVAR}
+(count, censored, choice and response time),
+\code{RESPONSE = c(halfwidth = , power = )} (censored) or
+\code{WIENER = c(boundary = , ndt = , bias = )} replaced.
+}
+\code{share}, \code{shift} and replaced cells take a parameter name, a
+value or an expression, as other cells do, and a name gives the parameter
+its name. For example
+\code{list(manifest = 'y', share = 'pzero', density = 'point', at = 0)}
+estimates the proportion \code{pzero} of structural zeros of the count
+\code{y}. \code{name} labels a component in printed output. For manifest
+types 1 to 5. Julia backend only.}
 }
 \value{
 For \code{type = 'ct'} or \code{'dt'}, a model of class

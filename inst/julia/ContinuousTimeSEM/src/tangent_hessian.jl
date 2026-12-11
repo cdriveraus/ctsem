@@ -142,7 +142,7 @@ function _tan_layer_mask(sp, indices)
         (:MANIFESTMEANS, _TAN_M_MM), (:MANIFESTVAR, _TAN_M_R), (:T0MEANS, _TAN_M_T0M),
         (:T0VAR, _TAN_M_T0V), (:TDPREDEFFECT, _TAN_M_TDE), (:Jtd, _TAN_M_JTD),
         (:THRESHOLDS, _TAN_M_XC), (:ASYMPTOTES, _TAN_M_XC), (:RESPONSE, _TAN_M_XC),
-        (:WIENER, _TAN_M_XC))
+        (:WIENER, _TAN_M_XC), (:MIXTURE, _TAN_M_XC))
     mask = 0x0000
     for k in indices
         for (name, bit) in owners
