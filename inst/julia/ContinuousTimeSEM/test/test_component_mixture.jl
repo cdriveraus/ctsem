@@ -1,8 +1,8 @@
 # A manifest's mixture components (component_mixture.jl) at the level of one
-# row: the mixed kind's moments and hand partials against the two mixtures the
-# engine has for single kinds (`_wiener_mixture!`'s contaminant, the binary
-# asymptotes), against forward mode in every input, and against a dense
-# integral over the linear predictor.
+# row: the mixed kind's moments and hand partials against a choice and
+# response time's contaminant written out from the plain kind, against the
+# mixture the engine has for one kind (the binary asymptotes), against forward
+# mode in every input, and against a dense integral over the linear predictor.
 
 using Test, Random, LinearAlgebra
 using ContinuousTimeSEM
@@ -77,7 +77,7 @@ end
     W = CM.CTSEM_OBS_MIXED + CM.CTSEM_OBS_WIENER
     worst = 0.0
     worstJ = 0.0
-    J13 = zeros(3, 13)
+    J6 = zeros(3, 6)
     for _ in 1:2000
         a = 0.6 + 1.9 * rand(rng)
         tau = 0.15 + 0.3 * rand(rng)
@@ -89,28 +89,36 @@ end
         y = rand(rng) < 0.7 ? rt : -rt
         ebar = 2.0 * randn(rng)
         b0 = 0.3 * exp(randn(rng))
-        # The built-in row takes the variance with the drift's variability in
-        # it; the mixed row takes it without.
-        fill!(J13, 0.0)
-        r0 = CM._wiener_mixture!(J13, ebar, sqrt(b0 + sv^2), y,
-            [sv, a, tau, w, 0.0, 0.0, pc, cmax, 0.0, 0.0, 5.0])
+        # A contaminant trial gives either response at a time uniform up to
+        # `cmax`, and says nothing about the drift: written out from the
+        # plain kind, which takes the variance with the drift's variability
+        # in it, where the mixed row takes it without.
+        bk = b0 + sv^2
+        fill!(J6, 0.0)
+        L0, m0, v0, _ = CM._wiener_partials!(J6, ebar, sqrt(bk), y, [sv, a, tau, w])
+        A0 = log1p(-pc) + L0
+        A1 = abs(y) <= cmax ? log(pc) + log(0.5 / cmax) : -Inf
+        logZ = max(A0, A1) + log(exp(A0 - max(A0, A1)) + exp(A1 - max(A0, A1)))
+        p0 = exp(A0 - logZ)
+        p1 = exp(A1 - logZ)
+        r = b0 / bk
+        M0 = r * m0
+        V0 = b0 - r^2 * (bk - v0)
+        want = (logZ, p0 * M0, p0 * (V0 + M0^2) + p1 * b0 - (p0 * M0)^2)
         x = cm_extras([sv, a, tau, w], [(body = 2, share = pc, par = cmax, value = 0.0)])
         J = zeros(3, 2 + length(x))
         r1 = CM._binary_moment_partials!(J, ebar, b0, y, nodes, weights, x, W)
         r2 = CM._binary_moments(ebar, sqrt(b0), y, nodes, weights, x, W)
-        # In the predictor without the variability: m = r m_k, v = b - r^2 (b_k - v_k).
-        bk = b0 + sv^2
-        r = b0 / bk
-        want = (r0[1], r * r0[2], b0 - r^2 * (bk - r0[3]))
         for i in 1:3
             worst = max(worst, abs(r1[i] - want[i]), abs(r2[i] - want[i]))
         end
-        # logZ's partials are the built-in's: ebar, boundary, nondecision
-        # time, start, share, longest time.
-        for (mine, theirs) in ((1, 1), (2 + 2, 4), (2 + 3, 5), (2 + 4, 6), (2 + 5, 9),
-            (2 + 6, 10))
-            worstJ = max(worstJ, abs(J[1, mine] - J13[1, theirs]) /
-                max(1.0, abs(J13[1, theirs])))
+        # logZ's partials: the plain kind's at the trial's share in the
+        # predictor's mean, boundary, nondecision time and start, and the
+        # weights' in the share and the longest time.
+        wantJ = (p0 * J6[1, 1], p0 * J6[1, 4], p0 * J6[1, 5], p0 * J6[1, 6],
+            -p0 / (1 - pc) + p1 / pc, -p1 / cmax)
+        for (q, mine) in enumerate((1, 2 + 2, 2 + 3, 2 + 4, 2 + 5, 2 + 6))
+            worstJ = max(worstJ, abs(J[1, mine] - wantJ[q]) / max(1.0, abs(wantJ[q])))
         end
     end
     @test worst < 1e-11
@@ -183,7 +191,7 @@ end
         # own nondecision time and drift variability, plain and with the
         # nondecision time's range.
         for hidden in (false, true), y in (0.62, -0.9, 2.4)
-            base = hidden ? [0.3, 1.4, 0.3, 0.5, 0.15, 0.0, 0.0, 4.0, 0.0, 0.0, 5.0] :
+            base = hidden ? [0.3, 1.4, 0.3, 0.5, 0.15, 0.0, 0.0, 0.0, 5.0] :
                 [0.3, 1.4, 0.3, 0.5]
             x = cm_extras(base, [(body = 2, share = 0.08, par = 4.0, value = 0.0),
                 (body = 1, share = 0.2, shift = 0.4, replace = [3 => 0.45, 1 => 0.6])])

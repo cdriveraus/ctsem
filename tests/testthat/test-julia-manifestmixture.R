@@ -3,10 +3,11 @@
 #
 # The engine's own test (test_component_mixture.jl) holds one row against the
 # built-in mixtures, forward mode and a dense integral. This file checks the
-# argument, and the whole filter from R: a uniform component of a choice and
-# response time against WIENER's contaminant at the same parameters, the
-# objective's gradient against differences in a two-state model, and that
-# generating and fitting a zero inflated count agree.
+# argument, and the whole filter from R: that `ctModelDDM(contaminant = )` is
+# a uniform component, the objective's gradient against differences in a
+# two-state model, and that generating and fitting a zero inflated count
+# agree. test-julia-wiener.R holds a uniform component's density against
+# adaptive quadrature.
 
 .mix_names <- function(prep) ctsem:::.ctBackendRawParameterNames(
   list(model_spec = prep), ctsem:::.ctBackendNpar(prep))
@@ -61,12 +62,13 @@ test_that("manifestMixture is checked and stored as cells of MIXTURE", {
     manifest = "y", share = "p", density = "uniform")), "needs both")
 })
 
-test_that("a uniform component of a choice and response time is WIENER's contaminant", {
+test_that("ctModelDDM's contaminant is a uniform component of the indicator", {
   skip_on_cran()
   skip_without_julia()
   set.seed(3)
   design <- data.frame(id = rep(1:6, each = 40), time = rep(1:40, 6),
     rt = c(3.5, stats::runif(239, 0.4, 1.5)))
+  # The component as ctModelDDM() writes it, and written by hand.
   builtin <- ctModelDDM(name = "rt", sv = TRUE, dynamic = TRUE, contaminant = TRUE)
   dat <- suppressMessages(ctGenerate(builtin, datastruct = design,
     values = c(boundary = 1.2, ndt = 0.3)))

@@ -581,12 +581,12 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     sp.measurement.points = Int(measurement_points)
     sp.measurement.wienerhidden = Bool.(collect(wiener_hidden))
     if any(sp.measurement.wienerhidden)
-        # Such a row reads WIENER's nine columns (`_ordinal_thresholds!`).
+        # Such a row reads WIENER's seven columns (`_ordinal_thresholds!`).
         l = sp.parameter_axis
         s = _layout_index(l, :WIENER)
-        (s != 0 && l.ncols[s] >= 9) || throw(ArgumentError("a choice and " *
-            "response time item with variability, contaminants or delayed " *
-            "decisions needs WIENER's nine columns; rebuild the model with ctModel()"))
+        (s != 0 && l.ncols[s] == 7) || throw(ArgumentError("a choice and " *
+            "response time item with variability or delayed decisions needs " *
+            "WIENER's seven columns; rebuild the model with ctModel()"))
     end
     sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
         mixture_value, mixture_share, mixture_cell, mixture_replace)

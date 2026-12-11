@@ -37,7 +37,8 @@
 #' @param contaminant The proportion of contaminant trials, which give either
 #'   response at a time uniform between 0 and the largest response time in
 #'   the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-#'   number fixes it.
+#'   number fixes it. The model holds it as a uniform component of
+#'   \code{manifestMixture} (see \code{\link{ctModel}}).
 #' @param delayed The proportion of delayed decisions among the trials that
 #'   are not contaminants. A delayed decision is a trial of the diffusion whose
 #'   nondecision time is longer by a delay uniform between 0 and
@@ -101,8 +102,7 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
   }
   # A bias with predictors is on the logit scale in its cell; without them
   # the WIENER default transform is the inverse logit.
-  # Variability, contaminants and delayed decisions: estimated, left out, or
-  # fixed.
+  # Variability and delayed decisions: estimated, left out, or fixed.
   hiddencell <- function(x, name, upper) {
     if (isTRUE(x)) return(paste0(name, '||FALSE'))
     if (isFALSE(x)) return('0')
@@ -121,7 +121,13 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     if (!biasformula) as.character(bias) else if (length(preds$bias))
       cell('bias', 'param') else paste0('bias||', vary('bias')),
     hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1),
-    hiddencell(contaminant, 'contaminant', 1), NA, delaycell, maxdelaycell)
+    delaycell, maxdelaycell)
+  # Contaminant trials: a uniform mixture component of the indicator, before
+  # any the caller gives.
+  contaminantcell <- hiddencell(contaminant, 'contaminant', 1)
+  mixture <- if (identical(contaminantcell, '0')) NULL else list(list(manifest = name,
+    share = if (isTRUE(contaminant)) 'contaminant' else contaminant,
+    density = 'uniform', name = 'contaminant'))
   effects <- unlist(lapply(names(preds), function(p) if (length(preds[[p]]))
     paste0(p, '_', preds[[p]], '||FALSE')))
   td <- unique(unlist(preds))
@@ -149,6 +155,11 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     args$T0VAR <- matrix(1e-3)
   }
   extra <- list(...)
+  given <- extra$manifestMixture
+  extra$manifestMixture <- NULL
+  if (!is.null(given) && !is.null(names(given)) && 'manifest' %in% names(given))
+    given <- list(given)
+  if (length(c(mixture, given))) args$manifestMixture <- c(mixture, given)
   clash <- intersect(names(extra), names(args))
   if (length(clash)) stop(paste(clash, collapse = ', '), ' is set by ',
     'ctModelDDM(); build the model with ctModel() to set it yourself',
