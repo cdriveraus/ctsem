@@ -235,15 +235,15 @@ function _draws_values_check(laplace, theta; from_level::Integer=1)
         reshape(theta .+ s .* direction, 1, :), theta; ti_effects=false,
         from_level=from_level)[1, :, :]
     centre = at(0.0)
-    one = at(0.01)
-    two = at(0.02)
     errors = Float64[]
-    for (s, drawn) in ((0.02, two), (0.01, one))
+    change = 0.0
+    for s in (0.2, 0.1, 0.05)
+        drawn = at(s)
+        s == 0.1 && (change = maximum(abs, drawn .- centre))
         exact = S.ctsem_laplace_subject_values(laplace, theta .+ s .* direction;
             ti_effects=false, from_level=from_level)
         push!(errors, maximum(abs, drawn .- exact))
     end
     S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
-    return (gap=maximum(abs, (two .- centre) .- 2 .* (one .- centre)),
-        change=maximum(abs, two .- centre), errors=errors)
+    return (change=change, errors=errors)
 end

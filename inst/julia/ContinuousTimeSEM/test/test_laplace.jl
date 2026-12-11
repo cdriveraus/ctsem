@@ -1166,22 +1166,22 @@ end
     @test errors[2] < errors[1] / 3
 end
 
-@testset "subject values at draws are linear in the draw and first-order right" begin
-    # A draw's subject values linearise each subject's deviation on the raw
-    # scale, the population root to first order with the mode, so they are
-    # linear in the draw: twice the step, twice the change. Rebuilding the
-    # root exactly at the draw instead scaled the deviation with the drawn
-    # population sd. And the expansion is the derivative of the values at
-    # re-solved modes: halving the step quarters the error.
+@testset "subject values at draws are the modes re-solved there" begin
+    # A draw's subject values take one Newton step from a start linearised on
+    # the raw scale, so their error against the modes re-solved at the draw is
+    # the start's squared: fourth order in the step, where the linearisation
+    # alone was second order (errors of 2e-3 times the change at a step of
+    # 0.1, falling 16-fold over two halvings). Exact where the integrand is
+    # Gaussian. Rebuilding the root exactly at the draw beside linearised
+    # coordinates scaled the deviation with the drawn population sd.
     for (label, fresh, from_level) in (("one level", _fresh_linear, 1),
             ("two levels", _fresh_twolevel, 1), ("two levels, outer", _fresh_twolevel, 2),
             ("three levels", _fresh_threelevel, 1))
         laplace, values = fresh()
         r = _draws_values_check(laplace, collect(Float64, values); from_level=from_level)
-        @test r.change > 1e-4
-        @test r.gap < 1e-10 * max(1.0, r.change)
-        @test r.errors[1] < 1e-3
-        @test r.errors[2] < r.errors[1] / 3
+        @test r.change > 1e-3
+        @test r.errors[2] < 1e-3 * r.change
+        @test r.errors[3] < max(r.errors[1] / 20, 1e-9)
     end
 end
 
