@@ -1166,6 +1166,25 @@ end
     @test errors[2] < errors[1] / 3
 end
 
+@testset "subject values at draws are linear in the draw and first-order right" begin
+    # A draw's subject values linearise each subject's deviation on the raw
+    # scale, the population root to first order with the mode, so they are
+    # linear in the draw: twice the step, twice the change. Rebuilding the
+    # root exactly at the draw instead scaled the deviation with the drawn
+    # population sd. And the expansion is the derivative of the values at
+    # re-solved modes: halving the step quarters the error.
+    for (label, fresh, from_level) in (("one level", _fresh_linear, 1),
+            ("two levels", _fresh_twolevel, 1), ("two levels, outer", _fresh_twolevel, 2),
+            ("three levels", _fresh_threelevel, 1))
+        laplace, values = fresh()
+        r = _draws_values_check(laplace, collect(Float64, values); from_level=from_level)
+        @test r.change > 1e-4
+        @test r.gap < 1e-10 * max(1.0, r.change)
+        @test r.errors[1] < 1e-3
+        @test r.errors[2] < r.errors[1] / 3
+    end
+end
+
 @testset "the block factorization equals the dense one" begin
     # The elimination exploits that a block couples only to its ancestors, so
     # it must reproduce what a dense Cholesky of the same matrix gives -- both

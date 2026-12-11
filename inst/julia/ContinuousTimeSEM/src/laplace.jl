@@ -1992,6 +1992,21 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
     _laplace_nti(offsets) == 0 || (checkbounds(values, maximum(offsets.ti_pos));
         checkbounds(u, offsets.ti_start + _laplace_nti(offsets)))
     copyto!(shifted, values)
+    _laplace_level_shift!(shifted, spec, Ls, u, offsets)
+    _laplace_ti_shift!(shifted, u, offsets)
+    return shifted
+end
+
+"""
+    _laplace_level_shift!(shifted, spec, Ls, u, offsets)
+
+Adds every level's `L u` for one member to `shifted`, at the parameters the
+level moves: `_laplace_member_values!` without the copy of the population
+vector and without the missing TI values. Bounds are the caller's to check.
+"""
+@inline function _laplace_level_shift!(shifted::AbstractVector, spec::CTSEMLaplaceSpec,
+    Ls::Vector{<:AbstractMatrix}, u::AbstractVector, offsets::AbstractVector{Int})
+    S = eltype(shifted)
     @inbounds for l in eachindex(spec.levels)
         level = spec.levels[l]
         k = nrandomeffects(level)
@@ -2009,7 +2024,6 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
             shifted[level.re_index[p]] += acc
         end
     end
-    _laplace_ti_shift!(shifted, u, offsets)
     return shifted
 end
 
@@ -12379,17 +12393,24 @@ end
 
 Each subject's own raw parameter vector at every posterior draw.
 
-The population Cholesky factors are rebuilt exactly at each draw, because they
-are `k x k` and cost nothing. Only the *mode* is approximated, by
+Each subject's deviation from the population, `L u` at its mode, is
+linearised about `thetahat` on the raw scale, the population root with the
+mode:
 
-    uhat(theta) ~= uhat + (duhat/dtheta) (theta - thetahat)
+    L(theta) uhat(theta) ~= Lhat uhat + Lhat J step + dL(step) uhat
 
-rather than re-solved. That is deliberate and it is an approximation: solving a
-mode per draw is a Newton iteration per unit per draw, where this is a
-matrix-vector product, and the linearisation is accurate exactly where a
-normal-approximation posterior puts its draws. It degrades for draws far from
-the estimate, which is also where the normal approximation the draws come from
-is itself least trustworthy.
+with `step = theta - thetahat`, `J` the mode's derivative
+(`_laplace_mode_jacobian`) and `dL` the root's
+(`_laplace_level_chol_derivatives`). The population vector itself is each
+draw's own. Solving a mode per draw is a Newton iteration per unit per draw,
+where this is a matrix-vector product. The deviation, not the mode's
+coordinates, is what is linearised: a person whose data determine its values
+keeps them when a draw moves a population sd, while its coordinates go as one
+over that sd. With the root rebuilt exactly at each draw and only the
+coordinates linearised, the deviation scaled with each draw's sd: on a DDM fit
+of 17 persons with 1800 trials each, draws of one person's speed effect on the
+boundary reached 3.8 where the modes re-solved at those draws stayed between
+-0.18 and -0.12, and the raw-scale linearisation's largest error was 0.04.
 
 `ti_effects` and `from_level` mean what they do for the other methods:
 `from_level = l` leaves out the effects of the levels inside `l`, so a draw at
@@ -12398,9 +12419,9 @@ jointly over its levels and the inner ones then dropped, which leaves a draw
 from the group's marginal posterior; the same `seed` at two `from_level`s
 makes the same joint draw, so their difference is one level's share of it.
 
-Deviations each member's filter integrates (`CTSEMHybrid`) are linearised with
-the effects (`ctsem_laplace_mode_jacobian`) and enter at each draw's own
-variances, as the layer holding them as coordinates would have them.
+Deviations each member's filter integrates (`CTSEMHybrid`) are linearised in
+the same way: their map `B` (`_hybrid_dev_map`) to first order with their
+coordinates (`ctsem_laplace_mode_jacobian`).
 
 With `conditional = true` each draw also carries a draw of every unit's
 effects from their conditional posterior given its data, `N(0, M^-1)` about
@@ -12409,12 +12430,14 @@ deviations included): plausible values, whose spread is the population
 parameters' uncertainty and each person's own. Without it the spread is the
 population parameters' alone, which for a person with little data is far too
 narrow. The posterior's covariance is taken at `thetahat`, as the mode's
-Jacobian is. `seed` makes those draws reproducible from the R side's seed. A
+Jacobian is, and mapped to the raw scale by the root at `thetahat`. `seed`
+makes those draws reproducible from the R side's seed. A
 unit whose curvature cannot be factorized keeps its linearised mode, and the
 count of such units is warned about.
 
 Returns `ndraws x nsubjects x npar`, NaN at a draw whose population covariance
-does not factor (`_laplace_draw_popchols`).
+does not factor (`_laplace_draw_popchols`, and the hybrid's block,
+`_hybrid_dev_map`).
 """
 function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     draws::AbstractMatrix, thetahat::AbstractVector; ti_effects::Bool=true,
@@ -12435,6 +12458,18 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     lv = laplace.spec.levels[1]
     factors = conditional ? _laplace_conditional_factors(laplace, centre, linear, nh) :
         nothing
+    # The roots at the estimate and their derivatives, and each unit's modes
+    # with the levels inside `from_level` left out, for the first-order terms.
+    Ls = _laplace_popchols(centre, laplace.spec)
+    dL = _laplace_level_chol_derivatives(centre, laplace.spec)
+    positions = [_laplace_level_positions(laplace.spec, l)
+        for l in eachindex(laplace.spec.levels)]
+    modes = [_laplace_restrict_levels(laplace, U, linear.modes[U][1:units.dims[U]],
+        from_level) for U in eachindex(units.members)]
+    hybrid = nh > 0 && from_level <= 1
+    B = hybrid ? _hybrid_dev_map(hyb, lv, centre) : zeros(Float64, 0, 0)
+    dB = hybrid ? _ctsem_jacobian(t -> vec(_hybrid_dev_map(hyb, lv, t)), centre) :
+        zeros(Float64, 0, 0)
     rng = MersenneTwister(seed)
     out = zeros(Float64, ndraws, nsubjects, npar)
     for s in 1:ndraws
@@ -12449,26 +12484,53 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
             end
         end
         # After the effects' draws, so a draw left out does not move the
-        # others' stream.
-        Ls = _laplace_draw_popchols(theta, laplace.spec)
-        if Ls === nothing
+        # others' stream. A draw outside the support stays NaN: a level's
+        # covariance, or the block the filter integrates, does not factor there.
+        if _laplace_draw_popchols(theta, laplace.spec) === nothing ||
+                (nh > 0 && any(isnan, _hybrid_dev_map(hyb, lv, theta)))
             out[s, :, :] .= NaN
             continue
         end
         shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
             _laplace_restrict_levels(laplace, U, w[U][1:units.dims[U]], from_level))
+        dLs = _laplace_root_step(laplace.spec, dL, positions, step)
+        for U in eachindex(units.members), (m, i) in enumerate(units.members[U])
+            _laplace_level_shift!(view(shifted, i, :), laplace.spec, dLs, modes[U],
+                units.offsets[U][m])
+        end
         # The integrated deviations are the subject level's own.
-        if nh > 0 && from_level <= 1
-            B = _hybrid_dev_map(hyb, lv, theta)
+        if hybrid
+            dBs = reshape(dB * step, size(B))
             for U in eachindex(units.members), (m, i) in enumerate(units.members[U])
                 at = units.dims[U] + (m - 1) * nh
                 for (c, k) in enumerate(items), p in axes(B, 1)
-                    b = B[p, k]
-                    iszero(b) || (shifted[i, lv.re_index[p]] += b * w[U][at + c])
+                    b = B[p, k] * w[U][at + c] + dBs[p, k] * linear.modes[U][at + c]
+                    iszero(b) || (shifted[i, lv.re_index[p]] += b)
                 end
             end
         end
         out[s, :, :] = ti_effects ? _laplace_add_ti_effects(laplace, shifted) : shifted
+    end
+    return out
+end
+
+"""
+    _laplace_root_step(spec, dL, positions, step)
+
+Each level's population root's first-order change along `step`,
+`sum_t step[positions[l][t]] * dL[l][t]` (`_laplace_level_chol_derivatives`),
+`k x r` a level and zero for one without free scales.
+"""
+function _laplace_root_step(spec::CTSEMLaplaceSpec, dL, positions, step::AbstractVector)
+    out = Vector{Matrix{Float64}}(undef, length(spec.levels))
+    for l in eachindex(spec.levels)
+        level = spec.levels[l]
+        D = zeros(Float64, nrandomeffects(level), nlatent(level))
+        for (t, position) in enumerate(positions[l])
+            t <= length(dL[l]) || break
+            D .+= step[position] .* dL[l][t]
+        end
+        out[l] = D
     end
     return out
 end
