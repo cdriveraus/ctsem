@@ -2285,7 +2285,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   dynamic <- !is.na(p$param) & grepl("[", p$param, fixed = TRUE)
   predict_matrices <- c("PARS", "DRIFT", "CINT", "DIFFUSION", "JAx")
   update_matrices <- c("LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "Jy", "RESPONSE",
-    "WIENER", "THRESHOLDS", "ASYMPTOTES")
+    "WIENER", "THRESHOLDS", "ASYMPTOTES", "MIXTURE")
   td_matrices <- c("TDPREDEFFECT", "Jtd")
   # A cell written as an expression is evaluated per row only where it reads a
   # latent state or a time dependent predictor, directly or through the cells
@@ -3330,7 +3330,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 
   nm <- length(model$manifestNames)
   binary <- which(model$manifesttype %in% 1L)
-  rowlocal <- c("LAMBDA", "MANIFESTMEANS", "Jy", "THRESHOLDS", "RESPONSE", "WIENER")
+  rowlocal <- c("LAMBDA", "MANIFESTMEANS", "Jy", "THRESHOLDS", "RESPONSE", "WIENER",
+    "MIXTURE")
   # The states a dynamics cell moves, NULL for a cell that is not one.
   moves <- function(at) {
     if (at$matrix %in% c("DRIFT", "CINT", "JAx", "TDPREDEFFECT", "Jtd", "T0MEANS")) {
@@ -4978,6 +4979,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # Wiener cells read, and a Wiener item's variability and contaminants
     # (`.ctJuliaMeasurementRule()`); NULL where there is nothing to integrate.
     measurement = .ctJuliaMeasurementRule(model, parameter_table),
+    # Mixture components of the manifest variables (R/ctMixture.R); NULL for
+    # none.
+    mixture = .ctMixtureSpec(model),
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5336,6 +5340,17 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     }
     if (any(spec$measurement$hidden))
       arguments$wiener_hidden <- V(as.logical(spec$measurement$hidden))
+  }
+  if (!is.null(spec$mixture)) {
+    arguments$mixture_item <- V(spec$mixture$item)
+    arguments$mixture_body <- V(spec$mixture$body)
+    arguments$mixture_value <- V(spec$mixture$value)
+    arguments$mixture_share <- V(spec$mixture$share)
+    arguments$mixture_cell <- V(spec$mixture$cell)
+    # Sent only where a component replaces a cell: an empty vector does not
+    # cross the bridge.
+    if (length(spec$mixture$replace))
+      arguments$mixture_replace <- V(spec$mixture$replace)
   }
   if (any(spec$asymptoterow > 0)) {
     arguments$asymptoterow <- V(as.integer(spec$asymptoterow))
@@ -6210,7 +6225,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctJuliaMeasurementRule <- function(model, table) {
   hidden <- .ctWienerHidden(model$pars, model$manifesttype)
   cells <- as.character(table$matrix) %in% c("MANIFESTVAR", "THRESHOLDS",
-    "ASYMPTOTES", "WIENER") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
+    "ASYMPTOTES", "WIENER", "MIXTURE") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
   reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
   if (!reads && !any(hidden)) return(NULL)
   w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% c(4, 5, 8) &

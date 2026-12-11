@@ -402,7 +402,8 @@ function _ctsem_mixture_states(sp::EKFParameters, update_indices::AbstractVector
     probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
     map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
     parsp = CTSEMPars(copy(probe), sp.parameter_axis)
-    names = Symbol[nm for nm in (:MANIFESTVAR, :THRESHOLDS, :ASYMPTOTES, :WIENER)
+    names = Symbol[nm for nm in (:MANIFESTVAR, :THRESHOLDS, :ASYMPTOTES, :WIENER,
+            :MIXTURE)
         if hasproperty(parsp, nm)]
     isempty(names) && return none
     ntd = hasproperty(parsp, :TDPREDEFFECT) ? size(parsp.TDPREDEFFECT, 2) : 0

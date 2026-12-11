@@ -685,6 +685,9 @@ scalar quadrature the filter uses, over the dispersion alone.
 """
 @inline function _ctsem_state_loglikelihood(eta::T, y::Real, thresholds,
     kind::Int) where {T}
+    # With mixture components, each one's own at its weight.
+    kind >= CTSEM_OBS_MIXED && return _mixture_loglikelihood(
+        _ctsem_state_loglikelihood, eta, y, thresholds, kind)
     if kind == CTSEM_OBS_COUNT
         σc = _count_dispersion(thresholds, T)
         if σc > zero(σc)
@@ -712,6 +715,8 @@ state -- see `_ctsem_state_loglikelihood`, which scores what this draws.
 """
 function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
     col::Int, thresholds, kind::Int) where {T}
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_draw_categorical(gen, eta, row, col, thresholds, kind)
     z = T(gen.base[row, col])
     u = _ctsem_normal_cdf(z)
     if kind == CTSEM_OBS_COUNT
@@ -832,6 +837,7 @@ function _ctsem_state_row!(ws, pars, data::AbstractMatrix, col::Int,
             continue
         end
         thresholds = _ordinal_thresholds!(ws, pars, i)
+        kind = _item_kind(ws.sp, i)
         y = gen === nothing ? data[i, col] :
             _ctsem_draw_categorical(gen, pred[i], i, row, thresholds, kind)
         gen === nothing || (gen.out[i, row] = y)

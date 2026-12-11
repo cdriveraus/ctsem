@@ -1040,7 +1040,7 @@ curvature was a dual of duals of duals, and a type no workload model compiled.
 On the affect pilot that compile was 86 s of every session's first
 evaluation (`review/PRECOMPILE-curvature-width-2026-10-26.md`).
 """
-function _censored_partials!(J::Matrix{T}, a::T, s::T, y::Real,
+function _censored_partials!(J::AbstractMatrix{T}, a::T, s::T, y::Real,
     thresholds) where {T}
     n = length(thresholds)
     lower, upper, sd = _censor_limits(thresholds, T)
@@ -1428,6 +1428,7 @@ stops being representable. The product form has neither problem -- see
 """
 @inline function _category_loglikelihood(η::T, y::Real, thresholds,
     kind::Int) where {T}
+    kind >= CTSEM_OBS_MIXED && return _mixture_loglikelihood(η, y, thresholds, kind)
     kind == CTSEM_OBS_WIENER && return _wiener_loglikelihood(η, y, thresholds)
     if kind == CTSEM_OBS_COUNT
         # `y η - λ - log y!`. The clamp matches `_category_score`: the two have
@@ -1613,6 +1614,10 @@ re-centring turns that into `∫h(η)dη ≈ √2σ̂ Σ wᵢ exp(tᵢ²) h(η̂
 """
 @inline function _binary_moments(ηbar::T, s::T, y::Real, nodes, weights,
     thresholds, kind::Int) where {T}
+    # A row with mixture components (component_mixture.jl), before the floor:
+    # its components take their own dispersion and floor.
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_moments(ηbar, s, y, nodes, weights, thresholds, kind)
     s2 = s * s
     # A degenerate prior in this direction: `η` is known exactly, so the
     # observation contributes its likelihood at that point and moves nothing.
@@ -1738,7 +1743,7 @@ rule, which no precompile workload model reaches -- 400 s of compile against
 6 s for the same model without an asymptote (dev3,
 `scripts/precompile-build/asym_first_fit.R`).
 """
-@inline function _asymptote_partials!(J::Matrix{T}, a::T, s::T, y::Real, nodes,
+@inline function _asymptote_partials!(J::AbstractMatrix{T}, a::T, s::T, y::Real, nodes,
     weights, thresholds) where {T}
     s2 = s * s
     c, d = _binary_asymptotes(thresholds, T)
@@ -2466,6 +2471,15 @@ would cost every model a ForwardDiff gradient per cell to support. A running
 sum here costs a handful of additions on a vector of length `K-1`.
 """
 @inline function _ordinal_thresholds!(ws, pars, row::Int)
+    τ = _base_thresholds!(ws, pars, row)
+    _item_mixed(ws.sp, row) || return τ
+    # With mixture components, theirs after its own (component_mixture.jl).
+    return _mixture_extras!(ws, pars, row, length(τ))
+end
+
+"""Manifest `row`'s extras without its mixture components
+(`_ordinal_thresholds!`)."""
+@inline function _base_thresholds!(ws, pars, row::Int)
     types = ws.sp.manifesttype
     # A censored row carries its limits and its own standard deviation in the
     # same slot. The standard deviation is `MANIFESTVAR`'s diagonal entry,
@@ -2726,8 +2740,10 @@ written into `J`, and a fourth return, `false` when this observation is not one
 the rule's analytic partials cover and `_binary_moment_dual!` has to take it.
 At the variance floor, `_category_floor_partials!`.
 """
-@inline function _binary_moment_partials!(J::Matrix{T}, a::T, b::T, y::Real,
+@inline function _binary_moment_partials!(J::AbstractMatrix{T}, a::T, b::T, y::Real,
     nodes, weights, thresholds, kind::Int) where {T}
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_partials!(J, a, b, y, nodes, weights, thresholds, kind)
     s = sqrt(b)
     promote_type(T, eltype(thresholds)) === T || return (T(-Inf), zero(T), zero(T), false)
     s * s > T(_CTSEM_MIN_VARIANCE[]) ||
@@ -2752,8 +2768,23 @@ own, and a censored item's are its moments' (`_censored_partials!`) at no
 prior variance, where its likelihood is this one. Generic in `T`, so the
 hand-coded sweeps take its tangents at their own types, as from the rule's.
 """
-function _category_floor_partials!(J::Matrix{T}, a::T, y::Real, thresholds,
+function _category_floor_partials!(J::AbstractMatrix{T}, a::T, y::Real, thresholds,
     kind::Int) where {T}
+    if kind >= CTSEM_OBS_MIXED
+        # The mixture at no predicted variance: a component with a dispersion
+        # is still integrated over it, and the first row holds the partials.
+        nodes, weights = _binary_rule()
+        logZ, _, _, handled = _mixture_partials!(J, a, zero(T), y, nodes, weights,
+            thresholds, kind)
+        handled || error("a row with mixture components at the variance floor ",
+            "needs a component's rule in forward mode, which is not built")
+        @inbounds for cc in axes(J, 2)
+            J[2, cc] = zero(T)
+            J[3, cc] = zero(T)
+        end
+        @inbounds J[1, 2] = zero(T)
+        return (logZ, zero(T), zero(T), true)
+    end
     logZ = _category_loglikelihood(a, y, thresholds, kind)
     isfinite(logZ) || return (logZ, zero(T), zero(T), true)
     if kind == CTSEM_OBS_CENSORED || kind == CTSEM_OBS_WIENER
@@ -2873,6 +2904,7 @@ ordinal row's two bounding thresholds, both asymptotes, a censored row's
 standard deviation (its limits are constants), and none for a count.
 """
 @inline function _extras_read(y::Real, thresholds, kind::Int)
+    kind >= CTSEM_OBS_MIXED && return _mixture_extras_read(thresholds)
     n = length(thresholds)
     kind == CTSEM_OBS_COUNT && return 1:0
     kind == CTSEM_OBS_CENSORED && return n >= 5 ? (3:5) : n >= 3 ? (3:3) : (1:0)
