@@ -1211,13 +1211,19 @@ test_that("leave-one-out and linearised draws through the hybrid are the layer's
     module$ctsem_unit_terms(o, ctsem:::.ctJuliaPut(at))))
   expect_equal(as.numeric(terms$hybrid$unit_loglik),
     as.numeric(terms$layer$unit_loglik), tolerance = 1e-8)
-  # Subject parameters at parameter draws, each subject's modes linearised
-  # around the estimate: the deviations' modes move with the parameters,
+  # Subject parameters at parameter draws. Linearised around the estimate
+  # (`tolerance = Inf`), the deviations' modes move with the parameters,
   # directly and through the shared effect's, as the layer's coordinates do.
-  linear <- lapply(objectives, function(o) as.numeric(ctsem:::.ctBackendJuliaValue(
+  # Checked at a small tolerance, both are the modes at each draw; at the
+  # default each is within 0.1 posterior sd of them, and the two differ by up
+  # to 0.03.
+  values <- function(o, tol) as.numeric(ctsem:::.ctBackendJuliaValue(
     module$ctsem_laplace_subject_values(o, ctsem:::.ctJuliaPut(t(at)),
-      ctsem:::.ctJuliaNumericVector(x)))))
-  expect_equal(linear$hybrid, linear$layer, tolerance = 1e-6)
+      ctsem:::.ctJuliaNumericVector(x), tolerance = tol)))
+  for (tol in c(Inf, 1e-8)) {
+    v <- lapply(objectives, values, tol = tol)
+    expect_equal(v$hybrid, v$layer, tolerance = 1e-6, info = format(tol))
+  }
 })
 
 test_that("reporting through the hybrid is the layer's: population, subjects, modes, Kalman", {

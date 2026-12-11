@@ -227,23 +227,34 @@ the change at step 0.02 against twice the change at 0.01), the change at 0.02
 (`change`), and their largest error against the values at modes re-solved at
 steps 0.02 and 0.01 (`errors`). The modes are solved at `theta` again after.
 """
-function _draws_values_check(laplace, theta; from_level::Integer=1)
+function _draws_values_check(laplace, theta; from_level::Integer=1,
+    tolerance::Real=Inf, steps=(0.2, 0.1, 0.05), sds::Bool=false)
     S = ContinuousTimeSEM
     S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
     direction = normalize(collect(1.0:length(theta)))
     at(s) = S.ctsem_laplace_subject_values(laplace,
         reshape(theta .+ s .* direction, 1, :), theta; ti_effects=false,
-        from_level=from_level)[1, :, :]
+        from_level=from_level, tolerance=tolerance)[1, :, :]
     centre = at(0.0)
     one = at(0.01)
     two = at(0.02)
+    change = maximum(abs, at(0.1) .- centre)
+    cols = laplace.spec.levels[1].re_index
     errors = Float64[]
-    for (s, drawn) in ((0.02, two), (0.01, one))
+    ratios = Float64[]
+    for s in steps
+        drawn = at(s)
         exact = S.ctsem_laplace_subject_values(laplace, theta .+ s .* direction;
             ti_effects=false, from_level=from_level)
         push!(errors, maximum(abs, drawn .- exact))
+        # Each value's error as a share of its conditional posterior sd at the
+        # draw, for a single level.
+        if sds
+            sd = S.ctsem_laplace_modes(laplace, theta .+ s .* direction).raw_sd
+            push!(ratios, maximum(abs.(drawn[:, cols] .- exact[:, cols]) ./ sd))
+        end
     end
     S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
     return (gap=maximum(abs, (two .- centre) .- 2 .* (one .- centre)),
-        change=maximum(abs, two .- centre), errors=errors)
+        change=change, errors=errors, ratios=ratios)
 end

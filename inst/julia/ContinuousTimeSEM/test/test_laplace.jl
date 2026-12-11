@@ -1166,23 +1166,43 @@ end
     @test errors[2] < errors[1] / 3
 end
 
-@testset "subject values at draws are linear in the draw and first-order right" begin
-    # A draw's subject values linearise each subject's deviation on the raw
-    # scale, the population root to first order with the mode, so they are
-    # linear in the draw: twice the step, twice the change. Rebuilding the
-    # root exactly at the draw instead scaled the deviation with the drawn
-    # population sd. And the expansion is the derivative of the values at
-    # re-solved modes: halving the step quarters the error.
+@testset "subject values at draws: linearised, then checked at the draw" begin
+    # Unchecked (`tolerance = Inf`), a draw's subject values linearise each
+    # subject's deviation on the raw scale, the population root to first
+    # order with the mode, so they are linear in the draw: twice the step,
+    # twice the change. Rebuilding the root exactly at the draw beside
+    # linearised coordinates scaled the deviation with the drawn population
+    # sd. Against the modes re-solved at the draw the error is second order:
+    # 3-5% of the change at a step of 0.1, falling 16-fold over two halvings.
+    # Checked at a small tolerance, the values are the re-solved modes'. Each
+    # unit's check is a gradient at the draw, on its curvature at the estimate
+    # taken there (`_laplace_draw_curvature`), and steps on that curvature move
+    # a unit not within the tolerance.
     for (label, fresh, from_level) in (("one level", _fresh_linear, 1),
             ("two levels", _fresh_twolevel, 1), ("two levels, outer", _fresh_twolevel, 2),
             ("three levels", _fresh_threelevel, 1))
         laplace, values = fresh()
-        r = _draws_values_check(laplace, collect(Float64, values); from_level=from_level)
-        @test r.change > 1e-4
+        theta = collect(Float64, values)
+        r = _draws_values_check(laplace, theta; from_level=from_level)
+        @test r.change > 1e-3
         @test r.gap < 1e-10 * max(1.0, r.change)
-        @test r.errors[1] < 1e-3
-        @test r.errors[2] < r.errors[1] / 3
+        @test r.errors[2] < 0.15 * r.change
+        @test r.errors[3] < r.errors[1] / 10
+        # Within the tolerance times a conditional sd, which is under 1 here.
+        e = _draws_values_check(laplace, theta; from_level=from_level, tolerance=1e-6,
+            steps=(1.0, 0.5, 0.2))
+        @test maximum(e.errors) < 1e-5
     end
+    # The default tolerance holds each value within about a tenth of its
+    # conditional posterior sd at the draw (0.11 at a step of 1), where the
+    # linearisation alone was off by 0.6 of one.
+    laplace, values = _fresh_linear()
+    theta = collect(Float64, values)
+    r = _draws_values_check(laplace, theta; steps=(1.0, 0.5, 0.2), sds=true)
+    d = _draws_values_check(laplace, theta; tolerance=0.1, steps=(1.0, 0.5, 0.2),
+        sds=true)
+    @test r.ratios[1] > 0.5
+    @test maximum(d.ratios) < 0.2
 end
 
 @testset "the block factorization equals the dense one" begin
