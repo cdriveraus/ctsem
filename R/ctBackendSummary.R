@@ -638,8 +638,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # subjects those of `spec` (all of the fit's, or the ones `.ctBackendKalmanSpec`
 # kept). Plausible values, as `ctSubjectPars(uncertainty = 'total')` gives:
 # the effects drawn with the parameters where a sampled fit saved them, and
-# otherwise each draw's linearised mode plus a draw from the subject's
-# conditional posterior (`ctsem_laplace_subject_values(conditional = TRUE)`).
+# otherwise each subject's values linearised about the estimate plus a draw
+# from its conditional posterior
+# (`ctsem_laplace_subject_values(conditional = TRUE)`).
 # NULL for one draw, or a fit whose effects are filter states.
 .ctBackendPlausibleValues <- function(fit, spec, samples, rows = NULL) {
   fitspec <- .ctBackendSpec(fit)
@@ -1919,8 +1920,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   }
 
   # Draws. With sampled effects, each draw is its own parameters and effects.
-  # Otherwise the population factors are rebuilt exactly at every draw and only
-  # the random-effect mode is linearised around the estimate, which is what
+  # Otherwise each subject's deviation is linearised around the estimate on the
+  # raw scale, the population factor with the random-effect mode, which is what
   # makes this a matrix-vector product per draw rather than a Newton solve. See
   # `ctsem_laplace_subject_values`: it is an approximation, and it is documented
   # as one wherever it surfaces.

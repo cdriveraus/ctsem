@@ -218,3 +218,32 @@ function _unit_gaussian_reference(laplace, U, values)
     P = Matrix(I / 2 - A)
     return c + dot(b, P \ b) / 4 - logdet(2 .* P) / 2
 end
+
+"""
+The subject values a draw of the parameters gives (`ctsem_laplace_subject_values`
+over draws, without conditional draws) along one direction from `theta`, where
+the modes are solved first: how far they are from linear in the step (`gap`:
+the change at step 0.02 against twice the change at 0.01), the change at 0.02
+(`change`), and their largest error against the values at modes re-solved at
+steps 0.02 and 0.01 (`errors`). The modes are solved at `theta` again after.
+"""
+function _draws_values_check(laplace, theta; from_level::Integer=1)
+    S = ContinuousTimeSEM
+    S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
+    direction = normalize(collect(1.0:length(theta)))
+    at(s) = S.ctsem_laplace_subject_values(laplace,
+        reshape(theta .+ s .* direction, 1, :), theta; ti_effects=false,
+        from_level=from_level)[1, :, :]
+    centre = at(0.0)
+    one = at(0.01)
+    two = at(0.02)
+    errors = Float64[]
+    for (s, drawn) in ((0.02, two), (0.01, one))
+        exact = S.ctsem_laplace_subject_values(laplace, theta .+ s .* direction;
+            ti_effects=false, from_level=from_level)
+        push!(errors, maximum(abs, drawn .- exact))
+    end
+    S.ctsem_laplace_subject_values(laplace, theta; ti_effects=false)
+    return (gap=maximum(abs, (two .- centre) .- 2 .* (one .- centre)),
+        change=maximum(abs, two .- centre), errors=errors)
+end
