@@ -888,9 +888,18 @@
       paste(ctm$manifestNames[ctm$manifesttype %in% 5], collapse=', '), '.',
       call.=FALSE)
   }
+  # Stan has no mixture components: a binary variable's would be dropped and
+  # the variable fitted as specified.
+  if(!is.null(.ctMixtureComponents(ctm)) && !identical(backend, 'julia')){
+    stop('manifestMixture needs backend="julia": the stan model has no ',
+      'mixture components. Variable(s): ',
+      paste(ctm$manifestNames[.ctMixtureManifests(ctm)], collapse=', '), '.',
+      call.=FALSE)
+  }
   .ctCheckAsymptotePars(ctm$pars, ctm$manifesttype)
   .ctCheckResponsePars(ctm$pars, ctm$manifesttype)
   .ctCheckWienerPars(ctm$pars, ctm$manifesttype)
+  .ctCheckMixturePars(ctm)
 
   if(any(ctm$manifesttype > 0)){ #if any non continuous variables, (with free parameters)...
     # Binary and ordinal only. For those two a normal term on the linear

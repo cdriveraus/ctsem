@@ -643,7 +643,7 @@ Through the kernel's `z`, `q` and `h`, with `V = q + b` and `dev = z - ebar`:
 `d logZ = dh - (dev/V) dz + L dq`, `L = (dev^2 - V) / 2V^2`;
 `d m = (b/V) dz - (dev b / V^2) dq`; `d v = (b/V)^2 dq`.
 """
-function _wiener_partials!(J::Matrix{T}, ebar::T, s::T, y::Real, extras) where {T}
+function _wiener_partials!(J::AbstractMatrix{T}, ebar::T, s::T, y::Real, extras) where {T}
     _wiener_mixed(extras) && return _wiener_mixture!(J, ebar, s, y, extras)
     _, a, tau, w = _wiener_extras(extras)
     z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, tau, w)

@@ -103,13 +103,15 @@ end
     if Threads.nthreads() > 1
         held = ContinuousTimeSEM._CTSEM_MAX_CHUNKS[]
         try
+            # Frozen draws on a three-level tree: a unit of one block, or of
+            # one root over leaves, is placed whatever its rule.
             for (label, fresh, drawn) in (("lattice", _fresh_placed_wide, false),
                                           ("lattice root", _fresh_placed_wide_nested, false),
-                                          ("frozen draws", _fresh_nonlinear, true))
+                                          ("frozen draws", _fresh_threelevel, true))
                 laplace, values = fresh()
                 theta = collect(Float64, values)
                 P = drawn ? ctsem_laplace_placed(ctsem_laplace_continuation(laplace,
-                    theta; tolerance=-1.0, draws_all=true, draws=256)) :
+                    theta; tolerance=-1.0, draws_all=true, draws=32, draws_max=32)) :
                     _placed_from(laplace, theta)
                 drawn && @test (label, !isempty(P.frozen)) == (label, true)
                 at = theta .+ [0.03 * (-1)^j for j in eachindex(theta)]
@@ -163,7 +165,7 @@ end
     @test P.sets[U][1].count > start
     @test P.cont.unit_rules[U].points == P.sets[U][1].count
     @test P.se[U] < before
-    @test P.se[U] <= P.cont.draws_se || P.sets[U][1].count == C._LATTICE_MAX
+    @test P.se[U] <= P.cont.draws_se || P.sets[U][1].count == C._PLACED_LATTICE_MAX
     # The error at the last evaluation: each lattice unit's spread there, or
     # its count step where that is larger, the spreads in quadrature and the
     # count steps summed with the systematic errors.
@@ -244,6 +246,20 @@ end
         @test Q.sets[V][1].count == (c.family === :product ? c.nodes : c.points)
     end
     @test C._placed_choose!(Q, theta, zeros(1, 1)) == 0
+    # A lattice unit the refine left unsettled is not tried by the choice, and
+    # the run's start doubles its points to the placed most; the others take
+    # their choice.
+    Q4 = _placed_from(laplace, theta)
+    V4 = first(Q4.placed)
+    Q4.cont.unit_rules[V4] = C.CTSEMRuleChoice(:lattice, 5, C._LATTICE_MAX)
+    Q4.sets[V4] = C._rule_sets(Q4.cont.laplace, V4, Q4.cont.unit_rules[V4])
+    Q4.cont.centre_error[V4] = 2 * Q4.cont.draws_se
+    @test C._placed_rules!(Q4, theta, H, Inf, (;)).raised == length(Q4.placed)
+    @test Q4.cont.unit_rules[V4] == C.CTSEMRuleChoice(:lattice, 5, C._PLACED_LATTICE_MAX)
+    @test Q4.sets[V4][1].count == C._PLACED_LATTICE_MAX
+    @test isfinite(Q4.cont.centre_error[V4]) && isfinite(Q4.se[V4])
+    @test all(V -> V == V4 ||
+        Q4.cont.unit_rules[V] == C.CTSEMRuleChoice(:lattice, 5, C._LATTICE_START), Q4.placed)
     # The slope check at the climb's start reads the gradients the choice
     # formed on each unit's rule and the rule that measured it, and reaches
     # what it would evaluating them again.
@@ -354,6 +370,55 @@ end
 const _PLACED_SIGN_OBJECTIVE = _build_placed_sign_objective()
 _fresh_placed_sign() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE, [1], [2], Int[],
     [1.0])
+
+@testset "the refine's search adds a maximum the unit's search missed" begin
+    # The loading whose sign the data cannot fix (the fixture above):
+    # each unit has a maximum either side, and away from a population mean of
+    # zero the unit's search from the origin reaches only the near one. Newton
+    # from a point in the far basin finds the other, which goes into the
+    # unit's known modes, and the unit's search reaches it from then on. See
+    # `_continuation_search!`.
+    C = ContinuousTimeSEM
+    laplace = _fresh_placed_sign()
+    theta = C._laplace_extend(laplace, [1.2, 0.3])
+    Ls = C._laplace_popchols(theta, laplace.spec)
+    aws = C._laplace_workspace!(laplace, Float64, length(theta))
+    U = 1
+    C._laplace_solve_unit_mode!(laplace, U, theta, Ls, aws)
+    near = copy(laplace.modes[U])
+    @test isempty(laplace.alt_modes[U]) && isempty(laplace.known[U])
+    # Every maximum Newton reaches from a grid of starts.
+    maxima = Vector{Float64}[]
+    for s in range(-12.0, 12.0; length=49)
+        r = C._laplace_newton_unit_mode(laplace, U, theta, Ls, aws, [s])
+        (r.converged && isfinite(r.value)) || continue
+        any(m -> abs(m[1] - r.u[1]) < 1e-4, maxima) || push!(maxima, collect(r.u))
+    end
+    far = maxima[findfirst(m -> abs(m[1] - near[1]) > 1e-2, maxima)]
+    @test C._continuation_search!(laplace, U, theta, Ls, aws, [near, far .+ 0.1]) == 1
+    @test length(laplace.known[U]) == 1 && abs(laplace.known[U][1][1] - far[1]) < 1e-6
+    # Found once, it is not added again.
+    @test C._continuation_search!(laplace, U, theta, Ls, aws, [far .- 0.1]) == 0
+    C._laplace_solve_unit_mode!(laplace, U, theta, Ls, aws)
+    reached = vcat([laplace.modes[U]], laplace.alt_modes[U])
+    @test any(m -> abs(m[1] - far[1]) < 1e-6, reached)
+    @test any(m -> abs(m[1] - near[1]) < 1e-6, reached)
+    # Under a fit's held modes a solve follows them and searches nothing, so
+    # the maximum the search finds joins them, until the hold ends.
+    laplace = _fresh_placed_sign()
+    @test ctsem_laplace_hold_modes!(laplace, [1.2, 0.3], [U], reshape(near, :, 1)) == 1
+    try
+        C._laplace_solve_unit_mode!(laplace, U, theta, Ls, aws)
+        @test abs(laplace.modes[U][1] - near[1]) < 1e-6 && isempty(laplace.alt_modes[U])
+        @test C._continuation_search!(laplace, U, theta, Ls, aws, [far .+ 0.1]) == 1
+        C._laplace_solve_unit_mode!(laplace, U, theta, Ls, aws)
+        @test abs(laplace.modes[U][1] - near[1]) < 1e-6
+        @test any(m -> abs(m[1] - far[1]) < 1e-6, laplace.alt_modes[U])
+    finally
+        ctsem_laplace_release_modes!(laplace)
+    end
+    @test isempty(laplace.anchors) || isempty(laplace.anchors[U])
+end
 
 @testset "a unit's maxima share its term by rank" begin
     C = ContinuousTimeSEM

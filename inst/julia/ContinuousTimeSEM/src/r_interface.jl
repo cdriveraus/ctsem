@@ -434,7 +434,9 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     stationary_closure=Int[], stationary_drivers=Int[], stationary_given_mean=Int[],
     stationary_given_cov=Int[], stationary_reevaluate::Bool=false, nfree::Integer=0,
     anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
-    wiener_hidden=Bool[])
+    wiener_hidden=Bool[], mixture_item=Int[], mixture_body=Int[],
+    mixture_value=Float64[], mixture_share=Int[], mixture_cell=Int[],
+    mixture_replace=Int[])
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -586,7 +588,60 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
             "response time item with variability, contaminants or delayed " *
             "decisions needs WIENER's nine columns; rebuild the model with ctModel()"))
     end
+    sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
+        mixture_value, mixture_share, mixture_cell, mixture_replace)
     return sp
+end
+
+"""
+Each manifest's mixture components (`CTSEMItemMixture`) from the flat columns R
+sends, one entry a component in the order written: its manifest, body, value,
+and the MIXTURE columns of its share and of its shift or parameter (0 for
+none); and `replace`, three numbers a replaced extra: the component (its place
+in those columns), the extra's position and the MIXTURE column of its value.
+Empty for a model without components.
+"""
+function _ctsem_item_mixtures(sp, item, body, value, share, cell, replace)
+    isempty(item) && return CTSEMItemMixture[]
+    nc = length(item)
+    (length(body) == nc && length(value) == nc && length(share) == nc &&
+        length(cell) == nc && length(replace) % 3 == 0) || throw(ArgumentError(
+        "the mixture components' columns do not have one entry a component"))
+    l = sp.parameter_axis
+    s = _layout_index(l, :MIXTURE)
+    s == 0 && throw(ArgumentError("mixture components need the MIXTURE matrix; " *
+        "rebuild the model with ctModel()"))
+    m = length(sp.manifesttype)
+    out = [CTSEMItemMixture() for _ in 1:m]
+    place = zeros(Int, nc)
+    for c in 1:nc
+        i = Int(item[c])
+        1 <= i <= m || throw(ArgumentError("mixture component $c names manifest $i of $m"))
+        sp.manifesttype[i] == 0 && throw(ArgumentError("mixture components are for " *
+            "manifest types 1 to 5; manifest $i is type 0"))
+        b = Int(body[c])
+        b in (1, 2, 3) || throw(ArgumentError("mixture component $c has body $b"))
+        (1 <= Int(share[c]) <= l.ncols[s] && 0 <= Int(cell[c]) <= l.ncols[s]) ||
+            throw(ArgumentError("mixture component $c reads a MIXTURE column the " *
+                "matrix does not have"))
+        mx = out[i]
+        push!(mx.body, b)
+        push!(mx.value, Float64(value[c]))
+        push!(mx.share, Int(share[c]))
+        push!(mx.cell, Int(cell[c]))
+        push!(mx.pos, Int[])
+        push!(mx.col, Int[])
+        place[c] = length(mx.body)
+    end
+    for q in 1:3:length(replace)
+        c, p, col = Int(replace[q]), Int(replace[q + 1]), Int(replace[q + 2])
+        (1 <= c <= nc && Int(body[c]) == 1 && p >= 1 && 1 <= col <= l.ncols[s]) ||
+            throw(ArgumentError("a replaced cell of the mixture components is out of range"))
+        mx = out[Int(item[c])]
+        push!(mx.pos[place[c]], p)
+        push!(mx.col[place[c]], col)
+    end
+    return out
 end
 
 """

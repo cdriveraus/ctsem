@@ -241,6 +241,9 @@ predictor is `N(ηbar, s2)`. `kind` is one of the kinds `_is_response_scale`
 admits.
 """
 @inline function _response_moments(ηbar::T, s2::T, kind::Int, thresholds) where {T}
+    # With mixture components, theirs at their weights (component_mixture.jl).
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_response_moments(ηbar, s2, kind, thresholds)
     s2 = max(s2, zero(T))
     # A Wiener item is reported as its choice: the probability of the upper
     # boundary.
@@ -407,9 +410,9 @@ function _kalman_store_response_rows!(trace::CTSEMKalmanTrace, kind::Int, row::I
             trace.ylin[kind, row, i] = ηbar
             trace.ylinvar[kind, row, i] = s2
             trace.yextras[kind, row, i] = Float64[_primal(v) for v in τ]
-            trace.ykind[i] = Int(types[i])
+            trace.ykind[i] = _item_kind(ws.sp, i)
         end
-        value, variance = _response_moments(promote(ηbar, s2)..., Int(types[i]),
+        value, variance = _response_moments(promote(ηbar, s2)..., _item_kind(ws.sp, i),
             τ)
         trace.y[kind, row, i] = value
         trace.ycov[kind, row, i, i] = variance
@@ -693,7 +696,7 @@ function _kalman_smooth_response_rows!(trace::CTSEMKalmanTrace, ws, row::Int, Jy
         _is_response_scale(types, i) || continue
         ηbar, s2 = _kalman_smooth_predictor(trace, row, i, Jyr, Δ, covsm)
         τ = _ordinal_thresholds!(ws, pars, i)
-        value, variance = _response_moments(promote(ηbar, s2)..., Int(types[i]),
+        value, variance = _response_moments(promote(ηbar, s2)..., _item_kind(ws.sp, i),
             τ)
         ysm[i] = value
         ycovsm[i, i] = variance

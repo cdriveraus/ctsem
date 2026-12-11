@@ -1431,6 +1431,9 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   if(any(ctstanmodel$manifesttype %in% 5)) {
     ctstanmodel <- .ctWienerFillMaxrt(ctstanmodel, datalong)
     .ctWienerCheckMaxrt(ctstanmodel)
+    # And a uniform mixture component's (R/ctMixture.R).
+    ctstanmodel <- .ctMixtureFillMaxrt(ctstanmodel, datalong)
+    .ctMixtureCheckMaxrt(ctstanmodel)
   }
   setup <- .ctFitModelSetup(ctstanmodel, backend = backend,
     intoverpop = intoverpop, intoverstates = intoverstates, optimize = optimize,
