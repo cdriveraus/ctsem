@@ -19,16 +19,34 @@ export ctsem_coreset_terms, ctsem_coreset_terms_gradient, ctsem_coreset_batch,
     ctsem_coreset_batch_gradient, ctsem_set_coreset_draw_parallel!
 
 """
-Whether a coreset's draws are evaluated several at once (`_laplace_coreset_each`),
-and a variational objective's full batches (`_vf_each_draw`). On; off
-evaluates them one after another, each over its units in parallel,
-which gives the same numbers and is there to time against and to check that it
-does. `ctsem_set_coreset_draw_parallel!` sets it.
+Whether a batch's draws are evaluated several at once, on a Laplace or
+variational objective (`_ctsem_batch_mode`): a coreset's
+(`_laplace_coreset_each`) and the full density's (`ctsem_evaluate_batch`,
+`ctsem_evaluate_batch_gradient`). On; off evaluates them one after another,
+each over its units in parallel, which gives the same numbers and is there to
+time against and to check that it does. `ctsem_set_coreset_draw_parallel!`
+sets it.
 """
 const _LAPLACE_CORESET_DRAWS = Ref(true)
 
-"""Set whether a coreset's draws are evaluated several at once."""
+"""Set whether a batch's draws are evaluated several at once."""
 ctsem_set_coreset_draw_parallel!(on::Bool) = (_LAPLACE_CORESET_DRAWS[] = on)
+
+"""
+    _ctsem_batch_mode(objective, n)
+
+How a batch of `n` draws is evaluated (`_each_point!`'s mode): on a Laplace
+objective, several at once on the pool where there are several and the pool
+has more than one worker (`_points_mode`), each on its own copy; one after
+another otherwise, and on any other objective. One draw at a time, a draw's
+last few units ran alone while the rest of the pool waited. On the
+dance-of-leadership Laplace fit with its modes held, as the interval check
+evaluates it (dev1, 14 threads), eight draws took 101 s one at a time and 93
+to 94 s several at once; the variational fit gains more (variational_readers.jl).
+"""
+_ctsem_batch_mode(objective, n::Integer) = :serial
+_ctsem_batch_mode(laplace::CTSEMLaplaceObjective, n::Integer) =
+    (n > 1 && _LAPLACE_CORESET_DRAWS[]) ? _points_mode(laplace, true) : :serial
 
 _coreset_units(laplace::CTSEMLaplaceObjective) = length(laplace.units.members)
 
@@ -249,63 +267,67 @@ end
 """
     _laplace_coreset_each(laplace, values, coreset, gradient)
 
-The coreset evaluated at every column of `values`, several draws at once: the
-pool works through the draws, each on its own copy of the objective's per-unit
-state (`_laplace_draw_copy`), and a draw's units take whatever slots the draws
-leave free. Over a coreset's units alone most of the pool sat idle whenever it
-had more workers than the coreset has units. One result per column, `nothing`
-where the draw cannot be used (`_laplace_coreset_try`).
+The coreset evaluated at every column of `values`, several draws at once
+(`_ctsem_batch_mode`, `_each_point!`): each worker on its own copy of the
+coreset's units' state (`_laplace_draw_copy`), and a draw's units take
+whatever slots the draws leave free. Over a coreset's units alone most of the
+pool sat idle whenever it had more workers than the coreset has units. One
+result per column, `nothing` where the draw cannot be used
+(`_laplace_coreset_try`).
 """
 function _laplace_coreset_each(laplace::CTSEMLaplaceObjective, values::AbstractMatrix,
     coreset::CTSEMCoreset, gradient::Bool)
     ncol = size(values, 2)
     results = Vector{Any}(nothing, ncol)
-    if !_LAPLACE_CORESET_DRAWS[] || ncol == 1
-        for j in 1:ncol
-            results[j] = _laplace_coreset_try(laplace, Vector{Float64}(view(values, :, j)),
-                gradient, coreset)
-        end
-        return results
-    end
-    _laplace_ensure_pool!(laplace)
-    _laplace_parallel(laplace, 1:ncol) do j
-        results[j] = _laplace_coreset_try(_laplace_draw_copy(laplace, coreset),
-            Vector{Float64}(view(values, :, j)), gradient, coreset)
-        return true
+    _each_point!(laplace, ncol, _ctsem_batch_mode(laplace, ncol);
+            coreset=coreset) do j, L, _
+        results[j] = _laplace_coreset_try(L, Vector{Float64}(view(values, :, j)),
+            gradient, coreset)
     end
     return results
 end
 
 """
-    _laplace_draw_copy(laplace, coreset)
+    _laplace_draw_copy(laplace, units)
 
-`laplace` for one draw evaluated while others are: fresh modes for the
-coreset's units and its own per-unit flags, the rest shared. An evaluation
-writes each unit's mode and flags on the objective, so draws evaluated at once
-on one objective would overwrite each other's; the subjects and the
-specification are only read, and the workspaces are per slot, which the pool
-gives one task at a time. Modes are rebound per unit
-(`_laplace_solve_unit_mode!`), never written in place, so a shallow copy of the
-others is enough: every field is the original's unless replaced here, so a
-field added to the objective is shared by a draw's copy without an edit.
+`laplace` for draws evaluated on `units` while other draws are, on the
+original or on other copies. What an evaluation writes for a unit is the
+copy's own: its mode (fresh; a solve starts from the anchors held or the
+origin, never from the last mode, unless warm starts are asked for), its
+other maxima and its blocks', its flags, the parameters its mode was solved
+at (`mode_values`), its kept curvature columns (`columns`) and the curvature
+its last solve ended on (`curvatures`, which keeps the original's matrices at
+the anchor, since an evaluation only reads those). Shared, draws evaluated at
+once overwrite each other's: a draw that finds the columns kept at another
+draw's point empties them and forms them again, which made a parallel coreset
+batch slower than a serial one on the dance model, and a pass still filling
+them for one draw can write into the record another draw has just claimed,
+which that draw's gradient would then read as its own. Everything else is
+shared, being only read during an evaluation (the subjects, the
+specification, the anchors and known modes) or kept per slot (the
+workspaces, which the pool gives one task at a time). The containers are
+copied and their entries for `units` replaced; the other entries are the
+original's, for a coreset's draws, which evaluate nothing else. A field added
+to the objective is shared unless it is replaced here, and
+test_laplace_parallel.jl lists every field as one or the other.
 """
-function _laplace_draw_copy(laplace::CTSEMLaplaceObjective, coreset::CTSEMCoreset)
+function _laplace_draw_copy(laplace::CTSEMLaplaceObjective, units)
     draw = _ctsem_shallow_copy(laplace)
-    modes = copy(laplace.modes)
-    for U in coreset.units
-        modes[U] = zeros(Float64, length(laplace.modes[U]))
+    draw.modes = copy(laplace.modes)
+    draw.alt_modes = copy(laplace.alt_modes)
+    draw.block_modes = copy(laplace.block_modes)
+    draw.mode_values = copy(laplace.mode_values)
+    draw.columns = copy(laplace.columns)
+    draw.curvatures = copy(laplace.curvatures)
+    for U in units
+        draw.modes[U] = zeros(Float64, length(laplace.modes[U]))
+        draw.alt_modes[U] = Vector{Float64}[]
+        draw.block_modes[U] = CTSEMBlockMode[]
+        draw.columns[U] = CTSEMUnitColumns()
+        c = laplace.curvatures[U]
+        draw.curvatures[U] = CTSEMUnitCurvature(c.anchor, c.anchor_at,
+            Matrix{Float64}(undef, 0, 0), Float64[], c.anchor_elems, Float64[])
     end
-    draw.modes = modes
-    alt = copy(laplace.alt_modes)
-    for U in coreset.units
-        alt[U] = Vector{Float64}[]
-    end
-    draw.alt_modes = alt
-    blk = copy(laplace.block_modes)
-    for U in coreset.units
-        blk[U] = CTSEMBlockMode[]
-    end
-    draw.block_modes = blk
     draw.inner_iterations = copy(laplace.inner_iterations)
     draw.inner_gradient = copy(laplace.inner_gradient)
     draw.inner_converged = copy(laplace.inner_converged)

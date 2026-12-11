@@ -1612,8 +1612,11 @@ function ctsem_evaluate_batch(objective, values::AbstractMatrix)
     ncol = size(values, 2)
     ncol >= 1 || throw(ArgumentError("values must have at least one column"))
     out = Vector{Float64}(undef, ncol)
-    @inbounds for j in 1:ncol
-        out[j] = _ctsem_probe_value(objective, Vector{Float64}(view(values, :, j)))
+    # Several draws at once where the objective allows (`_ctsem_batch_mode`),
+    # each on a copy of its own: the interval check, 'is' and 'checked' read
+    # their draws here.
+    _each_point!(objective, ncol, _ctsem_batch_mode(objective, ncol)) do j, obj, _
+        out[j] = _ctsem_probe_value(obj, Vector{Float64}(view(values, :, j)))
     end
     return out
 end
@@ -1655,8 +1658,8 @@ function ctsem_evaluate_batch_gradient(objective, values::AbstractMatrix)
     n, ncol = size(values)
     ncol >= 1 || throw(ArgumentError("values must have at least one column"))
     out = fill(NaN, n + 1, ncol)
-    for j in 1:ncol
-        probe = _ctsem_probe_value_gradient(objective, Vector{Float64}(view(values, :, j)))
+    _each_point!(objective, ncol, _ctsem_batch_mode(objective, ncol)) do j, obj, _
+        probe = _ctsem_probe_value_gradient(obj, Vector{Float64}(view(values, :, j)))
         out[1, j] = probe.value
         probe.gradient === nothing || (out[2:end, j] .= probe.gradient)
     end
