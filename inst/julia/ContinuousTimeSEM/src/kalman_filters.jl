@@ -546,11 +546,11 @@ function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
         λ = view(pars.Jy, i, :)
         μ = _ekf_categorical_offset(pars, i, prior, n)
         τ = _ordinal_thresholds!(ws, pars, i)
+        # The manifest's type, or with mixture components its mixed kind.
+        kind = _item_kind(ws.sp, i)
         y = generate === nothing ? data[i, obs_col] :
-            _generate_binary!(generate, ws, pars, λ, μ, i, obs_col, n, τ,
-                Int(types[i]))
-        contribution = _ekf_binary_update!(ws, λ, μ, y, n,
-            τ, Int(types[i]), record)
+            _generate_binary!(generate, ws, pars, λ, μ, i, obs_col, n, τ, kind)
+        contribution = _ekf_binary_update!(ws, λ, μ, y, n, τ, kind, record)
         isfinite(contribution) || return nothing
         total += contribution
     end
@@ -606,6 +606,9 @@ the way out and is not worth the confusion.
 """
 function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
     row::Int, obs_col::Int, n::Int, thresholds, kind::Int)
+    # With mixture components: one of them at its weight, then its draw.
+    kind >= CTSEM_OBS_MIXED && return _generate_mixture!(gen, ws, pars, λ, μ, row,
+        obs_col, n, thresholds, kind)
     T = eltype(ws.state)
     nodes, weights = _binary_rule()
     P = ws.P_predict.data

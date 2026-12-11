@@ -66,6 +66,13 @@ choice with its response time, in any mix, set for each variable with
 | 4 | censored | `censormin`, `censormax` |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, contaminant trials and delayed decisions |
 
+`manifestMixture` adds mixture components to a variable of types 1 to 5, each
+with an estimated share of the observations. A component can be a uniform
+density, for careless or contaminant responses, a single value, such as the
+structural zeros of a zero inflated count, or the variable itself with a
+shifted intercept or replaced cells. For example
+`manifestMixture = list(manifest = 'y', share = 'pzero', density = 'point', at = 0)`.
+
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
 observations, added until more steps no longer change the estimates.

@@ -112,9 +112,10 @@
 #            rounds with no Hessian, where the placed climb certified all seven
 #            (review/PLACED-rules-race-2026-10-30.md). At 5 nodes neither
 #            point was resolved better than the other on a 9-node reference.
-#   draws    a unit on importance draws keeps them for the whole run, placed
-#            again only where their effective size has collapsed, the run's
-#            L-BFGS memory then dropped (`ctsem_laplace_placed_optimize`).
+#   draws    a block tree deeper than a root over leaves that no rule
+#            settles keeps its importance draws for the whole run; every
+#            other flagged unit's rule is placed at every evaluation
+#            (`ctsem_laplace_placed`).
 #   no worse the estimate is only reported if the objective there is not
 #            below its value at the Laplace optimum by more than `value_tol`;
 #            otherwise the fit keeps the Laplace optimum (status `no_gain`),
@@ -153,14 +154,17 @@
 # `rtol` (1e-8) is the identifiability report's: a direction the Laplace
 # curvature does not identify is held where the fit left it, in the shift
 # check's step. `draws_se` (0.05 nats) is the error every flagged unit's
-# rule is refined to. A unit no rule reaches it on is scored by frozen draws
-# instead, per block of its tree when it nests, `draws` (256) the first batch,
-# doubling to that standard error or `draws_max` (16384) draws, the blocks
-# beneath another each to its share of that, explained in
-# laplace_continuation.jl. `draws_df` (4) is the degrees of freedom of the proposal's components, a
-# Student t whose tails cover what a Gaussian's at the mode missed (0.6 to 1.0
-# nats over gA1's 40 units with the replicates' spread saying 0.1), `Inf` for
-# Gaussian; only a unit's top block takes it.
+# rule is refined to. A unit no rule reaches it on is searched for a maximum
+# the inner solve missed and refined again where one is found; one still
+# unsettled keeps its finest rule, or, where its block tree is deeper than a
+# root over leaves, is scored by frozen draws per block of its tree, `draws`
+# (256) the first batch, doubling to that standard error or `draws_max`
+# (16384) draws, the blocks beneath another each to its share of that,
+# explained in laplace_continuation.jl. `draws_df` (4) is the degrees of
+# freedom of the proposal's components, a Student t whose tails cover what a
+# Gaussian's at the mode missed (0.6 to 1.0 nats over gA1's 40 units with the
+# replicates' spread saying 0.1), `Inf` for Gaussian; only a unit's top block
+# takes it.
 # `check` (TRUE) runs the shift check first (`.ctLaplaceShiftCheck()`): every
 # unit, whatever its width, on `check_draws` (128) frozen draws at each of
 # `check_seeds` (4) seeds. Where the step correcting Laplace would take is
@@ -237,9 +241,9 @@
 }
 
 # The engine arguments of a continuation built under `control`: the screen's
-# node count and tolerance, the frozen importance rule's for units no rule
-# converges on (`draws`, `draws_se`, `draws_max`; laplace_continuation.jl's
-# module docstring), the units the caller names to flag whatever their gap
+# node count and tolerance, the frozen importance rule's for units of block
+# trees deeper than a root over leaves that no rule converges on (`draws`,
+# `draws_se`, `draws_max`; laplace_continuation.jl's module docstring), the units the caller names to flag whatever their gap
 # (`force`), and whether every unit is scored (`screen`). The modes a jump saw
 # reach the engine as the objective's known modes, from the fit's
 # specification. Optional entries are left out rather than sent empty, which
@@ -597,9 +601,7 @@
 # (review/DESIGN-unit-bound-2026-11-26.md, "Against the refined fit";
 # review/VARIATIONAL-refinement-from-each-route-2026-11-27.md). At width
 # (wideb, gN1) the bound stops 0.1-0.4 nats short, and its own check says so
-# and names the refined fit (`.ctVariationalShiftMessage()`). The refined
-# fit's frozen draws can keep a wide unit cycling between placements
-# (review/PLACED-frozen-draws-climb-2026-12-09.md).
+# and names the refined fit (`.ctVariationalShiftMessage()`).
 #
 # Some Laplace error is the usual case with random effects on dynamics or
 # noise, so below a standard error it is said as a message (Charles,

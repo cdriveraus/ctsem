@@ -1,5 +1,5 @@
 ctModelUnlist<-function(ctmodelobj,
-  matnames=c('T0MEANS','LAMBDA','DRIFT','DIFFUSION','MANIFESTVAR','MANIFESTMEANS', 'CINT', 'TDPREDEFFECT', 'T0VAR','PARS','THRESHOLDS','ASYMPTOTES','RESPONSE','WIENER')){
+  matnames=c('T0MEANS','LAMBDA','DRIFT','DIFFUSION','MANIFESTVAR','MANIFESTMEANS', 'CINT', 'TDPREDEFFECT', 'T0VAR','PARS','THRESHOLDS','ASYMPTOTES','RESPONSE','WIENER','MIXTURE')){
   # Each matrix's cells by row, gathered and written a column at a time:
   # written a row at a time, a 20-latent model's took a quarter of a second.
   #
@@ -117,6 +117,13 @@ ctModelUnlist<-function(ctmodelobj,
       inneroffset <- log(0.05 / 0.95)
     }
     if(col == 9) transform <- 2
+  }
+  # A mixture component's share (R/ctMixture.R), a probability with a raw
+  # zero at 0.05. The other cells of MIXTURE, a component's shift and
+  # replaced cells, are written with their transforms by ctModel().
+  if(matrix %in% c('MIXTURE')) {
+    transform <- 3
+    inneroffset <- log(0.05 / 0.95)
   }
 
   if(matrix %in% c('DIFFUSION','MANIFESTVAR', 'T0VAR')) {

@@ -135,6 +135,19 @@ const _LATTICE_START = 16
 the importance draws' `draws_max`."""
 const _LATTICE_MAX = 2048
 
+"""The most lattice points a shift the refined fit raises a placed rule to
+(`_placed_finer`, `_placed_raise!`), twice the refine's most. A unit the
+refine leaves unsettled at `_LATTICE_MAX` is raised to it at the run's start
+(`_placed_rules!`). On the dance-of-leadership model's 40 such units (32
+effects each), at the Laplace estimate: the median value error, the larger
+of the shifts' spread and the count step, 0.098 nats at 2,048 points a shift
+and 0.044 at 4,096, against the 0.05 target; the rules' noise moved the
+estimate by 0.59 standard errors at 2,048 and 0.31 at 4,096, by the slope
+check's measure on independent shifts, against its 0.5 bar; a gradient over
+the 40 took 462 s and 923 s at 12 threads (dev1;
+`CT-SEM/review/PLACED-frozen-draws-climb-2026-12-09.md`)."""
+const _PLACED_LATTICE_MAX = 2 * _LATTICE_MAX
+
 """Points in the set, its prior's included."""
 _point_set_size(ps::CTSEMPointSet) = size(ps.points, 2) + size(ps.prior, 2)
 

@@ -18,6 +18,18 @@
 # are cells of the layer (`TanModel.XC`, `_tan_cat_each`), assembled for each
 # row as `_ordinal_thresholds!` assembles them (`TanCatPlan`).
 
+"""The last column of its row of MIXTURE that a manifest's components read."""
+function _mixture_ncols(mx::CTSEMItemMixture)
+    most = 0
+    for k in eachindex(mx.body)
+        most = max(most, mx.share[k], mx.cell[k])
+        for c in mx.col[k]
+            most = max(most, c)
+        end
+    end
+    return most
+end
+
 """A scalar with `W` tangents and a jet's second part, as a `TanVec`'s entry."""
 struct TanS{W}
     v::Float64
@@ -195,6 +207,19 @@ function _tan_cat_each(f::F, sp) where {F}
             end
         end
     end
+    # Then each manifest's mixture components' cells, its row of MIXTURE up
+    # to the last column a component reads (`_mixture_extras!`).
+    s = _layout_index(l, :MIXTURE)
+    if s != 0
+        mx = sp.measurement.mixtures
+        nr = l.nrows[s]
+        @inbounds for i in eachindex(mx)
+            for j in 1:_mixture_ncols(mx[i])
+                k += 1
+                f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
+            end
+        end
+    end
     return k
 end
 
@@ -220,34 +245,58 @@ struct TanCatPlan
     # A Wiener row with variability carries the rule's node count after its
     # cells, a constant (`_ordinal_thresholds!`).
     nodes::Int
+    # A manifest with mixture components (component_mixture.jl): `kind` is
+    # then its mixed kind, which the row functions take, `base` its type and
+    # `nbase` the extras of its own, which `first` and `ncell` describe; its
+    # components' cells start at `mixfirst` on `XC` (0-based), `mix` says
+    # which each is, and `ne` counts the components' extras too.
+    base::Vector{Int}
+    nbase::Vector{Int}
+    mixfirst::Vector{Int}
+    mix::Vector{CTSEMItemMixture}
 end
-TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1)
+TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1,
+    Int[], Int[], Int[], CTSEMItemMixture[])
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
     any(t -> t != 0, types) || return TanCatPlan()
     kind, first, ncell, ne = zeros(Int, m), zeros(Int, m), zeros(Int, m), zeros(Int, m)
+    base, nbase, mixfirst = zeros(Int, m), zeros(Int, m), fill(-1, m)
     lo, hi = fill(-Inf, m), fill(Inf, m)
     for i in 1:min(m, length(types))
-        kind[i] = types[i]
+        base[i] = types[i]
+        kind[i] = _item_kind(sp, i)
     end
+    # A cell of MIXTURE is a component's; any other the manifest's own.
+    l = sp.parameter_axis
+    ms = _layout_index(l, :MIXTURE)
+    mixlo = ms == 0 ? 0 : l.first[ms]
+    mixhi = ms == 0 ? -1 : l.first[ms] + l.nrows[ms] * l.ncols[ms] - 1
     nxc = _tan_cat_each(sp) do k, cell, i
-        ncell[i] == 0 && (first[i] = k - 1)
-        ncell[i] += 1
-    end
-    for i in 1:m
-        if kind[i] == CTSEM_OBS_CENSORED
-            ne[i] = 2 + ncell[i]
-            i <= length(sp.censormin) && (lo[i] = sp.censormin[i])
-            i <= length(sp.censormax) && (hi[i] = sp.censormax[i])
-        elseif kind[i] == CTSEM_OBS_WIENER && ncell[i] == _WIENER_HIDDEN_EXTRAS - 1
-            ne[i] = ncell[i] + 1
+        if mixlo <= cell <= mixhi
+            mixfirst[i] < 0 && (mixfirst[i] = k - 1)
         else
-            ne[i] = ncell[i]
+            ncell[i] == 0 && (first[i] = k - 1)
+            ncell[i] += 1
         end
     end
+    mx = sp.measurement.mixtures
+    mix = [i <= length(mx) ? mx[i] : CTSEMItemMixture() for i in 1:m]
+    for i in 1:m
+        if base[i] == CTSEM_OBS_CENSORED
+            nbase[i] = 2 + ncell[i]
+            i <= length(sp.censormin) && (lo[i] = sp.censormin[i])
+            i <= length(sp.censormax) && (hi[i] = sp.censormax[i])
+        elseif base[i] == CTSEM_OBS_WIENER && ncell[i] == _WIENER_HIDDEN_EXTRAS - 1
+            nbase[i] = ncell[i] + 1
+        else
+            nbase[i] = ncell[i]
+        end
+        ne[i] = isempty(mix[i].body) ? nbase[i] : _mixture_extras_count(mix[i], nbase[i])
+    end
     return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
-        sp.measurement.nodes)
+        sp.measurement.nodes, base, nbase, mixfirst, mix)
 end
 
 """
@@ -255,7 +304,7 @@ Manifest `i`'s extras into `tau` from the layer's `XC`, as
 `_ordinal_thresholds!` assembles them; how many.
 """
 function _tan_cat_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int) where {W}
-    f, e, kind = plan.first[i], plan.ne[i], plan.kind[i]
+    f, e, kind = plan.first[i], plan.nbase[i], plan.base[i]
     if kind == CTSEM_OBS_CENSORED
         _ts_set!(tau, 1, TanS{W}(plan.lo[i]))
         _ts_set!(tau, 2, TanS{W}(plan.hi[i]))
@@ -273,7 +322,62 @@ function _tan_cat_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int) 
         end
         e > plan.ncell[i] && _ts_set!(tau, e, TanS{W}(Float64(plan.nodes)))
     end
-    return e
+    isempty(plan.mix[i].body) && return e
+    return _tan_mix_tau!(tau, XC, plan, i, e)
+end
+
+"""
+Manifest `i`'s mixture components after its own `nb` extras in `tau`, as
+`_mixture_extras!` assembles them; how many extras in all.
+"""
+function _tan_mix_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int,
+    nb::Int) where {W}
+    mx = plan.mix[i]
+    f = plan.mixfirst[i]
+    K = length(mx.body)
+    Z = TanS{W}(0.0)
+    for k in 1:K
+        _ts_set!(tau, nb + k, _ts_get(XC, f + mx.share[k]))
+    end
+    o = nb + K
+    for k in 1:K
+        _ts_set!(tau, o + 1, mx.cell[k] > 0 ? _ts_get(XC, f + mx.cell[k]) : Z)
+        if mx.body[k] == _MIX_CELLS
+            _ts_set!(tau, o + 2, Z)
+            for j in 1:nb
+                _ts_set!(tau, o + 2 + j, _ts_get(tau, j))
+            end
+            pos, col = mx.pos[k], mx.col[k]
+            for q in eachindex(pos)
+                _ts_set!(tau, o + 2 + pos[q], _ts_get(XC, f + col[q]))
+            end
+            o += 2 + nb
+        else
+            o += 1
+        end
+    end
+    R = 0
+    for k in 1:K
+        _ts_set!(tau, o + 1, TanS{W}(Float64(mx.body[k])))
+        _ts_set!(tau, o + 2, TanS{W}(mx.value[k]))
+        _ts_set!(tau, o + 3, TanS{W}(Float64(mx.share[k])))
+        _ts_set!(tau, o + 4, TanS{W}(Float64(mx.cell[k])))
+        o += 4
+    end
+    for k in 1:K
+        pos, col = mx.pos[k], mx.col[k]
+        for q in eachindex(pos)
+            _ts_set!(tau, o + 1, TanS{W}(Float64(k)))
+            _ts_set!(tau, o + 2, TanS{W}(Float64(pos[q])))
+            _ts_set!(tau, o + 3, TanS{W}(Float64(col[q])))
+            o += 3
+            R += 1
+        end
+    end
+    _ts_set!(tau, o + 1, TanS{W}(Float64(R)))
+    _ts_set!(tau, o + 2, TanS{W}(Float64(K)))
+    _ts_set!(tau, o + 3, TanS{W}(Float64(nb)))
+    return o + 3
 end
 
 """
@@ -283,7 +387,14 @@ cell at or below it, an asymptote's and a censored row's to their own.
 """
 function _tan_cat_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
     tb::Vector{TanS{W}}, e::Int, w::Float64) where {W}
-    f, kind = plan.first[i], plan.kind[i]
+    f, kind = plan.first[i], plan.base[i]
+    if !isempty(plan.mix[i].body)
+        # The components' cells take theirs, and a copy of an extra a
+        # component does not replace is the manifest's own, so its cotangent
+        # joins that one's (`_mixture_extras_cotangent!`). The dispersion is
+        # an extra of a mixed row and its cell the first of the manifest's.
+        e = _tan_mix_extras_bar!(XCbar, plan, i, tb, w)
+    end
     if kind == CTSEM_OBS_ORDINAL
         running = TanS{W}(0.0)
         for j in e:-1:1
@@ -300,6 +411,39 @@ function _tan_cat_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
         end
     end
     return XCbar
+end
+
+"""
+The cotangents `tb` of manifest `i`'s mixture components onto their cells in
+`XCbar`, times `w`, those of the copies' extras that are the manifest's own
+added to its own in `tb`; the manifest's own count of extras.
+"""
+function _tan_mix_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
+    tb::Vector{TanS{W}}, w::Float64) where {W}
+    mx = plan.mix[i]
+    f = plan.mixfirst[i]
+    nb = plan.nbase[i]
+    K = length(mx.body)
+    for k in 1:K
+        _ts_addat!(XCbar, f + mx.share[k], _ts_scale(tb[nb + k], w))
+    end
+    o = nb + K
+    for k in 1:K
+        mx.cell[k] > 0 && _ts_addat!(XCbar, f + mx.cell[k], _ts_scale(tb[o + 1], w))
+        if mx.body[k] == _MIX_CELLS
+            pos, col = mx.pos[k], mx.col[k]
+            for q in eachindex(pos)
+                _ts_addat!(XCbar, f + col[q], _ts_scale(tb[o + 2 + pos[q]], w))
+            end
+            for p in 1:nb
+                p in pos || (tb[p] = _ts_add(tb[p], tb[o + 2 + p]))
+            end
+            o += 2 + nb
+        else
+            o += 1
+        end
+    end
+    return nb
 end
 
 struct _TanCatTag end
