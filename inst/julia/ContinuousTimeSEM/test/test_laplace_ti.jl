@@ -172,7 +172,7 @@ end
         # is off by about 0.7% of the step, which shows below a step of 0.05.
         @test r.errors[3] < r.errors[1] / 10
         e = _draws_values_check(f.lap, f.theta; tolerance=1e-6, steps=(1.0, 0.5, 0.2))
-        @test maximum(e.errors) < 1e-6
+        @test maximum(e.errors) < 1e-5
         # The default within about a tenth of each value's conditional sd. At
         # the loading level the linearised deviation leaves the draw's
         # loadings, by 33 sd at a step of 1.

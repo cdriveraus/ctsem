@@ -256,11 +256,13 @@ _ctsem_lbfgs_reset!(M::CTSEMLBFGSMemory) =
 # `diagonal`, when given, is the initial inverse Hessian itself, one scale per
 # coordinate (`_ctsem_lbfgs_diagonal!`), in place of the metric's shape times
 # the latest pair's one secant ratio; or a whole matrix the caller supplied
-# (`_ctsem_lbfgs`'s `inverse`), taken as it is, with or without pairs.
+# (`_ctsem_lbfgs`'s `inverse`), taken as it is, with or without pairs; or a
+# function applying one (`_laplace_draw_refine`'s block solve).
 function _ctsem_lbfgs_hmul(M::CTSEMLBFGSMemory, q::AbstractVector, h0::Float64,
         dinv::Vector{Float64}, diagonal=nothing)
     k = length(M.S)
-    k == 0 && return diagonal isa AbstractMatrix ? diagonal * q : h0 .* dinv .* q
+    k == 0 && return diagonal isa AbstractMatrix ? diagonal * q :
+        diagonal isa Function ? diagonal(q) : h0 .* dinv .* q
     r = collect(Float64, q)
     a = Vector{Float64}(undef, k)
     @inbounds for i in k:-1:1
@@ -273,6 +275,8 @@ function _ctsem_lbfgs_hmul(M::CTSEMLBFGSMemory, q::AbstractVector, h0::Float64,
         r .= gamma .* dinv .* r
     elseif diagonal isa AbstractMatrix
         r = diagonal * r
+    elseif diagonal isa Function
+        r = diagonal(r)
     else
         r .= diagonal .* r
     end
