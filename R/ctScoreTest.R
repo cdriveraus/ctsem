@@ -2307,6 +2307,11 @@ ctScoreTest <- function(fit, covariates = NULL,
   # New coordinates at zero, or where `at` says: a stated mean freed sits at
   # its stated value.
   if (length(at)) x2[names(at)] <- at
+  # The fit's integration step, measurement nodes, iteration plan and imputed
+  # TI values, which a fit chooses at its optimum (`.ctJuliaCarryFit()`).
+  # Rebuilt without them, the extension filtered on the step a fit starts
+  # from: on a drift that reads a state, 0.12 nats from the fit at zero.
+  spec2 <- .ctJuliaCarryFit(spec2, spec, x2)
   # Where the extension's Laplace term is not the fit's -- the fit's filter
   # integrates its intercept-type effects exactly given the others, and the
   # extension's terms read the state, so its filter cannot -- both are taken
