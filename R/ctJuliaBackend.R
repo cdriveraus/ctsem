@@ -4976,7 +4976,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     substeps = if (.ctJuliaDynamicsNonlinear(parameter_table, augmented$nlatent,
       model$continuoustime)) substeps,
     # How a row integrates the states its variance, threshold, asymptote or
-    # Wiener cells read, and a Wiener item's variability and contaminants
+    # Wiener cells read, and a Wiener item's variability and delayed decisions
     # (`.ctJuliaMeasurementRule()`); NULL where there is nothing to integrate.
     measurement = .ctJuliaMeasurementRule(model, parameter_table),
     # Mixture components of the manifest variables (R/ctMixture.R); NULL for
@@ -6205,12 +6205,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # How a row integrates what its measurement does not take as a mean. A
 # variance, threshold, asymptote or Wiener cell that reads a state makes the
 # row a mixture over that state (`_ekf_mixture_update!`), and a Wiener item's
-# variability of its nondecision time or start, or contaminants, make its rows
-# a mixture over those (`_wiener_mixture!`): `nodes` quadrature nodes per
+# variability of its nondecision time or start, or delayed decisions, make its
+# rows a mixture over those (`_wiener_mixture!`): `nodes` quadrature nodes per
 # state or variable, from `nlcontrol$measurementnodes`. 'auto', the default,
 # starts at `.ctMeasurementNodesStart` and refines with the substeps' levels
 # (`.ctSubstepLevel()`), judged by the same `substeptol`, where there is a rule
-# to refine (`auto`); a contaminant alone has none. One node is the update at
+# to refine (`auto`). One node is the update at
 # the predicted state, and the nondecision time and start at their centres.
 # Under 'auto' a level also sets `points`: a group of states integrated
 # together whose product rule, nodes to the power of its states, would take
@@ -6228,7 +6228,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     "ASYMPTOTES", "WIENER", "MIXTURE") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
   reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
   if (!reads && !any(hidden)) return(NULL)
-  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% c(4, 5, 8) &
+  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:6 &
     model$pars$row %in% which(hidden), , drop = FALSE]
   ranges <- any(!is.na(w$param) | (!is.na(w$value) & w$value != 0))
   given <- .ctJuliaOr(model$nlcontrol$measurementnodes, "auto")

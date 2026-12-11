@@ -64,7 +64,7 @@ choice with its response time, in any mix, set for each variable with
 | 2 | ordinal | `ncategories` |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax` |
-| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, contaminant trials and delayed decisions |
+| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges and delayed decisions |
 
 `manifestMixture` adds mixture components to a variable of types 1 to 5, each
 with an estimated share of the observations. A component can be a uniform

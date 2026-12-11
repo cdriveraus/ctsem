@@ -50,15 +50,17 @@ test_that("a choice and response time indicator gets WIENER defaults and checks"
   w <- .wiener_model()$pars
   w <- w[w$matrix %in% "WIENER", ]
   w <- w[order(w$col), ]
-  expect_identical(w$param, c("boundary_rt", "ndt_rt", rep(NA, 7)))
-  expect_equal(w$value[3:9], c(0.5, 0, 0, 0, 0, 0, 0))
-  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 1.2, 0, 0)), "biasrange")
-  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 1, 0)), "contaminant")
-  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, -0.1, 0, 0, 0)), "ndtrange")
-  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0)), "3, 7 or 9")
-  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0, 0, 1, 1)), "delayed")
-  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0, 0, 0.1, -1)),
-    "maxdelay")
+  expect_identical(w$param, c("boundary_rt", "ndt_rt", rep(NA, 5)))
+  expect_equal(w$value[3:7], c(0.5, 0, 0, 0, 0))
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 1.2)), "biasrange")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, -0.1, 0)), "ndtrange")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0)), "3, 5 or 7")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 1, 1)), "delayed")
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0.1, -1)), "maxdelay")
+  # Nine values held a contaminant share and its longest time, which are a
+  # mixture component now; the message says so.
+  expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0.05, 3, 0, 0)),
+    "manifestMixture")
   expect_error(suppressMessages(ctModel(type = "ct", manifestNames = "y",
     latentNames = "v", LAMBDA = matrix(1), WIENER = c(1, 0.2, 0.5))),
     "WIENER applies")
@@ -90,25 +92,37 @@ test_that("ctModelDDM writes the drift, boundary, ndt and bias cells", {
   s <- ctModelDDM(name = "rt")$pars
   expect_identical(s$param[s$matrix %in% "T0MEANS"], "drift_mean")
   expect_equal(s$value[s$matrix %in% "WIENER" & s$col == 3], 0.5)
-  h <- ctModelDDM(name = "rt", ndtrange = TRUE, biasrange = 0.2,
-    contaminant = TRUE)$pars
-  h <- h[h$matrix %in% "WIENER", ]
+  hm <- ctModelDDM(name = "rt", ndtrange = TRUE, biasrange = 0.2, contaminant = TRUE)
+  h <- hm$pars[hm$pars$matrix %in% "WIENER", ]
   h <- h[order(h$col), ]
-  expect_identical(h$param[4:7], c("ndtrange", NA, "contaminant", NA))
-  expect_equal(h$value[c(5, 7)], c(0.2, 0))
+  expect_identical(h$param[4:5], c("ndtrange", NA))
+  expect_equal(h$value[5], 0.2)
   expect_identical(ctsem:::.ctWienerHidden(h, 5), TRUE)
   expect_false(ctsem:::.ctWienerHidden(s, 5))
-  filled <- ctsem:::.ctWienerFillMaxrt(ctModelDDM(name = "rt", contaminant = TRUE),
+  # Contaminant trials are a uniform mixture component of the indicator, its
+  # share the parameter `contaminant` and its longest time left to the data.
+  expect_identical(hm$manifestMixture$name, "contaminant")
+  expect_identical(hm$manifestMixture$body, 2L)
+  mix <- hm$pars[hm$pars$matrix %in% "MIXTURE", ]
+  expect_identical(mix$param[mix$col == 1], "contaminant")
+  filled <- ctsem:::.ctMixtureFillMaxrt(ctModelDDM(name = "rt", contaminant = TRUE),
     data.frame(rt = c(0.4, -1.7, 0.9)))$pars
-  expect_equal(filled$value[filled$matrix %in% "WIENER" & filled$col == 7], 1.7)
+  expect_equal(filled$value[filled$matrix %in% "MIXTURE" & filled$col == 2], 1.7)
+  fixed <- ctModelDDM(name = "rt", contaminant = 0.05)$pars
+  expect_equal(fixed$value[fixed$matrix %in% "MIXTURE" & fixed$col == 1], 0.05)
+  expect_null(ctModelDDM(name = "rt")$manifestMixture)
+  # A component the caller gives comes after the contaminant's.
+  both <- ctModelDDM(name = "rt", contaminant = TRUE, manifestMixture = list(
+    manifest = "rt", share = "pslow", WIENER = c(ndt = "ndt_slow")))
+  expect_identical(both$manifestMixture$name, c("contaminant", "rt_mix2"))
   d <- ctModelDDM(name = "rt", delayed = TRUE)$pars
   d <- d[d$matrix %in% "WIENER", ]
   d <- d[order(d$col), ]
-  expect_identical(d$param[8:9], c("delayed", "maxdelay"))
+  expect_identical(d$param[6:7], c("delayed", "maxdelay"))
   expect_identical(ctsem:::.ctWienerHidden(d, 5), TRUE)
   d <- ctModelDDM(name = "rt", delayed = 0.1, maxdelay = 1.5)$pars
-  expect_equal(d$value[d$matrix %in% "WIENER" & d$col %in% 8:9], c(0.1, 1.5))
-  expect_equal(s$value[s$matrix %in% "WIENER" & s$col %in% 8:9], c(0, 0))
+  expect_equal(d$value[d$matrix %in% "WIENER" & d$col %in% 6:7], c(0.1, 1.5))
+  expect_equal(s$value[s$matrix %in% "WIENER" & s$col %in% 6:7], c(0, 0))
   expect_error(ctModelDDM(delayed = TRUE, maxdelay = 0), "maxdelay")
   expect_error(ctModelDDM(biasrange = 1), "biasrange")
   expect_error(ctModelDDM(drift = ~ x:z), "interactions")
@@ -189,6 +203,22 @@ test_that("the engine's Wiener density matches the large-time series", {
   log((1 - pc) * d + pc * 0.5 / cmax * (rt <= cmax))
 }
 
+# A Wiener row's log density given the drift, from the engine: its extras
+# (sv, boundary, nondecision time, start, ndtrange, biasrange, delayed share,
+# longest delay, nodes), and with `pc` above zero a uniform mixture component
+# at that share whose longest time is `cmax`, laid out as the engine assembles
+# a manifest's components (component_mixture.jl): the share, the component's
+# parameter, then its body, value and columns, and the counts.
+.wiener_engine_ll <- function(v, y, extras, pc = 0, cmax = 3) {
+  base <- paste(sprintf("%.17g", extras), collapse = ", ")
+  call <- if (pc > 0) sprintf(paste0("ContinuousTimeSEM._category_loglikelihood(%.17g, ",
+    "%.17g, [%s, %.17g, %.17g, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, %d.0], ",
+    "ContinuousTimeSEM.CTSEM_OBS_MIXED + ContinuousTimeSEM.CTSEM_OBS_WIENER)"),
+    v, y, base, pc, cmax, length(extras)) else sprintf(
+    "ContinuousTimeSEM._wiener_loglikelihood(%.17g, %.17g, (%s))", v, y, base)
+  as.numeric(ctsem:::.ctJuliaEval(call))
+}
+
 test_that("variability of the nondecision time and start and contaminants integrate", {
   skip_on_cran()
   skip_without_julia()
@@ -197,10 +227,8 @@ test_that("variability of the nondecision time and start and contaminants integr
     st0 = c(0, 0.25), sz = c(0, 0.3), pc = c(0, 0.05))
   cases <- cases[cases$st0 + cases$sz + cases$pc > 0, ]
   ours <- function(nodes) vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
-    as.numeric(ctsem:::.ctJuliaEval(sprintf(paste0(
-      "ContinuousTimeSEM._wiener_loglikelihood(%.17g, %.17g, ",
-      "(0.0, 1.3, 0.32, 0.45, %.17g, %.17g, %.17g, 3.0, 0.0, 0.0, %d.0))"), v,
-      if (up) rt else -rt, st0, sz, pc, nodes)))), numeric(1))
+    .wiener_engine_ll(v, if (up) rt else -rt,
+      c(0, 1.3, 0.32, 0.45, st0, sz, 0, 0, nodes), pc)), numeric(1))
   ref <- vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
     .wiener_hidden_reference(rt, up, v, 1.3, 0.32, 0.45, st0, sz, pc, 3)), numeric(1))
   # The slowest response, at maxrt, keeps its contaminant density.
@@ -217,10 +245,8 @@ test_that("delayed decisions integrate", {
     st0 = c(0, 0.25), dmax = c(0.4, 1.5))
   cases$sz <- c(0, 0.3)[seq_len(nrow(cases)) %% 2 + 1]
   ours <- function(nodes) vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
-    as.numeric(ctsem:::.ctJuliaEval(sprintf(paste0(
-      "ContinuousTimeSEM._wiener_loglikelihood(%.17g, %.17g, ",
-      "(0.0, 1.3, 0.32, 0.45, %.17g, %.17g, 0.05, 3.0, 0.2, %.17g, %d.0))"), v,
-      if (up) rt else -rt, st0, sz, dmax, nodes)))), numeric(1))
+    .wiener_engine_ll(v, if (up) rt else -rt,
+      c(0, 1.3, 0.32, 0.45, st0, sz, 0.2, dmax, nodes), 0.05)), numeric(1))
   ref <- vapply(seq_len(nrow(cases)), function(i) with(cases[i, ],
     .wiener_hidden_reference(rt, up, v, 1.3, 0.32, 0.45, st0, sz, 0.05, 3, 0.2,
       dmax)), numeric(1))
@@ -230,7 +256,7 @@ test_that("delayed decisions integrate", {
   total <- as.numeric(ctsem:::.ctJuliaEval("
     let M = ContinuousTimeSEM, h = 1e-3
       [sum(exp(M._wiener_loglikelihood(0.8, s * r,
-        (0.0, 1.3, 0.32, 0.45, st0, 0.0, 0.0, 3.0, 0.3, 1.5, 11.0)))
+        (0.0, 1.3, 0.32, 0.45, st0, 0.0, 0.3, 1.5, 11.0)))
         for s in (-1, 1), r in (h / 2):h:15.0) * h for st0 in (0.0, 0.25)]
     end"))
   expect_equal(total, c(1, 1), tolerance = 1e-4)
@@ -238,36 +264,43 @@ test_that("delayed decisions integrate", {
 
 # The mixture's partials are by hand, and the sweeps take the row's second
 # order from them. Rows whose nondecision range lies below the response, ends
-# at it, and lies past it, each column against central differences.
-test_that("the Wiener mixture's partials match differences", {
+# at it, and lies past it, each column against forward mode. Not against
+# differences: a response before the nondecision time has a log density of
+# order 1e5, the continuation's charge, and a difference quotient of it loses
+# its digits to rounding (1e-5 at a step of 1e-6, where the partials agree
+# with forward mode to 2e-10). A contaminant once kept those rows' density
+# moderate; it is a mixture component now (R/ctMixture.R).
+test_that("the Wiener mixture's partials match forward mode", {
   skip_on_cran()
   skip_without_julia()
   ctsem:::.ctJuliaModule()
   err <- as.numeric(ctsem:::.ctJuliaEval('
-    let M = ContinuousTimeSEM
+    let M = ContinuousTimeSEM, FD = M.ForwardDiff
       worst = 0.0
       for y in (0.9, -0.55, 0.36, 0.21, 0.19, 2.4),
           (st0, pd) in ((0.2, 0.0), (0.2, 0.15), (0.0, 0.15))
-        ex0 = [0.0, 1.2, 0.3, 0.45, st0, 0.3, 0.05, 3.0, pd, 1.1, 5.0]
-        f(eb, s, ex) = collect(M._wiener_mixture!(nothing, eb, s, y, Tuple(ex))[1:3])
-        J = zeros(3, 13)
+        ex0 = [0.0, 1.2, 0.3, 0.45, st0, 0.3, pd, 1.1, 5.0]
+        f(eb, s, ex) = collect(M._wiener_mixture!(nothing, promote(eb, s)..., y,
+          Tuple(ex))[1:3])
+        J = zeros(3, 11)
         M._wiener_mixture!(J, 0.8, 0.6, y, Tuple(ex0))
-        h = 1e-6
-        fd = zeros(3, 13)
-        fd[:, 1] = (f(0.8 + h, 0.6, ex0) - f(0.8 - h, 0.6, ex0)) / 2h
-        fd[:, 2] = (f(0.8, 0.6 + h, ex0) - f(0.8, 0.6 - h, ex0)) / 2h / (2 * 0.6)
+        fw = zeros(3, 11)
+        fw[:, 1] = FD.derivative(e -> f(e, 0.6, ex0), 0.8)
+        fw[:, 2] = FD.derivative(s -> f(0.8, s, ex0), 0.6) / (2 * 0.6)
         # A width or share at zero is left out of the mixture, not
         # differentiated there.
-        for c in setdiff(4:12, (st0 == 0 ? (7,) : ())..., (pd == 0 ? (11, 12) : ())...)
-          e1 = copy(ex0); e1[c - 2] += h
-          e2 = copy(ex0); e2[c - 2] -= h
-          fd[:, c] = (f(0.8, 0.6, e1) - f(0.8, 0.6, e2)) / 2h
+        for c in setdiff(4:10, (st0 == 0 ? (7,) : ())..., (pd == 0 ? (9, 10) : ())...)
+          fw[:, c] = FD.derivative(0.0) do d
+            e = Vector{typeof(d)}(ex0)
+            e[c - 2] += d
+            f(0.8 + zero(d), 0.6 + zero(d), e)
+          end
         end
-        worst = max(worst, maximum(abs.(J - fd) ./ (1 .+ abs.(fd))))
+        worst = max(worst, maximum(abs.(J - fw) ./ (1 .+ abs.(fw))))
       end
       worst
     end'))
-  expect_lt(err, 1e-5)
+  expect_lt(err, 1e-8)
 })
 
 # Where a nondecision range's shortest decision time reaches the edge, the
@@ -283,9 +316,9 @@ test_that("the Wiener mixture's slope in the nondecision time is continuous at t
       worst = 0.0
       for k in (3.0, 5.0), y in (0.416, -0.6)
         tc = abs(y) - 0.05 - M._WIENER_T0
-        slope(t) = (J = zeros(3, 13);
-          M._wiener_mixture!(J, 1.5, 0.5, y, (0.0, 1.2, t, 0.5, 0.1, 0.0, 0.05, 2.0,
-            0.0, 0.0, k)); J[1, 5])
+        slope(t) = (J = zeros(3, 11);
+          M._wiener_mixture!(J, 1.5, 0.5, y, (0.0, 1.2, t, 0.5, 0.1, 0.0, 0.0, 0.0,
+            k)); J[1, 5])
         worst = max(worst, abs(slope(tc + 1e-6) - slope(tc - 1e-6)))
       end
       worst
@@ -294,8 +327,9 @@ test_that("the Wiener mixture's slope in the nondecision time is continuous at t
 })
 
 # A row's second order seeds only the inputs some parameter moves: here the
-# bias and the longest response time are fixed between free inputs, and nine
-# free ones take two passes of the moment function.
+# bias and the contaminant component's longest response time are fixed between
+# free inputs, and the free ones take more than one pass of the moment
+# function.
 test_that("the hand-coded Hessian of a Wiener row with variability matches differences", {
   skip_on_cran()
   skip_without_julia()
@@ -339,10 +373,10 @@ test_that("a Wiener row is finite at a trace jet for responses just past the non
           J(0.3, (0.5, 1.0), 0.2), J(w, (0.0, 0.2), 0.0)))
       end
       mixture = all(Iterators.product((0.31, 0.35, -0.33), (1.0, 5.0))) do (y, k)
-        ex = [J(x) for x in (0.0, 1.2, 0.3, 0.5, 0.2, 0.3, 0.05, 3.0, 0.15, 1.1, k)]
+        ex = [J(x) for x in (0.0, 1.2, 0.3, 0.5, 0.2, 0.3, 0.15, 1.1, k)]
         ex[2] = J(1.2, (1.0, 0.3), 0.1)
-        ex[10] = J(1.1, (0.0, 1.0), 0.0)
-        Jm = zeros(J, 3, 13)
+        ex[8] = J(1.1, (0.0, 1.0), 0.0)
+        Jm = zeros(J, 3, 11)
         r = M._wiener_mixture!(Jm, J(0.8, (0.2, 0.1), 0.05), J(0.5, (0.0, 0.1), 0.0),
           y, ex)
         all(fin, r[1:3]) && all(fin, Jm)
@@ -355,9 +389,9 @@ test_that("contaminants need a longest response time, from the data or the desig
   skip_on_cran()
   skip_without_julia()
   m <- ctModelDDM(name = "rt", contaminant = 0.3, ndtrange = 0.1)
-  expect_error(ctsem:::.ctWienerCheckMaxrt(m), "maxrt")
-  md <- .wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0, 0, 0.2, 0))
-  expect_error(ctsem:::.ctWienerCheckMaxrt(md), "maxdelay")
+  expect_error(ctsem:::.ctMixtureCheckMaxrt(m), "maxrt")
+  md <- .wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0.2, 0))
+  expect_error(ctsem:::.ctWienerCheckMaxdelay(md), "maxdelay")
   expect_error(suppressMessages(ctGenerate(m, n = 2, Tpoints = 5)), "maxrt")
   set.seed(2)
   design <- data.frame(id = rep(1:4, each = 60), time = rep(1:60, 4),
@@ -473,9 +507,9 @@ test_that("a choice-RT item's two transforms are independent uniforms under the 
   expect_lt(abs(stats::cor(stats::qnorm(u[, 1]), stats::qnorm(u[, 2]))), 0.06)
 })
 
-# With variability, contaminants and delayed decisions: the distribution
-# function's slope in the response time is the density, and generation's
-# draws are uniform under it.
+# With variability and delayed decisions: the distribution function's slope
+# in the response time is the density, and generation's draws are uniform
+# under it.
 test_that("a choice-RT item with delayed decisions generates as it is integrated", {
   skip_on_cran()
   skip_without_julia()
@@ -484,7 +518,7 @@ test_that("a choice-RT item with delayed decisions generates as it is integrated
   slope <- as.numeric(ctsem:::.ctJuliaEval("
     let M = ContinuousTimeSEM, worst = 0.0, h = 1e-5
       for y in (0.42, -0.8, 1.6, -2.7), st0 in (0.0, 0.2)
-        ex = (0.0, 1.3, 0.3, 0.45, st0, 0.0, 0.0, 3.0, 0.25, 1.2, 41.0)
+        ex = (0.0, 1.3, 0.3, 0.45, st0, 0.0, 0.25, 1.2, 41.0)
         J(r) = M._wiener_item_cdf(0.7, 0.0, sign(y) * r, ex)[3]
         d = (J(abs(y) + h) - J(abs(y) - h)) / 2h
         f = exp(M._wiener_loglikelihood(0.7, y, ex))
@@ -496,17 +530,13 @@ test_that("a choice-RT item with delayed decisions generates as it is integrated
   u <- as.matrix(ctsem:::.ctJuliaEval("
     let M = ContinuousTimeSEM, rng = Random.Xoshiro(5), n = 3000, ebar = 0.8,
         a = 1.3, tau = 0.3, w = 0.45
-      ex = (0.0, a, tau, w, 0.15, 0.2, 0.04, 3.0, 0.2, 1.0, 5.0)
+      ex = (0.0, a, tau, w, 0.15, 0.2, 0.2, 1.0, 5.0)
       u = zeros(n, 3)
       for i in 1:n
         u1, u2 = rand(rng), rand(rng)
-        td, wd, cont = M._wiener_hidden_draw(ex, tau, w, rng)
-        y = if cont != 0.0
-          cont
-        else
-          up, t = M._wiener_draw(ebar, a, wd, u1, u2)
-          (up ? 1 : -1) * (t + td)
-        end
+        td, wd = M._wiener_hidden_draw(ex, tau, w, rng)
+        up, t = M._wiener_draw(ebar, a, wd, u1, u2)
+        y = (up ? 1 : -1) * (t + td)
         lo, hi, J = M._wiener_item_cdf(ebar, 0.0, y, ex)
         u[i, 1] = lo + rand(rng) * (hi - lo)
         u[i, 2] = J / (hi - lo)

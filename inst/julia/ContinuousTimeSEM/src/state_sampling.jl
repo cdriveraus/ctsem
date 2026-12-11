@@ -755,9 +755,8 @@ function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
         sv, a, tau, w = _wiener_extras(thresholds)
         u1 = rand(gen.rng)
         u2 = rand(gen.rng)
-        τd, wd, cont = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
+        τd, wd = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
             Float64(_primal(w)), gen.rng)
-        cont != 0.0 && return T(cont)
         up, t = _wiener_draw(Float64(_primal(eta + sv * z)), Float64(_primal(a)), wd,
             u1, u2)
         return T((t + τd) * (up ? 1 : -1))

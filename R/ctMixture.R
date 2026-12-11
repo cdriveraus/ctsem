@@ -132,8 +132,9 @@
           # The longest time a uniform response can take; 0 is filled from
           # the data when the model is fitted (`.ctMixtureFillMaxrt()`).
           maxrt <- if (is.null(comp$maxrt)) 0 else comp$maxrt
+          # A free one is positive, by the boundary's transform.
           cellcol <- put(.ctMixtureCellText(maxrt,
-            .ctModelDefaultFreePar('WIENER', 1L, 7L, TRUE)$transform,
+            .ctModelDefaultFreePar('WIENER', 1L, 1L, TRUE)$transform,
             paste0(where, ': maxrt')))
         } else if (!is.null(comp$maxrt)) stop(where, ': maxrt is for a choice ',
           'and response time variable', call. = FALSE)
@@ -248,8 +249,8 @@
 
 #' A uniform component of a choice and response time gives either response at
 #' a time uniform up to its maxrt. Left at 0, that is the largest response
-#' time of the variable in the data, filled in before the model is set up for
-#' a fit, as WIENER's maxrt is (`.ctWienerFillMaxrt()`).
+#' time of the variable in the data, filled in here before the model is set
+#' up for a fit, so the fit's model holds the value it used.
 #' @noRd
 .ctMixtureFillMaxrt <- function(model, datalong) {
   comp <- .ctMixtureComponents(model)

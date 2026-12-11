@@ -59,7 +59,8 @@ a number fixes it. The start point's width is on the scale of
 \item{contaminant}{The proportion of contaminant trials, which give either
 response at a time uniform between 0 and the largest response time in
 the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-number fixes it.}
+number fixes it. The model holds it as a uniform component of
+\code{manifestMixture} (see \code{\link{ctModel}}).}
 
 \item{delayed}{The proportion of delayed decisions among the trials that
 are not contaminants. A delayed decision is a trial of the diffusion whose

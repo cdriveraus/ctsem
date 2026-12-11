@@ -27,9 +27,11 @@ posterior the prior. With `A_k = log w_k + logZ_k` and `p_k = exp(A_k - logZ)`
 
 and the partials are the chain rule over these. Each component is integrated on
 its own, centred on its own mode, for the reason `_asymptote_moments` gives for
-a likelihood that is not log-concave. `_wiener_mixture!`'s contaminant and
-`_asymptote_moments` are this for one kind each, and the tests hold this
-against them.
+a likelihood that is not log-concave. `_asymptote_moments` is this for the
+binary kind, and the tests hold this against it. A choice and response time's
+contaminant trials, once inside `_wiener_mixture!`, are a uniform component:
+the two agreed to rounding before the kind's own was removed
+(CT-SEM review/SPEC-component-mixture-2026-12-11.md).
 
 A count's dispersion and a Wiener row's drift variability ride the predictor's
 variance, and components may differ in them, so for a mixed row the update
