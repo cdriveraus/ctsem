@@ -35,6 +35,11 @@
 # bootstrap of those contributions, since a variance score is a sum of skewed
 # terms; the same unrelated test then rejected 2 per cent.
 #
+# A heterogeneity test is the exception (`.ctScoreHeterogeneity()`): its
+# contributions are chi-square like, and the heterogeneity it tests widens
+# their spread as it raises their mean, so the spread caps the test's z near
+# sqrt(n / 2). Its variance is the Gaussian information.
+#
 # State dependence is written into CINT rather than into DRIFT cells. The
 # engine's Jacobian is derived from DRIFT * state + CINT (`ctJacobian`), so a
 # term d * eta_k * eta_m in CINT[i] is the same model as DRIFT[i,k] + d * eta_m,
@@ -268,17 +273,24 @@
 #'   1993). They share a letter in \code{class}, and \code{NA} means alike to
 #'   none. Refit with the most plausible one, then test again.
 #'
-#' @section Variance and p-values: By default (\code{variance = 'robust'}) the
-#'   variance of each test is the spread over subjects of their projected
-#'   contributions, and its p-value comes from a bootstrap over subjects of
-#'   the studentised statistic (\code{nboot} resamples, from a fixed random
-#'   stream, so a call is reproducible and leaves the session's random
-#'   numbers alone). This keeps each test valid when the model is wrong in
-#'   other ways. With fewer than about 20 subjects these tests have little
-#'   power. \code{variance = 'model'} uses the fitted model's curvature for
-#'   the variance and chi-square and normal reference distributions. It has
-#'   more power, but rejects correct models too often, and a heterogeneity
-#'   test whose model-based variance is not positive is listed as not tested.
+#' @section Variance and p-values: By default (\code{variance = 'auto'}) the
+#'   heterogeneity tests take their variance from the curvature of each
+#'   subject's log likelihood, and their p-values from the normal and
+#'   chi-square distributions. The other tests take their variance from the spread over
+#'   subjects of their projected contributions, and their p-values from a
+#'   bootstrap over subjects of the studentised statistic (\code{nboot}
+#'   resamples, from a fixed random stream, so a call is reproducible and
+#'   leaves the session's random numbers alone). This keeps those tests valid
+#'   when the model is wrong in other ways. A heterogeneity test is
+#'   significant whenever the information about its parameter departs from
+#'   what the model expects (Chesher, 1984), so on a model that is wrong in
+#'   other ways it can be significant without any heterogeneity. Relax what
+#'   stands out most, refit, and test again. \code{variance = 'robust'} uses
+#'   the spread for the heterogeneity tests too, which gives them little
+#'   power with fewer than about 30 subjects. \code{variance = 'model'} uses
+#'   the fitted model's curvature for every test. It rejects correct models
+#'   too often, and a heterogeneity test whose model-based variance is not
+#'   positive is listed as not tested.
 #'
 #' @section Reading the results: The tests are screens. A badly misspecified
 #'   model shows many significant tests at once, and the one-step sizes are
@@ -329,8 +341,8 @@
 #'   drift coefficient varying linearly with each state. 3 adds variation with
 #'   products and squares of states, which is needed to see a symmetric
 #'   dependence, such as regulation that strengthens at both extremes.
-#' @param variance \code{'robust'} (the default) or \code{'model'}; see the
-#'   section on variance.
+#' @param variance \code{'auto'} (the default), \code{'robust'} or
+#'   \code{'model'}; see the section on variance.
 #' @param nboot Bootstrap resamples for the robust p-values.
 #' @param exact For \code{statedependence}, \code{volatility} and
 #'   \code{fixed} with the robust variance: how many of each family's terms
@@ -442,7 +454,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   tests = c('heterogeneity', 'covariates', 'statedependence', 'volatility', 'fixed',
     'level', 'instability'),
   form = c('auto', 'linear', 'spline', 'factor', 'threshold'), df = 3, parameters = NULL,
-  order = 2L, variance = c('robust', 'model'), nboot = 1999L, exact = 5L,
+  order = 2L, variance = c('auto', 'robust', 'model'), nboot = 1999L, exact = 5L,
   intoverpop = c('laplace', 'quadrature'), cores = getOption('mc.cores', 2L),
   verbose = TRUE) {
   .ctWeightsRefuse(fit, 'ctScoreTest()')
@@ -478,10 +490,14 @@ ctScoreTest <- function(fit, covariates = NULL,
   # several.ok would return the whole default vector for a missing argument.
   form <- if (missing(form)) 'auto' else match.arg(form, several.ok = TRUE)
   say <- function(...) if (isTRUE(verbose)) message(...)
-  variance <- match.arg(variance)
+  given <- match.arg(variance)
+  # Under 'auto' a heterogeneity test takes the Gaussian information and every
+  # other test the subjects' spread (.ctScoreHeterogeneity()).
+  hetvariance <- if (given == 'auto') 'information' else given
+  variance <- if (given == 'auto') 'robust' else given
   if (!is.numeric(exact) || length(exact) != 1L || is.na(exact) || exact < 0)
     stop("exact is a number of terms, 0 or more (Inf for every term).", call. = FALSE)
-  # The robust variance at any number of subjects. Below 20 the model variance
+  # The same variance at any number of subjects. Below 20 the model variance
   # was used until 2026-12: in simulation it rejected correct models 11-18 per
   # cent at .05 with 8 to 30 subjects, and on a 17-person DDM it could not
   # make most heterogeneity tests (review/SCORETESTS-small-n-2026-12-10.md).
@@ -501,7 +517,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     volatility = NULL, fixed = NULL, level = NULL, info = list(
       route = if (.ctBackendVariational(spec)) 'variational' else .ctBackendIntOverPop(spec),
       nsubjects = .ctFitNsubjects(fit), npar = length(est)))
-  out$info$variance <- variance
+  out$info$variance <- given
   out$info$nboot <- nboot
   # A family that cannot be tested on this model says why, in the result and
   # as a warning, and the others stand: the pilot's state-dependence refusal
@@ -608,7 +624,7 @@ ctScoreTest <- function(fit, covariates = NULL,
           warning("heterogeneity, fixed MANIFESTMEANS: ", conditionMessage(e), call. = FALSE)
           NULL
         }))
-      out$heterogeneity <- .ctScoreHeterogeneity(pieces, ptab, items, variance, nboot)
+      out$heterogeneity <- .ctScoreHeterogeneity(pieces, ptab, items, hetvariance, nboot)
       # Not over a reduced-rank level's parameters: there it found a missing
       # dimension 10 per cent of the time where the per-parameter test of
       # variation outside the shared dimensions found it 58 (simulation, rank
@@ -985,12 +1001,30 @@ ctScoreTest <- function(fit, covariates = NULL,
 # tr((s_i s_i' + H_i) Sigma) / 2 (Chesher, 1984), so the variance's
 # contribution is (s_ij^2 + H_i,jj) / 2 and a covariance's s_ij s_ir + H_i,jr.
 # Each is projected on the fitted parameters (C(alpha)): plus D' I^-1 s_i,
-# with D its derivative in theta. Their variance, `robust`, is the spread of
-# the projected contributions, which stays right when the model is wrong in
-# some other way -- the case a screen meets most -- where the information
-# equality the model-based variance leans on fails. `model` is a Gaussian
-# score's, cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc summed, less D' I^-1 D;
-# it also sets the one-step size.
+# with D its derivative in theta. Their variance, `information` (the
+# default), is a Gaussian score's, cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc
+# summed over subjects. `model` is that less D' I^-1 D, estimation's share,
+# and also sets the one-step size. `robust` is the spread of the projected
+# contributions.
+#
+# Why not the spread, as the other families take: a variance's contributions
+# are chi-square like, and heterogeneity widens their spread as it raises
+# their mean, so the spread's z stays near sqrt(n / 2) however large the
+# effect. In simulation (one latent, 100 rows a subject) it found a varying
+# drift 3, 11, 21 and 67 per cent of the time at 8, 12, 17 and 30 subjects,
+# the information 52, 65, 70 and 92, both at or under their size on correct
+# models; on a 17-person DDM the spread read p .31 for non-decision time
+# where the persons' fastest responses differ by eleven times their error.
+# Its protection under misfit was that lack of power: under t errors and a
+# missing nonlinearity it rejected 2-28 and 5-68 per cent at 60 subjects
+# against the information's 2-45 and 5-75 (an information-matrix test
+# rejects wherever the information equality fails in its coordinate). Why
+# not D' I^-1 D: with p parameters beside n subjects its estimate carries
+# noise of about 2p/n times the information, and goes indefinite, where its
+# true value for a parameter subjects inform over many rows is of order
+# 1/rows; leaving it out errs conservative by that share. Scaling by the
+# subjects' kurtosis (an elliptical variance) changed nothing: subject
+# scores are sums over rows. review/SCORETESTS-small-n-2026-12-10.md.
 #
 # Why the covariances: every subject already has a random effect, their
 # initial state. A CINT that varies independently of it, the initial means
@@ -1029,6 +1063,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       for (l in seq_len(k)) info[1 + k, 1 + l] <- info[1 + l, 1 + k] <-
         sum(it$hjj * Hr[[k]][, R[l]] + it$H[, R[k]] * it$H[, R[l]])
     }
+    gauss <- info
     info <- info - t(D) %*% Iinv %*% D
     info <- (info + t(info)) / 2
     # A covariance the fitted scores already determine says nothing and is
@@ -1038,9 +1073,11 @@ ctScoreTest <- function(fit, covariates = NULL,
       !.ctScoreDetermined(X[, 1 + k], raw[, 1 + k]), logical(1)))
     X <- X[, keep, drop = FALSE]
     info <- info[keep, keep, drop = FALSE]
+    gauss <- gauss[keep, keep, drop = FALSE]
     R <- R[keep[-1]]
     U <- colSums(X)
-    V <- if (variance == 'robust') .ctScoreSpread(X) else info
+    V <- switch(variance, robust = .ctScoreSpread(X), model = info,
+      information = gauss)
     mix <- .ctScoreMixture(U, V)
     q <- ncol(X) - 1L
     # What cannot be tested says so, rather than reading as LM 0 beside a size.
@@ -1052,7 +1089,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     # The robust spread of n subjects spans n - 1 directions at most, and a
     # test on that many reads nothing (.ctScoreJoint()).
     note <- if (determined) 'determined by the fitted parameters' else
-      if (variance == 'model' && .ctScoreIndefinite(V)) 'model-based variance not positive' else
+      if (variance != 'robust' && .ctScoreIndefinite(V)) 'model-based variance not positive' else
       if (variance == 'robust' && ncol(X) >= n - 1L) 'more terms than the subjects span' else
       NA_character_
     # Where the new effect is independent of what varies, the covariances only
@@ -1061,7 +1098,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     # rows carry four. So the test is the stronger of the variance alone
     # (its covariances held at zero, z) and the joint test (LM), by their
     # smaller p, calibrated by resampling subjects as both are recomputed --
-    # with the model variance, twice the smaller p.
+    # with the information or the model variance, twice the smaller p.
     zalone <- function(U, V) if (V[1, 1] > 0) U[1] / sqrt(V[1, 1]) else NA_real_
     evidence <- function(U, V) {
       m <- .ctScoreMixture(U, V)
@@ -2785,9 +2822,10 @@ plot.ctScoreTest <- function(x, family = NULL, top = 10, ...) {
 print.ctScoreTest <- function(x, digits = 3, top = 10, ...) {
   # A bootstrap p-value cannot go below 1 / (nboot + 1); at that floor it
   # says only that, and the table is ordered by the statistic instead.
-  floor <- if (identical(x$info$variance, 'robust') && !is.null(x$info$nboot))
+  # Under 'auto' the heterogeneity tests' p-values are not bootstrapped.
+  bootfloor <- if (x$info$variance %in% c('auto', 'robust') && !is.null(x$info$nboot))
     1 / (x$info$nboot + 1) else 0
-  fmt <- function(d) {
+  fmt <- function(d, floor = bootfloor) {
     d <- utils::head(d, top)
     atfloor <- if ('p' %in% names(d)) !is.na(d$p) & d$p <= floor * (1 + 1e-9) else NULL
     num <- vapply(d, is.numeric, logical(1))
@@ -2815,7 +2853,7 @@ print.ctScoreTest <- function(x, digits = 3, top = 10, ...) {
       "p: the stronger of the two; sd: the one-step estimate, raw scale):\n", sep = "")
     untested <- if (is.null(h$note)) rep(FALSE, nrow(h)) else !is.na(h$note)
     fmt(h[!untested, withclass(h, c('parameter', 'LM', 'df', 'z', 'p', 'p_adj', 'sd',
-      'sd_natural')), drop = FALSE])
+      'sd_natural')), drop = FALSE], floor = if (identical(x$info$variance, 'auto')) 0 else bootfloor)
     w <- unique(unlist(strsplit(stats::na.omit(h$with), ', ', fixed = TRUE)))
     if (length(w)) cat("Covariances with: ", paste(w, collapse = ', '), "\n", sep = "")
     for (why in unique(h$note[untested])) cat("Not tested, ", why, ": ",
