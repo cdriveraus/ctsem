@@ -868,10 +868,10 @@ test_that("a draw whose population covariance does not factor is left out", {
 test_that("subject values at draws are those at each draw's modes", {
   skip_without_julia()
   # Each subject's values at a draw are linearised about the estimate and
-  # checked against the modes at the draw. This fit's posterior draws move a
-  # subject's values by up to 12, where the linearisation alone was off by 7;
-  # its effects are Gaussian and integrated by the filter, so the values at a
-  # draw are exact.
+  # checked against the modes at the draw. Over this fit's 1000 posterior
+  # draws a subject's values move by up to 12, where the linearisation alone
+  # was off by 7 (0.4 at the five draws here); its effects are Gaussian and
+  # integrated by the filter, so the values at a draw are exact.
   fit <- ctsemtestfit
   pars <- ctSubjectPars(fit, pointest = FALSE, nsamples = 5,
     uncertainty = "population")
@@ -900,7 +900,7 @@ test_that("subject values at draws are those at each draw's modes", {
   checked <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
     objective, ctsem:::.ctJuliaPut(as.matrix(draws[keep, , drop = FALSE])),
     ctsem:::.ctJuliaNumericVector(fit$estimate$raw), ti_effects = FALSE))
-  expect_gt(max(abs(as.numeric(linear) - as.numeric(checked))), 1)
+  expect_gt(max(abs(as.numeric(linear) - as.numeric(checked))), 0.1)
 })
 
 test_that("the Stan summary path is unchanged by the shared refactor", {
