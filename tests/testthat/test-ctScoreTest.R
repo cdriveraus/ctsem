@@ -393,6 +393,26 @@ test_that("a drift that depends on the state is found by the extended model", {
   expect_setequal(st3$statedependence$terms$term, c('eta1*eta1', 'eta1*eta1*eta1'))
 })
 
+test_that("a fit whose drift reads the state is extended on its own mesh", {
+  # Such a fit chooses its integration step at its optimum. The extended model
+  # is rebuilt from the fit's arguments and takes that step from the fit
+  # (.ctJuliaCarryFit()); rebuilt without it, it filtered on the step a fit
+  # starts from, missed the fit at zero by 0.013 nats here, and was refused.
+  x <- .score_fit('sdep', seed = 4L)
+  m <- suppressMessages(ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
+    LAMBDA = matrix(1), DRIFT = 'dr + ds * eta1', PARS = c('dr|-log1p_exp(-param)', 'ds'),
+    silent = TRUE))
+  fit <- fit_cached('scoretest sdep state drift', suppressMessages(ctFit(
+    x$data[, c('id', 'time', 'Y1')], m, backend = 'julia', cores = 1, verbose = 0)))
+  expect_true(is.integer(fit$model_spec$max_timestep) && any(fit$model_spec$max_timestep > 1L))
+  st <- suppressMessages(ctScoreTest(fit, tests = 'statedependence', cores = 1,
+    verbose = FALSE))
+  expect_null(st$info$errors)
+  # The term the model already has is at its maximum.
+  expect_equal(st$statedependence$terms$term, 'eta1*eta1')
+  expect_lt(st$statedependence$terms$LM, 1e-4)
+})
+
 test_that("innovations whose size depends on the state are found", {
   # The extended model reproduces the fit at zero (.ctScoreExtended stops
   # otherwise), so reaching the table is part of the assertion.
