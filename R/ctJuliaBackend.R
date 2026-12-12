@@ -4976,8 +4976,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     substeps = if (.ctJuliaDynamicsNonlinear(parameter_table, augmented$nlatent,
       model$continuoustime)) substeps,
     # How a row integrates the states its variance, threshold, asymptote or
-    # Wiener cells read, and a Wiener item's variability and delayed decisions
-    # (`.ctJuliaMeasurementRule()`); NULL where there is nothing to integrate.
+    # Wiener cells read, and the ranges of a Wiener item's nondecision time
+    # and start (`.ctJuliaMeasurementRule()`); NULL where there is nothing to
+    # integrate.
     measurement = .ctJuliaMeasurementRule(model, parameter_table),
     # Mixture components of the manifest variables (R/ctMixture.R); NULL for
     # none.
@@ -5345,7 +5346,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     arguments$mixture_item <- V(spec$mixture$item)
     arguments$mixture_body <- V(spec$mixture$body)
     arguments$mixture_value <- V(spec$mixture$value)
-    arguments$mixture_share <- V(spec$mixture$share)
+    arguments$mixture_proportion <- V(spec$mixture$proportion)
     arguments$mixture_cell <- V(spec$mixture$cell)
     # Sent only where a component replaces a cell: an empty vector does not
     # cross the bridge.
@@ -6205,8 +6206,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # How a row integrates what its measurement does not take as a mean. A
 # variance, threshold, asymptote or Wiener cell that reads a state makes the
 # row a mixture over that state (`_ekf_mixture_update!`), and a Wiener item's
-# variability of its nondecision time or start, or delayed decisions, make its
-# rows a mixture over those (`_wiener_mixture!`): `nodes` quadrature nodes per
+# variability of its nondecision time or start makes its rows a mixture over
+# those (`_wiener_mixture!`): `nodes` quadrature nodes per
 # state or variable, from `nlcontrol$measurementnodes`. 'auto', the default,
 # starts at `.ctMeasurementNodesStart` and refines with the substeps' levels
 # (`.ctSubstepLevel()`), judged by the same `substeptol`, where there is a rule
@@ -6228,7 +6229,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     "ASYMPTOTES", "WIENER", "MIXTURE") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
   reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
   if (!reads && !any(hidden)) return(NULL)
-  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:6 &
+  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:5 &
     model$pars$row %in% which(hidden), , drop = FALSE]
   ranges <- any(!is.na(w$param) | (!is.na(w$value) & w$value != 0))
   given <- .ctJuliaOr(model$nlcontrol$measurementnodes, "auto")

@@ -22,7 +22,7 @@
 function _mixture_ncols(mx::CTSEMItemMixture)
     most = 0
     for k in eachindex(mx.body)
-        most = max(most, mx.share[k], mx.cell[k])
+        most = max(most, mx.proportion[k], mx.cell[k])
         for c in mx.col[k]
             most = max(most, c)
         end
@@ -188,10 +188,10 @@ function _tan_cat_each(f::F, sp) where {F}
                 s = _layout_index(l, :WIENER)
                 s == 0 && continue
                 nr = l.nrows[s]
-                # Variability and delayed decisions too where the item has
-                # them (`_ordinal_thresholds!`).
+                # The nondecision time's and the start's ranges too where
+                # the item has them (`_ordinal_thresholds!`).
                 hidden = sp.measurement.wienerhidden
-                for j in 1:(i <= length(hidden) && hidden[i] ? 7 : 3)
+                for j in 1:(i <= length(hidden) && hidden[i] ? 5 : 3)
                     k += 1
                     f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
                 end
@@ -337,7 +337,7 @@ function _tan_mix_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int,
     K = length(mx.body)
     Z = TanS{W}(0.0)
     for k in 1:K
-        _ts_set!(tau, nb + k, _ts_get(XC, f + mx.share[k]))
+        _ts_set!(tau, nb + k, _ts_get(XC, f + mx.proportion[k]))
     end
     o = nb + K
     for k in 1:K
@@ -360,7 +360,7 @@ function _tan_mix_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int,
     for k in 1:K
         _ts_set!(tau, o + 1, TanS{W}(Float64(mx.body[k])))
         _ts_set!(tau, o + 2, TanS{W}(mx.value[k]))
-        _ts_set!(tau, o + 3, TanS{W}(Float64(mx.share[k])))
+        _ts_set!(tau, o + 3, TanS{W}(Float64(mx.proportion[k])))
         _ts_set!(tau, o + 4, TanS{W}(Float64(mx.cell[k])))
         o += 4
     end
@@ -425,7 +425,7 @@ function _tan_mix_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
     nb = plan.nbase[i]
     K = length(mx.body)
     for k in 1:K
-        _ts_addat!(XCbar, f + mx.share[k], _ts_scale(tb[nb + k], w))
+        _ts_addat!(XCbar, f + mx.proportion[k], _ts_scale(tb[nb + k], w))
     end
     o = nb + K
     for k in 1:K

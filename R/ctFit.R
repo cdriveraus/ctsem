@@ -1427,11 +1427,9 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     optimcontrol$.variational <- TRUE
   }
 
-  # A choice and response time's longest delay, and the longest response
-  # time of a uniform mixture component of one, where left to the data
-  # (R/ctMixture.R).
+  # The longest response time of a uniform mixture component of a choice
+  # and response time, where left to the data (R/ctMixture.R).
   if(any(ctstanmodel$manifesttype %in% 5)) {
-    .ctWienerCheckMaxdelay(ctstanmodel)
     ctstanmodel <- .ctMixtureFillMaxrt(ctstanmodel, datalong)
     .ctMixtureCheckMaxrt(ctstanmodel)
   }

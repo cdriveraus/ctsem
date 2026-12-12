@@ -200,9 +200,8 @@ end
     correction = ctsem_laplace_correction(laplace, result.minimizer, H; nodes=3)
     @test all(isfinite, correction.delta)
 
-    # Not `-H * delta == gap` any more, and the reason is the sentence below
-    # about `inv(-H)` being "big enough to carry it": on this fixture the gap
-    # gradient is entirely floating-point noise (Laplace is exact here) and the
+    # Not `-H * delta == gap` any more: on this fixture the gap gradient is
+    # entirely floating-point noise (Laplace is exact here) and the
     # information matrix is near-singular, so an exact solve amplifies the noise
     # by 1/lambda_min. Two consecutive corrections on the same fit returned
     # largest steps of 3.3e+08 and 3.5e-10 standard errors. `_correction_step`
@@ -234,13 +233,21 @@ end
     again = ctsem_laplace_correction(laplace, result.minimizer, H; nodes=3)
     @test correction.delta ≈ again.delta atol = 1e-9
     # Laplace is exact for this model, so there is nothing to correct. The step
-    # is measured against the standard errors rather than against zero: the gap
-    # it differences is ~1e-9 here, a 1e-3 finite-difference step turns that
-    # into ~5e-7 of gradient, and six subjects make `inv(-H)` big enough to
-    # carry it to 1e-3 in raw units -- which is still four orders of magnitude
-    # inside the interval, and it is the ratio that a reader acts on.
-    se = sqrt.(abs.(diag(inv(-Symmetric(H)))))
-    @test maximum(abs.(correction.delta ./ se)) < 0.05
+    # is measured in standard errors along the directions the curvature
+    # identifies, the widths the shift check reads it in
+    # (`.ctLaplaceContinueBasis()` in R). The fixture has no prior, so the fit
+    # runs to a corner (DRIFT near -68, DIFFUSION and every population scale
+    # near zero) where `H` identifies two of the nine directions, and
+    # `diag(inv(-H))` is rounding error of either sign. Above one thread the
+    # fit stops at a different point along that ridge on each run: on dev1
+    # (2026-12-12) one coordinate's `sqrt(abs(diag(inv(-H))))` ranged from
+    # 4e-19 to 360 over twelve runs, and the step divided by it read up to Inf.
+    # The step's length in the metric `abs(H)` is defined at any rank, and it
+    # bounds each coordinate's step over that coordinate's width along the
+    # identified directions.
+    E = eigen(Symmetric(H))
+    whitened = sqrt.(abs.(E.values)) .* (transpose(E.vectors) * correction.delta)
+    @test norm(whitened) < 0.05
     @test abs(correction.gap) < 1e-6
 end
 
