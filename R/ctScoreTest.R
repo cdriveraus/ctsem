@@ -38,7 +38,9 @@
 # A heterogeneity test is the exception (`.ctScoreHeterogeneity()`): its
 # contributions are chi-square like, and the heterogeneity it tests widens
 # their spread as it raises their mean, so the spread caps the test's z near
-# sqrt(n / 2). Its variance is the Gaussian information.
+# sqrt(n / 2). Its variance is the Gaussian information, and so is that of
+# the dimension tests (`.ctScoreDimension()`), whose statistic is made of the
+# same variances.
 #
 # State dependence is written into CINT rather than into DRIFT cells. The
 # engine's Jacobian is derived from DRIFT * state + CINT (`ctJacobian`), so a
@@ -120,8 +122,8 @@
 #'   \code{dimension} tests whether subjects vary along some combination of
 #'   the tested parameters, a new dimension of variation, with its
 #'   covariances with what already varies held at zero. The statistic is the
-#'   largest eigenvalue of the standardised score matrix of the variances,
-#'   tested against a bootstrap over subjects, and its eigenvector gives the
+#'   largest eigenvalue of the score matrix of the variances, each
+#'   standardised as in its own test, and its eigenvector gives the
 #'   direction, as relative loadings on the raw scale. It can detect variation
 #'   spread over several parameters that no single test picks up, and is less
 #'   sensitive than the best single test when one parameter carries it. It is
@@ -275,16 +277,19 @@
 #'
 #' @section Variance and p-values: By default (\code{variance = 'auto'}) the
 #'   heterogeneity tests take their variance from the curvature of each
-#'   subject's log likelihood, and their p-values from the normal and
-#'   chi-square distributions. The other tests take their variance from the spread over
+#'   subject's log likelihood. Their p-values come from the normal and
+#'   chi-square distributions, and for \code{dimension} and
+#'   \code{blocks$dimension} from \code{nboot} simulated draws of the largest
+#'   eigenvalue. The other tests take their variance from the spread over
 #'   subjects of their projected contributions, and their p-values from a
 #'   bootstrap over subjects of the studentised statistic (\code{nboot}
-#'   resamples, from a fixed random stream, so a call is reproducible and
-#'   leaves the session's random numbers alone). This keeps those tests valid
-#'   when the model is wrong in other ways. A heterogeneity test is
-#'   significant whenever the information about its parameter departs from
-#'   what the model expects (Chesher, 1984), so on a model that is wrong in
-#'   other ways it can be significant without any heterogeneity. Relax what
+#'   resamples). This keeps those tests valid when the model is wrong in
+#'   other ways. Draws and resamples come from a fixed random stream, so a
+#'   call is reproducible and leaves the session's random numbers alone. A
+#'   heterogeneity test is significant whenever the information about its
+#'   parameter departs from what the model expects (Chesher, 1984), so on a
+#'   model that is wrong in other ways it can be significant without any
+#'   heterogeneity. Relax what
 #'   stands out most, refit, and test again. \code{variance = 'robust'} uses
 #'   the spread for the heterogeneity tests too, which gives them little
 #'   power with fewer than about 30 subjects. \code{variance = 'model'} uses
@@ -630,13 +635,13 @@ ctScoreTest <- function(fit, covariates = NULL,
       # variation outside the shared dimensions found it 58 (simulation, rank
       # 1 fitted to two independent effects). Its blocks are tested below.
       if (length(het) > 1L && !reduced) out$dimension <- .ctScoreDimension(pieces, ptab,
-        het, nboot)
+        het, hetvariance, nboot)
     })
     if (length(plan)) attempt('heterogeneity, blocks', {
       out$blocks <- if (onext) .ctScoreBlocks(.ctScoreStatedPieces(bext, pieces, within,
         vdirs, vpairs, cores), list(name = names(bext$x2)), plan, vblock, variance, nboot,
-        nested = nested) else .ctScoreBlocks(pieces, ptab, plan, vblock, variance, nboot,
-        nested = nested)
+        nested = nested, dimvariance = hetvariance) else .ctScoreBlocks(pieces, ptab, plan,
+        vblock, variance, nboot, nested = nested, dimvariance = hetvariance)
     })
     if (length(cov)) attempt('covariates', {
       items <- .ctScoreItems(pieces, ptab, cov)
@@ -1155,15 +1160,25 @@ ctScoreTest <- function(fit, covariates = NULL,
 # the score matrix of every such direction; its diagonal is the
 # per-parameter test. The off-diagonal projections omit the third
 # derivatives the diagonal has, which can only widen the spread and so keeps
-# the test conservative. The statistic is the largest eigenvalue of T scaled
-# by each diagonal's spread (invariant to each parameter's units), against a
-# multiplier bootstrap over subjects; its eigenvector is the direction, read
-# as loadings (Hall & Praestgaard, 2001; Zhu & Zhang, 2006). `sd` is the
-# one-step sd along the direction, scaled to its largest loading of one: the
-# score sum_i u'C_i u over its expected information, sum_i (u'H_i u)^2 / 2,
-# as a new random effect's one-step variance is; NA where that is not
-# positive.
-.ctScoreDimension <- function(pieces, ptab, het, nboot = 1999L) {
+# the test conservative. The statistic is the largest eigenvalue of T with
+# each diagonal scaled to its sd (invariant to each parameter's units), so
+# that the diagonal is each variance's own z; its eigenvector is the
+# direction, read as loadings (Hall & Praestgaard, 2001; Zhu & Zhang, 2006).
+# By default, and under `model`, the sd is the Gaussian information's, as the
+# per-parameter tests take it, and the reference is the same statistic of
+# Gaussian scores, s_i ~ N(0, -H_i), drawn. Under `robust` it is the
+# subjects' spread, against a studentised bootstrap over subjects; the spread
+# caps each diagonal near sqrt(n / 2), as it does the per-parameter tests. In
+# simulation (sim.R's model: one latent, 100 rows a subject, the dimension
+# over drift, diffusion and manifest variance) the spread found a varying
+# drift 13, 24, 43 and 79 per cent of the time at 8, 12, 17 and 30 subjects,
+# the information 34, 52, 63 and 95, rejecting correct models 0-1.5 and
+# 1.5-5.5 per cent (CT-SEM review/SCORETESTS-small-n-2026-12-10.md). `sd` is
+# the one-step sd along the direction, scaled to its largest loading of one:
+# the score sum_i u'C_i u over its expected information,
+# sum_i (u'H_i u)^2 / 2, as a new random effect's one-step variance is; NA
+# where that is not positive.
+.ctScoreDimension <- function(pieces, ptab, het, variance = 'robust', nboot = 1999L) {
   S <- pieces$S
   n <- nrow(S)
   Iinv <- .ctScoreIinv(pieces)
@@ -1190,18 +1205,52 @@ ctScoreTest <- function(fit, covariates = NULL,
     C[, a, b] <- C[, b, a] <- base + as.numeric(S %*% (Iinv %*% D))
   }
   T <- apply(C, c(2, 3), sum)
-  dsd <- vapply(seq_len(K), function(a) sqrt(.ctScoreSpread(matrix(C[, a, a]))[1, 1]), 0)
+  information <- !identical(variance, 'robust')
+  # Each subject's curvature over the tested coordinates.
+  Hk <- if (information) lapply(seq_len(n), function(i) {
+    M <- matrix(vapply(seq_len(K), function(a) Hr[[a]][i, het], numeric(K)), K)
+    (M + t(M)) / 2
+  })
+  dsd <- if (information) sqrt(vapply(seq_len(K), function(a)
+    sum(vapply(Hk, function(M) M[a, a]^2, 0)) / 2, 0)) else
+    vapply(seq_len(K), function(a) sqrt(.ctScoreSpread(matrix(C[, a, a]))[1, 1]), 0)
   if (any(!is.finite(dsd) | dsd <= 0)) return(NULL)
   e <- eigen(T / sqrt(outer(dsd, dsd)), symmetric = TRUE)
   lambda <- e$values[1]
-  # The same statistic from any rows of the flattened contributions: each
-  # diagonal's spread recomputed, so the reference is studentised as lambda is.
-  diagcols <- (seq_len(K) - 1L) * K + seq_len(K)
-  largest <- function(X) {
-    d <- sqrt(pmax(diag(.ctScoreSpread(X[, diagcols, drop = FALSE])), 0))
-    if (any(!is.finite(d) | d <= 0)) return(NA_real_)
-    eigen(matrix(colSums(X), K) / sqrt(outer(d, d)), symmetric = TRUE,
-      only.values = TRUE)$values[1]
+  p <- if (information) {
+    # Scaled by the Gaussian information, as the per-parameter tests are, and
+    # referred to the same statistic of Gaussian scores, s_i ~ N(0, -H_i):
+    # T = sum_i (s_i s_i' + H_i) / 2 with the same scaling. Unprojected, so
+    # the reference is wider than the projected statistic's by estimation's
+    # share, as the per-parameter tests' variance is.
+    draws <- array(0, c(nboot, K, K))
+    for (i in seq_len(n)) {
+      ev <- eigen(-Hk[[i]], symmetric = TRUE)
+      root <- ev$vectors %*% diag(sqrt(pmax(ev$values, 0)), K)
+      W <- matrix(stats::rnorm(nboot * K), nboot) %*% t(root)
+      A <- tcrossprod(root)
+      for (a in seq_len(K)) for (b in a:K)
+        draws[, a, b] <- draws[, a, b] + (W[, a] * W[, b] - A[a, b]) / 2
+    }
+    scale <- sqrt(outer(dsd, dsd))
+    ref <- vapply(seq_len(nboot), function(r) {
+      M <- draws[r, , ]
+      M[lower.tri(M)] <- t(M)[lower.tri(M)]
+      eigen(M / scale, symmetric = TRUE, only.values = TRUE)$values[1]
+    }, 0)
+    (1 + sum(ref >= lambda)) / (1 + nboot)
+  } else {
+    # The same statistic from any rows of the flattened contributions: each
+    # diagonal's spread recomputed, so the reference is studentised as lambda
+    # is.
+    diagcols <- (seq_len(K) - 1L) * K + seq_len(K)
+    largest <- function(X) {
+      d <- sqrt(pmax(diag(.ctScoreSpread(X[, diagcols, drop = FALSE])), 0))
+      if (any(!is.finite(d) | d <= 0)) return(NA_real_)
+      eigen(matrix(colSums(X), K) / sqrt(outer(d, d)), symmetric = TRUE,
+        only.values = TRUE)$values[1]
+    }
+    .ctScoreBoot(matrix(C, n, K * K), nboot, statistic = largest)
   }
   u <- e$vectors[, 1] / sqrt(dsd)
   u <- u / u[which.max(abs(u))]
@@ -1209,7 +1258,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   hu <- Reduce(`+`, lapply(seq_len(K), function(a)
     u[a] * as.numeric(Hr[[a]][, het, drop = FALSE] %*% u)))
   tau2 <- score / sum(hu^2 / 2)
-  list(lambda = lambda, p = .ctScoreBoot(matrix(C, n, K * K), nboot, statistic = largest),
+  list(lambda = lambda, p = p,
     direction = stats::setNames(u, ptab$name[het])[order(-abs(u))],
     sd = if (is.finite(tau2) && tau2 > 0) sqrt(tau2) else NA_real_)
 }
@@ -1364,11 +1413,11 @@ ctScoreTest <- function(fit, covariates = NULL,
 # (ctModelImprove); the table shows its five largest loadings, and `sd` the
 # one-step sd along it.
 .ctScoreBlocks <- function(pieces, ptab, plan, vblock, variance = 'robust',
-  nboot = 1999L, nested = NULL) {
+  nboot = 1999L, nested = NULL, dimvariance = variance) {
   directions <- list()
   dimension <- do.call(rbind, lapply(plan, function(b) {
     if (length(b$index) <= b$rank) return(NULL)
-    d <- .ctScoreDimension(pieces, ptab, b$index, nboot)
+    d <- .ctScoreDimension(pieces, ptab, b$index, dimvariance, nboot)
     if (!is.null(d)) directions[[b$name]] <<- d$direction
     top <- if (is.null(d)) character() else utils::head(names(d$direction), 5L)
     data.frame(block = b$name, rank = b$rank, effects = length(b$index),
@@ -1417,7 +1466,8 @@ ctScoreTest <- function(fit, covariates = NULL,
       X <- X[, kept, drop = FALSE]
       j <- if (variance == 'robust') .ctScoreJoint(colSums(X), .ctScoreSpread(X), X, nboot) else {
         # cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc for a Gaussian score, along
-        # the directions, summed over subjects, less what estimation took.
+        # the directions, summed over subjects; the model variance less what
+        # estimation took.
         info <- matrix(0, length(kept), length(kept))
         for (k in seq_along(kept)) for (l in seq_len(k)) {
           a2 <- ab[kept[l], 1]; b2 <- ab[kept[l], 2]
@@ -1426,7 +1476,7 @@ ctScoreTest <- function(fit, covariates = NULL,
             as.numeric(Ha[[kept[k]]] %*% V[, b2]) * as.numeric(Hb[[kept[k]]] %*% V[, a2]))
         }
         Dk <- D[, kept, drop = FALSE]
-        info <- info - t(Dk) %*% Iinv %*% Dk
+        if (variance == 'model') info <- info - t(Dk) %*% Iinv %*% Dk
         if (.ctScoreIndefinite(info)) return(data.frame(blocks = blocks, LM = NA_real_,
           df = length(kept), p = NA_real_, note = 'model-based variance not positive',
           stringsAsFactors = FALSE))
