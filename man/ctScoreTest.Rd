@@ -175,8 +175,8 @@ relaxations that matter before interpreting their sizes.
   \code{dimension} tests whether subjects vary along some combination of
   the tested parameters, a new dimension of variation, with its
   covariances with what already varies held at zero. The statistic is the
-  largest eigenvalue of the standardised score matrix of the variances,
-  tested against a bootstrap over subjects, and its eigenvector gives the
+  largest eigenvalue of the score matrix of the variances, each
+  standardised as in its own test, and its eigenvector gives the
   direction, as relative loadings on the raw scale. It can detect variation
   spread over several parameters that no single test picks up, and is less
   sensitive than the best single test when one parameter carries it. It is
@@ -195,8 +195,8 @@ relaxations that matter before interpreting their sizes.
   response style shared by an item's thresholds covaries with the dynamic
   level. A pair in which one block loads on every effect of the other
   already has these covariances in the model, and is listed with a note but
-  not tested. Both are calibrated by resampling subjects and adjusted
-  together (\code{p_adj}). An effect whose population mean is stated is
+  not tested. Both take the variance of the heterogeneity tests and are
+  adjusted together (\code{p_adj}). An effect whose population mean is stated is
   tested through the model with that mean free and set to its stated value,
   and only the fit's own parameters are projected out.
   \code{\link{ctModelImprove}} acts on both, adding a dimension to a block
@@ -345,17 +345,21 @@ relaxations that matter before interpreting their sizes.
 
 \section{Variance and p-values}{
  By default (\code{variance = 'auto'}) the
-  heterogeneity tests take their variance from the curvature of each
-  subject's log likelihood, and their p-values from the normal and
-  chi-square distributions. The other tests take their variance from the spread over
+  heterogeneity tests, \code{dimension} and \code{blocks} included, take
+  their variance from the curvature of each subject's log likelihood.
+  Their p-values come from the normal and
+  chi-square distributions, and for \code{dimension} and
+  \code{blocks$dimension} from \code{nboot} simulated draws of the largest
+  eigenvalue. The other tests take their variance from the spread over
   subjects of their projected contributions, and their p-values from a
   bootstrap over subjects of the studentised statistic (\code{nboot}
-  resamples, from a fixed random stream, so a call is reproducible and
-  leaves the session's random numbers alone). This keeps those tests valid
-  when the model is wrong in other ways. A heterogeneity test is
-  significant whenever the information about its parameter departs from
-  what the model expects (Chesher, 1984), so on a model that is wrong in
-  other ways it can be significant without any heterogeneity. Relax what
+  resamples). This keeps those tests valid when the model is wrong in
+  other ways. Draws and resamples come from a fixed random stream, so a
+  call is reproducible and leaves the session's random numbers alone. A
+  heterogeneity test is significant whenever the information about its
+  parameter departs from what the model expects (Chesher, 1984), so on a
+  model that is wrong in other ways it can be significant without any
+  heterogeneity. Relax what
   stands out most, refit, and test again. \code{variance = 'robust'} uses
   the spread for the heterogeneity tests too, which gives them little
   power with fewer than about 30 subjects. \code{variance = 'model'} uses

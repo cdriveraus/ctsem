@@ -623,14 +623,42 @@ test_that("joint heterogeneity: a dimension test beside the per-parameter ones",
   expect_true(is.finite(d$lambda))
   expect_true(d$p > 0 && d$p <= 1)
   expect_setequal(names(d$direction), st$heterogeneity$parameter)
-  # The largest eigenvalue of the score matrix, each variance standardised by
-  # the subjects' spread, is at least its largest diagonal: each variance's
-  # own z under the robust variance.
+  # The largest eigenvalue of the score matrix, each variance standardised as
+  # its own test standardises it, is at least its largest diagonal: each
+  # variance's own z, under the Gaussian information by default and the
+  # subjects' spread under 'robust'.
+  expect_gte(d$lambda, max(st$heterogeneity$z, na.rm = TRUE) - 1e-8)
   robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
     verbose = FALSE, nboot = 499, variance = 'robust'))
-  expect_gte(d$lambda, max(robust$heterogeneity$z, na.rm = TRUE) - 1e-8)
+  expect_gte(robust$dimension$lambda, max(robust$heterogeneity$z, na.rm = TRUE) - 1e-8)
+  expect_lt(robust$dimension$lambda, d$lambda)
   expect_true('class' %in% names(st$heterogeneity))
   expect_output(print(st), 'new dimension')
+})
+
+test_that("the dimension test's information reference is its statistic's distribution for Gaussian scores", {
+  # Without the projection (Iinv zero) the statistic is the largest
+  # eigenvalue of sum_i (s_i s_i' + H_i) / 2, scaled by the Gaussian
+  # information, and for scores s_i ~ N(0, -H_i) the reference draws that
+  # statistic, so its p is uniform. Eight subjects, three parameters, each
+  # subject's curvature its own.
+  set.seed(11)
+  n <- 8L; K <- 3L
+  A <- lapply(seq_len(n), function(i)
+    crossprod(matrix(stats::rnorm(K * K), K)) / K + diag(K))
+  H <- array(0, c(n, K, K))
+  for (i in seq_len(n)) H[i, , ] <- -A[[i]]
+  ptab <- data.frame(name = paste0('p', seq_len(K)))
+  p <- vapply(seq_len(300L), function(r) {
+    S <- t(vapply(A, function(a) as.numeric(t(chol(a)) %*% stats::rnorm(K)), numeric(K)))
+    pieces <- list(S = S, H = H, rows = seq_len(K), D2 = array(0, c(n, K, K)),
+      second = seq_len(K), Iinv = matrix(0, K, K))
+    ctsem:::.ctScoreDimension(pieces, ptab, seq_len(K), 'information', nboot = 99L)$p
+  }, numeric(1))
+  expect_gt(mean(p <= 0.05), 0.015)
+  expect_lt(mean(p <= 0.05), 0.095)
+  expect_gt(mean(p <= 0.5), 0.41)
+  expect_lt(mean(p <= 0.5), 0.59)
 })
 
 test_that("a threshold covariate finds the step and reports where", {
@@ -953,6 +981,9 @@ test_that("a reduced-rank level's blocks are tested for a further dimension and 
   expect_identical(cv$blocks, 'dynamics x items')
   expect_equal(cv$df, 1L)
   expect_gt(cv$p, 0.05)
+  # By default the covariances take the Gaussian information, as the
+  # per-parameter tests do: a chi-square test of their LM.
+  expect_equal(cv$p, stats::pchisq(cv$LM, cv$df, lower.tail = FALSE))
   expect_output(print(st), 'further shared dimension')
   # A block naming a matrix reaches the extended models, which move the
   # varying MANIFESTMEANS into PARS: the level family ran.

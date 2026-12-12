@@ -201,7 +201,7 @@ border-radius: 0 4px 4px 0;
 <span id="cb5-18"><a href="#cb5-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       drift_eta2  1.92  5 -1.080 1.00e+00 1.00e+00      NA         NA</span></span>
 <span id="cb5-19"><a href="#cb5-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Covariances with: T0m_eta1, T0m_eta2, mm_Y1, mm_Y2</span></span>
 <span id="cb5-20"><a href="#cb5-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 6.49, p = 0.059; direction drift_eta1_eta2 1, drift_eta1 1, drift_eta2_eta1 0.54, diff_eta2_eta1 0.39, diff_eta1 0.38</span></span></code></pre></div>
+<span id="cb5-21"><a href="#cb5-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 11.9, p = 5e-04; direction drift_eta1 1, drift_eta1_eta2 0.5, diff_eta1 0.42, mvarY1 0.25, drift_eta2_eta1 0.24</span></span></code></pre></div>
 </div>
 <p>Each row tests whether that parameter varies over subjects, in the way <code>ctFit()</code> would fit it if it were made individually varying. That means its variance together with its covariances with the effects already in the model, here each subject’s initial state and measurement intercepts (named in the line under the table). A variance cannot be negative, so that part of the test is one sided, and <code>LM</code> is compared with an equal mixture of chi-square distributions on <code>df - 1</code> and <code>df</code> degrees of freedom. The covariances matter most for an intercept. An intercept that varies independently of where each subject starts makes subjects drift apart from a common start, while the same intercept correlated with the initial state is a random intercept. <code>z</code> tests the variance alone, and <code>p</code> is the smaller of the two tests’ p-values.</p>
 <p>The drift of <code>eta1</code> is flagged on its variance alone (<code>z</code>). The diffusion of <code>eta1</code> is flagged on its variance alone too, and the cross effect of <code>eta2</code> on <code>eta1</code> mostly through its covariances (<code>LM</code> large where <code>z</code> is small). This is expected. When a drift varies between subjects but is fixed in the model, how each subject’s data relate to their starting point and intercepts changes, and the scores of other parameters pick up some of that. The test shows that the subjects differ and roughly where, but cannot always say which of several related parameters is the source. To find out, free the strongest candidate and test again.</p>
@@ -230,7 +230,7 @@ border-radius: 0 4px 4px 0;
 <span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  drift_eta2_eta1  1.12  6 -0.500 1.0000 1.000     NA         NA</span></span>
 <span id="cb6-22"><a href="#cb6-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Covariances with: T0m_eta1, T0m_eta2, drift_eta1, mm_Y1, mm_Y2</span></span>
 <span id="cb6-23"><a href="#cb6-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-24"><a href="#cb6-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 2.57, p = 0.806; direction diff_eta2_eta1 1, mvarY2 -0.46, drift_eta1_eta2 0.28, mvarY1 0.21, drift_eta2_eta1 0.21</span></span></code></pre></div>
+<span id="cb6-24"><a href="#cb6-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 2.61, p = 0.757; direction diff_eta2_eta1 1, mvarY2 -0.5, mvarY1 0.34, drift_eta1_eta2 0.34, drift_eta2_eta1 0.22</span></span></code></pre></div>
 </div>
 <p>With the drift free to vary, the log likelihood rises by about 12. Once the tests are adjusted for their number (<code>p_adj</code>) nothing else stands out, so the other rows’ signals came from the drift. (A drift that varies between subjects enters the filter nonlinearly, so <code>ctFit()</code> used the Laplace approximation for the refit. The tests work with either.)</p>
 <h2 id="a-covariate-the-model-does-not-contain">2. A covariate the model does not contain</h2>
@@ -428,12 +428,12 @@ border-radius: 0 4px 4px 0;
 <span id="cb15-16"><a href="#cb15-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  drift_eta2_eta1  0.0511  5 -0.422 1.00000 1.0000     NA         NA</span></span>
 <span id="cb15-17"><a href="#cb15-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Covariances with: T0m_eta1, T0m_eta2, mm_Y1, mm_Y2</span></span>
 <span id="cb15-18"><a href="#cb15-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb15-19"><a href="#cb15-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 4.5, p = 0.408; direction drift_eta1 1, diff_eta2_eta1 -0.96, mvarY1 0.46, diff_eta1 0.42, mvarY2 0.39</span></span>
+<span id="cb15-19"><a href="#cb15-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 4.46, p = 0.401; direction drift_eta1 1, diff_eta2 0.82, diff_eta2_eta1 -0.65, mvarY2 0.59, drift_eta2 0.54</span></span>
 <span id="cb15-20"><a href="#cb15-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb15-21"><a href="#cb15-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; State dependence of the drift:</span></span>
 <span id="cb15-22"><a href="#cb15-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  equation    LM df      p</span></span>
-<span id="cb15-23"><a href="#cb15-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta1 29.50  3 &lt;5e-04</span></span>
-<span id="cb15-24"><a href="#cb15-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta2  2.72  3 0.4690</span></span>
+<span id="cb15-23"><a href="#cb15-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta1 29.50  3 0.0010</span></span>
+<span id="cb15-24"><a href="#cb15-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta2  2.72  3 0.4680</span></span>
 <span id="cb15-25"><a href="#cb15-25" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       all 30.00  6 0.0015</span></span>
 <span id="cb15-26"><a href="#cb15-26" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb15-27"><a href="#cb15-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       term equation     LM        p    p_adj estimate     se</span></span>
@@ -454,7 +454,7 @@ border-radius: 0 4px 4px 0;
 <span id="cb15-42"><a href="#cb15-42" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; State dependence of the innovation sds:</span></span>
 <span id="cb15-43"><a href="#cb15-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  equation    LM df      p</span></span>
 <span id="cb15-44"><a href="#cb15-44" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta1 27.40  2 &lt;5e-04</span></span>
-<span id="cb15-45"><a href="#cb15-45" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta2  5.95  2 0.0620</span></span>
+<span id="cb15-45"><a href="#cb15-45" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      eta2  5.95  2 0.0575</span></span>
 <span id="cb15-46"><a href="#cb15-46" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       all 31.90  4 &lt;5e-04</span></span>
 <span id="cb15-47"><a href="#cb15-47" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb15-48"><a href="#cb15-48" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                      term       LM        p    p_adj  estimate     se</span></span>
@@ -463,15 +463,15 @@ border-radius: 0 4px 4px 0;
 <span id="cb15-51"><a href="#cb15-51" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  sd(eta2) x exp(v * eta2) 5.15e+00 2.32e-02 3.10e-02 -0.103000 0.0453</span></span>
 <span id="cb15-52"><a href="#cb15-52" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  sd(eta2) x exp(v * eta1) 6.06e-05 9.94e-01 9.94e-01 -0.000345 0.0443</span></span>
 <span id="cb15-53"><a href="#cb15-53" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb15-54"><a href="#cb15-54" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Fixed cells, freed: joint LM = 8.03, df = 1, p = 0.0065</span></span>
+<span id="cb15-54"><a href="#cb15-54" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Fixed cells, freed: joint LM = 8.03, df = 1, p = 0.004</span></span>
 <span id="cb15-55"><a href="#cb15-55" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                cell   LM       p   p_adj estimate     se</span></span>
 <span id="cb15-56"><a href="#cb15-56" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  MANIFESTVAR[Y2,Y1] 8.03 0.00459 0.00459    0.173 0.0609</span></span>
 <span id="cb15-57"><a href="#cb15-57" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb15-58"><a href="#cb15-58" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Parameters depending on a subject&#39;s level (a random intercept):</span></span>
 <span id="cb15-59"><a href="#cb15-59" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  level    LM df     p</span></span>
-<span id="cb15-60"><a href="#cb15-60" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  mm_Y1  5.84  9 0.804</span></span>
-<span id="cb15-61"><a href="#cb15-61" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  mm_Y2  4.87  9 0.890</span></span>
-<span id="cb15-62"><a href="#cb15-62" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    all 12.30 18 0.914</span></span>
+<span id="cb15-60"><a href="#cb15-60" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  mm_Y1  5.84  9 0.802</span></span>
+<span id="cb15-61"><a href="#cb15-61" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  mm_Y2  4.87  9 0.877</span></span>
+<span id="cb15-62"><a href="#cb15-62" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    all 12.30 18 0.922</span></span>
 <span id="cb15-63"><a href="#cb15-63" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb15-64"><a href="#cb15-64" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                     term    LM     p p_adj estimate     se</span></span>
 <span id="cb15-65"><a href="#cb15-65" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       drift_eta2 ~ mm_Y1 1.800 0.180 0.750   0.0253 0.0188</span></span>
@@ -587,47 +587,47 @@ border-radius: 0 4px 4px 0;
 <div class="sourceCode cell-code" id="cb19"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a>imp <span class="ot">&lt;-</span> <span class="fu">ctModelImprove</span>(fit4, <span class="at">covariates =</span> <span class="fu">unique</span>(d4[, <span class="fu">c</span>(<span class="st">&quot;id&quot;</span>, <span class="st">&quot;age&quot;</span>, <span class="st">&quot;w&quot;</span>)]))</span>
 <span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a>imp</span>
 <span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Model improvement: stopped because adequate</span></span>
-<span id="cb19-4"><a href="#cb19-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Log likelihood -11269.49 -&gt; -11139.83 (23 -&gt; 26 parameters)</span></span>
+<span id="cb19-4"><a href="#cb19-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Log likelihood -11269.49 -&gt; -11138.13 (23 -&gt; 27 parameters)</span></span>
 <span id="cb19-5"><a href="#cb19-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb19-6"><a href="#cb19-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  round                                                             change</span></span>
 <span id="cb19-7"><a href="#cb19-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      1      drift_eta2_eta1 individually varying, with T0m_eta1, T0m_eta2</span></span>
-<span id="cb19-8"><a href="#cb19-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      2                       age as a predictor of mm_Y1, drift_eta2_eta1</span></span>
+<span id="cb19-8"><a href="#cb19-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      2             age as a predictor of mm_Y1, drift_eta2_eta1, T0m_eta1</span></span>
 <span id="cb19-9"><a href="#cb19-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      3                                     eta1*eta2 in the drift of eta1</span></span>
 <span id="cb19-10"><a href="#cb19-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  prune drop drift_eta2_eta1 individually varying, with T0m_eta1, T0m_eta2</span></span>
-<span id="cb19-11"><a href="#cb19-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  prune                  drop age as a predictor of mm_Y1, drift_eta2_eta1</span></span>
+<span id="cb19-11"><a href="#cb19-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  prune        drop age as a predictor of mm_Y1, drift_eta2_eta1, T0m_eta1</span></span>
 <span id="cb19-12"><a href="#cb19-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  prune                                drop eta1*eta2 in the drift of eta1</span></span>
 <span id="cb19-13"><a href="#cb19-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  screen_p dloglik dpar  done                                         note</span></span>
 <span id="cb19-14"><a href="#cb19-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  5.17e-34   47.70    5  TRUE               LR p = 4.92e-19 against 0.0167</span></span>
-<span id="cb19-15"><a href="#cb19-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  5.00e-04   71.90    2  TRUE               LR p = 5.94e-32 against 0.0167</span></span>
-<span id="cb19-16"><a href="#cb19-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  3.84e-06   11.20    1  TRUE                LR p = 2.25e-06 against 0.025</span></span>
-<span id="cb19-17"><a href="#cb19-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        NA   -1.57   -5  TRUE                    LR p = 0.678 against 0.05</span></span>
-<span id="cb19-18"><a href="#cb19-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        NA -118.00   -2 FALSE                 LR p = 4.05e-52 against 0.05</span></span>
-<span id="cb19-19"><a href="#cb19-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        NA      NA   -1 FALSE kept without a refit: Wald 19.7 against 7.68</span></span>
+<span id="cb19-15"><a href="#cb19-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  5.00e-04   73.90    3  TRUE               LR p = 7.54e-32 against 0.0167</span></span>
+<span id="cb19-16"><a href="#cb19-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  4.02e-06   10.80    1  TRUE                LR p = 3.47e-06 against 0.025</span></span>
+<span id="cb19-17"><a href="#cb19-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        NA   -1.49   -5  TRUE                    LR p = 0.702 against 0.05</span></span>
+<span id="cb19-18"><a href="#cb19-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        NA -120.00   -3 FALSE                 LR p = 9.07e-52 against 0.05</span></span>
+<span id="cb19-19"><a href="#cb19-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        NA      NA   -1 FALSE kept without a refit: Wald 19.3 against 7.68</span></span>
 <span id="cb19-20"><a href="#cb19-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb19-21"><a href="#cb19-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Adequacy: no family detects misfit at alpha = 0.05</span></span>
 <span id="cb19-22"><a href="#cb19-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; (estimation removed by: plugin; 100 generated datasets)</span></span>
 <span id="cb19-23"><a href="#cb19-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb19-24"><a href="#cb19-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        family statistics               worst worst_z      p p_adj</span></span>
-<span id="cb19-25"><a href="#cb19-25" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;     residuals         16     Y1~Y2 gap &gt;10.1 -1.9300 0.4490 1.000</span></span>
-<span id="cb19-26"><a href="#cb19-26" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        latent         16 eta1~eta1 gap &gt;10.1 -2.1600 0.2560 1.000</span></span>
-<span id="cb19-27"><a href="#cb19-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    volatility          8      Y2^2 gap &gt;10.1  1.0600 0.9420 1.000</span></span>
-<span id="cb19-28"><a href="#cb19-28" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;         pairs          1               Y1:Y2 -0.4460 0.5940 1.000</span></span>
-<span id="cb19-29"><a href="#cb19-29" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      periodic         60      Y1 period 2.31  2.6000 0.0626 0.751</span></span>
-<span id="cb19-30"><a href="#cb19-30" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  distribution          9        kurtosis(Y2) -1.5800 0.9540 1.000</span></span>
-<span id="cb19-31"><a href="#cb19-31" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;           fit          2  spread of unit fit  0.0393 0.9570 1.000</span></span>
-<span id="cb19-32"><a href="#cb19-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       effects         20         P(u4 &lt; 1.5) -2.3800 0.1880 1.000</span></span>
-<span id="cb19-33"><a href="#cb19-33" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    dependence          4      dcor(Y2, past)  1.1800 0.6230 1.000</span></span>
-<span id="cb19-34"><a href="#cb19-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      subjects          8      sd(lag1_Y2_Y2) -1.5200 0.8670 1.000</span></span>
-<span id="cb19-35"><a href="#cb19-35" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;     nonlinear         10      cor(dY2,Y1*Y2) -0.9920 0.4600 1.000</span></span>
-<span id="cb19-36"><a href="#cb19-36" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    covariates          8        cor(w,sd_Y1) -1.7800 0.6640 1.000</span></span>
+<span id="cb19-25"><a href="#cb19-25" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;     residuals         16     Y1~Y1 gap &gt;10.1 -1.9600 0.4320 1.000</span></span>
+<span id="cb19-26"><a href="#cb19-26" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        latent         16 eta1~eta1 gap &gt;10.1 -2.2500 0.2220 1.000</span></span>
+<span id="cb19-27"><a href="#cb19-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    volatility          8      Y2^2 gap &gt;10.1  1.0800 0.9380 1.000</span></span>
+<span id="cb19-28"><a href="#cb19-28" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;         pairs          1               Y1:Y2 -0.4520 0.5920 1.000</span></span>
+<span id="cb19-29"><a href="#cb19-29" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      periodic         60      Y1 period 2.31  2.6100 0.0673 0.807</span></span>
+<span id="cb19-30"><a href="#cb19-30" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  distribution          9        kurtosis(Y2) -1.5900 0.9430 1.000</span></span>
+<span id="cb19-31"><a href="#cb19-31" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;           fit          2  spread of unit fit  0.0323 0.9650 1.000</span></span>
+<span id="cb19-32"><a href="#cb19-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       effects         20         P(u4 &lt; 1.5) -2.4800 0.1500 1.000</span></span>
+<span id="cb19-33"><a href="#cb19-33" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    dependence          4    dcor(Y2^2, past)  1.1800 0.6170 1.000</span></span>
+<span id="cb19-34"><a href="#cb19-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;      subjects          8      sd(lag1_Y2_Y2) -1.4800 0.8770 1.000</span></span>
+<span id="cb19-35"><a href="#cb19-35" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;     nonlinear         10       cor(dY2^2,Y1)  0.8920 0.5190 1.000</span></span>
+<span id="cb19-36"><a href="#cb19-36" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;    covariates          8        cor(w,sd_Y1) -1.9400 0.6920 1.000</span></span>
 <span id="cb19-37"><a href="#cb19-37" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb19-38"><a href="#cb19-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Size of what remains (root mean square, bias-corrected; p_close tests that it is at least close):</span></span>
 <span id="cb19-39"><a href="#cb19-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                                     measure estimate lower   upper close</span></span>
-<span id="cb19-40"><a href="#cb19-40" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              residual correlation, all gaps        0     0 0.00678  0.05</span></span>
-<span id="cb19-41"><a href="#cb19-41" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;         residual correlation, shortest gaps        0     0 0.00610  0.05</span></span>
-<span id="cb19-42"><a href="#cb19-42" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       latent residual correlation, all gaps        0     0 0.00754  0.05</span></span>
-<span id="cb19-43"><a href="#cb19-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  latent residual correlation, shortest gaps        0     0 0.00868  0.05</span></span>
-<span id="cb19-44"><a href="#cb19-44" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                      within-row correlation        0     0 0.00634  0.05</span></span>
+<span id="cb19-40"><a href="#cb19-40" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              residual correlation, all gaps        0     0 0.00686  0.05</span></span>
+<span id="cb19-41"><a href="#cb19-41" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;         residual correlation, shortest gaps        0     0 0.00616  0.05</span></span>
+<span id="cb19-42"><a href="#cb19-42" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;       latent residual correlation, all gaps        0     0 0.00773  0.05</span></span>
+<span id="cb19-43"><a href="#cb19-43" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  latent residual correlation, shortest gaps        0     0 0.00901  0.05</span></span>
+<span id="cb19-44"><a href="#cb19-44" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                      within-row correlation        0     0 0.00641  0.05</span></span>
 <span id="cb19-45"><a href="#cb19-45" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  p_close</span></span>
 <span id="cb19-46"><a href="#cb19-46" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        0</span></span>
 <span id="cb19-47"><a href="#cb19-47" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        0</span></span>
@@ -635,20 +635,22 @@ border-radius: 0 4px 4px 0;
 <span id="cb19-49"><a href="#cb19-49" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        0</span></span>
 <span id="cb19-50"><a href="#cb19-50" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;        0</span></span></code></pre></div>
 </div>
-<p>Each round shows what was tried, the score test that proposed it, and the result of the refit. The first round let the cross effect vary between subjects, together with its covariances with the initial states, since subjects differ in it through their age. The second added <code>age</code> as a predictor of the intercept of <code>Y1</code> and of the cross effect, and the third the moderation. When the search then tried removing each kept change, the random effect on the cross effect was no longer needed, because age explains how subjects differ in it, and it was dropped. The other changes were kept, and every adequacy check passed. The final model includes each effect that generated the data, with age effects of 0.56 on the intercept of <code>Y1</code> and 0.29 on the cross effect, against 0.6 and 0.3 in the generating model. A search that decides at <code>alpha = 0.05</code> will sometimes keep effects that are not there, and <code>alpha = 0.01</code> is stricter.</p>
+<p>Each round shows what was tried, the score test that proposed it, and the result of the refit. The first round let the cross effect vary between subjects, together with its covariances with the initial states, since subjects differ in it through their age. The second added <code>age</code> as a predictor of the intercept of <code>Y1</code>, the cross effect and the initial level of <code>eta1</code>, and the third the moderation. When the search then tried removing each kept change, the random effect on the cross effect was no longer needed, because age explains how subjects differ in it, and it was dropped. The other changes were kept, and every adequacy check passed. The final model includes each effect that generated the data, with age effects of 0.58 on the intercept of <code>Y1</code> and 0.28 on the cross effect, against 0.6 and 0.3 in the generating model. It also includes an effect of age on the initial level of <code>eta1</code>, which the generating model does not have. Its interval includes zero. It was kept because the search removes a change as a whole, and this change also added the two real effects. A search that decides at <code>alpha = 0.05</code> will sometimes keep effects that are not there, and <code>alpha = 0.01</code> is stricter.</p>
 <p>The final fit is an ordinary fit:</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb20"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a>s <span class="ot">&lt;-</span> <span class="fu">summary</span>(imp<span class="sc">$</span>fit)</span>
 <span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a>s<span class="sc">$</span>tipreds</span>
-<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                              mean         sd      2.5%       50%     97.5%</span></span>
-<span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_drift_eta2_eta1 0.2851669 0.02467401 0.2383868 0.2849825 0.3351596</span></span>
-<span id="cb20-5"><a href="#cb20-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_mm_Y1           0.5635022 0.08455866 0.3936575 0.5638511 0.7415127</span></span>
-<span id="cb20-6"><a href="#cb20-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                                z</span></span>
-<span id="cb20-7"><a href="#cb20-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_drift_eta2_eta1 11.55738</span></span>
-<span id="cb20-8"><a href="#cb20-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_mm_Y1            6.66404</span></span>
-<span id="cb20-9"><a href="#cb20-9" aria-hidden="true" tabindex="-1"></a>s<span class="sc">$</span>popmeans[<span class="fu">grepl</span>(<span class="st">&quot;^sdep&quot;</span>, <span class="fu">rownames</span>(s<span class="sc">$</span>popmeans)), ]</span>
-<span id="cb20-10"><a href="#cb20-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                         mean         sd       2.5%       50%     97.5%</span></span>
-<span id="cb20-11"><a href="#cb20-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; sdep_eta1_eta1_eta2 0.155959 0.03514225 0.08622216 0.1549529 0.2205886</span></span></code></pre></div>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                               mean         sd       2.5%        50%     97.5%</span></span>
+<span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_T0m_eta1        -0.1619184 0.09099154 -0.3550741 -0.1663449 0.0184580</span></span>
+<span id="cb20-5"><a href="#cb20-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_drift_eta2_eta1  0.2832381 0.02459715  0.2374504  0.2849821 0.3313896</span></span>
+<span id="cb20-6"><a href="#cb20-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_mm_Y1            0.5758443 0.08259714  0.4161083  0.5770909 0.7424587</span></span>
+<span id="cb20-7"><a href="#cb20-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                                 z</span></span>
+<span id="cb20-8"><a href="#cb20-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_T0m_eta1        -1.779489</span></span>
+<span id="cb20-9"><a href="#cb20-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_drift_eta2_eta1 11.515079</span></span>
+<span id="cb20-10"><a href="#cb20-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; tip_age_mm_Y1            6.971722</span></span>
+<span id="cb20-11"><a href="#cb20-11" aria-hidden="true" tabindex="-1"></a>s<span class="sc">$</span>popmeans[<span class="fu">grepl</span>(<span class="st">&quot;^sdep&quot;</span>, <span class="fu">rownames</span>(s<span class="sc">$</span>popmeans)), ]</span>
+<span id="cb20-12"><a href="#cb20-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                       mean         sd       2.5%       50%     97.5%</span></span>
+<span id="cb20-13"><a href="#cb20-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; sdep_eta1_eta1_eta2 0.1537 0.03461146 0.08898779 0.1552863 0.2198608</span></span></code></pre></div>
 </div>
 <p>The model was chosen using the data it is fitted to, so its standard errors and tests are too optimistic about the structure the search added. Treat that structure as a hypothesis to confirm on other data. Within one data set, <code>holdout = 0.3</code> sets aside 30 per cent of the subjects. The search runs on the rest, and each change it keeps is then tested on the held-out subjects alone. With a large data set, <code>close = 0.05</code> also stops the search once the remaining residual correlations are not significantly larger than 0.05, since otherwise every small misfit would be significant.</p>
 <h2 id="how-the-tests-work-briefly">How the tests work, briefly</h2>

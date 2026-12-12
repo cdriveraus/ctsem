@@ -448,15 +448,18 @@ Each round shows what was tried, the score test that proposed it, and the
 result of the refit. The first round let the cross effect vary between
 subjects, together with its covariances with the initial states, since
 subjects differ in it through their age. The second added `age` as a
-predictor of the intercept of `Y1` and of the cross effect, and the third the
-moderation. When the search then tried removing each kept change, the random effect on the
+predictor of the intercept of `Y1`, the cross effect and the initial level of
+`eta1`, and the third the moderation. When the search then tried removing each kept change, the random effect on the
 cross effect was no longer needed, because age explains how subjects differ in
 it, and it was dropped. The other changes were kept, and every adequacy check
 passed. The final model includes each effect that generated the data, with age
-effects of 0.56 on the intercept of `Y1` and 0.29 on the cross effect, against
-0.6 and 0.3 in the generating model. A search that decides at `alpha = 0.05`
-will sometimes keep effects that are not there, and `alpha = 0.01` is
-stricter.
+effects of 0.58 on the intercept of `Y1` and 0.28 on the cross effect, against
+0.6 and 0.3 in the generating model. It also includes an effect of age on the
+initial level of `eta1`, which the generating model does not have. Its interval
+includes zero. It was kept because the search removes a change as a whole, and
+this change also added the two real effects. A search that decides at
+`alpha = 0.05` will sometimes keep effects that are not there, and
+`alpha = 0.01` is stricter.
 
 The final fit is an ordinary fit:
 
