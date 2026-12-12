@@ -112,10 +112,8 @@
 #            rounds with no Hessian, where the placed climb certified all seven
 #            (review/PLACED-rules-race-2026-10-30.md). At 5 nodes neither
 #            point was resolved better than the other on a 9-node reference.
-#   draws    a block tree deeper than a root over leaves that no rule
-#            settles keeps its importance draws for the whole run; every
-#            other flagged unit's rule is placed at every evaluation
-#            (`ctsem_laplace_placed`).
+#   placed   every flagged unit's rule is placed at every evaluation
+#            (`ctsem_laplace_placed`), whatever its block tree.
 #   no worse the estimate is only reported if the objective there is not
 #            below its value at the Laplace optimum by more than `value_tol`;
 #            otherwise the fit keeps the Laplace optimum (status `no_gain`),
@@ -156,15 +154,11 @@
 # check's step. `draws_se` (0.05 nats) is the error every flagged unit's
 # rule is refined to. A unit no rule reaches it on is searched for a maximum
 # the inner solve missed and refined again where one is found; one still
-# unsettled keeps its finest rule, or, where its block tree is deeper than a
-# root over leaves, is scored by frozen draws per block of its tree, `draws`
-# (256) the first batch, doubling to that standard error or `draws_max`
-# (16384) draws, the blocks beneath another each to its share of that,
-# explained in laplace_continuation.jl. `draws_df` (4) is the degrees of
-# freedom of the proposal's components, a Student t whose tails cover what a
-# Gaussian's at the mode missed (0.6 to 1.0 nats over gA1's 40 units with the
-# replicates' spread saying 0.1), `Inf` for Gaussian; only a unit's top block
-# takes it.
+# unsettled keeps its finest rule. `draws_df` (4) is the degrees of freedom
+# of the shift check's proposal components (`check` below), a Student t
+# whose tails cover what a Gaussian's at the mode missed (0.6 to 1.0 nats
+# over gA1's 40 units with the replicates' spread saying 0.1), `Inf` for
+# Gaussian; only a unit's top block takes it.
 # `check` (TRUE) runs the shift check first (`.ctLaplaceShiftCheck()`): every
 # unit, whatever its width, on `check_draws` (128) frozen draws at each of
 # `check_seeds` (4) seeds. Where the step correcting Laplace would take is
@@ -185,7 +179,7 @@
   maxiter = 1000L, material = 0.1, slope_bar = 0.5, guard = 50,
   guard_per_subject = 0.5,
   rtol = 1e-8, value_tol = 1e-3,
-  draws = 256L, draws_se = 0.05, draws_max = 16384L, draws_df = 4,
+  draws_se = 0.05, draws_df = 4,
   check = TRUE, check_draws = 128L, check_seeds = 4L, stay = FALSE)
 
 # The refined fit's settings with what a user's control list sets, from
@@ -241,19 +235,16 @@
 }
 
 # The engine arguments of a continuation built under `control`: the screen's
-# node count and tolerance, the frozen importance rule's for units of block
-# trees deeper than a root over leaves that no rule converges on (`draws`,
-# `draws_se`, `draws_max`; laplace_continuation.jl's module docstring), the units the caller names to flag whatever their gap
-# (`force`), and whether every unit is scored (`screen`). The modes a jump saw
-# reach the engine as the objective's known modes, from the fit's
-# specification. Optional entries are left out rather than sent empty, which
-# would hang the bridge.
+# node count and tolerance, the error each flagged unit's rule is refined to
+# (`draws_se`; laplace_continuation.jl's module docstring), the units the
+# caller names to flag whatever their gap (`force`), and whether every unit
+# is scored (`screen`). The modes a jump saw reach the engine as the
+# objective's known modes, from the fit's specification. Optional entries are
+# left out rather than sent empty, which would hang the bridge.
 .ctLaplaceContinuationArgs <- function(control, force = NULL, screen = TRUE) {
   args <- list(nodes = as.integer(control$nodes),
     tolerance = as.numeric(control$tolerance),
-    draws = as.integer(.ctJuliaOr(control$draws, 0L)),
     draws_se = as.numeric(.ctJuliaOr(control$draws_se, 0.05)),
-    draws_max = as.integer(.ctJuliaOr(control$draws_max, 16384L)),
     draws_df = as.numeric(.ctJuliaOr(control$draws_df, 4)),
     screen = isTRUE(screen))
   force <- suppressWarnings(as.integer(force))

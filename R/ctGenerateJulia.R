@@ -523,7 +523,6 @@
     designed$skeleton
   # A uniform mixture component's longest response time, from the design's
   # response times where it has them, as a fit takes it from its data.
-  .ctWienerCheckMaxdelay(model)
   model <- .ctMixtureFillMaxrt(model, if (is.null(design)) data.frame() else
     as.data.frame(design))
   .ctMixtureCheckMaxrt(model)

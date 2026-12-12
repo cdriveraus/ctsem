@@ -64,14 +64,14 @@ choice with its response time, in any mix, set for each variable with
 | 2 | ordinal | `ncategories` |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax` |
-| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges and delayed decisions |
+| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
 
 `manifestMixture` adds mixture components to a variable of types 1 to 5, each
-with an estimated share of the observations. A component can be a uniform
+with an estimated proportion of the observations. A component can be a uniform
 density, for careless or contaminant responses, a single value, such as the
 structural zeros of a zero inflated count, or the variable itself with a
 shifted intercept or replaced cells. For example
-`manifestMixture = list(manifest = 'y', share = 'pzero', density = 'point', at = 0)`.
+`manifestMixture = list(manifest = 'y', proportion = 'pzero', density = 'point', at = 0)`.
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
@@ -90,8 +90,8 @@ and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ord
 
 `ctModelDDM()` builds a drift diffusion model of choices and response times
 with the drift as a latent process, constant or changing over the session,
-and optionally variable nondecision times and starting points, contaminant
-trials, and delayed decisions (slow responses with the diffusion's accuracy).
+and optionally variable nondecision times and starting points and contaminant
+trials.
 `ctResiduals()` and `ctFitAdequacy()` give each trial two residuals, one for
 the choice and one for the response time given the choice.
 

@@ -16,13 +16,13 @@ test_that("manifestMixture is checked and stored as cells of MIXTURE", {
   m <- suppressMessages(ctModel(type = "ct", manifestNames = c("drinks", "item3"),
     latentNames = "eta", LAMBDA = matrix(c(1, "l2"), 2, 1), manifesttype = c(3, 2),
     ncategories = c(NA, 5), manifestMixture = list(
-      list(manifest = "drinks", share = "pz", density = "point", at = 0),
-      list(manifest = "item3", share = "pcareless", density = "uniform"),
-      list(manifest = "item3", share = "pshift", shift = "dshift", name = "shifted"))))
+      list(manifest = "drinks", proportion = "pz", density = "point", at = 0),
+      list(manifest = "item3", proportion = "pcareless", density = "uniform"),
+      list(manifest = "item3", proportion = "pshift", shift = "dshift", name = "shifted"))))
   mix <- m$pars[m$pars$matrix %in% "MIXTURE", ]
   expect_identical(mix$param[mix$row == 1], c("pz", NA, NA))
   expect_identical(mix$param[mix$row == 2], c("pcareless", "pshift", "dshift"))
-  # A share is a probability, and a shift is on the predictor's scale.
+  # A proportion is a probability, and a shift is on the predictor's scale.
   expect_match(mix$transform[mix$param %in% "pz"], "exp")
   expect_identical(mix$transform[mix$param %in% "dshift"], "param")
   comp <- m$manifestMixture
@@ -31,13 +31,13 @@ test_that("manifestMixture is checked and stored as cells of MIXTURE", {
   expect_identical(comp$value, c(0, 5, 0))
   expect_identical(comp$name, c("drinks_mix1", "item3_mix1", "shifted"))
   spec <- ctsem:::.ctMixtureSpec(m)
-  expect_identical(spec$share, c(1L, 1L, 2L))
+  expect_identical(spec$proportion, c(1L, 1L, 2L))
   expect_identical(spec$cell, c(0L, 0L, 3L))
 
   # One component without the outer list, and replaced cells.
   d <- suppressMessages(ctModel(type = "ct", manifestNames = "rt", latentNames = "drift",
     LAMBDA = matrix(1), manifesttype = 5, MANIFESTMEANS = matrix(0),
-    MANIFESTVAR = matrix(0), manifestMixture = list(manifest = "rt", share = "pd",
+    MANIFESTVAR = matrix(0), manifestMixture = list(manifest = "rt", proportion = "pd",
       WIENER = c(ndt = "ndt_late"))))
   expect_identical(ctsem:::.ctMixtureSpec(d)$replace, c(1L, 3L, 2L))
   late <- d$pars[d$pars$param %in% "ndt_late", ]
@@ -47,19 +47,19 @@ test_that("manifestMixture is checked and stored as cells of MIXTURE", {
   one <- function(...) suppressMessages(ctModel(type = "ct", manifestNames = "y",
     latentNames = "eta", LAMBDA = matrix(1), ...))
   expect_error(one(manifesttype = 3, manifestMixture = list(manifest = "y",
-    share = "p", density = "uniform")), "no uniform density")
+    proportion = "p", density = "uniform")), "no uniform density")
   expect_error(one(manifesttype = 0, manifestMixture = list(manifest = "y",
-    share = "p", density = "uniform")), "types 1 to 5")
+    proportion = "p", density = "uniform")), "types 1 to 5")
   expect_error(one(manifesttype = 3, manifestMixture = list(manifest = "y",
-    share = "p", density = "point", at = 1.5)), "all its mass")
+    proportion = "p", density = "point", at = 1.5)), "all its mass")
   expect_error(one(manifesttype = 3, manifestMixture = list(manifest = "z",
-    share = "p", density = "point", at = 0)), "not one manifest variable")
+    proportion = "p", density = "point", at = 0)), "not one manifest variable")
   expect_error(one(manifesttype = 3, manifestMixture = list(manifest = "y",
-    density = "point", at = 0)), "needs share")
+    density = "point", at = 0)), "needs proportion")
   expect_error(one(manifesttype = 2, ncategories = 4, manifestMixture = list(
-    manifest = "y", share = "p", MANIFESTVAR = "s")), "cannot be replaced")
+    manifest = "y", proportion = "p", MANIFESTVAR = "s")), "cannot be replaced")
   expect_error(one(manifesttype = 4, censormin = 0, manifestMixture = list(
-    manifest = "y", share = "p", density = "uniform")), "needs both")
+    manifest = "y", proportion = "p", density = "uniform")), "needs both")
 })
 
 test_that("ctModelDDM's contaminant is a uniform component of the indicator", {
@@ -73,7 +73,7 @@ test_that("ctModelDDM's contaminant is a uniform component of the indicator", {
   dat <- suppressMessages(ctGenerate(builtin, datastruct = design,
     values = c(boundary = 1.2, ndt = 0.3)))
   component <- ctModelDDM(name = "rt", sv = TRUE, dynamic = TRUE,
-    manifestMixture = list(manifest = "rt", share = "contaminant", density = "uniform"))
+    manifestMixture = list(manifest = "rt", proportion = "contaminant", density = "uniform"))
   p1 <- suppressMessages(ctFit(dat, builtin, fit = FALSE))
   p2 <- suppressMessages(ctFit(dat, component, fit = FALSE))
   n1 <- .mix_names(p1)
@@ -108,10 +108,57 @@ test_that("the gradient of a model with mixture components matches differences",
     MANIFESTMEANS = matrix(c("my", "mz"), 2, 1),
     MANIFESTVAR = matrix(c("dispersion", 0, 0, "sz"), 2, 2),
     manifestMixture = list(
-      list(manifest = "y", share = "pzero", density = "point", at = 0),
-      list(manifest = "y", share = "phigh", shift = "dhigh", MANIFESTVAR = "disp2"))))
+      list(manifest = "y", proportion = "pzero", density = "point", at = 0),
+      list(manifest = "y", proportion = "phigh", shift = "dhigh", MANIFESTVAR = "disp2"))))
   prep <- suppressMessages(ctFit(dat, m, fit = FALSE))
   np <- ctsem:::.ctBackendNpar(prep)
+  x <- stats::rnorm(np, 0, 0.3)
+  g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
+  fd <- vapply(seq_len(np), function(k) {
+    h <- 1e-5
+    xp <- xm <- x
+    xp[k] <- xp[k] + h
+    xm[k] <- xm[k] - h
+    (ctJuliaEvaluate(prep, pars = xp, gradient = FALSE, cores = 2)$value -
+      ctJuliaEvaluate(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
+  }, numeric(1))
+  expect_equal(g, fd, tolerance = 1e-5)
+})
+
+# A component's cells are ordinary cells of the parameter table: one name in
+# several components is one parameter, and a PARS parameter serves a component
+# and the dynamics.
+test_that("a component's parameters are shared by name, across items and with the dynamics", {
+  skip_on_cran()
+  skip_without_julia()
+  set.seed(1)
+  dat <- data.frame(id = rep(1:6, each = 12), time = rep(1:12, 6))
+  for (v in c("i1", "i2", "i3")) dat[[v]] <- sample(1:5, nrow(dat), TRUE)
+  items <- function(...) suppressMessages(ctModel(type = "ct",
+    manifestNames = c("i1", "i2", "i3"), manifesttype = c(2, 2, 2), ncategories = 5,
+    latentNames = "eta", LAMBDA = matrix(c(1, "l2", "l3"), 3, 1), ...))
+  careless <- function(p) lapply(seq_along(p), function(i) list(
+    manifest = paste0("i", i), proportion = p[i], density = "uniform"))
+  prepared <- function(m, ...) suppressWarnings(suppressMessages(ctFit(dat, m,
+    fit = FALSE, ...)))
+  shared <- .mix_names(prepared(items(DRIFT = matrix("drift"),
+    manifestMixture = careless(rep("pcareless", 3)))))
+  own <- .mix_names(prepared(items(DRIFT = matrix("drift"),
+    manifestMixture = careless(c("p1", "p2", "p3")))))
+  expect_identical(sum(shared %in% "pcareless"), 1L)
+  expect_length(shared, length(own) - 2L)
+  # A name in cells with different transforms is refused as for any cell, and
+  # the message names PARS, which carries one parameter to both: here to
+  # DRIFT and to two proportions.
+  expect_error(items(MANIFESTMEANS = matrix(c(0, 0, "pcareless"), 3, 1),
+    manifestMixture = careless("pcareless")), "PARS")
+  m <- items(PARS = "rate", DRIFT = matrix("-exp(rate)"), manifestMixture = list(
+    list(manifest = "i1", proportion = "inv_logit(rate)", density = "uniform"),
+    list(manifest = "i2", proportion = "inv_logit(rate - 1)", density = "uniform")))
+  m$pars$indvarying <- FALSE
+  prep <- prepared(m, priors = FALSE)
+  np <- ctsem:::.ctBackendNpar(prep)
+  expect_identical(sum(.mix_names(prep) %in% "rate"), 1L)
   x <- stats::rnorm(np, 0, 0.3)
   g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_len(np), function(k) {
@@ -136,7 +183,7 @@ test_that("a zero inflated count is generated and fitted", {
     MANIFESTMEANS = matrix(c("my|param|FALSE", "mz|param|FALSE"), 2, 1),
     MANIFESTVAR = matrix(c(0, 0, 0, "sz"), 2, 2), manifestMixture = mixture,
     silent = TRUE))
-  m <- model(list(manifest = "y", share = "pzero", density = "point", at = 0))
+  m <- model(list(manifest = "y", proportion = "pzero", density = "point", at = 0))
   set.seed(21)
   dat <- as.data.frame(suppressMessages(ctGenerate(m, n = 40, Tpoints = 25,
     values = c(pzero = 0.3, my = 1, lz = 0.8, drift = -0.5, diffusion = 0.7,

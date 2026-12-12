@@ -109,7 +109,8 @@ test_that("a latent boundary beside the Wiener item's hidden variables integrate
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix(0), MANIFESTVAR = matrix(0),
     WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz'),
-    manifestMixture = list(manifest = 'rt', share = 'pc', density = 'uniform', maxrt = 3)))
+    manifestMixture = list(manifest = 'rt', proportion = 'pc', density = 'uniform',
+      maxrt = 3)))
   m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
   m$pars$indvarying <- FALSE
@@ -145,7 +146,8 @@ test_that("a mixture node evaluates only the update cells it can change", {
     T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix('vcond * cond'),
     MANIFESTVAR = matrix(0), PARS = c('tau|param|FALSE', 'taucond||FALSE', 'vcond||FALSE'),
     WIENER = c('exp(lb)', 'tau * exp(taucond * cond)', 'w', 'st0', 0),
-    manifestMixture = list(manifest = 'rt', share = 'pc', density = 'uniform', maxrt = 3)))
+    manifestMixture = list(manifest = 'rt', proportion = 'pc', density = 'uniform',
+      maxrt = 3)))
   m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'w',
     'st0', 'pc')] <- 'param'
   m$pars$indvarying <- FALSE
@@ -414,7 +416,8 @@ test_that("the Kalman report of a mixture row is the mixture's", {
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0.1, 0, 0.3), 2), MANIFESTMEANS = matrix(0),
     MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz'),
-    manifestMixture = list(manifest = 'rt', share = 'pc', density = 'uniform', maxrt = 3)))
+    manifestMixture = list(manifest = 'rt', proportion = 'pc', density = 'uniform',
+      maxrt = 3)))
   mb$pars$transform[mb$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
   mb$pars$indvarying <- FALSE
@@ -435,11 +438,12 @@ test_that("the Kalman report of a mixture row is the mixture's", {
     b <- P0[, 2] / sqrt(P0[2, 2])
     xq <- outer(b, z) + m0
     sprintf(paste0('collect(ContinuousTimeSEM._wiener_item_cdf(%.17e, %.17e, %.17e, ',
-      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 0.0, 0.0, 5.0)))'), xq[1, ],
+      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 5.0)))'), xq[1, ],
       P0[1, 1] - b[1]^2, db$rt[r], exp(xq[2, ]))
   }))
   f <- as.matrix(.ctJuliaEval(paste0('hcat(', paste(calls, collapse = ', '), ')')))
-  # The component, at share 0.05: either response, at a time uniform up to 3.
+  # The component, at proportion 0.05: either response, at a time uniform up
+  # to 3.
   rtq <- rep(db$rt, each = length(z))
   upper <- rtq > 0
   plower <- 0.95 * ifelse(upper, f[1, ], f[2, ]) + 0.05 * 0.5

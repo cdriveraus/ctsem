@@ -145,32 +145,28 @@
 #' \code{NA} keeps the default, and a length 2 vector fills every censored
 #' row, so \code{c(0.5, 'power')} suits integer data with one estimated
 #' transform. Julia backend only.
-#' @param WIENER Matrix with one row per manifest variable and seven columns
+#' @param WIENER Matrix with one row per manifest variable and five columns
 #' for choice and response time indicators (manifesttype 5): the boundary
 #' separation, the nondecision time (seconds), the relative start point (as a
 #' proportion of the boundary separation, from the lower boundary), the width
 #' of a uniform distribution of the nondecision time over trials
-#' (\code{ndtrange}), the width of a uniform distribution of the start point
-#' over trials (\code{biasrange}), the proportion of delayed decisions
-#' (\code{delayed}), and the longest delay (\code{maxdelay}, seconds). A
-#' delayed decision is a trial of the diffusion whose nondecision time is
-#' longer by a delay uniform between 0 and \code{maxdelay}. Rows for other
-#' indicators are not used. The default estimates the boundary and
-#' nondecision time, and fixes the start at 0.5 and the ranges, the delayed
-#' proportion and \code{maxdelay} at 0. Cells take parameter names, values,
+#' (\code{ndtrange}), and the width of a uniform distribution of the start
+#' point over trials (\code{biasrange}). Rows for other indicators are not
+#' used. The default estimates the boundary and nondecision time, and fixes
+#' the start at 0.5 and the ranges at 0. Cells take parameter names, values,
 #' random effects and time dependent predictors as other matrices do, so
 #' \code{'a * exp(b_speed * speed)'} lets the boundary change with a speed
-#' instruction. \code{NA} keeps a default. A matrix with three or five
-#' columns sets the first three or five, and a vector of length 3, 5 or 7
-#' fills every choice and response time row. Contaminant trials are a uniform
-#' component of \code{manifestMixture}. Julia backend only.
+#' instruction. \code{NA} keeps a default. A matrix with three columns sets
+#' the first three, and a vector of length 3 or 5 fills every choice and
+#' response time row. Contaminant trials are a uniform component of
+#' \code{manifestMixture}. Julia backend only.
 #' @param manifestMixture A list of mixture components of manifest variables.
 #' Each component is a list that names its variable in \code{manifest}, and a
 #' single component can be given without the outer list. At each observation
 #' a variable with components is either the variable as specified or one of
-#' its components. A component has a \code{share}, the proportion of
+#' its components. A component's \code{proportion} is the proportion of
 #' observations it takes of those not taken by the components listed before
-#' it, and one of the following.
+#' it. A component also has one of the following.
 #' \itemize{
 #' \item \code{density = 'uniform'}. Every category is equally likely (binary
 #' and ordinal variables), the value is uniform between \code{censormin} and
@@ -187,10 +183,12 @@
 #' \code{RESPONSE = c(halfwidth = , power = )} (censored) or
 #' \code{WIENER = c(boundary = , ndt = , bias = )} replaced.
 #' }
-#' \code{share}, \code{shift} and replaced cells take a parameter name, a
-#' value or an expression, as other cells do, and a name gives the parameter
-#' its name. For example
-#' \code{list(manifest = 'y', share = 'pzero', density = 'point', at = 0)}
+#' \code{proportion}, \code{shift} and replaced cells take a parameter name,
+#' a value or an expression, as other cells do, and a name gives the parameter
+#' its name. The same name in several components gives them one parameter.
+#' Which component an observation belongs to is independent across variables
+#' and occasions. For example
+#' \code{list(manifest = 'y', proportion = 'pzero', density = 'point', at = 0)}
 #' estimates the proportion \code{pzero} of structural zeros of the count
 #' \code{y}. \code{name} labels a component in printed output. For manifest
 #' types 1 to 5. Julia backend only.

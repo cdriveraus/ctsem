@@ -11,13 +11,13 @@ using ForwardDiff
 const CM = ContinuousTimeSEM
 
 # A mixed row's extras as `_mixture_extras!` assembles them. A component is
-# `(body = 1, share, shift, replace = [position => value, ...])` or
-# `(body = 2 or 3, share, par, value)`.
+# `(body = 1, proportion, shift, replace = [position => value, ...])` or
+# `(body = 2 or 3, proportion, par, value)`.
 function cm_extras(base::Vector{Float64}, comps)
     nb = length(base)
     K = length(comps)
     x = copy(base)
-    append!(x, [c.share for c in comps])
+    append!(x, [c.proportion for c in comps])
     col = K
     tail = Float64[]
     triples = Float64[]
@@ -105,16 +105,16 @@ end
         M0 = r * m0
         V0 = b0 - r^2 * (bk - v0)
         want = (logZ, p0 * M0, p0 * (V0 + M0^2) + p1 * b0 - (p0 * M0)^2)
-        x = cm_extras([sv, a, tau, w], [(body = 2, share = pc, par = cmax, value = 0.0)])
+        x = cm_extras([sv, a, tau, w], [(body = 2, proportion = pc, par = cmax, value = 0.0)])
         J = zeros(3, 2 + length(x))
         r1 = CM._binary_moment_partials!(J, ebar, b0, y, nodes, weights, x, W)
         r2 = CM._binary_moments(ebar, sqrt(b0), y, nodes, weights, x, W)
         for i in 1:3
             worst = max(worst, abs(r1[i] - want[i]), abs(r2[i] - want[i]))
         end
-        # logZ's partials: the plain kind's at the trial's share in the
+        # logZ's partials: the plain kind's at the trial's weight in the
         # predictor's mean, boundary, nondecision time and start, and the
-        # weights' in the share and the longest time.
+        # weights' in the proportion and the longest time.
         wantJ = (p0 * J6[1, 1], p0 * J6[1, 4], p0 * J6[1, 5], p0 * J6[1, 6],
             -p0 / (1 - pc) + p1 / pc, -p1 / cmax)
         for (q, mine) in enumerate((1, 2 + 2, 2 + 3, 2 + 4, 2 + 5, 2 + 6))
@@ -124,7 +124,7 @@ end
     @test worst < 1e-11
     @test worstJ < 1e-10
 
-    # A binary item's asymptotes as points at 1 and 0: with shares s1, s2 the
+    # A binary item's asymptotes as points at 1 and 0: with proportions s1, s2 the
     # weights are s1, (1 - s1) s2 and (1 - s1)(1 - s2), so c = s1 and
     # 1 - d = (1 - s1) s2.
     B = CM.CTSEM_OBS_MIXED + CM.CTSEM_OBS_BINARY
@@ -139,8 +139,8 @@ end
         fill!(Je, 0.0)
         r0 = CM._binary_moment_partials!(Je, a, b, y, nodes, weights, [c, d],
             CM.CTSEM_OBS_BINARY)
-        x = cm_extras(Float64[], [(body = 3, share = c, par = 0.0, value = 1.0),
-            (body = 3, share = (1 - d) / (1 - c), par = 0.0, value = 0.0)])
+        x = cm_extras(Float64[], [(body = 3, proportion = c, par = 0.0, value = 1.0),
+            (body = 3, proportion = (1 - d) / (1 - c), par = 0.0, value = 0.0)])
         r1 = CM._binary_moments(a, sqrt(b), y, nodes, weights, x, B)
         for i in 1:3
             worst = max(worst, abs(r1[i] - r0[i]))
@@ -158,20 +158,20 @@ end
         b = 0.1 + rand(rng)
         # A count with a dispersion: structural zeros, and a component with
         # another intercept and dispersion.
-        x = cm_extras([0.4], [(body = 3, share = 0.15, par = 0.0, value = 0.0),
-            (body = 1, share = 0.3, shift = 0.7, replace = [1 => 0.9])])
+        x = cm_extras([0.4], [(body = 3, proportion = 0.15, par = 0.0, value = 0.0),
+            (body = 1, proportion = 0.3, shift = 0.7, replace = [1 => 0.9])])
         for y in (0, 2, 7)
             worst = max(worst, cm_forward_check(a, b, y, x, M + CM.CTSEM_OBS_COUNT))
         end
         # A count without one.
-        x = cm_extras([0.0], [(body = 3, share = 0.2, par = 0.0, value = 0.0)])
+        x = cm_extras([0.0], [(body = 3, proportion = 0.2, par = 0.0, value = 0.0)])
         worst = max(worst, cm_forward_check(a, b, 0, x, M + CM.CTSEM_OBS_COUNT))
         # Ordinal: careless answers, an answer always given, and a shifted
         # component.
         x = cm_extras([-2.0, -0.5, 0.7, 2.1],
-            [(body = 2, share = 0.1, par = 0.0, value = 5.0),
-                (body = 3, share = 0.2, par = 0.0, value = 3.0),
-                (body = 1, share = 0.25, shift = -0.8, replace = Pair{Int,Float64}[])])
+            [(body = 2, proportion = 0.1, par = 0.0, value = 5.0),
+                (body = 3, proportion = 0.2, par = 0.0, value = 3.0),
+                (body = 1, proportion = 0.25, shift = -0.8, replace = Pair{Int,Float64}[])])
         for y in (1, 3, 5)
             worst = max(worst, cm_forward_check(a, b, y, x, M + CM.CTSEM_OBS_ORDINAL))
         end
@@ -180,9 +180,9 @@ end
         # with structural zeros there.
         for half in (0.0, 0.5), y in (0.0, 3.0, 8.6)
             x = cm_extras([0.0, 10.0, 1.2, half, 0.8],
-                [(body = 1, share = 0.1, shift = 0.0, replace = [3 => 3.5]),
-                    (body = 2, share = 0.12, par = 0.0, value = 0.0),
-                    (body = 3, share = 0.2, par = 0.0, value = 0.0)])
+                [(body = 1, proportion = 0.1, shift = 0.0, replace = [3 => 3.5]),
+                    (body = 2, proportion = 0.12, par = 0.0, value = 0.0),
+                    (body = 3, proportion = 0.2, par = 0.0, value = 0.0)])
             # The limits, and the first component's copy of them.
             worst = max(worst, cm_forward_check(a + 3, b, y, x, M + CM.CTSEM_OBS_CENSORED;
                 constants = [1, 2, 11, 12]))
@@ -191,14 +191,14 @@ end
         # own nondecision time and drift variability, plain and with the
         # nondecision time's range.
         for hidden in (false, true), y in (0.62, -0.9, 2.4)
-            base = hidden ? [0.3, 1.4, 0.3, 0.5, 0.15, 0.0, 0.0, 0.0, 5.0] :
+            base = hidden ? [0.3, 1.4, 0.3, 0.5, 0.15, 0.0, 5.0] :
                 [0.3, 1.4, 0.3, 0.5]
-            x = cm_extras(base, [(body = 2, share = 0.08, par = 4.0, value = 0.0),
-                (body = 1, share = 0.2, shift = 0.4, replace = [3 => 0.45, 1 => 0.6])])
+            x = cm_extras(base, [(body = 2, proportion = 0.08, par = 4.0, value = 0.0),
+                (body = 1, proportion = 0.2, shift = 0.4, replace = [3 => 0.45, 1 => 0.6])])
             worst = max(worst, cm_forward_check(a, b, y, x, M + CM.CTSEM_OBS_WIENER))
         end
         # Binary with asymptotes and a component at another intercept.
-        x = cm_extras([0.1, 0.95], [(body = 1, share = 0.3, shift = 1.1,
+        x = cm_extras([0.1, 0.95], [(body = 1, proportion = 0.3, shift = 1.1,
             replace = [1 => 0.3])])
         for y in (0, 1)
             worst = max(worst, cm_forward_check(a, b, y, x, M + CM.CTSEM_OBS_BINARY))
@@ -229,8 +229,8 @@ end
         m = M1 / Z
         return (log(Z * h / 3), m, M2 / Z - m * m)
     end
-    x = cm_extras([-2.0, -0.5, 0.7, 2.1], [(body = 2, share = 0.2, par = 0.0, value = 5.0),
-        (body = 1, share = 0.3, shift = 1.5, replace = Pair{Int,Float64}[])])
+    x = cm_extras([-2.0, -0.5, 0.7, 2.1], [(body = 2, proportion = 0.2, par = 0.0, value = 5.0),
+        (body = 1, proportion = 0.3, shift = 1.5, replace = Pair{Int,Float64}[])])
     for (a, b) in ((0.5, 0.3), (-1.0, 2.0)), y in (1, 3, 5)
         r = CM._binary_moments(a, sqrt(b), y, nodes, weights, x, M + CM.CTSEM_OBS_ORDINAL)
         d = dense(a, b, y, x, M + CM.CTSEM_OBS_ORDINAL)
@@ -238,7 +238,7 @@ end
     end
     # Without a dispersion, where the density given the predictor is the
     # whole of it.
-    x = cm_extras([0.0], [(body = 3, share = 0.2, par = 0.0, value = 0.0)])
+    x = cm_extras([0.0], [(body = 3, proportion = 0.2, par = 0.0, value = 0.0)])
     for (a, b) in ((0.5, 0.3), (1.5, 1.0)), y in (0, 3)
         r = CM._binary_moments(a, sqrt(b), y, nodes, weights, x, M + CM.CTSEM_OBS_COUNT)
         d = dense(a, b, y, x, M + CM.CTSEM_OBS_COUNT)

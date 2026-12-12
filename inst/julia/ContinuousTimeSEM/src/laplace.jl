@@ -6416,10 +6416,11 @@ Returns the modes, their primals, the term, each mode's share `pi` and the
 weight `route` of its own gradient, what the closing passes are seeded with
 (`gbar`, `Mbar` and the valley points `pts`; `_laplace_mode_sum_gradient!`)
 with each mode's geometry `E` (`_laplace_modes_geometry`), the index of the
-records' mode, `dominant`, and the fades (`fades`, with each mode's `f`), which the
-refined fit ranks its own rules by (`_placed_mode_sum!`). Where one share
-takes the whole term, every mode is returned all the same, for that ranking;
-the unit's gradient is then the one mode's.
+records' mode, `dominant`, and the fades (`fades`, with each mode's `f`), which
+with the terms weigh the refined fit's share of the integrand at each maximum
+(`_placed_mode_sum!`). Where one share takes the whole term, every mode is
+returned all the same, for those weights; the unit's gradient is then the one
+mode's.
 """
 function _laplace_mode_sum(laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls, aws, primal)
@@ -6526,8 +6527,7 @@ small only where that maximum is at a fold too.
 A best maximum at full weight takes the whole term, and one that fades hands
 what it loses to the rest. The combination `sum_k pi_k a_k` is continuous
 where two ranks swap only if their `a` are equal there, so the values
-combined are the values ranked: the Laplace terms in the mode sum, the
-placed rules' integrals in the refined fit (`_placed_mode_sum!`), a block's
+combined are the values ranked: the Laplace terms in the mode sum, a block's
 configurations (`_laplace_block_sum`). Returns `pi`, the ranking `order`,
 `rest`, the best, and `claimed`, `sum(w)` (zero where the best took the
 term unclaimed).
@@ -6598,8 +6598,9 @@ What `_laplace_mode_sum_gradient!`'s closing passes are seeded with for
 weighted by `c`: each mode's fading eigenvalues' `Mbar`, as weights and
 vectors (`w`, `v`; `_laplace_mode_close`), and each valley's point with the
 weight its depth's derivative takes (`gbar`, `pts`). The mode sum weights
-them by `f_k dT/df_k` of its terms, the refined fit's combination of placed
-rules by the same of their integrals (`_laplace_mode_fade_coefficients`).
+them by `f_k dT/df_k` of its terms (`_laplace_mode_fade_coefficients`), the
+refined fit by what its shares of the integrand ask of each `log f_k`
+(`_placed_mode_sum!`).
 """
 function _laplace_mode_seeds(fades, c::Vector{Float64})
     geo, x, y = fades.geo, fades.x, fades.y
