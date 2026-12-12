@@ -72,9 +72,9 @@ point of an optimisation, or outside one at the last evaluation (`anchors`,
 optimisation the units are anchored as the Laplace route's are: searched at a
 run's start and where L-BFGS stops, followed between, so a trial's value does
 not depend on the trials before it. A unit whose search found more than one
-maximum follows each and combines its rule placed at each as the Laplace
-route's mode sum combines its terms (`_placed_mode_sum!`), so its term stays
-continuous through a fold. A unit of one root block over leaves is placed as the continuation
+maximum follows each, places its rule at each and shares the integrand
+between them by the maxima's Laplace approximations (`_placed_mode_sum!`), so
+its term stays continuous through a fold. A unit of one root block over leaves is placed as the continuation
 places it, the root at the joint mode and eliminated precision and each leaf
 at its conditional mode at every root node (`_placed_nested_unit!`), which
 chains a second implicit derivative; each block on its own set, the same set
@@ -403,8 +403,10 @@ squares, `racc` of the weights times each point's `r`, `repacc` by shift,
 `leafse` a nested unit's leaves' errors weighted; with the gradient, the
 weighted sums of the points' scores (`gacc`; at a leaf the members' scores in
 their own parameters too, `vacc`) and of what each point asks of the centre
-and the scale (`aacc`, `Bacc`). Ranges of a rule's points are summed apart and
-merged in order (`_placed_sum_merge`), so a unit's rule is not left to one
+and the scale (`aacc`, `Bacc`); under a partition between a unit's maxima
+(`_PlacedPartition`), by maximum, what the points' shares ask of its rule's
+centre, scale and `log|S|` and of its `log alpha` (`xa`, `xB`, `xg`, `xal`).
+Ranges of a rule's points are summed apart and merged in order (`_placed_sum_merge`), so a unit's rule is not left to one
 thread while the pool waits: with one flagged unit, a climb on the round-9
 fit ran thirteen hours, all of it on the main thread (dev3, 2026-11-01).
 """
@@ -419,12 +421,18 @@ mutable struct _PlacedSum
     vacc::Vector{Float64}
     aacc::Vector{Float64}
     Bacc::Matrix{Float64}
+    xa::Matrix{Float64}
+    xB::Array{Float64,3}
+    xg::Vector{Float64}
+    xal::Vector{Float64}
 end
 
-_PlacedSum(k::Int, npar::Int, nrep::Int, want_gradient::Bool, leaf::Bool) =
+_PlacedSum(k::Int, npar::Int, nrep::Int, want_gradient::Bool, leaf::Bool, K::Int=0) =
     _PlacedSum(-Inf, 0.0, 0.0, 0.0, 0.0, zeros(nrep),
         want_gradient ? zeros(npar) : Float64[],
-        want_gradient && leaf ? zeros(npar) : Float64[], zeros(k), zeros(k, k))
+        want_gradient && leaf ? zeros(npar) : Float64[], zeros(k), zeros(k, k),
+        zeros(k, want_gradient ? K : 0), zeros(k, k, want_gradient ? K : 0),
+        zeros(want_gradient ? K : 0), zeros(want_gradient ? K : 0))
 
 """Makes `t` the sum's peak where it is above it, rescaling what `s` holds,
 and returns the point's weight `exp(t - peak)`."""
@@ -441,6 +449,10 @@ function _placed_sum_weight!(s::_PlacedSum, t::Float64)
             s.vacc .*= f
             s.aacc .*= f
             s.Bacc .*= f
+            s.xa .*= f
+            s.xB .*= f
+            s.xg .*= f
+            s.xal .*= f
         end
         s.peak = t
     end
@@ -454,7 +466,8 @@ function _placed_sum_merge(parts::Vector{_PlacedSum})
     length(parts) == 1 && return parts[1]
     first_ = parts[1]
     out = _PlacedSum(-Inf, 0.0, 0.0, 0.0, 0.0, zero(first_.repacc), zero(first_.gacc),
-        zero(first_.vacc), zero(first_.aacc), zero(first_.Bacc))
+        zero(first_.vacc), zero(first_.aacc), zero(first_.Bacc), zero(first_.xa),
+        zero(first_.xB), zero(first_.xg), zero(first_.xal))
     out.peak = maximum(q.peak for q in parts)
     isfinite(out.peak) || return out
     for q in parts
@@ -469,6 +482,10 @@ function _placed_sum_merge(parts::Vector{_PlacedSum})
         out.vacc .+= f .* q.vacc
         out.aacc .+= f .* q.aacc
         out.Bacc .+= f .* q.Bacc
+        out.xa .+= f .* q.xa
+        out.xB .+= f .* q.xB
+        out.xg .+= f .* q.xg
+        out.xal .+= f .* q.xal
     end
     return out
 end
@@ -519,19 +536,115 @@ function _placed_order(P::CTSEMLaplacePlaced)
 end
 
 """
+    _PlacedPartition
+
+How a unit's integrand is shared between the rules placed at its maxima
+(`_placed_mode_sum!`): rule `own`'s points weigh
+
+    beta_own(x) = alpha_own g_own(x) / sum_l alpha_l g_l(x),
+
+`g_l` the normal density of rule `l`'s centre and scale over the coordinates
+its outer rule spans (a nested unit's root block) and `alpha_l` its maximum's
+fade times its Laplace mass. So each rule integrates the part of the
+integrand that its maximum's Laplace approximation claims, and the parts sum
+to the integrand at every point. `logalpha` holds `log alpha_l + log|U_l|`,
+`U_l = S_l^-1` (`_quadrature_scale`), `centre` the rules' centres.
+"""
+struct _PlacedPartition
+    own::Int
+    logalpha::Vector{Float64}
+    centre::Vector{Vector{Float64}}
+    U::Vector{Matrix{Float64}}
+end
+
+"""Scratch for `_placed_share!`, over `k` coordinates: each maximum's
+`y_l = U_l (x - c_l)`, `e_l = U_l' y_l` and share `beta_l`."""
+_placed_share_scratch(part::_PlacedPartition, k::Int) = (y=[zeros(k) for _ in part.U],
+    e=[zeros(k) for _ in part.U], beta=zeros(length(part.U)), d=zeros(k))
+
+"""
+    _placed_share!(sc, part, z)
+
+`log beta_own(z)` (`_PlacedPartition`), each maximum's `y_l`, `e_l` and share
+`beta_l(z)` left in `sc`.
+"""
+function _placed_share!(sc, part::_PlacedPartition, z::AbstractVector{Float64})
+    K = length(part.U)
+    lg = sc.beta
+    @inbounds for l in 1:K
+        sc.d .= z .- part.centre[l]
+        _ctsem_mulvec!(sc.y[l], part.U[l], sc.d)
+        _ctsem_mulTvec!(sc.e[l], part.U[l], sc.y[l])
+        lg[l] = part.logalpha[l] - dot(sc.y[l], sc.y[l]) / 2
+    end
+    m = maximum(lg)
+    tot = 0.0
+    @inbounds for l in 1:K
+        tot += exp(lg[l] - m)
+    end
+    lse = m + log(tot)
+    own = lg[part.own] - lse
+    @inbounds for l in 1:K
+        lg[l] = exp(lg[l] - lse)
+    end
+    return own
+end
+
+"""
+    _placed_share_gradient!(s, ey, sc, part, w, moves)
+
+What a point of weight `w` asks of the rules through its share, from
+`_placed_share!`'s `sc`: at the point held, of each maximum's centre
+(`kappa_l e_l`), scale (`kappa_l y_l e_l'`, as `B` is read), `log|S|`
+(`-kappa_l`) and `log alpha` (`kappa_l`), `kappa_l = w (1[l = own] - beta_l)`,
+into `s`; and where the point moves with its own rule (`moves`), of its
+position, `grad log beta_own = -e_own + sum_l beta_l e_l`, added to `ey`.
+"""
+function _placed_share_gradient!(s::_PlacedSum, ey::Vector{Float64}, sc,
+    part::_PlacedPartition, w::Float64, moves::Bool)
+    K = length(part.U)
+    k = length(ey)
+    if moves
+        @inbounds for i in 1:k
+            g = -sc.e[part.own][i]
+            for l in 1:K
+                g += sc.beta[l] * sc.e[l][i]
+            end
+            ey[i] += g
+        end
+    end
+    @inbounds for l in 1:K
+        kappa = w * ((l == part.own ? 1.0 : 0.0) - sc.beta[l])
+        kappa == 0 && continue
+        y = sc.y[l]
+        e = sc.e[l]
+        for i in 1:k
+            s.xa[i, l] += kappa * e[i]
+            for r in 1:k
+                s.xB[r, i, l] += kappa * y[r] * e[i]
+            end
+        end
+        s.xg[l] -= kappa
+        s.xal[l] += kappa
+    end
+    return nothing
+end
+
+"""
     _placed_leaf_points!(s, laplace, U, members, columns, theta, Ls, dL,
-        positions, u, pl, scU, want_gradient, range)
+        positions, u, pl, scU, want_gradient, range; part)
 
 The leaf's placed points `range` (`_placed_leaf!`) summed into `s`: at each,
 its members' log likelihood with the block's effects `columns` of `u` at the
-point, and their scores where asked. A point whose members cannot be scored
-carries no weight. Runs on whichever slot takes the range, with that slot's
+point, and their scores where asked; under a partition (`part`), its share
+too (`_placed_share!`). A point whose members cannot be scored carries no
+weight. Runs on whichever slot takes the range, with that slot's
 workspace; `u` is its own.
 """
 function _placed_leaf_points!(s::_PlacedSum, laplace::CTSEMLaplaceObjective, U::Int,
     members, columns::AbstractVector{Int}, theta::Vector{Float64}, Ls, dL, positions,
     u::Vector{Float64}, pl, scU::AbstractMatrix{Float64}, want_gradient::Bool,
-    range::UnitRange{Int})
+    range::UnitRange{Int}; part::Union{Nothing,_PlacedPartition}=nothing)
     spec = laplace.spec
     units = laplace.units
     npar = length(theta)
@@ -549,6 +662,7 @@ function _placed_leaf_points!(s::_PlacedSum, laplace::CTSEMLaplaceObjective, U::
     z = zeros(k)
     ey = zeros(k)
     gy = zeros(k)
+    shs = part === nothing ? nothing : _placed_share_scratch(part, k)
     for j in range
         @inbounds for t in 1:k
             z[t] = Z[t, j]
@@ -575,7 +689,8 @@ function _placed_leaf_points!(s::_PlacedSum, laplace::CTSEMLaplaceObjective, U::
             end
         end
         ok || continue
-        w = _placed_sum_weight!(s, lw[j] - dot(z, z) / 2 + h)
+        lb = part === nothing ? 0.0 : _placed_share!(shs, part, z)
+        w = _placed_sum_weight!(s, lw[j] - dot(z, z) / 2 + h + lb)
         s.acc += w
         s.acc2 += w * w
         s.racc += w * pl.r[j]
@@ -598,6 +713,7 @@ function _placed_leaf_points!(s::_PlacedSum, laplace::CTSEMLaplaceObjective, U::
                     ey[i] = gu[columns[i]] - pl.r[j] * z[i]
                 end
             end
+            part === nothing || _placed_share_gradient!(s, ey, shs, part, w, !pl.prior[j])
             @inbounds for i in 1:k
                 s.aacc[i] += w * ey[i]
                 for r in 1:k
@@ -624,93 +740,103 @@ raw gradients, plus the gradient's derivative along the mode's direction `L v`,
 less the jets' `grad <Mbar, L'HL>` -- the same three terms as the `theta`
 gradient, without the chain through `L(theta)`, since an ancestor's effects
 reach the members only through their raw values. `u`'s leaf columns are left at
-the conditional mode. Returns `(ok, value, se)`, `se` the rule's error there
+the conditional mode. Returns `(ok, value, se, ess)`, `se` the rule's error there
 (`_point_set_error`).
 """
 function _placed_leaf!(row::Vector{Float64}, wv::Vector{Float64}, P::CTSEMLaplacePlaced,
     U::Int, b::Int, u::Vector{Float64}, start::Vector{Float64},
     theta::Vector{Float64}, Ls, dL, positions, want_gradient::Bool;
     sets::Vector{CTSEMPointSet}=P.sets[U])
+    failure = (ok=false, value=NaN, se=NaN, ess=NaN)
+    r = _placed_leaf_sum(P, U, b, u, start, theta, Ls, dL, positions, want_gradient;
+        sets=sets)
+    r === nothing && return failure
+    want_gradient || return (ok=true, value=r.value, se=r.se, ess=r.ess)
+    _placed_leaf_gradient!(row, wv, P.cont.laplace, U, b, u, theta, Ls, dL, positions,
+        r.M, r.sc, r.fisher, r.vfisher, r.a, r.B, r.gamma) || return failure
+    return (ok=true, value=r.value, se=r.se, ess=r.ess)
+end
+
+"""
+    _placed_leaf_sum(P, U, b, u, start, theta, Ls, dL, positions, want_gradient;
+        sets, part, rule)
+
+What `_placed_leaf!` assembles its term and gradient from: the leaf's rule
+placed at its conditional mode (or `rule`, `_placed_place`'s), its points
+summed, and with `want_gradient` the Fisher terms (`fisher`, `vfisher`) and
+what the term asks of the centre (`a`), the scale (`B`) and `log|S|`
+(`gamma`), and under a partition between a unit's maxima (`part`) what the
+points' shares ask of each maximum's rule (`xa`, `xB`, `xg`, `xal`), each
+normalised over the points' weights. `u`'s leaf columns are left at the
+centre. `nothing` where the rule cannot be placed or summed.
+"""
+function _placed_leaf_sum(P::CTSEMLaplacePlaced, U::Int, b::Int, u::Vector{Float64},
+    start::Vector{Float64}, theta::Vector{Float64}, Ls, dL, positions,
+    want_gradient::Bool; sets::Vector{CTSEMPointSet}=P.sets[U],
+    part::Union{Nothing,_PlacedPartition}=nothing, rule=nothing)
     laplace = P.cont.laplace
-    spec = laplace.spec
-    units = laplace.units
-    block = units.blocks[U][b]
+    block = laplace.units.blocks[U][b]
     columns = _laplace_block_columns(laplace, U, b)
     k = length(columns)
-    l = block.level
     members = block.members
     nm = length(members)
     npar = length(theta)
-    d = units.dims[U]
-    failure = (ok=false, value=NaN, se=NaN, ess=NaN)
-    aws = _laplace_workspace!(laplace, Float64, npar)
-    lr = _quadrature_leaf_rule!(laplace, U, theta, Ls, b, u, aws; start=start)
+    lr = rule === nothing ? _quadrature_leaf_rule!(laplace, U, theta, Ls, b, u,
+        _laplace_workspace!(laplace, Float64, npar); start=start) : rule
     # The implicit function theorem is the centre's derivative only at a
     # stationary point; a solve stopped short of one has none to give. A
     # stationary point to the arithmetic is one: where a person's log densities
     # near 1e9 cancel, the gradient at the maximum carries 1e-3 of roundoff,
     # and read off the gradient the rule was refused at 13 of 24 evaluations
     # beside a simulated SWB timescales fit's estimate.
-    (lr.ok && (lr.gradmax <= _PLACED_STATIONARY || lr.stationary)) ||
-        return failure
+    (lr.ok && (lr.gradmax <= _PLACED_STATIONARY || lr.stationary)) || return nothing
     c = lr.centre
-    M = Matrix{Float64}(lr.precision)
     sc = lr.sc
     ps = sets[b]
     pl = _point_set_place(ps, c, sc.S, sc.U, sc.logdetscale)
+    K = part === nothing ? 0 : length(part.U)
     # The points in ranges, each on a slot the pool has free
     # (`_placed_leaf_points!`), merged in order.
     ranges = _placed_ranges(size(pl.Z, 2), size(pl.Z, 2) * nm)
-    parts = [_PlacedSum(k, npar, ps.nrep, want_gradient, true) for _ in ranges]
+    parts = [_PlacedSum(k, npar, ps.nrep, want_gradient, true, K) for _ in ranges]
     if length(ranges) == 1
         _placed_leaf_points!(parts[1], laplace, U, members, columns, theta, Ls, dL,
-            positions, u, pl, sc.U, want_gradient, ranges[1])
+            positions, u, pl, sc.U, want_gradient, ranges[1]; part=part)
     else
         _laplace_parallel(laplace, eachindex(ranges)) do q
             _placed_leaf_points!(parts[q], laplace, U, members, columns, theta, Ls, dL,
-                positions, copy(u), pl, sc.U, want_gradient, ranges[q])
+                positions, copy(u), pl, sc.U, want_gradient, ranges[q]; part=part)
         end
     end
     sum_ = _placed_sum_merge(parts)
     peak = sum_.peak
     acc = sum_.acc
-    acc2 = sum_.acc2
-    racc = sum_.racc
-    repacc = sum_.repacc
-    gacc = sum_.gacc
-    vacc = sum_.vacc
-    aacc = sum_.aacc
-    Bacc = sum_.Bacc
-    isfinite(peak) || return failure
+    isfinite(peak) || return nothing
     # A lattice rule is read as a ratio against its Gaussian
     # (`_point_set_gaussian`); a product rule integrates that exactly.
     ratio = ps.family === :lattice
     gs = ratio ? _point_set_gaussian(pl, sc.U, ps.nrep) : nothing
     value = ratio ? peak + log(acc) - gs.peak - log(gs.sum) + sc.logdetscale :
         peak + log(acc) - k * log(2 * pi) / 2
-    se = ratio ? _point_set_error(repacc ./ gs.repsums, ps.nrep) :
-        _point_set_error(repacc, ps.nrep)
-    ess = acc^2 / acc2
+    se = ratio ? _point_set_error(sum_.repacc ./ gs.repsums, ps.nrep) :
+        _point_set_error(sum_.repacc, ps.nrep)
+    ess = acc^2 / sum_.acc2
     @inbounds for (t, col) in enumerate(columns)
         u[col] = c[t]
     end
-    want_gradient || return (ok=true, value=value, se=se, ess=ess)
-
-    fisher = gacc ./ acc
-    a = aacc ./ acc
-    B = Bacc ./ acc
-    gamma = racc / acc
-    if ratio
+    a = sum_.aacc ./ acc
+    B = sum_.Bacc ./ acc
+    gamma = sum_.racc / acc
+    if want_gradient && ratio
         # Less the Gaussian's sum's own moves, and Laplace's log|S| beside it.
         aD, BD, gD = _placed_gaussian_moments(gs, pl, k)
         a .-= aD
         B .-= BD
         gamma += 1 - gD
     end
-    ok = _placed_leaf_gradient!(row, wv, laplace, U, b, u, theta, Ls, dL, positions,
-        M, sc, fisher, vacc ./ acc, a, B, gamma)
-    ok || return failure
-    return (ok=true, value=value, se=se, ess=ess)
+    return (value=value, se=se, ess=ess, M=Matrix{Float64}(lr.precision), sc=sc,
+        fisher=sum_.gacc ./ acc, vfisher=sum_.vacc ./ acc, a=a, B=B, gamma=gamma,
+        xa=sum_.xa ./ acc, xB=sum_.xB ./ acc, xg=sum_.xg ./ acc, xal=sum_.xal ./ acc)
 end
 
 """
@@ -968,29 +1094,35 @@ end
 
 Unit `U`'s term where it follows more than one maximum (`kept`, Newton results
 from its anchors, `_laplace_follow_modes`): its rule placed at each maximum
-the Laplace route's mode sum fades in (`_laplace_mode_sum`), combined as that
-sum combines their Laplace terms but ranked by the rules' own integrals,
+the Laplace route's mode sum fades in (`_laplace_mode_sum`), each integrating
+the share of the integrand its maximum's Laplace approximation claims
+(`_PlacedPartition`), and the shares' integrals summed,
 
-    Q = sum_k pi_k Q_k,   pi the shares `_laplace_mode_shares(f, Q)`,
+    Q = log sum_k I_k,   I_k = int f(x) beta_k(x) dx by rule k,
 
-`Q_k` the unit's rule placed at maximum `k` (`_placed_one!`: its own centre,
-clipped curvature, set and guards) and `f_k` its fade in the curvature's
-eigenvalues and the valleys' depths. Each `Q_k` estimates the unit's
-whole integral, so their combination estimates it too, and no worse than the
-worst of them; no masses are summed, so a fit has no reason to grow maxima,
-the reason sums of masses failed (gD1 s7). A maximum's weight fades to zero
-before its fold, so the term is continuous wherever the mode sum is; ranked
-by the Laplace terms instead, it would jump by the rules' difference wherever
-two terms tie. Every maximum with a fade above zero is placed, for that
-ranking. The gradient is
+`beta_k = alpha_k g_k / sum_l alpha_l g_l`, `g_k` the normal density of rule
+`k`'s centre and scale and `alpha_k` its fade times `exp` of its Laplace term.
+The shares sum to one at every point, so the sum estimates the unit's whole
+integral whatever the maxima placed, and a fit gains nothing by growing one;
+summed Laplace masses did (gD1 s7), each approximating more than its share.
+A maximum's fade reaches zero before its fold, and its share with it, so the
+term is continuous wherever the mode sum is.
 
-    sum_k pi_k grad Q_k + sum_k Q_k grad pi_k,
+To 2026-12-12 each rule estimated the whole integral, the others' basins in
+its tails, and the rules were combined as the mode sum combines its terms. On
+the dance model's unit 21 one point of a rule, 12.4 scales out and in the
+other maximum's basin, came to carry nearly all of its weight, and the refined
+fit climbed 3.9 nats on that point
+(`review/PLACED-frozen-draws-climb-2026-12-09.md`). Under the partition such a
+point carries the share its own maximum claims there.
 
-the second through the fades alone (`_laplace_mode_fade_coefficients` of the
-`Q_k`, seeding `_laplace_mode_sum_gradient!` with no route of its own): small,
-the rules' disagreement, but what keeps the gradient the value's. The error is
-the larger of the weighted rules' errors and the rules' weighted spread about
-`Q`.
+The gradient is `sum_k (I_k / I) d log I_k`: each rule's own terms; what each
+point's share asks of every rule's centre, scale and `log|S|`
+(`_placed_share_gradient!`), assembled by that rule's placement derivative
+(`_placed_leaf_gradient!`, `_placed_nested_gradient!`), which is linear in
+what is asked of it; and what it asks of each `log alpha_k`, through the fade
+and the Laplace term (`_laplace_mode_sum_gradient!`). The error is the rules'
+errors weighted by their integrals and summed.
 """
 function _placed_mode_sum!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::Int,
     theta::Vector{Float64}, Ls, dL, positions, want_gradient::Bool,
@@ -1010,67 +1142,123 @@ function _placed_mode_sum!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::Int,
         Vector{Float64}[copy(m) for m in laplace.alt_modes[U]])
     live = s.fades === nothing ? [1] : findall(>(0), s.fades.f)
     K = length(live)
-    rows = [want_gradient ? zeros(npar) : Float64[] for _ in 1:K]
-    Q = zeros(K)
-    se = zeros(K)
-    ess = zeros(K)
-    for (i, k) in enumerate(live)
-        r = _placed_one!(rows[i], P, U, collect(Float64, s.modes[k]), theta, Ls, dL,
+    if K == 1
+        r = _placed_one!(row, P, U, collect(Float64, s.modes[live[1]]), theta, Ls, dL,
             positions, want_gradient, sets)
         r.ok || return failure
-        Q[i] = r.value
-        se[i] = isfinite(r.se) ? r.se : 0.0
-        ess[i] = r.ess
+        return (ok=true, value=r.value, se=r.se, ess=r.ess, modes=modes, live=1)
     end
-    shares = nothing
-    p = ones(1)
-    if K > 1
-        rank = fill(-Inf, length(s.fades.f))
-        rank[live] .= Q
-        shares = _laplace_mode_shares(s.fades.f, rank)
-        p = shares.pi[live]
+    nested = length(laplace.units.blocks[U]) > 1
+    # Every rule placed before any is summed, since each point weighs every
+    # maximum's density.
+    placed = Any[]
+    for k in live
+        pk = _placed_place(P, U, collect(Float64, s.modes[k]), theta, Ls, aws)
+        pk === nothing && return failure
+        push!(placed, pk)
     end
-    value = sum(p .* Q)
-    err = max(sum(p .* se), sqrt(sum(p .* (Q .- value) .^ 2)))
+    logalpha = Float64[log(s.fades.f[k]) + s.terms[k] - placed[i].sc.logdetscale
+        for (i, k) in enumerate(live)]
+    centres = Vector{Float64}[placed[i].centre for i in 1:K]
+    Us = Matrix{Float64}[Matrix{Float64}(placed[i].sc.U) for i in 1:K]
+    sums = Any[]
+    for i in 1:K
+        part = _PlacedPartition(i, logalpha, centres, Us)
+        r = nested ?
+            _placed_nested_sum(P, U, theta, Ls, dL, positions, want_gradient,
+                placed[i].st; sets=sets, part=part) :
+            _placed_leaf_sum(P, U, 1, placed[i].u, placed[i].centre, theta, Ls, dL,
+                positions, want_gradient; sets=sets, part=part, rule=placed[i].rule)
+        r === nothing && return failure
+        push!(sums, r)
+    end
+    lq = Float64[r.value for r in sums]
+    top = maximum(lq)
+    value = top + log(sum(exp(q - top) for q in lq))
+    p = Float64[exp(q - value) for q in lq]
+    err = sum(p[i] * (isfinite(sums[i].se) ? sums[i].se : 0.0) for i in 1:K)
     lead = argmax(p)
     if want_gradient
         fill!(row, 0.0)
-        for i in 1:K
-            row .+= p[i] .* rows[i]
+        part_row = zeros(npar)
+        calpha = zeros(length(s.fades.f))
+        for l in 1:K
+            r = sums[l]
+            a = p[l] .* r.a
+            B = p[l] .* r.B
+            g = p[l] * r.gamma
+            for i in 1:K
+                a .+= p[i] .* view(sums[i].xa, :, l)
+                B .+= p[i] .* view(sums[i].xB, :, :, l)
+                g += p[i] * sums[i].xg[l]
+                calpha[live[l]] += p[i] * sums[i].xal[l]
+            end
+            ok = nested ?
+                _placed_nested_gradient!(part_row, P, U, theta, Ls, dL, positions,
+                    placed[l].st, p[l] .* r.fisher, a, B, g) :
+                _placed_leaf_gradient!(part_row, zeros(npar), laplace, U, 1, placed[l].u,
+                    theta, Ls, dL, positions, r.M, r.sc, p[l] .* r.fisher,
+                    p[l] .* r.vfisher, a, B, g)
+            ok || return failure
+            row .+= part_row
         end
-        if K > 1
-            a = fill(value, length(s.fades.f))
-            a[live] .= Q
-            c = _laplace_mode_fade_coefficients(shares, s.fades.f, a, value)
-            seeds = _laplace_mode_seeds(s.fades, c)
-            weighs = merge(s, (route=zeros(length(c)), gbar=seeds.gbar, Mbar=seeds.Mbar,
-                pts=seeds.pts))
-            part = zeros(npar)
-            _laplace_mode_sum_gradient!(part, laplace, U, theta, Ls, dL,
-                _laplace_level_chol_solves(laplace.spec, Ls, dL), weighs) || return failure
-            row .+= part
-        end
+        # Each maximum's log alpha, through its fade and its Laplace term.
+        seeds = _laplace_mode_seeds(s.fades, calpha)
+        weighs = merge(s, (route=calpha, gbar=seeds.gbar, Mbar=seeds.Mbar, pts=seeds.pts))
+        _laplace_mode_sum_gradient!(part_row, laplace, U, theta, Ls, dL,
+            _laplace_level_chol_solves(laplace.spec, Ls, dL), weighs) || return failure
+        row .+= part_row
         all(isfinite, row) || return failure
     end
-    return (ok=true, value=value, se=err, ess=ess[lead], modes=modes,
-        live=count(>(0), p))
+    return (ok=true, value=value, se=err, ess=sums[lead].ess, modes=modes, live=K)
+end
+
+"""
+    _placed_place(P, U, start, theta, Ls, aws)
+
+Unit `U`'s rule placed at the maximum `start` before its points are summed: a
+unit of one block at its mode and clipped scale (`rule`,
+`_quadrature_leaf_rule!`, with `u` the unit's effects there), a nested unit at
+its joint mode and its root's eliminated scale (`st`, `_placed_nested_place`).
+`centre` and `sc` are its outer rule's, over the coordinates the mode sum
+shares between maxima (`_PlacedPartition`). `nothing` where it cannot be
+placed.
+"""
+function _placed_place(P::CTSEMLaplacePlaced, U::Int, start::Vector{Float64},
+    theta::Vector{Float64}, Ls, aws)
+    laplace = P.cont.laplace
+    blocks = laplace.units.blocks[U]
+    if length(blocks) == 1
+        u = copy(start)
+        lr = _quadrature_leaf_rule!(laplace, U, theta, Ls, 1, u, aws;
+            start=Float64[u[c] for c in _laplace_block_columns(laplace, U, 1)])
+        (lr.ok && (lr.gradmax <= _PLACED_STATIONARY || lr.stationary)) || return nothing
+        return (centre=lr.centre, sc=lr.sc, u=u, rule=lr, st=nothing)
+    end
+    st = _placed_nested_place(P, U, theta, Ls, start)
+    st === nothing && return nothing
+    root = blocks[st.r0]
+    return (centre=st.cj[(root.offset + 1):(root.offset + root.size)], sc=st.sc,
+        u=st.cj, rule=nothing, st=st)
 end
 
 """
     _placed_root_points!(s, P, U, kids, cj, cols0, theta, Ls, dL, positions, pl,
-        scU, want_gradient, sets, range)
+        scU, want_gradient, sets, range; part)
 
 A nested unit's root nodes `range` (`_placed_nested_unit!`) summed into `s`:
 at each, every leaf in `kids` placed at its conditional mode given the root's
-effects there (`_placed_leaf!`), the leaves' terms its log likelihood, and
-with the gradient their scores and their gradient in the root's effects.
+effects there (`_placed_leaf!`), the leaves' terms its log likelihood, under a
+partition (`part`) the node's share too (`_placed_share!`), and with the
+gradient their scores and their gradient in the root's effects.
 `false` where a leaf could not be scored, which fails the rule, as in
 `_continuation_node_sum`, rather than dropping its node.
 """
 function _placed_root_points!(s::_PlacedSum, P::CTSEMLaplacePlaced, U::Int, kids,
     cj::Vector{Float64}, cols0::UnitRange{Int}, theta::Vector{Float64}, Ls, dL,
     positions, pl, scU::AbstractMatrix{Float64}, want_gradient::Bool,
-    sets::Vector{CTSEMPointSet}, range::UnitRange{Int})
+    sets::Vector{CTSEMPointSet}, range::UnitRange{Int};
+    part::Union{Nothing,_PlacedPartition}=nothing)
     laplace = P.cont.laplace
     spec = laplace.spec
     units = laplace.units
@@ -1090,6 +1278,7 @@ function _placed_root_points!(s::_PlacedSum, P::CTSEMLaplacePlaced, U::Int, kids
     ey = zeros(k0)
     gy = zeros(k0)
     rowsum = zeros(npar)
+    shs = part === nothing ? nothing : _placed_share_scratch(part, k0)
     for j in range
         u = copy(cj)
         @inbounds for t in 1:k0
@@ -1116,7 +1305,8 @@ function _placed_root_points!(s::_PlacedSum, P::CTSEMLaplacePlaced, U::Int, kids
                 end
             end
         end
-        w = _placed_sum_weight!(s, lw[j] - dot(z, z) / 2 + h)
+        lb = part === nothing ? 0.0 : _placed_share!(shs, part, z)
+        w = _placed_sum_weight!(s, lw[j] - dot(z, z) / 2 + h + lb)
         s.acc += w
         s.acc2 += w * w
         s.racc += w * pl.r[j]
@@ -1138,6 +1328,7 @@ function _placed_root_points!(s::_PlacedSum, P::CTSEMLaplacePlaced, U::Int, kids
                     ey[i] = G[i] - pl.r[j] * z[i]
                 end
             end
+            part === nothing || _placed_share_gradient!(s, ey, shs, part, w, !pl.prior[j])
             @inbounds for i in 1:k0
                 s.aacc[i] += w * ey[i]
                 for r in 1:k0
@@ -1194,87 +1385,147 @@ independent and do not average out. The joint mode's Newton starts from
 function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::Int,
     theta::Vector{Float64}, Ls, dL, positions, want_gradient::Bool;
     sets::Vector{CTSEMPointSet}=P.sets[U], start::Vector{Float64}=P.anchors[U])
+    failure = (ok=false, value=NaN, se=NaN, ess=NaN, anchor=start)
+    st = _placed_nested_place(P, U, theta, Ls, start)
+    st === nothing && return failure
+    r = _placed_nested_sum(P, U, theta, Ls, dL, positions, want_gradient, st; sets=sets)
+    r === nothing && return failure
+    want_gradient || return (ok=true, value=r.value, se=r.se, ess=r.ess, anchor=st.cj)
+    _placed_nested_gradient!(row, P, U, theta, Ls, dL, positions, st, r.fisher, r.a,
+        r.B, r.gamma) || return failure
+    return (ok=true, value=r.value, se=r.se, ess=r.ess, anchor=st.cj)
+end
+
+"""
+    _placed_nested_place(P, U, theta, Ls, start)
+
+A nested unit's outer rule placed (`_placed_nested_unit!`): the joint mode by
+Newton from `start`, the unit's curvature there and its block factor, and the
+root's eliminated precision's clipped scale. `nothing` where any fails.
+"""
+function _placed_nested_place(P::CTSEMLaplacePlaced, U::Int, theta::Vector{Float64},
+    Ls, start::Vector{Float64})
     laplace = P.cont.laplace
-    spec = laplace.spec
-    units = laplace.units
-    blocks = units.blocks[U]
+    blocks = laplace.units.blocks[U]
     tree = _quadrature_children(blocks)
     r0 = tree.roots[1]
-    kids = tree.children[r0]
-    root = blocks[r0]
-    k0 = root.size
-    l0 = root.level
-    cols0 = (root.offset + 1):(root.offset + k0)
-    npar = length(theta)
-    d = units.dims[U]
-    failure = (ok=false, value=NaN, se=NaN, ess=NaN, anchor=start)
-    aws = _laplace_workspace!(laplace, Float64, npar)
+    aws = _laplace_workspace!(laplace, Float64, length(theta))
     jm = _laplace_newton_unit_mode(laplace, U, theta, Ls, aws, copy(start))
-    (jm.converged && isfinite(jm.value)) || return failure
+    (jm.converged && isfinite(jm.value)) || return nothing
     cj = collect(Float64, jm.u)
     M = _laplace_copy_blockmatrix(_laplace_unit_curvature(laplace, U, theta, Ls, cj))
     fz = _laplace_factor_repaired!(_laplace_copy_blockmatrix(M), blocks)
-    (fz.ok && !fz.repaired) || return failure
-    sc = _quadrature_scale(fz.factors[r0], k0)
-    sc.ok || return failure
+    (fz.ok && !fz.repaired) || return nothing
+    sc = _quadrature_scale(fz.factors[r0], blocks[r0].size)
+    sc.ok || return nothing
+    return (cj=cj, M=M, fz=fz, sc=sc, r0=r0, kids=tree.children[r0])
+end
+
+"""
+    _placed_nested_sum(P, U, theta, Ls, dL, positions, want_gradient, st; sets, part)
+
+A nested unit's outer rule, placed (`st`, `_placed_nested_place`), summed over
+its root's nodes, and with `want_gradient` what `_placed_nested_gradient!`
+assembles: the node-weighted mean of the leaves' gradients (`fisher`), what
+the root's rule asks of its centre, scale and `log|S|` (`a`, `B`, `gamma`),
+and under a partition between the unit's maxima (`part`) what the nodes'
+shares ask of each maximum's rule (`xa`, `xB`, `xg`, `xal`), each normalised
+over the nodes' weights. `nothing` where a leaf or the sum fails.
+"""
+function _placed_nested_sum(P::CTSEMLaplacePlaced, U::Int, theta::Vector{Float64}, Ls,
+    dL, positions, want_gradient::Bool, st; sets::Vector{CTSEMPointSet}=P.sets[U],
+    part::Union{Nothing,_PlacedPartition}=nothing)
+    laplace = P.cont.laplace
+    blocks = laplace.units.blocks[U]
+    r0 = st.r0
+    kids = st.kids
+    root = blocks[r0]
+    k0 = root.size
+    cols0 = (root.offset + 1):(root.offset + k0)
+    npar = length(theta)
+    cj = st.cj
+    sc = st.sc
     ps = sets[r0]
     pl = _point_set_place(ps, Float64[cj[c] for c in cols0], sc.S, sc.U, sc.logdetscale)
+    K = part === nothing ? 0 : length(part.U)
     # The root's nodes in ranges, each on a slot the pool has free
     # (`_placed_root_points!`), merged in order; a node's evaluations are its
     # leaves' points times their members.
     pernode = sum(_placed_npoints(sets[cb]) * length(blocks[cb].members) for cb in kids;
         init=0)
     ranges = _placed_ranges(size(pl.Z, 2), size(pl.Z, 2) * pernode)
-    parts = [_PlacedSum(k0, npar, ps.nrep, want_gradient, false) for _ in ranges]
+    parts = [_PlacedSum(k0, npar, ps.nrep, want_gradient, false, K) for _ in ranges]
     ok = if length(ranges) == 1
         _placed_root_points!(parts[1], P, U, kids, cj, cols0, theta, Ls, dL, positions,
-            pl, sc.U, want_gradient, sets, ranges[1])
+            pl, sc.U, want_gradient, sets, ranges[1]; part=part)
     else
         _laplace_parallel(laplace, eachindex(ranges)) do q
             _placed_root_points!(parts[q], P, U, kids, cj, cols0, theta, Ls, dL,
-                positions, pl, sc.U, want_gradient, sets, ranges[q])
+                positions, pl, sc.U, want_gradient, sets, ranges[q]; part=part)
         end
     end
-    ok || return failure
+    ok || return nothing
     sum_ = _placed_sum_merge(parts)
     peak = sum_.peak
     acc = sum_.acc
-    acc2 = sum_.acc2
-    racc = sum_.racc
-    repacc = sum_.repacc
-    leafse = sum_.leafse
-    gacc = sum_.gacc
-    aacc = sum_.aacc
-    Bacc = sum_.Bacc
-    isfinite(peak) || return failure
+    isfinite(peak) || return nothing
     ratio = ps.family === :lattice
     gs = ratio ? _point_set_gaussian(pl, sc.U, ps.nrep) : nothing
     value = ratio ? peak + log(acc) - gs.peak - log(gs.sum) + sc.logdetscale :
         peak + log(acc) - k0 * log(2 * pi) / 2
-    se = sqrt((ratio ? _point_set_error(repacc ./ gs.repsums, ps.nrep) :
-        _point_set_error(repacc, ps.nrep))^2 + (leafse / acc)^2)
-    ess = acc^2 / acc2
-    want_gradient || return (ok=true, value=value, se=se, ess=ess, anchor=cj)
-
-    fisher = gacc ./ acc
-    a0 = aacc ./ acc
-    B0 = Bacc ./ acc
-    gamma0 = racc / acc
-    if ratio
+    se = sqrt((ratio ? _point_set_error(sum_.repacc ./ gs.repsums, ps.nrep) :
+        _point_set_error(sum_.repacc, ps.nrep))^2 + (sum_.leafse / acc)^2)
+    ess = acc^2 / sum_.acc2
+    a0 = sum_.aacc ./ acc
+    B0 = sum_.Bacc ./ acc
+    gamma0 = sum_.racc / acc
+    if want_gradient && ratio
         aD, BD, gD = _placed_gaussian_moments(gs, pl, k0)
         a0 .-= aD
         B0 .-= BD
         gamma0 += 1 - gD
     end
-    Mbar0 = _placed_mbar(sc, B0, k0; logdet=gamma0)
-    all(isfinite, Mbar0) || return failure
+    return (value=value, se=se, ess=ess, fisher=sum_.gacc ./ acc, a=a0, B=B0,
+        gamma=gamma0, xa=sum_.xa ./ acc, xB=sum_.xB ./ acc, xg=sum_.xg ./ acc,
+        xal=sum_.xal ./ acc)
+end
+
+"""
+    _placed_nested_gradient!(row, P, U, theta, Ls, dL, positions, st, fisher, a0, B0,
+        gamma0)
+
+A nested unit's gradient into `row` from its sum's pieces (`_placed_nested_sum`)
+at its placement `st`: `fisher`, the joint mode moving and `D0` moving
+(`_placed_nested_unit!`). It is linear in `fisher`, `a0`, `B0` and `gamma0`, so
+a mode sum assembles each rule's from what is asked of it
+(`_placed_mode_sum!`). `false` where a pass fails.
+"""
+function _placed_nested_gradient!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::Int,
+    theta::Vector{Float64}, Ls, dL, positions, st, fisher::AbstractVector{Float64},
+    a0::AbstractVector{Float64}, B0::AbstractMatrix{Float64}, gamma0::Real)
+    laplace = P.cont.laplace
+    spec = laplace.spec
+    units = laplace.units
+    blocks = units.blocks[U]
+    r0 = st.r0
+    kids = st.kids
+    k0 = blocks[r0].size
+    cols0 = (blocks[r0].offset + 1):(blocks[r0].offset + k0)
+    npar = length(theta)
+    d = units.dims[U]
+    cj = st.cj
+    M = st.M
+    fz = st.fz
+    sc = st.sc
+    Mbar0 = _placed_mbar(sc, Matrix{Float64}(B0), k0; logdet=gamma0)
+    all(isfinite, Mbar0) || return false
     mode = _hybrid_on(laplace.objective.params.hybrid) ? _HYBRID_FULL : _HYBRID_PROFILE
     E = _ctsem_symeig(Mbar0)
     # E's leaf blocks, -Mcc^-1 Mc0, one a leaf.
     Ec = Dict{Int,Matrix{Float64}}()
     for cb in kids
         Fc = _ctsem_cholesky(copy(M.diag[cb]), blocks[cb].size)
-        issuccess(Fc) || return failure
+        issuccess(Fc) || return false
         Ec[cb] = .-(Fc \ M.coupling[cb][1])
     end
     dir = zeros(npar)
@@ -1304,8 +1555,8 @@ function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::In
                 end
                 pass = _laplace_unit_jet_gradient(laplace, U, theta, Ls, cj, members, D,
                     length(chunk); mode=mode)
-                pass.ok || return failure
-                (all(isfinite, pass.dS) && all(isfinite, pass.d0)) || return failure
+                pass.ok || return false
+                (all(isfinite, pass.dS) && all(isfinite, pass.d0)) || return false
                 @inbounds for m in 1:nm, t in 1:npar
                     dSnet[t] += sgn * pass.dS[t, m]
                     have_g || (g[t] += pass.d0[t, m])
@@ -1322,7 +1573,7 @@ function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::In
         rhs[cols0[t]] += a0[t]
     end
     v = _laplace_block_solve!(zeros(d), fz.factors, fz.coupling, blocks, rhs)
-    all(isfinite, v) || return failure
+    all(isfinite, v) || return false
 
     row .= fisher
     eq = zeros(d)
@@ -1347,7 +1598,7 @@ function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::In
         have_g = all(isfinite, g)
         have_g || fill!(g, 0.0)
         HD = _placed_sweep!(g, have_g, laplace, U, theta, Ls, cj, members, Dm, mode)
-        HD === nothing && return failure
+        HD === nothing && return false
         dSnet = dS[cb]
         @inbounds for t in 1:npar
             row[t] += HD[t, 1] - dSnet[t]
@@ -1361,8 +1612,7 @@ function _placed_nested_unit!(row::Vector{Float64}, P::CTSEMLaplacePlaced, U::In
             _laplace_chol_chain!(row, -2 .* HD[:, 1 + i], spec, dL, positions, eq, offsets)
         end
     end
-    all(isfinite, row) || return failure
-    return (ok=true, value=value, se=se, ess=ess, anchor=cj)
+    return all(isfinite, row)
 end
 
 """
@@ -1827,7 +2077,7 @@ function ctsem_laplace_placed_hessian(P::CTSEMLaplacePlaced, values::AbstractVec
         dLp = _laplace_level_chol_derivatives(plus, spec)
         dLm = _laplace_level_chol_derivatives(minus, spec)
         # A unit following several maxima writes its Laplace records while its
-        # rules are averaged (`_placed_mode_sum!`), so its two sides run in one
+        # rules are summed (`_placed_mode_sum!`), so its two sides run in one
         # task (side 0); any other term's run apart.
         jobs = Tuple{Int,Int}[]
         for a in eachindex(terms)
@@ -2567,7 +2817,7 @@ function ctsem_laplace_placed_error(P::CTSEMLaplacePlaced)
             units[U] = max(P.se[U], cs)
             cs > P.se[U] ? (nodes += cs) : (random += P.se[U]^2)
         elseif P.live[U] > 1
-            # A product rule's node error beside its maxima's disagreement
+            # A product rule's node error beside its maxima's rules' errors
             # (`_placed_mode_sum!`), the larger.
             units[U] = max(P.se[U], isfinite(o.centre_error[U]) ? o.centre_error[U] : 0.0)
             nodes += units[U]
@@ -2596,7 +2846,7 @@ per placed unit its rule's family of the root block (`lattice` 1 where it is
 lattice-t, 0 product), its count (`count`: nodes a coordinate, or lattice
 points a shift), its points (`points`, member evaluations a value,
 `_rule_cost`), its error at the last evaluation (`se`) and how many maxima
-its term took a share of there (`live`, `_placed_mode_sum!`). A list with no unit
+its term shared its integrand between there (`live`, `_placed_mode_sum!`). A list with no unit
 is `[0]`, for the bridge (an empty vector hangs it).
 """
 function ctsem_laplace_placed_info(P::CTSEMLaplacePlaced)

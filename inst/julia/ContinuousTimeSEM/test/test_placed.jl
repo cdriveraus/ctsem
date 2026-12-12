@@ -496,31 +496,46 @@ end
     @test abs(v.t - 0.3125) < 1e-3
 end
 
-@testset "a unit with two maxima is scored by the better one's rule" begin
+# A unit's log integral over its one effect by a dense grid, the reference a
+# rule is measured against.
+function _placed_dense_unit(laplace, values, U; lo=-25.0, hi=25.0, n=50001)
     C = ContinuousTimeSEM
-    # Mirror images at a population mean of zero: the two rules are one rule
-    # reflected, and either is the term. Both are placed, for the ranking.
-    theta = [0.0, 0.3]
-    P = _placed_from(_fresh_placed_sign(), theta)
-    @test all(U -> length(P.alt_anchors[U]) == 1, P.placed)
-    both = ctsem_laplace_placed_evaluate(P, theta; gradient=false)
-    @test all(U -> length(P.alt_modes[U]) == 1 && P.live[U] == 1, P.placed)
-    previous = C.ctsem_set_mode_sum!(false)
-    one = try
-        ctsem_laplace_placed_evaluate(_placed_from(_fresh_placed_sign(), theta), theta;
-            gradient=false)
-    finally
-        C.ctsem_set_mode_sum!(previous)
+    theta = C._laplace_extend(laplace, collect(Float64, values))
+    Ls = C._laplace_popchols(theta, laplace.spec)
+    aws = C._laplace_workspace!(laplace, Float64, length(theta))
+    units = laplace.units
+    @assert units.dims[U] == 1
+    xs = range(lo, hi; length=n)
+    t = map(xs) do x
+        h = 0.0
+        for m in units.blocks[U][1].members
+            h += C._laplace_member_loglik(aws, laplace.objective.subject_objectives[
+                units.members[U][m]], C._laplace_member_values(theta, laplace.spec, Ls,
+                [x], units.offsets[U][m]))
+        end
+        h - x^2 / 2
     end
-    @test both.unit_loglik[P.placed] ≈ one.unit_loglik[P.placed] atol=1e-8
-    # Away from it the two rules differ, and the better one's is the term;
-    # the gradient is the value's. The far maximum is followed from there, as
-    # an optimisation follows it: a search started out here does not reach it.
-    P = _placed_from(_fresh_placed_sign(), [0.0, 0.3])
-    for (i, m) in enumerate(range(0.1, 1.2; length=12))
-        ctsem_laplace_placed_evaluate(P, [m, 0.3]; gradient=false)
-        i in (4, 12) || continue
-        @test all(U -> length(P.alt_modes[U]) == 1, P.placed)
+    peak = maximum(t)
+    return peak + log(sum(exp.(t .- peak)) * step(xs)) - log(2 * pi) / 2
+end
+
+@testset "a unit with two maxima shares its integrand between their rules" begin
+    # Each maximum's rule integrates the share its Laplace approximation
+    # claims, and the shares sum to the unit's integral: mirror images at a
+    # population mean of zero, and away from it, where the far maximum is
+    # lower. The gradient is the value's. The far maximum is followed from
+    # there, as an optimisation follows it: a search started out here does not
+    # reach it.
+    laplace = _fresh_placed_sign()
+    P = _placed_from(laplace, [0.0, 0.3])
+    @test all(U -> length(P.alt_anchors[U]) == 1, P.placed)
+    for (i, m) in enumerate(range(0.0, 1.2; length=13))
+        v = ctsem_laplace_placed_evaluate(P, [m, 0.3]; gradient=false)
+        i in (1, 5, 13) || continue
+        @test all(U -> length(P.alt_modes[U]) == 1 && P.live[U] == 2, P.placed)
+        reference = Float64[_placed_dense_unit(laplace, [m, 0.3], U) for U in P.placed]
+        @test v.unit_loglik[P.placed] ≈ reference atol=2e-3
+        i == 1 && continue
         r = ctsem_laplace_placed_check(P, [m, 0.3]; step=1e-6)
         @test all(isfinite, r.gradient)
         @test r.gradient ≈ r.differences rtol=1e-5 atol=1e-6

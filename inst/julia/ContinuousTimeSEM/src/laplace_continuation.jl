@@ -1355,8 +1355,8 @@ search of the unit starts from as well (`_laplace_known_modes`). Where the
 unit's modes are held (a fit's, `ctsem_laplace_hold_modes!`, as the refined
 fit holds them), a solve searches nothing and follows the held maxima, so the
 maximum joins those too (`alt_anchors`) until the hold ends: the placed
-objective then places a rule at it and combines it with the others
-(`_placed_mode_sum!`). Returns how many were added.
+objective then places a rule at it and shares the unit's integrand between
+it and the others (`_placed_mode_sum!`). Returns how many were added.
 
 Why. A unit whose rule does not settle as its count grows may have mass about
 a maximum its search missed, which a rule placed at the found one reaches only
