@@ -1,4 +1,4 @@
-using ForwardDiff, LinearAlgebra, Statistics
+using ForwardDiff, LinearAlgebra, Random, Statistics
 
 # The placed objective (`laplace_placed.jl`): the hybrid with each flagged
 # unit's rule -- product Gauss-Hermite or lattice-t (`point_sets.jl`) -- placed
@@ -323,6 +323,66 @@ end
     end
     D = (D .+ transpose(D)) ./ 2
     @test all(isapprox.(H, D; rtol=1e-6, atol=1e-8))
+end
+
+# Products of a known matrix, the maximised objective's Hessian, for the
+# Krylov model's stop.
+struct _PlacedTestHVP
+    A::Matrix{Float64}
+end
+ContinuousTimeSEM._ctsem_hvp!(c::_PlacedTestHVP, v::AbstractVector) = c.A * v
+
+@testset "the Krylov model stops once its standard errors settle" begin
+    C = ContinuousTimeSEM
+    n = 30
+    rng = Random.Xoshiro(3)
+    X = randn(rng, n, n)
+    M = X' * X ./ n + I
+    # The curvature differs from the base by a factor of up to three in four
+    # directions and by under 0.1% in the rest.
+    R = cholesky(Symmetric(M)).L
+    V = Matrix(qr(randn(rng, n, n)).Q)
+    d = vcat([3.0, 0.4, 2.0, 0.5], 1 .+ 1e-3 .* (rand(rng, n - 4) .- 0.5))
+    A = R * V * Diagonal(d) * V' * R'
+    A = (A .+ A') ./ 2
+    k = C._ctsem_krylov_model(M)
+    added = C._ctsem_krylov_extend!(k, _PlacedTestHVP(-A), randn(rng, n); maxadd=n,
+        stop=C._KrylovSettled(k, 0.01))
+    @test 4 <= added < n
+    se(B) = sqrt.(diag(inv(B)))
+    @test maximum(abs.(log.(se(C._ctsem_krylov_matrix(k)) ./ se(A)))) < 0.02
+    # Every direction taken, the model is the matrix.
+    k2 = C._ctsem_krylov_model(M)
+    @test C._ctsem_krylov_extend!(k2, _PlacedTestHVP(-A), randn(rng, n); maxadd=n,
+        stop=_ -> false) == n
+    @test C._ctsem_krylov_matrix(k2) ≈ A rtol=1e-8
+end
+
+@testset "the curvature is Laplace's Hessian corrected by placed products" begin
+    C = ContinuousTimeSEM
+    laplace, values = _fresh_placed_nested()
+    theta = collect(Float64, values)
+    P = _placed_from(laplace, theta)
+    n = length(theta)
+    H = ctsem_laplace_placed_hessian(P, theta; step=1e-4)
+    home = deepcopy(P.anchors)
+    # A product a parameter spans every direction: the Hessian of forward
+    # differences of the placed gradient.
+    K = ctsem_laplace_placed_curvature(P, theta; products=n)
+    @test K == transpose(K)
+    @test maximum(abs, K .- H) <= 1e-3 * maximum(abs, H)
+    # Taking them leaves the placed objective's maxima where they were.
+    @test maximum(maximum(abs, P.anchors[U] .- home[U]) for U in P.placed) < 1e-8
+    # The finish's and the standard errors' curvature stops on the standard
+    # errors, which are then within a few times its tolerance of the full
+    # Hessian's wherever that has any.
+    D = ctsem_hessian(P, theta)
+    @test all(isfinite, D) && D == transpose(D)
+    F = eigen(Symmetric(-H))
+    if all(>(0), F.values)
+        se(B) = sqrt.(diag(inv(B)))
+        @test maximum(abs.(log.(se(-D) ./ se(-H)))) < 0.05
+    end
 end
 
 @testset "within an optimisation the anchors move only at accepted points" begin

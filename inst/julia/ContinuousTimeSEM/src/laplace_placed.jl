@@ -100,7 +100,7 @@ term's log determinant weighted one.
 using LinearAlgebra
 
 export ctsem_laplace_placed, ctsem_laplace_placed_evaluate, ctsem_laplace_placed_check,
-    ctsem_laplace_placed_hessian, ctsem_laplace_placed_info,
+    ctsem_laplace_placed_hessian, ctsem_laplace_placed_curvature, ctsem_laplace_placed_info,
     ctsem_laplace_placed_optimize, ctsem_laplace_placed_quadrature,
     ctsem_laplace_placed_error
 
@@ -1866,6 +1866,149 @@ function ctsem_laplace_placed_hessian(P::CTSEMLaplacePlaced, values::AbstractVec
 end
 
 """
+    CTSEMPlacedHVP
+
+Products of the placed objective's Hessian with vectors at one point, `x`, by
+forward differences of its exact gradient, as `CTSEMLaplaceHVP` takes them on
+the Laplace route: one gradient a product, no coordinate moved by more than
+`step` times `max(1, |x_j|)` (`_ctsem_hvp_length`), and every differencing
+point's units started from the maxima at `x`, which are put back after it
+with the evaluation caches (`base`, `cache`), so that `x` is not evaluated
+again. `g0` is the gradient at `x`, of the maximised objective, which the
+products are too; a product is `nothing` where its point's evaluation did not
+converge. Made by `_ctsem_hvp_setup`, used by `_ctsem_hvp!`.
+"""
+mutable struct CTSEMPlacedHVP{T}
+    placed::T
+    x::Vector{Float64}
+    g0::Vector{Float64}
+    base::Any
+    cache::Any
+    value_cache::Any
+    step::Float64
+    products::Int
+end
+
+function _ctsem_hvp_setup(P::CTSEMLaplacePlaced, x::AbstractVector;
+        scores::Bool=false, step::Real=1e-4, retries::Integer=2)
+    xv = collect(Float64, x)
+    r = ctsem_laplace_placed_evaluate(P, xv; gradient=true)
+    (r.converged && all(isfinite, r.gradient)) || return nothing
+    base = _placed_mode_snapshot(P)
+    cache = P.cache
+    value_cache = P.value_cache
+    S = nothing
+    if scores
+        try
+            S = ctsem_subject_gradients(P, xv; prior=false).scores
+        finally
+            _placed_restore_modes!(P, base)
+            P.cache = cache
+            P.value_cache = value_cache
+        end
+        all(isfinite, S) || (S = nothing)
+    end
+    ctx = CTSEMPlacedHVP(P, xv, collect(Float64, r.gradient), base, cache, value_cache,
+        Float64(step), 0)
+    return (context=ctx, gradient=ctx.g0, scores=S)
+end
+
+"""`H v` for the placed objective at the context's point (`CTSEMPlacedHVP`), of
+the maximised objective; `nothing` where the differencing point did not
+converge."""
+function _ctsem_hvp!(c::CTSEMPlacedHVP, v::AbstractVector)
+    h = _ctsem_hvp_length(c.x, v, c.step)
+    h > 0 || return zeros(length(c.x))
+    P = c.placed
+    r = try
+        _placed_restore_modes!(P, c.base)
+        ctsem_laplace_placed_evaluate(P, c.x .+ h .* v; gradient=true)
+    finally
+        _placed_restore_modes!(P, c.base)
+        P.cache = c.cache
+        P.value_cache = c.value_cache
+    end
+    c.products += 1
+    (r.converged && all(isfinite, r.gradient)) || return nothing
+    Hv = (collect(Float64, r.gradient) .- c.g0) ./ h
+    return all(isfinite, Hv) ? Hv : nothing
+end
+
+"""
+    ctsem_laplace_placed_curvature(P, values; rtol=0.01, products=0, progress=nothing)
+
+The placed objective's Hessian at `values` (maximised), as the finish and the
+standard errors read it: the Laplace objective's Hessian there
+(`ctsem_laplace_hessian` on `P.cont.laplace`, every unit by Laplace),
+corrected by products of the placed objective's Hessian (`CTSEMPlacedHVP`)
+in a Krylov model on it (`CTSEMKrylov`), the run started from the two
+objectives' gradient difference there, until the model's standard errors
+settle (`_KrylovSettled`, `rtol`) or after `products` products (by default
+one a parameter, where the model is the Hessian of forward differences).
+Where the Laplace Hessian cannot be factored, the full placed Hessian
+(`ctsem_laplace_placed_hessian`).
+
+The full Hessian costs two gradients a parameter: on the dance model (110
+parameters, every unit reading every one) a placed gradient took 21 minutes
+at 14 threads, so its Hessian about 77 hours. The correction to Laplace's
+Hessian is not of low rank (on the wide fixtures 9 of 22 to 23 of 33
+directions were off by more than 10%), so the model takes as many products
+as the standard errors need: over the bench's Laplace cells and the wide
+fixtures 0.45 to 0.8 a parameter, every standard error within 1.4% of the
+full Hessian's (review/PLACED-hessian-2026-12-12.md).
+
+`progress(done, total)` reports the Laplace Hessian's gradients and then the
+products, against their sum with the cap.
+"""
+function ctsem_laplace_placed_curvature(P::CTSEMLaplacePlaced, values::AbstractVector;
+    rtol::Real=0.01, products::Integer=0, progress=nothing)
+    started = time_ns()
+    x = collect(Float64, values)
+    n = length(x)
+    laplace = P.cont.laplace
+    setup = _ctsem_hvp_setup(P, x)
+    setup === nothing && return fill(NaN, n, n)
+    ctx = setup.context
+    # The Laplace objective over every unit holds the rest's units and the
+    # flagged units' Laplace maxima; both are put back.
+    held = laplace === P.cont.rest ? nothing : _laplace_mode_snapshot(laplace)
+    cap = products > 0 ? min(Int(products), n) : n
+    ahead = Ref(0)
+    tell_laplace = progress === nothing ? nothing :
+        ((d, t) -> (ahead[] = t; progress(d, t + cap)))
+    local HL, gL
+    try
+        HL = ctsem_laplace_hessian(laplace, x; progress=tell_laplace)
+        gL = collect(Float64, ctsem_laplace_evaluate(laplace, _laplace_extend(laplace, x);
+            gradient=true).gradient)[1:n]
+    finally
+        held === nothing || _laplace_restore_modes!(laplace, held)
+        _placed_restore_modes!(P, ctx.base)
+        P.cache = ctx.cache
+        P.value_cache = ctx.value_cache
+    end
+    km = all(isfinite, HL) ? _ctsem_krylov_model(-HL) : nothing
+    if km === nothing
+        P.seconds_hessian += (time_ns() - started) / 1e9
+        return ctsem_laplace_placed_hessian(P, x; progress=progress)
+    end
+    # The run starts from the two objectives' gradient difference at `x`. On
+    # the bench's cells and the wide fixtures it settled within three products
+    # of a random start, and five products brought the Newton step from `x`
+    # within 10% of the full Hessian's. Where the two gradients agree, from a
+    # fixed vector with no zero and no pattern.
+    G = gL .- ctx.g0
+    if !(all(isfinite, G) && any(!iszero, G))
+        G = [2 * mod(j * 0.6180339887498949, 1.0) - 1 for j in 1:n]
+    end
+    tell = progress === nothing ? nothing : (a -> progress(ahead[] + a, ahead[] + cap))
+    _ctsem_krylov_extend!(km, ctx, G; maxadd=cap, progress=tell,
+        stop=_KrylovSettled(km, rtol))
+    P.seconds_hessian += (time_ns() - started) / 1e9
+    return -_ctsem_krylov_matrix(km)
+end
+
+"""
 How far past its target a placed rule's error may grow before the run raises
 its count (`_placed_rough`): four times `draws_se`, a rule the climb has
 taken somewhere it plainly does not serve. A rule's count is chosen where the
@@ -2631,7 +2774,9 @@ end
 
 _ctsem_optimise_label(::CTSEMLaplacePlaced) = "refined fit, rules placed"
 _ctsem_finish_curvature(::CTSEMLaplacePlaced) = :chord
-_ctsem_hessian_cost(::CTSEMLaplacePlaced, npar::Integer) = 2 * Int(npar)
+# At most a product a parameter past Laplace's Hessian
+# (`ctsem_laplace_placed_curvature`).
+_ctsem_hessian_cost(::CTSEMLaplacePlaced, npar::Integer) = Int(npar)
 # The Laplace objective's price: the units outside the rules are its terms.
 _ctsem_gradient_values(P::CTSEMLaplacePlaced) = _ctsem_gradient_values(P.cont.laplace)
 _ctsem_lbfgs_held(P::CTSEMLaplacePlaced) =
@@ -2639,7 +2784,7 @@ _ctsem_lbfgs_held(P::CTSEMLaplacePlaced) =
 _ctsem_lbfgs_hold!(P::CTSEMLaplacePlaced, memory::CTSEMLBFGSMemory) =
     (P.lbfgs = memory; nothing)
 ctsem_hessian(P::CTSEMLaplacePlaced, values::AbstractVector; chunk::Integer=0,
-    progress=nothing) = ctsem_laplace_placed_hessian(P, values; progress=progress)
+    progress=nothing) = ctsem_laplace_placed_curvature(P, values; progress=progress)
 _ctsem_params(P::CTSEMLaplacePlaced) = _ctsem_params(P.cont.laplace)
 _ctsem_saturated_for(P::CTSEMLaplacePlaced, minimizer) =
     _laplace_saturated_parameters(P.cont.laplace, minimizer)

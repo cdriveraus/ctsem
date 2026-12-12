@@ -3213,10 +3213,14 @@ since what the products are for there is to say the gain is under it. Read
 against the gain alone, a point with 1e-4 nats to gain took every product the
 cap allowed, each adding more than a hundredth of that (the affect pilot's
 tied fit, 71 products, 84 minutes; 2026-11-16, dev3). `progress(i)`, when
-given, is called after the `i`th product. Returns the columns added.
+given, is called after the `i`th product. `stop`, when given, replaces the
+gain's rule: called with the model after each column, it ends the run by
+returning true (`_KrylovSettled`, for a model built for its standard errors
+rather than a step). Returns the columns added.
 """
 function _ctsem_krylov_extend!(k::CTSEMKrylov, context, G::AbstractVector;
-        maxadd::Integer, rtol::Real=0.01, bar::Real=0.0, progress=nothing)
+        maxadd::Integer, rtol::Real=0.01, bar::Real=0.0, progress=nothing,
+        stop=nothing)
     added = 0
     u = k.factor \ collect(Float64, G)
     scale = sqrt(max(dot(u, k.M * u), 0.0))
@@ -3243,15 +3247,57 @@ function _ctsem_krylov_extend!(k::CTSEMKrylov, context, G::AbstractVector;
         w = -Hq
         k.Q = hcat(k.Q, q); k.MQ = hcat(k.MQ, Mu ./ nb); k.W = hcat(k.W, w)
         added += 1
-        after = _ctsem_krylov_gain(k, G)
-        quiet = (isfinite(after) && isfinite(before) &&
-                after - before < rtol * max(after, bar)) ? quiet + 1 : 0
-        before = after
-        quiet >= 2 && break
+        if stop === nothing
+            after = _ctsem_krylov_gain(k, G)
+            quiet = (isfinite(after) && isfinite(before) &&
+                    after - before < rtol * max(after, bar)) ? quiet + 1 : 0
+            before = after
+            quiet >= 2 && break
+        else
+            stop(k) && break
+        end
         size(k.Q, 2) >= size(k.M, 1) && break
         u = k.factor \ w
     end
     return added
+end
+
+"""
+    _KrylovSettled(k, rtol)
+
+The stop `_ctsem_krylov_extend!` takes for a model whose standard errors are
+read (`ctsem_laplace_placed_curvature`): the model's standard errors, the
+roots of its inverse's diagonal, each within `rtol` on the log scale of the
+model's before the last column, two columns running. A model that is not
+positive definite has none and does not count. A callable, so that its state
+is fields rather than captured locals. Over the optimiser bench's Laplace
+cells and the wide fixtures, `rtol = 0.01` stopped the run at 0.4 to 0.8
+columns a parameter, every standard error within 1.5% of the full placed
+Hessian's (review/PLACED-hessian-2026-12-12.md).
+"""
+mutable struct _KrylovSettled
+    se::Vector{Float64}
+    quiet::Int
+    rtol::Float64
+end
+function _KrylovSettled(k::CTSEMKrylov, rtol::Real)
+    se = sqrt.(max.(diag(inv(k.factor)), 0.0))
+    return _KrylovSettled(se, 0, Float64(rtol))
+end
+function (s::_KrylovSettled)(k::CTSEMKrylov)
+    F = cholesky(Symmetric(_ctsem_krylov_matrix(k)); check=false)
+    if !issuccess(F)
+        s.quiet = 0
+        return false
+    end
+    se = sqrt.(max.(diag(inv(F)), 0.0))
+    change = 0.0
+    @inbounds for j in eachindex(se)
+        change = max(change, abs(log(se[j] / s.se[j])))
+    end
+    s.se = se
+    s.quiet = (isfinite(change) && change < s.rtol) ? s.quiet + 1 : 0
+    return s.quiet >= 2
 end
 
 """The model's Hessian of the minimised objective, `M + M Q (T - I) Q' M`."""
