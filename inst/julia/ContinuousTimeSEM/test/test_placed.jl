@@ -16,9 +16,9 @@ using ForwardDiff, LinearAlgebra, Statistics
 #     (four effects a subject, and a four-effect study over subjects), at
 #     three levels, linear and nonlinear, and on units of several root
 #     blocks, outer blocks and leaves.
-#  3. On a Gaussian integrand the rule is exact wherever it sits, so the
-#     placement terms vanish and the gradient is the continuation's at fixed
-#     nodes, at two levels and at three.
+#  3. On a Gaussian integrand a rule of one block, or of a root over leaves,
+#     is exact wherever it sits, so the placement terms vanish and the
+#     gradient is the continuation's at fixed nodes.
 #  4. The Hessian, localised to each column's readers, is the plain central
 #     difference of the exact gradient.
 
@@ -167,17 +167,16 @@ end
 end
 
 @testset "on a Gaussian integrand the placement terms vanish" begin
-    for (label, fresh) in (("two levels", _fresh_twolevel),
-                           ("three levels", _fresh_threelevel))
-        laplace, values = fresh()
-        theta = collect(Float64, values)
-        o = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0)
-        P = ctsem_laplace_placed(o)
-        placed = ctsem_laplace_placed_evaluate(P, theta; gradient=true).gradient
-        fixed = ctsem_laplace_continuation_evaluate(o, theta; gradient=true).gradient
-        @test (label, all(isapprox.(placed, fixed; rtol=1e-7, atol=1e-8))) ==
-            (label, true)
-    end
+    # Two levels only: a block between the root and the leaves sits at the
+    # joint mode at every node above it, so on a deeper tree the rule is not
+    # exact on a Gaussian integrand and its placement terms do not vanish.
+    laplace, values = _fresh_twolevel()
+    theta = collect(Float64, values)
+    o = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0)
+    P = ctsem_laplace_placed(o)
+    placed = ctsem_laplace_placed_evaluate(P, theta; gradient=true).gradient
+    fixed = ctsem_laplace_continuation_evaluate(o, theta; gradient=true).gradient
+    @test all(isapprox.(placed, fixed; rtol=1e-7, atol=1e-8))
 end
 
 @testset "a lattice rule past its target is raised, and the error is read where it sits" begin
