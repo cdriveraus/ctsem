@@ -2703,9 +2703,11 @@ ctScoreTest <- function(fit, covariates = NULL,
 # a quadrature rule placed at its mode and curvature (the refined fit's placed
 # objective, `ctsem_laplace_placed`, every unit forced onto a rule): the
 # gradient at the fitted values with the new terms at zero, each unit's score
-# there, and the Hessian. At zero the extension is the fitted model, so these
-# carry no Laplace error; the fit's estimate is the Laplace one, which the
-# projection allows for to first order.
+# there, and the curvature the refined fit's standard errors read
+# (`ctsem_laplace_placed_curvature`: Laplace's Hessian corrected by products of
+# the placed one until the standard errors settle). At zero the extension is
+# the fitted model, so these carry no Laplace error; the fit's estimate is the
+# Laplace one, which the projection allows for to first order.
 .ctScorePlaced <- function(ext, cores) {
   module <- ext$module
   x <- .ctJuliaNumericVector(as.numeric(ext$x2))
@@ -2717,7 +2719,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     ev <- .ctJuliaGet(module$ctsem_laplace_placed_evaluate(placed, x, gradient = TRUE))
     sg <- .ctJuliaGet(module$ctsem_subject_gradients(placed, x))
     npar <- length(ext$x2)
-    H <- matrix(as.numeric(.ctBackendJuliaValue(module$ctsem_laplace_placed_hessian(placed,
+    H <- matrix(as.numeric(.ctBackendJuliaValue(module$ctsem_laplace_placed_curvature(placed,
       x))), npar, npar)
     list(value = as.numeric(ev$value), gradient = setNames(as.numeric(ev$gradient),
       names(ext$x2)), units = as.matrix(sg$scores), hessian = (H + t(H)) / 2)
