@@ -12,10 +12,13 @@ using ForwardDiff, LinearAlgebra, Statistics
 #  2. The gradient is the derivative of the value: central differences of the
 #     placed value, at the centre and away from it, on a nonlinear one-level
 #     fixture, a nonlinear two-level one (a leaf's conditional mode chained
-#     through the root's nodes), a linear two-level one, and on lattice
-#     rules: four effects a subject, and a four-effect study over subjects.
+#     through the root's nodes), a linear two-level one, on lattice rules
+#     (four effects a subject, and a four-effect study over subjects), at
+#     three levels, linear and nonlinear, and on units of several root
+#     blocks, outer blocks and leaves.
 #  3. On a Gaussian integrand the rule is exact wherever it sits, so the
-#     placement terms vanish and the gradient is the frozen rule's.
+#     placement terms vanish and the gradient is the continuation's at fixed
+#     nodes, at two levels and at three.
 #  4. The Hessian, localised to each column's readers, is the plain central
 #     difference of the exact gradient.
 
@@ -50,6 +53,32 @@ _fresh_placed_wide_nested() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECT
     [0.1, 0.4, -0.2, 0.05, -0.25, -0.5, -0.6, -0.6, -0.4, 0.1, 0.0, -0.1, 0.05,
      0.0, 0.1])
 
+# Subjects in studies in a region on the nonlinear objective, an effect at
+# each level: T0MEANS a subject, MANIFESTMEANS a study and the
+# state-dependent drift the region, so every block's integrand is
+# non-Gaussian. Raw layout: 1-4 the model parameters, 5-7 the scales.
+_fresh_placed_three() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIVE;
+    re_index=[1, 4, 2], sd_index=[5, 6, 7], cor_index=Int[], sd_scale=[1.0, 1.0, 1.0],
+    level_nre=[1, 1, 1], group=vcat(1:5, [1, 1, 2, 2, 2], [1, 1, 1, 1, 1]),
+    level_ngroups=[5, 2, 1]),
+    [0.1, 0.4, -0.2, 0.05, -0.25, -0.1, -0.5])
+
+# The same studies in a region with no effects: one unit whose two root
+# blocks, the studies, each hold their subjects. Raw layout: 1-4 the model
+# parameters, 5-6 the scales.
+_fresh_placed_roots() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIVE;
+    re_index=[1, 4], sd_index=[5, 6], cor_index=Int[], sd_scale=[1.0, 1.0],
+    level_nre=[1, 1, 0], group=vcat(1:5, [1, 1, 2, 2, 2], [1, 1, 1, 1, 1]),
+    level_ngroups=[5, 2, 1]),
+    [0.1, 0.4, -0.2, 0.05, -0.25, -0.1])
+
+# Subjects in studies with no effects: each study a unit whose root blocks
+# are its subjects. Raw layout: 1-4 the model parameters, 5 the scale.
+_fresh_placed_leafroots() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIVE;
+    re_index=[1], sd_index=[5], cor_index=Int[], sd_scale=[1.0],
+    level_nre=[1, 0], group=vcat(1:5, [1, 1, 2, 2, 2]), level_ngroups=[5, 2]),
+    [0.1, 0.4, -0.2, 0.05, -0.25])
+
 # Every unit flagged (a negative tolerance), each on its screened rule
 # (`draws_se` out of reach, so the refine keeps it).
 _placed_from(laplace, theta) = ctsem_laplace_placed(ctsem_laplace_continuation(
@@ -60,7 +89,11 @@ _placed_from(laplace, theta) = ctsem_laplace_placed(ctsem_laplace_continuation(
                            ("nested", _fresh_placed_nested),
                            ("two levels, linear", _fresh_twolevel),
                            ("lattice", _fresh_placed_wide),
-                           ("lattice root", _fresh_placed_wide_nested))
+                           ("lattice root", _fresh_placed_wide_nested),
+                           ("three levels", _fresh_placed_three),
+                           ("three levels, linear", _fresh_threelevel),
+                           ("several roots", _fresh_placed_roots),
+                           ("leaf roots", _fresh_placed_leafroots))
         laplace, values = fresh()
         theta = collect(Float64, values)
         o = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws_se=1e9)
@@ -78,7 +111,11 @@ end
                            ("nested", _fresh_placed_nested),
                            ("two levels, linear", _fresh_twolevel),
                            ("lattice", _fresh_placed_wide),
-                           ("lattice root", _fresh_placed_wide_nested))
+                           ("lattice root", _fresh_placed_wide_nested),
+                           ("three levels", _fresh_placed_three),
+                           ("three levels, linear", _fresh_threelevel),
+                           ("several roots", _fresh_placed_roots),
+                           ("leaf roots", _fresh_placed_leafroots))
         laplace, values = fresh()
         theta = collect(Float64, values)
         P = _placed_from(laplace, theta)
@@ -96,24 +133,19 @@ end
 end
 
 @testset "a placed rule's points summed over the pool's slots are the serial sum" begin
-    # A unit's points, a nested root's nodes and a frozen unit's draws are
-    # summed in ranges on the pool's free slots (`_placed_ranges`) and merged
-    # in order; at a pool of one they are one range. The two must agree to
+    # A unit's points and an outer block's nodes are summed in ranges on the
+    # pool's free slots (`_placed_ranges`) and merged in order; at a pool of
+    # one they are one range. The two must agree to
     # rounding, value and gradient, and the split must happen.
     if Threads.nthreads() > 1
         held = ContinuousTimeSEM._CTSEM_MAX_CHUNKS[]
         try
-            # Frozen draws on a three-level tree: a unit of one block, or of
-            # one root over leaves, is placed whatever its rule.
-            for (label, fresh, drawn) in (("lattice", _fresh_placed_wide, false),
-                                          ("lattice root", _fresh_placed_wide_nested, false),
-                                          ("frozen draws", _fresh_threelevel, true))
+            for (label, fresh) in (("lattice", _fresh_placed_wide),
+                                   ("lattice root", _fresh_placed_wide_nested),
+                                   ("three levels", _fresh_placed_three))
                 laplace, values = fresh()
                 theta = collect(Float64, values)
-                P = drawn ? ctsem_laplace_placed(ctsem_laplace_continuation(laplace,
-                    theta; tolerance=-1.0, draws_all=true, draws=32, draws_max=32)) :
-                    _placed_from(laplace, theta)
-                drawn && @test (label, !isempty(P.frozen)) == (label, true)
+                P = _placed_from(laplace, theta)
                 at = theta .+ [0.03 * (-1)^j for j in eachindex(theta)]
                 # Once first, so both reads start each unit's solve from its
                 # mode there (an evaluation moves the anchors).
@@ -135,13 +167,17 @@ end
 end
 
 @testset "on a Gaussian integrand the placement terms vanish" begin
-    laplace, values = _fresh_twolevel()
-    theta = collect(Float64, values)
-    o = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0)
-    P = ctsem_laplace_placed(o)
-    placed = ctsem_laplace_placed_evaluate(P, theta; gradient=true).gradient
-    frozen = ctsem_laplace_continuation_evaluate(o, theta; gradient=true).gradient
-    @test all(isapprox.(placed, frozen; rtol=1e-7, atol=1e-8))
+    for (label, fresh) in (("two levels", _fresh_twolevel),
+                           ("three levels", _fresh_threelevel))
+        laplace, values = fresh()
+        theta = collect(Float64, values)
+        o = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0)
+        P = ctsem_laplace_placed(o)
+        placed = ctsem_laplace_placed_evaluate(P, theta; gradient=true).gradient
+        fixed = ctsem_laplace_continuation_evaluate(o, theta; gradient=true).gradient
+        @test (label, all(isapprox.(placed, fixed; rtol=1e-7, atol=1e-8))) ==
+            (label, true)
+    end
 end
 
 @testset "a lattice rule past its target is raised, and the error is read where it sits" begin
@@ -496,27 +532,33 @@ end
     @test abs(v.t - 0.3125) < 1e-3
 end
 
-# A unit's log integral over its one effect by a dense grid, the reference a
-# rule is measured against.
+# A unit's log integral by a dense grid, the reference a rule is measured
+# against: each of its root blocks one effect wide, integrated on its own.
 function _placed_dense_unit(laplace, values, U; lo=-25.0, hi=25.0, n=50001)
     C = ContinuousTimeSEM
     theta = C._laplace_extend(laplace, collect(Float64, values))
     Ls = C._laplace_popchols(theta, laplace.spec)
     aws = C._laplace_workspace!(laplace, Float64, length(theta))
     units = laplace.units
-    @assert units.dims[U] == 1
     xs = range(lo, hi; length=n)
-    t = map(xs) do x
-        h = 0.0
-        for m in units.blocks[U][1].members
-            h += C._laplace_member_loglik(aws, laplace.objective.subject_objectives[
-                units.members[U][m]], C._laplace_member_values(theta, laplace.spec, Ls,
-                [x], units.offsets[U][m]))
+    total = 0.0
+    for block in units.blocks[U]
+        @assert block.size == 1 && isempty(block.ancestors)
+        t = map(xs) do x
+            u = zeros(units.dims[U])
+            u[block.offset + 1] = x
+            h = 0.0
+            for m in block.members
+                h += C._laplace_member_loglik(aws, laplace.objective.subject_objectives[
+                    units.members[U][m]], C._laplace_member_values(theta, laplace.spec,
+                    Ls, u, units.offsets[U][m]))
+            end
+            h - x^2 / 2
         end
-        h - x^2 / 2
+        peak = maximum(t)
+        total += peak + log(sum(exp.(t .- peak)) * step(xs)) - log(2 * pi) / 2
     end
-    peak = maximum(t)
-    return peak + log(sum(exp.(t .- peak)) * step(xs)) - log(2 * pi) / 2
+    return total
 end
 
 @testset "a unit with two maxima shares its integrand between their rules" begin
@@ -562,5 +604,33 @@ end
         Q = _placed_from(_fresh_placed_sign(), [m, 0.3])
         r = ctsem_laplace_placed_check(Q, [m, 0.3]; step=1e-7)
         @test r.gradient ≈ r.differences rtol=1e-4 atol=1e-5
+    end
+end
+
+# The sign fixture's subjects two to a study, the study with no effects: each
+# study a unit whose two root blocks are its subjects.
+_fresh_placed_sign_roots() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE;
+    re_index=[1], sd_index=[2], cor_index=Int[], sd_scale=[1.0], level_nre=[1, 0],
+    group=vcat(1:6, [1, 1, 2, 2, 3, 3]), level_ngroups=[6, 3])
+
+@testset "a unit of several roots shares each root's integrand between its maxima" begin
+    # A unit's second maximum flips one subject's sign and leaves the other
+    # where it was, so the two maxima's rules coincide at the other subject
+    # and the shares are taken root by root (`_placed_at_maxima!`). The term
+    # reaches the dense integral as the far basins fall away, and the
+    # gradient is the value's.
+    laplace = _fresh_placed_sign_roots()
+    P = _placed_from(laplace, [0.0, 0.3])
+    two = Int[U for U in P.placed if length(P.alt_anchors[U]) == 1]
+    @test length(two) >= 1
+    for m in (0.3, 0.6, 1.2)
+        v = ctsem_laplace_placed_evaluate(P, [m, 0.3]; gradient=false)
+        @test all(U -> P.live[U] == 2, two)
+        if m > 0.5
+            reference = Float64[_placed_dense_unit(laplace, [m, 0.3], U) for U in two]
+            @test v.unit_loglik[two] ≈ reference atol=5e-3
+        end
+        r = ctsem_laplace_placed_check(P, [m, 0.3]; step=1e-6)
+        @test r.gradient ≈ r.differences rtol=1e-5 atol=1e-6
     end
 end

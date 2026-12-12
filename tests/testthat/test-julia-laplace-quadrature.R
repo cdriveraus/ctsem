@@ -897,7 +897,6 @@ test_that("draws' defaults reach the engine, and a flag names the variational fi
   # No julia needed.
   control <- .ctLaplaceContinueDefaults
   expect_identical(control$draws_se, 0.05)
-  expect_identical(control$draws_max, 16384L)
   expect_identical(control$draws_df, 4)
   expect_identical(.ctLaplaceContinuationArgs(control)$draws_df, 4)
   # The variational fit and the joint sample are named, whatever the move;

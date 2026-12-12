@@ -276,7 +276,7 @@ RESULT_KEYS <- c("iterations", "f_calls", "g_calls", "maximum_loglik", "converge
   "newton_subset_hessians", "batch_sizes", "batch_iterations", "stall_escapes",
   "stall_triggers", "gap_tol", "gap_floor", "linesearch", "chunks", "overshoot_gain",
   "stopped_by_stall", "stall_gain", "stop_reason", "jump_units",
-  "placed_units", "frozen_units", "coreset_sizes", "coreset_iterations",
+  "placed_units", "coreset_sizes", "coreset_iterations",
   "coreset_checks", "full_gradients")
 rec$instrumented <- c(
   .ctJuliaOptimise = wrap(".ctJuliaOptimise", function(orig) function(...) {
