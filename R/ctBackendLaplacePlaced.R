@@ -2,8 +2,7 @@
 # (`laplace_placed.jl`): `ctsem_laplace_placed_optimize` climbs the placed
 # objective from the Laplace estimate, L-BFGS and then the Newton finish on a
 # Hessian of differenced exact gradients, and the uncertainty is drawn on that
-# same objective, whose gradient is its value's. Block trees deeper than a
-# root over leaves keep their frozen rules for the whole run. Option B of
+# same objective, whose gradient is its value's. Option B of
 # review/SURVEY-quadrature-2026-10-30.md, which replaced the rounds
 # (review/PLACED-rules-race-2026-10-30.md).
 
@@ -67,9 +66,6 @@
   record$flagged_units <- as.integer(after$flagged)[seq_len(after$nflagged)]
   record$bar <- as.numeric(after$bar)
   record$residual <- as.numeric(after$residual)
-  # Units on importance draws, frozen for the run, and their draws.
-  record$importance <- c(units = as.integer(after$nimportance),
-    draws = as.integer(after$importance_draws))
   # The objective's error where the fit reports, read from the placed rules
   # as they were there (`ctsem_laplace_placed_error`), set where the
   # quadrature is reported: a lattice rule's error moves with where it sits,
