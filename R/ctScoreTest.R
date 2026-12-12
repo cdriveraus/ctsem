@@ -40,7 +40,9 @@
 # their spread as it raises their mean, so the spread caps the test's z near
 # sqrt(n / 2). Its variance is the Gaussian information, and so is that of
 # the dimension tests (`.ctScoreDimension()`), whose statistic is made of the
-# same variances.
+# same variances, and of the covariances between a reduced-rank level's
+# blocks (`.ctScoreBlocks()`), where the spread gained no power and rejected
+# correct models too often below 30 subjects.
 #
 # State dependence is written into CINT rather than into DRIFT cells. The
 # engine's Jacobian is derived from DRIFT * state + CINT (`ctJacobian`), so a
@@ -142,8 +144,8 @@
 #'   response style shared by an item's thresholds covaries with the dynamic
 #'   level. A pair in which one block loads on every effect of the other
 #'   already has these covariances in the model, and is listed with a note but
-#'   not tested. Both are calibrated by resampling subjects and adjusted
-#'   together (\code{p_adj}). An effect whose population mean is stated is
+#'   not tested. Both take the variance of the heterogeneity tests and are
+#'   adjusted together (\code{p_adj}). An effect whose population mean is stated is
 #'   tested through the model with that mean free and set to its stated value,
 #'   and only the fit's own parameters are projected out.
 #'   \code{\link{ctModelImprove}} acts on both, adding a dimension to a block
@@ -276,8 +278,9 @@
 #'   none. Refit with the most plausible one, then test again.
 #'
 #' @section Variance and p-values: By default (\code{variance = 'auto'}) the
-#'   heterogeneity tests take their variance from the curvature of each
-#'   subject's log likelihood. Their p-values come from the normal and
+#'   heterogeneity tests, \code{dimension} and \code{blocks} included, take
+#'   their variance from the curvature of each subject's log likelihood.
+#'   Their p-values come from the normal and
 #'   chi-square distributions, and for \code{dimension} and
 #'   \code{blocks$dimension} from \code{nboot} simulated draws of the largest
 #'   eigenvalue. The other tests take their variance from the spread over
@@ -496,8 +499,9 @@ ctScoreTest <- function(fit, covariates = NULL,
   form <- if (missing(form)) 'auto' else match.arg(form, several.ok = TRUE)
   say <- function(...) if (isTRUE(verbose)) message(...)
   given <- match.arg(variance)
-  # Under 'auto' a heterogeneity test takes the Gaussian information and every
-  # other test the subjects' spread (.ctScoreHeterogeneity()).
+  # Under 'auto' the heterogeneity tests, the dimension and block tests among
+  # them, take the Gaussian information and every other test the subjects'
+  # spread (.ctScoreHeterogeneity(), .ctScoreDimension(), .ctScoreBlocks()).
   hetvariance <- if (given == 'auto') 'information' else given
   variance <- if (given == 'auto') 'robust' else given
   if (!is.numeric(exact) || length(exact) != 1L || is.na(exact) || exact < 0)
@@ -639,9 +643,9 @@ ctScoreTest <- function(fit, covariates = NULL,
     })
     if (length(plan)) attempt('heterogeneity, blocks', {
       out$blocks <- if (onext) .ctScoreBlocks(.ctScoreStatedPieces(bext, pieces, within,
-        vdirs, vpairs, cores), list(name = names(bext$x2)), plan, vblock, variance, nboot,
-        nested = nested, dimvariance = hetvariance) else .ctScoreBlocks(pieces, ptab, plan,
-        vblock, variance, nboot, nested = nested, dimvariance = hetvariance)
+        vdirs, vpairs, cores), list(name = names(bext$x2)), plan, vblock, hetvariance,
+        nboot, nested = nested) else .ctScoreBlocks(pieces, ptab, plan, vblock,
+        hetvariance, nboot, nested = nested)
     })
     if (length(cov)) attempt('covariates', {
       items <- .ctScoreItems(pieces, ptab, cov)
@@ -1403,9 +1407,17 @@ ctScoreTest <- function(fit, covariates = NULL,
 # parameters with the mixed third derivative along `u` and `w`
 # (`.ctScorePieces()`'s `Vmix`); the loadings' own dependence on the
 # parameters enters with expectation zero and is left out. The r_A r_B
-# covariances are tested jointly, two sided, by a studentised bootstrap of
-# the subjects' contributions, as the covariates' joint tests are; with the
-# model variance, against chi-square.
+# covariances are tested jointly, two sided, against chi-square with the
+# Gaussian information, cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc summed over
+# subjects, as the per-parameter tests' covariances are (the default); less
+# estimation's share under `model`; under `robust` by a studentised bootstrap
+# of the subjects' contributions, as the covariates' joint tests are. In
+# simulation (two blocks of rank 1, one latent, 100 rows a subject) the two
+# found a correlation of 0.6 between the blocks' dimensions equally often,
+# 29, 58, 70 and 87 per cent at 8, 12, 17 and 30 subjects, and on correct
+# models the bootstrap rejected 7-12.5 per cent, the information 4-6.5. A
+# Gaussian information that is not positive, as under a missing
+# nonlinearity it was in 5 of 150 fits at 17 subjects, is a row with a note.
 #
 # Both tables' `p_adj` are adjusted together (Benjamini-Hochberg), as one
 # family. `directions` keeps each tested block's whole direction, named by
@@ -1413,11 +1425,11 @@ ctScoreTest <- function(fit, covariates = NULL,
 # (ctModelImprove); the table shows its five largest loadings, and `sd` the
 # one-step sd along it.
 .ctScoreBlocks <- function(pieces, ptab, plan, vblock, variance = 'robust',
-  nboot = 1999L, nested = NULL, dimvariance = variance) {
+  nboot = 1999L, nested = NULL) {
   directions <- list()
   dimension <- do.call(rbind, lapply(plan, function(b) {
     if (length(b$index) <= b$rank) return(NULL)
-    d <- .ctScoreDimension(pieces, ptab, b$index, dimvariance, nboot)
+    d <- .ctScoreDimension(pieces, ptab, b$index, variance, nboot)
     if (!is.null(d)) directions[[b$name]] <<- d$direction
     top <- if (is.null(d)) character() else utils::head(names(d$direction), 5L)
     data.frame(block = b$name, rank = b$rank, effects = length(b$index),

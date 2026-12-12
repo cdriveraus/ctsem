@@ -981,6 +981,9 @@ test_that("a reduced-rank level's blocks are tested for a further dimension and 
   expect_identical(cv$blocks, 'dynamics x items')
   expect_equal(cv$df, 1L)
   expect_gt(cv$p, 0.05)
+  # By default the covariances take the Gaussian information, as the
+  # per-parameter tests do: a chi-square test of their LM.
+  expect_equal(cv$p, stats::pchisq(cv$LM, cv$df, lower.tail = FALSE))
   expect_output(print(st), 'further shared dimension')
   # A block naming a matrix reaches the extended models, which move the
   # varying MANIFESTMEANS into PARS: the level family ran.
