@@ -88,9 +88,7 @@ ctModelUnlist<-function(ctmodelobj,
   # continuation (wiener_measurement.jl). Its relative start (column 3) is a
   # probability, a raw zero at 0.5. The width of a uniform nondecision time
   # (column 4) is positive, a raw zero at 0.1 s; the width of a uniform start
-  # (5) is a probability, a raw zero at 0.2. The share of delayed decisions
-  # (6) is a probability, a raw zero at 0.05, and the longest delay (7)
-  # positive, a raw zero at 1 s.
+  # (5) is a probability, a raw zero at 0.2.
   if(matrix %in% c('WIENER')) {
     if(col == 1) transform <- 2
     if(col == 2) {
@@ -106,13 +104,8 @@ ctModelUnlist<-function(ctmodelobj,
       transform <- 3
       inneroffset <- log(0.25)
     }
-    if(col == 6) {
-      transform <- 3
-      inneroffset <- log(0.05 / 0.95)
-    }
-    if(col == 7) transform <- 2
   }
-  # A mixture component's share (R/ctMixture.R), a probability with a raw
+  # A mixture component's proportion (R/ctMixture.R), a probability with a raw
   # zero at 0.05. The other cells of MIXTURE, a component's shift and
   # replaced cells, are written with their transforms by ctModel().
   if(matrix %in% c('MIXTURE')) {

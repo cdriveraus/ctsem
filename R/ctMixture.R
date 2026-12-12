@@ -7,17 +7,17 @@
 # shifted intercept or some of its cells replaced, or a fixed density that
 # does not involve the latent states: 'uniform', or 'point', all mass at one
 # recorded value. Components are taken in the order written, and a component's
-# share is of the observations the components before it did not take.
+# proportion is of the observations the components before it did not take.
 #
 # The components' cells are the variable's row of the matrix MIXTURE, which is
 # an ordinary matrix of the parameter table, so transforms, random effects and
 # predictors work on them as on any cell. `model$manifestMixture` says what
 # each column of a row is: per component its variable, body, value, the
-# columns of its share and of its shift or parameter, and the extras it
+# columns of its proportion and of its shift or parameter, and the extras it
 # replaces (as the engine assembles a row's extras, `_ordinal_thresholds!`)
 # with the columns that hold their values.
 
-.ctMixtureFields <- c('manifest', 'share', 'density', 'at', 'maxrt', 'shift',
+.ctMixtureFields <- c('manifest', 'proportion', 'density', 'at', 'maxrt', 'shift',
   'MANIFESTVAR', 'RESPONSE', 'WIENER', 'name')
 
 # A component's replaceable cells for a manifest type: the field, the name
@@ -42,7 +42,8 @@
 # A cell's text as the parameter table reads it: a bare parameter name takes
 # `transform`, the default of the cell it stands in for; a number, an
 # expression or a cell that states its own fields is kept. With no transform
-# the name takes MIXTURE's own default, a share's (`.ctModelDefaultFreePar()`).
+# the name takes MIXTURE's own default, a proportion's
+# (`.ctModelDefaultFreePar()`).
 .ctMixtureCellText <- function(x, transform, where) {
   if (length(x) != 1L || is.na(x)) stop(where, ' needs one value: a parameter ',
     'name, a number or an expression', call. = FALSE)
@@ -63,7 +64,7 @@
   if (is.null(manifestMixture) || (length(manifestMixture) == 1L &&
       !is.list(manifestMixture) && is.na(manifestMixture))) return(NULL)
   if (!is.list(manifestMixture)) stop('manifestMixture is a list of components, ',
-    'each a list such as list(manifest = "y", share = "p", density = "uniform")',
+    'each a list such as list(manifest = "y", proportion = "p", density = "uniform")',
     call. = FALSE)
   # One component given without the outer list.
   if (!is.null(names(manifestMixture)) && 'manifest' %in% names(manifestMixture))
@@ -76,7 +77,7 @@
     where <- paste0('manifestMixture component ', ci)
     if (!is.list(comp) || is.null(names(comp)) || !'manifest' %in% names(comp))
       stop(where, ' must be a list that names its variable, such as ',
-        'list(manifest = "y", share = "p", density = "uniform")', call. = FALSE)
+        'list(manifest = "y", proportion = "p", density = "uniform")', call. = FALSE)
     unknown <- setdiff(names(comp), .ctMixtureFields)
     if (length(unknown)) stop(where, ' has ', paste(unknown, collapse = ', '),
       ', which is not one of: ', paste(.ctMixtureFields, collapse = ', '),
@@ -90,18 +91,18 @@
     if (!type %in% 1:5) stop(where, ': mixture components are for manifest ',
       'types 1 to 5. For a continuous variable use manifesttype 4 with ',
       'censormin and censormax at the limits of its scale.', call. = FALSE)
-    if (is.null(comp$share)) stop(where, ' needs share, the proportion of the ',
-      'observations it takes of those the components before it did not',
-      call. = FALSE)
+    if (is.null(comp$proportion)) stop(where, ' needs proportion: the ',
+      'proportion of observations it takes, of those not taken by the ',
+      'components before it', call. = FALSE)
     put <- function(text) {
       cells[[i]] <<- c(cells[[i]], text)
       length(cells[[i]])
     }
-    sharecol <- put(.ctMixtureCellText(comp$share, NULL,
-      paste0(where, ': share')))
-    fixedshare <- suppressWarnings(as.numeric(comp$share))
-    if (!is.na(fixedshare) && (fixedshare <= 0 || fixedshare >= 1)) stop(where,
-      ': a fixed share lies strictly between 0 and 1', call. = FALSE)
+    propcol <- put(.ctMixtureCellText(comp$proportion, NULL,
+      paste0(where, ': proportion')))
+    fixed <- suppressWarnings(as.numeric(comp$proportion))
+    if (!is.na(fixed) && (fixed <= 0 || fixed >= 1)) stop(where,
+      ': a fixed proportion lies strictly between 0 and 1', call. = FALSE)
     cellfields <- intersect(names(comp), c('shift', 'MANIFESTVAR', 'RESPONSE',
       'WIENER'))
     body <- 1L
@@ -196,7 +197,7 @@
       sum(vapply(comps, function(x) x$manifest == i, logical(1))) + 1L) else
       as.character(comp$name)
     comps[[length(comps) + 1L]] <- list(manifest = i, name = label, body = body,
-      value = value, sharecol = sharecol, cellcol = cellcol, pos = pos, col = col)
+      value = value, propcol = propcol, cellcol = cellcol, pos = pos, col = col)
   }
   width <- max(lengths(cells))
   MIXTURE <- matrix('0', n, width, dimnames = list(manifestNames, NULL))
@@ -207,7 +208,7 @@
     name = vapply(comps, `[[`, character(1), 'name'),
     body = vapply(comps, `[[`, integer(1), 'body'),
     value = vapply(comps, function(x) as.numeric(x$value), numeric(1)),
-    sharecol = vapply(comps, `[[`, integer(1), 'sharecol'),
+    propcol = vapply(comps, `[[`, integer(1), 'propcol'),
     cellcol = vapply(comps, function(x) as.integer(x$cellcol), integer(1)),
     stringsAsFactors = FALSE)
   components$pos <- lapply(comps, `[[`, 'pos')
@@ -236,7 +237,7 @@
       call. = FALSE)
     return(invisible(NULL))
   }
-  need <- max(comp$sharecol, comp$cellcol, unlist(comp$col), 0L)
+  need <- max(comp$propcol, comp$cellcol, unlist(comp$col), 0L)
   if (!nrow(r) || max(r$row) != length(model$manifestNames) || max(r$col) < need)
     stop('manifestMixture components need the matrix MIXTURE as ctModel() ',
       'wrote it; rebuild the model with ctModel()', call. = FALSE)
@@ -298,7 +299,7 @@
   replace <- unlist(lapply(seq_len(nrow(comp)), function(k)
     as.vector(rbind(rep(k, length(comp$pos[[k]])), comp$pos[[k]], comp$col[[k]]))))
   list(item = as.integer(comp$manifest), body = as.integer(comp$body),
-    value = as.numeric(comp$value), share = as.integer(comp$sharecol),
+    value = as.numeric(comp$value), proportion = as.integer(comp$propcol),
     cell = as.integer(comp$cellcol), replace = as.integer(replace))
 }
 
