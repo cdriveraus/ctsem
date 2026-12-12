@@ -3273,7 +3273,9 @@ positive definite has none and does not count. A callable, so that its state
 is fields rather than captured locals. Over the optimiser bench's Laplace
 cells and the wide fixtures, `rtol = 0.01` stopped the run at 0.45 to 0.82
 columns a parameter, every standard error within 1.4% of the full placed
-Hessian's (review/PLACED-hessian-2026-12-12.md).
+Hessian's; on a 110-parameter stand-in of the dance model at 0.26, the worst
+within 6.5%. Where many directions each change a little, the error left is
+several times `rtol` (review/PLACED-hessian-2026-12-12.md).
 """
 mutable struct _KrylovSettled
     se::Vector{Float64}

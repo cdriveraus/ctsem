@@ -1957,8 +1957,11 @@ at 14 threads, so its Hessian about 77 hours. The correction to Laplace's
 Hessian is not of low rank (on the wide fixtures 9 of 22 to 23 of 33
 directions were off by more than 10%), so the model takes as many products
 as the standard errors need: over the bench's Laplace cells and the wide
-fixtures 0.45 to 0.82 a parameter, every standard error within 1.4% of the
-full Hessian's (review/PLACED-hessian-2026-12-12.md).
+fixtures 0.45 to 0.82 a parameter (all five on a five-parameter cell), every
+standard error within 1.4% of the full Hessian's; on a 110-parameter
+stand-in of the dance model 0.26 a parameter, the worst standard error within
+6.5% and the median within 0.5%, where the full Hessian's own worst moved by
+22% with its rules' lattice shift (review/PLACED-hessian-2026-12-12.md).
 
 `progress(done, total)` reports the Laplace Hessian's gradients and then the
 products, against their sum with the cap.
