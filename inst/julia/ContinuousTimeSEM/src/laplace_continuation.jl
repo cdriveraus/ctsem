@@ -45,8 +45,7 @@ reduced-rank level (whose `L` has zero columns and no density in the raw effect
 space) without a special case, and reuses the engine's fixed-`u` score as it
 stands. Its cost is that a node fixed in `u` moves in the raw effect space as a
 population scale changes, so the refined fit climbs an objective whose rules
-are placed at every point it evaluates (`laplace_placed.jl`), all but those of
-block trees deeper than a root over leaves, which stay where they were placed.
+are placed at every point it evaluates (`laplace_placed.jl`).
 
 # The rule
 
@@ -74,10 +73,9 @@ refined to (`_continuation_refine!`). The lattice's constants are in
 A unit whose product and lattice rules both fail to converge
 (`_continuation_refine!`) is searched for a maximum its search missed, from
 its finest rules' heaviest nodes (`_continuation_search!`), and refined again
-where one is found. A unit of one block, or of one root block over leaves,
-that is still unsettled keeps its finest rule and that rule's error, and the
-placed objective places it at every evaluation. A deeper tree, or every unit
-under `draws_all` (the random-effects check, `ctsem_laplace_check`), gets
+where one is found. A unit still unsettled keeps its finest rule and that
+rule's error, and the placed objective places it at every evaluation. Every
+unit under `draws_all` (the random-effects check, `ctsem_laplace_check`) gets
 draws in place of nodes (`_continuation_importance_rule`): held fixed in the
 standardised effects, as nodes are, from a defensive mixture -- a Gaussian
 at the block's mode, at any other point the caller knows for it (`points`:
@@ -100,7 +98,8 @@ parameters, so a climb on them gains what their weights over-read as it moves:
 on the dance model's refined fit one L-BFGS step gained 4.4 nats, and placing
 the draws again at the same point took back 6.0
 (`CT-SEM/review/PLACED-frozen-draws-climb-2026-12-09.md`). That is why the
-units the placed objective can place are no longer left on draws.
+refined fit leaves no unit on draws, and only the random-effects check takes
+them.
 
 Its value carries Monte Carlo error, read from the spread of its replicate
 lattices (`_CONTINUATION_REPLICATES`), which no number of draws a fit can
@@ -252,21 +251,13 @@ mutable struct CTSEMLaplaceContinuation{L}
     # value read off the placement (`centre_value`) can be refused as the
     # evaluation refuses one.
     centre_converged::Bool
-    # The units on importance draws because no rule reached the draws' target
-    # at some placement (`_continuation_refine!`), which keep their draws at
-    # every later one. Let go, a unit whose product rule's error sits
-    # at the target switched between the two from one placement to the next,
-    # and the value with it, by more than either's error: gN3's unit 3, its
-    # rule's error 0.050 against a target of 0.05, cost 0.11-0.135 nats at
-    # four of fourteen rounds, each then rejected, and the rounds stalled.
-    drawn::Vector{Int}
     # Each unit's rule (`CTSEMRuleChoice`): the one it was screened on
     # (`_rule_default`), or the one the refine chose for it
     # (`_continuation_refine!`), kept at every later placement. Let go, a rule
     # whose cheap check sat near the target took the finer count at one
     # placement and the default at the next, and the value moved by the
-    # difference between the two rules: on gN3, with `drawn` kept, the two
-    # rounds still rejected were that switch.
+    # difference between the two rules: on gN3, two rounds were rejected for
+    # that switch.
     unit_rules::Vector{CTSEMRuleChoice}
 end
 
@@ -991,7 +982,7 @@ two agree. A node's value is its members' log likelihood at a leaf, and the
 sum of its children's rules placed with this block at the node at an outer
 block. Returns `(rule, value, se, heavy)`, `se` the rule's error: a lattice
 rule's shifts' spread and, at an outer block, its children's errors at its
-nodes in quadrature, weighted as the nodes are (`_placed_nested_unit!` says
+nodes in quadrature, weighted as the nodes are (`_placed_outer_sum` says
 why); `heavy`, at a root block, the block's coordinates at its
 `_CONTINUATION_SEARCH_STARTS` heaviest nodes, heaviest first, from which the
 refine searches for maxima the unit's search missed
@@ -1103,8 +1094,8 @@ Unit `U`'s fixed rule at `theta` and its quadrature value there, placed as
 `_quadrature_chunk!` places the adaptive rule: the unit's mode from the
 origin, its curvature, the block factorization, the recursion over the tree,
 each block on the point set of the unit's rule (`opts.choice` where given,
-else `opts.unit_rules[U]`; `_rule_sets`), or on importance draws where the unit
-is named for them. Returns `(rule, value, se, importance, starts)`, `starts`
+else `opts.unit_rules[U]`; `_rule_sets`), or on importance draws under
+`draws_all`. Returns `(rule, value, se, importance, starts)`, `starts`
 the unit's effects at each root's heaviest nodes, the rest at the mode, where
 the refine searches for other maxima (`_continuation_search!`; empty for
 draws); `nothing` for a unit with no random effects, or when the rule cannot
@@ -1117,12 +1108,10 @@ function _continuation_unit_rule(laplace::CTSEMLaplaceObjective, U::Integer,
     _laplace_solve_unit_mode!(laplace, U, theta, Ls)
     mode = copy(laplace.modes[U])
     tree = _quadrature_children(blocks)
-    if opts.draws_all || U in get(opts, :draw_units, ())
-        # Every unit on draws (the random-effects check), or named for draws
-        # because no rule reached the draws' target there
-        # (`_continuation_refine!`). A nested unit's outer blocks take their
-        # first components from the curvature, here, before anything runs in
-        # parallel: it is this slot's scratch.
+    if opts.draws_all
+        # Every unit on draws (the random-effects check). A nested unit's
+        # outer blocks take their first components from the curvature, here,
+        # before anything runs in parallel: it is this slot's scratch.
         # Assigned once: the check below is a closure over it, and a closure
         # over a local assigned twice boxes it.
         outer = length(blocks) > 1 ?
@@ -1355,8 +1344,8 @@ search of the unit starts from as well (`_laplace_known_modes`). Where the
 unit's modes are held (a fit's, `ctsem_laplace_hold_modes!`, as the refined
 fit holds them), a solve searches nothing and follows the held maxima, so the
 maximum joins those too (`alt_anchors`) until the hold ends: the placed
-objective then places a rule at it and combines it with the others
-(`_placed_mode_sum!`). Returns how many were added.
+objective then places a rule at it and shares the unit's integrand between
+it and the others (`_placed_mode_sum!`). Returns how many were added.
 
 Why. A unit whose rule does not settle as its count grows may have mass about
 a maximum its search missed, which a rule placed at the found one reaches only
@@ -1432,11 +1421,7 @@ finest rules' heaviest nodes looks for one (`_continuation_search!`), and
 where it finds one the unit's search prefers, the unit is refined again with
 its rules placed there. A unit still unsettled keeps whichever family's
 finest rule has the smaller error, which the placed objective places at every
-evaluation; a block tree deeper than a root over leaves, which the placed objective does
-not place (`_placed_placeable`), takes draws instead where `draws > 0`, which
-stop at `draws_se` on their own standard error
-(`_continuation_importance_rule`). Units on draws already keep them.
-`placed`'s arrays are updated in place, its `choices` with
+evaluation. `placed`'s arrays are updated in place, its `choices` with
 each unit's rule, which the continuation keeps for every later placement
 (`o.unit_rules`).
 
@@ -1649,8 +1634,7 @@ function _continuation_refine_unit!(errors::Vector{Float64},
         chosen = pick(f -> finest[f].converging ||
             families[f][finest[f].s].family === :lattice)
     end
-    placeable = _placed_placeable(laplace, U)
-    if chosen.f == 0 && placeable && search
+    if chosen.f == 0 && search
         # No rule settles: Newton from each family's finest rule's heaviest
         # nodes, and where that finds a maximum the unit's search missed and
         # the search now prefers it (`_laplace_prefer_mode`), the unit refined
@@ -1677,25 +1661,7 @@ function _continuation_refine_unit!(errors::Vector{Float64},
             end
         end
     end
-    if chosen.f == 0 && opts.draws > 0 && !placeable
-        r = try
-            _continuation_unit_rule(laplace, U, theta, Ls, ws,
-                merge(opts, (draw_units=(U,),)))
-        catch e
-            _ctsem_must_propagate(e) && rethrow()
-            nothing
-        end
-        if r !== nothing
-            placed.rules[U] = r.rule
-            placed.quadrature[U] = r.value
-            placed.se[U] = r.se
-            placed.importance[U] = true
-            errors[U] = r.se
-            return nothing
-        end
-    end
-    # A unit the placed objective places, draws off, or draws failed: each
-    # family's finest rule, the smaller error standing.
+    # Each family's finest rule, the smaller error standing.
     chosen.f == 0 && (chosen = pick(f -> true))
     if chosen.f == 0
         errors[U] = NaN
@@ -1785,11 +1751,10 @@ rule's own error are flagged (`_continuation_resolved`, `_continuation_flags`),
 and those carry fixed nodes from then on while the rest keep their Laplace
 term; the units in `force` are flagged whatever their gap. Every unit is
 scored, on the rule its cost for the accuracy chooses (`_rule_default`,
-`_continuation_refine!`); a flagged unit no rule converges on gets a frozen
-importance rule, per block of its tree, when `draws > 0`, and with
-`draws_all` every unit does. Each unit's known modes (`laplace.known`: the
-modes a fit's jumps and searches saw, which R keeps on the fit's
-specification) are components of its importance proposal
+`_continuation_refine!`); with `draws_all` every unit gets a frozen
+importance rule instead, per block of its tree. Each unit's known modes
+(`laplace.known`: the modes a fit's jumps and searches saw, which R keeps on
+the fit's specification) are components of its importance proposal
 (`_continuation_known_points!`). `proposals`, where given, holds an
 approximation of some units' posteriors, `U => (mean, covariance)` over the
 unit's coordinates, and each is a component of that unit's proposal too
@@ -1821,7 +1786,7 @@ function ctsem_laplace_continuation(laplace::CTSEMLaplaceObjective,
         fill(false, nunits), Bool(screen), Int[],
         fill(NaN, nunits), fill(NaN, nunits), fill(false, nunits), NaN,
         0, 0, 0, 0, 0, 0.0, 0.0, 0.0,
-        false, Int[], CTSEMRuleChoice[_rule_default(laplace, U, nodes) for U in 1:nunits])
+        false, CTSEMRuleChoice[_rule_default(laplace, U, nodes) for U in 1:nunits])
     _continuation_known_points!(o)
     _continuation_force!(o, force)
     _continuation_place!(o, theta)
@@ -1902,7 +1867,7 @@ _continuation_opts(o::CTSEMLaplaceContinuation) = (nodes=o.nodes,
     draws_max=o.draws_max, draws_floor=o.draws_floor, draws_prior=o.draws_prior,
     draws_df=o.draws_df, draws_seed=o.draws_seed, points=o.points,
     proposals=o.proposals, only=o.screen ? nothing : Set(o.flagged),
-    draw_units=Set(o.drawn), unit_rules=o.unit_rules)
+    unit_rules=o.unit_rules)
 
 function _continuation_place!(o::CTSEMLaplaceContinuation, theta::Vector{Float64})
     started = time_ns()
@@ -1919,10 +1884,6 @@ function _continuation_place!(o::CTSEMLaplaceContinuation, theta::Vector{Float64
     # Laplace term: an honest Laplace term beats a rule placed somewhere else.
     filter!(U -> placed.rules[U] !== nothing, flagged)
     errors = _continuation_refine!(laplace, theta, opts, placed, flagged)
-    # A unit on draws took them in the refine's fallback, and keeps them
-    # (`o.drawn`), unless every unit is on draws.
-    o.draws_all || (o.drawn = sort!(union(o.drawn,
-        [U for U in flagged if placed.importance[U]])))
     # And a unit keeps the rule the refine chose for it (`o.unit_rules`): a new
     # vector, since a saved placement holds the old one.
     o.unit_rules = placed.choices
