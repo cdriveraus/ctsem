@@ -8,22 +8,21 @@
 # drift variability is the MANIFESTVAR diagonal (a standard deviation, as a
 # count's dispersion is); boundary separation, nondecision time and relative
 # start are the indicator's row of WIENER, and so are the widths of a uniform
-# nondecision time and start, the share of delayed decisions and the longest
-# delay. Contaminant trials are a uniform mixture component of the indicator
-# (R/ctMixture.R), which `ctModelDDM(contaminant = )` writes.
+# nondecision time and start. Contaminant trials are a uniform mixture
+# component of the indicator (R/ctMixture.R), which
+# `ctModelDDM(contaminant = )` writes.
 
-.ctWienerColumns <- c('boundary', 'ndt', 'bias', 'ndtrange', 'biasrange',
-  'delayed', 'maxdelay')
-.ctWienerDefaults <- c('1', '0', '0.5', '0', '0', '0', '0')
+.ctWienerColumns <- c('boundary', 'ndt', 'bias', 'ndtrange', 'biasrange')
+.ctWienerDefaults <- c('1', '0', '0.5', '0', '0')
 
 #' Check the WIENER matrix argument.
 #'
 #' One row per manifest variable, columns `.ctWienerColumns`, so the engine
 #' reads a row by the manifest's own index. The rows of other indicators are
 #' unread and sit at fixed defaults. NA, or no matrix, gives a Wiener row a free
-#' boundary and nondecision time, an unbiased start, and no variability or
-#' delayed decisions. A vector of length 3, 5 or 7 fills every Wiener row, and
-#' a matrix may have 3 or 5 columns, the rest at their defaults.
+#' boundary and nondecision time, an unbiased start, and no variability. A
+#' vector of length 3 or 5 fills every Wiener row, and a matrix may have 3
+#' columns, the rest at their defaults.
 #' @noRd
 .ctCheckWienerMatrix <- function(WIENER, manifesttype, manifestNames) {
   wiener <- manifesttype %in% 5L
@@ -39,13 +38,13 @@
     dimnames = list(manifestNames, .ctWienerColumns))
   out[wiener, 1] <- paste0('boundary_', manifestNames[wiener])
   out[wiener, 2] <- paste0('ndt_', manifestNames[wiener])
-  widths <- paste0('3, 5 or ', nc, ' columns (', paste(.ctWienerColumns,
+  widths <- paste0('3 or ', nc, ' columns (', paste(.ctWienerColumns,
     collapse = ', '), '); contaminant trials are a component of manifestMixture')
   if (given) {
     if (!is.matrix(WIENER)) {
-      if (!length(WIENER) %in% c(3L, 5L, nc)) stop('WIENER must be a matrix ',
+      if (!length(WIENER) %in% c(3L, nc)) stop('WIENER must be a matrix ',
         'with one row per manifest variable and ', widths, ', or a vector of ',
-        'length 3, 5 or ', nc, ' applied to every choice and response time ',
+        'length 3 or ', nc, ' applied to every choice and response time ',
         'indicator', call. = FALSE)
       k <- length(WIENER)
       fill <- matrix(as.character(WIENER), sum(wiener), k, byrow = TRUE)
@@ -54,7 +53,7 @@
       part[!blank] <- fill[!blank]
       out[wiener, seq_len(k)] <- part
     } else {
-      if (nrow(WIENER) != n || !ncol(WIENER) %in% c(3L, 5L, nc)) stop('WIENER needs ',
+      if (nrow(WIENER) != n || !ncol(WIENER) %in% c(3L, nc)) stop('WIENER needs ',
         'one row per manifest variable (', n, ') and ', widths, '; got ',
         paste(dim(WIENER), collapse = ' * '), call. = FALSE)
       k <- ncol(WIENER)
@@ -82,17 +81,13 @@
   if (any(col(2) < 0, na.rm = TRUE)) stop('a fixed WIENER nondecision time ',
     'cannot be negative', call. = FALSE)
   if (any(col(3) <= 0 | col(3) >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
-    'bias is the start as a share of the boundary separation, so lies ',
+    'bias is the start as a proportion of the boundary separation, so lies ',
     'strictly between 0 and 1', call. = FALSE)
   if (any(col(4) < 0, na.rm = TRUE)) stop('a fixed WIENER ndtrange cannot be ',
     'negative', call. = FALSE)
   if (any(col(5) < 0 | col(5) >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
     'biasrange is a width on the scale of the bias, so lies in [0, 1)',
     call. = FALSE)
-  if (any(col(6) < 0 | col(6) >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
-    'delayed share lies in [0, 1)', call. = FALSE)
-  if (any(col(7) < 0, na.rm = TRUE)) stop('a fixed WIENER maxdelay cannot be ',
-    'negative', call. = FALSE)
   invisible(NULL)
 }
 
@@ -150,31 +145,15 @@
 }
 
 #' Per manifest variable, whether a choice and response time indicator has
-#' variability of its nondecision time or start, or delayed decisions:
-#' WIENER's ndtrange, biasrange or delayed free or fixed above zero. The engine
-#' then integrates them (`_wiener_mixture!`); otherwise its rows take the plain
-#' density.
+#' variability of its nondecision time or start: WIENER's ndtrange or
+#' biasrange free or fixed above zero. The engine then integrates them
+#' (`_wiener_mixture!`); otherwise its rows take the plain density.
 #' @noRd
 .ctWienerHidden <- function(pars, manifesttype) {
   out <- logical(length(manifesttype))
-  r <- pars[pars$matrix %in% 'WIENER' & pars$col %in% 4:6, , drop = FALSE]
+  r <- pars[pars$matrix %in% 'WIENER' & pars$col %in% 4:5, , drop = FALSE]
   if (!nrow(r)) return(out)
   on <- !is.na(r$param) | (!is.na(r$value) & r$value != 0)
   out[unique(r$row[on])] <- TRUE
   out & manifesttype %in% 5L
-}
-
-#' Delayed decisions need the longest delay, WIENER's maxdelay, which has no
-#' value from the data: at 0 the share of delayed decisions is not identified.
-#' @noRd
-.ctWienerCheckMaxdelay <- function(model) {
-  p <- model$pars
-  w <- p[p$matrix %in% 'WIENER' & model$manifesttype[p$row] %in% 5L, , drop = FALSE]
-  on <- w$row[w$col %in% 6L & (!is.na(w$param) | (!is.na(w$value) & w$value > 0))]
-  unset <- w$row[w$col %in% 7L & is.na(w$param) & w$value %in% 0]
-  missing <- intersect(on, unset)
-  if (length(missing)) stop('delayed decisions of ',
-    paste(model$manifestNames[missing], collapse = ', '), ' need the longest ',
-    'delay: set the maxdelay column of WIENER', call. = FALSE)
-  invisible(NULL)
 }

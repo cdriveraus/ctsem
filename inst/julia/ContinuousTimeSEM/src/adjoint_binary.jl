@@ -132,10 +132,10 @@ mode.
             θ̄ca.WIENER[row, 1] += cot(2)
             θ̄ca.WIENER[row, 2] += cot(3)
             θ̄ca.WIENER[row, 3] += cot(4)
-            # Variability and delayed decisions; the last extra is the
-            # rule's node count, a constant.
+            # The nondecision time's and the start's ranges; the last extra
+            # is the rule's node count, a constant.
             if length(τ) >= _WIENER_HIDDEN_EXTRAS
-                for c in 4:7
+                for c in 4:5
                     θ̄ca.WIENER[row, c] += cot(c + 1)
                 end
             end

@@ -435,7 +435,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     stationary_given_cov=Int[], stationary_reevaluate::Bool=false, nfree::Integer=0,
     anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
     wiener_hidden=Bool[], mixture_item=Int[], mixture_body=Int[],
-    mixture_value=Float64[], mixture_share=Int[], mixture_cell=Int[],
+    mixture_value=Float64[], mixture_proportion=Int[], mixture_cell=Int[],
     mixture_replace=Int[])
 
     n = length(matrix)
@@ -581,30 +581,30 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     sp.measurement.points = Int(measurement_points)
     sp.measurement.wienerhidden = Bool.(collect(wiener_hidden))
     if any(sp.measurement.wienerhidden)
-        # Such a row reads WIENER's seven columns (`_ordinal_thresholds!`).
+        # Such a row reads WIENER's five columns (`_ordinal_thresholds!`).
         l = sp.parameter_axis
         s = _layout_index(l, :WIENER)
-        (s != 0 && l.ncols[s] == 7) || throw(ArgumentError("a choice and " *
-            "response time item with variability or delayed decisions needs " *
-            "WIENER's seven columns; rebuild the model with ctModel()"))
+        (s != 0 && l.ncols[s] == 5) || throw(ArgumentError("a choice and " *
+            "response time item with a range of its nondecision time or start " *
+            "needs WIENER's five columns; rebuild the model with ctModel()"))
     end
     sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
-        mixture_value, mixture_share, mixture_cell, mixture_replace)
+        mixture_value, mixture_proportion, mixture_cell, mixture_replace)
     return sp
 end
 
 """
 Each manifest's mixture components (`CTSEMItemMixture`) from the flat columns R
 sends, one entry a component in the order written: its manifest, body, value,
-and the MIXTURE columns of its share and of its shift or parameter (0 for
+and the MIXTURE columns of its proportion and of its shift or parameter (0 for
 none); and `replace`, three numbers a replaced extra: the component (its place
 in those columns), the extra's position and the MIXTURE column of its value.
 Empty for a model without components.
 """
-function _ctsem_item_mixtures(sp, item, body, value, share, cell, replace)
+function _ctsem_item_mixtures(sp, item, body, value, proportion, cell, replace)
     isempty(item) && return CTSEMItemMixture[]
     nc = length(item)
-    (length(body) == nc && length(value) == nc && length(share) == nc &&
+    (length(body) == nc && length(value) == nc && length(proportion) == nc &&
         length(cell) == nc && length(replace) % 3 == 0) || throw(ArgumentError(
         "the mixture components' columns do not have one entry a component"))
     l = sp.parameter_axis
@@ -621,13 +621,13 @@ function _ctsem_item_mixtures(sp, item, body, value, share, cell, replace)
             "manifest types 1 to 5; manifest $i is type 0"))
         b = Int(body[c])
         b in (1, 2, 3) || throw(ArgumentError("mixture component $c has body $b"))
-        (1 <= Int(share[c]) <= l.ncols[s] && 0 <= Int(cell[c]) <= l.ncols[s]) ||
+        (1 <= Int(proportion[c]) <= l.ncols[s] && 0 <= Int(cell[c]) <= l.ncols[s]) ||
             throw(ArgumentError("mixture component $c reads a MIXTURE column the " *
                 "matrix does not have"))
         mx = out[i]
         push!(mx.body, b)
         push!(mx.value, Float64(value[c]))
-        push!(mx.share, Int(share[c]))
+        push!(mx.proportion, Int(proportion[c]))
         push!(mx.cell, Int(cell[c]))
         push!(mx.pos, Int[])
         push!(mx.col, Int[])

@@ -39,15 +39,6 @@
 #'   the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
 #'   number fixes it. The model holds it as a uniform component of
 #'   \code{manifestMixture} (see \code{\link{ctModel}}).
-#' @param delayed The proportion of delayed decisions among the trials that
-#'   are not contaminants. A delayed decision is a trial of the diffusion whose
-#'   nondecision time is longer by a delay uniform between 0 and
-#'   \code{maxdelay}, so it gives slow responses with the diffusion's
-#'   accuracy. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-#'   number fixes it.
-#' @param maxdelay The longest delay of a delayed decision, in seconds.
-#'   \code{TRUE} estimates it and a number fixes it. Not used without
-#'   \code{delayed}.
 #' @param ... Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 #'   or \code{TIpredNames}.
 #'
@@ -56,11 +47,10 @@
 #'   with \code{dynamic = TRUE} \code{drift_cint}, \code{drift_auto} and
 #'   \code{drift_diffusion} for the process's intercept, auto effect and
 #'   diffusion), \code{boundary}, \code{ndt}, \code{bias}, \code{ndtrange},
-#'   \code{biasrange}, \code{contaminant}, \code{delayed} and
-#'   \code{maxdelay}, and each predictor's effect
+#'   \code{biasrange} and \code{contaminant}, and each predictor's effect
 #'   \code{<parameter>_<predictor>}. The diffusion coefficient of the decision
-#'   process is 1. The nondecision time and start point ranges and the delay
-#'   are integrated by quadrature, set by \code{nlcontrol$measurementnodes} in
+#'   process is 1. The nondecision time and start point ranges are integrated
+#'   by quadrature, set by \code{nlcontrol$measurementnodes} in
 #'   \code{\link{ctFit}}.
 #' @seealso \code{\link{ctModel}}, whose \code{WIENER} argument sets the
 #'   boundary, nondecision time and bias of a choice and response time
@@ -73,7 +63,7 @@
 ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     bias = 0.5, random = c('drift', 'boundary', 'ndt'), dynamic = FALSE,
     sv = FALSE, ndtrange = FALSE, biasrange = FALSE, contaminant = FALSE,
-    delayed = FALSE, maxdelay = TRUE, ...) {
+    ...) {
   random <- match.arg(random, c('drift', 'boundary', 'ndt', 'bias'),
     several.ok = TRUE)
   biasformula <- inherits(bias, 'formula')
@@ -102,7 +92,7 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
   }
   # A bias with predictors is on the logit scale in its cell; without them
   # the WIENER default transform is the inverse logit.
-  # Variability and delayed decisions: estimated, left out, or fixed.
+  # Variability and contaminant trials: estimated, left out, or fixed.
   hiddencell <- function(x, name, upper) {
     if (isTRUE(x)) return(paste0(name, '||FALSE'))
     if (isFALSE(x)) return('0')
@@ -111,22 +101,16 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
         call. = FALSE)
     as.character(x)
   }
-  delaycell <- hiddencell(delayed, 'delayed', 1)
-  maxdelaycell <- if (identical(delaycell, '0')) '0' else if (isTRUE(maxdelay))
-    'maxdelay||FALSE' else if (is.numeric(maxdelay) && length(maxdelay) == 1L &&
-      maxdelay > 0) as.character(maxdelay) else stop('maxdelay is TRUE or a ',
-        'positive number', call. = FALSE)
   wiener <- c(cell('boundary', 'exp(param)'),
     cell('ndt', paste0('exp(param + ', signif(log(0.1), 15), ')')),
     if (!biasformula) as.character(bias) else if (length(preds$bias))
       cell('bias', 'param') else paste0('bias||', vary('bias')),
-    hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1),
-    delaycell, maxdelaycell)
+    hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1))
   # Contaminant trials: a uniform mixture component of the indicator, before
   # any the caller gives.
   contaminantcell <- hiddencell(contaminant, 'contaminant', 1)
   mixture <- if (identical(contaminantcell, '0')) NULL else list(list(manifest = name,
-    share = if (isTRUE(contaminant)) 'contaminant' else contaminant,
+    proportion = if (isTRUE(contaminant)) 'contaminant' else contaminant,
     density = 'uniform', name = 'contaminant'))
   effects <- unlist(lapply(names(preds), function(p) if (length(preds[[p]]))
     paste0(p, '_', preds[[p]], '||FALSE')))

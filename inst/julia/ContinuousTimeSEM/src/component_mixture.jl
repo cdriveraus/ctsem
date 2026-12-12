@@ -6,8 +6,8 @@ not involve the state.
 
 # The model
 
-With shares `s_1..s_K` in the order written, a component's share is of the
-observations the components before it did not take:
+With proportions `s_1..s_K` in the order written, a component's proportion is
+of the observations the components before it did not take:
 
     w_k = s_k prod_{j<k} (1 - s_j),      w_0 = prod_j (1 - s_j)
 
@@ -47,12 +47,12 @@ say that the manifest has components: the kind is its type plus
 `CTSEM_OBS_MIXED` (`_item_kind`), and the extras, as `_ordinal_thresholds!`
 assembles them, are
 
-    base (nb) | shares (K) | a block a component | tail
+    base (nb) | proportions (K) | a block a component | tail
 
 A block is `shift, pad, copy (nb)` for a component of the variable's own kind
 -- its intercept's shift, a column the partials use, and its extras: the
 base's with the replaced ones overwritten -- and one entry, its parameter, for
-a fixed one. The tail is constants: `body, value, share column, cell column`
+a fixed one. The tail is constants: `body, value, proportion column, cell column`
 a component, `component, position, column` a replaced extra, then how many
 replaced extras, `K` and `nb`. The columns are MIXTURE's, which the reverse
 passes read off the extras to hand each cotangent back
@@ -106,7 +106,7 @@ end
 @inline _mix_body(x, l::_MixLayout, k::Int) = Int(_primal(@inbounds x[l.t0 + 4 * (k - 1)]))
 @inline _mix_value(x, l::_MixLayout, k::Int) =
     Float64(_primal(@inbounds x[l.t0 + 4 * (k - 1) + 1]))
-@inline _mix_sharecol(x, l::_MixLayout, k::Int) =
+@inline _mix_propcol(x, l::_MixLayout, k::Int) =
     Int(_primal(@inbounds x[l.t0 + 4 * (k - 1) + 2]))
 @inline _mix_cellcol(x, l::_MixLayout, k::Int) =
     Int(_primal(@inbounds x[l.t0 + 4 * (k - 1) + 3]))
@@ -158,7 +158,7 @@ function _mixture_extras!(ws, pars, row::Int, nb::Int)
     M = pars.MIXTURE
     @inbounds begin
         for k in 1:K
-            th[nb + k] = M[row, mx.share[k]]
+            th[nb + k] = M[row, mx.proportion[k]]
         end
         o = nb + K
         for k in 1:K
@@ -182,7 +182,7 @@ function _mixture_extras!(ws, pars, row::Int, nb::Int)
         for k in 1:K
             th[o + 1] = mx.body[k]
             th[o + 2] = mx.value[k]
-            th[o + 3] = mx.share[k]
+            th[o + 3] = mx.proportion[k]
             th[o + 4] = mx.cell[k]
             o += 4
         end
@@ -219,7 +219,7 @@ A point is all mass at `value`: a count's or a category's value, or a
 censored row's limit, where a value recorded at that limit has it. A uniform
 is every category equally likely (`value` their number); between a censored
 row's limits on the recorded scale, a density for a value recorded exactly
-and the share of the range its interval covers with a half-width; and for a
+and the part of the range its interval covers with a half-width; and for a
 choice and response time either response at a time uniform up to `par`.
 """
 @inline function _mix_fixed(y::Real, x, l::_MixLayout, base::Int, body::Int,
@@ -435,12 +435,12 @@ function _mix_kind_partials!(W::AbstractMatrix{T}, a::T, b::T, y::Real, nodes, w
     return (L, r * m, b - r * r * (bk - v), true)
 end
 
-"""A component's partials `(dA, dm, dv)` in some input as its share of the
+"""A component's partials `(dA, dm, dv)` in some input as its part of the
 mixture's sums, at its weight `p`, mean `m` and `vm = v + m^2`."""
 @inline _mix_g(p, m, vm, dA, dm, dv) =
     (p * dA, p * (dA * m + dm), p * (dA * vm + dv + 2 * m * dm))
 
-"""The mixture's partials in an input from the components' summed shares `G`,
+"""The mixture's partials in an input from the components' summed parts `G`,
 at the mixture's mean `Mm` and second moment `E2`."""
 @inline function _mix_final(G, Mm, E2)
     dL = G[1]
@@ -483,8 +483,9 @@ columns are: the base into the first columns, as for a row without
 components, and a block through a view of its `shift, pad, copy` columns, so
 that its partials in `a` and `b` land on the shift's and the pad's. A
 component's moments are kept in a column of its tail entry until every one is
-known; then each column takes its component's share of the mixture's sums,
-those of `a` and `b` every component's, and a share's every weight it moves.
+known; then each column takes its component's part of the mixture's sums,
+those of `a` and `b` every component's, and a proportion's every weight it
+moves.
 The tail's columns end zero.
 """
 function _mixture_partials!(J::AbstractMatrix{T}, a::T, b::T, y::Real, nodes, weights, x,
@@ -553,7 +554,7 @@ function _mixture_partials!(J::AbstractMatrix{T}, a::T, b::T, y::Real, nodes, we
     end
     Mm /= S0
     E2 /= S0
-    # Each column's share of the sums. The base first: a fixed component's
+    # Each column's part of the sums. The base first: a fixed component's
     # partial in a censored row's half-width joins that column after it.
     A, Mk, Vk = _mix_col(J, c0)
     p = _primal(A) > -Inf ? exp(A - ref) / S0 : zero(T)
@@ -599,7 +600,7 @@ function _mixture_partials!(J::AbstractMatrix{T}, a::T, b::T, y::Real, nodes, we
             o += 1
         end
     end
-    # A share moves every weight at or after its own: its component's by
+    # A proportion moves every weight at or after its own: its component's by
     # `1 / s`, the later ones' and the base's by `-1 / (1 - s)`.
     A, Mk, Vk = _mix_col(J, c0)
     p = _primal(A) > -Inf ? exp(A - ref) / S0 : zero(T)
@@ -630,7 +631,7 @@ end
 A mixed row's extras cotangents onto the cells they came from
 (`_extras_cotangent!`, which sends a mixed kind here). A component's copy of
 an extra it does not replace is the base's, so its cotangent joins the
-base's before the base's own rule runs; a replaced one's, a share's, a
+base's before the base's own rule runs; a replaced one's, a proportion's, a
 shift's and a fixed component's parameter's go to their MIXTURE cells. The
 dispersion, which for a row without components rides `b`, is an extra here
 and goes to MANIFESTVAR.
@@ -642,7 +643,7 @@ function _mixture_extras_cotangent!(θ̄ca, row::Int, asymrow::Int, τ, kind::In
     nb, K = l.nb, l.K
     θ̄M = θ̄ca.MIXTURE
     @inbounds for k in 1:K
-        θ̄M[row, _mix_sharecol(τ, l, k)] += cot(nb + k)
+        θ̄M[row, _mix_propcol(τ, l, k)] += cot(nb + k)
     end
     o = nb + K
     @inbounds for k in 1:K

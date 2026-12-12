@@ -137,18 +137,18 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
       "\n", sep = "")
   }
   # Mixture components (R/ctMixture.R), each with its variable, what it is
-  # and the cell that holds its share.
+  # and the cell that holds its proportion.
   comp <- .ctMixtureComponents(x)
   if (!is.null(comp)) {
     mix <- x$pars[x$pars$matrix %in% "MIXTURE", , drop = FALSE]
-    share <- vapply(seq_len(nrow(comp)), function(k) {
-      cell <- mix[mix$row == comp$manifest[k] & mix$col == comp$sharecol[k], ]
+    proportion <- vapply(seq_len(nrow(comp)), function(k) {
+      cell <- mix[mix$row == comp$manifest[k] & mix$col == comp$propcol[k], ]
       if (is.na(cell$param)) format(cell$value) else cell$param
     }, character(1))
     what <- ifelse(comp$body == 2L, "uniform", ifelse(comp$body == 3L,
       paste0("point at ", format(comp$value)), "shifted or replaced cells"))
     cat("  mixture components: ", paste0(comp$name, " of ",
-      x$manifestNames[comp$manifest], " (", what, ", share ", share, ")",
+      x$manifestNames[comp$manifest], " (", what, ", proportion ", proportion, ")",
       collapse = ", "), "\n", sep = "")
   }
 

@@ -2523,13 +2523,13 @@ end
             ws.thresholds[3] = pars.WIENER[row, 2]
             ws.thresholds[4] = pars.WIENER[row, 3]
         end
-        # Variability and delayed decisions, WIENER's fourth to seventh
-        # cells, and the rule's node count (`_wiener_mixture!`).
+        # The nondecision time's and the start's ranges, WIENER's fourth
+        # and fifth cells, and the rule's node count (`_wiener_mixture!`).
         hidden = ws.sp.measurement.wienerhidden
         n = _WIENER_HIDDEN_EXTRAS
         if row <= length(hidden) && @inbounds(hidden[row]) && length(ws.thresholds) >= n
             @inbounds begin
-                for c in 4:7
+                for c in 4:5
                     ws.thresholds[c + 1] = pars.WIENER[row, c]
                 end
                 ws.thresholds[n] = ws.sp.measurement.nodes
@@ -2909,7 +2909,7 @@ standard deviation (its limits are constants), and none for a count.
     kind == CTSEM_OBS_COUNT && return 1:0
     kind == CTSEM_OBS_CENSORED && return n >= 5 ? (3:5) : n >= 3 ? (3:3) : (1:0)
     # A Wiener row's sv rides `b`, as a count's dispersion does; with
-    # variability or delayed decisions it reads them too, and not the rule's node
+    # the ranges of its nondecision time and start it reads them too, and not the rule's node
     # count, its last.
     kind == CTSEM_OBS_WIENER && return n >= _WIENER_HIDDEN_EXTRAS ? (2:(n - 1)) :
         n >= 4 ? (2:4) : (1:0)
