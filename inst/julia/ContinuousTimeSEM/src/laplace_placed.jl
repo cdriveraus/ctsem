@@ -1769,9 +1769,12 @@ gradients, each column over the terms that read it -- a nonzero gradient at
 be exactly zero at a point of symmetry (`_laplace_hessian_readers`) -- and
 columns whose readers do not overlap moved together
 (`_ctsem_local_colours`). Every unit's Newton starts from its mode at `values`.
-`progress` is the Laplace part's, called as `ctsem_laplace_hessian` calls it:
-that part is the dear one, two gradients a column over the units outside the
-rules, and without it a refined fit's Hessian printed nothing for hours.
+`progress` is the Laplace part's, called as `ctsem_laplace_hessian` calls it;
+the flagged terms' columns report nothing.
+
+The finish and the standard errors read `ctsem_laplace_placed_curvature`,
+which costs about a quarter to a half of this; this is its reference in the
+tests, and what it falls back on where Laplace's Hessian cannot be factored.
 """
 function ctsem_laplace_placed_hessian(P::CTSEMLaplacePlaced, values::AbstractVector;
     step::Real=1e-4, progress=nothing)

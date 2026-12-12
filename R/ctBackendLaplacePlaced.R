@@ -1,8 +1,9 @@
 # The refined fit with its flagged units' rules placed at every evaluation
 # (`laplace_placed.jl`): `ctsem_laplace_placed_optimize` climbs the placed
-# objective from the Laplace estimate, L-BFGS and then the Newton finish on a
-# Hessian of differenced exact gradients, and the uncertainty is drawn on that
-# same objective, whose gradient is its value's. Block trees deeper than a
+# objective from the Laplace estimate, L-BFGS and then the Newton finish on
+# the Laplace Hessian corrected by products of the placed objective's Hessian
+# (`ctsem_laplace_placed_curvature`), and the uncertainty is drawn on that same
+# objective, whose gradient is its value's. Block trees deeper than a
 # root over leaves keep their frozen rules for the whole run. Option B of
 # review/SURVEY-quadrature-2026-10-30.md, which replaced the rounds
 # (review/PLACED-rules-race-2026-10-30.md).
@@ -165,8 +166,8 @@
     if (!is.null(sink)) sink("Refined fit, rules placed: hessian", "update")
     hessian_started <- proc.time()[["elapsed"]]
     # Through the engine's progress line, as a fit's own Hessian reports:
-    # this one is two gradients a parameter and ran for hours on a
-    # 600-parameter fit of 23,000 people with nothing printed.
+    # each product is a placed gradient, and the full Hessian before it ran
+    # for hours on a 600-parameter fit of 23,000 people with nothing printed.
     hessian_sink <- if (is.null(sink)) NULL else function(text, kind = "update")
       sink(text, if (identical(kind, "done")) "update" else kind)
     hc <- try(matrix(as.numeric(.ctBackendJuliaValue(
