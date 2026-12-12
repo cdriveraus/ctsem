@@ -1957,7 +1957,7 @@ at 14 threads, so its Hessian about 77 hours. The correction to Laplace's
 Hessian is not of low rank (on the wide fixtures 9 of 22 to 23 of 33
 directions were off by more than 10%), so the model takes as many products
 as the standard errors need: over the bench's Laplace cells and the wide
-fixtures 0.45 to 0.8 a parameter, every standard error within 1.4% of the
+fixtures 0.45 to 0.82 a parameter, every standard error within 1.4% of the
 full Hessian's (review/PLACED-hessian-2026-12-12.md).
 
 `progress(done, total)` reports the Laplace Hessian's gradients and then the

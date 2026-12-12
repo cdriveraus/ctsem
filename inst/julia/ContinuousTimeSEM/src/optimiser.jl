@@ -3271,8 +3271,8 @@ roots of its inverse's diagonal, each within `rtol` on the log scale of the
 model's before the last column, two columns running. A model that is not
 positive definite has none and does not count. A callable, so that its state
 is fields rather than captured locals. Over the optimiser bench's Laplace
-cells and the wide fixtures, `rtol = 0.01` stopped the run at 0.4 to 0.8
-columns a parameter, every standard error within 1.5% of the full placed
+cells and the wide fixtures, `rtol = 0.01` stopped the run at 0.45 to 0.82
+columns a parameter, every standard error within 1.4% of the full placed
 Hessian's (review/PLACED-hessian-2026-12-12.md).
 """
 mutable struct _KrylovSettled
