@@ -19,8 +19,35 @@ test_that('parameter labels become estimates and references become math', {
     '-2 \\cdot \\mathrm{log1p}(\\mathrm{exp}(-2 \\cdot \\eta_{2}))')
   expect_equal(render('dr11 * (1+TD1)', estimates, latent, tdpred, 3),
     '-0.312 \\cdot (1+\\text{TD1})')
+  # A predictor referred to by its place has its name too, and one past the
+  # names given keeps its place.
   expect_equal(render('a21 * tdpreds[rowi, 1]', estimates, latent, tdpred, 3),
-    '1.5 \\cdot \\text{TD}_{1}')
+    '1.5 \\cdot \\text{TD1}')
+  expect_equal(render('a21 * tdpreds[rowi, 2]', estimates, latent, tdpred, 3),
+    '1.5 \\cdot \\text{TD}_{2}')
+  # A name's underscore is escaped, by name and by place.
+  expect_equal(render('a21 * dose_mg + tdpreds[rowi, 1]', estimates, latent, 'dose_mg', 3),
+    '1.5 \\cdot \\text{dose\\_mg} + \\text{dose\\_mg}')
+})
+
+test_that("a PARS cell's name in an expression takes the PARS matrix's estimate", {
+  # `jumpsd * shock` as a julia fit's parameter table holds it, jumpsd a PARS
+  # cell under log1p_exp with raw estimate -0.206 and value 0.6.
+  pars <- data.frame(matrix = c('PARS', 'TDPREDEFFECT', 'TDPREDEFFECT'),
+    row = c(1, 1, 1), col = c(1, 1, 2),
+    param = c('jumpsd', 'jump', 'PARS[1,1] * tdpreds[rowi, 1]'), value = NA_real_,
+    transform = c('log1p_exp(param)', NA, NA), stringsAsFactors = FALSE)
+  mats <- list(TDPREDEFFECT = matrix(c('jump', 'PARS[1,1] * tdpreds[rowi, 1]'), 1, 2))
+  e <- list(pop_TDPREDEFFECT = array(c(2.9, 0), c(1, 1, 2)), pop_PARS = array(0.6, c(1, 1, 1)))
+  context <- data.frame(matrix = 'TDPREDEFFECT', row = 1, col = 2)
+  out <- ctsem:::.ctLatexFillEstimates(mats, e, pars, context,
+    c(jumpsd = -0.206, jump = 2.9), 'eta', c('shock_1', 'size'), 3)
+  expect_equal(out$TDPREDEFFECT[1, 1], '2.9')
+  expect_equal(out$TDPREDEFFECT[1, 2], '0.6 \\cdot \\text{shock\\_1}')
+  # With no PARS matrix reported the label's raw estimate stands, as before.
+  raw <- ctsem:::.ctLatexFillEstimates(mats, e['pop_TDPREDEFFECT'], pars, context,
+    c(jumpsd = -0.206, jump = 2.9), 'eta', c('shock_1', 'size'), 3)
+  expect_equal(raw$TDPREDEFFECT[1, 2], '-0.206 \\cdot \\text{shock\\_1}')
 })
 
 test_that('a longer parameter name is substituted before a shorter prefix of it', {

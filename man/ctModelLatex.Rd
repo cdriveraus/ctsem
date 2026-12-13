@@ -72,6 +72,13 @@ character string of latex code. Side effects include saving a .tex, .pdf, and di
 \description{
 Generate and optionally compile latex equation of subject level ctsem model.
 }
+\details{
+Values of \code{TDrandom} (see \code{\link{ctModel}}) are shown in
+the cells that read them and, where they have an effect on the processes,
+beside the time dependent predictors. A separate block gives the
+distribution of each value and what the variables it names are when it
+is 1.
+}
 \examples{
 ctmodel <- ctModel(type='ct', 
 n.latent=2, n.manifest=1, 
