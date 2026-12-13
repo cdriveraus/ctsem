@@ -436,7 +436,8 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
     wiener_hidden=Bool[], mixture_item=Int[], mixture_body=Int[],
     mixture_value=Float64[], mixture_proportion=Int[], mixture_cell=Int[],
-    mixture_replace=Int[], mixture_source=Int[], drawn_kind=Int[], drawn_slot=Int[])
+    mixture_replace=Int[], mixture_source=Int[], drawn_kind=Int[], drawn_slot=Int[],
+    drawn_mark::Integer=0)
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -588,7 +589,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
             "response time item with a range of its nondecision time or start " *
             "needs WIENER's five columns; rebuild the model with ctModel()"))
     end
-    sp.measurement.drawn = _ctsem_drawn(sp, drawn_kind, drawn_slot)
+    sp.measurement.drawn = _ctsem_drawn(sp, drawn_kind, drawn_slot, drawn_mark)
     sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
         mixture_value, mixture_proportion, mixture_cell, mixture_replace, mixture_source)
     return sp
@@ -596,10 +597,11 @@ end
 
 """
 The values drawn at each row (`CTSEMDrawn`) from the columns R sends: each
-value's kind and its place among a row's TD predictors. A binary value's
-proportion is its row of TDRANDOM.
+value's kind and its place among a row's TD predictors, and `mark`, the TD
+predictor that is not zero at the rows the values are drawn at (0 for none). A
+binary value's proportion is its row of TDRANDOM.
 """
-function _ctsem_drawn(sp, kind, slot)
+function _ctsem_drawn(sp, kind, slot, mark::Integer=0)
     isempty(kind) && return CTSEMDrawn()
     nv = length(kind)
     length(slot) == nv || throw(ArgumentError(
@@ -615,7 +617,9 @@ function _ctsem_drawn(sp, kind, slot)
         1 <= Int(slot[v]) <= ntd || throw(ArgumentError("drawn value $v is TD " *
             "predictor $(slot[v]) of $ntd"))
     end
-    return CTSEMDrawn(Int.(collect(kind)), Int.(collect(slot)))
+    (0 <= mark <= ntd && !(Int(mark) in Int.(slot))) || throw(ArgumentError(
+        "the drawn values' mark is TD predictor $mark of $ntd"))
+    return CTSEMDrawn(Int.(collect(kind)), Int.(collect(slot)), Int(mark))
 end
 
 """

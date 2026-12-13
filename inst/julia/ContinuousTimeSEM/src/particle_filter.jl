@@ -319,7 +319,7 @@ function _ctsem_particle_subject!(sub, sp, x::Vector{Float64}, N::Int, nsubsteps
             ts[1], zero(T), subject)
         # The drawn values that act on the states, drawn for this particle
         # (drawn_update.jl).
-        shifted = ws.drawn.shifts && _drawn_occasion(data, 1)
+        shifted = ws.drawn.shifts && _drawn_here(ws.drawn, view(tdpreds, :, 1))
         shifted && _drawn_particle!(ws, pars, all_params, sp, rng,
             view(tdpreds, :, 1), tipreds, ts[1], zero(T), subject, 1)
         logw[p] = _ctsem_state_row_eval!(ws, pars, all_params, sp, data, 1,
@@ -346,7 +346,7 @@ function _ctsem_particle_subject!(sub, sp, x::Vector{Float64}, N::Int, nsubsteps
             end
             _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t),
                 tipreds, ts[t], dt, subject, t)
-            shifted = ws.drawn.shifts && _drawn_occasion(data, t)
+            shifted = ws.drawn.shifts && _drawn_here(ws.drawn, view(tdpreds, :, t))
             shifted && _drawn_particle!(ws, pars, all_params, sp, rng,
                 view(tdpreds, :, t), tipreds, ts[t], dt, subject, t)
             logw[p] = _ctsem_state_row_eval!(ws, pars, all_params, sp, data, t,

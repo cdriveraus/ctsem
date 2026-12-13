@@ -44,6 +44,13 @@
     dimnames(mat) <- list(axes[[1L]],
       if (identical(axes[[2L]], "")) rep("", ncol(mat)) else axes[[2L]])
   }
+  # The mark of the rows values are drawn at (R/ctTDrandom.R) has no effect
+  # to show.
+  if (identical(name, "TDPREDEFFECT") && .ctTDrandomMark(model) > 0L &&
+      !is.null(colnames(mat))) {
+    mat <- mat[, !colnames(mat) %in% .ctTDrandomMarkName, drop = FALSE]
+    if (!ncol(mat)) return(invisible(NULL))
+  }
   cat("\n", name, "\n", sep = "")
   print(mat, quote = FALSE, right = TRUE)
   invisible(NULL)

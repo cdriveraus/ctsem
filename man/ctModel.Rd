@@ -278,8 +278,8 @@ expression of that cell and the drift diagonal. Not available with
 \item{TDrandom}{A list of values that are drawn at each occasion and not
 observed, such as a lapse on a trial or an outlying measurement. Each value
 is a list with a \code{name}, and a single value can be given without the
-outer list. A value is drawn independently at every row of the data that
-has an observation.
+outer list. A value is drawn independently at every row of the data. Rows
+that a function such as \code{ctKalman()} adds between them draw nothing.
 Its \code{distribution} is \code{'binary'}, the default, which is 1 with
 probability \code{proportion} and 0 otherwise, or \code{'normal'}, which is
 standard normal. \code{proportion} takes a parameter name, a value or an
@@ -308,8 +308,8 @@ effect can read another value, so
 \code{list(name = 'size', distribution = 'normal', TDPREDEFFECT = c(eta1 = 'jumpsd * shock'))}
 beside a binary value \code{shock} with effect \code{'jump'} gives jumps
 that are normal with mean \code{jump} and standard deviation
-\code{jumpsd}. The rows with an observation set how often a jump can
-happen.
+\code{jumpsd}. A row of the data where every variable is missing is still
+a row at which the processes can jump.
 }
 What the variables in \code{manifest} are when the value is 1 is one of the
 following.

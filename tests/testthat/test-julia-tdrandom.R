@@ -48,13 +48,33 @@ test_that("TDrandom is checked and stored as cells of TDRANDOM and MIXTURE", {
   expect_identical(spec$source, 1:3)
   # A value is a time dependent predictor after those in the data, with no
   # effect on the processes.
-  expect_identical(m$TDpredNames, c("stress", "zero", "careless", "shifted", "u"))
+  # After them the mark of the rows they are drawn at, 1 at each row of data.
+  expect_identical(m$TDpredNames, c("stress", "zero", "careless", "shifted", "u",
+    "TDrandomRow"))
   expect_identical(ctsem:::.ctTDobservedNames(m), "stress")
-  expect_identical(ctsem:::.ctTDrandomSpec(m), list(kind = c(1L, 1L, 1L, 2L), slot = 2:5))
+  expect_identical(ctsem:::.ctTDrandomSpec(m), list(kind = c(1L, 1L, 1L, 2L), slot = 2:5,
+    mark = 6L))
+  filled <- ctsem:::.ctTDrandomData(m, data.frame(id = 1, time = 1:2, drinks = 0:1))
+  expect_identical(filled$TDrandomRow, c(1, 1))
+  expect_identical(filled$zero, c(0, 0))
+  # A frame that has the mark keeps it: zero at a row a function added.
+  filled$TDrandomRow[2] <- 0
+  expect_identical(ctsem:::.ctTDrandomData(m, filled)$TDrandomRow, c(1, 0))
+  # A time grid's rows have zero there, as in every time dependent predictor.
+  own <- ctsem:::.ctTDrandomData(m, data.frame(id = 1, time = c(0, 1, 2), drinks = 0:2,
+    item3 = 1, stress = 0.5))
+  grid <- ctsem:::.ctBackendFillTime(own, seq(0, 2, by = 0.5), "id", "time",
+    m$manifestNames, m$TDpredNames)
+  grid <- grid[order(grid$time), ]
+  expect_identical(grid$TDrandomRow, c(1, 0, 1, 0, 1))
+  expect_identical(grid$stress, c(0.5, 0, 0.5, 0, 0.5))
+  expect_error(ctModel(type = "ct", manifestNames = "TDrandomRow", latentNames = "eta",
+    LAMBDA = matrix(1), TDrandom = list(name = "zero")), "marks the rows")
   effect <- m$pars[m$pars$matrix %in% "TDPREDEFFECT", ]
   expect_true(all(is.na(effect$param[effect$col > 1]) & effect$value[effect$col > 1] == 0))
   expect_output(print(m), "drawn at each occasion: zero \\(binary, proportion pz; drinks: point at 0\\)")
   expect_output(print(m), "1 time dependent predictor: stress")
+  expect_false(any(grepl("TDrandomRow", utils::capture.output(print(m)))))
   # Its data column is zero, and a column of the data with its name is not.
   filled <- ctsem:::.ctTDrandomData(m, data.frame(id = 1, time = 1:2, stress = 0))
   expect_identical(filled$careless, c(0, 0))
@@ -437,12 +457,15 @@ test_that("generating draws one value for the items it names, and returns it", {
   }
 })
 
-test_that("a value acts on the processes through its TDPREDEFFECT, at the rows observed", {
+test_that("a value acts on the processes through its TDPREDEFFECT, at each row of the data", {
   skip_on_cran()
   skip_without_julia()
   # The scalar filter, each run's prior moved by its shift and widened by its
-  # added variance, at the rows with an observation.
-  kalman <- function(y, dt, a, q, m0, p0sd, mu, sd, w, shift, addvar) {
+  # added variance, at the rows the values are drawn at: every row of the
+  # data, also one with nothing observed, where the state is the runs'
+  # mixture with no update.
+  kalman <- function(y, dt, a, q, m0, p0sd, mu, sd, w, shift, addvar,
+    drawn = rep(TRUE, length(y))) {
     qinf <- q^2 / (-2 * a)
     m <- m0
     P <- p0sd^2
@@ -453,10 +476,14 @@ test_that("a value acts on the processes through its TDPREDEFFECT, at the rows o
         m <- A * m
         P <- A^2 * P + qinf * (1 - A^2)
       }
-      # A row with nothing observed is no occasion: no value is drawn.
-      if (is.na(y[t])) next
+      if (!drawn[t]) next
       mq <- m + shift
       Pq <- P + addvar
+      if (is.na(y[t])) {
+        m <- sum(w * mq)
+        P <- sum(w * (Pq + (mq - m)^2))
+        next
+      }
       lw <- log(w) - 0.5 * (log(2 * pi) + log(Pq + sd^2) + (y[t] - mu - mq)^2 / (Pq + sd^2))
       top <- max(lw)
       ll <- ll + top + log(sum(exp(lw - top)))
@@ -482,17 +509,18 @@ test_that("a value acts on the processes through its TDPREDEFFECT, at the rows o
     DIFFUSION = matrix(fixed[["q"]]), T0MEANS = matrix(fixed[["t0m"]]),
     T0VAR = matrix(fixed[["t0sd"]]), MANIFESTMEANS = matrix("mu|param"),
     MANIFESTVAR = matrix(0.3), ...))
-  reference <- function(mu, w, shift, addvar) sum(vapply(unique(d$id), function(s) {
-    one <- d[d$id == s, ]
-    kalman(one$y, c(0, diff(one$time)), fixed[["a"]], fixed[["q"]], fixed[["t0m"]],
-      fixed[["t0sd"]], mu, 0.3, w, shift, addvar)
-  }, numeric(1)))
+  reference <- function(mu, w, shift, addvar, dat = d) sum(vapply(unique(dat$id),
+    function(s) {
+      one <- dat[dat$id == s, ]
+      kalman(one$y, c(0, diff(one$time)), fixed[["a"]], fixed[["q"]], fixed[["t0m"]],
+        fixed[["t0sd"]], mu, 0.3, w, shift, addvar)
+    }, numeric(1)))
   mu <- 0.37
   expect_equal(.drawn_value(.drawn_prep(jump(), d), mu), reference(mu, 1, 0, 0),
     tolerance = 1e-8)
   # The effect is a cell of the value's column of TDPREDEFFECT.
   m <- jump(TDrandom = list(name = "shock", proportion = 0.1, TDPREDEFFECT = c(eta = 1.5)))
-  effect <- m$pars[m$pars$matrix %in% "TDPREDEFFECT", ]
+  effect <- m$pars[m$pars$matrix %in% "TDPREDEFFECT" & m$pars$col == 1, ]
   expect_identical(effect$value, 1.5)
   # A binary value: the process jumps by 1.5 at a tenth of the rows.
   expect_equal(.drawn_value(.drawn_prep(m, d), mu),
@@ -509,14 +537,21 @@ test_that("a value acts on the processes through its TDPREDEFFECT, at the rows o
     TDPREDEFFECT = c(eta = 0.5)))
   expect_equal(.drawn_value(.drawn_prep(noise, d), mu), reference(mu, 1, 0, 0.25),
     tolerance = 1e-8)
-  # A row with nothing observed is no occasion, so rows added between the
-  # observations, as a prediction's time grid adds them, change nothing.
+  # Rows a function adds between the data's, as a prediction's time grid
+  # does, have every time dependent predictor zero, the mark of the data's
+  # rows among them: no value is drawn there and nothing changes.
   extra <- data.frame(id = rep(unique(d$id), each = 3), time = rep(c(0.11, 5.3, 9.7), 3),
     y = NA_real_)
-  dense <- rbind(d, extra)
+  dense <- rbind(cbind(d, TDrandomRow = 1), cbind(extra, TDrandomRow = 0))
   dense <- dense[order(dense$id, dense$time), ]
   expect_equal(.drawn_value(.drawn_prep(sized, dense), mu),
     .drawn_value(.drawn_prep(sized, d), mu), tolerance = 1e-9)
+  # The same rows as rows of the data are rows the process can jump at.
+  dense$TDrandomRow <- NULL
+  expect_equal(.drawn_value(.drawn_prep(sized, dense), mu),
+    reference(mu, c(0.9, 0.1), c(0, 1.5), c(0, 0.49), dense), tolerance = 1e-8)
+  expect_gt(abs(.drawn_value(.drawn_prep(sized, dense), mu) -
+    .drawn_value(.drawn_prep(sized, d), mu)), 1e-3)
   free <- suppressMessages(ctModel(type = "ct", manifestNames = "y", latentNames = "eta",
     LAMBDA = matrix(1), DRIFT = matrix("a"), DIFFUSION = matrix("q"),
     T0MEANS = matrix("t0m"), T0VAR = matrix("t0sd"), MANIFESTMEANS = matrix("mu"),
@@ -535,4 +570,60 @@ test_that("a value acts on the processes through its TDPREDEFFECT, at the rows o
     TDPREDEFFECT = c(eta = "0.5 * eta"))), fit = FALSE)), "reads a latent state")
   expect_error(jump(TDrandom = list(name = "shock", TDPREDEFFECT = c(other = 1))),
     "named by process")
+})
+
+test_that("rows a function adds change no state and predict the observation as the data's rows do", {
+  skip_on_cran()
+  skip_without_julia()
+  kal <- function(p, x) {
+    k <- ctsem:::.ctBackendKalmanRaw(p, x)
+    list(yvar = k$ycov[1, , 1, 1], eta = k$eta[1, , 1], etavar = k$etacov[1, , 1, 1],
+      upd = k$eta[2, , 1], updvar = k$etacov[2, , 1, 1])
+  }
+  # Five rows of data, the one at time 2 with nothing observed, and three
+  # rows as a time grid adds them: every time dependent predictor zero, the
+  # mark of the data's rows among them.
+  rows <- data.frame(id = 1, time = c(0, 0.5, 1, 1.5, 2, 3, 3.5, 4),
+    y = c(0.4, NA, 0.1, NA, NA, 0.7, NA, 0.3), TDrandomRow = c(1, 0, 1, 0, 1, 1, 0, 1))
+  at <- rows$TDrandomRow == 1
+  own <- rows[at, c("id", "time", "y")]
+  base <- function(...) suppressMessages(ctModel(type = "ct", manifestNames = "y",
+    latentNames = "eta", LAMBDA = matrix(1), DRIFT = matrix(-0.5), DIFFUSION = matrix(0.6),
+    T0MEANS = matrix(0.2), T0VAR = matrix(0.8), MANIFESTMEANS = matrix("mu|param"), ...))
+  # An error sd of 0.3, and of 1.8 at 15% of rows.
+  m <- base(MANIFESTVAR = matrix("0.3 + 1.5 * outlier"),
+    TDrandom = list(name = "outlier", proportion = 0.15))
+  # To the filter's own rounding over an interval taken in two steps, which
+  # is about 1e-10 of a state with or without values.
+  full <- kal(.drawn_prep(m, rows), 0.3)
+  data <- kal(.drawn_prep(m, own), 0.3)
+  expect_equal(full$eta[at], data$eta, tolerance = 1e-8)
+  expect_equal(full$upd[at], data$upd, tolerance = 1e-8)
+  expect_equal(full$updvar[at], data$updvar, tolerance = 1e-8)
+  # The predicted observation has the mixture's variance at every row: the
+  # data's with an observation, the data's without, and the added ones.
+  expect_equal(full$yvar, full$etavar + 0.85 * 0.3^2 + 0.15 * 1.8^2, tolerance = 1e-10)
+  # With nothing observed the state after the row is the state predicted.
+  expect_equal(full$upd[is.na(rows$y)], full$eta[is.na(rows$y)], tolerance = 1e-14)
+  # A jump of 1.5 at 20% of rows.
+  j <- base(MANIFESTVAR = matrix(0.3), TDrandom = list(name = "shock", proportion = 0.2,
+    TDPREDEFFECT = c(eta = 1.5)))
+  full <- kal(.drawn_prep(j, rows), 0.3)
+  data <- kal(.drawn_prep(j, own), 0.3)
+  expect_equal(full$eta[at], data$eta, tolerance = 1e-8)
+  expect_equal(full$upd[at], data$upd, tolerance = 1e-8)
+  expect_equal(full$updvar[at], data$updvar, tolerance = 1e-8)
+  # An added row is the plain prediction from the row before it: no jump.
+  A <- exp(-0.5 * 0.5)
+  added <- which(!at)
+  expect_equal(full$eta[added], A * full$upd[added - 1], tolerance = 1e-10)
+  expect_equal(full$etavar[added], A^2 * full$updvar[added - 1] + 0.36 * (1 - A^2),
+    tolerance = 1e-10)
+  # The data's row with nothing observed is one the process can jump at: its
+  # state is the plain prediction moved by the mean jump and widened by the
+  # jump's variance.
+  missing <- which(at & is.na(rows$y))
+  expect_equal(full$eta[missing], A * full$upd[missing - 1] + 0.2 * 1.5, tolerance = 1e-10)
+  expect_equal(full$etavar[missing], A^2 * full$updvar[missing - 1] + 0.36 * (1 - A^2) +
+    0.2 * 0.8 * 1.5^2, tolerance = 1e-10)
 })
