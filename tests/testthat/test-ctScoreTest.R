@@ -543,6 +543,13 @@ test_that("results are reproducible and leave the caller's random numbers alone"
   b <- suppressMessages(ctScoreTest(x$fit, covariates = unique(x$data[, c('id', 'w')]),
     tests = 'covariates', cores = 1, verbose = FALSE, nboot = 199))
   expect_identical(a$covariates$w$joint$p, b$covariates$w$joint$p)
+  # A test's p-value does not depend on the other tests the call makes: here
+  # bootstrapped heterogeneity tests and another covariate run before it.
+  d <- suppressMessages(ctScoreTest(x$fit, covariates = unique(x$data[, c('id', 'z', 'w')]),
+    tests = c('heterogeneity', 'covariates'), variance = 'robust', cores = 1,
+    verbose = FALSE, nboot = 199))
+  expect_identical(d$covariates$w$joint$p, a$covariates$w$joint$p)
+  expect_identical(d$covariates$w$parameters$p, a$covariates$w$parameters$p)
 })
 
 test_that("a predictor the model has is tested on the parameters it does not act on", {

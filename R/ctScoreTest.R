@@ -287,8 +287,9 @@
 #'   subjects of their projected contributions, and their p-values from a
 #'   bootstrap over subjects of the studentised statistic (\code{nboot}
 #'   resamples). This keeps those tests valid when the model is wrong in
-#'   other ways. Draws and resamples come from a fixed random stream, so a
-#'   call is reproducible and leaves the session's random numbers alone. A
+#'   other ways. Each test's draws and resamples come from a fixed random
+#'   stream of its own, so its p-value is the same whichever other tests a
+#'   call makes, and the session's random numbers are left alone. A
 #'   heterogeneity test is significant whenever the information about its
 #'   parameter departs from what the model expects (Chesher, 1984), so on a
 #'   model that is wrong in other ways it can be significant without any
@@ -510,8 +511,9 @@ ctScoreTest <- function(fit, covariates = NULL,
   # was used until 2026-12: in simulation it rejected correct models 11-18 per
   # cent at .05 with 8 to 30 subjects, and on a 17-person DDM it could not
   # make most heterogeneity tests (review/SCORETESTS-small-n-2026-12-10.md).
-  # The bootstrap draws from its own stream, so a call gives the same answer
-  # every time and leaves the caller's random numbers where they were.
+  # The tests draw from streams of their own (.ctScoreStream()), so a call
+  # gives the same answer every time and leaves the caller's random numbers
+  # where they were.
   restore <- .ctStreamKeep(20261009L)
   on.exit(restore(), add = TRUE)
 
@@ -532,7 +534,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   # as a warning, and the others stand: the pilot's state-dependence refusal
   # once discarded a heterogeneity family that had taken twenty minutes.
   attempt <- function(label, expr) {
-    ok <- tryCatch({ force(expr); TRUE }, error = function(e) {
+    ok <- tryCatch({ .ctScoreStream(label); force(expr); TRUE }, error = function(e) {
       out$info$errors[[label]] <<- conditionMessage(e)
       warning(label, ": ", conditionMessage(e), call. = FALSE)
       FALSE
@@ -638,8 +640,10 @@ ctScoreTest <- function(fit, covariates = NULL,
       # dimension 10 per cent of the time where the per-parameter test of
       # variation outside the shared dimensions found it 58 (simulation, rank
       # 1 fitted to two independent effects). Its blocks are tested below.
-      if (length(het) > 1L && !reduced) out$dimension <- .ctScoreDimension(pieces, ptab,
-        het, hetvariance, nboot)
+      if (length(het) > 1L && !reduced) {
+        .ctScoreStream('dimension')
+        out$dimension <- .ctScoreDimension(pieces, ptab, het, hetvariance, nboot)
+      }
     })
     if (length(plan)) attempt('heterogeneity, blocks', {
       out$blocks <- if (onext) .ctScoreBlocks(.ctScoreStatedPieces(bext, pieces, within,
@@ -649,15 +653,18 @@ ctScoreTest <- function(fit, covariates = NULL,
     })
     if (length(cov)) attempt('covariates', {
       items <- .ctScoreItems(pieces, ptab, cov)
-      if (length(bases)) out$covariates <- Map(function(G, name)
+      if (length(bases)) out$covariates <- Map(function(G, name) {
+        .ctScoreStream('covariates', name)
         if (is.list(G) && !is.null(G$threshold))
-        .ctScoreThreshold(pieces, items, G$threshold, name, variance, nboot) else
-        .ctScoreCovariate(pieces, items, G, variance, nboot), bases, names(bases))
+          .ctScoreThreshold(pieces, items, G$threshold, name, variance, nboot) else
+          .ctScoreCovariate(pieces, items, G, variance, nboot)
+      }, bases, names(bases))
       itemnames <- vapply(items, `[[`, '', 'name')
       for (name in names(own)) {
         G <- tryCatch(.ctScoreBasis(own[[name]]$values, 'linear', df, name),
           error = function(e) NULL)
         if (is.null(G)) next
+        .ctScoreStream('covariates', name)
         res <- .ctScoreCovariate(pieces, items[match(ptab$name[own[[name]]$targets],
           itemnames)], G, variance, nboot)
         res$joint$inmodel <- TRUE
@@ -1050,6 +1057,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   n <- nrow(S)
   Iinv <- .ctScorePinv(-pieces$Hsum)$inv
   rows <- lapply(items, function(it) {
+    .ctScoreStream('heterogeneity', it$name)
     R <- it$R
     Hr <- lapply(R, function(r) .ctScoreHrow(pieces, r))
     # D = dT/dtheta. Variance: d(s_ij^2/2) = s_ij H_i[j, ] and
@@ -1582,6 +1590,17 @@ ctScoreTest <- function(fit, covariates = NULL,
   (1 + sum(draws >= observed, na.rm = TRUE)) / (1 + sum(is.finite(draws)))
 }
 
+# A test's draws come from a stream of its own, set from its family and name,
+# so its p-value is the same whichever other tests a call makes and in
+# whatever order. With one stream for the call, a covariate's bootstrap
+# depended on how many draws the tests before it took, and so on the `tests`
+# asked for. ctScoreTest() puts the caller's stream back.
+.ctScoreStream <- function(...) {
+  h <- 20261009
+  for (k in utf8ToInt(paste(c(...), collapse = '\r'))) h <- (h * 31 + k) %% 2147483647
+  set.seed(h)
+}
+
 # Covariate values per subject, in the fit's subject order, as a named list.
 .ctScoreCovariateValues <- function(fit, covariates, own = FALSE) {
   covariates <- as.data.frame(covariates, stringsAsFactors = FALSE)
@@ -1910,6 +1929,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     err$eta[, j]), paste0('state ', latent[seq_len(nl)])))
   rows <- list(); joint <- list()
   for (o in names(keys)) {
+    .ctScoreStream('instability', o)
     # Ties broken at random: the data's own order within a tie is the
     # subjects', which a statistic over the ordering would read as structure.
     idx <- order(keys[[o]], stats::runif(length(keys[[o]])))
@@ -2631,6 +2651,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   out <- list(statedependence = NULL, volatility = NULL, fixed = NULL, level = NULL)
   latent <- base$latentNames
   if (!is.null(state$terms)) {
+    .ctScoreStream('statedependence')
     idx <- seq_len(nrow(state$terms))
     terms <- state$terms
     table <- data.frame(term = terms$term, equation = terms$equation,
@@ -2652,6 +2673,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       joint = joint)
   }
   if (!is.null(vol$terms)) {
+    .ctScoreStream('volatility')
     idx <- length(state$terms$name) + seq_len(nrow(vol$terms))
     terms <- vol$terms
     table <- data.frame(term = paste0('sd(', terms$equation, ') x exp(v * ', terms$by, ')'),
@@ -2667,6 +2689,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       joint = joint)
   }
   if (!is.null(fixed$terms)) {
+    .ctScoreStream('fixed')
     idx <- length(state$terms$name) + length(vol$terms$name) + seq_len(nrow(fixed$terms))
     terms <- fixed$terms
     table <- data.frame(cell = terms$cell, matrix = terms$matrix, row = terms$row,
@@ -2680,6 +2703,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   }
   if (!is.null(fixed$untested)) out$fixed$untested <- fixed$untested
   if (!is.null(lev$terms)) {
+    .ctScoreStream('level')
     idx <- length(state$terms$name) + length(vol$terms$name) + length(fixed$terms$name) +
       seq_len(nrow(lev$terms))
     terms <- lev$terms

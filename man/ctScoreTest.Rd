@@ -354,8 +354,9 @@ relaxations that matter before interpreting their sizes.
   subjects of their projected contributions, and their p-values from a
   bootstrap over subjects of the studentised statistic (\code{nboot}
   resamples). This keeps those tests valid when the model is wrong in
-  other ways. Draws and resamples come from a fixed random stream, so a
-  call is reproducible and leaves the session's random numbers alone. A
+  other ways. Each test's draws and resamples come from a fixed random
+  stream of its own, so its p-value is the same whichever other tests a
+  call makes, and the session's random numbers are left alone. A
   heterogeneity test is significant whenever the information about its
   parameter departs from what the model expects (Chesher, 1984), so on a
   model that is wrong in other ways it can be significant without any
