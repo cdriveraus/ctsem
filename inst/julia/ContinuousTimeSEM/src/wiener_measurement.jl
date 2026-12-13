@@ -120,23 +120,33 @@ second part 0 * Inf, NaN, wherever a decision time was under about 8 ms.
 
 `log S` from the small-time series, `S = sum_k (ws + 2k) exp(-(2k^2 + 2k ws) / u)`,
 `k = -K..K`, and its partials in `u` and `ws`. Every exponent is at most zero.
+
+The exponentials come from three. On either side of `k = 0` the exponent of
+term `k + 1` is that of term `k` less `(4|k| + 2 +- 2ws) / u`, so each term's
+exponential is the last one's times a ratio, and each ratio is the last one's
+times `exp(-4 / u)`. The terms fall with `|k|`, so a term that underflows
+leaves the rest of its side at zero, which they are to working precision.
 """
 @inline function _wiener_logS_small(u, ws)
-    S = zero(u * ws)
+    S = zero(u * ws) + ws
     Su = zero(S)
-    Sw = zero(S)
-    for k in -_WIENER_KSMALL:_WIENER_KSMALL
-        if k == 0
-            S += ws
-            Sw += one(S)
-            continue
+    Sw = one(S)
+    iu = inv(u)
+    C = exp(-4 * iu)
+    for side in (1, -1)
+        # Term `side`'s exponential, and the ratio from it to the next.
+        e = exp(-(2 + 2 * side * ws) * iu)
+        ratio = e * C
+        for m in 1:_WIENER_KSMALL
+            k = side * m
+            c = 2 * k * k + 2 * k * ws
+            term = (ws + 2 * k) * e
+            S += term
+            Su += term * c * iu * iu
+            Sw += e - term * (2 * k) * iu
+            e *= ratio
+            ratio *= C
         end
-        c = 2 * k * k + 2 * k * ws
-        e = exp(-c / u)
-        term = (ws + 2 * k) * e
-        S += term
-        Su += term * c / (u * u)
-        Sw += e - term * (2 * k) / u
     end
     lS, ok = _wiener_logpos(S, 1e-12)
     ok || return (lS, zero(lS), zero(lS))
@@ -149,19 +159,32 @@ end
 `log S` from the large-time series, `log g + log(2 pi u^3) / 2 + ws^2 / 2u` with
 `g = pi sum_k k exp(-k^2 pi^2 u / 2) sin(k pi ws)`, `k = 1..K`, and its partials
 in `u` and `ws`.
+
+The terms come from one exponential and one sine and cosine: with
+`q = exp(-pi^2 u / 2)`, term `k`'s exponential (`k^2 pi^2 u / 2` less the
+`pi^2 u / 2` taken out) is `q^(k^2 - 1)`, the last one's times `q^(2k - 1)`, and
+`sin(k pi ws)` and `cos(k pi ws)` are the last ones turned by `pi ws`. The turn
+adds no cancellation where `ws` is near 0 or 1 and the sines are small.
 """
 @inline function _wiener_logS_large(u, ws)
     L = zero(u * ws)
     Lu = zero(L)
     Lw = zero(L)
+    q = exp(-pi * pi / 2 * u)
+    q2 = q * q
+    e = one(L)
+    step = q2 * q
+    s1, c1 = sincos(pi * ws)
+    s = s1
+    c = c1
     for k in 1:_WIENER_KLARGE
         r = (k * k - 1) * pi * pi / 2
-        e = exp(-r * u)
-        s = sin(k * pi * ws)
-        c = cos(k * pi * ws)
         L += k * e * s
         Lu -= k * e * s * r
         Lw += k * e * c * k * pi
+        e *= step
+        step *= q2
+        s, c = s * c1 + c * s1, c * c1 - s * s1
     end
     lL, ok = _wiener_logpos(L, 1e-300)
     value = _WIENER_LARGE_C + 1.5 * log(u) + ws * ws / (2 * u) - pi * pi / 2 * u + lL
