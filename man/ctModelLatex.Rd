@@ -76,8 +76,8 @@ Generate and optionally compile latex equation of subject level ctsem model.
 Values of \code{TDrandom} (see \code{\link{ctModel}}) are shown in
 the cells that read them and, where they have an effect on the processes,
 beside the time dependent predictors. A value that names manifest
-variables is in their measurement equation, with a line for what they are
-when it is 1. A separate block gives the distribution of each value.
+variables is in the cells of their measurement equations. A separate block
+gives the distribution of each value.
 }
 \examples{
 ctmodel <- ctModel(type='ct', 
