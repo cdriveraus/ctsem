@@ -414,11 +414,27 @@ test_that("a resumed smooth fit takes its kept Hessian's check as the run that f
   expect_equal(second$estimate$loglik, first$estimate$loglik, tolerance = 1e-3)
 })
 
+test_that("a smooth's test reads the curvature on the directions that have any", {
+  # Three parameters, the second with no curvature and alone on its direction,
+  # as an error sd at zero is.
+  A <- matrix(c(4, 0, 1, 0, 0, 0, 1, 0, 3), 3, 3)
+  out <- ctsem:::.ctTIsmoothCovariance(-A)
+  expect_equal(out$V[c(1, 3), c(1, 3)], solve(A[c(1, 3), c(1, 3)]))
+  expect_equal(out$flat, c(0, 1, 0))
+  # With curvature everywhere it is the inverse.
+  full <- ctsem:::.ctTIsmoothCovariance(-(A + diag(c(0, 2, 0))))
+  expect_equal(full$V, solve(A + diag(c(0, 2, 0))))
+  expect_equal(full$flat, c(0, 0, 0))
+  expect_null(ctsem:::.ctTIsmoothCovariance(matrix(NA_real_, 2, 2)))
+})
+
 test_that("summary() and ctTIpredEffects() report a smooth whole", {
   skip_without_julia()
   fit <- .tismooth_fit()
   s <- suppressMessages(summary(fit))
   expect_equal(rownames(s$smooths), "s(age) on cint")
+  # Also where the fit ends with the error sd at zero, which this model's
+  # likelihood allows within 0.2 of its interior maximum.
   expect_lt(s$smooths$p, 0.01)
   # Most of the person differences in cint are the curve's: a sine of
   # amplitude 0.6 against a random sd of 0.2.
