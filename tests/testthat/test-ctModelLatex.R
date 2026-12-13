@@ -469,35 +469,58 @@ test_that("values drawn at each row are shown where they act, with their distrib
   expect_match(jump, "\\mathrm{N}\\left(0,1\\right)", fixed = TRUE)
   expect_match(jump, "\\mathrm{Bernoulli}\\left(0.2\\right)", fixed = TRUE)
   expect_no_match(jump, "TDrandomRow", fixed = TRUE)
-  # A value that names variables is in their measurement equation: as
-  # written where the values are 0, and a line for what the variables are
-  # where a value is 1. Variables that are the same thing share a line.
+  # A value that names variables is in their cells of the measurement
+  # equations, as a value a cell reads is in its cell: with z the value,
+  # (1 - z) times the cell as specified plus z times what the value makes it.
   named <- tex(base(manifestNames = c("i1", "i2", "drinks", "rating"),
     manifesttype = c(2, 2, 3, 4), ncategories = c(5, 5, NA, NA),
     censormin = c(NA, NA, NA, 1), censormax = c(NA, NA, NA, 7),
-    LAMBDA = matrix(c(1, "l2", "l3", "l4"), 4, 1), TDrandom = list(
+    LAMBDA = matrix(c(1, "l2", "l3", "l4"), 4, 1),
+    MANIFESTMEANS = matrix(c("m1", "m2", "m3", "m4"), 4, 1), TDrandom = list(
       list(name = "careless", manifest = c("i1", "i2", "rating"), density = "uniform"),
       list(name = "zero", manifest = "drinks", proportion = "pzero", density = "point",
         at = 0),
       list(name = "tired", manifest = "i1", shift = "dshift"))))
-  expect_match(named, paste0("\\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t) \\quad ",
-    "\\textrm{where } \\text{careless}(t) = \\text{zero}(t) = \\text{tired}(t) = 0"),
+  # An ordinal item's uniform density, in its cumulative probability.
+  expect_match(named, paste0("\\Pr\\left(Y_{2}(t)\\leq k\\right)=\\left(1-\\text{careless}\\right)",
+    "\\operatorname{logit}^{-1}\\left(\\tau_{2,k}-\\nu_{2}(t)\\right)+\\text{careless}\\,",
+    "\\tfrac{k}{5}"), fixed = TRUE)
+  # A count's structural zero, in its rate.
+  expect_match(named, "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{3}(t)\\right)",
     fixed = TRUE)
-  expect_match(named, paste0("& \\text{i1}(t),\\ \\text{i2}(t) \\sim ",
-    "\\mathrm{Uniform}\\left\\{1,\\dots,5\\right\\} \\quad \\textrm{where } ",
-    "\\text{careless}(t) = 1"), fixed = TRUE)
-  expect_match(named, paste0("& \\text{rating}(t) \\sim \\mathrm{Uniform}\\left(1,7\\right) ",
-    "\\quad \\textrm{where } \\text{careless}(t) = 1"), fixed = TRUE)
-  expect_match(named, "& \\text{drinks}(t) = 0 \\quad \\textrm{where } \\text{zero}(t) = 1",
+  # A censored variable's uniform density: a uniform draw in place of its
+  # mean, and no error with it.
+  expect_match(named, "\\left(1-\\text{careless}\\right)\\nu_{4}(t)+\\text{careless}\\,u_{4}(t)",
     fixed = TRUE)
-  expect_match(named, paste0("& \\text{i1}(t) \\textrm{ as above, with } \\nu_{1}(t) + ",
-    "\\text{dshift} \\quad \\textrm{where } \\text{tired}(t) = 1"), fixed = TRUE)
-  # i1 is named by two values.
-  expect_match(named, "the one listed first applies", fixed = TRUE)
+  expect_match(named, "& u_{4}(t) \\sim \\mathrm{Uniform}\\left(1,7\\right)", fixed = TRUE)
+  expect_match(named, "\\left(1-\\text{careless}\\right)\\left[", fixed = TRUE)
+  # A shift, in the intercept.
+  expect_match(named, "\\text{m1 + dshift * tired}", fixed = TRUE)
+  expect_no_match(named, "textrm{where }", fixed = TRUE)
+  # Where two values name a variable the one listed first applies, so it is
+  # the outermost; a fixed value other than a count's zero leaves no error.
+  both <- tex(base(manifestNames = "drinks", manifesttype = 3, LAMBDA = matrix(1),
+    TDrandom = list(
+      list(name = "none", manifest = "drinks", density = "point", at = 0),
+      list(name = "three", manifest = "drinks", density = "point", at = 3))))
+  expect_match(both, paste0("\\left(1-\\text{none}\\right)\\left[\\left(1-\\text{three}\\right)",
+    "\\exp\\left(\\nu_{1}(t)\\right)+\\text{three}\\,3\\right]"), fixed = TRUE)
+  expect_match(both, "\\left(1-\\text{three}\\right)\\left(\\hat{Y}_{1}(t)+", fixed = TRUE)
+  # A replaced error sd, in its cell of the error; a cell these equations do
+  # not hold, in a line of its own.
+  replaced <- tex(base(manifestNames = c("rating", "drinks"), manifesttype = c(4, 3),
+    censormin = c(1, NA), censormax = c(7, NA), LAMBDA = matrix(c(1, "l2"), 2, 1),
+    MANIFESTVAR = matrix(c("sd", 0, 0, "disp"), 2, 2), TDrandom = list(
+      list(name = "rushed", manifest = "rating", MANIFESTVAR = "sdrushed"),
+      list(name = "binge", manifest = "drinks", MANIFESTVAR = "dispbinge"))))
+  expect_match(replaced, paste0("\\left[\\left(1-\\text{rushed}\\right)\\text{sd}+",
+    "\\text{rushed}\\,\\text{sdrushed}\\right]^2"), fixed = TRUE)
+  expect_match(replaced, paste0("& \\text{drinks}(t)\\textrm{: MANIFESTVAR} = ",
+    "\\text{dispbinge} \\quad \\textrm{where } \\text{binge} = 1"), fixed = TRUE)
   # On one line too.
   expect_match(tex(base(manifestNames = "drinks", manifesttype = 3, LAMBDA = matrix(1),
     TDrandom = list(name = "zero", manifest = "drinks", density = "point", at = 0)),
-    splitMeasurement = FALSE), "& \\text{drinks}(t) = 0 \\quad \\textrm{where } \\text{zero}(t) = 1",
+    splitMeasurement = FALSE), "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{1}(t)\\right)",
     fixed = TRUE)
   # The reduced form counts the predictors that are shown.
   expect_no_match(tex(base(manifestNames = "y", LAMBDA = matrix(1),
