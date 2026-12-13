@@ -593,8 +593,10 @@ end
 Observation `o`'s moments and their Jacobian at its `a`, `b` and the row's
 `e` assembled extras `tau`: the moment function at `_TanCatDual`, an input it
 reads a partial, its moments' tangents along the lanes and its Jacobian's
-contracted from the partials. A row reading more than five inputs (a Wiener
-row with variability) takes them five at a time, each pass seeding its own.
+contracted from the partials. Only the inputs that move along a lane are
+seeded, five a pass, each pass running the moment function once: an input with
+no tangent adds nothing to a contraction, and in a unit's curvature sweep most
+of a Wiener row's extras are the population's and do not move.
 A status code: `_TAN_REFUSED` where the partials are not the rule's own
 (`_binary_moment_partials!`), `_TAN_INVALID` where the observation has no
 support.
@@ -609,42 +611,61 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
     a, b = o.a, o.b
     # The inputs' tangents: `a`'s, `b`'s, the extras read.
     du(j::Int, w::Int) = j == 1 ? a.d[w] : j == 2 ? b.d[w] : @inbounds(tau.d[w, o.lo + j - 3])
-    seed(j::Int, j0::Int) = ForwardDiff.Partials(ntuple(q -> q == j - j0 + 1 ? 1.0 : 0.0, Val(5)))
+    moves(j::Int) = any(w -> !iszero(du(j, w)), 1:W)
+    seed(r::Int) = ForwardDiff.Partials(ntuple(q -> q == r ? 1.0 : 0.0, Val(5)))
     zl = ntuple(_ -> 0.0, Val(W))
     dlogZ, dm, dv = zl, zl, zl
-    for j0 in 1:5:p
-        j1 = min(j0 + 4, p)
+    next = 1
+    pass = 0
+    while true
+        # This pass's inputs, `sel[1:ns]`: the next five that move. The first
+        # pass runs whether or not any does, for the moments themselves.
+        sel = (0, 0, 0, 0, 0)
+        ns = 0
+        while next <= p && ns < 5
+            if moves(next)
+                ns += 1
+                sel = Base.setindex(sel, next, ns)
+            end
+            next += 1
+        end
+        pass += 1
+        ns == 0 && pass > 1 && break
         @inbounds for t in 1:e
             q = t - o.lo + 3
-            taud[t] = 3 <= q <= p && j0 <= q <= j1 ? D(tau.v[t], seed(q, j0)) : D(tau.v[t])
+            r = 3 <= q <= p ? _tan_cat_slot(sel, ns, q) : 0
+            taud[t] = r > 0 ? D(tau.v[t], seed(r)) : D(tau.v[t])
         end
         fill!(Jd, zero(D))
-        ad = j0 <= 1 <= j1 ? D(a.v, seed(1, j0)) : D(a.v)
-        bd = j0 <= 2 <= j1 ? D(b.v, seed(2, j0)) : D(b.v)
+        ra = _tan_cat_slot(sel, ns, 1)
+        rb = _tan_cat_slot(sel, ns, 2)
+        ad = ra > 0 ? D(a.v, seed(ra)) : D(a.v)
+        bd = rb > 0 ? D(b.v, seed(rb)) : D(b.v)
         logZ, m, v, handled = _binary_moment_partials!(Jd, ad, bd, o.y, nodes, weights,
             view(taud, 1:e), o.kind)
         handled || return _TAN_REFUSED
         isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
-        dlogZ = _tan_cat_contract(dlogZ, logZ, du, j0, j1)
-        dm = _tan_cat_contract(dm, m, du, j0, j1)
-        dv = _tan_cat_contract(dv, v, du, j0, j1)
-        if j0 == 1
+        dlogZ = _tan_cat_contract(dlogZ, logZ, du, sel, ns)
+        dm = _tan_cat_contract(dm, m, du, sel, ns)
+        dv = _tan_cat_contract(dv, v, du, sel, ns)
+        if pass == 1
             o.logZ = TanS{W}(ForwardDiff.value(logZ), zl, 0.0)
             o.m = TanS{W}(ForwardDiff.value(m), zl, 0.0)
             o.v = TanS{W}(ForwardDiff.value(v), zl, 0.0)
         end
         @inbounds for cc in 1:p, r in 1:3
             x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
-            j0 == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
+            pass == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
             h = ForwardDiff.partials(x)
             for w in 1:W
-                acc = j0 == 1 ? 0.0 : o.Jd[w, r, cc]
-                for j in j0:j1
-                    acc = muladd(h[j - j0 + 1], du(j, w), acc)
+                acc = pass == 1 ? 0.0 : o.Jd[w, r, cc]
+                for k in 1:ns
+                    acc = muladd(h[k], du(sel[k], w), acc)
                 end
                 o.Jd[w, r, cc] = acc
             end
         end
+        next > p && break
     end
     o.logZ = TanS{W}(o.logZ.v, dlogZ, 0.0)
     o.m = TanS{W}(o.m.v, dm, 0.0)
@@ -653,17 +674,26 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
 end
 
 """A moment at the dual's tangents along the lanes, `d` plus its partials for
-inputs `j0:j1` contracted with their tangents `du`."""
-@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F, j0::Int,
-    j1::Int) where {W,F}
+the inputs `sel[1:ns]` contracted with their tangents `du`."""
+@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F,
+    sel::NTuple{5,Int}, ns::Int) where {W,F}
     h = ForwardDiff.partials(x)
     return ntuple(Val(W)) do w
         acc = d[w]
-        for j in j0:j1
-            acc = muladd(h[j - j0 + 1], du(j, w), acc)
+        for k in 1:ns
+            acc = muladd(h[k], du(@inbounds(sel[k]), w), acc)
         end
         acc
     end
+end
+
+"""Where input `q` is seeded in a pass of `_tan_cat_moments!` that seeds the
+inputs `sel[1:ns]`; 0 where it is not."""
+@inline function _tan_cat_slot(sel::NTuple{5,Int}, ns::Int, q::Int)
+    for r in 1:ns
+        @inbounds(sel[r]) == q && return r
+    end
+    return 0
 end
 
 """
