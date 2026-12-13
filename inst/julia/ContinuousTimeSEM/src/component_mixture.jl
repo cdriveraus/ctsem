@@ -512,8 +512,9 @@ function _mixture_partials!(J::AbstractMatrix{T}, a::T, b::T, y::Real, nodes, we
         lw0 += log1p(-x[nb + k])
     end
     c0 = 2 + n - 1
-    L, M, V, handled = _mix_kind_partials!(J, a, b, y, nodes, weights, view(x, 1:nb),
-        base, disp)
+    # The base's partials in its own columns, as each component's block is.
+    L, M, V, handled = _mix_kind_partials!(view(J, :, 1:(2 + nb)), a, b, y, nodes,
+        weights, view(x, 1:nb), base, disp)
     handled || return _mix_unhandled!(J, n)
     _mix_put!(J, c0, (lw0 + L, M, V))
     o = nb + K
