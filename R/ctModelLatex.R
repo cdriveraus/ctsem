@@ -511,8 +511,10 @@ bmatrix = function(x, digits=NULL,nottext=FALSE, ...) {
 # it acts: in the cells that read it, by its name, and beside the observed
 # predictors where it has an effect on the processes. A value with no such
 # effect, and the mark, are not inputs to the dynamics and are left out of
-# them. A block of its own gives each value's distribution and what the
-# manifest variables it names are when it is 1.
+# them. A value that names manifest variables is in their measurement
+# equation, which then has its cases: the variables as specified where the
+# value is 0, and what they are where it is 1. A block of its own gives each
+# value's distribution.
 
 # Whether each cell of a matrix as the equations hold it is other than zero: a
 # label or an expression, or a number that is not 0.
@@ -571,12 +573,38 @@ bmatrix = function(x, digits=NULL,nottext=FALSE, ...) {
       if (nzchar(r$name)) paste0(' ', r$name))
     pieces <- c(pieces, paste0('\\textrm{', label, '} = ', cell(col[g])))
   }
-  paste0('\\textrm{: }', paste(pieces, collapse = ',\\ '))
+  paste0('\\textrm{ as above, with } ', paste(pieces, collapse = ',\\ '))
+}
+
+# The cases of the measurement equation under values that name manifest
+# variables: `where`, the condition under which every variable is as the
+# equation has it (those values 0), and a line for the variables a value
+# names with what they are where it is 1; variables that are the same thing
+# share a line. `shared` says that some variable is named by two values. NULL
+# without such values.
+.ctLatexComponentCases <- function(ctmodel) {
+  values <- .ctTDrandomValues(ctmodel)
+  comp <- .ctMixtureComponents(ctmodel)
+  if (is.null(values) || is.null(comp) || is.null(ctmodel[['MIXTURE']])) return(NULL)
+  named <- unique(comp$source)
+  lines <- character()
+  for (v in named) {
+    mine <- which(comp$source == v)
+    what <- vapply(mine, function(k) .ctLatexComponent(ctmodel, comp, k), character(1))
+    for (w in unique(what)) {
+      variables <- ctmodel$manifestNames[comp$manifest[mine][what == w]]
+      lines <- c(lines, paste0(paste0(ctModelLatexMathElement(variables), '(t)',
+        collapse = ',\\ '), ' ', w, ' \\quad \\textrm{where } ',
+        ctModelLatexMathElement(values$name[v]), '(t) = 1'))
+    }
+  }
+  list(where = paste0(paste0(ctModelLatexMathElement(values$name[named]), '(t)',
+    collapse = ' = '), ' = 0'), lines = lines,
+    shared = anyDuplicated(comp$manifest) > 0L)
 }
 
 # The block for the values drawn at each row: each value's distribution, a
-# binary one's proportion from its cell of TDRANDOM, then for each value that
-# names manifest variables what they are when it is 1. "" without values.
+# binary one's proportion from its cell of TDRANDOM. "" without values.
 ctModelLatexDrawnBlock <- function(ctmodel, matrixnames=TRUE){
   values <- .ctTDrandomValues(ctmodel)
   if (is.null(values)) return("")
@@ -591,26 +619,11 @@ ctModelLatexDrawnBlock <- function(ctmodel, matrixnames=TRUE){
   if (matrixnames) shown <- paste0("\\underbrace{
           ",shown,"
         }_{\\textrm{TDrandom}}")
-  out <- paste0("\\parbox{10em}{\\centering{Values drawn\\linebreak at each row:}}
+  paste0("\\parbox{10em}{\\centering{Values drawn\\linebreak at each row:}}
 &\\underbrace{
       ",bmatrix(matrix(values$name)),"
       (t)}_{\\vect{z}(t)} \\sim
         ",shown," \\\\ \\\\")
-  comp <- .ctMixtureComponents(ctmodel)
-  if (is.null(comp) || is.null(ctmodel[['MIXTURE']])) return(out)
-  lines <- character()
-  for (v in unique(comp$source)) {
-    mine <- which(comp$source == v)
-    what <- vapply(mine, function(k) .ctLatexComponent(ctmodel, comp, k), character(1))
-    # Variables that are the same thing share a line.
-    for (w in unique(what)) {
-      variables <- ctmodel$manifestNames[comp$manifest[mine][what == w]]
-      lines <- c(lines, paste0(ctModelLatexMathElement(values$name[v]), '(t) = 1: \\quad ',
-        paste0(ctModelLatexMathElement(variables), '(t)', collapse = ',\\ '), ' ', w))
-    }
-  }
-  paste0(out, "\\parbox{10em}{\\centering{Where a\\linebreak value is 1:}}
-& ", paste(lines, collapse = " \\\\ \n& "), " \\\\ \\\\")
 }
 
 ctModelLatexDynamicsBlock <- function(ctmodel, showd, continuoustime, matrixnames=TRUE,
@@ -730,11 +743,18 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 &\\underbrace{",bmatrix(matrix(paste0('\\hat{Y}_{',manifestIndex,'}(t)')),nottext=TRUE),"
       }_{\\widehat{\\vect{Y}}(t)} =
         ",bmatrix(yhat,nottext=TRUE)," \\\\ \\\\")
+  # Under values that name variables (ctModel's TDrandom) the equation has
+  # its cases: as written where those values are 0, and a line for what the
+  # named variables are where a value is 1.
+  cases <- .ctLatexComponentCases(ctmodel)
+  caseWhere <- if(is.null(cases)) "" else paste0(" \\quad \\textrm{where } ",cases$where)
+  caseLines <- if(is.null(cases)) "" else paste0(" \\\\ \n& ",
+    paste(cases$lines, collapse=" \\\\ \n& "))
   observationLine <- paste0("\\parbox{10em}{\\centering{Observations:}}
 &\\underbrace{
       ",bmatrix(matrix(manifestNames),nottext=FALSE),"  
       (t)}_{\\vect{Y}(t)} = 
-        \\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t) \\\\ \\\\")
+        \\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t)",caseWhere,caseLines," \\\\ \\\\")
   
   errorCov <- as.matrix(ctmodel$MANIFESTVAR)
   errorCovNumeric <- suppressWarnings(matrix(as.numeric(errorCov),
@@ -787,7 +807,7 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 & \\underbrace{",bmatrix(matrix(manifestNames),nottext=FALSE),"
       (t)}_{\\vect{Y}(t)} =
       \\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t),\\quad
-      \\widehat{\\vect{Y}}(t) = ",bmatrix(yhat,nottext=TRUE),
+      \\widehat{\\vect{Y}}(t) = ",bmatrix(yhat,nottext=TRUE),caseWhere,caseLines,
     " \\\\ \\\\
 & \\vect{\\epsilon}(t) \\sim \\mathrm{N}\\left(\\mathbf{0},
       \\underbrace{",bmatrix(errorCov,nottext=TRUE),"
@@ -799,9 +819,9 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #'
 #' @details Values of \code{TDrandom} (see \code{\link{ctModel}}) are shown in
 #' the cells that read them and, where they have an effect on the processes,
-#' beside the time dependent predictors. A separate block gives the
-#' distribution of each value and what the variables it names are when it
-#' is 1.
+#' beside the time dependent predictors. A value that names manifest
+#' variables is in their measurement equation, with a line for what they are
+#' when it is 1. A separate block gives the distribution of each value.
 #'
 #' @param x A model from \code{\link{ctModel}}, or a fit from
 #' \code{\link{ctFit}} on either backend (\code{ctStanFit} or
@@ -1368,7 +1388,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         # would be a caveat about something the reader cannot see.
         if(isTRUE(nrow(contextcells) > 0)) "&\\textrm{Cells depending on the latent state or a time dependent predictor keep their expression, with estimates substituted for parameter labels.} \\\\",
         if(drawn) "&\\textrm{The values in }\\vect{z}(t)\\textrm{ are drawn at each row of the data, independently of the processes, of each other and of every other row.} \\\\",
-        if(drawn && !is.null(.ctMixtureComponents(ctmodel))) "&\\textrm{A variable that a value names follows the measurement equations where the value is 0.} \\\\",
+        if(drawn && isTRUE(.ctLatexComponentCases(ctmodel)$shared)) "&\\textrm{Where two values that name a variable are both 1, the one listed first applies.} \\\\",
         # A reduced-rank population covariance is a claim about the individual
         # differences, and a figure is read long after the message that
         # announced it. Note only: this branch renders no individual-differences
