@@ -1062,16 +1062,21 @@ function _record_td!(tape::CTSEMAdjointTape{T}, ws, pars, tdpreds, n::Int) where
     # the impulse is a no-op and contributes nothing to reverse.
     isempty(tdpreds) && return nothing
     index = (tape.ntds += 1)
+    # Under an identity Jtd the reverse reads neither (`_reverse_td!`).
+    eye = ws.td_identity
     P_in = view(ws.P_predict.data, 1:n, 1:n)
     Jtd = view(pars.Jtd, 1:n, 1:n)
     if index <= length(tape.tds)
         record = tape.tds[index]
-        record.P_in = _tape_fill!(record.P_in, P_in)
-        record.Jtd = _tape_fill!(record.Jtd, Jtd)
+        if !eye
+            record.P_in = _tape_fill!(record.P_in, P_in)
+            record.Jtd = _tape_fill!(record.Jtd, Jtd)
+        end
         _tape_fill!(record.tdpreds, tdpreds)
     else
-        push!(tape.tds, CTSEMTDRecord{T}(Matrix{T}(P_in), Matrix{T}(Jtd),
-            T[x for x in tdpreds]))
+        push!(tape.tds, eye ?
+            CTSEMTDRecord{T}(zeros(T, 0, 0), zeros(T, 0, 0), T[x for x in tdpreds]) :
+            CTSEMTDRecord{T}(Matrix{T}(P_in), Matrix{T}(Jtd), T[x for x in tdpreds]))
     end
     _tape_push!(tape, :td, index)
     return nothing
@@ -2173,13 +2178,20 @@ Temporaries from `sc` and products by the engine's kernels, as in
 products it used to take lock (`small_linalg.jl`).
 """
 function _reverse_td!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
-    record::CTSEMTDRecord{T}, n::Int, sc::CTSEMReverseScratch{T}) where {T}
+    record::CTSEMTDRecord{T}, n::Int, sc::CTSEMReverseScratch{T}, eye::Bool) where {T}
     td = record.tdpreds
     θ̄TD = θ̄ca.TDPREDEFFECT
     @inbounds for j in eachindex(td), i in 1:n
         θ̄TD[i, j] += x̄[i] * td[j]
     end
     Ps = _symmetrize_into!(_rs(sc.Ps, n, n), P̄)
+    if eye
+        # `Jtd' Ps Jtd` is `Ps`, and a fixed Jtd's cotangent reaches nothing.
+        @inbounds for j in 1:n, i in 1:n
+            P̄[i, j] = Ps[i, j]
+        end
+        return nothing
+    end
     Jtd = record.Jtd
     # Jtd_bar = Ps Jtd P' + Ps' Jtd P; `Ps` is symmetric, so both terms start
     # from `Ps Jtd`.
@@ -2757,7 +2769,8 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         _ekf_categorical_call(aws.ekf_ws, _reverse_binary!, x̄, P̄, θ̄ca,
             tape.binaries[index], n, llbar)
     elseif kind === :td
-        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch)
+        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch,
+            aws.ekf_ws.td_identity)
     elseif kind === :drawnshift
         # A run's drawn values acting on the states (drawn_update.jl).
         _reverse_drawn_shift!(x̄, P̄, θ̄ca, tape.dshifts[index], n)

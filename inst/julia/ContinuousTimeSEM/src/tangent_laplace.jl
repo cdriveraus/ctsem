@@ -100,7 +100,7 @@ function _tan_laplace_build(objective::CTSEMObjective, values::AbstractVector, m
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0, fixed=mode == _HYBRID_FIXED && nh > 0,
-        cat=cat)
+        cat=cat, tdeye=aws0.ekf_ws.td_identity)
     awsW = CTSEMAdjointWorkspace(DC, sp, nv, ntd)
     return TanLaplaceContext(awsW, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanRows(awsW, sp, n, m, ntd, Val(W), DC),
@@ -1277,7 +1277,7 @@ function _tan_jet_build(objective::CTSEMObjective, values::AbstractVector, ::Typ
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0,
-        fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat)
+        fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat, tdeye=aws0.ekf_ws.td_identity)
     awsJ = CTSEMAdjointWorkspace(J, sp, nv, ntd)
     return TanJetContext(awsJ, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanSweep(n, m, ntd, nh, W, na, length(dyn)), _tan_layer_buffers(J, awsJ, sp, nv, ntd),

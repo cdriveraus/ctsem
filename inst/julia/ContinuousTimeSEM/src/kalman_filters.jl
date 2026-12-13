@@ -1762,6 +1762,7 @@ end
     # which boxed both views on every row with a TD predictor.
     _ctsem_mulvec!(ws.bufferQ.r, pars.TDPREDEFFECT, tdpreds)
     ws.state .+= ws.bufferQ.r
+    ws.td_identity && return nothing
     _ctsem_mul!(ws.bufferQ.intermediate, pars.Jtd, ws.P_predict.data)
     _mul_right_transpose!(ws.bufferQ.out, ws.bufferQ.intermediate, pars.Jtd,
         ws.state_dim, ws.state_dim, ws.state_dim)
@@ -2764,7 +2765,8 @@ function _extended_kalman_filter_continuous!(
         apply_complex_transforms_at_indices!(all_params, ws.td_param_indices, sp.td_transforms, td_context)
         _record_td!(trace, ws, pars, td_context.tdpreds, ws.state_dim)
         _apply_td_impulse!(ws, pars, td_context.tdpreds)
-        _record_td_transition!(trace, pars, t_idx, size(tdpreds, 1))
+        # An identity Jtd leaves the interval's transition as it is.
+        _record_td_transition!(trace, pars, t_idx, ws.td_identity ? 0 : size(tdpreds, 1))
 
         measurement_context = CTSEMRowContext(ws.state, pars, td_context.tdpreds, tipreds,
             curr_timestep, Δt, Int(subject), t_idx)

@@ -370,6 +370,10 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     # that to every prediction, rather than each prediction rebuilding it.
     diffusion_static::Bool
     diffusion_cov::Matrix{T}
+    # True when Jtd is the fixed identity (`_ctsem_td_identity`): a TD impulse
+    # then moves the state mean alone, and the filter, its tape and its reverse
+    # leave out `P = Jtd P Jtd'`.
+    td_identity::Bool
     # The deviations this filter integrates itself, when the model has any
     # (`CTSEMHybrid`, `_hybrid_start!`).
     hyb::CTSEMHybridBuffers{T}
@@ -741,6 +745,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         _ctsem_static_component(sp, :DIFFUSION, predict_param_indices,
             update_param_indices, td_param_indices),
         zeros(T, n, n),
+        _ctsem_td_identity(sp, n),
         CTSEMHybridBuffers{T}(),
         T[],
         Ref(zero(T)),
@@ -788,4 +793,28 @@ function _ctsem_static_component(sp::EKFParameters, name::Symbol, predict, updat
     isempty(predict) && isempty(update) && isempty(td) && return true
     positions = Set(_ctsem_component_positions(sp, name))
     return !any(i -> i in positions, Iterators.flatten((predict, update, td)))
+end
+
+"""
+    _ctsem_td_identity(sp, n)
+
+Whether `Jtd` is the identity on every row of every subject: each of its cells
+fixed, written by no transform, and the leading `n` by `n` block at the
+identity's values. A TDPREDEFFECT that reads no state gives it (`ctJacobian`),
+and so does every model whose TD predictors only feed cells or mark rows.
+"""
+function _ctsem_td_identity(sp::EKFParameters, n::Int)
+    probe = fill(NaN, length(sp.mutables))
+    map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
+    pars = CTSEMPars(probe, sp.parameter_axis)
+    hasproperty(pars, :Jtd) || return false
+    for i in _ctsem_component_positions(sp, :Jtd)
+        (sp.fixed_indices[i] && !sp.transform_indices[i] &&
+            !sp.predict_transforms_indices[i] && !sp.update_transforms_indices[i] &&
+            !sp.td_transforms_indices[i]) || return false
+    end
+    J = pars.Jtd
+    (size(J, 1) >= n && size(J, 2) >= n) || return false
+    return all(ij -> J[ij[1], ij[2]] == (ij[1] == ij[2] ? 1.0 : 0.0),
+        Iterators.product(1:n, 1:n))
 end
