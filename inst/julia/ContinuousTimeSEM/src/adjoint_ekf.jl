@@ -1062,16 +1062,21 @@ function _record_td!(tape::CTSEMAdjointTape{T}, ws, pars, tdpreds, n::Int) where
     # the impulse is a no-op and contributes nothing to reverse.
     isempty(tdpreds) && return nothing
     index = (tape.ntds += 1)
+    # Under an identity Jtd the reverse reads neither (`_reverse_td!`).
+    eye = ws.td_identity
     P_in = view(ws.P_predict.data, 1:n, 1:n)
     Jtd = view(pars.Jtd, 1:n, 1:n)
     if index <= length(tape.tds)
         record = tape.tds[index]
-        record.P_in = _tape_fill!(record.P_in, P_in)
-        record.Jtd = _tape_fill!(record.Jtd, Jtd)
+        if !eye
+            record.P_in = _tape_fill!(record.P_in, P_in)
+            record.Jtd = _tape_fill!(record.Jtd, Jtd)
+        end
         _tape_fill!(record.tdpreds, tdpreds)
     else
-        push!(tape.tds, CTSEMTDRecord{T}(Matrix{T}(P_in), Matrix{T}(Jtd),
-            T[x for x in tdpreds]))
+        push!(tape.tds, eye ?
+            CTSEMTDRecord{T}(zeros(T, 0, 0), zeros(T, 0, 0), T[x for x in tdpreds]) :
+            CTSEMTDRecord{T}(Matrix{T}(P_in), Matrix{T}(Jtd), T[x for x in tdpreds]))
     end
     _tape_push!(tape, :td, index)
     return nothing
@@ -1376,6 +1381,12 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     JAx = record.JAx
     x = record.state_in
     k = length(dyn)
+    # Where no parameter, predictor or state reaches JAx, nothing reads its
+    # cotangent or the exponential's, `Ā`. The products that form only those
+    # are left out: the exponential's Frechet derivative, the covariance's and
+    # the mean's terms of `Ā`, and the intercept series' table pullback. What
+    # does reach JAx's cotangent then is incomplete, and nothing reads it.
+    jaxfree = !aws.ekf_ws.jax_fixed
 
     # The discrete-time reverse pass is the continuous one with its three hard
     # pieces removed rather than a second implementation of it: A is JAx (no
@@ -1426,7 +1437,7 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     fill!(JAx_bar, zero(T))
 
     # --- mean: x⁺ = A x + dINT
-    _ctsem_outer!(Ā, x̄, x, one(T), one(T))
+    jaxfree && _ctsem_outer!(Ā, x̄, x, one(T), one(T))
     # and the integrated deviations' X⁺ = A X + Xinc (`CTSEMHybrid`), a
     # continuous intercept's increment reversed through `JAx_bar` and `Ā` as
     # the intercept's own is below.
@@ -1437,12 +1448,15 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
 
     # --- covariance: P⁺ = A (P + εI) A' + dDIFF
     _symmetrize_into!(Ps, P̄)
-    copyto!(Ptilde, record.P_in)
-    _ridge_diagonal!(Ptilde, n, _CTSEM_RIDGE)
-    # d(A P̃ A')/dA contracted with P̄ is P̄ A P̃' + P̄' A P̃; both P̄ (symmetrised
-    # just above) and P̃ are symmetric, so that collapses to twice one term.
-    _ctsem_mul!(nn1, Ps, A)
-    _ctsem_mul!(Ā, nn1, Ptilde, T(2), one(T))
+    if jaxfree
+        copyto!(Ptilde, record.P_in)
+        _ridge_diagonal!(Ptilde, n, _CTSEM_RIDGE)
+        # d(A P̃ A')/dA contracted with P̄ is P̄ A P̃' + P̄' A P̃; both P̄
+        # (symmetrised just above) and P̃ are symmetric, so that collapses to
+        # twice one term.
+        _ctsem_mul!(nn1, Ps, A)
+        _ctsem_mul!(Ā, nn1, Ptilde, T(2), one(T))
+    end
     _ctsem_mulTN!(nn2, A, Ps)
     _ctsem_mul!(P̄_new, nn2, A)
     # `dDIFF_bar` is `Ps`, so `Ps` has to survive until `Qb` is taken from it.
@@ -1478,11 +1492,15 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         _ctsem_mulTN!(kk6, Ad, Qb)
         _ctsem_mul!(X̄, kk6, Ad)
         X̄ .= Qb .- X̄                                   # X̄ = Qb - Ad' Qb Ad
-        _ctsem_mul!(kk6, Qb, Ad)
-        _ctsem_mulNT!(Ād, kk6, X)
-        _ctsem_mulTN!(kk6, Qb, Ad)
-        _ctsem_mul!(Ād, kk6, X, one(T), one(T))
-        Ād .= .-Ād                                     # Ād = -(Qb Ad X' + Qb' Ad X)
+        if jaxfree
+            _ctsem_mul!(kk6, Qb, Ad)
+            _ctsem_mulNT!(Ād, kk6, X)
+            _ctsem_mulTN!(kk6, Qb, Ad)
+            _ctsem_mul!(Ād, kk6, X, one(T), one(T))
+            Ād .= .-Ād                                 # Ād = -(Qb Ad X' + Qb' Ad X)
+        else
+            fill!(Ād, zero(T))
+        end
 
         # --- X = lyap(JAx[D,D], Qc[D,D])
         _ctsem_lyap_pullback!(JAxd_bar, Qcd_bar, sc.kk9, JAxd, X, X̄, lyap_buffer)
@@ -1494,12 +1512,13 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         # Like the noise series it reads no exponential, so nothing reaches Ā,
         # and its cotangent waits on the table's powers (`_flush_series!`).
         sr = aws.series_reverse
-        if !_series_table_matches(sr.intercept, JAx, nothing, naff)
+        if jaxfree && !_series_table_matches(sr.intercept, JAx, nothing, naff)
             _flush_series_intercept!(aws, θ̄ca)
             _series_table_reset!(sr.intercept, JAx, nothing, naff)
         end
         _series_chain_load!(sc.series, record.icpt_chain, naff)
-        _series_table_extend!(sr.intercept, sc.series.s > 0 ? sc.series.m + 1 : sc.series.m)
+        jaxfree && _series_table_extend!(sr.intercept,
+            sc.series.s > 0 ? sc.series.m + 1 : sc.series.m)
         Phi = _series_block(sc.series.out, naff)
         @inbounds for i in 1:naff
             acc = zero(T)
@@ -1508,11 +1527,13 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             end
             affine_bar[i] = acc
         end
-        @inbounds for j in 1:naff, i in 1:naff
-            aa1[i, j] = dINT_bar[i] * record.affine[j]
+        if jaxfree
+            @inbounds for j in 1:naff, i in 1:naff
+                aa1[i, j] = dINT_bar[i] * record.affine[j]
+            end
+            _series_intercept_table_pullback!(sr.intercept_bar, sc.series,
+                sr.intercept, naff, aa1)
         end
-        _series_intercept_table_pullback!(sr.intercept_bar, sc.series, sr.intercept,
-            naff, aa1)
     else
         # --- dINT[1:naff] = JAx[1:naff,1:naff] \ s   (s̄ = JAx⁻ᵀ dINT_bar, M̄ = -s̄ dINT')
         # The affine block is a leading one, so everything below indexes directly
@@ -1582,11 +1603,13 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # models, because `my_exp!` always runs the degree-13 Padé approximant
     # while `Base.exp` picks a lower degree adaptively from the matrix norm,
     # and `JAx * dt` is typically small-norm.
-    scaled .= record.dt .* JAx
-    # `==` on two matrices is an elementwise comparison and allocates nothing;
-    # a `Val(n)`-dispatched helper would, because `n` is a runtime value here
-    # and constructing the `Val` costs a dynamic dispatch per row.
-    _frechet_enqueue!(aws, record.dt, scaled, Ā)
+    if jaxfree
+        scaled .= record.dt .* JAx
+        # `==` on two matrices is an elementwise comparison and allocates
+        # nothing; a `Val(n)`-dispatched helper would, because `n` is a runtime
+        # value here and constructing the `Val` costs a dynamic dispatch per row.
+        _frechet_enqueue!(aws, record.dt, scaled, Ā)
+    end
 
     # --- Qc = sdcovsqrt2cov(DIFFUSION); only the dynamic block was consumed.
     fill!(Qc_bar, zero(T))
@@ -2173,13 +2196,20 @@ Temporaries from `sc` and products by the engine's kernels, as in
 products it used to take lock (`small_linalg.jl`).
 """
 function _reverse_td!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
-    record::CTSEMTDRecord{T}, n::Int, sc::CTSEMReverseScratch{T}) where {T}
+    record::CTSEMTDRecord{T}, n::Int, sc::CTSEMReverseScratch{T}, eye::Bool) where {T}
     td = record.tdpreds
     θ̄TD = θ̄ca.TDPREDEFFECT
     @inbounds for j in eachindex(td), i in 1:n
         θ̄TD[i, j] += x̄[i] * td[j]
     end
     Ps = _symmetrize_into!(_rs(sc.Ps, n, n), P̄)
+    if eye
+        # `Jtd' Ps Jtd` is `Ps`, and a fixed Jtd's cotangent reaches nothing.
+        @inbounds for j in 1:n, i in 1:n
+            P̄[i, j] = Ps[i, j]
+        end
+        return nothing
+    end
     Jtd = record.Jtd
     # Jtd_bar = Ps Jtd P' + Ps' Jtd P; `Ps` is symmetric, so both terms start
     # from `Ps Jtd`.
@@ -2757,7 +2787,8 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         _ekf_categorical_call(aws.ekf_ws, _reverse_binary!, x̄, P̄, θ̄ca,
             tape.binaries[index], n, llbar)
     elseif kind === :td
-        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch)
+        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch,
+            aws.ekf_ws.td_identity)
     elseif kind === :drawnshift
         # A run's drawn values acting on the states (drawn_update.jl).
         _reverse_drawn_shift!(x̄, P̄, θ̄ca, tape.dshifts[index], n)

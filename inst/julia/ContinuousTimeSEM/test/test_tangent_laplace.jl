@@ -60,7 +60,7 @@ _fresh_categorical() = (ctsem_laplace_objective(_TAN_CATEGORICAL_OBJECTIVE, [1, 
     [0.1, -0.1, 0.2, -0.3, 0.2, -0.2, 0.3, -0.8, -1.0, 0.05, -0.3, -0.4, -0.5, 0.1,
         -0.1, 0.2])
 # One effect, the intercept's: a unit's moments along its one lane
-# (`_tan_cat_moments_lanes!`).
+# (`_tan_cat_lane_pass!`).
 _fresh_categorical1() = (ctsem_laplace_objective(_TAN_CATEGORICAL_OBJECTIVE, [2], [11],
     Int[], [1.0]), [0.1, -0.1, 0.2, -0.3, 0.2, -0.2, 0.3, -0.8, -1.0, 0.05, -0.3])
 

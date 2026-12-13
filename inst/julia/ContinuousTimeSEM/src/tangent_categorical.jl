@@ -493,8 +493,8 @@ end
 TanCatRec(n::Int, ::Val{W}) where {W} = TanCatRec{W}(0, TanCatObs{W}[], TanVec{W}(n),
     TanVec{W}(n))
 
-"""The dual of `_tan_cat_moments_lanes!`: its partials two lanes, the most a
-unit's coordinate or two carry."""
+"""The dual of a pass along at most two lanes (`_tan_cat_lane_pass!`), the
+most a unit's coordinate or two carry."""
 const _TanCatDual2 = ForwardDiff.Dual{ForwardDiff.Tag{_TanCatTag,Float64},Float64,2}
 
 """A sweep's scratch for its categorical rows, the extras' grown to the model
@@ -533,8 +533,7 @@ end
 
 """
 The last lane along which observation `o`'s inputs move -- `a`, `b`, the
-extras it reads (`tau`) -- 0 where none: a unit with one coordinate has one,
-and its moments are cheaper along that lane alone than in every input.
+extras it reads (`tau`) -- 0 where none: a unit with one coordinate has one.
 """
 function _tan_cat_live(o::TanCatObs{W}, tau::TanVec{W}) where {W}
     a, b = o.a, o.b
@@ -550,59 +549,72 @@ function _tan_cat_live(o::TanCatObs{W}, tau::TanVec{W}) where {W}
 end
 
 """
-`_tan_cat_moments!` where at most two lanes move the inputs
-(`_tan_cat_live`): the moment function at `_TanCatDual2` seeded with those
-lanes, whose partials are then the moments' and the Jacobian's tangents
-themselves. Needs `W >= 2`.
+One pass of the moment function along lanes `w0:(w0 + K - 1)`: each input
+`a`, `b` and the extras read is a dual of `K` partials holding its tangents
+along those lanes (zero past the sweep's `W`), so the moments' and the
+Jacobian's partials are their tangents along the same lanes. The first pass
+writes the values and zeroes every lane's tangents. A status code, as
+`_tan_cat_moments!`.
 """
-function _tan_cat_moments_lanes!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W},
-    e::Int) where {W}
-    D = _TanCatDual2
+function _tan_cat_lane_pass!(o::TanCatObs{W}, taud::Vector{D}, Jd::Matrix{D},
+    tau::TanVec{W}, e::Int, w0::Int, first::Bool, ::Val{K}) where {W,D,K}
     p = 2 + o.nr
     a, b = o.a, o.b
-    taud = cs.taud2
+    lanes(d::NTuple{W,Float64}) = ForwardDiff.Partials(ntuple(k -> (w = w0 + k - 1;
+        w <= W ? @inbounds(d[w]) : 0.0), Val(K)))
     @inbounds for t in 1:e
         taud[t] = o.lo <= t < o.lo + o.nr ?
-            D(tau.v[t], ForwardDiff.Partials((tau.d[1, t], tau.d[2, t]))) : D(tau.v[t])
+            D(tau.v[t], ForwardDiff.Partials(ntuple(k -> (w = w0 + k - 1;
+                w <= W ? tau.d[w, t] : 0.0), Val(K)))) : D(tau.v[t])
     end
-    Jd = cs.Jd2
     fill!(Jd, zero(D))
     nodes, weights = _binary_rule()
-    logZ, m, v, handled = _binary_moment_partials!(Jd,
-        D(a.v, ForwardDiff.Partials((a.d[1], a.d[2]))),
-        D(b.v, ForwardDiff.Partials((b.d[1], b.d[2]))), o.y, nodes, weights,
-        view(taud, 1:e), o.kind)
+    logZ, m, v, handled = _binary_moment_partials!(Jd, D(a.v, lanes(a.d)),
+        D(b.v, lanes(b.d)), o.y, nodes, weights, view(taud, 1:e), o.kind)
     handled || return _TAN_REFUSED
     isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
-    lanes(x) = ntuple(w -> w <= 2 ? ForwardDiff.partials(x, w) : 0.0, Val(W))
-    o.logZ = TanS{W}(ForwardDiff.value(logZ), lanes(logZ), 0.0)
-    o.m = TanS{W}(ForwardDiff.value(m), lanes(m), 0.0)
-    o.v = TanS{W}(ForwardDiff.value(v), lanes(v), 0.0)
+    put(s::TanS{W}, x) = TanS{W}(ForwardDiff.value(x), ntuple(w -> w0 <= w < w0 + K ?
+        ForwardDiff.partials(x, w - w0 + 1) : first ? 0.0 : s.d[w], Val(W)), 0.0)
+    o.logZ = put(o.logZ, logZ)
+    o.m = put(o.m, m)
+    o.v = put(o.v, v)
     @inbounds for cc in 1:p, r in 1:3
         x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
-        o.Jv[r, cc] = ForwardDiff.value(x)
-        for w in 1:W
-            o.Jd[w, r, cc] = w <= 2 ? ForwardDiff.partials(x, w) : 0.0
+        if first
+            o.Jv[r, cc] = ForwardDiff.value(x)
+            o.Js[r, cc] = 0.0
+            for w in 1:W
+                o.Jd[w, r, cc] = 0.0
+            end
         end
-        o.Js[r, cc] = 0.0
+        for k in 1:K
+            w = w0 + k - 1
+            w <= W && (o.Jd[w, r, cc] = ForwardDiff.partials(x, k))
+        end
     end
     return _TAN_OK
 end
 
 """
 Observation `o`'s moments and their Jacobian at its `a`, `b` and the row's
-`e` assembled extras `tau`: the moment function at `_TanCatDual`, an input it
-reads a partial, its moments' tangents along the lanes and its Jacobian's
-contracted from the partials. Only the inputs that move along a lane are
-seeded, five a pass, each pass running the moment function once: an input with
-no tangent adds nothing to a contraction, and in a unit's curvature sweep most
-of a Wiener row's extras are the population's and do not move.
+`e` assembled extras `tau`, with their tangents along the sweep's lanes, of
+which `live` is the last that moves them (`_tan_cat_live`). Each pass runs the
+moment function once at a dual of five partials (two where at most two lanes
+move), seeded one of two ways, whichever takes fewer passes:
+- by lane (`_tan_cat_lane_pass!`), five lanes a pass: the partials are the
+  tangents. A unit of up to five coordinates takes one pass whatever the row
+  reads.
+- by input, five of the inputs that move a pass: the partials are derivatives
+  in those inputs, contracted with their tangents. An input with no tangent
+  adds nothing to a contraction, so a Hessian's twelve lanes take one pass
+  where a row reads few moving inputs.
 A status code: `_TAN_REFUSED` where the partials are not the rule's own
 (`_binary_moment_partials!`), `_TAN_INVALID` where the observation has no
 support.
 """
 function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W},
-    e::Int) where {W}
+    e::Int, live::Int) where {W}
+    live <= 2 && return _tan_cat_lane_pass!(o, cs.taud2, cs.Jd2, tau, e, 1, true, Val(2))
     D = _TanCatDual
     p = 2 + o.nr
     taud = cs.taud
@@ -612,6 +624,13 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
     # The inputs' tangents: `a`'s, `b`'s, the extras read.
     du(j::Int, w::Int) = j == 1 ? a.d[w] : j == 2 ? b.d[w] : @inbounds(tau.d[w, o.lo + j - 3])
     moves(j::Int) = any(w -> !iszero(du(j, w)), 1:W)
+    if cld(live, 5) <= cld(count(moves, 1:p), 5)
+        for w0 in 1:5:live
+            st = _tan_cat_lane_pass!(o, taud, Jd, tau, e, w0, w0 == 1, Val(5))
+            st == _TAN_OK || return st
+        end
+        return _TAN_OK
+    end
     seed(r::Int) = ForwardDiff.Partials(ntuple(q -> q == r ? 1.0 : 0.0, Val(5)))
     zl = ntuple(_ -> 0.0, Val(W))
     dlogZ, dm, dv = zl, zl, zl
@@ -817,14 +836,14 @@ function _tan_cat_obs!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
     # At the floor the filter adds the likelihood at `a` and moves nothing
     # (`_binary_moments`, `_ekf_binary_update!`).
     o.floor = !(b.v > _CTSEM_MIN_VARIANCE[])
-    # Along at most two lanes, the moments at two partials; otherwise in every
-    # input they read, or along the jet sweep's lanes.
-    narrow = W >= 2 && _tan_cat_live(o, cs.tau) <= 2
+    # A jet sweep's moments along its lanes, two where at most two move.
+    live = _tan_cat_live(o, cs.tau)
     st = if x.jet
-        narrow ? _ctsem_barrier(_tan_cat_moments_jet!, o, cs, cs.tau, e, Val(2))::Int :
+        W >= 2 && live <= 2 ?
+            _ctsem_barrier(_tan_cat_moments_jet!, o, cs, cs.tau, e, Val(2))::Int :
             _ctsem_barrier(_tan_cat_moments_jet!, o, cs, cs.tau, e, Val(W))::Int
     else
-        narrow ? _tan_cat_moments_lanes!(o, cs, cs.tau, e) : _tan_cat_moments!(o, cs, cs.tau, e)
+        _tan_cat_moments!(o, cs, cs.tau, e, live)
     end
     st == _TAN_OK || return st
     ll[1] += o.logZ.v

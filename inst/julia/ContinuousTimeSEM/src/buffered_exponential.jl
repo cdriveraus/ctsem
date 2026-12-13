@@ -104,6 +104,16 @@ function my_exp!(Y::AbstractMatrix{TYPE}, A::AbstractMatrix{TYPE}, W1::AbstractM
         fill!(Y, TYPE(NaN))
         return Y
     end
+    # A zero matrix, the drift of a random walk or a static model on every
+    # row: the identity, which the approximant below also gives exactly. Only
+    # for plain floats, where a zero norm means every entry is zero; a dual's
+    # entries can be zero in value and not in their partials.
+    if TYPE <: AbstractFloat && iszero(a1)
+        @inbounds for j in 1:d, i in 1:d
+            Y[i, j] = i == j ? one(TYPE) : zero(TYPE)
+        end
+        return Y
+    end
     θ13 = _custom_abs(TYPE(5.371920351148152))
     s = a1 <= θ13 ? 0 : ceil(Int, log2(a1 / θ13))
     factor = inv(TYPE(2)^s)

@@ -176,6 +176,7 @@ struct TanModel{W}
     aug::Bool
     JAa::TanMat{W}; JAd::TanMat{W}; Qd::TanMat{W}
     ntd::Int
+    tdeye::Bool                 # Jtd the fixed identity (`_ctsem_td_identity`)
     TDE::TanMat{W}; Jtd::TanMat{W}
     nh::Int
     hyb::CTSEMHybrid
@@ -190,12 +191,13 @@ end
 TanModel(n::Int, m::Int, W::Int; ct::Bool=true, rows::Bool=false, drows::Bool=rows,
     gmask::Vector{Bool}=Bool[], na::Int=n, dyn::Vector{Int}=collect(1:n), ntd::Int=0,
     hyb::CTSEMHybrid=CTSEMHybrid(), nh::Int=0, wlog::Float64=1.0, fixed::Bool=false,
-    cat::TanCatPlan=TanCatPlan()) =
+    cat::TanCatPlan=TanCatPlan(), tdeye::Bool=false) =
     TanModel{W}(n, m, ct, rows, drows, TanMat{W}(n, n), TanMat{W}(n, n), TanMat{W}(n, n),
     TanVec{W}(n), TanMat{W}(n, n), TanMat{W}(m, n), TanMat{W}(m, n), TanVec{W}(m),
     TanMat{W}(m, m), TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), Ref(false), gmask,
     na, dyn, na < n || dyn != 1:n, TanMat{W}(na, na), TanMat{W}(length(dyn), length(dyn)),
-    TanMat{W}(length(dyn), length(dyn)), ntd, TanMat{W}(n, ntd), TanMat{W}(n, n), nh, hyb,
+    TanMat{W}(length(dyn), length(dyn)), ntd, tdeye, TanMat{W}(n, ntd), TanMat{W}(n, n),
+    nh, hyb,
     TanMat{W}(nh, nh), wlog, fixed, _tan_setnz!(TanVec{W}(nh), false), TanVec{W}(cat.nxc),
     cat, nh > 0 && !isempty(gmask))
 
@@ -1060,11 +1062,13 @@ function _tan_td!(x::TanVec{W}, P::TanMat{W}, sw::TanSweep{W}, mod::TanModel{W},
         tdv.v[j] = td[j]
     end
     _tan_setnz!(tdv, false)
-    t > length(sw.tdP) && push!(sw.tdP, TanMat{W}(sw.n, sw.n))
-    _tan_copy!(sw.tdP[t], P)
     _tan_mulvec!(x, mod.TDE, tdv, true, true)
-    _tan_mul!(sw.tdn1, mod.Jtd, P)
-    _tan_mulNT!(P, sw.tdn1, mod.Jtd)
+    if !mod.tdeye
+        t > length(sw.tdP) && push!(sw.tdP, TanMat{W}(sw.n, sw.n))
+        _tan_copy!(sw.tdP[t], P)
+        _tan_mul!(sw.tdn1, mod.Jtd, P)
+        _tan_mulNT!(P, sw.tdn1, mod.Jtd)
+    end
     if _tan_hcols(mod)
         h = mod.hyb
         @inbounds for k in eachindex(h.kind)
@@ -1090,6 +1094,11 @@ function _tan_reverse_td!(xbar::TanVec{W}, Pbar::TanMat{W}, sw::TanSweep{W},
     _tan_ger!(acc.TDE, w, xbar, tdv, true)
     Ps = sw.rv.Ps
     _tan_sym!(Ps, Pbar)
+    if mod.tdeye
+        # `Jtd' Ps Jtd` is `Ps`, and a fixed Jtd's cotangent reaches nothing.
+        _tan_copy!(Pbar, Ps)
+        return nothing
+    end
     # Jtd_bar = Ps Jtd P' + Ps' Jtd P, P the covariance before the impulse.
     _tan_mul!(sw.tdn1, Ps, mod.Jtd)
     _tan_mulNT!(sw.tdn2, sw.tdn1, sw.tdP[t])
