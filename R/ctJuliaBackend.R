@@ -4075,7 +4075,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   out <- as.data.frame(tipred[, keep, drop = FALSE])
   ids <- dat[[model$subjectIDname]]
   subjects <- unique(ids)
-  for (td in intersect(model$TDpredNames, names(dat))) {
+  for (td in intersect(.ctTDobservedNames(model), names(dat))) {
     x <- suppressWarnings(as.numeric(dat[[td]]))
     means <- vapply(subjects, function(i) {
       v <- x[ids == i]
@@ -4757,7 +4757,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       "Laplace fit; with intoverpop='", intoverpop, "' there is no Laplace term ",
       "to score them in. Drop it.", call. = FALSE)
   }
-  # A drawn value's column is zero (R/ctTDrandom.R).
+  # A drawn value's column is zero, and the mark of the rows the values are
+  # drawn at is 1 at every row of data that do not have it yet (R/ctTDrandom.R).
   dat <- .ctTDrandomData(model, data.frame(datalong))
   dat <- dat[order(dat[[model$subjectIDname]], dat[[model$timeName]]), , drop = FALSE]
   # A missing TD predictor is zero, as `.ctPrepareData()` makes it (with a
@@ -5364,6 +5365,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (!is.null(spec$drawn)) {
     arguments$drawn_kind <- V(as.integer(spec$drawn$kind))
     arguments$drawn_slot <- V(as.integer(spec$drawn$slot))
+    if (!is.null(spec$drawn$mark)) arguments$drawn_mark <- as.integer(spec$drawn$mark)
   }
   if (any(spec$asymptoterow > 0)) {
     arguments$asymptoterow <- V(as.integer(spec$asymptoterow))

@@ -163,8 +163,8 @@
 #' @param TDrandom A list of values that are drawn at each occasion and not
 #' observed, such as a lapse on a trial or an outlying measurement. Each value
 #' is a list with a \code{name}, and a single value can be given without the
-#' outer list. A value is drawn independently at every row of the data that
-#' has an observation.
+#' outer list. A value is drawn independently at every row of the data. Rows
+#' that a function such as \code{ctKalman()} adds between them draw nothing.
 #' Its \code{distribution} is \code{'binary'}, the default, which is 1 with
 #' probability \code{proportion} and 0 otherwise, or \code{'normal'}, which is
 #' standard normal. \code{proportion} takes a parameter name, a value or an
@@ -193,8 +193,8 @@
 #' \code{list(name = 'size', distribution = 'normal', TDPREDEFFECT = c(eta1 = 'jumpsd * shock'))}
 #' beside a binary value \code{shock} with effect \code{'jump'} gives jumps
 #' that are normal with mean \code{jump} and standard deviation
-#' \code{jumpsd}. The rows with an observation set how often a jump can
-#' happen.
+#' \code{jumpsd}. A row of the data where every variable is missing is still
+#' a row at which the processes can jump.
 #' }
 #' What the variables in \code{manifest} are when the value is 1 is one of the
 #' following.
@@ -790,18 +790,23 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   WIENER <- .ctCheckWienerMatrix(WIENER, manifesttype, manifestNames)
   # Values drawn at each occasion (R/ctTDrandom.R): time dependent predictors
   # that are not observed, each with a column of TDPREDEFFECT, zero unless the
-  # value gives its effect on the processes.
+  # value gives its effect on the processes. After them one more, with no
+  # effect, that marks the rows of the data, where the values are drawn.
   # Their proportions are the matrix TDRANDOM, and what they make of manifest
   # variables rows of the matrix MIXTURE.
   drawn <- .ctCheckTDrandom(TDrandom, manifesttype, manifestNames,
     ncategories, censormin, censormax, hasresponse = !is.null(RESPONSE),
-    taken = c(manifestNames, latentNames, TDpredNames, TIpredNames, time, id),
+    taken = c(manifestNames, latentNames, TDpredNames, TIpredNames, time, id,
+      .ctTDrandomMarkName),
     latentNames = latentNames)
   if(!is.null(drawn)) {
     if(type %in% 'omx') stop("TDrandom needs type = 'ct' or 'dt'.", call. = FALSE)
+    if(.ctTDrandomMarkName %in% c(manifestNames, latentNames, TDpredNames, TIpredNames,
+      time, id)) stop("With TDrandom the name ", .ctTDrandomMarkName,
+      " is taken: it marks the rows of the data. Rename the variable.", call. = FALSE)
     TDPREDEFFECT <- cbind(if(n.TDpred > 0) TDPREDEFFECT else matrix(0, n.latent, 0),
-      drawn$effects)
-    TDpredNames <- c(TDpredNames, drawn$values$name)
+      drawn$effects, matrix('0', n.latent, 1L))
+    TDpredNames <- c(TDpredNames, drawn$values$name, .ctTDrandomMarkName)
     n.TDpred <- length(TDpredNames)
     dimnames(TDPREDEFFECT) <- list(latentNames, TDpredNames)
   }

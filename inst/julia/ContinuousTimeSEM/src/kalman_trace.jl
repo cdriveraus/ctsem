@@ -555,6 +555,7 @@ end
 _report_mixture_begin!(trace::CTSEMKalmanTrace{T}, obs_col::Int, J::Int,
     observed) where {T} = _report_mixture_new(trace, T, obs_col, trace.offset + obs_col,
         J, observed, trace.nmanifest)
+@inline _drawn_reports(::CTSEMKalmanTrace) = true
 _trace_prior_y(trace::CTSEMKalmanTrace, r::Int) = view(trace.y, _CTSEM_KALMAN_PRIOR, r, :)
 _trace_prior_ycov(trace::CTSEMKalmanTrace, r::Int) =
     view(trace.ycov, _CTSEM_KALMAN_PRIOR, r, :, :)

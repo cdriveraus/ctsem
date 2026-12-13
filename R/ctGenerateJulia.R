@@ -526,6 +526,10 @@
     .ctGenerateDesign(model, design, quiet = quiet)
   skeleton <- if (is.null(designed)) .ctGenerateSkeleton(model, n.subjects, times) else
     designed$skeleton
+  # Every row of a design is a row of data, where the model's TDrandom values
+  # are drawn: the mark of those rows is 1 (R/ctTDrandom.R), whatever filled
+  # the time dependent predictors a design does not give.
+  if (.ctTDrandomMark(model) > 0L) skeleton[[.ctTDrandomMarkName]] <- 1
   # A uniform mixture component's longest response time, from the design's
   # response times where it has them, as a fit takes it from its data.
   model <- .ctMixtureFillMaxrt(model, if (is.null(design)) data.frame() else
@@ -570,10 +574,10 @@
   # by id (and time) so they survive the burnin trim: each subject's
   # parameters, and on the state-explicit route the latent states.
   # Without the drawn values' columns, which hold zero and not what was
-  # drawn.
+  # drawn, and without the mark of the rows they are drawn at.
   drawnvalues <- .ctTDrandomValues(model)$name
   out <- if (is.null(designed)) as.matrix(skeleton[, setdiff(colnames(skeleton),
-      drawnvalues), drop = FALSE]) else {
+      c(drawnvalues, if (length(drawnvalues)) .ctTDrandomMarkName)), drop = FALSE]) else {
     # The caller's own data frame and rows, with the generated values (and any
     # predictor it lacked) filled in.
     filled <- designed$original

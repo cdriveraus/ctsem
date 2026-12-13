@@ -476,7 +476,7 @@ function _reverse_mixture_check!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}
         # The checks its runs' mixtures over states keep are dead once it is
         # reversed.
         nchecks = tape.nmixchecks
-        _drawn_row!(ws, obs)
+        _drawn_row!(ws, obs, tdrow)
         L = _ekf_drawn_components!(ws, pars, replay.data, c.obs_col, obs, c.log2pi, tape,
             context, c.steps)
         L === nothing && throw(ErrorException(

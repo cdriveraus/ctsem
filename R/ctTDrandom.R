@@ -11,6 +11,13 @@
 # column of `TDPREDEFFECT` is zero unless the value gives its effect on the
 # latent processes, which then acts at every row as a predictor's does.
 #
+# The rows. A model with values has one more time dependent predictor,
+# `.ctTDrandomMarkName`, with no effect, read by no cell: its data column is 1
+# at every row of the data, and the engine draws the values where it is not
+# zero. A function that adds rows for a time grid fills every time dependent
+# predictor with zero there (`.ctBackendFillTime()`), this one among them, so
+# no value is drawn at an added row and the row changes nothing.
+#
 # A binary value can also name manifest variables and what they are when it is
 # 1, a component: the variable's own density with a shifted intercept or some
 # of its cells replaced, or a fixed density that does not involve the latent
@@ -30,6 +37,9 @@
 # and of its shift or parameter, and the extras it replaces (as the engine
 # assembles a row's extras, `_ordinal_thresholds!`) with the columns that hold
 # their values.
+
+# The time dependent predictor that marks the rows values are drawn at.
+.ctTDrandomMarkName <- 'TDrandomRow'
 
 .ctTDrandomFields <- c('name', 'distribution', 'proportion', 'TDPREDEFFECT',
   'manifest', 'density', 'at', 'maxrt', 'shift', 'MANIFESTVAR', 'RESPONSE', 'WIENER')
@@ -319,11 +329,21 @@
   values
 }
 
-# The time dependent predictors a model observes: all but its drawn values.
+# The time dependent predictors a model observes: all but its drawn values
+# and the mark of the rows they are drawn at.
 .ctTDobservedNames <- function(model) {
   values <- .ctTDrandomValues(model)
   td <- model[['TDpredNames']]
-  if (is.null(values)) td else setdiff(td, values$name)
+  if (is.null(values)) td else setdiff(td, c(values$name, .ctTDrandomMarkName))
+}
+
+# The place among a model's time dependent predictors of the mark of the rows
+# its values are drawn at; 0 for a model without one, whose values are drawn
+# at every row.
+.ctTDrandomMark <- function(model) {
+  if (is.null(.ctTDrandomValues(model))) return(0L)
+  at <- match(.ctTDrandomMarkName, model[['TDpredNames']])
+  if (is.na(at)) 0L else as.integer(at)
 }
 
 # A model's mixture components, NULL for none.
@@ -335,7 +355,10 @@
 #' Data under a model with drawn values: a column of zeros for each, which is
 #' what its time dependent predictor holds wherever the engine has not put a
 #' drawn value. A column of the data with a value's name that holds anything
-#' else is refused, since the value is not observed.
+#' else is refused, since the value is not observed. And the mark of the rows
+#' the values are drawn at (`.ctTDrandomMarkName`), 1 at every row of data
+#' that do not have it yet: a frame a fit kept has it, with zero at the rows
+#' a function has added since.
 #' @noRd
 .ctTDrandomData <- function(model, data) {
   values <- .ctTDrandomValues(model)
@@ -347,10 +370,13 @@
       'observed; rename one of them.', call. = FALSE)
   }
   new <- setdiff(values$name, colnames(data))
+  mark <- if (.ctTDrandomMark(model) > 0L) setdiff(.ctTDrandomMarkName, colnames(data))
   if (is.data.frame(data)) {
     for (v in new) data[[v]] <- rep(0, nrow(data))
-  } else if (length(new)) {
-    data <- cbind(data, matrix(0, nrow(data), length(new), dimnames = list(NULL, new)))
+    for (v in mark) data[[v]] <- rep(1, nrow(data))
+  } else if (length(new) || length(mark)) {
+    data <- cbind(data, matrix(rep(c(0, 1), c(length(new), length(mark))), nrow(data),
+      length(new) + length(mark), byrow = TRUE, dimnames = list(NULL, c(new, mark))))
   }
   data
 }
@@ -477,13 +503,14 @@
 
 #' The drawn values as the engine takes them (`ekf_from_columns`'s
 #' `drawn_*`): each value's kind, 1 binary and 2 normal, and its place among
-#' the row's time dependent predictors. NULL for none.
+#' the row's time dependent predictors, and the place of the mark of the rows
+#' they are drawn at (0 for none). NULL for no values.
 #' @noRd
 .ctTDrandomSpec <- function(model) {
   values <- .ctTDrandomValues(model)
   if (is.null(values)) return(NULL)
   list(kind = ifelse(values$distribution %in% 'normal', 2L, 1L),
-    slot = as.integer(values$slot))
+    slot = as.integer(values$slot), mark = .ctTDrandomMark(model))
 }
 
 # Whether manifest `i` of a model has mixture components.

@@ -369,6 +369,23 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         _ctsem_observed(data[i, obs_col]) && (n_observed += 1)
     end
     if n_observed == 0
+        # A row of the data with nothing observed draws the values that act on
+        # the states (drawn_update.jl): the state after it is the mixture over
+        # them, or while generating the state at the values drawn. A trace
+        # that reports the row's predicted observation runs it over the values
+        # its manifests read too.
+        if context !== nothing && (ws.drawn.shifts || _drawn_reports(trace))
+            none = view(ws.observed_buf, 1:0)
+            if generate === nothing
+                _drawn_row!(ws, none, context.tdpreds, _drawn_reports(trace)) &&
+                    return _ekf_drawn_update!(ws, pars, data, obs_col, none,
+                        log2π_const, trace, context, steps)
+            elseif ws.drawn.shifts && _drawn_here(ws.drawn, context.tdpreds)
+                _drawn_generate!(ws, pars, generate, context.tdpreds, context.tipreds,
+                    context.time, context.dt, context.subject, context.row)
+                _drawn_release!(ws.drawn)
+            end
+        end
         copyto!(ws.P_update.data, ws.P_predict.data)
         return zero(eltype(ws.state))
     end
@@ -397,8 +414,9 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
     # while generating at values drawn for it.
     if context !== nothing
         if generate === nothing
-            _drawn_row!(ws, observed) && return _ekf_drawn_update!(ws, pars, data,
-                obs_col, observed, log2π_const, trace, context, steps)
+            _drawn_row!(ws, observed, context.tdpreds, _drawn_reports(trace)) &&
+                return _ekf_drawn_update!(ws, pars, data, obs_col, observed, log2π_const,
+                    trace, context, steps)
         elseif !isempty(ws.drawn.kind)
             drawn_context = _drawn_generate!(ws, pars, generate, context.tdpreds,
                 context.tipreds, context.time, context.dt, context.subject, context.row)

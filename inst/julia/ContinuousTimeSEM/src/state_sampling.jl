@@ -964,9 +964,9 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
     _ctsem_state_first_row!(ws, pars, all_params, sp, view(tdpreds, :, 1), tipreds,
         timesteps[1], zero(T), subject)
     # Generating, the row's drawn values, and the update group at them
-    # (`_drawn_generate!`): at a row with an observation to generate.
+    # (`_drawn_generate!`), which draws at the data's rows.
     drawing = gen !== nothing && !isempty(ws.drawn.kind)
-    drawn1 = drawing && _drawn_occasion(data, 1)
+    drawn1 = drawing
     drawn1 && _drawn_generate!(ws, pars, gen, view(tdpreds, :, 1), tipreds,
         timesteps[1], zero(T), subject, 1)
 
@@ -997,7 +997,7 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
         end
         _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t), tipreds,
             timesteps[t], dt, subject, t)
-        drawnt = drawing && _drawn_occasion(data, t)
+        drawnt = drawing
         drawnt && _drawn_generate!(ws, pars, gen, view(tdpreds, :, t), tipreds,
             timesteps[t], dt, subject, t)
 
