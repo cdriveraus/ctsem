@@ -245,3 +245,58 @@ end
         @test collect(r) ≈ collect(d) atol = 2e-3
     end
 end
+
+# A row run once per drawn value (drawn_update.jl) holds a component's
+# proportion at the value: at 0 the row is the row without the component, at 1
+# the component alone, and the hand partials are finite there, zero in the
+# held proportion and equal to forward mode in every other input.
+@testset "mixture components: a proportion held at 0 or 1" begin
+    nodes, weights = cm_rule()
+    rng = Random.Xoshiro(20261212)
+    M = CM.CTSEM_OBS_MIXED
+    base = [-0.8, 0.1, 0.9, 1.7]
+    nb = length(base)
+    for _ in 1:30
+        a = randn(rng)
+        b = 0.2 + rand(rng)
+        y = Float64(rand(rng, 1:5))
+        shift = randn(rng)
+        other = (body = 2, proportion = 0.1 + 0.3 * rand(rng), par = 0.0, value = 5.0)
+        shifted(p) = (body = 1, proportion = p, shift = shift, replace = Pair{Int,Float64}[])
+        uniform(p) = (body = 2, proportion = p, par = 0.0, value = 5.0)
+        kind = M + CM.CTSEM_OBS_ORDINAL
+        moments(x) = collect(CM._binary_moments(a, sqrt(b), y, nodes, weights, x, kind))
+
+        # Held at 0: the row without the component, before or after another.
+        without = moments(cm_extras(base, [other]))
+        @test moments(cm_extras(base, [shifted(0.0), other])) ≈ without rtol = 1e-12
+        @test moments(cm_extras(base, [other, uniform(0.0)])) ≈ without rtol = 1e-12
+
+        # Held at 1 and first: the component alone, the item's own kind at the
+        # shifted intercept, or the uniform's density and the prior.
+        alone = collect(CM._binary_moments(a + shift, sqrt(b), y, nodes, weights, base,
+            CM.CTSEM_OBS_ORDINAL))
+        @test moments(cm_extras(base, [shifted(1.0), other])) ≈ alone rtol = 1e-12
+        @test moments(cm_extras(base, [uniform(1.0), other])) ≈ [log(1 / 5), 0.0, b] atol = 1e-12
+
+        # Held at 1 after another: what the other leaves.
+        p = other.proportion
+        first = moments(cm_extras(base, [other]))
+        mixed = moments(cm_extras(base, [other, shifted(1.0)]))
+        Z = p / 5 + (1 - p) * exp(alone[1])
+        @test mixed[1] ≈ log(Z) rtol = 1e-12
+        @test mixed[2] ≈ (1 - p) * exp(alone[1]) * alone[2] / Z rtol = 1e-10
+        @test first[1] != mixed[1]
+
+        for x in (cm_extras(base, [shifted(0.0), other]), cm_extras(base, [shifted(1.0), other]),
+                cm_extras(base, [other, shifted(1.0)]), cm_extras(base, [uniform(1.0), other]))
+            held = findall(v -> v == 0.0 || v == 1.0, x[(nb + 1):(nb + 2)]) .+ nb
+            J = zeros(3, 2 + length(x))
+            r = CM._binary_moment_partials!(J, a, b, y, nodes, weights, x, kind)
+            @test r[4]
+            @test all(isfinite, J)
+            @test all(iszero, J[:, 2 .+ held])
+            cm_forward_check(a, b, y, x, kind; constants = held)
+        end
+    end
+end

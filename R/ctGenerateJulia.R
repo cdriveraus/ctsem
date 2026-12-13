@@ -150,8 +150,13 @@
     rows[[nm]] <- ifelse(observed[, nm], 0, NA_real_)
   }
   defaulted <- character()
+  # A drawn value's column is zero, whatever the design holds
+  # (R/ctTDrandom.R): the engine draws it at each row.
+  drawnvalues <- .ctTDrandomValues(model)$name
   for (nm in model$TDpredNames) {
-    if (is.null(original[[nm]])) {
+    if (nm %in% drawnvalues) {
+      rows[[nm]] <- 0
+    } else if (is.null(original[[nm]])) {
       rows[[nm]] <- 0
       defaulted <- c(defaulted, paste0(nm, " at 0"))
     } else rows[[nm]] <- as.numeric(original[[nm]][order])
@@ -564,11 +569,15 @@
   # index it positionally. What generated it rides along as attributes, keyed
   # by id (and time) so they survive the burnin trim: each subject's
   # parameters, and on the state-explicit route the latent states.
-  out <- if (is.null(designed)) as.matrix(skeleton) else {
+  # Without the drawn values' columns, which hold zero and not what was
+  # drawn.
+  drawnvalues <- .ctTDrandomValues(model)$name
+  out <- if (is.null(designed)) as.matrix(skeleton[, setdiff(colnames(skeleton),
+      drawnvalues), drop = FALSE]) else {
     # The caller's own data frame and rows, with the generated values (and any
     # predictor it lacked) filled in.
     filled <- designed$original
-    for (nm in c(model$manifestNames, model$TDpredNames, model$TIpredNames)) {
+    for (nm in c(model$manifestNames, .ctTDobservedNames(model), model$TIpredNames)) {
       if (is.null(filled[[nm]])) filled[[nm]] <- NA_real_
       filled[designed$order, nm] <- skeleton[[nm]]
     }
@@ -585,6 +594,13 @@
       if (ncol(states) > nl) paste0("state", seq_len(ncol(states) - nl)))
     attr(out, "states") <- cbind(skeleton[, c(model$subjectIDname,
       model$timeName)], states[, seq_len(min(nl, ncol(states))), drop = FALSE])
+  }
+  # The values drawn at each row (ctModel's TDrandom), by id and time.
+  if (length(drawnvalues) && is.list(generated) && !is.null(generated$drawn)) {
+    values <- t(matrix(as.numeric(generated$drawn), nrow = length(drawnvalues)))
+    colnames(values) <- drawnvalues
+    attr(out, "TDrandom") <- cbind(skeleton[, c(model$subjectIDname,
+      model$timeName)], values)
   }
   out
 }

@@ -1085,10 +1085,13 @@ mutable struct CTSEMGenerateSpec
     llrow::Vector{Float64}
     offset::Int
     rng::MersenneTwister
+    # The values drawn at each row (`_drawn_generate!`), value by row.
+    drawn::Matrix{Float64}
 end
 
 CTSEMGenerateSpec(base, out, llrow) =
-    CTSEMGenerateSpec(base, out, llrow, 0, MersenneTwister(0))
+    CTSEMGenerateSpec(base, out, llrow, 0, MersenneTwister(0),
+        zeros(0, size(out, 2)))
 
 """
     _ctsem_generate_rng(seed, i)
@@ -1172,6 +1175,8 @@ function _ctsem_generate(ws, objective::CTSEMObjective, values::AbstractVecOrMat
 
     generate = CTSEMGenerateSpec(Matrix{Float64}(base), fill(NaN, m, nrows),
         zeros(Float64, nrows))
+    nv = length(sp.measurement.drawn.kind)
+    generate.drawn = fill(NaN, nv, nrows)
     loglik = zeros(Float64, length(subjects))
 
     offset = 0
@@ -1184,5 +1189,9 @@ function _ctsem_generate(ws, objective::CTSEMObjective, values::AbstractVecOrMat
             i, sub.max_timestep, nothing, generate)
         offset += size(sub.data, 2)
     end
+    # The drawn values only where the model has any: an empty matrix does not
+    # cross the bridge to R.
+    nv > 0 && return (Y=generate.out, llrow=generate.llrow, subject_loglik=loglik,
+        drawn=generate.drawn)
     return (Y=generate.out, llrow=generate.llrow, subject_loglik=loglik)
 end

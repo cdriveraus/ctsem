@@ -433,6 +433,8 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     mid_P0::Matrix{T}
     # The mixture measurement update's buffers (mixture_types.jl).
     mix::CTSEMMixture{T}
+    # The values drawn at each row and a row's runs over them (drawn_types.jl).
+    drawn::CTSEMDrawnWork{T}
 end
 
 """
@@ -768,6 +770,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zeros(T, nmid, nmid),
         _ctsem_mixture_cells!(CTSEMMixture{T}(mixS, mixitems, n, mixgroups, mixmembers),
             sp, update_param_indices, n),
+        CTSEMDrawnWork{T}(sp, update_param_indices, td_param_indices, n, m,
+            hasproperty(pars, :TDPREDEFFECT) ? size(pars.TDPREDEFFECT, 2) : 0),
     )
 end
 

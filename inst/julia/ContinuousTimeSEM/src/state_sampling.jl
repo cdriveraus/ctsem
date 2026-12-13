@@ -641,10 +641,13 @@ mutable struct CTSEMStateGenerate
     llrow::Vector{Float64}
     offset::Int
     rng::MersenneTwister
+    # The values drawn at each row (`_drawn_generate!`), value by row.
+    drawn::Matrix{Float64}
 end
 
 CTSEMStateGenerate(base, out, states, llrow) =
-    CTSEMStateGenerate(base, out, states, llrow, 0, MersenneTwister(0))
+    CTSEMStateGenerate(base, out, states, llrow, 0, MersenneTwister(0),
+        zeros(0, size(out, 2)))
 
 """
     _ctsem_draw_count(rate, u, z)
@@ -960,10 +963,21 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
     at += n
     _ctsem_state_first_row!(ws, pars, all_params, sp, view(tdpreds, :, 1), tipreds,
         timesteps[1], zero(T), subject)
+    # Generating, the row's drawn values, and the update group at them
+    # (`_drawn_generate!`): at a row with an observation to generate.
+    drawing = gen !== nothing && !isempty(ws.drawn.kind)
+    drawn1 = drawing && _drawn_occasion(data, 1)
+    drawn1 && _drawn_generate!(ws, pars, gen, view(tdpreds, :, 1), tipreds,
+        timesteps[1], zero(T), subject, 1)
 
     gen === nothing || _ctsem_record_state!(gen, ws, 1, n)
-    total = _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
-        scratch, gaussian, log2pi, gen)
+    total = gen === nothing ?
+        _ctsem_state_row_eval!(ws, pars, all_params, sp, data, 1, view(tdpreds, :, 1),
+            tipreds, timesteps[1], zero(T), subject, pred, theta, chol, resid, scratch,
+            gaussian, log2pi) :
+        _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
+            scratch, gaussian, log2pi, gen)
+    drawn1 && _drawn_release!(ws.drawn)
     if gen === nothing
         isfinite(total) || return _ctsem_invalid(T)
     else
@@ -983,10 +997,18 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
         end
         _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t), tipreds,
             timesteps[t], dt, subject, t)
+        drawnt = drawing && _drawn_occasion(data, t)
+        drawnt && _drawn_generate!(ws, pars, gen, view(tdpreds, :, t), tipreds,
+            timesteps[t], dt, subject, t)
 
         gen === nothing || _ctsem_record_state!(gen, ws, t, n)
-        row_ll = _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
-            scratch, gaussian, log2pi, gen)
+        row_ll = gen === nothing ?
+            _ctsem_state_row_eval!(ws, pars, all_params, sp, data, t, view(tdpreds, :, t),
+                tipreds, timesteps[t], dt, subject, pred, theta, chol, resid, scratch,
+                gaussian, log2pi) :
+            _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
+                scratch, gaussian, log2pi, gen)
+        drawnt && _drawn_release!(ws.drawn)
         if gen === nothing
             isfinite(row_ll) || return _ctsem_invalid(T)
         else
@@ -1167,6 +1189,8 @@ function ctsem_generate_states(objective::CTSEMObjective,
         fill(NaN, layout.nmanifest, layout.nrows),
         zeros(Float64, layout.nlatent, layout.nrows),
         fill(NaN, layout.nrows))
+    nv = length(sp.measurement.drawn.kind)
+    gen.drawn = fill(NaN, nv, layout.nrows)
     subjects = objective.full_subjects
     loglik = zeros(Float64, length(subjects))
 
@@ -1181,6 +1205,10 @@ function ctsem_generate_states(objective::CTSEMObjective,
             sub.subject, sub.max_timestep,
             innovations, layout.zoffsets[i], gen, trans)
     end
+    # The drawn values only where the model has any: an empty matrix does not
+    # cross the bridge to R.
+    nv > 0 && return (Y=gen.out, states=gen.states, llrow=gen.llrow,
+        subject_loglik=loglik, drawn=gen.drawn)
     return (Y=gen.out, states=gen.states, llrow=gen.llrow,
         subject_loglik=loglik)
 end

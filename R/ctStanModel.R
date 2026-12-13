@@ -1,5 +1,5 @@
 ctModelUnlist<-function(ctmodelobj,
-  matnames=c('T0MEANS','LAMBDA','DRIFT','DIFFUSION','MANIFESTVAR','MANIFESTMEANS', 'CINT', 'TDPREDEFFECT', 'T0VAR','PARS','THRESHOLDS','ASYMPTOTES','RESPONSE','WIENER','MIXTURE')){
+  matnames=c('T0MEANS','LAMBDA','DRIFT','DIFFUSION','MANIFESTVAR','MANIFESTMEANS', 'CINT', 'TDPREDEFFECT', 'T0VAR','PARS','THRESHOLDS','ASYMPTOTES','RESPONSE','WIENER','MIXTURE','TDRANDOM')){
   # Each matrix's cells by row, gathered and written a column at a time:
   # written a row at a time, a 20-latent model's took a quarter of a second.
   #
@@ -105,10 +105,11 @@ ctModelUnlist<-function(ctmodelobj,
       inneroffset <- log(0.25)
     }
   }
-  # A mixture component's proportion (R/ctMixture.R), a probability with a raw
-  # zero at 0.05. The other cells of MIXTURE, a component's shift and
-  # replaced cells, are written with their transforms by ctModel().
-  if(matrix %in% c('MIXTURE')) {
+  # A drawn value's proportion (R/ctTDrandom.R), a probability with a raw
+  # zero at 0.05: TDRANDOM's cells, and the copies of them in MIXTURE. The
+  # other cells of MIXTURE, a component's shift and replaced cells, are
+  # written with their transforms by ctModel().
+  if(matrix %in% c('MIXTURE', 'TDRANDOM')) {
     transform <- 3
     inneroffset <- log(0.05 / 0.95)
   }

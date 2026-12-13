@@ -9,7 +9,7 @@
 # count's dispersion is); boundary separation, nondecision time and relative
 # start are the indicator's row of WIENER, and so are the widths of a uniform
 # nondecision time and start. Contaminant trials are a uniform mixture
-# component of the indicator (R/ctMixture.R), which
+# component of the indicator (R/ctTDrandom.R), which
 # `ctModelDDM(contaminant = )` writes.
 
 .ctWienerColumns <- c('boundary', 'ndt', 'bias', 'ndtrange', 'biasrange')
@@ -39,7 +39,7 @@
   out[wiener, 1] <- paste0('boundary_', manifestNames[wiener])
   out[wiener, 2] <- paste0('ndt_', manifestNames[wiener])
   widths <- paste0('3 or ', nc, ' columns (', paste(.ctWienerColumns,
-    collapse = ', '), '); contaminant trials are a component of manifestMixture')
+    collapse = ', '), '); contaminant trials are a uniform density of a TDrandom value')
   if (given) {
     if (!is.matrix(WIENER)) {
       if (!length(WIENER) %in% c(3L, nc)) stop('WIENER must be a matrix ',

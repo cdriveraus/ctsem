@@ -57,8 +57,8 @@ a number fixes it. The start point's width is on the scale of
 \item{contaminant}{The proportion of contaminant trials, which give either
 response at a time uniform between 0 and the largest response time in
 the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-number fixes it. The model holds it as a uniform component of
-\code{manifestMixture} (see \code{\link{ctModel}}).}
+number fixes it. The model holds it as the proportion of the
+\code{TDrandom} value \code{contaminated} (see \code{\link{ctModel}}).}
 
 \item{...}{Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 or \code{TIpredNames}.}

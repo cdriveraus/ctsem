@@ -393,6 +393,21 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         observed = view(ws.observed_buf, 1:n_observed)
     end
 
+    # A row with drawn values (drawn_update.jl) is run once per value, or
+    # while generating at values drawn for it.
+    if context !== nothing
+        if generate === nothing
+            _drawn_row!(ws, observed) && return _ekf_drawn_update!(ws, pars, data,
+                obs_col, observed, log2π_const, trace, context, steps)
+        elseif !isempty(ws.drawn.kind)
+            drawn_context = _drawn_generate!(ws, pars, generate, context.tdpreds,
+                context.tipreds, context.time, context.dt, context.subject, context.row)
+            ll = _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const,
+                trace, generate, drawn_context, steps, learn)
+            _drawn_release!(ws.drawn)
+            return ll
+        end
+    end
     # A row whose items have a non-mean cell reading a state is integrated
     # over those states (mixture_update.jl).
     generate === nothing && context !== nothing && _ekf_mixture_row(ws, observed) &&
@@ -2653,7 +2668,7 @@ function _extended_kalman_filter_continuous!(
     _record_row_prior!(trace, ws, pars, 1)
     # The context only where the update iterates: passed to a linear model's
     # update, it had to be built at every row, 4-6 per cent of its gradient.
-    ll = (ws.relinearise || _mixture_possible(ws)) ?
+    ll = (ws.relinearise || _mixture_possible(ws) || _drawn_context(ws, generate)) ?
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate,
             update_context, _ctsem_relin_steps(relin, 1), relin_learn) :
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate)
@@ -2746,7 +2761,7 @@ function _extended_kalman_filter_continuous!(
             _record_theta!(trace, pars, ws.manifest_dim)
         end
         _record_row_prior!(trace, ws, pars, t_idx)
-        row_ll = (ws.relinearise || _mixture_possible(ws)) ?
+        row_ll = (ws.relinearise || _mixture_possible(ws) || _drawn_context(ws, generate)) ?
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate,
                 measurement_context, _ctsem_relin_steps(relin, t_idx), relin_learn) :
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate)

@@ -66,12 +66,21 @@ choice with its response time, in any mix, set for each variable with
 | 4 | censored | `censormin`, `censormax` |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
 
-`manifestMixture` adds mixture components to a variable of types 1 to 5, each
-with an estimated proportion of the observations. A component can be a uniform
+`TDrandom` adds values that are drawn at each occasion and not observed. A
+value is binary, with an estimated proportion, or standard normal. A cell of
+the measurement model can read a value by its name, so
+`MANIFESTVAR = 'sd + extra * outlier'` with `TDrandom = list(name = 'outlier')`
+gives a proportion of occasions a larger measurement error. A value can act on
+the processes as a time dependent predictor does, so
+`TDrandom = list(name = 'shock', TDPREDEFFECT = c(eta1 = 'jump'))` makes the
+process jump at a proportion of occasions. A binary value can
+also name variables of types 1 to 5 and what they are when it is 1: a uniform
 density, for careless or contaminant responses, a single value, such as the
 structural zeros of a zero inflated count, or the variable itself with a
 shifted intercept or replaced cells. For example
-`manifestMixture = list(manifest = 'y', proportion = 'pzero', density = 'point', at = 0)`.
+`TDrandom = list(name = 'zero', manifest = 'y', density = 'point', at = 0)`,
+or one draw for several items,
+`TDrandom = list(name = 'careless', manifest = c('i1', 'i2', 'i3'), density = 'uniform')`.
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between

@@ -497,7 +497,9 @@ ctStanGenerate <- ctGenerateFromPriors
 #' grouping levels, each group's parameters at each level, as for a subject
 #' at the group's average; and \code{attr(, 'states')}, the latent states at
 #' every row by id and time (not with \code{intoverstates=TRUE}, which draws
-#' no states).
+#' no states). For a model with \code{TDrandom} values,
+#' \code{attr(, 'TDrandom')} holds the value drawn at every row by id and
+#' time.
 #' @details With \code{backend='r'}, covariance related matrices are treated as
 #' Cholesky factors. With \code{backend='julia'} they are read as the model's
 #' \code{covmattransform} reads them, as in \code{\link{ctFit}}. A covariance

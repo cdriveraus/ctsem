@@ -158,40 +158,75 @@
 #' \code{'a * exp(b_speed * speed)'} lets the boundary change with a speed
 #' instruction. \code{NA} keeps a default. A matrix with three columns sets
 #' the first three, and a vector of length 3 or 5 fills every choice and
-#' response time row. Contaminant trials are a uniform component of
-#' \code{manifestMixture}. Julia backend only.
-#' @param manifestMixture A list of mixture components of manifest variables.
-#' Each component is a list that names its variable in \code{manifest}, and a
-#' single component can be given without the outer list. At each observation
-#' a variable with components is either the variable as specified or one of
-#' its components. A component's \code{proportion} is the proportion of
-#' observations it takes of those not taken by the components listed before
-#' it. A component also has one of the following.
+#' response time row. Contaminant trials are a uniform density under a value
+#' of \code{TDrandom}. Julia backend only.
+#' @param TDrandom A list of values that are drawn at each occasion and not
+#' observed, such as a lapse on a trial or an outlying measurement. Each value
+#' is a list with a \code{name}, and a single value can be given without the
+#' outer list. A value is drawn independently at every row of the data that
+#' has an observation.
+#' Its \code{distribution} is \code{'binary'}, the default, which is 1 with
+#' probability \code{proportion} and 0 otherwise, or \code{'normal'}, which is
+#' standard normal. \code{proportion} takes a parameter name, a value or an
+#' expression, as other cells do, and is a free parameter named
+#' \code{proportion_<name>} unless given. A value is used in three ways.
+#' \itemize{
+#' \item A cell of \code{LAMBDA}, \code{MANIFESTMEANS}, \code{MANIFESTVAR},
+#' \code{THRESHOLDS}, \code{ASYMPTOTES}, \code{RESPONSE} or \code{WIENER} can
+#' read the value by its name, as a cell reads a time dependent predictor.
+#' With \code{TDrandom = list(name = 'outlier')},
+#' \code{MANIFESTVAR = 'sd + extra * outlier'} gives a variable the error
+#' standard deviation \code{sd + extra} at the proportion
+#' \code{proportion_outlier} of occasions and \code{sd} at the others.
+#' \item A binary value can name variables of manifest types 1 to 5 in
+#' \code{manifest}, and say what they are at the occasions where it is 1. One
+#' draw applies to every variable named. If two values are 1 and both name a
+#' variable, the one listed first applies.
+#' \item \code{TDPREDEFFECT} gives the value an effect on the latent
+#' processes, as a time dependent predictor has: at each row where it is
+#' drawn the value times its effect is added to the processes. It is a
+#' vector named by
+#' process, such as \code{TDPREDEFFECT = c(eta1 = 'jump')}, and takes
+#' parameter names, values or expressions. With a binary value the process
+#' jumps by \code{jump} at the proportion \code{proportion} of rows. An
+#' effect can read another value, so
+#' \code{list(name = 'size', distribution = 'normal', TDPREDEFFECT = c(eta1 = 'jumpsd * shock'))}
+#' beside a binary value \code{shock} with effect \code{'jump'} gives jumps
+#' that are normal with mean \code{jump} and standard deviation
+#' \code{jumpsd}. The rows with an observation set how often a jump can
+#' happen.
+#' }
+#' What the variables in \code{manifest} are when the value is 1 is one of the
+#' following.
 #' \itemize{
 #' \item \code{density = 'uniform'}. Every category is equally likely (binary
 #' and ordinal variables), the value is uniform between \code{censormin} and
 #' \code{censormax} (censored), or either response is given at a time uniform
 #' between 0 and \code{maxrt} (choice and response time). \code{maxrt} is the
 #' largest response time in the data unless given.
-#' \item \code{density = 'point'} with \code{at}. Every observation of the
-#' component has the value \code{at}: a category, a count, or the
-#' \code{censormin} or \code{censormax} of a censored variable. \code{at = 0}
-#' for a count gives a zero inflated count.
+#' \item \code{density = 'point'} with \code{at}. The variable has the value
+#' \code{at}: a category, a count, or the \code{censormin} or
+#' \code{censormax} of a censored variable. \code{at = 0} for a count gives a
+#' zero inflated count.
 #' \item \code{shift} and or replaced cells. The variable as specified, with
 #' \code{shift} added to its intercept, and with any of \code{MANIFESTVAR}
 #' (count, censored, choice and response time),
 #' \code{RESPONSE = c(halfwidth = , power = )} (censored) or
 #' \code{WIENER = c(boundary = , ndt = , bias = )} replaced.
 #' }
-#' \code{proportion}, \code{shift} and replaced cells take a parameter name,
-#' a value or an expression, as other cells do, and a name gives the parameter
-#' its name. The same name in several components gives them one parameter.
-#' Which component an observation belongs to is independent across variables
-#' and occasions. For example
-#' \code{list(manifest = 'y', proportion = 'pzero', density = 'point', at = 0)}
-#' estimates the proportion \code{pzero} of structural zeros of the count
-#' \code{y}. \code{name} labels a component in printed output. For manifest
-#' types 1 to 5. Julia backend only.
+#' \code{shift} and replaced cells take a parameter name, a value or an
+#' expression, and the same name in several places gives one parameter. For
+#' example
+#' \code{list(name = 'zero', manifest = 'y', density = 'point', at = 0)}
+#' estimates the proportion \code{proportion_zero} of structural zeros of the
+#' count \code{y}, and
+#' \code{list(name = 'careless', manifest = c('i1', 'i2', 'i3'), density = 'uniform')}
+#' the proportion of occasions at which all three items are answered at
+#' random. A value that a cell reads, that names several variables or that
+#' acts on the processes makes the update at each row run once for each of
+#' its values: twice for a binary value, and
+#' \code{nlcontrol$measurementnodes} times for a normal value that a cell
+#' reads (see \code{\link{ctFit}}). Julia backend only.
 #'
 #' @param DRIFT n.latent*n.latent matrix of drift coefficients: auto effects on
 #' the diagonal and cross effects off it. The cell in row i and column j is the
@@ -422,7 +457,7 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   DRIFT="auto", CINT=0, DIFFUSION="auto",
   n.TDpred='auto', TDpredNames='auto', TDPREDEFFECT="auto", TDPREDMEANS="auto", TDPREDVAR="auto",
   n.TIpred='auto', TIpredNames='auto', tipredDefault=TRUE,
-  PARS=NULL, driftScaled=character(), manifestMixture=NULL){
+  PARS=NULL, driftScaled=character(), TDrandom=NULL){
   
   # keep track of whether Tpoints was explicitly provided by user
   TpointsProvided <- !is.null(Tpoints) && !is.na(Tpoints[1])
@@ -753,10 +788,23 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
     manifestNames)
   RESPONSE <- .ctCheckResponseMatrix(RESPONSE, manifesttype, manifestNames)
   WIENER <- .ctCheckWienerMatrix(WIENER, manifesttype, manifestNames)
-  # Mixture components, whose cells are rows of the matrix MIXTURE
-  # (R/ctMixture.R).
-  mixture <- .ctCheckManifestMixture(manifestMixture, manifesttype, manifestNames,
-    ncategories, censormin, censormax, hasresponse = !is.null(RESPONSE))
+  # Values drawn at each occasion (R/ctTDrandom.R): time dependent predictors
+  # that are not observed, each with a column of TDPREDEFFECT, zero unless the
+  # value gives its effect on the processes.
+  # Their proportions are the matrix TDRANDOM, and what they make of manifest
+  # variables rows of the matrix MIXTURE.
+  drawn <- .ctCheckTDrandom(TDrandom, manifesttype, manifestNames,
+    ncategories, censormin, censormax, hasresponse = !is.null(RESPONSE),
+    taken = c(manifestNames, latentNames, TDpredNames, TIpredNames, time, id),
+    latentNames = latentNames)
+  if(!is.null(drawn)) {
+    if(type %in% 'omx') stop("TDrandom needs type = 'ct' or 'dt'.", call. = FALSE)
+    TDPREDEFFECT <- cbind(if(n.TDpred > 0) TDPREDEFFECT else matrix(0, n.latent, 0),
+      drawn$effects)
+    TDpredNames <- c(TDpredNames, drawn$values$name)
+    n.TDpred <- length(TDpredNames)
+    dimnames(TDPREDEFFECT) <- list(latentNames, TDpredNames)
+  }
   
   
   
@@ -771,7 +819,7 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
      `censormin`=censormin, `censormax`=censormax,
      `ncategories`=ncategories,
      `THRESHOLDS`=THRESHOLDS, `ASYMPTOTES`=ASYMPTOTES, `RESPONSE`=RESPONSE,
-     `WIENER`=WIENER, `MIXTURE`=mixture$MIXTURE)
+     `WIENER`=WIENER, `MIXTURE`=drawn$MIXTURE, `TDRANDOM`=drawn$TDRANDOM)
   if(length(TIsmooths)) completemodel$TIsmooths <- TIsmooths
   
   
@@ -784,10 +832,8 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   }
   if(type %in% c('omx')) class(completemodel)<-'ctsemInit'
   if(TpointsProvided) completemodel$Tpoints <- Tpoints
-  if(!is.null(mixture)) {
-    if(type %in% 'omx') stop("manifestMixture needs type = 'ct' or 'dt'.", call. = FALSE)
-    completemodel$manifestMixture <- mixture$components
-  }
+  if(!is.null(drawn)) completemodel$TDrandom <- list(values = drawn$values,
+    components = drawn$components)
   if(length(covinput) && !type %in% 'omx') completemodel$covinput <- covinput
   
   return(completemodel)

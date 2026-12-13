@@ -521,6 +521,8 @@ ctStanFitUpdate <- ctFitUpdate
 # since a fit and a replacement differ in whether the basis exists yet.
 .ctFitDataCheck <- function(datalong, model) {
   datalong <- data.frame(datalong)
+  # A drawn value's column, which no data hold (R/ctTDrandom.R).
+  datalong <- .ctTDrandomData(model, datalong)
   idname <- model$subjectIDname
   # Counted within each subject. This read `model$id`, which is no field of a
   # model, so the count ran over every row.
@@ -1428,7 +1430,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   }
 
   # The longest response time of a uniform mixture component of a choice
-  # and response time, where left to the data (R/ctMixture.R).
+  # and response time, where left to the data (R/ctTDrandom.R).
   if(any(ctstanmodel$manifesttype %in% 5)) {
     ctstanmodel <- .ctMixtureFillMaxrt(ctstanmodel, datalong)
     .ctMixtureCheckMaxrt(ctstanmodel)

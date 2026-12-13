@@ -317,8 +317,15 @@ function _ctsem_particle_subject!(sub, sp, x::Vector{Float64}, N::Int, nsubsteps
         for i in 1:n; ws.state[i] = X[i, p]; end
         _ctsem_state_first_row!(ws, pars, all_params, sp, view(tdpreds, :, 1), tipreds,
             ts[1], zero(T), subject)
-        logw[p] = _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
-            scratch, gaussian, log2pi, nothing)
+        # The drawn values that act on the states, drawn for this particle
+        # (drawn_update.jl).
+        shifted = ws.drawn.shifts && _drawn_occasion(data, 1)
+        shifted && _drawn_particle!(ws, pars, all_params, sp, rng,
+            view(tdpreds, :, 1), tipreds, ts[1], zero(T), subject, 1)
+        logw[p] = _ctsem_state_row_eval!(ws, pars, all_params, sp, data, 1,
+            view(tdpreds, :, 1), tipreds, ts[1], zero(T), subject, pred, theta, chol,
+            resid, scratch, gaussian, log2pi)
+        shifted && _drawn_particle_done!(ws.drawn)
         for i in 1:n; X[i, p] = ws.state[i]; end
     end
     ok, varsum, ess_min = _ctsem_pf_row!(rows, 1, lw, logw, N, varsum, ess_min,
@@ -339,8 +346,13 @@ function _ctsem_particle_subject!(sub, sp, x::Vector{Float64}, N::Int, nsubsteps
             end
             _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t),
                 tipreds, ts[t], dt, subject, t)
-            logw[p] = _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
-                scratch, gaussian, log2pi, nothing)
+            shifted = ws.drawn.shifts && _drawn_occasion(data, t)
+            shifted && _drawn_particle!(ws, pars, all_params, sp, rng,
+                view(tdpreds, :, t), tipreds, ts[t], dt, subject, t)
+            logw[p] = _ctsem_state_row_eval!(ws, pars, all_params, sp, data, t,
+                view(tdpreds, :, t), tipreds, ts[t], dt, subject, pred, theta, chol,
+                resid, scratch, gaussian, log2pi)
+            shifted && _drawn_particle_done!(ws.drawn)
             for i in 1:n; X[i, p] = ws.state[i]; end
         end
         ok, varsum, ess_min = _ctsem_pf_row!(rows, t, lw, logw, N, varsum, ess_min,

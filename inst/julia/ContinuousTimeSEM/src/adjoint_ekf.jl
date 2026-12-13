@@ -450,6 +450,16 @@ mutable struct CTSEMAdjointTape{T}
     mixchecks::Vector{CTSEMMixtureCheck{T}}
     nmixchecks::Int
     mixkeep::Vector{T}
+    # A row's runs over drawn values (`CTSEMDrawnRecord`, drawn_update.jl),
+    # with a scratch and a set-aside of their own: a mixture over states runs
+    # inside a run.
+    drawns::Vector{CTSEMDrawnRecord{T}}
+    ndrawns::Int
+    drawnscratch::CTSEMMixtureScratch{T}
+    drawnkeep::Vector{T}
+    # A run's values acting on the states (`CTSEMDrawnShiftRecord`).
+    dshifts::Vector{CTSEMDrawnShiftRecord{T}}
+    ndshifts::Int
 end
 
 CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[], Int[]]) where {T} =
@@ -460,7 +470,8 @@ CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[], Int[]]) where {
         CTSEMStationaryRecord{T}[], 0, 0, 0, 0, 0, 0, 0, 0,
         T[], CTSEMHybridTape{T}(), group_relevant, CTSEMRelinRecord{T}[], 0, T[],
         CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0, CTSEMMixtureScratch{T}(),
-        CTSEMMixtureCheck{T}[], 0, T[])
+        CTSEMMixtureCheck{T}[], 0, T[], CTSEMDrawnRecord{T}[], 0,
+        CTSEMMixtureScratch{T}(), T[], CTSEMDrawnShiftRecord{T}[], 0)
 
 """
 Transition growth above which a subject's gradient is taken by forward mode
@@ -708,6 +719,8 @@ function _tape_reset!(tape::CTSEMAdjointTape)
     tape.nmoments = 0
     tape.nmixtures = 0
     tape.nmixchecks = 0
+    tape.ndrawns = 0
+    tape.ndshifts = 0
     tape.hyb.active = false
     tape.hyb.fold = false
     return tape
@@ -719,7 +732,8 @@ end
 """The tape's length and its records' counts, for `_tape_truncate!`."""
 @inline _tape_mark(tape::CTSEMAdjointTape) = (length(tape.program), tape.npredicts,
     tape.ntds, tape.nupdates, tape.ngroups, tape.nthetas, tape.ninits, tape.nbinaries,
-    tape.nstationaries, tape.nrelins, tape.nmoments, tape.nmixtures)
+    tape.nstationaries, tape.nrelins, tape.nmoments, tape.nmixtures, tape.ndrawns,
+    tape.ndshifts)
 
 """Drop what was recorded since `mark` (`_tape_mark`); the records stay
 allocated for the next to write."""
@@ -728,7 +742,8 @@ function _tape_truncate!(tape::CTSEMAdjointTape, mark)
     tape.npredicts = mark[2]; tape.ntds = mark[3]; tape.nupdates = mark[4]
     tape.ngroups = mark[5]; tape.nthetas = mark[6]; tape.ninits = mark[7]
     tape.nbinaries = mark[8]; tape.nstationaries = mark[9]; tape.nrelins = mark[10]
-    tape.nmoments = mark[11]; tape.nmixtures = mark[12]
+    tape.nmoments = mark[11]; tape.nmixtures = mark[12]; tape.ndrawns = mark[13]
+    tape.ndshifts = mark[14]
     return tape
 end
 
@@ -2691,6 +2706,10 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
             # The same, run again from what the row kept (`CTSEMMixtureCheck`).
             _reverse_mixture_check!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.mixchecks[index], sp,
                 aws, n, m, dyn, replay)
+        elseif kind === :drawn
+            # A row's runs over drawn values, recorded (`_reverse_drawn!`).
+            entry_index = _reverse_drawn!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.drawns[index],
+                sp, aws, n, m, dyn, replay, one(T))
         else
             _reverse_entry!(kind, index, x̄, P̄, Θ̄, θ̄, θ̄ca, tape, sp, aws, n, m, dyn,
                 one(T))
@@ -2739,6 +2758,9 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
             tape.binaries[index], n, llbar)
     elseif kind === :td
         _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch)
+    elseif kind === :drawnshift
+        # A run's drawn values acting on the states (drawn_update.jl).
+        _reverse_drawn_shift!(x̄, P̄, θ̄ca, tape.dshifts[index], n)
     elseif kind === :predict
         _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws.lyap_buffer, aws,
             _ekf_hybrid_tape(aws.ekf_ws, tape))

@@ -2285,7 +2285,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   dynamic <- !is.na(p$param) & grepl("[", p$param, fixed = TRUE)
   predict_matrices <- c("PARS", "DRIFT", "CINT", "DIFFUSION", "JAx")
   update_matrices <- c("LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "Jy", "RESPONSE",
-    "WIENER", "THRESHOLDS", "ASYMPTOTES", "MIXTURE")
+    "WIENER", "THRESHOLDS", "ASYMPTOTES", "MIXTURE", "TDRANDOM")
   td_matrices <- c("TDPREDEFFECT", "Jtd")
   # A cell written as an expression is evaluated per row only where it reads a
   # latent state or a time dependent predictor, directly or through the cells
@@ -2891,6 +2891,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 .ctJuliaLaplaceHybrid <- function(model, setup, levels) {
   if (!isTRUE(getOption("ctsem.laplace.hybrid", TRUE))) return(NULL)
   if (is.null(setup) || !nrow(setup) || !length(levels)) return(NULL)
+  # A row run once per drawn value (`_ekf_drawn_update!`) mixes its updates'
+  # posteriors, and the deviations the filter carries are not mixed with them.
+  if (any(.ctTDrandomRowValues(model))) return(NULL)
   lv <- levels[[1]]
   rank <- as.integer(if (is.null(lv$rank)) lv$nrandom else lv$rank)
   block <- rank == as.integer(lv$nrandom) && is.null(lv$load_row)
@@ -4754,7 +4757,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       "Laplace fit; with intoverpop='", intoverpop, "' there is no Laplace term ",
       "to score them in. Drop it.", call. = FALSE)
   }
-  dat <- data.frame(datalong)
+  # A drawn value's column is zero (R/ctTDrandom.R).
+  dat <- .ctTDrandomData(model, data.frame(datalong))
   dat <- dat[order(dat[[model$subjectIDname]], dat[[model$timeName]]), , drop = FALSE]
   # A missing TD predictor is zero, as `.ctPrepareData()` makes it (with a
   # warning), in the frame the specification keeps too: a prediction over a
@@ -4980,9 +4984,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # and start (`.ctJuliaMeasurementRule()`); NULL where there is nothing to
     # integrate.
     measurement = .ctJuliaMeasurementRule(model, parameter_table),
-    # Mixture components of the manifest variables (R/ctMixture.R); NULL for
+    # Mixture components of the manifest variables (R/ctTDrandom.R); NULL for
     # none.
     mixture = .ctMixtureSpec(model),
+    # The values drawn at each row (R/ctTDrandom.R); NULL for none.
+    drawn = .ctTDrandomSpec(model),
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5352,6 +5358,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # cross the bridge.
     if (length(spec$mixture$replace))
       arguments$mixture_replace <- V(spec$mixture$replace)
+    if (!is.null(spec$mixture$source))
+      arguments$mixture_source <- V(spec$mixture$source)
+  }
+  if (!is.null(spec$drawn)) {
+    arguments$drawn_kind <- V(as.integer(spec$drawn$kind))
+    arguments$drawn_slot <- V(as.integer(spec$drawn$slot))
   }
   if (any(spec$asymptoterow > 0)) {
     arguments$asymptoterow <- V(as.integer(spec$asymptoterow))
@@ -6228,7 +6240,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   cells <- as.character(table$matrix) %in% c("MANIFESTVAR", "THRESHOLDS",
     "ASYMPTOTES", "WIENER", "MIXTURE") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
   reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
-  if (!reads && !any(hidden)) return(NULL)
+  # A normal value a cell reads is integrated at the same nodes
+  # (`_ekf_drawn_update!`).
+  values <- .ctTDrandomValues(model)
+  drawn <- !is.null(values) && any(values$distribution %in% 'normal' &
+    .ctTDrandomRowValues(model))
+  if (!reads && !any(hidden) && !drawn) return(NULL)
   w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:5 &
     model$pars$row %in% which(hidden), , drop = FALSE]
   ranges <- any(!is.na(w$param) | (!is.na(w$value) & w$value != 0))
@@ -6236,7 +6253,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   auto <- identical(given, "auto")
   list(nodes = if (auto) .ctMeasurementNodesStart else as.integer(given),
     points = if (auto) .ctMeasurementPointsAt(0L) else 0L,
-    auto = auto && (reads || ranges), max = .ctMeasurementNodesMax,
+    auto = auto && (reads || ranges || drawn), max = .ctMeasurementNodesMax,
     target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
     reads = reads, hidden = hidden)
 }

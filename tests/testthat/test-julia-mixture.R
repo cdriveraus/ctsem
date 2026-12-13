@@ -109,8 +109,8 @@ test_that("a latent boundary beside the Wiener item's hidden variables integrate
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix(0), MANIFESTVAR = matrix(0),
     WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz'),
-    manifestMixture = list(manifest = 'rt', proportion = 'pc', density = 'uniform',
-      maxrt = 3)))
+    TDrandom = list(name = 'contaminated', manifest = 'rt', proportion = 'pc',
+      density = 'uniform', maxrt = 3)))
   m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
   m$pars$indvarying <- FALSE
@@ -146,8 +146,8 @@ test_that("a mixture node evaluates only the update cells it can change", {
     T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix('vcond * cond'),
     MANIFESTVAR = matrix(0), PARS = c('tau|param|FALSE', 'taucond||FALSE', 'vcond||FALSE'),
     WIENER = c('exp(lb)', 'tau * exp(taucond * cond)', 'w', 'st0', 0),
-    manifestMixture = list(manifest = 'rt', proportion = 'pc', density = 'uniform',
-      maxrt = 3)))
+    TDrandom = list(name = 'contaminated', manifest = 'rt', proportion = 'pc',
+      density = 'uniform', maxrt = 3)))
   m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'w',
     'st0', 'pc')] <- 'param'
   m$pars$indvarying <- FALSE
@@ -416,8 +416,8 @@ test_that("the Kalman report of a mixture row is the mixture's", {
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0.1, 0, 0.3), 2), MANIFESTMEANS = matrix(0),
     MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz'),
-    manifestMixture = list(manifest = 'rt', proportion = 'pc', density = 'uniform',
-      maxrt = 3)))
+    TDrandom = list(name = 'contaminated', manifest = 'rt', proportion = 'pc',
+      density = 'uniform', maxrt = 3)))
   mb$pars$transform[mb$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
   mb$pars$indvarying <- FALSE
