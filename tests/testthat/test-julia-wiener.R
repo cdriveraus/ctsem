@@ -55,10 +55,10 @@ test_that("a choice and response time indicator gets WIENER defaults and checks"
   expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 1.2)), "biasrange")
   expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, -0.1, 0)), "ndtrange")
   expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0)), "3 or 5")
-  # Contaminant trials are a mixture component, not further columns; the
-  # message says so.
+  # Contaminant trials are a uniform density under a TDrandom value, not
+  # further columns; the message says so.
   expect_error(.wiener_model(WIENER = c("a", "tau", 0.5, 0, 0, 0.05, 3)),
-    "manifestMixture")
+    "TDrandom")
   expect_error(suppressMessages(ctModel(type = "ct", manifestNames = "y",
     latentNames = "v", LAMBDA = matrix(1), WIENER = c(1, 0.2, 0.5))),
     "WIENER applies")
@@ -97,11 +97,11 @@ test_that("ctModelDDM writes the drift, boundary, ndt and bias cells", {
   expect_equal(h$value[5], 0.2)
   expect_identical(ctsem:::.ctWienerHidden(h, 5), TRUE)
   expect_false(ctsem:::.ctWienerHidden(s, 5))
-  # Contaminant trials are a uniform mixture component of the indicator, its
-  # proportion the parameter `contaminant` and its longest time left to the
-  # data.
-  expect_identical(hm$manifestMixture$name, "contaminant")
-  expect_identical(hm$manifestMixture$body, 2L)
+  # Contaminant trials are the value `contaminated`, under which the
+  # indicator is uniform: its proportion the parameter `contaminant` and its
+  # longest time left to the data.
+  expect_identical(ctsem:::.ctMixtureComponents(hm)$name, "contaminated")
+  expect_identical(ctsem:::.ctMixtureComponents(hm)$body, 2L)
   mix <- hm$pars[hm$pars$matrix %in% "MIXTURE", ]
   expect_identical(mix$param[mix$col == 1], "contaminant")
   filled <- ctsem:::.ctMixtureFillMaxrt(ctModelDDM(name = "rt", contaminant = TRUE),
@@ -109,11 +109,11 @@ test_that("ctModelDDM writes the drift, boundary, ndt and bias cells", {
   expect_equal(filled$value[filled$matrix %in% "MIXTURE" & filled$col == 2], 1.7)
   fixed <- ctModelDDM(name = "rt", contaminant = 0.05)$pars
   expect_equal(fixed$value[fixed$matrix %in% "MIXTURE" & fixed$col == 1], 0.05)
-  expect_null(ctModelDDM(name = "rt")$manifestMixture)
-  # A component the caller gives comes after the contaminant's.
-  both <- ctModelDDM(name = "rt", contaminant = TRUE, manifestMixture = list(
+  expect_null(ctModelDDM(name = "rt")$TDrandom)
+  # A value the caller gives comes after the contaminant's.
+  both <- ctModelDDM(name = "rt", contaminant = TRUE, TDrandom = list(name = "slow",
     manifest = "rt", proportion = "pslow", WIENER = c(ndt = "ndt_slow")))
-  expect_identical(both$manifestMixture$name, c("contaminant", "rt_mix2"))
+  expect_identical(ctsem:::.ctMixtureComponents(both)$name, c("contaminated", "slow"))
   expect_equal(s$value[s$matrix %in% "WIENER" & s$col %in% 4:5], c(0, 0))
   expect_error(ctModelDDM(biasrange = 1), "biasrange")
   expect_error(ctModelDDM(drift = ~ x:z), "interactions")
@@ -228,7 +228,7 @@ test_that("variability of the nondecision time and start and contaminants integr
 # order 1e5, the continuation's charge, and a difference quotient of it loses
 # its digits to rounding (1e-5 at a step of 1e-6, where the partials agree
 # with forward mode to 2e-10). A contaminant once kept those rows' density
-# moderate; it is a mixture component now (R/ctMixture.R).
+# moderate; it is a mixture component now (R/ctTDrandom.R).
 test_that("the Wiener mixture's partials match forward mode", {
   skip_on_cran()
   skip_without_julia()

@@ -786,6 +786,13 @@
   ctm$pars <- rbind(ctm$pars,jl2)
 
   ctm$pars <- ctModelStatesAndPARS(ctm$pars,statenames = ctm$latentNames,tdprednames=ctm$TDpredNames,tiprednames=ctm$TIpredNames) #replace any new state and par refs with square bracket refs
+  # A drawn value is read only where the engine draws it (R/ctTDrandom.R),
+  # and one that acts on the processes is integrated by the filter alone.
+  .ctTDrandomCheckReads(ctm)
+  if(!isTRUE(intoverstates) && any(.ctTDrandomEffects(ctm))) stop(
+    'A TDrandom value with a TDPREDEFFECT on the latent processes needs ',
+    'intoverstates = TRUE: with the states sampled it would have to be ',
+    'sampled with them, which is not built.', call. = FALSE)
   # The julia filter integrates a row over the states its measurement
   # variance reads (`_ekf_mixture_update!`); the stan program evaluates the
   # variance at the predicted state, as version 3 did.
@@ -888,13 +895,12 @@
       paste(ctm$manifestNames[ctm$manifesttype %in% 5], collapse=', '), '.',
       call.=FALSE)
   }
-  # Stan has no mixture components: a binary variable's would be dropped and
-  # the variable fitted as specified.
-  if(!is.null(.ctMixtureComponents(ctm)) && !identical(backend, 'julia')){
-    stop('manifestMixture needs backend="julia": the stan model has no ',
-      'mixture components. Variable(s): ',
-      paste(ctm$manifestNames[.ctMixtureManifests(ctm)], collapse=', '), '.',
-      call.=FALSE)
+  # Stan draws no values: a value's time dependent predictor would stay at
+  # zero and the model be fitted without it.
+  if(!is.null(.ctTDrandomValues(ctm)) && !identical(backend, 'julia')){
+    stop('TDrandom needs backend="julia": the stan model has no values drawn ',
+      'at each occasion. Value(s): ',
+      paste(.ctTDrandomValues(ctm)$name, collapse=', '), '.', call.=FALSE)
   }
   .ctCheckAsymptotePars(ctm$pars, ctm$manifesttype)
   .ctCheckResponsePars(ctm$pars, ctm$manifesttype)

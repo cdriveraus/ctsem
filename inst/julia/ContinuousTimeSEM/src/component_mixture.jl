@@ -1,8 +1,10 @@
 """
-Mixture components of a manifest variable (ctModel's `manifestMixture`): its
-density as a weighted sum of the variable's own density and components beside
-it, each either that density at replaced cells or a fixed density that does
-not involve the state.
+Mixture components of a manifest variable (what the binary values of
+ctModel's `TDrandom` make of it): its density as a weighted sum of the
+variable's own density and components beside it, each either that density at
+replaced cells or a fixed density that does not involve the state. A component
+belongs to a drawn value (`CTSEMDrawn`); a row run once per value holds its
+proportion at 0 or 1 (drawn_update.jl), and every other row mixes it here.
 
 # The model
 
@@ -157,8 +159,13 @@ function _mixture_extras!(ws, pars, row::Int, nb::Int)
     Z = zero(eltype(th))
     M = pars.MIXTURE
     @inbounds begin
+        # A component of a drawn value the row's run holds takes the held 0
+        # or 1 as its proportion (drawn_update.jl).
+        pin = ws.drawn.pin
         for k in 1:K
-            th[nb + k] = M[row, mx.proportion[k]]
+            v = mx.source[k]
+            held = v > 0 ? pin[v] : -1
+            th[nb + k] = held < 0 ? M[row, mx.proportion[k]] : (held == 1 ? one(Z) : Z)
         end
         o = nb + K
         for k in 1:K
@@ -182,7 +189,9 @@ function _mixture_extras!(ws, pars, row::Int, nb::Int)
         for k in 1:K
             th[o + 1] = mx.body[k]
             th[o + 2] = mx.value[k]
-            th[o + 3] = mx.proportion[k]
+            # No column for a held proportion: it has no cotangent.
+            v = mx.source[k]
+            th[o + 3] = (v > 0 && pin[v] >= 0) ? 0 : mx.proportion[k]
             th[o + 4] = mx.cell[k]
             o += 4
         end
@@ -610,9 +619,15 @@ function _mixture_partials!(J::AbstractMatrix{T}, a::T, b::T, y::Real, nodes, we
         p = _primal(A) > -Inf ? exp(A - ref) / S0 : zero(T)
         own = (p, p * Mk, p * (Vk + Mk * Mk))
         sk = x[nb + k]
-        up, down = inv(sk), inv(1 - sk)
-        _mix_put!(J, 2 + nb + k, _mix_final((up * own[1] - down * later[1],
-            up * own[2] - down * later[2], up * own[3] - down * later[3]), Mm, E2))
+        skp = Float64(_primal(sk))
+        if skp == 0 || skp == 1
+            # A proportion a run over drawn values holds (`_mixture_extras!`).
+            _mix_put!(J, 2 + nb + k, (zero(T), zero(T), zero(T)))
+        else
+            up, down = inv(sk), inv(1 - sk)
+            _mix_put!(J, 2 + nb + k, _mix_final((up * own[1] - down * later[1],
+                up * own[2] - down * later[2], up * own[3] - down * later[3]), Mm, E2))
+        end
         later = (later[1] + own[1], later[2] + own[2], later[3] + own[3])
     end
     _mix_put!(J, 1, _mix_final(ga, Mm, E2))
@@ -643,7 +658,9 @@ function _mixture_extras_cotangent!(θ̄ca, row::Int, asymrow::Int, τ, kind::In
     nb, K = l.nb, l.K
     θ̄M = θ̄ca.MIXTURE
     @inbounds for k in 1:K
-        θ̄M[row, _mix_propcol(τ, l, k)] += cot(nb + k)
+        # 0 for a proportion a run over drawn values held.
+        pc = _mix_propcol(τ, l, k)
+        pc > 0 && (θ̄M[row, pc] += cot(nb + k))
     end
     o = nb + K
     @inbounds for k in 1:K

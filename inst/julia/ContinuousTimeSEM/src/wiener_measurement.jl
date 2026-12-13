@@ -61,7 +61,7 @@ objective follows whichever node crossed it.
 
 Two things once in this kind are not. Contaminant trials, either response at
 a time uniform up to a longest one, are a uniform mixture component of the
-manifest (`ctModel(manifestMixture = )`, component_mixture.jl), whose row
+manifest (`ctModel(TDrandom = )`, component_mixture.jl), whose row
 calls this kind for the rest. Delayed decisions, a proportion of trials whose
 nondecision time was longer by a uniform delay, were removed (Charles,
 2026-12-12); a component with its own nondecision time is a delay of a fixed

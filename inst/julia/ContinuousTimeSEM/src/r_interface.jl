@@ -436,7 +436,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
     wiener_hidden=Bool[], mixture_item=Int[], mixture_body=Int[],
     mixture_value=Float64[], mixture_proportion=Int[], mixture_cell=Int[],
-    mixture_replace=Int[])
+    mixture_replace=Int[], mixture_source=Int[], drawn_kind=Int[], drawn_slot=Int[])
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -588,25 +588,54 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
             "response time item with a range of its nondecision time or start " *
             "needs WIENER's five columns; rebuild the model with ctModel()"))
     end
+    sp.measurement.drawn = _ctsem_drawn(sp, drawn_kind, drawn_slot)
     sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
-        mixture_value, mixture_proportion, mixture_cell, mixture_replace)
+        mixture_value, mixture_proportion, mixture_cell, mixture_replace, mixture_source)
     return sp
+end
+
+"""
+The values drawn at each row (`CTSEMDrawn`) from the columns R sends: each
+value's kind and its place among a row's TD predictors. A binary value's
+proportion is its row of TDRANDOM.
+"""
+function _ctsem_drawn(sp, kind, slot)
+    isempty(kind) && return CTSEMDrawn()
+    nv = length(kind)
+    length(slot) == nv || throw(ArgumentError(
+        "the drawn values' columns do not have one entry a value"))
+    l = sp.parameter_axis
+    s = _layout_index(l, :TDRANDOM)
+    (s != 0 && l.nrows[s] >= nv) || throw(ArgumentError("drawn values need the " *
+        "TDRANDOM matrix; rebuild the model with ctModel()"))
+    td = _layout_index(l, :TDPREDEFFECT)
+    ntd = td == 0 ? 0 : l.ncols[td]
+    for v in 1:nv
+        Int(kind[v]) in (1, 2) || throw(ArgumentError("drawn value $v has kind $(kind[v])"))
+        1 <= Int(slot[v]) <= ntd || throw(ArgumentError("drawn value $v is TD " *
+            "predictor $(slot[v]) of $ntd"))
+    end
+    return CTSEMDrawn(Int.(collect(kind)), Int.(collect(slot)))
 end
 
 """
 Each manifest's mixture components (`CTSEMItemMixture`) from the flat columns R
 sends, one entry a component in the order written: its manifest, body, value,
 and the MIXTURE columns of its proportion and of its shift or parameter (0 for
-none); and `replace`, three numbers a replaced extra: the component (its place
-in those columns), the extra's position and the MIXTURE column of its value.
+none); `replace`, three numbers a replaced extra: the component (its place
+in those columns), the extra's position and the MIXTURE column of its value;
+and `source`, the drawn value each belongs to (none where empty).
 Empty for a model without components.
 """
-function _ctsem_item_mixtures(sp, item, body, value, proportion, cell, replace)
+function _ctsem_item_mixtures(sp, item, body, value, proportion, cell, replace,
+    source=Int[])
     isempty(item) && return CTSEMItemMixture[]
     nc = length(item)
     (length(body) == nc && length(value) == nc && length(proportion) == nc &&
-        length(cell) == nc && length(replace) % 3 == 0) || throw(ArgumentError(
+        length(cell) == nc && length(replace) % 3 == 0 &&
+        (isempty(source) || length(source) == nc)) || throw(ArgumentError(
         "the mixture components' columns do not have one entry a component"))
+    nv = length(sp.measurement.drawn.kind)
     l = sp.parameter_axis
     s = _layout_index(l, :MIXTURE)
     s == 0 && throw(ArgumentError("mixture components need the MIXTURE matrix; " *
@@ -631,6 +660,11 @@ function _ctsem_item_mixtures(sp, item, body, value, proportion, cell, replace)
         push!(mx.cell, Int(cell[c]))
         push!(mx.pos, Int[])
         push!(mx.col, Int[])
+        src = isempty(source) ? 0 : Int(source[c])
+        (0 <= src <= nv && (src == 0 || sp.measurement.drawn.kind[src] == 1)) ||
+            throw(ArgumentError("mixture component $c belongs to drawn value " *
+                "$src, which is not a binary value of the model"))
+        push!(mx.source, src)
         place[c] = length(mx.body)
     end
     for q in 1:3:length(replace)

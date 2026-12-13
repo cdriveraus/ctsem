@@ -93,6 +93,9 @@ include("log_likelihood.jl")
 # The mixture update's settings, buffers and record, before the workspace
 # and the tape hold them; its functions after the tape (mixture_update.jl).
 include("mixture_types.jl")
+# The buffers and record of a row run once per drawn value, likewise
+# (drawn_update.jl).
+include("drawn_types.jl")
 include("workspace_buffers.jl")
 include("kalman_filters.jl")
 include("ctsem_backend.jl")
@@ -105,6 +108,7 @@ include("reverse_scratch.jl")
 include("adjoint_binary.jl")
 include("adjoint_ekf.jl")
 include("mixture_update.jl")
+include("drawn_update.jl")
 include("hybrid_filter.jl")
 include("tangent_primitives.jl")
 include("tangent_kernels.jl")

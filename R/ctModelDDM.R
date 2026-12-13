@@ -37,8 +37,8 @@
 #' @param contaminant The proportion of contaminant trials, which give either
 #'   response at a time uniform between 0 and the largest response time in
 #'   the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-#'   number fixes it. The model holds it as a uniform component of
-#'   \code{manifestMixture} (see \code{\link{ctModel}}).
+#'   number fixes it. The model holds it as the proportion of the
+#'   \code{TDrandom} value \code{contaminated} (see \code{\link{ctModel}}).
 #' @param ... Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 #'   or \code{TIpredNames}.
 #'
@@ -106,12 +106,13 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     if (!biasformula) as.character(bias) else if (length(preds$bias))
       cell('bias', 'param') else paste0('bias||', vary('bias')),
     hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1))
-  # Contaminant trials: a uniform mixture component of the indicator, before
-  # any the caller gives.
+  # Contaminant trials: a value drawn at each trial under which the indicator
+  # is uniform (ctModel's TDrandom), before any the caller gives.
   contaminantcell <- hiddencell(contaminant, 'contaminant', 1)
-  mixture <- if (identical(contaminantcell, '0')) NULL else list(list(manifest = name,
+  drawn <- if (identical(contaminantcell, '0')) NULL else list(list(
+    name = 'contaminated', manifest = name,
     proportion = if (isTRUE(contaminant)) 'contaminant' else contaminant,
-    density = 'uniform', name = 'contaminant'))
+    density = 'uniform'))
   effects <- unlist(lapply(names(preds), function(p) if (length(preds[[p]]))
     paste0(p, '_', preds[[p]], '||FALSE')))
   td <- unique(unlist(preds))
@@ -139,11 +140,11 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     args$T0VAR <- matrix(1e-3)
   }
   extra <- list(...)
-  given <- extra$manifestMixture
-  extra$manifestMixture <- NULL
-  if (!is.null(given) && !is.null(names(given)) && 'manifest' %in% names(given))
+  given <- extra$TDrandom
+  extra$TDrandom <- NULL
+  if (!is.null(given) && !is.null(names(given)) && 'name' %in% names(given))
     given <- list(given)
-  if (length(c(mixture, given))) args$manifestMixture <- c(mixture, given)
+  if (length(c(drawn, given))) args$TDrandom <- c(drawn, given)
   clash <- intersect(names(extra), names(args))
   if (length(clash)) stop(paste(clash, collapse = ', '), ' is set by ',
     'ctModelDDM(); build the model with ctModel() to set it yourself',

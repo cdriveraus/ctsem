@@ -338,6 +338,7 @@ row's components at a time instead of every row's. `part` is the mixture (0
 the workspace's own, `g` its group `g`), `obs` the row's items in it, `m0` and
 `P0` its prior, `vals` the parameter vector at the positions the predict, TD
 and update groups write by row (`_mixture_written`), then the row's context.
+Part -1 is a row's runs over its drawn values (`_ekf_drawn_update!`).
 """
 mutable struct CTSEMMixtureCheck{T}
     part::Int
@@ -353,10 +354,15 @@ mutable struct CTSEMMixtureCheck{T}
     obs_col::Int
     log2pi::Float64
     steps::Int
+    # Where rows are run once per drawn value (drawn_update.jl): the row's TD
+    # predictors as the update read them and the values it held, which a run
+    # of it again puts back. Empty otherwise.
+    td::Vector{Float64}
+    pin::Vector{Int}
 end
 
 CTSEMMixtureCheck{T}() where {T} = CTSEMMixtureCheck{T}(0, Int[], 0, T[], zeros(T, 0, 0),
-    T[], 0.0, 0.0, 0, 0, 0, 0.0, 0)
+    T[], 0.0, 0.0, 0, 0, 0, 0.0, 0, Float64[], Int[])
 
 """
 The subject's own inputs to its filter, which a mixture update's run again

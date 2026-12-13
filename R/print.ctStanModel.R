@@ -91,10 +91,12 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
       if (x$n.TIpred > 1L) "s" else "", ": ",
       paste(x$TIpredNames, collapse = ", "), "\n", sep = "")
   }
-  if (isTRUE(x$n.TDpred > 0)) {
-    cat("  ", x$n.TDpred, " time dependent predictor",
-      if (x$n.TDpred > 1L) "s" else "", ": ",
-      paste(x$TDpredNames, collapse = ", "), "\n", sep = "")
+  # Those in the data: a drawn value is listed with the others below.
+  observedtd <- .ctTDobservedNames(x)
+  if (length(observedtd)) {
+    cat("  ", length(observedtd), " time dependent predictor",
+      if (length(observedtd) > 1L) "s" else "", ": ",
+      paste(observedtd, collapse = ", "), "\n", sep = "")
   }
   if (length(x$groupIDnames)) {
     cat("  grouping above subject: ", paste(x$groupIDnames, collapse = ", "),
@@ -136,20 +138,29 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
     cat("  non-Gaussian indicators: ", paste(described, collapse = ", "),
       "\n", sep = "")
   }
-  # Mixture components (R/ctMixture.R), each with its variable, what it is
-  # and the cell that holds its proportion.
-  comp <- .ctMixtureComponents(x)
-  if (!is.null(comp)) {
-    mix <- x$pars[x$pars$matrix %in% "MIXTURE", , drop = FALSE]
-    proportion <- vapply(seq_len(nrow(comp)), function(k) {
-      cell <- mix[mix$row == comp$manifest[k] & mix$col == comp$propcol[k], ]
-      if (is.na(cell$param)) format(cell$value) else cell$param
+  # Values drawn at each occasion (R/ctTDrandom.R), each with its
+  # distribution, the cell that holds its proportion, and what it makes of
+  # the manifest variables it names.
+  drawn <- .ctTDrandomValues(x)
+  if (!is.null(drawn)) {
+    comp <- .ctMixtureComponents(x)
+    cells <- x$pars[x$pars$matrix %in% "TDRANDOM", , drop = FALSE]
+    described <- vapply(seq_len(nrow(drawn)), function(v) {
+      if (drawn$distribution[v] %in% "normal") return(paste0(drawn$name[v], " (normal)"))
+      cell <- cells[cells$row == v & cells$col == 1L, ]
+      proportion <- if (!nrow(cell)) "" else if (is.na(cell$param[1L]))
+        format(cell$value[1L]) else cell$param[1L]
+      mine <- if (is.null(comp)) integer() else which(comp$source == v)
+      what <- if (!length(mine)) "" else {
+        body <- ifelse(comp$body[mine] == 2L, "uniform", ifelse(comp$body[mine] == 3L,
+          paste0("point at ", format(comp$value[mine])), "shifted or replaced cells"))
+        paste0("; ", paste(vapply(unique(body), function(b) paste0(paste(
+          x$manifestNames[comp$manifest[mine][body == b]], collapse = ", "), ": ", b),
+          character(1)), collapse = "; "))
+      }
+      paste0(drawn$name[v], " (binary, proportion ", proportion, what, ")")
     }, character(1))
-    what <- ifelse(comp$body == 2L, "uniform", ifelse(comp$body == 3L,
-      paste0("point at ", format(comp$value)), "shifted or replaced cells"))
-    cat("  mixture components: ", paste0(comp$name, " of ",
-      x$manifestNames[comp$manifest], " (", what, ", proportion ", proportion, ")",
-      collapse = ", "), "\n", sep = "")
+    cat("  drawn at each occasion: ", paste(described, collapse = ", "), "\n", sep = "")
   }
 
   # Counted as ctFit() will see them: T0VAR cells made redundant by a varying

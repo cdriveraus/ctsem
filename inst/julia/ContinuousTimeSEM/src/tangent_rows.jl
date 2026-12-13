@@ -513,6 +513,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     awsW.tape.nthetas = 0
     awsW.tape.nrelins = 0
     awsW.tape.nmixchecks = 0
+    awsW.tape.ndrawns = 0
+    awsW.tape.ndshifts = 0
     # The records the engine's own steps push their program entries to; this
     # sweep keeps its own program.
     empty!(awsW.tape.program)
@@ -572,6 +574,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     # Rows whose items have a non-mean cell reading a state, as the filter
     # takes them (`_ekf_mixture_row`; none beside the hybrid's columns).
     mixture = _mixture_possible(awsW.ekf_ws) && !_tan_hcols(mod)
+    # Rows run once per drawn value, likewise (`_drawn_row!`).
+    drawn = _drawn_possible(awsW.ekf_ws)
     for t in 1:T
         if t == 1
             # The predict group once at the first row, with no prediction.
@@ -642,7 +646,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         # conditioning (`tangent_categorical.jl`), then its Gaussian ones from
         # there.
         rec === nothing || _tan_record!(rec, 1, t, x, P, sw)
-        if mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)
+        if (mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)) ||
+                (drawn && _tan_drawn_row(awsW.ekf_ws, Y, t))
             _tan_rows_mixture!(x, P, R, sw, sp, so, i, t, times[t], dt, nl, Y, rec) ||
                 return _TAN_INVALID
             push!(R.prog, (12, length(awsW.tape.program), snap))
@@ -780,6 +785,10 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
                     _reverse_mixture_check!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
                         tape.mixchecks[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices,
                         replay)
+                elseif ek === :drawn
+                    e = _reverse_drawn!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
+                        tape.drawns[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices,
+                        replay, one(DW))
                 else
                     _reverse_entry!(ek, ei, R.xbarW, R.PbarW, Thbar, tbar, tcab, tape, sp,
                         awsW, n, sw.m, awsW.diffusion_state_indices, one(DW))
@@ -869,6 +878,19 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     return _TAN_OK
 end
 
+"""Whether row `t` is run once per drawn value (`_drawn_row!`, which leaves
+the values it is run over on the workspace)."""
+function _tan_drawn_row(ws, Y::AbstractMatrix, t::Int)
+    no = 0
+    @inbounds for k in axes(Y, 1)
+        if _ctsem_observed(Y[k, t])
+            no += 1
+            ws.observed_buf[no] = k
+        end
+    end
+    return no > 0 && _drawn_row!(ws, view(ws.observed_buf, 1:no))
+end
+
 """Whether row `t` takes the mixture update: an observed item with a non-mean
 cell reading a state (`_ekf_mixture_row`)."""
 function _tan_mixture_row(ws, Y::AbstractMatrix, t::Int)
@@ -910,8 +932,14 @@ function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
     ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t),
         _tan_tipreds(awsW.tipreds, so.tipreds), time, dt, subject, t)
     start = length(awsW.tape.program)
-    ll = _ekf_mixture_rows!(ws, pars, Y, t, view(ws.observed_buf, 1:no), log(2π),
-        _tan_mixture_trace(rec, awsW.tape), ctx, _ctsem_relin_steps(so.relin, t))
+    obs = view(ws.observed_buf, 1:no)
+    tr = _tan_mixture_trace(rec, awsW.tape)
+    steps = _ctsem_relin_steps(so.relin, t)
+    # Over its drawn values where it has any, else over the states its cells
+    # read, as the filter takes the row (`_ekf_update_observed!`).
+    ll = _drawn_row!(ws, obs) ?
+        _ekf_drawn_update!(ws, pars, Y, t, obs, log(2π), tr, ctx, steps) :
+        _ekf_mixture_rows!(ws, pars, Y, t, obs, log(2π), tr, ctx, steps)
     ll === nothing && return false
     _tape_push!(awsW.tape, :mixrow, start)
     _tan_rows_from!(x, view(ws.state, 1:n), nl, R)

@@ -68,10 +68,13 @@ const _TAN_NOT_JACOBIAN = "a drift or loading that is not its Jacobian, though n
 """
 Whether the model has cells the filter evaluates by row (`TanModel.rows`):
 then DRIFT need not be JAx, nor LAMBDA Jy, a subject's cells change along its
-record, and its walk runs unweighted on a layer of its own.
+record, and its walk runs unweighted on a layer of its own. A model whose rows
+are run once per drawn value (`_drawn_shared`) is taken the same way, since
+those rows are the engine's own (program kind 12).
 """
 _tan_rows_cells(sp) = any(sp.predict_transforms_indices) ||
-    any(sp.update_transforms_indices) || any(sp.td_transforms_indices)
+    any(sp.update_transforms_indices) || any(sp.td_transforms_indices) ||
+    _drawn_shared(sp)
 
 """
 The subject values and cells at `xv` into `aws`'s filter workspace; the cells.
