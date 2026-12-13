@@ -455,7 +455,7 @@ test_that("values drawn at each row are shown where they act, with their distrib
   expect_match(read, "sd + extra * outlier", fixed = TRUE)
   expect_no_match(read, "TDrandomRow", fixed = TRUE)
   expect_no_match(read, "TDPREDEFFECT", fixed = TRUE)
-  expect_no_match(read, "Where a", fixed = TRUE)
+  expect_no_match(read, "textrm{where }", fixed = TRUE)
   # A value with an effect stands beside the observed predictors.
   jump <- tex(base(manifestNames = "y", LAMBDA = matrix(1), TDpredNames = "dose",
     PARS = "jumpsd", TDrandom = list(
@@ -469,8 +469,9 @@ test_that("values drawn at each row are shown where they act, with their distrib
   expect_match(jump, "\\mathrm{N}\\left(0,1\\right)", fixed = TRUE)
   expect_match(jump, "\\mathrm{Bernoulli}\\left(0.2\\right)", fixed = TRUE)
   expect_no_match(jump, "TDrandomRow", fixed = TRUE)
-  # What the variables a value names are when it is 1: those that are the
-  # same thing share a line.
+  # A value that names variables is in their measurement equation: as
+  # written where the values are 0, and a line for what the variables are
+  # where a value is 1. Variables that are the same thing share a line.
   named <- tex(base(manifestNames = c("i1", "i2", "drinks", "rating"),
     manifesttype = c(2, 2, 3, 4), ncategories = c(5, 5, NA, NA),
     censormin = c(NA, NA, NA, 1), censormax = c(NA, NA, NA, 7),
@@ -479,15 +480,24 @@ test_that("values drawn at each row are shown where they act, with their distrib
       list(name = "zero", manifest = "drinks", proportion = "pzero", density = "point",
         at = 0),
       list(name = "tired", manifest = "i1", shift = "dshift"))))
-  expect_match(named, "Where a", fixed = TRUE)
-  expect_match(named, paste0("\\text{careless}(t) = 1: \\quad \\text{i1}(t),\\ ",
-    "\\text{i2}(t) \\sim \\mathrm{Uniform}\\left\\{1,\\dots,5\\right\\}"), fixed = TRUE)
-  expect_match(named, paste0("\\text{careless}(t) = 1: \\quad \\text{rating}(t) ",
-    "\\sim \\mathrm{Uniform}\\left(1,7\\right)"), fixed = TRUE)
-  expect_match(named, "\\text{zero}(t) = 1: \\quad \\text{drinks}(t) = 0", fixed = TRUE)
-  expect_match(named, "\\text{tired}(t) = 1: \\quad \\text{i1}(t) \\textrm{: }\\nu_{1}(t) + \\text{dshift}",
+  expect_match(named, paste0("\\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t) \\quad ",
+    "\\textrm{where } \\text{careless}(t) = \\text{zero}(t) = \\text{tired}(t) = 0"),
     fixed = TRUE)
-  expect_match(named, "follows the measurement equations where the value is 0",
+  expect_match(named, paste0("& \\text{i1}(t),\\ \\text{i2}(t) \\sim ",
+    "\\mathrm{Uniform}\\left\\{1,\\dots,5\\right\\} \\quad \\textrm{where } ",
+    "\\text{careless}(t) = 1"), fixed = TRUE)
+  expect_match(named, paste0("& \\text{rating}(t) \\sim \\mathrm{Uniform}\\left(1,7\\right) ",
+    "\\quad \\textrm{where } \\text{careless}(t) = 1"), fixed = TRUE)
+  expect_match(named, "& \\text{drinks}(t) = 0 \\quad \\textrm{where } \\text{zero}(t) = 1",
+    fixed = TRUE)
+  expect_match(named, paste0("& \\text{i1}(t) \\textrm{ as above, with } \\nu_{1}(t) + ",
+    "\\text{dshift} \\quad \\textrm{where } \\text{tired}(t) = 1"), fixed = TRUE)
+  # i1 is named by two values.
+  expect_match(named, "the one listed first applies", fixed = TRUE)
+  # On one line too.
+  expect_match(tex(base(manifestNames = "drinks", manifesttype = 3, LAMBDA = matrix(1),
+    TDrandom = list(name = "zero", manifest = "drinks", density = "point", at = 0)),
+    splitMeasurement = FALSE), "& \\text{drinks}(t) = 0 \\quad \\textrm{where } \\text{zero}(t) = 1",
     fixed = TRUE)
   # The reduced form counts the predictors that are shown.
   expect_no_match(tex(base(manifestNames = "y", LAMBDA = matrix(1),
