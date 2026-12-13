@@ -532,13 +532,17 @@ The values drawn at each row (ctModel's `TDrandom`, drawn_update.jl), from the
 specification; none for a model without any. Value `v` has `kind[v]`: 1
 binary, 1 with the probability in its row of TDRANDOM and 0 otherwise, or 2
 standard normal. `slot[v]` is its place among a row's TD predictors, where a
-cell reads it and the data hold zero.
+cell reads it and the data hold zero. `mark` is the TD predictor that says
+where the values are drawn (`_drawn_here`): not zero at a row of the data, and
+zero, as every TD predictor is, at a row a function adds for a time grid; 0,
+none, and every row draws.
 """
 struct CTSEMDrawn
     kind::Vector{Int}
     slot::Vector{Int}
+    mark::Int
 end
-CTSEMDrawn() = CTSEMDrawn(Int[], Int[])
+CTSEMDrawn() = CTSEMDrawn(Int[], Int[], 0)
 
 """
 How a row integrates what its measurement does not take as a mean: `nodes`,

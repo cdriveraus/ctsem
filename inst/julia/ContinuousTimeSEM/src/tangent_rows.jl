@@ -647,7 +647,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         # there.
         rec === nothing || _tan_record!(rec, 1, t, x, P, sw)
         if (mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)) ||
-                (drawn && _tan_drawn_row(awsW.ekf_ws, Y, t))
+                (drawn && _tan_drawn_row(awsW.ekf_ws, Y, TD, t,
+                    _drawn_reports(_tan_mixture_trace(rec, awsW.tape))))
             _tan_rows_mixture!(x, P, R, sw, sp, so, i, t, times[t], dt, nl, Y, rec) ||
                 return _TAN_INVALID
             push!(R.prog, (12, length(awsW.tape.program), snap))
@@ -879,8 +880,10 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
 end
 
 """Whether row `t` is run once per drawn value (`_drawn_row!`, which leaves
-the values it is run over on the workspace)."""
-function _tan_drawn_row(ws, Y::AbstractMatrix, t::Int)
+the values it is run over on the workspace): with nothing observed, where
+values act on the states or the pass reports the row (`report`)."""
+function _tan_drawn_row(ws, Y::AbstractMatrix, TD::AbstractMatrix, t::Int,
+    report::Bool=false)
     no = 0
     @inbounds for k in axes(Y, 1)
         if _ctsem_observed(Y[k, t])
@@ -888,7 +891,8 @@ function _tan_drawn_row(ws, Y::AbstractMatrix, t::Int)
             ws.observed_buf[no] = k
         end
     end
-    return no > 0 && _drawn_row!(ws, view(ws.observed_buf, 1:no))
+    return (no > 0 || ws.drawn.shifts || report) &&
+        _drawn_row!(ws, view(ws.observed_buf, 1:no), view(TD, :, t), report)
 end
 
 """Whether row `t` takes the mixture update: an observed item with a non-mean
@@ -937,7 +941,7 @@ function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
     steps = _ctsem_relin_steps(so.relin, t)
     # Over its drawn values where it has any, else over the states its cells
     # read, as the filter takes the row (`_ekf_update_observed!`).
-    ll = _drawn_row!(ws, obs) ?
+    ll = _drawn_row!(ws, obs, ctx.tdpreds, _drawn_reports(tr)) ?
         _ekf_drawn_update!(ws, pars, Y, t, obs, log(2π), tr, ctx, steps) :
         _ekf_mixture_rows!(ws, pars, Y, t, obs, log(2π), tr, ctx, steps)
     ll === nothing && return false

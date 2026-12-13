@@ -11,13 +11,15 @@ A filter workspace's buffers for the values drawn at each row
 (`_ctsem_drawn_reads`), and `rows` whether any row can be run once per value
 (`_drawn_row!`). `effect[v]` says the value acts on the states at each row,
 through its column of TDPREDEFFECT (`_ctsem_drawn_effects`), and `tdreads[v]`
-that a cell of TDPREDEFFECT reads it; such a value is drawn at every row
-with an observation (`always`), except a normal one that acts on the states
-and is read nowhere, which every run takes as its effect's outer product
-added to the covariance (`analytic`, exact). A row with nothing observed is
-no occasion: no value is drawn there, so the rows a prediction's time grid
-adds change nothing. `shifts` is whether any value acts on the
-states. `held` marks the values a particle has drawn (`_drawn_particle!`),
+that a cell of TDPREDEFFECT reads it; such a value is drawn at every row of
+the data, observed or not (`always`), except a normal one that acts on the
+states and is read nowhere, which every run takes as its effect's outer
+product added to the covariance (`analytic`, exact). `mark` is the TD
+predictor that is not zero at a row of the data (`_drawn_here`): at a row a
+function adds for a time grid it is zero, as every TD predictor is there, no
+value is drawn, and the row changes nothing; `here` is whether the row in
+hand is one the values are drawn at. `shifts` is whether any value acts on
+the states. `held` marks the values a particle has drawn (`_drawn_particle!`),
 which a row's runs leave as they are. Then a row's state: `active`, the
 values it is run over,
 `digits` their node counts; `pin`, the 0 or 1 a run holds each binary value
@@ -32,6 +34,7 @@ run `j`'s log weight in the proportion of the row's value `a`.
 mutable struct CTSEMDrawnWork{T}
     kind::Vector{Int}
     slot::Vector{Int}
+    mark::Int
     items::Vector{Vector{Int}}
     reads::Matrix{Bool}
     rows::Bool
@@ -42,6 +45,7 @@ mutable struct CTSEMDrawnWork{T}
     shifts::Bool
     held::Vector{Bool}
     holding::Bool
+    here::Bool
     active::Vector{Int}
     nactive::Int
     digits::Vector{Int}
@@ -81,8 +85,8 @@ function CTSEMDrawnWork{T}(sp::EKFParameters, update_indices::AbstractVector{Int
         !any(view(reads, :, v)) for v in 1:nv]
     always = Bool[(effect[v] && !analytic[v]) || tdreads[v] for v in 1:nv]
     rows = any(reads) || any(x -> length(x) >= 2, items) || any(effect) || any(tdreads)
-    return CTSEMDrawnWork{T}(dr.kind, dr.slot, items, reads, rows, effect, tdreads,
-        always, analytic, any(effect), fill(false, nv), false, zeros(Int, nv), 0,
+    return CTSEMDrawnWork{T}(dr.kind, dr.slot, dr.mark, items, reads, rows, effect, tdreads,
+        always, analytic, any(effect), fill(false, nv), false, true, zeros(Int, nv), 0,
         zeros(Int, nv), fill(-1, nv), zeros(nv == 0 ? 0 : ntd, 1), zeros(T, rows ? n : 0),
         zeros(T, rows ? n : 0, rows ? n : 0), T[], T[], zeros(T, 0, 0), zeros(T, n, 0),
         zeros(T, n, n, 0), Float64[], Float64[], 0, zeros(T, n, 0), zeros(T, n, n, 0))
@@ -212,6 +216,11 @@ end
 
 """Whether a workspace's rows can be run once per drawn value."""
 @inline _drawn_possible(ws) = ws.drawn.rows
+
+"""Whether a trace reports each row's predicted observation (the Kalman
+trace): such a row is run over every value a manifest reads, observed or not
+(`_drawn_row!`)."""
+@inline _drawn_reports(::Any) = false
 
 """
 Whether a model has a drawn value with mixture components on two or more

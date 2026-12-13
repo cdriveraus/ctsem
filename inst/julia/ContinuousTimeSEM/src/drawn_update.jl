@@ -1,13 +1,25 @@
 # Values drawn at each row (ctModel's `TDrandom`): a row run once per value.
 #
-# A drawn value is a TD predictor the data hold as zero. At each row with an
-# observation it is drawn anew, independently of the states and of every
-# other row: binary, 1 with the probability in its row of TDRANDOM, or
-# standard normal. A row with nothing observed is no occasion, so the rows a
-# prediction's time grid adds, and the rows the likelihood leaves out
-# (`_ctsem_likelihood_rows`), change nothing. A cell
-# reads it as it reads any TD predictor, and a binary value can have mixture
-# components, what a manifest is when the value is 1 (component_mixture.jl).
+# A drawn value is a TD predictor the data hold as zero. At each row of the
+# data it is drawn anew, independently of the states and of every other row:
+# binary, 1 with the probability in its row of TDRANDOM, or standard normal.
+# The data say which rows are theirs with one more TD predictor, the mark
+# (`CTSEMDrawn.mark`), 1 at each of their rows. A row a function adds for a
+# time grid has every TD predictor zero, the mark among them, so no value is
+# drawn there and the row changes nothing, and the likelihood leaves it out
+# (`_ctsem_likelihood_rows`) while it keeps a row of the data with nothing
+# observed. A cell reads a value as it reads any TD predictor, and a binary
+# value can have mixture components, what a manifest is when the value is 1
+# (component_mixture.jl).
+#
+# A row of the data with nothing observed draws the values that act on the
+# states, with no update: the state after it is the mixture over them.
+#
+# A trace that reports each row's predicted observation (`_drawn_reports`)
+# runs every row over every value a manifest reads or shares, whatever is
+# observed there and whether or not the row is the data's, so the prediction
+# is the same mixture at every row; where no value acts on the states the
+# state is left exactly as it was.
 #
 # Where a value touches one observed manifest only, through a component, that
 # manifest's own update mixes it (`_mixture_moments`), from the copy of the
@@ -29,21 +41,52 @@
 # (CT-SEM scripts/occasion-value-2026-12/collapse_probe.R).
 
 """
-    _drawn_row!(ws, observed)
+    _drawn_row!(ws, observed, tdrow, report=false)
 
 Whether this row is run once per drawn value, with the values it is run over
-left in `ws.drawn.active`: those a measurement cell of an observed manifest
-reads, and those with a mixture component on two or more observed manifests.
+left in `ws.drawn.active`: those that act on the states, those a measurement
+cell of an observed manifest reads, and those with a mixture component on two
+or more observed manifests. `tdrow` is the row's TD predictors as the data
+have them: no value is drawn where their mark is zero (`_drawn_here`, kept in
+`ws.drawn.here`). Such a row has nothing observed; one with an observation is
+refused, since a manifest's components would take their proportions there as
+if drawn.
+
+For a trace that reports the row's predicted observation (`report`) the row
+is also run over every value a cell of any manifest reads and every value
+with components on two or more manifests, observed or not and at a row that
+is not the data's too: the prediction of what would be observed is the
+mixture over them at every row. Only the values that act on the states wait
+for the data's rows.
 """
-function _drawn_row!(ws::ContinuousEKFWorkspace, observed)
+function _drawn_row!(ws::ContinuousEKFWorkspace, observed, tdrow, report::Bool=false)
     d = ws.drawn
     d.rows || return false
+    here = _drawn_here(d, tdrow)
+    d.here = here
+    if !here
+        isempty(observed) || throw(ArgumentError("a row with an observation has " *
+            "zero in the TD predictor that marks the rows the TDrandom values are " *
+            "drawn at; only a row with nothing observed can be left out"))
+        if !report
+            d.nactive = 0
+            return false
+        end
+    end
     na = 0
     @inbounds for v in eachindex(d.kind)
         # A value a particle drew is held, and one taken in the covariance has
         # no runs.
         (d.held[v] || d.analytic[v]) && continue
-        on = d.always[v]
+        on = here && d.always[v]
+        if !on && report
+            on = length(d.items[v]) >= 2
+            if !on
+                for i in axes(d.reads, 1)
+                    d.reads[i, v] && (on = true; break)
+                end
+            end
+        end
         if !on
             for i in observed
                 d.reads[i, v] && (on = true; break)
@@ -63,7 +106,7 @@ function _drawn_row!(ws::ContinuousEKFWorkspace, observed)
     end
     d.nactive = na
     # One run where the only values are taken in the covariance.
-    (na == 0 && !(d.shifts && any(d.analytic) && !d.holding)) && return false
+    (na == 0 && !(here && d.shifts && any(d.analytic) && !d.holding)) && return false
     ws.hyb.active && throw(ArgumentError("a row run once per drawn value cannot " *
         "carry the deviations the filter integrates"))
     return true
@@ -80,6 +123,7 @@ value integrated exactly.
 """
 function _drawn_shift!(ws::ContinuousEKFWorkspace, pars)
     d = ws.drawn
+    d.here || return nothing
     E = pars.TDPREDEFFECT
     n = ws.state_dim
     Pp = ws.P_predict.data
@@ -214,14 +258,12 @@ function _drawn_set_run!(d::CTSEMDrawnWork, R, jj::Int, ::Type{T}, dlogw) where 
     return lw
 end
 
-"""Whether row `t` of a subject's data is an occasion its values are drawn
-at: one with an observation."""
-@inline function _drawn_occasion(data::AbstractMatrix, t::Int)
-    @inbounds for i in axes(data, 1)
-        _ctsem_observed(data[i, t]) && return true
-    end
-    return false
-end
+"""Whether the values are drawn at the row whose TD predictors, as the data
+have them, are `tdrow`: where the mark is not zero (`CTSEMDrawn.mark`), which
+is at each row of the data and at no row a function added for a time grid.
+With no mark every row draws."""
+@inline _drawn_here(d::CTSEMDrawnWork, tdrow) =
+    d.mark == 0 || @inbounds(tdrow[d.mark]) != 0
 
 """Leave no value held: every component's proportion its own again."""
 @inline function _drawn_release!(d::CTSEMDrawnWork)
@@ -386,6 +428,12 @@ function _ekf_drawn_components!(ws::ContinuousEKFWorkspace, pars, data::Abstract
         end
     end
     copyto!(Pp, P0)
+    # A row with nothing observed and no value acting on the states, run for
+    # its report: the state is the prior, exactly.
+    if isempty(observed) && !(d.here && d.shifts)
+        copyto!(μ, m0)
+        copyto!(Σ, P0)
+    end
     _record_drawn_end!(trace, record, d)
     _report_mixture_end!(report, trace, ws, d)
     _drawn_report_prior!(report, trace, ws, d, J)
@@ -418,7 +466,7 @@ end
 
 function _drawn_report_prior!(rep::CTSEMMixtureReport, trace, ws,
     d::CTSEMDrawnWork{T}, J::Int) where {T}
-    (d.shifts && size(d.pm, 2) == J) || return nothing
+    (d.shifts && d.here && size(d.pm, 2) == J) || return nothing
     n = ws.state_dim
     m = zeros(T, n)
     P = zeros(T, n, n)
@@ -462,7 +510,7 @@ function _drawn_runs!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
         # The values acting on the states, from TDPREDEFFECT as the TD group
         # gives it at the run's values; then the update group at the state
         # that leaves, as a row's is after its TD predictors' impulse.
-        if d.shifts
+        if d.shifts && d.here
             if !isempty(ws.td_param_indices)
                 _record_group!(trace, 2, ws.td_param_indices, all_params, ctx)
                 apply_complex_transforms_at_indices!(all_params, ws.td_param_indices,
@@ -489,12 +537,18 @@ function _drawn_runs!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
             continue
         end
         _report_mixture_prior!(report, trace, ws, pars, jj, lw)
-        ll = inner ?
-            _ekf_mixture_rows!(ws, pars, data, obs_col, observed, log2π_const, trace, ctx,
-                steps) :
-            _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
-                nothing, ctx, steps, nothing)
-        ll === nothing && return false
+        if isempty(observed)
+            # Nothing observed: the run's posterior is its prior.
+            ll = zero(T)
+            copyto!(ws.P_update.data, Pp)
+        else
+            ll = inner ?
+                _ekf_mixture_rows!(ws, pars, data, obs_col, observed, log2π_const, trace,
+                    ctx, steps) :
+                _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
+                    nothing, ctx, steps, nothing)
+            ll === nothing && return false
+        end
         _report_mixture_after!(report, trace, jj)
         d.lls[jj] = ll
         Pu = ws.P_update.data
@@ -672,8 +726,10 @@ its proportion and normal standard, put in the row's TD predictors and, the
 binary ones, held for their components (`pin`), and the update group evaluated
 there, so that the row's observations are generated at the drawn values. Every
 value is drawn and held, also one a manifest's own update would mix: a
-component at a held 0 or 1 is that mixture's draw. `gen.drawn` keeps the
-values. Returns the context over them; `_drawn_release!` after the row.
+component at a held 0 or 1 is that mixture's draw. At a row that is not the
+data's (`_drawn_here`) nothing is drawn and every value is zero. `gen.drawn`
+keeps the values. Returns the context over them; `_drawn_release!` after the
+row.
 """
 function _drawn_generate!(ws::ContinuousEKFWorkspace, pars, gen, tdrow, tipreds, time,
     dt, subject::Int, row::Int)
@@ -685,13 +741,14 @@ function _drawn_generate!(ws::ContinuousEKFWorkspace, pars, gen, tdrow, tipreds,
     end
     R = pars.TDRANDOM
     r = gen.offset + row
+    here = _drawn_here(d, tdrow)
     @inbounds for v in eachindex(d.kind)
         if d.kind[v] == _DRAWN_BINARY
-            id = rand(gen.rng) < Float64(_primal(R[v, 1])) ? 1 : 0
+            id = (here && rand(gen.rng) < Float64(_primal(R[v, 1]))) ? 1 : 0
             d.td[d.slot[v], 1] = id
             d.pin[v] = id
         else
-            d.td[d.slot[v], 1] = randn(gen.rng)
+            d.td[d.slot[v], 1] = here ? randn(gen.rng) : 0.0
         end
         # Kept where the generation keeps them: a pass that records through
         # the generator (`_ctsem_joint_record`) has no place for them.
@@ -738,6 +795,7 @@ function _drawn_particle!(ws::ContinuousEKFWorkspace, pars, all_params, sp, rng,
     end
     R = pars.TDRANDOM
     d.holding = true
+    d.here = true
     @inbounds for v in eachindex(d.kind)
         (d.effect[v] || d.tdreads[v]) || continue
         d.held[v] = true
@@ -795,13 +853,13 @@ function _drawn_state_row!(ws::ContinuousEKFWorkspace, pars, all_params, sp,
         end
     end
     obs = view(ws.observed_buf, 1:no)
-    # A row with nothing observed is no occasion, for any pass.
+    # A row with nothing observed has no density given the state.
     no > 0 || return _ctsem_state_row!(ws, pars, data, col, pred, theta, chol, resid,
         scratch, gaussian, log2pi, nothing)
     (d.shifts && !d.holding) && throw(ArgumentError("a drawn value that acts on the " *
         "states is integrated by the filter: the state-explicit pass " *
         "(intoverstates = FALSE) does not take it"))
-    _drawn_row!(ws, obs) || return _ctsem_state_row!(ws, pars, data, col,
+    _drawn_row!(ws, obs, tdrow) || return _ctsem_state_row!(ws, pars, data, col,
         pred, theta, chol, resid, scratch, gaussian, log2pi, nothing)
     _drawn_nodes!(d, sp.measurement.nodes)
     J = _drawn_count_runs!(d, sp.measurement.nodes)
