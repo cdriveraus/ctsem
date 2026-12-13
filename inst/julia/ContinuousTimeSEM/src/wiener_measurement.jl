@@ -154,11 +154,11 @@ leaves the rest of its side at zero, which they are to working precision.
 end
 
 """
-    _wiener_logS_large(u, ws)
+    _wiener_logS_large(u, ws, lu)
 
 `log S` from the large-time series, `log g + log(2 pi u^3) / 2 + ws^2 / 2u` with
 `g = pi sum_k k exp(-k^2 pi^2 u / 2) sin(k pi ws)`, `k = 1..K`, and its partials
-in `u` and `ws`.
+in `u` and `ws`. `lu` is `log(u)`, which the blend reads too.
 
 The terms come from one exponential and one sine and cosine: with
 `q = exp(-pi^2 u / 2)`, term `k`'s exponential (`k^2 pi^2 u / 2` less the
@@ -166,7 +166,7 @@ The terms come from one exponential and one sine and cosine: with
 `sin(k pi ws)` and `cos(k pi ws)` are the last ones turned by `pi ws`. The turn
 adds no cancellation where `ws` is near 0 or 1 and the sines are small.
 """
-@inline function _wiener_logS_large(u, ws)
+@inline function _wiener_logS_large(u, ws, lu)
     L = zero(u * ws)
     Lu = zero(L)
     Lw = zero(L)
@@ -187,7 +187,7 @@ adds no cancellation where `ws` is near 0 or 1 and the sines are small.
         s, c = s * c1 + c * s1, c * c1 - s * s1
     end
     lL, ok = _wiener_logpos(L, 1e-300)
-    value = _WIENER_LARGE_C + 1.5 * log(u) + ws * ws / (2 * u) - pi * pi / 2 * u + lL
+    value = _WIENER_LARGE_C + 1.5 * lu + ws * ws / (2 * u) - pi * pi / 2 * u + lL
     du = 1.5 / u - ws * ws / (2 * u * u) - pi * pi / 2
     dw = ws / u
     ok && (du += Lu / L; dw += Lw / L)
@@ -201,9 +201,10 @@ end
 `u` and `ws`.
 """
 @inline function _wiener_logS(u, ws)
+    lu = log(u)
     ls, lsu, lsw = _wiener_logS_small(u, ws)
-    ll, llu, llw = _wiener_logS_large(u, ws)
-    ω = _logistic(_WIENER_BLEND * log(u))
+    ll, llu, llw = _wiener_logS_large(u, ws, lu)
+    ω = _logistic(_WIENER_BLEND * lu)
     dω = _WIENER_BLEND * ω * (1 - ω) / u
     value = (1 - ω) * ls + ω * ll
     du = (1 - ω) * lsu + ω * llu + dω * (ll - ls)
@@ -225,11 +226,24 @@ boundary was reached is decided on its value.
     sgn = up ? 1 : -1
     gap = abs(y) - tau - _WIENER_T0
     kg = _WIENER_EDGE * gap
-    t = _WIENER_T0 + _wiener_softplus(kg) / _WIENER_EDGE
-    t_tau = -_logistic(kg)
-    d = _wiener_softplus(-kg) / _WIENER_EDGE
+    # softplus and the logistic at kg and -kg from one exponential, each as
+    # `_wiener_softplus` and `_logistic` take it on that side of zero.
+    if kg > 0
+        e = exp(-kg)
+        l = log1p(e)
+        spp, spn = kg + l, l
+        lgp, lgn = inv(1 + e), e / (1 + e)
+    else
+        e = exp(kg)
+        l = log1p(e)
+        spp, spn = l, l - kg
+        lgp, lgn = e / (1 + e), inv(1 + e)
+    end
+    t = _WIENER_T0 + spp / _WIENER_EDGE
+    t_tau = -lgp
+    d = spn / _WIENER_EDGE
     charge = _WIENER_SLOPE * d + _WIENER_QUAD * d * d
-    charge_tau = (_WIENER_SLOPE + 2 * _WIENER_QUAD * d) * _logistic(-kg)
+    charge_tau = (_WIENER_SLOPE + 2 * _WIENER_QUAD * d) * lgn
     ws = up ? 1 - w : w
     ws_w = up ? -1 : 1
     u = t / (a * a)
