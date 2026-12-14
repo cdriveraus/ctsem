@@ -9,11 +9,11 @@
 test_that("TIpredNames takes a formula of names and smooths", {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
     LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
-    TIpredNames = ~ s(age, k = 6) + female))
+    TIpredNames = ~ s(age, k = 6) + female, tipredDefault = TRUE))
   expect_equal(m$TIpredNames, c("age_lin", paste0("age_s", 1:4), "female"))
   expect_equal(m$TIsmooths$age$penalised, paste0("age_s", 1:4))
-  # A smooth reaches the parameters that vary between persons by default; a
-  # linear predictor every free one, as before.
+  # Under tipredDefault = TRUE a smooth reaches the parameters that vary
+  # between persons; a linear predictor every free one.
   pars <- m$pars[!is.na(m$pars$param), ]
   varies <- pars$indvarying %in% TRUE
   expect_true(all(pars$age_s1_effect[varies] == "TRUE"))
