@@ -422,6 +422,10 @@ test_that("what a continued fit reports is the continuation's own", {
   expect_equal(cont$estimate$logposterior, quad, tolerance = 1e-8)
   expect_equal(cont$estimate$loglik, corr$loglik_quadrature)
   expect_equal(sum(cont$estimate$subject_loglik), cont$estimate$loglik, tolerance = 1e-8)
+  # summary() says how far the value can be off, in print()'s number.
+  expect_gt(corr$error$nats, 0)
+  expect_identical(summary(cont)$loglikNote, paste0("The log likelihood is ",
+    "integrated by quadrature: within ", format(corr$error$nats, digits = 2), "."))
   # The Laplace log likelihood kept is the Laplace objective's at the point the
   # correction started from, the climb's end.
   lap <- JuliaConnectoR::juliaGet(module$ctsem_laplace_evaluate(
