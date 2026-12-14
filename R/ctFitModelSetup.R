@@ -903,6 +903,7 @@
       paste(.ctTDrandomValues(ctm)$name, collapse=', '), '.', call.=FALSE)
   }
   .ctCheckAsymptotePars(ctm$pars, ctm$manifesttype)
+  .ctCheckThresholdPars(ctm)
   .ctCheckResponsePars(ctm$pars, ctm$manifesttype)
   .ctCheckWienerPars(ctm$pars, ctm$manifesttype)
   .ctCheckMixturePars(ctm)

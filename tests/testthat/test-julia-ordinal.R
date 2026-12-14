@@ -33,14 +33,14 @@
   d
 }
 
-.jord_model <- function(nindicators = 2, ncategories = 4) {
+.jord_model <- function(nindicators = 2, ncategories = 4, ...) {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
     n.manifest = nindicators, manifestNames = paste0("o", 1:nindicators),
     latentNames = "eta1", manifesttype = rep(2L, nindicators),
     ncategories = rep(ncategories, nindicators),
     LAMBDA = matrix(1, nindicators, 1),
     CINT = matrix(0),
-    T0MEANS = matrix(0), MANIFESTVAR = diag(0, nindicators))))
+    T0MEANS = matrix(0), MANIFESTVAR = diag(0, nindicators), ...)))
   m$pars$indvarying <- FALSE
   m
 }
@@ -110,6 +110,91 @@ test_that("a ragged model leaves the unused threshold cells fixed", {
   expect_equal(as.numeric(thr$value[thr$col == 1]), c(0, 0))
   spare <- thr[thr$row == 2 & thr$col == 3, ]
   expect_equal(as.numeric(spare$value), 0)
+})
+
+test_that("ctModel(THRESHOLDS = ) states cells over the default thresholds", {
+  thr <- function(m) {
+    p <- m$pars[m$pars$matrix %in% "THRESHOLDS", ]
+    p[order(p$row, p$col), ]
+  }
+  cellsof <- function(m) {
+    p <- thr(m)
+    ifelse(is.na(p$value), p$param, as.character(p$value))
+  }
+  # A vector fills every ordinal row, so a repeated name is one parameter.
+  shared <- .jord_model(nindicators = 2, ncategories = 4,
+    THRESHOLDS = c(0, "gap2", "gap3"))
+  expect_identical(cellsof(shared), rep(c("0", "gap2", "gap3"), 2))
+  # The default transform of each column stays: the gaps are positive.
+  expect_true(all(grepl("log1p_exp", thr(shared)$transform[thr(shared)$col > 1])))
+
+  # NA keeps the default cell; a number fixes one.
+  m <- .jord_model(nindicators = 2, ncategories = 4,
+    THRESHOLDS = matrix(c(NA, "a", NA, NA, "a", 1.5), 2, 3, byrow = TRUE))
+  expect_identical(cellsof(m),
+    c("0", "a", "threshold_o1_3", "0", "a", "1.5"))
+
+  # A vector fills each row up to its own count, and the unused cell stays 0.
+  ragged <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 2, manifestNames = c("o1", "o2"),
+    latentNames = "eta1", manifesttype = c(2L, 2L), ncategories = c(4L, 3L),
+    LAMBDA = matrix(1, 2, 1), CINT = matrix(0), T0MEANS = matrix(0),
+    MANIFESTVAR = diag(0, 2), THRESHOLDS = c(0, "gap2", "gap3"))))
+  expect_identical(cellsof(ragged), c("0", "gap2", "gap3", "0", "gap2", "0"))
+
+  # A cell's fields are read as in any matrix: an empty predictor field gives
+  # the thresholds no predictor effects.
+  m <- .jord_model(nindicators = 2, ncategories = 4, TIpredNames = "z",
+    THRESHOLDS = c(0, "gap2||||", "gap3"))
+  p <- thr(m)
+  expect_identical(p$z_effect[p$param %in% "gap2"], c("FALSE", "FALSE"))
+  expect_identical(p$z_effect[p$param %in% "gap3"], c("TRUE", "TRUE"))
+
+  # A model that fixes the manifest mean may free the first threshold.
+  m <- .jord_model(nindicators = 1, ncategories = 4,
+    MANIFESTMEANS = matrix(0), THRESHOLDS = c("tau1", "gap2", "gap3"))
+  expect_identical(cellsof(m), c("tau1", "gap2", "gap3"))
+})
+
+test_that("ctModel(THRESHOLDS = ) refuses what the model cannot use", {
+  build <- function(...) .jord_model(nindicators = 2, ncategories = 4, ...)
+  expect_error(build(THRESHOLDS = c(0, "gap2")), "vector of length 3")
+  expect_error(build(THRESHOLDS = matrix(0, 2, 2)), "got 2 \\* 2")
+  expect_error(build(THRESHOLDS = c(0, -1, "gap3")), "must be positive")
+  # The first threshold and the manifest mean are one location between them.
+  expect_error(build(THRESHOLDS = c("tau1", "gap2", "gap3")),
+    "neither is identified")
+  expect_error(suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 2, manifestNames = c("o1", "y2"),
+    latentNames = "eta1", manifesttype = c(2L, 0L), ncategories = c(4L, 0L),
+    LAMBDA = matrix(1, 2, 1),
+    THRESHOLDS = matrix(c(0, "a", "b", 0, "c", 0), 2, 3, byrow = TRUE)))),
+    "must be 0 or NA. Check: y2")
+  expect_error(suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 1, LAMBDA = matrix(1),
+    THRESHOLDS = c(0, "a")))), "has none")
+  # pars can be edited after ctModel, so the fit checks the pair again.
+  m <- build()
+  first <- m$pars$matrix %in% "THRESHOLDS" & m$pars$col == 1 & m$pars$row == 1
+  m$pars$param[first] <- "tau1"
+  m$pars$value[first] <- NA
+  expect_error(ctsem:::.ctCheckThresholdPars(m), "o1 is free")
+})
+
+test_that("indicators that share thresholds by name recover one set", {
+  skip_without_julia()
+  # .jord_data draws every indicator through the same thresholds.
+  d <- .jord_data(nsubjects = 120, nobs = 15, nindicators = 3, seed = 5)
+  m <- .jord_model(nindicators = 3, THRESHOLDS = c(0, "gap2", "gap3"))
+  fit <- suppressWarnings(suppressMessages(ctFit(d, m, backend = "julia",
+    cores = 1, optimcontrol = list(estonly = TRUE))))
+  est <- summary(fit)$popmeans
+  expect_false(any(grepl("^threshold_o", rownames(est))))
+  gaps <- diff(.jord_thresholds)
+  expect_equal(unname(est["gap2", "mean"]), gaps[1], tolerance = 0.2)
+  expect_equal(unname(est["gap3", "mean"]), gaps[2], tolerance = 0.2)
+  for (i in 1:3) expect_equal(unname(est[paste0("mm_o", i), "mean"]),
+    -.jord_thresholds[1], tolerance = 0.25)
 })
 
 test_that("one ordinal observation has the likelihood it can be shown to have", {

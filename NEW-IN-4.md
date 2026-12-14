@@ -61,7 +61,7 @@ choice with its response time, in any mix, set for each variable with
 |---|---|---|
 | 0 | continuous | |
 | 1 | binary | optional `ASYMPTOTES` for guessing and ceiling |
-| 2 | ordinal | `ncategories` |
+| 2 | ordinal | `ncategories`, optional `THRESHOLDS` to fix thresholds or share them across variables |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax` |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |

@@ -52,9 +52,8 @@ ctModelUnlist<-function(ctmodelobj,
   # they take the same positive transform the variances use. At a raw value of
   # zero a gap is log(2)*2 = 1.39, which is a sane spacing on a logit scale.
   if(matrix %in% c('THRESHOLDS')) {
-    # Column 1 is fixed at zero by `.ctThresholdMatrix()`, so this applies to
-    # nothing a model estimates; it is kept so the column has a coherent
-    # default if anything ever frees it.
+    # Column 1 is fixed at zero by default (`.ctThresholdMatrix()`); this is
+    # its default where ctModel(THRESHOLDS = ) frees it.
     if(col == 1) meanscale <- 10
     if(col > 1) {
       transform <- 1
