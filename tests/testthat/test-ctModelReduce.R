@@ -266,4 +266,10 @@ test_that("the fit's warning says what is flat and how to reduce it", {
   # A description that starts with a word starts the sentence.
   cov <- Filter(function(x) identical(x$kind, 'covariance'), f)
   expect_match(ctsem:::.ctReduceWarnText(cov), '^The population covariance has more')
+  # A parameter the run-off check named gets ctFitFlatRetry() before the
+  # reduction that would remove it.
+  expect_match(ctsem:::.ctReduceWarnText(f, retry = 'trend_drift'), paste0(
+    'ctFitFlatRetry\\(fit\\) looks for a higher maximum with trend_drift ',
+    'elsewhere\\. ctModelImprove\\(fit, reduceOnly = TRUE\\)'))
+  expect_false(grepl('ctFitFlatRetry', ctsem:::.ctReduceWarnText(f, retry = 'other')))
 })

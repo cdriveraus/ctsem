@@ -261,8 +261,8 @@ fit_backends <- function(..., backends = test_backends(), stanargs = list()) {
   for (be in backends) {
     a <- args
     if (identical(be, "stan")) a <- utils::modifyList(a, stanargs)
-    if (twins && identical(be, "julia") && is.null(a$nlcontrol$nsubsteps))
-      a$nlcontrol <- utils::modifyList(as.list(a$nlcontrol), list(nsubsteps = 1))
+    if (twins && identical(be, "julia") && is.null(a$nlcontrol$maxtimestep))
+      a$nlcontrol <- utils::modifyList(as.list(a$nlcontrol), list(maxtimestep = Inf))
     a$backend <- be
     out[[be]] <- do.call(ctsem::ctFit, a)
   }

@@ -125,13 +125,13 @@ row folds, a held-out row is scored with each subject's random effects at
 their mode given the fold's training rows, at the fold's parameters. With
 subject folds, the out-of-sample quantity is each held-out subject's
 Laplace marginal likelihood at the fold's parameters, returned as
-\code{outsampleLogLikSubject}, and \code{outsampleLogLikRow} is \code{NA},
-because the marginal likelihood does not split into rows. In a multilevel
-model, a subject's marginal likelihood is conditional on the rest of its
-outermost group, and subjects of one group held out together share it
-evenly. \code{insampleLogLik} is the Laplace marginal likelihood at the
-estimate for subject folds, and the sum over rows at the full data modes
-for row folds.
+\code{outsampleLogLikSubject}. The Laplace approximation gives a value for
+each subject and none for its rows, so \code{outsampleLogLikRow} is
+\code{NA}. In a multilevel model, a subject's marginal likelihood is
+conditional on the rest of its outermost group, and subjects of one group
+held out together share it evenly. \code{insampleLogLik} is the Laplace
+marginal likelihood at the estimate for subject folds, and the sum over rows
+at the full data modes for row folds.
 
 \strong{\code{casewiseApproximation}.} Each fold's refit is replaced by one
 Newton step from the full data estimate, \code{est - V \%*\% s}, where

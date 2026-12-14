@@ -237,10 +237,12 @@ test_that("an empty tipreds field means no predictor acts on the cell", {
   # NULL is "not stated", which is a different cell: it keeps the default.
   expect_equal(ctPar('mm', tipreds = NULL), 'mm')
 
+  # Under tipredDefault = TRUE, where an empty field and no field differ.
   eff <- function(spec) {
     m <- suppressMessages(ctModel(type = 'ct', n.latent = 1, n.manifest = 1,
       manifestNames = 'Y1', latentNames = 'e1', LAMBDA = matrix(1),
-      n.TIpred = 1, TIpredNames = 'age', MANIFESTMEANS = matrix(spec)))
+      n.TIpred = 1, TIpredNames = 'age', tipredDefault = TRUE,
+      MANIFESTMEANS = matrix(spec)))
     m$pars$age_effect[m$pars$matrix %in% 'MANIFESTMEANS']
   }
   expect_equal(eff('mm||||'), 'FALSE')
@@ -252,7 +254,8 @@ test_that("an empty tipreds field means no predictor acts on the cell", {
   # predictors look like a request for one with no name.
   m <- suppressMessages(ctModel(type = 'ct', n.latent = 1, n.manifest = 1,
     manifestNames = 'Y1', latentNames = 'e1', LAMBDA = matrix(1),
-    n.TIpred = 1, TIpredNames = 'age', MANIFESTMEANS = matrix('mm')))
+    n.TIpred = 1, TIpredNames = 'age', tipredDefault = TRUE,
+    MANIFESTMEANS = matrix('mm')))
   m$matrices$MANIFESTMEANS[1, 1] <- 'mm, tipreds='
   expect_equal(m$pars$age_effect[m$pars$matrix %in% 'MANIFESTMEANS'], 'FALSE')
   m$matrices$MANIFESTMEANS[1, 1] <- 'mm, tipreds=age'
@@ -482,11 +485,59 @@ test_that("a reserved word or a decimal comma in a cell is refused, saying what 
 test_that("a model keeps the tipredDefault it was built with", {
   # The effects themselves are in $pars; what edits the model later needs
   # the default the cells without a tipreds field were given.
-  build <- function(...) .guard_model(n.TIpred = 1, TIpredNames = 'age', ...)
-  expect_true(build()$tipredDefault)
-  off <- build(tipredDefault = FALSE)
+  build <- function(...) suppressWarnings(.guard_model(n.TIpred = 1,
+    TIpredNames = 'age', ...))
+  off <- build()
   expect_false(off$tipredDefault)
   expect_false(any(as.logical(off$pars$age_effect), na.rm = TRUE))
+  on <- build(tipredDefault = TRUE)
+  expect_true(on$tipredDefault)
+  expect_true(any(as.logical(on$pars$age_effect), na.rm = TRUE))
+})
+
+test_that("TI predictors have effects only where a cell names them", {
+  build <- function(...) ctModel(type = 'ct', n.latent = 1, n.manifest = 1,
+    manifestNames = 'Y1', latentNames = 'e1', LAMBDA = matrix(1), ...)
+  effects <- function(m) unique(m$pars$param[m$pars$age_effect %in% 'TRUE' &
+    !is.na(m$pars$param)])
+
+  # The change of default is noted once a session, unless silent or chosen.
+  .ct_tipred_note$shown <- NULL
+  withr::defer(.ct_tipred_note$shown <- NULL)
+  expect_message(m <- build(TIpredNames = 'age', CINT = 'cint||||age'),
+    'tipredDefault = TRUE')
+  expect_equal(effects(m), 'cint')
+  expect_no_message(build(TIpredNames = 'age', CINT = 'cint||||age'),
+    message = 'tipredDefault')
+  .ct_tipred_note$shown <- NULL
+  expect_no_message(build(TIpredNames = 'age', CINT = 'cint||||age',
+    silent = TRUE), message = 'tipredDefault')
+  expect_no_message(build(TIpredNames = 'age', CINT = 'cint||||age',
+    tipredDefault = FALSE), message = 'tipredDefault')
+  expect_no_message(build(), message = 'tipredDefault')
+
+  # No effect at all warns, naming the predictors and the two ways to add them.
+  w <- tryCatch(build(TIpredNames = c('age', 'sex'), silent = TRUE),
+    warning = function(w) conditionMessage(w))
+  expect_match(w, '(age, sex)', fixed = TRUE)
+  expect_match(w, "'cint||||age'", fixed = TRUE)
+  expect_match(w, 'tipredDefault = TRUE', fixed = TRUE)
+  # A smooth is named by its covariate.
+  w <- tryCatch(build(TIpredNames = ~ s(age, k = 4) + sex, silent = TRUE),
+    warning = function(w) conditionMessage(w))
+  expect_match(w, '(age, sex)', fixed = TRUE)
+  expect_no_warning(build(TIpredNames = 'age', silent = TRUE,
+    CINT = 'cint||||age'))
+  # A cell that reads the predictor uses it.
+  expect_no_warning(build(TIpredNames = 'age', silent = TRUE,
+    CINT = 'cint * age', PARS = matrix('cint')))
+  expect_no_warning(build(TIpredNames = 'age', silent = TRUE,
+    CINT = 'cint * tipreds[1]', PARS = matrix('cint')))
+
+  # The previous default, asked for.
+  m <- build(TIpredNames = 'age', tipredDefault = TRUE, silent = TRUE)
+  expect_setequal(effects(m), c('T0m_e1', 'drift_e1', 'diff_e1', 'mvarY1',
+    'mm_Y1', 'T0var_e1'))
 })
 
 test_that("a cell that holds no parameter takes no random or predictor effect", {
@@ -495,11 +546,11 @@ test_that("a cell that holds no parameter takes no random or predictor effect", 
   # parameter: the setup ignores the flag there, but `intoverpop = 'auto'` read
   # it, took the Laplace route on a model with nothing to integrate, and the
   # fit stopped. Whether the parameters such a cell reads vary is said on their
-  # own cells.
+  # own cells. tipredDefault = TRUE, so that plain cells take an effect too.
   m <- suppressMessages(ctModel(type = 'ct', n.latent = 2, n.manifest = 3,
     manifestNames = c('Y1', 'Y2', 'Y3'), latentNames = c('e1', 'e2'),
     LAMBDA = matrix(c(1, 0, 'l3', 0, 1, 0), 3, 2),
-    n.TIpred = 1, TIpredNames = 'age',
+    n.TIpred = 1, TIpredNames = 'age', tipredDefault = TRUE,
     T0MEANS = c('t0a', 't0b + e1^2'), CINT = c('cinta', 'cintb * e1'),
     MANIFESTMEANS = c('mma', 'mmb + 2 * e2', 'mmr'),
     PARS = matrix(c('t0b', 'cintb', 'mmb', 'mmr'), 4, 1)))
@@ -603,7 +654,7 @@ test_that("a flag set by hand on a cell that holds no parameter is dropped", {
   expect_equal(rownames(ctModelBuildPopCov(all, linearise = TRUE)), c('mmA', 'mmB'))
   mt <- suppressMessages(ctModel(type = 'ct', manifestNames = c('A', 'B'),
     latentNames = 'X', LAMBDA = matrix(c(1, 'b'), 2, 1),
-    n.TIpred = 1, TIpredNames = 'age',
+    n.TIpred = 1, TIpredNames = 'age', tipredDefault = TRUE,
     MANIFESTMEANS = matrix(c('mmr', 'mmB'), 2, 1), PARS = matrix('mmr')))
   expect_equal(ctModelBuildTIeffects(mt)['mmr', 'age'], 'mmr_age')
 })

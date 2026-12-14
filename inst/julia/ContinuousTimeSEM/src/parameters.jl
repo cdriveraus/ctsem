@@ -334,7 +334,7 @@ axis used to view the flattened parameter vector as named model matrices.
 
 const _CTSEM_MATRIX_SLOTS = (:PARS, :T0MEANS, :LAMBDA, :DRIFT, :DIFFUSION,
     :MANIFESTVAR, :MANIFESTMEANS, :CINT, :T0VAR, :TDPREDEFFECT, :JAx, :Jy, :Jtd,
-    :THRESHOLDS, :ASYMPTOTES, :RESPONSE, :RAWPOPVAR, :WIENER)
+    :THRESHOLDS, :ASYMPTOTES, :RESPONSE, :RAWPOPVAR, :WIENER, :MIXTURE, :TDRANDOM)
 
 @eval @inline function _matrix_slot(s::Symbol)
     $([:(s === $(QuoteNode(n)) && return $i) for (i, n) in enumerate(_CTSEM_MATRIX_SLOTS)]...)
@@ -499,6 +499,78 @@ end
 CTSEMCovZeros() = CTSEMCovZeros(CTSEMZeroCells(), CTSEMZeroCells(), CTSEMZeroCells())
 
 """
+One manifest variable's mixture components (what the binary values of
+ctModel's `TDrandom` make of it, component_mixture.jl), from the
+specification; no components for a variable without any. Component `k` has
+`body[k]`: 1 the variable's own density at replaced cells, 2 a uniform
+density, 3 all mass at the recorded value `value[k]` (a uniform over
+categories keeps their number there).
+`proportion[k]` is the column of the variable's row of MIXTURE that holds its
+proportion,
+`cell[k]` the column of its intercept's shift (body 1) or of a fixed
+density's parameter (a choice and response time's longest contaminant time),
+0 for none. `pos[k]` and `col[k]`, for body 1: the assembled extras it
+replaces (`_ordinal_thresholds!`) and the columns that hold their values.
+`source[k]` is the drawn value the component belongs to (`CTSEMDrawn`), 0 for
+none: a row run at a held value of it takes the component's proportion as
+that value (`_mixture_extras!`).
+"""
+struct CTSEMItemMixture
+    body::Vector{Int}
+    value::Vector{Float64}
+    proportion::Vector{Int}
+    cell::Vector{Int}
+    pos::Vector{Vector{Int}}
+    col::Vector{Vector{Int}}
+    source::Vector{Int}
+end
+CTSEMItemMixture() = CTSEMItemMixture(Int[], Float64[], Int[], Int[], Vector{Int}[],
+    Vector{Int}[], Int[])
+
+"""
+The values drawn at each row (ctModel's `TDrandom`, drawn_update.jl), from the
+specification; none for a model without any. Value `v` has `kind[v]`: 1
+binary, 1 with the probability in its row of TDRANDOM and 0 otherwise, or 2
+standard normal. `slot[v]` is its place among a row's TD predictors, where a
+cell reads it and the data hold zero. `mark` is the TD predictor that says
+where the values are drawn (`_drawn_here`): not zero at a row of the data, and
+zero, as every TD predictor is, at a row a function adds for a time grid; 0,
+none, and every row draws.
+"""
+struct CTSEMDrawn
+    kind::Vector{Int}
+    slot::Vector{Int}
+    mark::Int
+end
+CTSEMDrawn() = CTSEMDrawn(Int[], Int[], 0)
+
+"""
+How a row integrates what its measurement does not take as a mean: `nodes`,
+the quadrature nodes per state a variance, threshold, asymptote or Wiener cell
+reads (`_ekf_mixture_update!`; one is the plug-in update, at the predicted
+state) and per Wiener variability (`_wiener_mixture!`); `points`, where
+positive, the points a shift of a lattice rule a group of states the mixture
+integrates together takes where its product rule, `nodes` to the power of its
+states, has more (`_mixture_rule!`); and `wienerhidden`,
+per manifest, whether a Wiener item has a range of its nondecision time or
+start (WIENER's fourth and fifth columns), whose extras then carry them; and
+`mixtures`, per manifest, its mixture components (`CTSEMItemMixture`), empty
+for a model without any; and `drawn`, the values drawn at each row
+(`CTSEMDrawn`), whose normal ones a row takes at `nodes` too
+(`_ekf_drawn_update!`). From the
+specification (`ekf_from_columns`), so a fit's objective is its own.
+"""
+mutable struct CTSEMMeasurementRule
+    nodes::Int
+    points::Int
+    wienerhidden::Vector{Bool}
+    mixtures::Vector{CTSEMItemMixture}
+    drawn::CTSEMDrawn
+end
+CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[],
+    CTSEMDrawn())
+
+"""
 A covariance construction code with the matrix's solved zero cells, which
 `sdcovsqrt2cov!` and its pullback take wherever they take the code alone.
 """
@@ -651,6 +723,9 @@ struct EKFParameters{RG,PT,UT,TT,AX,FV}
     # have to be solved to be so; see `CTSEMZeroCells`. Empty unless
     # `ekf_from_columns` found some. Declared last and supplied last.
     covzeros::CTSEMCovZeros
+    # The measurement's integration rule; see `CTSEMMeasurementRule`. Declared
+    # last and supplied last.
+    measurement::CTSEMMeasurementRule
 
     # The constructor ensures that the provided vectors are of the correct types and converts them if necessary.
     function EKFParameters(
@@ -770,6 +845,7 @@ struct EKFParameters{RG,PT,UT,TT,AX,FV}
             CTSEMStationaryElements(),
             CTSEMAnchors(),
             CTSEMCovZeros(),
+            CTSEMMeasurementRule(),
         )
     end
 end

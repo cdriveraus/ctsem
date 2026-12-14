@@ -641,10 +641,13 @@ mutable struct CTSEMStateGenerate
     llrow::Vector{Float64}
     offset::Int
     rng::MersenneTwister
+    # The values drawn at each row (`_drawn_generate!`), value by row.
+    drawn::Matrix{Float64}
 end
 
 CTSEMStateGenerate(base, out, states, llrow) =
-    CTSEMStateGenerate(base, out, states, llrow, 0, MersenneTwister(0))
+    CTSEMStateGenerate(base, out, states, llrow, 0, MersenneTwister(0),
+        zeros(0, size(out, 2)))
 
 """
     _ctsem_draw_count(rate, u, z)
@@ -685,6 +688,9 @@ scalar quadrature the filter uses, over the dispersion alone.
 """
 @inline function _ctsem_state_loglikelihood(eta::T, y::Real, thresholds,
     kind::Int) where {T}
+    # With mixture components, each one's own at its weight.
+    kind >= CTSEM_OBS_MIXED && return _mixture_loglikelihood(
+        _ctsem_state_loglikelihood, eta, y, thresholds, kind)
     if kind == CTSEM_OBS_COUNT
         σc = _count_dispersion(thresholds, T)
         if σc > zero(σc)
@@ -712,6 +718,8 @@ state -- see `_ctsem_state_loglikelihood`, which scores what this draws.
 """
 function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
     col::Int, thresholds, kind::Int) where {T}
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_draw_categorical(gen, eta, row, col, thresholds, kind)
     z = T(gen.base[row, col])
     u = _ctsem_normal_cdf(z)
     if kind == CTSEM_OBS_COUNT
@@ -748,9 +756,13 @@ function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
     elseif kind == CTSEM_OBS_WIENER
         # The trial's drift, then a first passage at it (`_wiener_draw`).
         sv, a, tau, w = _wiener_extras(thresholds)
-        up, t = _wiener_draw(Float64(_primal(eta + sv * z)), Float64(_primal(a)),
-            Float64(_primal(w)), rand(gen.rng), rand(gen.rng))
-        return T((t + _primal(tau)) * (up ? 1 : -1))
+        u1 = rand(gen.rng)
+        u2 = rand(gen.rng)
+        τd, wd = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
+            Float64(_primal(w)), gen.rng)
+        up, t = _wiener_draw(Float64(_primal(eta + sv * z)), Float64(_primal(a)), wd,
+            u1, u2)
+        return T((t + τd) * (up ? 1 : -1))
     elseif kind == CTSEM_OBS_BINARY || isempty(thresholds)
         # `(0, 1)` when the item has no asymptotes, so this is the plain
         # Bernoulli draw; with them it is the three or four parameter response
@@ -827,6 +839,7 @@ function _ctsem_state_row!(ws, pars, data::AbstractMatrix, col::Int,
             continue
         end
         thresholds = _ordinal_thresholds!(ws, pars, i)
+        kind = _item_kind(ws.sp, i)
         y = gen === nothing ? data[i, col] :
             _ctsem_draw_categorical(gen, pred[i], i, row, thresholds, kind)
         gen === nothing || (gen.out[i, row] = y)
@@ -950,10 +963,21 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
     at += n
     _ctsem_state_first_row!(ws, pars, all_params, sp, view(tdpreds, :, 1), tipreds,
         timesteps[1], zero(T), subject)
+    # Generating, the row's drawn values, and the update group at them
+    # (`_drawn_generate!`), which draws at the data's rows.
+    drawing = gen !== nothing && !isempty(ws.drawn.kind)
+    drawn1 = drawing
+    drawn1 && _drawn_generate!(ws, pars, gen, view(tdpreds, :, 1), tipreds,
+        timesteps[1], zero(T), subject, 1)
 
     gen === nothing || _ctsem_record_state!(gen, ws, 1, n)
-    total = _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
-        scratch, gaussian, log2pi, gen)
+    total = gen === nothing ?
+        _ctsem_state_row_eval!(ws, pars, all_params, sp, data, 1, view(tdpreds, :, 1),
+            tipreds, timesteps[1], zero(T), subject, pred, theta, chol, resid, scratch,
+            gaussian, log2pi) :
+        _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
+            scratch, gaussian, log2pi, gen)
+    drawn1 && _drawn_release!(ws.drawn)
     if gen === nothing
         isfinite(total) || return _ctsem_invalid(T)
     else
@@ -973,10 +997,18 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
         end
         _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t), tipreds,
             timesteps[t], dt, subject, t)
+        drawnt = drawing
+        drawnt && _drawn_generate!(ws, pars, gen, view(tdpreds, :, t), tipreds,
+            timesteps[t], dt, subject, t)
 
         gen === nothing || _ctsem_record_state!(gen, ws, t, n)
-        row_ll = _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
-            scratch, gaussian, log2pi, gen)
+        row_ll = gen === nothing ?
+            _ctsem_state_row_eval!(ws, pars, all_params, sp, data, t, view(tdpreds, :, t),
+                tipreds, timesteps[t], dt, subject, pred, theta, chol, resid, scratch,
+                gaussian, log2pi) :
+            _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
+                scratch, gaussian, log2pi, gen)
+        drawnt && _drawn_release!(ws.drawn)
         if gen === nothing
             isfinite(row_ll) || return _ctsem_invalid(T)
         else
@@ -1157,6 +1189,8 @@ function ctsem_generate_states(objective::CTSEMObjective,
         fill(NaN, layout.nmanifest, layout.nrows),
         zeros(Float64, layout.nlatent, layout.nrows),
         fill(NaN, layout.nrows))
+    nv = length(sp.measurement.drawn.kind)
+    gen.drawn = fill(NaN, nv, layout.nrows)
     subjects = objective.full_subjects
     loglik = zeros(Float64, length(subjects))
 
@@ -1171,6 +1205,10 @@ function ctsem_generate_states(objective::CTSEMObjective,
             sub.subject, sub.max_timestep,
             innovations, layout.zoffsets[i], gen, trans)
     end
+    # The drawn values only where the model has any: an empty matrix does not
+    # cross the bridge to R.
+    nv > 0 && return (Y=gen.out, states=gen.states, llrow=gen.llrow,
+        subject_loglik=loglik, drawn=gen.drawn)
     return (Y=gen.out, states=gen.states, llrow=gen.llrow,
         subject_loglik=loglik)
 end

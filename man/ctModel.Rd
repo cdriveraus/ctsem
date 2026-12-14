@@ -23,6 +23,7 @@ ctModel(
   T0MEANS = "auto",
   MANIFESTMEANS = "auto",
   MANIFESTVAR = "diag",
+  THRESHOLDS = NA,
   ASYMPTOTES = NA,
   RESPONSE = NA,
   WIENER = NA,
@@ -36,9 +37,10 @@ ctModel(
   TDPREDVAR = "auto",
   n.TIpred = "auto",
   TIpredNames = "auto",
-  tipredDefault = TRUE,
+  tipredDefault = FALSE,
   PARS = NULL,
-  driftScaled = character()
+  driftScaled = character(),
+  TDrandom = NULL
 )
 }
 \arguments{
@@ -136,6 +138,19 @@ gives a covariance of zero.
 "auto" freely estimates variance parameters,
 and fixes covariances between manifests to 0. "free" frees all values, including covariances.}
 
+\item{THRESHOLDS}{Matrix with one row per manifest variable and
+\code{max(ncategories) - 1} columns, setting the thresholds of ordinal
+indicators (manifesttype 2). Rows for other indicators keep their defaults.
+Column 1 is the lowest threshold. It is fixed at 0 by default, because
+\code{MANIFESTMEANS} sets the location of the indicator, and it can be
+freed when the manifest mean is fixed. Each later column is the distance from
+the previous threshold, estimated as a positive parameter by default. A
+parameter name estimates a cell, a number fixes it, and a name repeated
+across rows estimates one threshold for those indicators. \code{NA} keeps
+the default. A vector of length \code{max(ncategories) - 1} fills every
+ordinal row, so \code{c(0, paste0('gap', 2:9))} gives indicators with ten
+categories one set of thresholds. Julia backend only.}
+
 \item{ASYMPTOTES}{Matrix with one row per binary indicator, in manifest
 order, and two columns giving the lower and upper asymptotes of its
 response probability. The probability is then lower + (upper - lower)
@@ -170,16 +185,21 @@ shared across items or studies estimates one power from all of them.
 row, so \code{c(0.5, 'power')} suits integer data with one estimated
 transform. Julia backend only.}
 
-\item{WIENER}{Matrix with one row per manifest variable and three columns,
-the boundary separation, nondecision time (seconds) and relative start
-point (as a proportion of the boundary separation, from the lower boundary)
-of choice and response time indicators (manifesttype 5). Rows for other
-indicators are not used. The default estimates the boundary and nondecision
-time and fixes the start at 0.5. Cells take parameter names, values, random
-effects and time dependent predictors as other matrices do, so
+\item{WIENER}{Matrix with one row per manifest variable and five columns
+for choice and response time indicators (manifesttype 5): the boundary
+separation, the nondecision time (seconds), the relative start point (as a
+proportion of the boundary separation, from the lower boundary), the width
+of a uniform distribution of the nondecision time over trials
+(\code{ndtrange}), and the width of a uniform distribution of the start
+point over trials (\code{biasrange}). Rows for other indicators are not
+used. The default estimates the boundary and nondecision time, and fixes
+the start at 0.5 and the ranges at 0. Cells take parameter names, values,
+random effects and time dependent predictors as other matrices do, so
 \code{'a * exp(b_speed * speed)'} lets the boundary change with a speed
-instruction. \code{NA} keeps a default, and a length 3 vector fills every
-choice and response time row. Julia backend only.}
+instruction. \code{NA} keeps a default. A matrix with three columns sets
+the first three, and a vector of length 3 or 5 fills every choice and
+response time row. Contaminant trials are a uniform density under a value
+of \code{TDrandom}. Julia backend only.}
 
 \item{DRIFT}{n.latent*n.latent matrix of drift coefficients: auto effects on
 the diagonal and cross effects off it. The cell in row i and column j is the
@@ -245,12 +265,14 @@ effect, name the covariate in its cell's \code{tipreds} field
 \code{tipreds} field get the smooth effect if their parameter is free and
 varies between subjects.}
 
-\item{tipredDefault}{Logical. TRUE sets any parameters with unspecified time independent
-predictor effects to have effects estimated, FALSE fixes the effect to zero unless individually specified.
-A cell's effects are unspecified only when its \code{tipreds} field is left
-out. An empty field (\code{'mypar||||'}) means no predictor effects, which
-excludes a parameter under \code{tipredDefault = TRUE}. The setting is
-stored on the model as \code{$tipredDefault}.}
+\item{tipredDefault}{Logical. FALSE (the default) gives time independent
+predictors effects only on the parameters whose cells name them in their
+\code{tipreds} field, such as \code{'cint||||age'}. TRUE also estimates
+effects of every predictor on each free parameter whose cell leaves the
+\code{tipreds} field out, the default before ctsem 4.0. An empty field
+(\code{'mypar||||'}) means no predictor effects, which excludes a parameter
+under \code{tipredDefault = TRUE}. The setting is stored on the model as
+\code{$tipredDefault}.}
 
 \item{PARS}{for types 'ct' and 'dt' only. May be of any structure, only needed to contain extra parameters for certain non-linear models.}
 
@@ -268,6 +290,74 @@ parameter, with its name, transform, random effects and predictor effects,
 moves to a new cell of \code{PARS}, and its original cell becomes an
 expression of that cell and the drift diagonal. Not available with
 \code{covmattransform = 'cholesky'}.}
+
+\item{TDrandom}{A list of values that are drawn at each occasion and not
+observed, such as a lapse on a trial or an outlying measurement. Each value
+is a list with a \code{name}, and a single value can be given without the
+outer list. A value is drawn independently at every row of the data. Rows
+that a function such as \code{ctKalman()} adds between them draw nothing.
+Its \code{distribution} is \code{'binary'}, the default, which is 1 with
+probability \code{proportion} and 0 otherwise, or \code{'normal'}, which is
+standard normal. \code{proportion} takes a parameter name, a value or an
+expression, as other cells do, and is a free parameter named
+\code{proportion_<name>} unless given. A value is used in three ways.
+\itemize{
+\item A cell of \code{LAMBDA}, \code{MANIFESTMEANS}, \code{MANIFESTVAR},
+\code{THRESHOLDS}, \code{ASYMPTOTES}, \code{RESPONSE} or \code{WIENER} can
+read the value by its name, as a cell reads a time dependent predictor.
+With \code{TDrandom = list(name = 'outlier')},
+\code{MANIFESTVAR = 'sd + extra * outlier'} gives a variable the error
+standard deviation \code{sd + extra} at the proportion
+\code{proportion_outlier} of occasions and \code{sd} at the others.
+\item A binary value can name variables of manifest types 1 to 5 in
+\code{manifest}, and say what they are at the occasions where it is 1. One
+draw applies to every variable named. If two values are 1 and both name a
+variable, the one listed first applies.
+\item \code{TDPREDEFFECT} gives the value an effect on the latent
+processes, as a time dependent predictor has: at each row where it is
+drawn the value times its effect is added to the processes. It is a
+vector named by
+process, such as \code{TDPREDEFFECT = c(eta1 = 'jump')}, and takes
+parameter names, values or expressions. With a binary value the process
+jumps by \code{jump} at the proportion \code{proportion} of rows. An
+effect can read another value, so
+\code{list(name = 'size', distribution = 'normal', TDPREDEFFECT = c(eta1 = 'jumpsd * shock'))}
+beside a binary value \code{shock} with effect \code{'jump'} gives jumps
+that are normal with mean \code{jump} and standard deviation
+\code{jumpsd}. A row of the data where every variable is missing is still
+a row at which the processes can jump.
+}
+What the variables in \code{manifest} are when the value is 1 is one of the
+following.
+\itemize{
+\item \code{density = 'uniform'}. Every category is equally likely (binary
+and ordinal variables), the value is uniform between \code{censormin} and
+\code{censormax} (censored), or either response is given at a time uniform
+between 0 and \code{maxrt} (choice and response time). \code{maxrt} is the
+largest response time in the data unless given.
+\item \code{density = 'point'} with \code{at}. The variable has the value
+\code{at}: a category, a count, or the \code{censormin} or
+\code{censormax} of a censored variable. \code{at = 0} for a count gives a
+zero inflated count.
+\item \code{shift} and or replaced cells. The variable as specified, with
+\code{shift} added to its intercept, and with any of \code{MANIFESTVAR}
+(count, censored, choice and response time),
+\code{RESPONSE = c(halfwidth = , power = )} (censored) or
+\code{WIENER = c(boundary = , ndt = , bias = )} replaced.
+}
+\code{shift} and replaced cells take a parameter name, a value or an
+expression, and the same name in several places gives one parameter. For
+example
+\code{list(name = 'zero', manifest = 'y', density = 'point', at = 0)}
+estimates the proportion \code{proportion_zero} of structural zeros of the
+count \code{y}, and
+\code{list(name = 'careless', manifest = c('i1', 'i2', 'i3'), density = 'uniform')}
+the proportion of occasions at which all three items are answered at
+random. A value that a cell reads, that names several variables or that
+acts on the processes makes the update at each row run once for each of
+its values: twice for a binary value, and
+\code{nlcontrol$measurementnodes} times for a normal value that a cell
+reads (see \code{\link{ctFit}}). Julia backend only.}
 }
 \value{
 For \code{type = 'ct'} or \code{'dt'}, a model of class
@@ -414,7 +504,7 @@ model$pars[model$pars$matrix \%in\% 'DRIFT', c('row', 'col', 'param', 'value')]
 # affecting its auto effect only.
 model <- ctModel(LAMBDA = matrix(c(1, 'lambda2', 'lambda3'), 3, 1),
   manifestNames = c('Y1', 'Y2', 'Y3'), latentNames = 'eta',
-  TDpredNames = 'treatment', TIpredNames = 'age', tipredDefault = FALSE,
+  TDpredNames = 'treatment', TIpredNames = 'age',
   DRIFT = 'drift_eta, tipreds=c(age)')
 
 # A random effect: the auto effect varies between subjects.

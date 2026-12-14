@@ -369,6 +369,23 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         _ctsem_observed(data[i, obs_col]) && (n_observed += 1)
     end
     if n_observed == 0
+        # A row of the data with nothing observed draws the values that act on
+        # the states (drawn_update.jl): the state after it is the mixture over
+        # them, or while generating the state at the values drawn. A trace
+        # that reports the row's predicted observation runs it over the values
+        # its manifests read too.
+        if context !== nothing && (ws.drawn.shifts || _drawn_reports(trace))
+            none = view(ws.observed_buf, 1:0)
+            if generate === nothing
+                _drawn_row!(ws, none, context.tdpreds, _drawn_reports(trace)) &&
+                    return _ekf_drawn_update!(ws, pars, data, obs_col, none,
+                        log2π_const, trace, context, steps)
+            elseif ws.drawn.shifts && _drawn_here(ws.drawn, context.tdpreds)
+                _drawn_generate!(ws, pars, generate, context.tdpreds, context.tipreds,
+                    context.time, context.dt, context.subject, context.row)
+                _drawn_release!(ws.drawn)
+            end
+        end
         copyto!(ws.P_update.data, ws.P_predict.data)
         return zero(eltype(ws.state))
     end
@@ -393,6 +410,42 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         observed = view(ws.observed_buf, 1:n_observed)
     end
 
+    # A row with drawn values (drawn_update.jl) is run once per value, or
+    # while generating at values drawn for it.
+    if context !== nothing
+        if generate === nothing
+            _drawn_row!(ws, observed, context.tdpreds, _drawn_reports(trace)) &&
+                return _ekf_drawn_update!(ws, pars, data, obs_col, observed, log2π_const,
+                    trace, context, steps)
+        elseif !isempty(ws.drawn.kind)
+            drawn_context = _drawn_generate!(ws, pars, generate, context.tdpreds,
+                context.tipreds, context.time, context.dt, context.subject, context.row)
+            ll = _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const,
+                trace, generate, drawn_context, steps, learn)
+            _drawn_release!(ws.drawn)
+            return ll
+        end
+    end
+    # A row whose items have a non-mean cell reading a state is integrated
+    # over those states (mixture_update.jl).
+    generate === nothing && context !== nothing && _ekf_mixture_row(ws, observed) &&
+        return _ekf_mixture_rows!(ws, pars, data, obs_col, observed, log2π_const,
+            trace, context, steps)
+    return _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
+        generate, context, steps, learn)
+end
+
+"""
+    _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
+        generate, context, steps, learn)
+
+One row's update over its observed items `observed`: categorical items in
+sequence, then the Gaussian ones together (iterated where the measurement is
+nonlinear). `_ekf_update_observed!`'s body, and a mixture component's update
+(`_ekf_mixture_update!`).
+"""
+function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
+    obs_col::Int, observed, log2π_const, trace, generate, context, steps::Int, learn)
     # Binary rows first, on the predicted covariance, then the Gaussian ones
     # from there. The two groups are conditionally independent given the state,
     # so the order is statistically irrelevant, and taking binary first means
@@ -526,11 +579,11 @@ function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
         λ = view(pars.Jy, i, :)
         μ = _ekf_categorical_offset(pars, i, prior, n)
         τ = _ordinal_thresholds!(ws, pars, i)
+        # The manifest's type, or with mixture components its mixed kind.
+        kind = _item_kind(ws.sp, i)
         y = generate === nothing ? data[i, obs_col] :
-            _generate_binary!(generate, ws, pars, λ, μ, i, obs_col, n, τ,
-                Int(types[i]))
-        contribution = _ekf_binary_update!(ws, λ, μ, y, n,
-            τ, Int(types[i]), record)
+            _generate_binary!(generate, ws, pars, λ, μ, i, obs_col, n, τ, kind)
+        contribution = _ekf_binary_update!(ws, λ, μ, y, n, τ, kind, record)
         isfinite(contribution) || return nothing
         total += contribution
     end
@@ -586,6 +639,9 @@ the way out and is not worth the confusion.
 """
 function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
     row::Int, obs_col::Int, n::Int, thresholds, kind::Int)
+    # With mixture components: one of them at its weight, then its draw.
+    kind >= CTSEM_OBS_MIXED && return _generate_mixture!(gen, ws, pars, λ, μ, row,
+        obs_col, n, thresholds, kind)
     T = eltype(ws.state)
     nodes, weights = _binary_rule()
     P = ws.P_predict.data
@@ -623,9 +679,10 @@ function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
         v = ηbar + sqrt(s2 + sv * sv) * T(gen.base[row, r])
         u1 = rand(gen.rng)
         u2 = rand(gen.rng)
-        up, t = _wiener_draw(Float64(_primal(v)), Float64(_primal(a)),
-            Float64(_primal(w)), u1, u2)
-        y = T((t + _primal(tau)) * (up ? 1 : -1))
+        τd, wd = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
+            Float64(_primal(w)), gen.rng)
+        up, t = _wiener_draw(Float64(_primal(v)), Float64(_primal(a)), wd, u1, u2)
+        y = T((t + τd) * (up ? 1 : -1))
     elseif kind == CTSEM_OBS_COUNT
         # A count's marginal `∫ Poisson(y | e^η) φ(η; ηbar, s²) dη` has no closed
         # form, so it is drawn in the two stages that define it -- the linear
@@ -983,9 +1040,10 @@ _ctsem_dynamics_nonlinear(sp::EKFParameters, predict_indices::AbstractVector{Int
 Whether the drift's Jacobian reads the state, and whether it is nonlinear in
 it (`_ctsem_dynamics_nonlinear`), from one probe of the predict group at
 three states on a line: first and second differences of its JAx cells. A
-Jacobian that reads the state changes along a prediction, and only then does
-the step's midpoint stage (`_ekf_midpoint_substep!`) change anything. A group
-that throws at the probe is taken to read the state nonlinearly.
+Jacobian that reads the state changes along a prediction, as does noise that
+reads a moving state (`_ctsem_noise_moves`), and only then does the step's
+midpoint stage (`_ekf_midpoint_substep!`) change anything. A group that throws
+at the probe is taken to read the state nonlinearly.
 """
 function _ctsem_dynamics_jacobian(sp::EKFParameters,
     predict_indices::AbstractVector{Int}, n::Int)
@@ -1020,6 +1078,66 @@ function _ctsem_dynamics_jacobian(sp::EKFParameters,
         (abs(v2 - v1) > scale || abs(v3 - v2) > scale) && (reads = true)
     end
     return (reads, false)
+end
+
+"""
+    _ctsem_noise_moves(sp, predict_indices, n)
+
+Whether a DIFFUSION cell the predict group writes reads a state whose mean
+moves within an interval, so that the process noise changes along a
+prediction: the midpoint step (`_ekf_midpoint_substep!`), which takes the
+noise at the midpoint mean, is then second order in the substeps where the
+single step, which takes it at the start, is first. A state's mean moves where
+its row of DRIFT or JAx, or its CINT, holds a cell that is not fixed at zero;
+a random effect the augmented route carries as a state does not move, and
+noise that reads it is the same all along the interval. Asked by running the
+predict group, with the fixed cells at their values, at one state and with the
+moving states moved. A group that throws at the probe is taken to read them.
+"""
+function _ctsem_noise_moves(sp::EKFParameters, predict_indices::AbstractVector{Int},
+    n::Int)
+    isempty(predict_indices) && return false
+    dset = Set(_ctsem_component_positions(sp, :DIFFUSION))
+    noise = [i for i in predict_indices if i in dset]
+    isempty(noise) && return false
+    probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
+    map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
+    base = CTSEMPars(probe, sp.parameter_axis)
+    DRIFT, JAx, CINT = base.DRIFT, base.JAx, base.CINT
+    moving = fill(false, n)
+    for i in 1:n
+        moving[i] = !iszero(CINT[i]) || any(j -> !iszero(DRIFT[i, j]) ||
+            !iszero(JAx[i, j]), 1:n)
+    end
+    any(moving) || return false
+    ntd = hasproperty(base, :TDPREDEFFECT) ? size(base.TDPREDEFFECT, 2) : 0
+    tdpreds = collect(range(0.19, step=0.007, length=ntd))
+    a = reshape(collect(range(0.23, step=0.011, length=n)), n, 1)
+    values = Vector{Vector{Float64}}(undef, 2)
+    for k in 1:2
+        pk = copy(probe)
+        parsk = CTSEMPars(pk, sp.parameter_axis)
+        state = copy(a)
+        if k == 2
+            for i in 1:n
+                moving[i] && (state[i, 1] += 0.4 * (1 + 0.37 * (i - 1)))
+            end
+        end
+        ctx = CTSEMRowContext(state, parsk, tdpreds, _CTSEMProbePredictors(), 0.5, 0.25,
+            1, 2)
+        try
+            apply_complex_transforms_at_indices!(pk, predict_indices,
+                sp.predict_transforms, ctx)
+        catch
+            return true
+        end
+        values[k] = pk
+    end
+    for i in noise
+        v1, v2 = values[1][i], values[2][i]
+        abs(v2 - v1) > 1e-8 * (1 + abs(v1) + abs(v2)) && return true
+    end
+    return false
 end
 
 """
@@ -1644,6 +1762,7 @@ end
     # which boxed both views on every row with a TD predictor.
     _ctsem_mulvec!(ws.bufferQ.r, pars.TDPREDEFFECT, tdpreds)
     ws.state .+= ws.bufferQ.r
+    ws.td_identity && return nothing
     _ctsem_mul!(ws.bufferQ.intermediate, pars.Jtd, ws.P_predict.data)
     _mul_right_transpose!(ws.bufferQ.out, ws.bufferQ.intermediate, pars.Jtd,
         ws.state_dim, ws.state_dim, ws.state_dim)
@@ -2568,7 +2687,7 @@ function _extended_kalman_filter_continuous!(
     _record_row_prior!(trace, ws, pars, 1)
     # The context only where the update iterates: passed to a linear model's
     # update, it had to be built at every row, 4-6 per cent of its gradient.
-    ll = ws.relinearise ?
+    ll = (ws.relinearise || _mixture_possible(ws) || _drawn_context(ws, generate)) ?
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate,
             update_context, _ctsem_relin_steps(relin, 1), relin_learn) :
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate)
@@ -2646,7 +2765,8 @@ function _extended_kalman_filter_continuous!(
         apply_complex_transforms_at_indices!(all_params, ws.td_param_indices, sp.td_transforms, td_context)
         _record_td!(trace, ws, pars, td_context.tdpreds, ws.state_dim)
         _apply_td_impulse!(ws, pars, td_context.tdpreds)
-        _record_td_transition!(trace, pars, t_idx, size(tdpreds, 1))
+        # An identity Jtd leaves the interval's transition as it is.
+        _record_td_transition!(trace, pars, t_idx, ws.td_identity ? 0 : size(tdpreds, 1))
 
         measurement_context = CTSEMRowContext(ws.state, pars, td_context.tdpreds, tipreds,
             curr_timestep, Δt, Int(subject), t_idx)
@@ -2661,7 +2781,7 @@ function _extended_kalman_filter_continuous!(
             _record_theta!(trace, pars, ws.manifest_dim)
         end
         _record_row_prior!(trace, ws, pars, t_idx)
-        row_ll = ws.relinearise ?
+        row_ll = (ws.relinearise || _mixture_possible(ws) || _drawn_context(ws, generate)) ?
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate,
                 measurement_context, _ctsem_relin_steps(relin, t_idx), relin_learn) :
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate)

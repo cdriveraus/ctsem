@@ -147,7 +147,7 @@ test_that("tracing does not change the filter", {
   # has only the augmented route, while 'auto' takes laplace for this model's
   # DRIFT random effect.
   julia_fit <- suppressMessages(ctFit(data, model, backend = "julia", verbose = 0,
-    intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
+    intoverpop = "augmented", nlcontrol = list(maxtimestep = Inf)))
   # Compare the filters, not the optimizers: run both at Stan's estimate.
   julia_fit$estimate$raw <- stan_fit$stanfit$rawest
   list(stan = stan_fit, julia = julia_fit)
@@ -233,7 +233,7 @@ test_that("subject matrices match Stan's, and only the varying ones vary", {
   # state, whose smoothed value is compared, so julia filters as stan does.
   local_julia_ekf()
   spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
-    intoverpop = "augmented", nlcontrol = list(nsubsteps = 1)))
+    intoverpop = "augmented", nlcontrol = list(maxtimestep = Inf)))
   npar <- max(c(spec$parameter_table$parnumber, spec$ti_effects$coefficient),
     na.rm = TRUE)
   set.seed(8)
@@ -718,9 +718,9 @@ test_that('the integration method is read from the fit rather than guessed', {
 
 .kalman_ti_model <- function() {
   model <- suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
-    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix("drift"),
-    DIFFUSION = matrix("diffusion"), MANIFESTVAR = matrix(.3),
-    MANIFESTMEANS = matrix("mm"), T0VAR = matrix(1), T0MEANS = matrix(0),
+    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix("drift||||TI1"),
+    DIFFUSION = matrix("diffusion||||TI1"), MANIFESTVAR = matrix(.3),
+    MANIFESTMEANS = matrix("mm||||TI1"), T0VAR = matrix(1), T0MEANS = matrix(0),
     CINT = matrix(0), TIpredNames = "TI1"))
   model$pars$indvarying <- model$pars$param %in% "mm"
   model

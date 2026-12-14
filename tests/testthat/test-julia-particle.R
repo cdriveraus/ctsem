@@ -28,6 +28,17 @@ test_that("ctParticleLik agrees with the filter on a linear fit and reports per 
   expect_equal(out$transition, "exponential")
   euler <- ctParticleLik(fit, particles = 1000, substeps = 10, transition = "euler", seed = 2)
   expect_lt(abs(euler$difference), 4 * euler$se + 0.3)
+  # Several runs are averaged as likelihoods, not as log likelihoods: the
+  # combined value is the log of the mean of exp(replicates), so it is at
+  # least their mean, and its standard error is the delta method's.
+  runs <- ctParticleLik(fit, particles = 200, substeps = 2, seed = 2, replicates = 3)
+  l <- runs$replicates
+  expect_length(l, 3L)
+  expect_equal(runs$loglik, log(mean(exp(l - max(l)))) + max(l))
+  expect_gte(runs$loglik, mean(l))
+  w <- exp(l - max(l))
+  expect_equal(runs$se, sd(w) / (sqrt(3) * mean(w)))
+  expect_equal(runs$difference, runs$loglik - runs$fit_loglik)
   expect_error(ctParticleLik(list()), "backend = 'julia'")
 })
 

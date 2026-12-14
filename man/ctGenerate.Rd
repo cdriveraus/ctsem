@@ -163,7 +163,9 @@ scale with its id and groups; \code{attr(, 'grouppars')}, for a model with
 grouping levels, each group's parameters at each level, as for a subject
 at the group's average; and \code{attr(, 'states')}, the latent states at
 every row by id and time (not with \code{intoverstates=TRUE}, which draws
-no states).
+no states). For a model with \code{TDrandom} values,
+\code{attr(, 'TDrandom')} holds the value drawn at every row by id and
+time.
 }
 
 \examples{

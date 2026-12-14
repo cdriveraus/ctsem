@@ -173,7 +173,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
 # Built once and reused. `optimised` takes every default but the prior, which
 # is `'randomCorr'`: the scope a replay can mistake for `priors = TRUE`, since
 # the logical it is reduced to reads TRUE. `meshed` chooses its substeps per
-# row, which it does only where the drift reads the state nonlinearly
+# row, which it does only where the drift or the noise reads the state
 # (`.ctJuliaDynamicsNonlinear()`), so its model's drift does.
 .update_fits <- local({
   cached <- NULL
@@ -188,7 +188,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
       intoverpop = "laplace", optimize = FALSE,
       sampleControl = list(chains = 1, warmup = 25, draws = 25)))
     meshed <- .quietly(ctFit(data, .update_model(nonlinear = TRUE), backend = "julia",
-      cores = 1, nlcontrol = list(nsubsteps = "auto"),
+      cores = 1, nlcontrol = list(maxtimestep = "auto"),
       optimcontrol = list(finishsamples = 20)))
     cached <<- list(optimised = optimised, sampled = sampled, meshed = meshed)
     cached
@@ -303,9 +303,33 @@ test_that("ctPredict(newdata) predicts new and cut-short records under the fit",
 test_that("a julia refit starts from the estimate and keeps the estimator", {
   skip_without_julia()
   fit <- .update_fits()$optimised
+  # Handed the fit itself as inits, so the first stage starts from the
+  # estimate and its curvature; a fit given as inits is not kept in the call.
+  seen <- list()
+  optimise <- ctsem:::.ctJuliaOptimise
+  testthat::local_mocked_bindings(.ctJuliaOptimise = function(model_spec, start,
+    ..., inverse = NULL) {
+    seen[[length(seen) + 1L]] <<- list(start = start, inverse = inverse)
+    optimise(model_spec, start, ..., inverse = inverse)
+  }, .package = "ctsem")
   refitted <- .quietly(ctFitUpdate(fit, refit = TRUE))
   expect_s3_class(refitted, "ctJuliaFit")
-  expect_equal(refitted$args$input$inits, as.numeric(fit$estimate$raw))
+  expect_null(refitted$args$input$inits)
+  # The inverse the fit's curvature gives, which the next test checks against
+  # a Hessian at the estimate. The shared fit keeps a Hessian taken up to
+  # `hessianreuse` standard errors away, which on one CI runner did not
+  # factor, and then no inverse is handed.
+  raw <- as.numeric(fit$estimate$raw)
+  expect_equal(seen[[1L]]$inverse,
+    ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, length(raw), raw))
+  expect_equal(as.numeric(seen[[1L]]$start), raw)
+  # Starting values given to the update are the ones used.
+  given <- as.numeric(fit$estimate$raw) + 0.05
+  seen <- list()
+  moved <- .quietly(ctFitUpdate(fit, refit = TRUE, inits = given))
+  expect_equal(moved$args$input$inits, given)
+  expect_equal(as.numeric(seen[[1L]]$start), given)
+  expect_null(seen[[1L]]$inverse)
   # Starting values turn the prior warm-up off, as they do on stan.
   expect_false(isTRUE(refitted$optim$carefulfit))
   # The prior the fit was estimated under, not one on every coordinate.
@@ -321,10 +345,17 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
 
 test_that("a julia fit started from another takes its curvature as the first metric", {
   skip_without_julia()
-  fit <- .update_fits()$optimised
+  # A fit of its own with its Hessian at the estimate. The shared fit keeps a
+  # Hessian taken up to `hessianreuse` standard errors away, and on one CI
+  # runner that Hessian did not factor, so its inverse was NULL.
+  fit <- .quietly(ctFit(.update_data(), .update_model(), backend = "julia",
+    cores = 1, priors = "randomCorr",
+    optimcontrol = list(finishsamples = 20, hessianreuse = 0)))
   raw <- as.numeric(fit$estimate$raw)
   npar <- length(raw)
+  expect_equal(as.numeric(fit$uncertainty$evaluated_at), raw)
   H <- fit$uncertainty$hessian
+  expect_gt(min(eigen(-(H + t(H)) / 2, symmetric = TRUE, only.values = TRUE)$values), 0)
   expected <- chol2inv(chol(-(H + t(H)) / 2))
   expect_equal(ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, npar, raw),
     expected)

@@ -44,6 +44,13 @@
     dimnames(mat) <- list(axes[[1L]],
       if (identical(axes[[2L]], "")) rep("", ncol(mat)) else axes[[2L]])
   }
+  # The mark of the rows values are drawn at (R/ctTDrandom.R) has no effect
+  # to show.
+  if (identical(name, "TDPREDEFFECT") && .ctTDrandomMark(model) > 0L &&
+      !is.null(colnames(mat))) {
+    mat <- mat[, !colnames(mat) %in% .ctTDrandomMarkName, drop = FALSE]
+    if (!ncol(mat)) return(invisible(NULL))
+  }
   cat("\n", name, "\n", sep = "")
   print(mat, quote = FALSE, right = TRUE)
   invisible(NULL)
@@ -91,10 +98,12 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
       if (x$n.TIpred > 1L) "s" else "", ": ",
       paste(x$TIpredNames, collapse = ", "), "\n", sep = "")
   }
-  if (isTRUE(x$n.TDpred > 0)) {
-    cat("  ", x$n.TDpred, " time dependent predictor",
-      if (x$n.TDpred > 1L) "s" else "", ": ",
-      paste(x$TDpredNames, collapse = ", "), "\n", sep = "")
+  # Those in the data: a drawn value is listed with the others below.
+  observedtd <- .ctTDobservedNames(x)
+  if (length(observedtd)) {
+    cat("  ", length(observedtd), " time dependent predictor",
+      if (length(observedtd) > 1L) "s" else "", ": ",
+      paste(observedtd, collapse = ", "), "\n", sep = "")
   }
   if (length(x$groupIDnames)) {
     cat("  grouping above subject: ", paste(x$groupIDnames, collapse = ", "),
@@ -135,6 +144,30 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
         "drift diffusion)"))
     cat("  non-Gaussian indicators: ", paste(described, collapse = ", "),
       "\n", sep = "")
+  }
+  # Values drawn at each occasion (R/ctTDrandom.R), each with its
+  # distribution, the cell that holds its proportion, and what it makes of
+  # the manifest variables it names.
+  drawn <- .ctTDrandomValues(x)
+  if (!is.null(drawn)) {
+    comp <- .ctMixtureComponents(x)
+    cells <- x$pars[x$pars$matrix %in% "TDRANDOM", , drop = FALSE]
+    described <- vapply(seq_len(nrow(drawn)), function(v) {
+      if (drawn$distribution[v] %in% "normal") return(paste0(drawn$name[v], " (normal)"))
+      cell <- cells[cells$row == v & cells$col == 1L, ]
+      proportion <- if (!nrow(cell)) "" else if (is.na(cell$param[1L]))
+        format(cell$value[1L]) else cell$param[1L]
+      mine <- if (is.null(comp)) integer() else which(comp$source == v)
+      what <- if (!length(mine)) "" else {
+        body <- ifelse(comp$body[mine] == 2L, "uniform", ifelse(comp$body[mine] == 3L,
+          paste0("point at ", format(comp$value[mine])), "shifted or replaced cells"))
+        paste0("; ", paste(vapply(unique(body), function(b) paste0(paste(
+          x$manifestNames[comp$manifest[mine][body == b]], collapse = ", "), ": ", b),
+          character(1)), collapse = "; "))
+      }
+      paste0(drawn$name[v], " (binary, proportion ", proportion, what, ")")
+    }, character(1))
+    cat("  drawn at each occasion: ", paste(described, collapse = ", "), "\n", sep = "")
   }
 
   # Counted as ctFit() will see them: T0VAR cells made redundant by a varying

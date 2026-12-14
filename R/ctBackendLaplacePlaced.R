@@ -1,10 +1,9 @@
 # The refined fit with its flagged units' rules placed at every evaluation
 # (`laplace_placed.jl`): `ctsem_laplace_placed_optimize` climbs the placed
-# objective from the Laplace estimate, L-BFGS and then the Newton finish on a
-# Hessian of differenced exact gradients, and the uncertainty is drawn on that
-# same objective, whose gradient is its value's. Units on frozen draws are
-# placed again only where their weights' effective size has collapsed, the
-# run's L-BFGS memory dropped. Option B of
+# objective from the Laplace estimate, L-BFGS and then the Newton finish on
+# the Laplace Hessian corrected by products of the placed objective's Hessian
+# (`ctsem_laplace_placed_curvature`), and the uncertainty is drawn on that same
+# objective, whose gradient is its value's. Option B of
 # review/SURVEY-quadrature-2026-10-30.md, which replaced the rounds
 # (review/PLACED-rules-race-2026-10-30.md).
 
@@ -13,7 +12,7 @@
 # `tol`. `hessian`, the fit's curvature at `est` where it has one, lets the
 # engine size each lattice rule for the estimate before it climbs
 # (`ctsem_laplace_placed_optimize`'s slope check). Returns the engine's result
-# (`ctsem_optimize`'s, with `replacements`).
+# (`ctsem_optimize`'s, with `restarts`).
 .ctLaplacePlacedClimb <- function(module, placed, est, tol, control, verbose = 0L,
   sink = NULL, certify = TRUE, hessian = NULL) {
   climb_sink <- if (is.null(sink)) NULL else function(text, kind = "update")
@@ -68,9 +67,6 @@
   record$flagged_units <- as.integer(after$flagged)[seq_len(after$nflagged)]
   record$bar <- as.numeric(after$bar)
   record$residual <- as.numeric(after$residual)
-  # Units on importance draws, frozen for the run, and their draws.
-  record$importance <- c(units = as.integer(after$nimportance),
-    draws = as.integer(after$importance_draws))
   # The objective's error where the fit reports, read from the placed rules
   # as they were there (`ctsem_laplace_placed_error`), set where the
   # quadrature is reported: a lattice rule's error moves with where it sits,
@@ -119,7 +115,7 @@
     record$optimiser <- list(iterations = as.integer(res$iterations),
       f_calls = as.integer(res$f_calls), g_calls = as.integer(res$g_calls),
       converged = isTRUE(res$converged), hessians = as.integer(res$newton_hessians),
-      replacements = as.integer(res$replacements),
+      restarts = as.integer(res$restarts),
       raised = as.integer(.ctJuliaOr(res$raised, 0L)),
       multimodal = as.integer(.ctJuliaOr(res$multimodal, 0L)),
       slope_sd = as.numeric(.ctJuliaOr(res$slope_sd, NA_real_)))
@@ -166,8 +162,8 @@
     if (!is.null(sink)) sink("Refined fit, rules placed: hessian", "update")
     hessian_started <- proc.time()[["elapsed"]]
     # Through the engine's progress line, as a fit's own Hessian reports:
-    # this one is two gradients a parameter and ran for hours on a
-    # 600-parameter fit of 23,000 people with nothing printed.
+    # each product is a placed gradient, and the full Hessian before it ran
+    # for hours on a 600-parameter fit of 23,000 people with nothing printed.
     hessian_sink <- if (is.null(sink)) NULL else function(text, kind = "update")
       sink(text, if (identical(kind, "done")) "update" else kind)
     hc <- try(matrix(as.numeric(.ctBackendJuliaValue(

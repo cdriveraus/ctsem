@@ -129,10 +129,10 @@ again on it.
 # Cohort effects
 
 In the model, the cohorts are dummy variables, with the first cohort as the
-reference. `tipredDefault = FALSE` stops them from affecting every parameter,
-and the `tipreds` field of the drift and measurement error names the
-predictors that affect them. The cohorts shift these parameters, while the
-size of the individual differences stays the same in every cohort.
+reference. The `tipreds` field of the drift and measurement error names the
+predictors that affect them, and no other parameter takes their effects. The
+cohorts shift these parameters, while the size of the individual differences
+stays the same in every cohort.
 
 ```{r m2}
 cohorts <- 'tipreds = c(cohort2, cohort3, cohort4)'

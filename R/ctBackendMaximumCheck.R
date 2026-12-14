@@ -198,7 +198,8 @@
     sum(record$iterations), " iterations",
     if (isTRUE(finish)) "" else ", and was stopped there", ". The fit's ",
     "estimate and standard errors describe the lower maximum. The sampled ",
-    "posterior does not depend on it. ctFitUpdate(fit, inits = ",
-    "fit$sample$maximumcheck$raw) fits from the higher point.", call. = FALSE)
+    "posterior does not depend on it. ctFitUpdate(fit, refit = TRUE, inits = ",
+    "s$sample$maximumcheck$raw), with s the sampled fit, fits from the higher ",
+    "point.", call. = FALSE)
   record
 }

@@ -19,11 +19,13 @@ suppressWarnings(suppressPackageStartupMessages(library(ctsem)))
 .t0varred_T0VAR_slot <- 8L
 .t0varred_T0MEANS_slot <- 1L
 
+# tipredDefault = TRUE gives every free cell an effect, T0VAR's among them,
+# which is what T0VARredundancies() has to clear.
 .t0varred_model <- function(...) {
   suppressMessages(ctModel(type = "ct", n.latent = 2, n.manifest = 2,
     manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
     LAMBDA = diag(2), MANIFESTVAR = diag(.2, 2), MANIFESTMEANS = matrix(0, 2, 1),
-    n.TIpred = 1, TIpredNames = "TI1", ...))
+    n.TIpred = 1, TIpredNames = "TI1", tipredDefault = TRUE, ...))
 }
 
 .t0varred_data <- function() {

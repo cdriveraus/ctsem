@@ -786,6 +786,19 @@
   ctm$pars <- rbind(ctm$pars,jl2)
 
   ctm$pars <- ctModelStatesAndPARS(ctm$pars,statenames = ctm$latentNames,tdprednames=ctm$TDpredNames,tiprednames=ctm$TIpredNames) #replace any new state and par refs with square bracket refs
+  # A drawn value is read only where the engine draws it (R/ctTDrandom.R),
+  # and one that acts on the processes is integrated by the filter alone.
+  .ctTDrandomCheckReads(ctm)
+  if(!isTRUE(intoverstates) && any(.ctTDrandomEffects(ctm))) stop(
+    'A TDrandom value with a TDPREDEFFECT on the latent processes needs ',
+    'intoverstates = TRUE: with the states sampled it would have to be ',
+    'sampled with them, which is not built.', call. = FALSE)
+  # The julia filter integrates a row over the states its measurement
+  # variance reads (`_ekf_mixture_update!`); the stan program evaluates the
+  # variance at the predicted state, as version 3 did.
+  if(!backend %in% 'julia' && .ctManifestVarReadsState(ctm$pars)) message(
+    'MANIFESTVAR depends on the latent state. The stan backend evaluates it at ',
+    'the predicted state. Use backend = "julia" to integrate over the state.')
 
   # The transform text as the model states it, keyed by cell, kept before
   # `ctModelTransformsToNum` replaces it with four numbers recovered from it by
@@ -882,9 +895,18 @@
       paste(ctm$manifestNames[ctm$manifesttype %in% 5], collapse=', '), '.',
       call.=FALSE)
   }
+  # Stan draws no values: a value's time dependent predictor would stay at
+  # zero and the model be fitted without it.
+  if(!is.null(.ctTDrandomValues(ctm)) && !identical(backend, 'julia')){
+    stop('TDrandom needs backend="julia": the stan model has no values drawn ',
+      'at each occasion. Value(s): ',
+      paste(.ctTDrandomValues(ctm)$name, collapse=', '), '.', call.=FALSE)
+  }
   .ctCheckAsymptotePars(ctm$pars, ctm$manifesttype)
+  .ctCheckThresholdPars(ctm)
   .ctCheckResponsePars(ctm$pars, ctm$manifesttype)
   .ctCheckWienerPars(ctm$pars, ctm$manifesttype)
+  .ctCheckMixturePars(ctm)
 
   if(any(ctm$manifesttype > 0)){ #if any non continuous variables, (with free parameters)...
     # Binary and ordinal only. For those two a normal term on the linear
@@ -1115,22 +1137,43 @@
 }
 
 .ctNlcontrolDefaults <- function(nlcontrol, backend) {
-  if(is.null(nlcontrol$maxtimestep)) nlcontrol$maxtimestep = 999999
-  if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6
-  # nsubsteps = 'auto' lets the julia engine choose the number of prediction
-  # substeps per observation interval from how nonlinear that interval turns
-  # out to be (ctsem_auto_substeps in the engine); maxtimestep stays a ceiling
-  # on the step. substeptol is the most a finer mesh may move the estimates,
-  # in standard errors (`.ctSubstepStartTol` and the stages that use it).
-  if(!is.null(nlcontrol$nsubsteps)) {
-    if(!identical(nlcontrol$nsubsteps, 'auto') && !identical(as.numeric(nlcontrol$nsubsteps), 1))
-      stop("nlcontrol$nsubsteps must be 'auto' or 1 (one step an interval)")
-    if(identical(nlcontrol$nsubsteps, 'auto') && !backend[1L] %in% 'julia')
-      stop("nlcontrol$nsubsteps = 'auto' requires backend = 'julia'")
+  julia <- backend[1L] %in% 'julia'
+  # maxtimestep is the one setting for the integration steps between
+  # observations. 'auto', the julia default, lets the engine choose the number
+  # of substeps per interval from how nonlinear that interval turns out to be
+  # (ctsem_auto_substeps; only where a prediction changes along an interval,
+  # `.ctJuliaDynamicsNonlinear()`), and substeptol is the most a finer mesh may
+  # move the estimates, in standard errors (`.ctSubstepStartTol` and the stages
+  # that use it). A number is the longest step, as in 3.x, and Inf one step an
+  # interval. Until 2026-12-07 a separate nsubsteps switched 'auto' on and off,
+  # and `nsubsteps = 1` with a maxtimestep did not mean one step.
+  if(!is.null(nlcontrol$nsubsteps)) stop("nlcontrol$nsubsteps is replaced by ",
+    "nlcontrol$maxtimestep: 'auto' (the julia default), or the longest step, Inf for one step per interval")
+  if(is.null(nlcontrol$maxtimestep)) nlcontrol$maxtimestep <- if(julia) 'auto' else 999999
+  m <- nlcontrol$maxtimestep
+  if(identical(m, 'auto')) {
+    if(!julia) stop("nlcontrol$maxtimestep = 'auto' requires backend = 'julia'")
+  } else {
+    if(!(is.numeric(m) && length(m) == 1L && !is.na(m) && m > 0))
+      stop("nlcontrol$maxtimestep must be 'auto' or a positive number")
+    # Stan's program divides by the number of steps, which Inf makes zero.
+    if(!julia && is.infinite(m)) nlcontrol$maxtimestep <- 999999
   }
-  # The julia backend chooses substeps for any model whose dynamics are nonlinear in the
-  # state (`.ctJuliaDynamicsNonlinear()`); other models take none.
-  if(is.null(nlcontrol$nsubsteps) && identical(backend[1L], 'julia')) nlcontrol$nsubsteps <- 'auto'
+  if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6
+  # measurementnodes: quadrature nodes per state that a variance, threshold,
+  # asymptote or Wiener cell reads, and per Wiener variability
+  # (`.ctJuliaMeasurementRule()`). 'auto' refines them with the substeps'
+  # levels, judged by substeptol; a number fixes them, and 1 is the update at
+  # the predicted state.
+  if(is.null(nlcontrol$measurementnodes)) nlcontrol$measurementnodes <- 'auto'
+  mn <- nlcontrol$measurementnodes
+  if(!identical(mn, 'auto')) {
+    if(!(is.numeric(mn) && length(mn) == 1L && !is.na(mn) && mn >= 1 &&
+        mn <= 41 && mn == round(mn)))
+      stop("nlcontrol$measurementnodes must be 'auto' or a whole number from 1 to 41")
+    if(!julia) stop("nlcontrol$measurementnodes requires backend = 'julia'")
+    nlcontrol$measurementnodes <- as.integer(mn)
+  }
   if(is.null(nlcontrol$substeptol)) nlcontrol$substeptol = 0.5
   if(is.null(nlcontrol$maxsubsteps)) nlcontrol$maxsubsteps = 64
   # transition = 'euler' replaces the exponential (locally linearised) step of
@@ -1141,4 +1184,16 @@
   if(!nlcontrol$transition %in% c('exponential', 'euler')) stop("nlcontrol$transition must be 'exponential' or 'euler'")
   if(nlcontrol$transition == 'euler' && !backend %in% 'julia') stop("nlcontrol$transition = 'euler' requires backend = 'julia'")
   nlcontrol
+}
+
+# Whether a MANIFESTVAR cell reads a latent state, directly or through a PARS
+# cell that does, once setup has written states as `state[k]` and PARS
+# references as `PARS[r,c]`.
+.ctManifestVarReadsState <- function(pars) {
+  param <- ifelse(is.na(pars$param), '', as.character(pars$param))
+  reads <- grepl('state[', param, fixed = TRUE)
+  ref <- paste0('PARS[', pars$row, ',', pars$col, ']')[pars$matrix %in% 'PARS' & reads]
+  mv <- pars$matrix %in% 'MANIFESTVAR'
+  any(reads[mv]) || any(vapply(ref, function(r) any(grepl(r, param[mv], fixed = TRUE)),
+    logical(1)))
 }

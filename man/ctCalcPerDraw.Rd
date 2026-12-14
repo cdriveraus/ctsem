@@ -42,9 +42,9 @@ The 50\% column is the point value. A quantity built from
   summaries of the matrices, such as the drift matrix of medians, is
   neither the median of that quantity nor a quantity of any one draw, so
   build it here instead. For an optimised fit whose draws come from the
-  normal approximation at its estimate, an element that depends on a single
-  parameter has its median at the estimate, and the 50\% column holds that
-  value.
+  normal approximation at its estimate, an element that is a monotone
+  function of a single parameter has its median at the estimate, and the
+  50\% column holds that value.
 }
 \examples{
 # The share of each process's stationary variance accounted for by the

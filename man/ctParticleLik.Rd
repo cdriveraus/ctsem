@@ -15,9 +15,11 @@ ctParticleLik(
 )
 }
 \arguments{
-\item{fit}{A fit from \code{ctFit(..., backend = 'julia')} with the default
-\code{intoverpop}. Random effects carried as extra states are integrated
-by the particles. Fits using the Laplace approximation are refused.}
+\item{fit}{A fit from \code{ctFit(..., backend = 'julia')} without random
+effects, or with random effects integrated as extra states
+(\code{intoverpop = 'augmented'}), which the particles integrate too.
+Fits using the Laplace approximation, the default when the model has
+random effects, are refused.}
 
 \item{particles}{Particles per subject.}
 
@@ -35,19 +37,25 @@ substeps.}
 \item{seed}{Seed for every draw, so the result is reproducible.}
 
 \item{replicates}{Number of independent runs (with seeds \code{seed},
-\code{seed + 1}, ...). With one run, an approximate standard error is
-computed from the effective sample sizes, and with more, the standard
-deviation across runs is reported.}
+\code{seed + 1}, ...). The runs are combined on the likelihood scale,
+which divides the bias of \code{loglik} by their number. With one run,
+\code{se} is computed from the effective sample sizes, and is a rough
+guide. With more, it is the standard error of the combined estimate,
+from the spread of the runs.}
 
 \item{cores}{Engine threads. Each subject has its own random stream, so
 the result does not depend on the number of cores.}
 }
 \value{
-A list: \code{loglik}, the particle estimate (mean over replicates);
-  \code{se}; \code{fit_loglik}, the filter's log likelihood from the fit;
+A list: \code{verdict}, the comparison in the form
+  \code{\link{ctLaplaceCheck}} also reports; \code{loglik}, the particle
+  estimate, the log of the mean of the runs' likelihoods; \code{se};
+  \code{fit_loglik}, the filter's log likelihood from the fit;
   \code{difference}, particle minus filter; \code{rows}, a data frame with
   the subject, time, particle and filter log likelihood of every row and
-  their difference; \code{replicates}, the individual estimates;
+  their difference, where the particle value is the mean over runs, so that
+  with several runs the rows sum to the mean of the runs' log likelihoods,
+  which is below \code{loglik}; \code{replicates}, each run's estimate;
   \code{ess_min}, the smallest effective sample size any row saw; and the
   settings.
 }
@@ -66,13 +74,16 @@ Each particle moves through the process with drift, diffusion and every
 state dependent parameter evaluated at its own state, is weighted by the
 density of the row's observations given that state (Gaussian, binary,
 ordinal, count and censored indicators are all handled), and is resampled
-when the weights become uneven. The estimate is unbiased, and its Monte
-Carlo error falls with the square root of \code{particles}.
+when the weights become uneven. Its estimate of the likelihood is
+unbiased, and its Monte Carlo error falls with the square root of
+\code{particles}. The log of an unbiased estimate is biased downwards, by
+about half the variance of the log estimate, so \code{loglik} is too low by
+about \code{se^2 / 2}.
 
 It is a check at fixed parameters, and does not estimate them. The
-comparison can be trusted when \code{se} is well below the difference that
-matters (raise \code{particles}, or set \code{replicates} for an empirical
-standard error), and doubling \code{substeps} does not change the answer.
+comparison can be trusted when \code{se} is well below 1 and below the
+difference that matters, and doubling \code{substeps} does not change the
+answer. Raise \code{particles} to lower \code{se}.
 }
 \examples{
 \donttest{

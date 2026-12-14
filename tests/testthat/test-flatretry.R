@@ -171,11 +171,30 @@ test_that("a fit that did not run the escape names every parameter it would hold
   expect_match(several, "each one's range", fixed = TRUE)
 })
 
+test_that("a fit names ctFitFlatRetry once, in the warning where that covers it", {
+  testthat::local_mocked_bindings(
+    .ctBackendCertifyVerdict = function(fit) NULL,
+    .ctBackendIdentifyWarn = function(...) invisible(NULL),
+    .ctReduceFindings = function(fit, ...) list(list(kind = 'sds',
+      parameters = 'popsd_cint', reducible = TRUE)))
+  fit <- list(optim = list(flatretry_parameters = c('popsd_cint', 'drift')),
+    identifiability = list(nweak = 1L))
+  said <- testthat::capture_messages(ctsem:::.ctBackendFitWarnings(fit))
+  # popsd_cint is the identifiability warning's, which the reduction would
+  # remove; drift is said here.
+  expect_length(said, 1L)
+  expect_match(said, '^drift ran off to where the data say little about it[.]')
+  fit$identifiability$nweak <- 0L
+  said <- testthat::capture_messages(ctsem:::.ctBackendFitWarnings(fit))
+  expect_match(said, '^popsd_cint and drift ran off')
+})
+
 # A fit as ctFitFlatRetry() reads it, and ctFitUpdate() mocked to return
 # `refit`, recording what it was asked.
-.flatretry_fit <- function(names) structure(list(optim = list(
-  flatretry_parameters = names), args = list(input = list(optimcontrol =
-  list(stallretries = 1L)))), class = c('ctJuliaFit', 'ctFit'))
+.flatretry_fit <- function(names, loglik = -10) structure(list(optim = list(
+  flatretry_parameters = names), estimate = list(loglik = loglik),
+  args = list(input = list(optimcontrol = list(stallretries = 1L)))),
+  class = c('ctJuliaFit', 'ctFit'))
 
 test_that("ctFitFlatRetry refits with the escape on and keeps only a win", {
   asked <- NULL
@@ -186,11 +205,14 @@ test_that("ctFitFlatRetry refits with the escape on and keeps only a win", {
     ctFitUpdate = function(oldfit, ...) {
       asked <<- list(...)
       message('from the refit')
+      # A stage's own run-off message, which the gain below replaces.
+      message(structure(class = c('ctsemRunoffMessage', 'message', 'condition'),
+        list(message = 'a stage escaped\n', call = NULL)))
       refit
     })
   fit <- .flatretry_fit('popsd_cint')
-  # Kept: the new fit, and what its refit said.
-  refit <- list(optim = list(corrections = list(list(status = 'runoff', resumed = TRUE))))
+  # Kept: the new fit, what its refit said, and its gain over the fit.
+  refit <- list(estimate = list(loglik = -7.86))
   said <- testthat::capture_messages(out <- ctFitFlatRetry(fit, cores = 3L))
   expect_identical(out, refit)
   expect_true(asked$refit)
@@ -198,8 +220,12 @@ test_that("ctFitFlatRetry refits with the escape on and keeps only a win", {
   expect_identical(asked$optimcontrol$stallretries, 1L)
   expect_identical(asked$cores, 3L)
   expect_true(any(grepl('from the refit', said)))
-  # Not kept: the fit as it was, and the refit's messages left out.
-  refit <- list(optim = list(corrections = list(list(status = 'runoff', resumed = FALSE))))
+  expect_false(any(grepl('a stage escaped', said)))
+  expect_true(any(grepl('popsd_cint raised the log likelihood by 2.14.', said,
+    fixed = TRUE)))
+  # Not kept: the fit as it was, and the refit's messages left out. A refit
+  # that came back to the same maximum is no win, whatever its stages kept.
+  refit <- list(estimate = list(loglik = -9.999))
   said <- testthat::capture_messages(out <- ctFitFlatRetry(fit))
   expect_identical(out, fit)
   expect_false(any(grepl('from the refit', said)))

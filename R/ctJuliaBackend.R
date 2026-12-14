@@ -1106,6 +1106,33 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   objective
 }
 
+# The keys a fit's or specification's objectives are cached under: the fit's
+# own (the hybrid where the filter integrates some effects), the layer
+# (`layer = TRUE`), and a variational fit's bound. The state-explicit
+# objective's key starts with the marginal one's (`.ctJuliaJointObjective()`),
+# and the readers below match on that start.
+.ctJuliaObjectiveKeys <- function(object) {
+  spec <- if (inherits(object, "ctJuliaFit")) object$model_spec else object
+  if (!is.list(spec) || is.null(spec$parameter_table)) return(character())
+  keys <- .ctJuliaObjectiveKey(spec)
+  if (!is.null(spec$laplace$variational)) {
+    keys <- c(keys, .ctJuliaVariationalKey(spec))
+    spec$laplace$variational <- NULL
+    keys <- c(keys, .ctJuliaObjectiveKey(spec))
+  }
+  if (!is.null(spec$laplace$hybrid)) {
+    spec$laplace$hybrid <- NULL
+    keys <- c(keys, .ctJuliaObjectiveKey(spec))
+  }
+  unique(keys)
+}
+
+# Whether each cache key is one of `keys`, or a state-explicit key built on one.
+.ctJuliaKeyIn <- function(cached, keys) {
+  if (!length(cached)) return(logical())
+  sub("\\|.*$", "", cached) %in% keys
+}
+
 # Drops a specification's objectives from the cache -- the one whose own
 # variances the filter integrates and the layer (`layer = TRUE`) -- so
 # that once no caller holds them, R's collector releases the proxies and
@@ -1114,16 +1141,53 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # cache would otherwise hold for the rest of the session with every workspace
 # it grew.
 .ctJuliaForgetObjective <- function(object) {
-  spec <- if (inherits(object, "ctJuliaFit")) object$model_spec else object
-  for (hybrid in c(FALSE, TRUE)) {
-    variant <- spec
-    if (!hybrid && !is.null(variant$laplace$hybrid)) variant$laplace$hybrid <- NULL
-    key <- .ctJuliaObjectiveKey(variant)
-    if (exists(key, envir = .ct_julia_cache$objectives, inherits = FALSE)) {
-      rm(list = key, envir = .ct_julia_cache$objectives)
-    }
+  keys <- .ctJuliaObjectiveKeys(object)
+  for (env in list(.ct_julia_cache$objectives, .ct_julia_cache$layouts)) {
+    cached <- ls(env, all.names = TRUE)
+    drop <- cached[.ctJuliaKeyIn(cached, keys)]
+    if (length(drop)) rm(list = drop, envir = env)
   }
   invisible(NULL)
+}
+
+# What the objective and layout caches hold now, for `.ctJuliaCacheTrim()`.
+.ctJuliaCacheKeys <- function() list(objectives = ls(.ct_julia_cache$objectives,
+  all.names = TRUE), layouts = ls(.ct_julia_cache$layouts, all.names = TRUE))
+
+# Frees in Julia what R no longer refers to: R collects, which queues the
+# proxies' references, one call sends them back, and Julia makes a full
+# collection, about 0.05 s. Without the collection the memory comes back only
+# when Julia next collects of its own accord, which an idle session does not:
+# between the refits of a 17-person DDM search its Julia held 6.8 GB instead of
+# 2.4, and that is what it holds while worker processes refit. Not while an
+# interrupt unwinds, where a call would wait for the interrupted one.
+.ctJuliaFree <- function() {
+  invisible(gc(verbose = FALSE))
+  if (is.null(.ct_julia_cache$inflight) && .ctJuliaEngineLoaded()) try({
+    .ctJuliaEval("nothing")
+    .ctJuliaEval("GC.gc(); nothing")
+  }, silent = TRUE)
+  invisible(NULL)
+}
+
+# Drops what the caches gained since `before` (`.ctJuliaCacheKeys()`), except
+# the objectives of the fits or specifications in `keep`, and frees what they
+# held (`.ctJuliaFree()`). For a loop that builds objectives per model or per
+# dataset and reads few of them again (`ctModelImprove()`, `.ctPowerJob()`):
+# each objective keeps the workspaces it grew for every subject.
+.ctJuliaCacheTrim <- function(before, keep = list()) {
+  keys <- unique(unlist(lapply(keep, .ctJuliaObjectiveKeys)))
+  dropped <- 0L
+  for (nm in c("objectives", "layouts")) {
+    env <- .ct_julia_cache[[nm]]
+    if (!is.environment(env)) next
+    added <- setdiff(ls(env, all.names = TRUE), before[[nm]])
+    added <- added[!.ctJuliaKeyIn(added, keys)]
+    if (length(added)) rm(list = added, envir = env)
+    if (nm == "objectives") dropped <- length(added)
+  }
+  if (dropped) .ctJuliaFree()
+  invisible(dropped)
 }
 
 .ctJuliaTuneBridge <- function() {
@@ -1660,6 +1724,37 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (identical(str2lang(out), tree)) out else written("digits17")
 }
 
+# The states each row of the parameter table reads, and whether it reads a
+# time dependent predictor, directly or through the cells its expressions
+# refer to (a PARS cell that reads a state, say).
+.ctJuliaCellReads <- function(table) {
+  blank <- function(x) .ctJuliaNoNA(as.character(x), "")
+  expression <- paste(blank(table$predicttransform),
+    blank(table$updatetransform), blank(table$tdtransform))
+  key <- paste(table$matrix, table$row, table$col)
+  cellpattern <- "\\b([A-Za-z][A-Za-z0-9]*)\\s*\\[\\s*(\\d+)\\s*(?:,\\s*(\\d+)\\s*)?\\]"
+  reach <- lapply(expression, function(e) {
+    found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
+    if (!length(found)) return(integer(0))
+    parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
+    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
+      if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
+    out[!is.na(out)]
+  })
+  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
+    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
+  tdpred <- grepl("tdpreds\\s*\\[", expression)
+  repeat {
+    nextreads <- lapply(seq_along(reads), function(k)
+      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
+    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
+    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
+    reads <- nextreads
+    tdpred <- nexttdpred
+  }
+  list(states = reads, tdpred = tdpred)
+}
+
 # stationary = TRUE starts the latent processes from the distribution DRIFT,
 # CINT and DIFFUSION settle into, which exists only while those are the
 # subject's constants. A DRIFT or CINT cell over the latent processes that
@@ -1685,32 +1780,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # that reads such a mean is refused.
 .ctJuliaStationaryCheck <- function(table, nlatent, rows = seq_len(nlatent),
     means = rows, given = integer(0), latentNames = paste0("latent ", seq_len(nlatent))) {
-  blank <- function(x) .ctJuliaNoNA(as.character(x), "")
-  expression <- paste(blank(table$predicttransform),
-    blank(table$updatetransform), blank(table$tdtransform))
-  key <- paste(table$matrix, table$row, table$col)
-  cellpattern <- "\\b([A-Za-z][A-Za-z0-9]*)\\s*\\[\\s*(\\d+)\\s*(?:,\\s*(\\d+)\\s*)?\\]"
-  reach <- lapply(expression, function(e) {
-    found <- regmatches(e, gregexpr(cellpattern, e, perl = TRUE))[[1L]]
-    if (!length(found)) return(integer(0))
-    parts <- regmatches(found, regexec(cellpattern, found, perl = TRUE))
-    out <- match(vapply(parts, function(p) paste(p[2L], p[3L],
-      if (nzchar(p[4L])) p[4L] else "1"), character(1)), key)
-    out[!is.na(out)]
-  })
-  # The states each cell reads, and whether it reads a time dependent
-  # predictor, directly or through the cells it reads.
-  reads <- lapply(expression, function(e) sort(unique(as.integer(regmatches(e,
-    gregexpr("(?<=\\bstate\\[)\\s*\\d+", e, perl = TRUE))[[1L]]))))
-  tdpred <- grepl("tdpreds\\s*\\[", expression)
-  repeat {
-    nextreads <- lapply(seq_along(reads), function(k)
-      sort(unique(c(reads[[k]], unlist(reads[reach[[k]]])))))
-    nexttdpred <- tdpred | vapply(reach, function(i) any(tdpred[i]), logical(1))
-    if (identical(nextreads, reads) && identical(nexttdpred, tdpred)) break
-    reads <- nextreads
-    tdpred <- nexttdpred
-  }
+  cellreads <- .ctJuliaCellReads(table)
+  reads <- cellreads$states
+  tdpred <- cellreads$tdpred
   carrier <- vapply(reads, function(s) any(s > nlatent), logical(1))
   statedep <- lengths(reads) > 0L
   diffusion <- table$matrix %in% "DIFFUSION"
@@ -2213,7 +2285,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   dynamic <- !is.na(p$param) & grepl("[", p$param, fixed = TRUE)
   predict_matrices <- c("PARS", "DRIFT", "CINT", "DIFFUSION", "JAx")
   update_matrices <- c("LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "Jy", "RESPONSE",
-    "WIENER")
+    "WIENER", "THRESHOLDS", "ASYMPTOTES", "MIXTURE", "TDRANDOM")
   td_matrices <- c("TDPREDEFFECT", "Jtd")
   # A cell written as an expression is evaluated per row only where it reads a
   # latent state or a time dependent predictor, directly or through the cells
@@ -2237,6 +2309,28 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   p$predicttransform[per_row & p$matrix %in% predict_matrices] <- .ctJuliaTDExpression(p$param[per_row & p$matrix %in% predict_matrices])
   p$updatetransform[per_row & p$matrix %in% update_matrices] <- .ctJuliaTDExpression(p$param[per_row & p$matrix %in% update_matrices])
   p$tdtransform[per_row & p$matrix %in% td_matrices] <- .ctJuliaTDExpression(p$param[per_row & p$matrix %in% td_matrices])
+  # A per-row PARS cell that a measurement cell reads, directly or through
+  # other PARS cells, is evaluated in the update group as well, so the
+  # measurement takes it at the state the update evaluates its own cells at:
+  # each iterate of the iterated update, each node of the mixture. In the
+  # predict group alone it kept the predicted state's value there, and a
+  # variance read through it never informed the state.
+  parsrows <- which(per_row & p$matrix %in% "PARS")
+  if (length(parsrows)) {
+    texts <- p$updatetransform[per_row & p$matrix %in% update_matrices]
+    cellpattern <- function(i) paste0("\\bPARS\\s*\\[\\s*", p$row[i],
+      if (p$col[i] == 1L) "\\s*(,\\s*1\\s*)?\\]" else
+        paste0("\\s*,\\s*", p$col[i], "\\s*\\]"))
+    taken <- logical(length(parsrows))
+    repeat {
+      hit <- !taken & vapply(parsrows, function(i)
+        any(grepl(cellpattern(i), texts, perl = TRUE)), logical(1))
+      if (!any(hit)) break
+      taken <- taken | hit
+      texts <- c(texts, p$predicttransform[parsrows[hit]])
+    }
+    p$updatetransform[parsrows[taken]] <- p$predicttransform[parsrows[taken]]
+  }
   p$param[dynamic] <- NA_character_
   bare <- free & is.na(p$transform)
   p$transform[bare] <- paste0("param[", p$parnumber[bare], "]")
@@ -2797,6 +2891,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 .ctJuliaLaplaceHybrid <- function(model, setup, levels) {
   if (!isTRUE(getOption("ctsem.laplace.hybrid", TRUE))) return(NULL)
   if (is.null(setup) || !nrow(setup) || !length(levels)) return(NULL)
+  # A row run once per drawn value (`_ekf_drawn_update!`) mixes its updates'
+  # posteriors, and the deviations the filter carries are not mixed with them.
+  if (any(.ctTDrandomRowValues(model))) return(NULL)
   lv <- levels[[1]]
   rank <- as.integer(if (is.null(lv$rank)) lv$nrandom else lv$rank)
   block <- rank == as.integer(lv$nrandom) && is.null(lv$load_row)
@@ -3236,7 +3333,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 
   nm <- length(model$manifestNames)
   binary <- which(model$manifesttype %in% 1L)
-  rowlocal <- c("LAMBDA", "MANIFESTMEANS", "Jy", "THRESHOLDS", "RESPONSE", "WIENER")
+  rowlocal <- c("LAMBDA", "MANIFESTMEANS", "Jy", "THRESHOLDS", "RESPONSE", "WIENER",
+    "MIXTURE")
   # The states a dynamics cell moves, NULL for a cell that is not one.
   moves <- function(at) {
     if (at$matrix %in% c("DRIFT", "CINT", "JAx", "TDPREDEFFECT", "Jtd", "T0MEANS")) {
@@ -3977,7 +4075,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   out <- as.data.frame(tipred[, keep, drop = FALSE])
   ids <- dat[[model$subjectIDname]]
   subjects <- unique(ids)
-  for (td in intersect(model$TDpredNames, names(dat))) {
+  for (td in intersect(.ctTDobservedNames(model), names(dat))) {
     x <- suppressWarnings(as.numeric(dat[[td]]))
     means <- vapply(subjects, function(i) {
       v <- x[ids == i]
@@ -4665,7 +4763,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       "Laplace fit; with intoverpop='", intoverpop, "' there is no Laplace term ",
       "to score them in. Drop it.", call. = FALSE)
   }
-  dat <- data.frame(datalong)
+  # A drawn value's column is zero, and the mark of the rows the values are
+  # drawn at is 1 at every row of data that do not have it yet (R/ctTDrandom.R).
+  dat <- .ctTDrandomData(model, data.frame(datalong))
   dat <- dat[order(dat[[model$subjectIDname]], dat[[model$timeName]]), , drop = FALSE]
   # A missing TD predictor is zero, as `.ctPrepareData()` makes it (with a
   # warning), in the frame the specification keeps too: a prediction over a
@@ -4698,12 +4798,17 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       includeOutcome = tipredMissingIncludeOutcome)
     tipred_data[cbind(ti_imputed$subject, ti_imputed$predictor)] <- ti_imputed$mu
   }
-  max_timestep <- if (!is.null(prepared_data$maxtimestep)) {
+  # `nlcontrol$maxtimestep = 'auto'` asks for the automatic mesh below, which
+  # starts from one step an interval; a number is the longest step, Inf one
+  # step an interval.
+  auto <- identical(model$nlcontrol$maxtimestep, "auto")
+  max_timestep <- if (auto) Inf else if (!is.null(prepared_data$maxtimestep)) {
     as.numeric(prepared_data$maxtimestep)[1L]
   } else if (!is.null(model$nlcontrol$maxtimestep)) {
     as.numeric(model$nlcontrol$maxtimestep)[1L]
-  } else 999999
-  if (!is.finite(max_timestep) || max_timestep <= 0) stop("Julia maxtimestep must be a positive finite number.", call. = FALSE)
+  } else Inf
+  if (is.na(max_timestep) || max_timestep <= 0)
+    stop("nlcontrol$maxtimestep must be 'auto' or a positive number.", call. = FALSE)
   # The automatic substep policy, when asked for. The mesh itself is decided
   # later by `.ctJuliaAutoSubsteps` at the starting values and replaces
   # `max_timestep` on the spec, so every objective built from the spec -- the
@@ -4712,7 +4817,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # most a finer mesh may move the estimates, in standard errors
   # (`nlcontrol$substeptol`), and `tol` the per-row indicator's tolerance,
   # tightened until it does not (`.ctSubstepStartTol`).
-  substeps <- if (identical(model$nlcontrol$nsubsteps, "auto")) list(
+  substeps <- if (auto) list(
     tol = .ctSubstepStartTol,
     target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
     max = as.integer(.ctJuliaOr(model$nlcontrol$maxsubsteps, 64L))[1L],
@@ -4879,7 +4984,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     max_timestep = max_timestep,
     # Linear dynamics are integrated exactly by one step an interval, so they
     # have no mesh to choose.
-    substeps = if (.ctJuliaDynamicsNonlinear(parameter_table)) substeps,
+    substeps = if (.ctJuliaDynamicsNonlinear(parameter_table, augmented$nlatent,
+      model$continuoustime)) substeps,
+    # How a row integrates the states its variance, threshold, asymptote or
+    # Wiener cells read, and the ranges of a Wiener item's nondecision time
+    # and start (`.ctJuliaMeasurementRule()`); NULL where there is nothing to
+    # integrate.
+    measurement = .ctJuliaMeasurementRule(model, parameter_table),
+    # Mixture components of the manifest variables (R/ctTDrandom.R); NULL for
+    # none.
+    mixture = .ctMixtureSpec(model),
+    # The values drawn at each row (R/ctTDrandom.R); NULL for none.
+    drawn = .ctTDrandomSpec(model),
     transition = transition,
     # A discrete-time model is the same filter with a different discretization:
     # DRIFT, CINT and DIFFUSION are already the one-step quantities, so the
@@ -5227,6 +5343,35 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   }
   if (any(spec$manifesttype %in% 2)) {
     arguments$ncategories <- V(as.integer(spec$ncategories))
+  }
+  # Sent only where there is something to integrate, so every other model
+  # builds exactly as it did.
+  if (!is.null(spec$measurement)) {
+    if (isTRUE(spec$measurement$nodes > 1L)) {
+      arguments$measurement_nodes <- as.integer(spec$measurement$nodes)
+      if (isTRUE(spec$measurement$points > 0L))
+        arguments$measurement_points <- as.integer(spec$measurement$points)
+    }
+    if (any(spec$measurement$hidden))
+      arguments$wiener_hidden <- V(as.logical(spec$measurement$hidden))
+  }
+  if (!is.null(spec$mixture)) {
+    arguments$mixture_item <- V(spec$mixture$item)
+    arguments$mixture_body <- V(spec$mixture$body)
+    arguments$mixture_value <- V(spec$mixture$value)
+    arguments$mixture_proportion <- V(spec$mixture$proportion)
+    arguments$mixture_cell <- V(spec$mixture$cell)
+    # Sent only where a component replaces a cell: an empty vector does not
+    # cross the bridge.
+    if (length(spec$mixture$replace))
+      arguments$mixture_replace <- V(spec$mixture$replace)
+    if (!is.null(spec$mixture$source))
+      arguments$mixture_source <- V(spec$mixture$source)
+  }
+  if (!is.null(spec$drawn)) {
+    arguments$drawn_kind <- V(as.integer(spec$drawn$kind))
+    arguments$drawn_slot <- V(as.integer(spec$drawn$slot))
+    if (!is.null(spec$drawn$mark)) arguments$drawn_mark <- as.integer(spec$drawn$mark)
   }
   if (any(spec$asymptoterow > 0)) {
     arguments$asymptoterow <- V(as.integer(spec$asymptoterow))
@@ -5609,13 +5754,16 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   out
 }
 
-#' Evaluate a julia model's likelihood and gradient at given parameters
+#' Evaluate a julia model's objective and gradient at given parameters
 #'
-#' Evaluates the objective that the julia backend optimises, the log
-#' likelihood with the random effects integrated out as \code{intoverpop}
-#' specifies, and its gradient, at a vector of raw (unconstrained)
-#' parameters. Useful for checking a fit, profiling by hand, or passing
-#' ctsem's likelihood to another optimiser or sampler.
+#' Evaluates the objective that the julia backend optimises, and its
+#' gradient, at a vector of raw (unconstrained) parameters. The objective is
+#' the log likelihood with the random effects integrated out as
+#' \code{intoverpop} specifies, plus the log prior when the model was
+#' prepared with priors (\code{priors = TRUE}, or by default when sampling),
+#' and weighted by subject when it has sampling weights. Useful for checking
+#' a fit, profiling by hand, or passing ctsem's objective to another
+#' optimiser or sampler, which then should not add ctsem's prior again.
 #'
 #' @param object A fit from \code{ctFit(..., backend = 'julia')}, or a model
 #'   prepared without fitting by \code{ctFit(..., backend = 'julia', fit =
@@ -5632,8 +5780,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #'   \code{\link{ctOptimControl}}.
 #' @param cores The most engine threads this evaluation uses. \code{NA} keeps
 #'   the limit already set.
-#' @return A list containing the log likelihood and, when requested, the
-#'   gradient and the contributions.
+#' @return A list with elements \code{value}, the objective, and
+#'   \code{gradient}, its gradient with respect to \code{pars}, or
+#'   \code{NULL} with \code{gradient = FALSE}. With
+#'   \code{contributions = TRUE} it also holds \code{subject_loglik} and
+#'   \code{row_loglik}, each subject's and each data row's log likelihood,
+#'   without the prior.
 #' @examples
 #' \donttest{
 #' # Needs a working julia backend, so the example is inert where Julia is
@@ -6057,16 +6209,81 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # or a mesh -- one substep count per row of the data -- as an integer vector.
 # `.ctJuliaVector` keeps a one-row mesh a vector rather than the scalar
 # JuliaConnectoR would make of it.
-# Whether the dynamics are nonlinear in the state: whether a cell of the
-# drift's Jacobian (JAx) reads a state (`predicttransform`). Only then does a
-# substep change the prediction. A cell that reads a state linearly -- an
-# intercept the augmented route carries as a state -- leaves the Jacobian
-# constant: there one step an interval is exact, and a per-row mesh would only
-# change the objective's type from the one the package image compiled.
-.ctJuliaDynamicsNonlinear <- function(table) {
+# Whether a prediction changes along an interval, so that substeps change it
+# and the automatic mesh has something to choose: a cell of the drift's
+# Jacobian (JAx) reads a state, or, in continuous time, a DIFFUSION cell reads
+# one of the latent processes (directly or through the cells it refers to),
+# whose predicted mean moves within the interval. A cell that reads a state
+# linearly -- an intercept the augmented route carries as a state -- leaves
+# the Jacobian constant, and noise that reads such a state reads a mean that
+# does not move: there one step an interval is exact, and a per-row mesh would
+# only change the objective's type from the one the package image compiled.
+.ctJuliaDynamicsNonlinear <- function(table, nlatent, continuoustime = TRUE) {
   jax <- as.character(table$matrix) %in% "JAx"
-  any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform[jax]), ""),
-    fixed = TRUE))
+  if (any(grepl("state[", .ctJuliaNoNA(as.character(table$predicttransform[jax]), ""),
+    fixed = TRUE))) return(TRUE)
+  if (!isTRUE(continuoustime)) return(FALSE)
+  noise <- as.character(table$matrix) %in% "DIFFUSION" &
+    nzchar(.ctJuliaNoNA(as.character(table$predicttransform), ""))
+  if (!any(noise)) return(FALSE)
+  reads <- .ctJuliaCellReads(table)$states[noise]
+  any(vapply(reads, function(k) any(k <= nlatent), logical(1)))
+}
+
+# How a row integrates what its measurement does not take as a mean. A
+# variance, threshold, asymptote or Wiener cell that reads a state makes the
+# row a mixture over that state (`_ekf_mixture_update!`), and a Wiener item's
+# variability of its nondecision time or start makes its rows a mixture over
+# those (`_wiener_mixture!`): `nodes` quadrature nodes per
+# state or variable, from `nlcontrol$measurementnodes`. 'auto', the default,
+# starts at `.ctMeasurementNodesStart` and refines with the substeps' levels
+# (`.ctSubstepLevel()`), judged by the same `substeptol`, where there is a rule
+# to refine (`auto`). One node is the update at
+# the predicted state, and the nondecision time and start at their centres.
+# Under 'auto' a level also sets `points`: a group of states integrated
+# together whose product rule, nodes to the power of its states, would take
+# more points than the refined fit's lattice-t set at `points` a shift takes
+# that set instead (`_mixture_rule!`), whose points do not grow with the
+# states. A number of nodes keeps the product rule (`points` 0).
+# `hidden` says, per manifest, which Wiener items carry their extra cells.
+# NULL where there is nothing to integrate.
+.ctMeasurementNodesStart <- 3L
+.ctMeasurementNodesMax <- 11L
+.ctMeasurementPointsStart <- 16L
+.ctJuliaMeasurementRule <- function(model, table) {
+  hidden <- .ctWienerHidden(model$pars, model$manifesttype)
+  cells <- as.character(table$matrix) %in% c("MANIFESTVAR", "THRESHOLDS",
+    "ASYMPTOTES", "WIENER", "MIXTURE") & nzchar(.ctJuliaNoNA(as.character(table$updatetransform), ""))
+  reads <- any(cells) && any(lengths(.ctJuliaCellReads(table)$states[cells]) > 0L)
+  # A normal value a cell reads is integrated at the same nodes
+  # (`_ekf_drawn_update!`).
+  values <- .ctTDrandomValues(model)
+  drawn <- !is.null(values) && any(values$distribution %in% 'normal' &
+    .ctTDrandomRowValues(model))
+  if (!reads && !any(hidden) && !drawn) return(NULL)
+  w <- model$pars[model$pars$matrix %in% "WIENER" & model$pars$col %in% 4:5 &
+    model$pars$row %in% which(hidden), , drop = FALSE]
+  ranges <- any(!is.na(w$param) | (!is.na(w$value) & w$value != 0))
+  given <- .ctJuliaOr(model$nlcontrol$measurementnodes, "auto")
+  auto <- identical(given, "auto")
+  list(nodes = if (auto) .ctMeasurementNodesStart else as.integer(given),
+    points = if (auto) .ctMeasurementPointsAt(0L) else 0L,
+    auto = auto && (reads || ranges || drawn), max = .ctMeasurementNodesMax,
+    target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
+    reads = reads, hidden = hidden)
+}
+
+# The node count at refinement level `level` (`.ctSubstepLevel()`).
+.ctMeasurementNodesAt <- function(level) {
+  as.integer(min(.ctMeasurementNodesStart + 2L * as.integer(level),
+    .ctMeasurementNodesMax))
+}
+
+# The lattice rule's points a shift at refinement level `level`, from the
+# refined fit's start (`_LATTICE_START`), doubling while the levels' nodes rise.
+.ctMeasurementPointsAt <- function(level) {
+  top <- (.ctMeasurementNodesMax - .ctMeasurementNodesStart) %/% 2L
+  as.integer(.ctMeasurementPointsStart * 2^min(as.integer(level), top))
 }
 
 .ctJuliaSubstepInput <- function(rule) {
@@ -6143,34 +6360,68 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # indicator quadrupled the substeps a level on a cubic drift (1.6, 8.3, 34
 # a row). Kept on the spec, so that prediction and new data under a fit
 # choose their meshes as the fit's was chosen.
+#
+# A level also sets the measurement's quadrature nodes where they are chosen
+# (`.ctJuliaMeasurementRule()`): 3 at level 0 and two more a level, to
+# `.ctMeasurementNodesMax`.
 .ctSubstepLevel <- function(spec, level, tol = .ctSubstepStartTol) {
-  spec$substeps$tol <- max(tol, .ctSubstepMinTol)
-  spec$substeps$uniform <- as.integer(min(2^as.integer(level), spec$substeps$max))
+  if (!is.null(spec$substeps)) {
+    spec$substeps$tol <- max(tol, .ctSubstepMinTol)
+    spec$substeps$uniform <- as.integer(min(2^as.integer(level), spec$substeps$max))
+  }
+  if (isTRUE(spec$measurement$auto)) {
+    spec$measurement$nodes <- .ctMeasurementNodesAt(level)
+    spec$measurement$points <- .ctMeasurementPointsAt(level)
+  }
   spec
 }
 
-# How many levels above 0 there are: until the floor reaches `maxsubsteps`.
+# How many levels above 0 there are: until the floor reaches `maxsubsteps`,
+# or the nodes `.ctMeasurementNodesMax`, whichever is later.
 .ctSubstepLevels <- function(spec) {
-  as.integer(ceiling(log2(max(as.integer(spec$substeps$max), 1L))))
+  mesh <- if (is.null(spec$substeps)) 0L else
+    as.integer(ceiling(log2(max(as.integer(spec$substeps$max), 1L))))
+  nodes <- if (isTRUE(spec$measurement$auto)) as.integer(ceiling(
+    (.ctMeasurementNodesMax - .ctMeasurementNodesStart) / 2)) else 0L
+  max(mesh, nodes)
 }
-# Each stage stops where L-BFGS predicts less than this to gain (a tenth of a
-# standard error, as a stage whose caller changes the objective next is held
-# to), so that the moves read between stages are the meshes' and not where
-# the optimiser stopped.
+# Each stage stops where L-BFGS predicts less than this to gain, as a stage
+# whose caller changes the objective next is held to: a stage only places the
+# next level's start and the point the move to it is read at.
 .ctSubstepRoughGap <- 0.005
 
-# How far a stage on a finer mesh moved the estimates, from `from` to `to`:
-# each parameter's move over its standard error on `hessian`'s trusted
-# information (`.ctBackendInformationSplit()`), the largest. NA where the
-# curvature trusts no direction.
-.ctJuliaSubstepMove <- function(from, to, hessian) {
+# How far the optimum on `coarse`'s mesh lies from the optimum on `fine`'s,
+# read at `at`, where the stage on `fine` ended: the Newton step on the
+# difference of the two objectives' gradients there, each parameter's over
+# its standard error on `hessian`'s trusted information
+# (`.ctBackendInformationSplit()`), the largest. NA where the curvature
+# trusts no direction. Read from the gradients, not as the distance between
+# where the two stages stopped (`from`, where the stage on `coarse` ended, to
+# `at`): a stage stops where L-BFGS predicts little left to gain, which on a
+# smooth of a state was 4.7 se from its level's optimum and on a random drift
+# 0.54, where the levels' optima were 1.9 and 0.04 se apart
+# (review/SUBSTEP-levels-read-2026-12-07.md). That distance is the read only
+# where a gradient cannot be evaluated.
+.ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_) {
   split <- .ctBackendInformationSplit(hessian)
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
+  gradient <- function(spec) {
+    g <- tryCatch(as.numeric(unlist(.ctJuliaEvaluate(structure(spec,
+      class = c("ctJuliaModel", "ctFitModel")), at, gradient = TRUE,
+      cores = cores)$gradient)), error = function(e) NULL)
+    if (length(g) < length(at) || !all(is.finite(g[seq_along(at)]))) NULL else
+      g[seq_along(at)]
+  }
   Q <- split$vectors[, split$trusted, drop = FALSE]
-  se <- sqrt(pmax(rowSums(Q^2 / rep(split$values[split$trusted], each = nrow(Q))), 0))
+  inverse <- 1 / split$values[split$trusted]
+  se <- sqrt(pmax(rowSums(Q^2 * rep(inverse, each = nrow(Q))), 0))
   use <- se > 0
   if (!any(use)) return(NA_real_)
-  max(abs(as.numeric(to) - as.numeric(from))[use] / se[use])
+  gc <- gradient(coarse)
+  gf <- if (!is.null(gc)) gradient(fine)
+  step <- if (is.null(gf)) as.numeric(at) - as.numeric(from) else
+    as.numeric(Q %*% (inverse * crossprod(Q, gc - gf)))
+  max(abs(step[use]) / se[use])
 }
 
 # A curvature at `values` for `.ctJuliaSubstepMove()`, chosen as the finish
@@ -6237,7 +6488,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # The fitted specification's integration step, carried onto `spec`: the same
 # model re-prepared over other rows, as prediction and cross-validation do.
 # Re-preparing gives back the maxtimestep rule, which applies to any rows. A
-# mesh from `nsubsteps = 'auto'` does not: it is one count per row of the data
+# mesh from `maxtimestep = 'auto'` does not: it is one count per row of the data
 # it was chosen for. Dropped, the filter went back to the rule on intervals the
 # fit had refined; copied across whole, it handed one subject's counts to
 # another, or failed in the engine when the row counts differed.
@@ -6252,6 +6503,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # way, and is carried the same way.
 .ctJuliaCarrySubsteps <- function(spec, fitted, values) {
   values <- as.numeric(values)[seq_len(.ctBackendNpar(spec))]
+  if (!is.null(spec$measurement) && !is.null(fitted$measurement$nodes)) {
+    spec$measurement$nodes <- fitted$measurement$nodes
+    spec$measurement$points <- fitted$measurement$points
+  }
   if (length(fitted$relinsteps)) {
     rows <- .ctJuliaFittedRows(spec, fitted)
     spec <- if (is.null(rows)) .ctJuliaRelinPlan(spec, values) else {
@@ -6299,17 +6554,24 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 }
 
 .ctJuliaSubstepMessage <- function(s) {
-  if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
   shift <- as.numeric(.ctJuliaOr(s$shift, NA_real_))[1L]
   target <- as.numeric(.ctJuliaOr(s$target, NA_real_))[1L]
+  llshift <- as.numeric(.ctJuliaOr(s$llshift, NA_real_))[1L]
   bias <- if (is.finite(shift)) paste0("; their error moves the estimates by about ",
     signif(shift, 2), " standard errors",
+    if (is.finite(llshift)) paste0(" and the log likelihood by about ",
+      signif(llshift, 2)),
     if (is.finite(target) && shift > target) paste0(", more than substeptol = ",
-      target, " (raise maxsubsteps)"))
+      target, if (is.null(s$intervals)) "" else " (raise maxsubsteps)"))
+  nodes <- if (!is.null(s$nodes)) paste0("measurement integrated at ", s$nodes,
+    " nodes", if (isTRUE(s$lattice[1L] > 0L)) paste0(" a state, and over ", s$lattice[1L],
+      " states together by a lattice of ", s$lattice[2L], " points"))
+  if (is.null(s$intervals)) return(paste0("Integration: ", nodes, bias, "."))
+  if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
   each <- if (isTRUE(s$uniform > 1L)) paste0(s$uniform, " to ", s$max_substeps,
     " an interval, ", signif(s$total / s$intervals, 2), " on average") else
     paste0(s$refined, " of ", s$intervals, " intervals refined, max ", s$max_substeps)
-  paste0("Substeps: ", each, bias,
+  paste0("Substeps: ", each, if (!is.null(nodes)) paste0("; ", nodes), bias,
     if (isTRUE(s$refit)) "; refit after the mesh moved at the optimum." else ".")
 }
 
@@ -8006,9 +8268,19 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       checkpoint$settled <<- NULL
     }
   }
+  # The measurement's nodes take the same levels (`.ctSubstepLevel()`).
+  nodelevels <- isTRUE(model_spec$measurement$auto)
+  if (nodelevels && is.null(substeps)) substeps <- list(finite = TRUE)
+  if (!is.null(model_spec$measurement)) {
+    substeps$nodes <- as.integer(model_spec$measurement$nodes)
+    substeps$points <- as.integer(.ctJuliaOr(model_spec$measurement$points, 0L))
+  }
   targeted <- !is.null(substeps) && isTRUE(substeps$finite) &&
+    (!is.null(model_spec$substeps) || nodelevels) &&
     is.null(jointobjective) && is.null(checkpoint$hessian)
   reanchored <- FALSE
+  # The level after the one kept, where the levels stopped on a comparison.
+  nextspec <- NULL
   if (targeted) {
     # L-BFGS stages with no finish on meshes a level apart (`.ctSubstepLevel()`:
     # twice the substeps an interval, a quarter of the indicator's tolerance),
@@ -8030,12 +8302,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # interval: with the single step, first order, 8 substeps an interval left
     # 0.40 se, where the indicator's mesh left 1.25 se at 13 a row. The
     # midpoint step (`_ekf_midpoint_substep!`) is second order, 0.20 se at 2
-    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). With the
-    # floor the error falls at least by half a level, so the coarser level's
-    # error is taken as twice the move to the next: the single step's, and
-    # the midpoint step's at the coarsest levels, where its error fell 1.9-fold
-    # from 1 substep to 2. Once it falls fourfold the error is 4/3 of the
-    # move, and twice the move overstates it by half.
+    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). The
+    # coarser level's error is taken as twice the move to the next, read at
+    # the finer stage's end (`.ctJuliaSubstepMove()`). Where a level halves
+    # every step that carries the error the midpoint step's falls fourfold and
+    # twice the move overstates it by half, but at the first levels the floor
+    # leaves the intervals the indicator refined as they were: from level 0 to
+    # 1 the error fell at most 1.3-fold on three models of four, and was
+    # 3.7-6.9 times the move (review/SUBSTEP-levels-read-2026-12-07.md).
     .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     roughcontrol <- function(first) utils::modifyList(if (first) optimcontrol else
       utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
@@ -8056,21 +8330,33 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # with it, its curvature carried from `spec`'s objective; NULL where the
     # mesh would not change.
     remeshat <- function(spec, at, level) {
-      chosen <- .ctJuliaAutoSubsteps(.ctSubstepLevel(spec, level), at, cores = cores)
-      if (!isTRUE(chosen$summary$finite) ||
-          identical(chosen$spec$max_timestep, spec$max_timestep)) return(NULL)
-      out <- chosen$spec
+      out <- .ctSubstepLevel(spec, level)
+      summary <- substeps
+      if (!is.null(spec$substeps)) {
+        chosen <- .ctJuliaAutoSubsteps(out, at, cores = cores)
+        if (!isTRUE(chosen$summary$finite)) return(NULL)
+        out <- chosen$spec
+        summary <- chosen$summary
+      }
+      if (identical(out$max_timestep, spec$max_timestep) &&
+          identical(out$measurement$nodes, spec$measurement$nodes) &&
+          identical(out$measurement$points, spec$measurement$points)) return(NULL)
+      if (!is.null(out$measurement)) {
+        summary$nodes <- as.integer(out$measurement$nodes)
+        summary$points <- as.integer(.ctJuliaOr(out$measurement$points, 0L))
+      }
       if (replan && length(out$relinsteps))
         out <- .ctJuliaRelinPlan(out, at, cores = cores)
       .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
         heldobjective(out), heldobjective(spec))
-      list(spec = out, summary = chosen$summary)
+      list(spec = out, summary = summary)
     }
+    leveltarget <- .ctJuliaOr(model_spec$substeps$target, model_spec$measurement$target)
     point <- runstage(model_spec, start, first = TRUE)
     # Dynamics the filter integrates exactly need no level: the indicator,
     # identically zero there, refines nothing even at the finest tolerance.
-    linear <- isTRUE(.ctJuliaAutoSubsteps(.ctSubstepLevel(model_spec, 0L,
-      tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L)
+    linear <- !nodelevels && isTRUE(.ctJuliaAutoSubsteps(.ctSubstepLevel(model_spec,
+      0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L)
     # The start's mesh was chosen for dynamics the fit has left: level 0
     # chosen again where the fit is, before any is judged.
     level <- 0L
@@ -8088,11 +8374,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       moved <- tryCatch(runstage(finer$spec, point), error = function(e) NULL)
       if (is.null(moved)) break
       curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
-      # The coarser level's error, from the move to the next, which carries
-      # at least half of it.
-      shift <- 2 * .ctJuliaSubstepMove(point, moved, curvature)
+      # The coarser level's error, from the move to the next.
+      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+        curvature, cores)
       substeps$shift <- shift
-      if (is.finite(shift) && shift <= model_spec$substeps$target) break
+      if (is.finite(shift) && shift <= leveltarget) {
+        nextspec <- finer$spec
+        break
+      }
       model_spec <- finer$spec
       substeps <- finer$summary
       substeps$shift <- shift / 2
@@ -8100,7 +8389,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       point <- moved
     }
     substeps$level <- level
-    substeps$target <- model_spec$substeps$target
+    substeps$target <- leveltarget
     # Rewritten loadings (below) are other coordinates, so no curvature goes
     # with them.
     anchored <- .ctLoadingAnchorsChoose(model_spec, point)
@@ -8127,7 +8416,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     optimum <- as.numeric(result$minimizer)[seq_len(npar)]
     forgetcheckpoint()
     moved <- FALSE
-    if (!is.null(substeps) && isTRUE(substeps$finite)) {
+    if (!is.null(model_spec$substeps) && isTRUE(substeps$finite)) {
       before <- model_spec$max_timestep
       substeps <- remesh(optimum)
       if (!identical(model_spec$max_timestep, before)) {
@@ -8190,6 +8479,23 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     correction <- correct(result)
     result <- correction$result
   }
+  # The kept level's error in the log likelihood: twice the next level's
+  # value at the estimate less its own, as the move in the estimates is twice
+  # the move to the next. Read at a rough stage's end it was 2 nats on a DDM
+  # where at the estimate it was 0.013
+  # (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten loadings
+  # are other coordinates than the next level's.
+  if (!is.null(nextspec) && !reanchored) {
+    at <- as.numeric(result$minimizer)[seq_len(npar)]
+    value <- function(spec) tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
+      class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
+      cores = cores)$value)[1L], error = function(e) NA_real_)
+    substeps$llshift <- 2 * abs(value(nextspec) - value(model_spec))
+  }
+  # The widest group of states on the lattice, which the message names.
+  if (isTRUE(substeps$points > 0L))
+    substeps$lattice <- as.integer(.ctJuliaCall("ContinuousTimeSEM.ctsem_mixture_lattice",
+      heldobjective(model_spec)))
   if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # Random restarts, when asked for, only for a fit still not converged -- see
   # R/ctBackendRestarts.R for when they run and when they deliberately do not
@@ -8500,16 +8806,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   #
   # Where the run-off escape could apply and was not asked for
   # (`optimcontrol$flatretry`, `.ctBackendStallEscape()`), the parameters it
-  # would hold, kept for `ctFitFlatRetry()`, and a message naming it. Not on
-  # the state-explicit target, where no escape runs.
+  # would hold, kept for `ctFitFlatRetry()`, which the closing warnings name
+  # (`.ctBackendFitWarnings()`). Not on the state-explicit target, where no
+  # escape runs.
   flatretry_parameters <- character()
   if (!isTRUE(optimcontrol$flatretry) && isTRUE(intoverstates)) {
     lead <- .ctBackendFlatRetryCandidates(result, model_spec, npar)
-    if (length(lead)) {
+    if (length(lead))
       flatretry_parameters <- .ctJuliaSaturatedNames(list(p = lead), model_spec,
         npar, "p")
-      message(.ctBackendFlatRetryMessage(flatretry_parameters))
-    }
   }
   optim_run <- list(
     converged = isTRUE(result$converged),
@@ -8753,7 +9058,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       loglik_type = if (isTRUE(intoverstates)) "marginal" else "joint"),
     optim = optim_run,
     engine = model_spec$engine,
-    # What nsubsteps = 'auto' decided: intervals, how many were refined, the
+    # What maxtimestep = 'auto' decided: intervals, how many were refined, the
     # largest count, the total, and whether the fit was redone after the mesh
     # moved at the optimum. NULL unless it was asked for.
     #

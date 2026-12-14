@@ -68,10 +68,13 @@ const _TAN_NOT_JACOBIAN = "a drift or loading that is not its Jacobian, though n
 """
 Whether the model has cells the filter evaluates by row (`TanModel.rows`):
 then DRIFT need not be JAx, nor LAMBDA Jy, a subject's cells change along its
-record, and its walk runs unweighted on a layer of its own.
+record, and its walk runs unweighted on a layer of its own. A model whose rows
+are run once per drawn value (`_drawn_shared`) is taken the same way, since
+those rows are the engine's own (program kind 12).
 """
 _tan_rows_cells(sp) = any(sp.predict_transforms_indices) ||
-    any(sp.update_transforms_indices) || any(sp.td_transforms_indices)
+    any(sp.update_transforms_indices) || any(sp.td_transforms_indices) ||
+    _drawn_shared(sp)
 
 """
 The subject values and cells at `xv` into `aws`'s filter workspace; the cells.
@@ -142,7 +145,7 @@ function _tan_layer_mask(sp, indices)
         (:MANIFESTMEANS, _TAN_M_MM), (:MANIFESTVAR, _TAN_M_R), (:T0MEANS, _TAN_M_T0M),
         (:T0VAR, _TAN_M_T0V), (:TDPREDEFFECT, _TAN_M_TDE), (:Jtd, _TAN_M_JTD),
         (:THRESHOLDS, _TAN_M_XC), (:ASYMPTOTES, _TAN_M_XC), (:RESPONSE, _TAN_M_XC),
-        (:WIENER, _TAN_M_XC))
+        (:WIENER, _TAN_M_XC), (:MIXTURE, _TAN_M_XC))
     mask = 0x0000
     for k in indices
         for (name, bit) in owners
@@ -557,7 +560,7 @@ _tan_model_like(mod::TanModel{W}) where {W} = TanModel{W}(mod.n, mod.m,
     TanMat{W}(mod.m, mod.m), TanVec{W}(mod.n), TanMat{W}(mod.n, mod.n), TanVec{W}(mod.n),
     Ref(false), mod.gmask, mod.na, mod.dyn, mod.aug, TanMat{W}(mod.na, mod.na),
     TanMat{W}(length(mod.dyn), length(mod.dyn)), TanMat{W}(length(mod.dyn), length(mod.dyn)),
-    mod.ntd, TanMat{W}(mod.n, mod.ntd), TanMat{W}(mod.n, mod.n),
+    mod.ntd, mod.tdeye, TanMat{W}(mod.n, mod.ntd), TanMat{W}(mod.n, mod.n),
     mod.nh, mod.hyb, mod.G, mod.wlog, mod.fixed, mod.dfix, TanVec{W}(mod.cat.nxc), mod.cat,
     mod.fold)
 
@@ -644,7 +647,8 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
     gmask, cat = _tan_cat_masks(sp, m)
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h,
-        nh=nh, wlog=hybrid_mode == _HYBRID_FULL ? 1.0 : 0.0, cat=cat)
+        nh=nh, wlog=hybrid_mode == _HYBRID_FULL ? 1.0 : 0.0, cat=cat,
+        tdeye=aws0.ekf_ws.td_identity)
     Lb = h.block && nh > 0 ? zeros(length(h.perm), length(h.perm)) : zeros(0, 0)
     if nh > 0 && h.block
         if !_hybrid_block_factor!(Lb, h, x)

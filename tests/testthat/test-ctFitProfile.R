@@ -123,7 +123,7 @@ test_that("printing says what was found, and says first when the fit was wrong",
     estimate = c(p = 0), call = NULL), class = "ctFitProfile")
 
   text <- paste(utils::capture.output(print(out)), collapse = " ")
-  expect_match(text, "Profile likelihood, 95%")
+  expect_match(text, "Profile of the log likelihood, 95%")
   expect_match(text, "practically non-identifiable")
   # A limit the walk never found is printed as how far it looked, not as NA:
   # "beyond 2" and "unknown" are different findings.

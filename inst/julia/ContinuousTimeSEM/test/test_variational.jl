@@ -294,6 +294,145 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         @test i1.exact_iterations == i0.exact_iterations
     end
 
+    # Steps taken in a unit's inner solves, formed and held.
+    _vf_steps(V) = _VF.ctsem_variational_info(V).exact_iterations +
+        _VF.ctsem_variational_info(V).held_steps
+
+    @testset "a unit starts from its Laplace approximation" begin
+        # The root on the unit's tree is the Laplace covariance's, and the
+        # family read at the start's parameters has the Laplace mode as its
+        # mean and that covariance, on one block, subjects in studies, three
+        # levels and a nonlinear nested unit.
+        for (fresh, family) in ((_fresh_linear, "gauss"), (_fresh_twolevel, "gauss"),
+                (_vf_threelevel_gauss, "gauss"), (_vf_nested_nonlinear, "gauss"),
+                (_fresh_nonlinear, "skew"))
+            laplace, values = fresh()
+            V = ctsem_variational(laplace; family=family)
+            ctx = _VF._vf_ctx(laplace, values)
+            for (U, lay) in enumerate(V.layouts)
+                blocks = laplace.units.blocks[U]
+                d = laplace.units.dims[U]
+                m = _VF._laplace_solve_unit_mode!(laplace, U, ctx.theta, ctx.Ls; retain=false)
+                @test m.converged
+                u = Vector{Float64}(m.u)
+                M = _VF._laplace_copy_blockmatrix(
+                    _VF._laplace_unit_curvature(laplace, U, ctx.theta, ctx.Ls, u))
+                R = _VF._vf_tree_root(blocks, M)
+                Rd = zeros(d, d)
+                for (b, blk) in enumerate(blocks), (c, Rbc) in R[b]
+                    Rd[(blk.offset + 1):(blk.offset + blk.size),
+                       (blocks[c].offset + 1):(blocks[c].offset + blocks[c].size)] .= Rbc
+                end
+                S = inv(_VF._laplace_block_dense(M, blocks, d))
+                @test Rd * transpose(Rd) ≈ S rtol = 1e-10
+                lam = _VF._vf_root_parameters(lay, blocks, u, R)
+                mean, cov = _VF._vf_unit_moments(lay, lam)
+                held = lay.shaped === nothing ? findall(>(0), lay.im) : collect(1:lay.d)
+                @test !isempty(held)
+                @test mean[held] ≈ u[held] rtol = 1e-12
+                @test cov[held, held] ≈ S[held, held] rtol = 1e-10
+            end
+        end
+        # On a Gaussian integrand the Laplace approximation is the bound's
+        # maximum: no unit takes a Newton step, and value and gradient are the
+        # integral's, which the prior's start reaches to its tolerance (a
+        # decrement under 1e-12 leaves the approximation about 1e-6 off, and
+        # the gradient by as much).
+        for fresh in (_fresh_linear, _fresh_twolevel, _vf_threelevel_gauss)
+            laplace, values = fresh()
+            exact = ctsem_laplace_evaluate(laplace, values; gradient=true)
+            V = ctsem_variational(laplace; family="gauss", tol=1e-12)
+            started = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+            @test started.converged
+            @test _VF.ctsem_variational_info(V).exact_iterations == 0
+            @test _VF.ctsem_variational_info(V).held_steps == 0
+            @test started.unit_loglik ≈ exact.unit_loglik atol = 1e-8
+            @test started.gradient ≈ exact.gradient atol = 1e-7
+            previous = _VF.ctsem_set_variational_laplace_start!(false)
+            try
+                W = ctsem_variational(laplace; family="gauss", tol=1e-12)
+                prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
+                @test _vf_steps(W) > 0
+                @test started.value ≈ prior.value atol = 1e-8
+                @test started.gradient ≈ prior.gradient atol = 1e-5
+            finally
+                _VF.ctsem_set_variational_laplace_start!(previous)
+            end
+        end
+        # On a nonlinear integrand it reaches the same maximum in fewer steps.
+        laplace, values = _vf_nested_nonlinear()
+        V = ctsem_variational(laplace; tol=1e-12)
+        started = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+        previous = _VF.ctsem_set_variational_laplace_start!(false)
+        try
+            W = ctsem_variational(laplace; tol=1e-12)
+            prior = _VF.ctsem_variational_evaluate(W, values; gradient=true)
+            @test started.value ≈ prior.value atol = 1e-8
+            @test _vf_steps(V) < _vf_steps(W)
+        finally
+            _VF.ctsem_set_variational_laplace_start!(previous)
+        end
+    end
+
+    @testset "a unit short of its maximum makes the evaluation unconverged" begin
+        # One exact step from the prior, and no held steps, reach no unit's
+        # maximum here: the evaluation says so, its value is refused as the
+        # optimiser's, and the refusal names the units.
+        laplace, values = _fresh_nonlinear()
+        previous = _VF.ctsem_set_variational_laplace_start!(false)
+        try
+            V = ctsem_variational(laplace; maxit=1, quasi=0)
+            r = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+            @test !r.converged
+            short = _VF.ctsem_variational_info(V).unconverged
+            @test !isempty(short)
+            @test occursin("did not converge for unit", _VF._ctsem_optimise_refusal(V))
+            @test occursin(string(short[1]), _VF._ctsem_optimise_refusal(V))
+            @test isnan(ctsem_evaluate(V, values; gradient=false).value)
+            W = ctsem_variational(laplace)
+            @test _VF.ctsem_variational_evaluate(W, values; gradient=false).converged
+            @test isempty(_VF.ctsem_variational_info(W).unconverged)
+            @test _VF._ctsem_optimise_refusal(W) == ""
+        finally
+            _VF.ctsem_set_variational_laplace_start!(previous)
+        end
+    end
+
+    @testset "a unit far from its approximation starts from Laplace's" begin
+        # Each unit's approximation moved 40 prior sds off: Newton's steps,
+        # capped at 5, cannot reach the maximum in `maxit` from there, and
+        # from the Laplace approximation at the point, whose bound is the
+        # higher, they do, to the bound a first evaluation reaches.
+        laplace, values = _fresh_nonlinear()
+        ref = _VF.ctsem_variational_evaluate(ctsem_variational(laplace; tol=1e-12),
+            values; gradient=true)
+        for on in (true, false)
+            previous = _VF.ctsem_set_variational_laplace_start!(on)
+            try
+                V = ctsem_variational(laplace; tol=1e-12, maxit=5)
+                _VF.ctsem_variational_evaluate(V, values; gradient=false)
+                @test V.accepted
+                for (U, lay) in enumerate(V.layouts)
+                    im = lay.shaped === nothing ? filter(>(0), lay.im) : lay.shaped.im
+                    V.lam[U][im] .+= 40
+                end
+                V.last = nothing
+                r = _VF.ctsem_variational_evaluate(V, values; gradient=true)
+                if on
+                    @test r.converged
+                    @test _VF.ctsem_variational_info(V).laplace_starts == length(V.layouts)
+                    @test r.value ≈ ref.value atol = 1e-6
+                    @test r.gradient ≈ ref.gradient atol = 1e-4
+                else
+                    @test !r.converged
+                    @test _VF.ctsem_variational_info(V).laplace_starts == 0
+                end
+            finally
+                _VF.ctsem_set_variational_laplace_start!(previous)
+            end
+        end
+    end
+
     @testset "optimised, and read after the run" begin
         for fresh in (_fresh_nonlinear, _vf_nested_nonlinear)
             laplace, values = fresh()
@@ -350,6 +489,37 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         Hc = ctsem_hessian_columns(V, values, [1, 3])
         @test Hc ≈ Hfull[:, [1, 3]] rtol = 1e-4 atol = 1e-5
         @test V.dlam == dlam
+    end
+
+    @testset "the full density at many draws" begin
+        # The interval check's batches: the draws evaluated several at once,
+        # each on a copy of what an evaluation writes, and one at a time give
+        # the same numbers, each the objective's at its draw, and neither
+        # moves the approximations the objective holds. Then again with the
+        # Hessian's derivatives held, from which each unit's start is
+        # predicted, as in the check.
+        laplace, values = _fresh_nonlinear()
+        V = ctsem_variational(laplace; tol=1e-12)
+        _VF.ctsem_variational_evaluate(V, values)
+        X = hcat(values, values .+ 0.03, values .- 0.02)
+        u = ctsem_unit_terms(V, X)
+        @test all(u.converged)
+        for derivatives in (false, true)
+            derivatives && ctsem_hessian(V, values)
+            @test (V.dlam !== nothing) == derivatives
+            lam = deepcopy(V.lam)
+            fv = ctsem_evaluate_batch(V, X)
+            fg = ctsem_evaluate_batch_gradient(V, X)
+            ctsem_set_coreset_draw_parallel!(false)
+            fv1 = ctsem_evaluate_batch(V, X)
+            fg1 = ctsem_evaluate_batch_gradient(V, X)
+            ctsem_set_coreset_draw_parallel!(true)
+            @test fv ≈ fv1 atol = 1e-10
+            @test fg ≈ fg1 atol = 1e-10
+            @test fv ≈ u.value atol = 1e-8
+            @test fg[1, :] ≈ fv atol = 1e-8
+            @test V.lam == lam
+        end
     end
 
     @testset "ctLaplaceCheck's gap is against the bound" begin

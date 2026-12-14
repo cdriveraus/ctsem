@@ -243,15 +243,13 @@ test_that("backendcontrol is gone, and says where its settings went", {
   expect_false('backendcontrol' %in% names(formals(ctFit)))
 })
 
-test_that("cores is refused by name on ctKalmanArray and ctSubjectPars for a julia fit", {
+test_that("cores is refused by name on ctSubjectPars for a julia fit, and taken by ctKalmanArray", {
   # A stub carrying only what marks a julia fit -- the class, and the
-  # `model_spec` that `.ctFitIsJulia()` asks for: both refusals fire before
+  # `model_spec` that `.ctFitIsJulia()` asks for: the refusal fires before
   # anything reads the fit, which is the point -- the argument is wrong
-  # whatever the fit holds.
+  # whatever the fit holds. ctKalmanArray takes `cores` as the engine's
+  # ceiling for the call.
   stub <- structure(list(model_spec = list()), class = 'ctJuliaFit')
-  expect_error(ctKalmanArray(stub, cores = 4),
-    "ctKalmanArray\\(cores=\\) is only available for backend='stan'")
-  expect_error(ctKalmanArray(stub, cores = 4), "ctFit\\(cores=\\)")
   expect_error(ctSubjectPars(stub, cores = 4),
     "ctSubjectPars\\(cores=\\) is only available for backend='stan'")
   expect_error(ctSubjectPars(stub, cores = 4), "ctFit\\(cores=\\)")
@@ -262,7 +260,8 @@ test_that("cores is refused by name on ctKalmanArray and ctSubjectPars for a jul
   nojulia <- function(...) stop("Julia was asked for.", call. = FALSE)
   testthat::local_mocked_bindings(.ctJuliaModule = nojulia,
     .ctJuliaCall = nojulia, .ctJuliaEval = nojulia, .package = "ctsem")
-  for(call in list(function() ctKalmanArray(stub), function() ctSubjectPars(stub))){
+  for(call in list(function() ctKalmanArray(stub), function() ctSubjectPars(stub),
+    function() ctKalmanArray(stub, cores = 4))){
     msg <- tryCatch({call(); ''}, error = function(e) conditionMessage(e))
     expect_false(grepl('cores=', msg, fixed = TRUE))
   }

@@ -17,10 +17,22 @@
 # log predictive density is the difference of the subject's Laplace terms with
 # and without it, so a subject's rows sum to its term in the objective.
 #
+# The smoothed rows come from the passes over the whole record, at the
+# effects' posterior given all of it, the plug-in smoother run on those passes
+# at their dual so that the effects' uncertainty is added to them by the same
+# delta method. Without it a smoothed sd was the filter's at the modes alone:
+# at a subject's last row it read 0.0002 where the updated sd, which it must
+# equal, read 0.17 (a random initial level), and over a random rate the bands
+# outside the observed ages were half the exact smoother's width
+# (`scripts/review-mbr-ald-2026-12/exactsmooth.R` in the CT-SEM repository).
+#
 # A unit with no coordinate, whose effects the filter integrates whole, needs
 # none of that: its model is linear and Gaussian in the deviations, so one pass
 # gives every row (`_laplace_sequential_filtered!`), where the general path
-# filters every prefix again and costs O(T^2) a subject.
+# filters every prefix again and costs O(T^2) a subject. A row with nothing
+# observed leaves the posterior as it was, so the general path solves and
+# passes once for each observed row, each pass recording the rows up to the
+# next observed one: O(T) a subject's observed row.
 #
 # Initial means folded into the first state beside a categorical indicator
 # (`_hybrid_fold!`) have no joint curvature with the coordinates (the sweeps
@@ -125,8 +137,10 @@ end
 
 For every data row, the state and observation predicted from the subject's
 rows before it (leading index 1) and updated with it (2), each with the
-subject's random effects at their Laplace posterior given those rows alone, as
-the top of this file describes; `llrow` each row's log predictive density.
+subject's random effects at their Laplace posterior given those rows alone, and
+smoothed (3), given the whole record, as the top of this file describes;
+`llrow` each row's log predictive density. `effect` and `effectcov` have the
+first two.
 Single-level fits only: in a nested unit a person's truncated record moves the
 effects shared with the other members.
 """
@@ -162,8 +176,8 @@ function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
     # (1) and with it (2) -- what an augmented fit's carrier states are.
     k = nrandomeffects(laplace.spec.levels[1])
     out = (pitlower=fill(NaN, 0, 0), pitupper=fill(NaN, 0, 0),
-        eta=fill(NaN, 2, nrows, n), etacov=fill(NaN, 2, nrows, n, n),
-        y=fill(NaN, 2, nrows, m), ycov=fill(NaN, 2, nrows, m, m),
+        eta=fill(NaN, 3, nrows, n), etacov=fill(NaN, 3, nrows, n, n),
+        y=fill(NaN, 3, nrows, m), ycov=fill(NaN, 3, nrows, m, m),
         llrow=fill(NaN, nrows), subject=zeros(Int, nrows),
         effect=fill(NaN, 2, nrows, max(k, 1)),
         effectcov=fill(NaN, 2, nrows, max(k, 1), max(k, 1)))
@@ -214,10 +228,22 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
     blocks = units.blocks[U]
     d = length(saved.mode)
     aws = _laplace_workspace!(laplace, Float64, length(theta))
+    observed = _laplace_sequential_observed(full)
     prevterm = 0.0
     prevmodes = nothing
+    solved = false
     try
         for t in 0:T
+            # A row with nothing observed leaves the effects' posterior as the
+            # rows before it left it, and its log predictive density is zero:
+            # the pass from the last observed row records it
+            # (`_laplace_sequential_next`). Solved again at every row, a
+            # monthly grid of 240 rows with three observations a person took
+            # 240 mode solves and passes a person where 4 give the same rows.
+            if t >= 1 && !observed[t]
+                out.llrow[offset + t] = 0.0
+                continue
+            end
             # The posterior of the effects given rows 1:t: mode, the observed
             # hybrid items' conditional modes, and the joint covariance.
             items = Int[]
@@ -236,9 +262,21 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                 # or two. The same values as from the origin where the
                 # posterior has one mode (5e-9 on the pilot-shaped probe), and
                 # the probes still choose among maxima where it has more.
-                d > 0 && _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=t > 1)
+                # The exact curvature the solve formed at the mode to end on
+                # (`final`; nothing where that was repaired) is the term's, as
+                # in the objective's evaluation, and the effects' posterior
+                # precision below: the same matrix at the same point, formed
+                # once a prefix where it was formed three times (a sixth of the
+                # pass on the choice-RT records). The first solve starts from
+                # the origin.
+                given = d > 0 ?
+                    _laplace_solve_unit_mode!(laplace, U, theta, Ls; retain=solved).final :
+                    nothing
+                solved = true
+                Mgiven = given === nothing ? nothing : _laplace_block_dense(given, blocks, d)
                 u = copy(laplace.modes[U])
-                term = _laplace_unit_term(laplace, U, theta, Ls, u, aws)
+                term = _laplace_unit_primal(laplace, U, theta, Ls, u, aws;
+                    given=given).term
                 out.llrow[offset + t] = term - prevterm
                 prevterm = term
                 if fold
@@ -250,8 +288,9 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                     dhat = modes.dhat[1]
                     foldcov = _laplace_sequential_inverse(modes.A[1])
                     # The term's own curvature: the deviations integrated out.
-                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
-                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                    Mj = d == 0 ? zeros(Float64, 0, 0) : Mgiven !== nothing ? Mgiven :
+                        _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                            theta, Ls, u), blocks, d)
                 elseif c.hybrid
                     modes = _hybrid_member_modes(laplace, U, theta, Ls, u, aws)
                     modes === nothing && continue
@@ -263,18 +302,34 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
                             layout).diag[1] :
                         modes.A[1]
                 else
-                    Mj = d > 0 ? _laplace_block_dense(_laplace_unit_curvature(laplace, U,
-                        theta, Ls, u), blocks, d) : zeros(Float64, 0, 0)
+                    Mj = d == 0 ? zeros(Float64, 0, 0) : Mgiven !== nothing ? Mgiven :
+                        _laplace_block_dense(_laplace_unit_curvature(laplace, U,
+                            theta, Ls, u), blocks, d)
                 end
                 Sigma = _laplace_sequential_inverse(Mj)
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
-                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov)
+                t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov,
+                next=_laplace_sequential_next(observed, t))
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)
     end
     return nothing
+end
+
+"""Whether each row of a record (`_laplace_record`) holds an observation."""
+_laplace_sequential_observed(full) = Bool[any(j -> _ctsem_observed(full.data[j, t]),
+    axes(full.data, 1)) for t in axes(full.data, 2)]
+
+"""The first row after `t` that holds an observation, or one past the last row:
+the effects' posterior given rows `1:t` is theirs given every row before it."""
+function _laplace_sequential_next(observed::AbstractVector{Bool}, t::Integer)
+    next = t + 1
+    while next <= length(observed) && !observed[next]
+        next += 1
+    end
+    return next
 end
 
 """The folded deviations' posterior before any row: every item, at the
@@ -285,12 +340,15 @@ function _laplace_sequential_fold_prior(hyb::CTSEMHybrid)
 end
 
 """
-Row `t`'s updated values and row `t + 1`'s predicted ones, both given rows
-`1:t`, from the effects' posterior given those rows: centred at `u` and the
-observed hybrid items' conditional modes `dhat` (the items `items`), with
-joint covariance `Sigma`, ordered `u` then `items`. `c` is
-`_laplace_sequential_shared`'s, `so` the subject's record and `full` its
-every row. With `fold`, the passes integrate the folded deviations
+The updated values of rows `t` to `next - 1` and the predicted ones of rows
+`t + 1` to `next`, all given rows `1:t`, from the effects' posterior given
+those rows: centred at `u` and the observed hybrid items' conditional modes
+`dhat` (the items `items`), with joint covariance `Sigma`, ordered `u` then
+`items`. `next` is the first row after `t` that holds an observation, `t + 1`
+by default, so that the rows between, which leave the posterior as it is, come
+from the same pass; past the last row, the smoothed values of every row too.
+`c` is `_laplace_sequential_shared`'s, `so` the subject's record and `full`
+its every row. With `fold`, the passes integrate the folded deviations
 (`_HYBRID_FULL`), `Sigma` is the coordinates' alone, and `items`, `dhat` and
 `foldcov` are the deviations' modes given the coordinates and their
 covariance, for the effects' report.
@@ -299,18 +357,18 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer, ::Type{S},
     c, so, full, t::Integer, T::Integer, u::AbstractVector, items::AbstractVector,
     dhat::AbstractVector, Sigma::AbstractMatrix; fold::Bool=false,
-    foldcov::AbstractMatrix=zeros(Float64, 0, 0)) where {S}
+    foldcov::AbstractMatrix=zeros(Float64, 0, 0), next::Integer=t + 1) where {S}
     spec = laplace.spec
     d = length(u)
     W = c.W
     B = c.B
     lv = c.lv
-    # One plug-in pass over rows 1:tt, seeded in the effects, gives row t's
-    # updated values and row t+1's predicted ones, both given rows 1:t. Its
+    # One plug-in pass over rows 1:tt, seeded in the effects, gives the rows'
+    # updated values and predicted ones, all given rows 1:t. Its
     # coordinates: `u`, then every hybrid item, each at its posterior mean
     # given rows 1:t -- zero, with the prior's unit variance, for one not
     # observed by then, which a prediction of that item still carries.
-    tt = min(t + 1, T)
+    tt = min(next, T)
     _laplace_truncate!(so, full, tt)
     pass_items = c.hybrid && !fold ? collect(1:_hybrid_items(c.hyb)) : Int[]
     D = d + length(pass_items)
@@ -342,10 +400,10 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
         Sf[1:d, 1:d] .= Sigma
         Sf[(d + 1):(d + q), (d + 1):(d + q)] .= foldcov
         _laplace_sequential_effects!(out, offset, t, T, Ls[1], B, collect(Int, items),
-            zf, Sf, d, d + q)
+            zf, Sf, d, d + q; next=next)
     else
         _laplace_sequential_effects!(out, offset, t, T, Ls[1], B,
-            pass_items, z0, SigmaP, d, D)
+            pass_items, z0, SigmaP, d, D; next=next)
     end
     traces = CTSEMKalmanTrace{S}[]
     for pass in 1:max(cld(D, W), 1)
@@ -364,10 +422,32 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
         push!(traces, trace)
     end
     length(traces) == max(cld(D, W), 1) || return nothing
-    t >= 1 && _laplace_sequential_record!(out, 2, offset + t, traces, W, t,
-        SigmaP, D)
-    t + 1 <= T && _laplace_sequential_record!(out, 1, offset + t + 1, traces, W,
-        t + 1, SigmaP, D)
+    for r in max(t, 1):min(next - 1, T)
+        _laplace_sequential_record!(out, 2, offset + r, traces, W, r, SigmaP, D)
+    end
+    for r in (t + 1):min(next, T)
+        _laplace_sequential_record!(out, 1, offset + r, traces, W, r, SigmaP, D)
+    end
+    next > T && _laplace_sequential_smoothed!(out, offset, traces, W, T, SigmaP, D)
+    return nothing
+end
+
+"""
+Every row's smoothed values from the seeded passes over the whole record: the
+plug-in smoother on each pass's trace (`_kalman_smooth!` at the passes' dual,
+the transitions recorded by the sweep), the effects' uncertainty given the
+whole record added as for the other rows (`_laplace_sequential_record!`). The
+effects' own smoothed posterior is their updated one at the last row, which R
+reads from there (`effect`, `effectcov`).
+"""
+function _laplace_sequential_smoothed!(out, offset::Integer, traces::Vector, W::Integer,
+    T::Integer, Sigma::Matrix{Float64}, D::Integer, centre=nothing)
+    for tr in traces
+        _kalman_smooth!(tr, nothing, 1, T)
+    end
+    for r in 1:T
+        _laplace_sequential_record!(out, 3, offset + r, traces, W, r, Sigma, D, centre)
+    end
     return nothing
 end
 
@@ -492,6 +572,8 @@ function _laplace_sequential_filtered!(out, laplace::CTSEMLaplaceObjective, U::I
         t + 1 <= T && _laplace_sequential_record!(out, 1, offset + t + 1, traces, W,
             t + 1, Sigma, D, zhat)
     end
+    # The smoothed rows at the whole record's posterior, the loop's last.
+    _laplace_sequential_smoothed!(out, offset, traces, W, T, Sigma, D, zhat)
     return nothing
 end
 
@@ -508,16 +590,19 @@ _laplace_sequential_pass!(trace::CTSEMKalmanTrace, laplace::CTSEMLaplaceObjectiv
     _tan_laplace_trace!(trace, laplace, theta, Int(i), x, Int(nl), Int(mode))
 
 """
-    _laplace_sequential_effects!(out, offset, t, T, L, B, items, z0, Sigma, d, D)
+    _laplace_sequential_effects!(out, offset, t, T, L, B, items, z0, Sigma, d, D;
+        next = t + 1)
 
-The effects' posterior given rows `1:t` on the raw scale, recorded as row `t`'s
-updated value and row `t + 1`'s predicted one: each varying parameter's
-deviation `A z0` and covariance `A Sigma A'`, `A` the level's loading for the
-effects and `B`'s column (`_hybrid_dev_map`) for each integrated item.
+The effects' posterior given rows `1:t` on the raw scale, recorded as the
+updated value of rows `t` to `next - 1` and the predicted one of rows `t + 1`
+to `next` (`_laplace_sequential_rows!`): each varying parameter's deviation
+`A z0` and covariance `A Sigma A'`, `A` the level's loading for the effects and
+`B`'s column (`_hybrid_dev_map`) for each integrated item.
 """
 function _laplace_sequential_effects!(out, offset::Integer, t::Integer, T::Integer,
     L::AbstractMatrix, B::AbstractMatrix, items::Vector{Int},
-    z0::Vector{Float64}, Sigma::Matrix{Float64}, d::Integer, D::Integer)
+    z0::Vector{Float64}, Sigma::Matrix{Float64}, d::Integer, D::Integer;
+    next::Integer=t + 1)
     k = size(L, 1)
     k == 0 && return out
     A = zeros(Float64, k, D)
@@ -537,13 +622,13 @@ function _laplace_sequential_effects!(out, offset::Integer, t::Integer, T::Integ
     _ctsem_mul!(AS, A, Sigma)
     spread = zeros(Float64, k, k)
     _ctsem_mulNT!(spread, AS, A)
-    if t >= 1
-        out.effect[2, offset + t, 1:k] .= centre
-        out.effectcov[2, offset + t, 1:k, 1:k] .= spread
+    for r in max(t, 1):min(next - 1, T)
+        out.effect[2, offset + r, 1:k] .= centre
+        out.effectcov[2, offset + r, 1:k, 1:k] .= spread
     end
-    if t + 1 <= T
-        out.effect[1, offset + t + 1, 1:k] .= centre
-        out.effectcov[1, offset + t + 1, 1:k, 1:k] .= spread
+    for r in (t + 1):min(next, T)
+        out.effect[1, offset + r, 1:k] .= centre
+        out.effectcov[1, offset + r, 1:k, 1:k] .= spread
     end
     return out
 end
@@ -612,6 +697,12 @@ function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Ve
     p = size(trace.ylin, 3)
     J = zeros(Float64, D)
     @inbounds for a in 1:p
+        mix = k == _CTSEM_KALMAN_PRIOR ? get(trace.mixlinear, (r, a), nothing) : nothing
+        if mix !== nothing
+            _laplace_sequential_mixture_item!(out, k, row, traces, W, r, a, p, Sigma, D,
+                centre, J)
+            continue
+        end
         mean = ForwardDiff.value(trace.ylin[k, r, a])
         isnan(mean) && continue
         for b in 1:D
@@ -637,6 +728,49 @@ function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Ve
         out.y[k, row, a] = value
         out.ycov[k, row, a, a] = variance
     end
+    return nothing
+end
+
+"""
+A mixture row's non-Gaussian item (`CTSEMMixtureLinear`): each component's
+predictor mapped as `_laplace_sequential_response!` maps the row's, with the
+effects' uncertainty added on it, and the components' response moments mixed
+by their weights, the variance with the spread of their means.
+"""
+function _laplace_sequential_mixture_item!(out, k::Integer, row::Integer, traces::Vector,
+    W::Integer, r::Integer, a::Integer, p::Integer, Sigma::AbstractMatrix, D::Integer,
+    centre, J::Vector{Float64})
+    trace = traces[1]
+    mix = trace.mixlinear[(r, a)]
+    total = 0.0
+    second = 0.0
+    for q in eachindex(mix.w)
+        mean = ForwardDiff.value(mix.lin[q])
+        isnan(mean) && continue
+        for b in 1:D
+            pass, lane = _laplace_sequential_lane(b, W)
+            J[b] = ForwardDiff.partials(traces[pass].mixlinear[(r, a)].lin[q])[lane]
+        end
+        if centre !== nothing
+            for b in 1:D
+                mean += J[b] * centre[b]
+            end
+        end
+        v = ForwardDiff.value(mix.var[q])
+        for b in 1:D, c in 1:D
+            s = Sigma[c, b]
+            iszero(s) || (v += J[c] * s * J[b])
+        end
+        value, variance = _response_moments(mean, v, trace.ykind[a], mix.extras[q])
+        total += mix.w[q] * value
+        second += mix.w[q] * (variance + value^2)
+    end
+    for bb in 1:p
+        out.ycov[k, row, a, bb] = 0.0
+        out.ycov[k, row, bb, a] = 0.0
+    end
+    out.y[k, row, a] = total
+    out.ycov[k, row, a, a] = second - total^2
     return nothing
 end
 

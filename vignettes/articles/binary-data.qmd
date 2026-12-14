@@ -68,10 +68,12 @@ and leaves the dynamics free. Stable differences between people could be put
 on the measurement intercepts (`MANIFESTMEANS`) or on the latent processes
 (`CINT`). Here they belong to the processes, so the measurement intercepts
 are fixed to 0 and the `CINT` parameters are free, and by default they vary
-over people. With continuous indicators the two choices often fit the same.
-With a binary one they differ. A shift in the latent process carries through
-the dynamics, while a shift in the intercept of the binary variable changes
-only its probability of a 1.
+over people. The two choices differ in how a person's level reaches the
+measurements. A shift in a latent process carries through the dynamics, to
+the other process through the cross effects, while a shift in a measurement
+intercept changes only that variable. With linear dynamics and a drift that
+does not vary over people, the two often fit about the same, whether the
+indicators are continuous or binary.
 
 ```{r model}
 m <- ctModel(type = 'ct',
@@ -97,7 +99,7 @@ s$popmeans
 
 The auto effects (`drift_eta1`, `drift_eta2`) are close to the generating -1.
 The cross effects are much less certain. The effect of `eta1` on `eta2`
-(`drift_eta2_eta1`), generated as 0.5, comes out at 0.21 with a standard
+(`drift_eta2_eta1`), generated as 0.5, comes out at 0.23 with a standard
 error of 0.19, and the effect of `eta2` on `eta1`, generated as 0, at -0.22.
 A yes or no answer says much less about the process than a continuous
 measurement would, so effects that involve a process measured only that way

@@ -156,11 +156,12 @@ test_that("arguments a fit would coerce or drop are refused or named before any 
 })
 
 test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
-  # The ?ctFit example: random intercepts, TI predictors, one TI1 value missing.
+  # Random intercepts, TI predictors acting on every parameter, one TI1 value
+  # missing.
   m <- suppressMessages(ctModel(type = "ct", latentNames = c("eta1", "eta2"),
     manifestNames = c("Y1", "Y2"), MANIFESTVAR = diag(.1, 2),
     TDpredNames = "TD1", TIpredNames = c("TI1", "TI2", "TI3"),
-    LAMBDA = diag(2)))
+    tipredDefault = TRUE, LAMBDA = diag(2)))
   prep <- function(...) suppressWarnings(suppressMessages(ctFit(ctsemtestdat,
     m, backend = "julia", fit = FALSE, ...)))
   # Sampling integrates random intercepts with Gaussian indicators exactly and
@@ -450,7 +451,9 @@ test_that("Julia preparation rejects non-constant TI predictors", {
 # parameter slot nothing had written. It needs no Stan to pin: with one
 # occasion per subject the state at the measurement is T0MEANS, which is fixed
 # here, so the state-dependent cell must give exactly what the same model gives
-# with that cell fixed at the transform's value there.
+# with that cell fixed at the transform's value there. That holds for the update
+# at the predicted state, one measurement node: by default the row is a mixture
+# over the state's spread at T0VAR (`_ekf_mixture_update!`), another value.
 test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", {
   skip_without_julia()
 
@@ -474,7 +477,8 @@ test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", 
   set.seed(11)
   dat <- data.frame(id = 1:8, time = 0, Y1 = stats::rnorm(8, t0, 1))
 
-  specA <- suppressMessages(ctFit(dat, statedep, backend = "julia", fit = FALSE))
+  specA <- suppressMessages(ctFit(dat, statedep, backend = "julia", fit = FALSE,
+    nlcontrol = list(measurementnodes = 1)))
   specB <- suppressMessages(ctFit(dat, equivalent, backend = "julia", fit = FALSE))
 
   npar <- max(specA$parameter_table$parnumber, na.rm = TRUE)
@@ -570,7 +574,8 @@ test_that("the construction code map resolves every accepted name and no other",
 # is the raw parameter under the identity transform -- a known value. The
 # consumer is MANIFESTVAR rather than LAMBDA because the manifest covariance
 # does not enter Jy, so the two models agree exactly rather than to a
-# linearisation.
+# linearisation. One measurement node, as above: the carrier is a state the
+# variance reads, so by default the row is a mixture over its spread.
 test_that("a PARS cell is transformed before row 1's update group reads it", {
   skip_without_julia()
 
@@ -593,7 +598,7 @@ test_that("a PARS cell is transformed before row 1's update group reads it", {
 
   # Augmented by name, all three: the PARS carrier is that route's.
   specA <- suppressMessages(ctFit(dat, .m("PARS[1,1]"), backend = "julia", fit = FALSE,
-    intoverpop = "augmented"))
+    intoverpop = "augmented", nlcontrol = list(measurementnodes = 1)))
   ptab <- specA$parameter_table
   npar <- max(ptab$parnumber, na.rm = TRUE)
 

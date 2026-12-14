@@ -40,9 +40,9 @@
 #' @param ... For \code{ctModelFormula}, the formulas, followed by any named
 #'   arguments for \code{\link{ctModel}}. For \code{ctModelLavaan} and
 #'   \code{ctModelMplus}, named arguments for \code{\link{ctModel}}. Useful
-#'   ones are \code{ncategories}, \code{censormin}, \code{censormax},
-#'   \code{TIpredNames}, \code{tipredDefault}, \code{PARS} and
-#'   \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
+#'   ones are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
+#'   \code{censormax}, \code{TIpredNames}, \code{tipredDefault},
+#'   \code{PARS} and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
 #'   \code{TDpredNames} set the order of the variables. The model matrices
 #'   themselves are written by the syntax.
 #' @param type 'ct' for a continuous time model, 'dt' for discrete time.
@@ -88,9 +88,11 @@
 #' on the rate of change of another, and with \code{type = 'dt'} the effect on
 #' its value at the next occasion. A time dependent predictor acts as an
 #' impulse, shifting the process at each occasion by the effect times the
-#' value of the predictor. A covariance that is not written, or is fixed to
-#' zero, is zero in the fitted model. Processes and indicators need different
-#' names. \code{\link{ctModel}} lets a process take the name of its indicator,
+#' value of the predictor. A residual covariance of two indicators that is not
+#' written is zero. Process noise and initial covariances are free unless
+#' fixed. Any covariance fixed to zero is zero in the fitted model. Processes
+#' and indicators need different names. \code{\link{ctModel}} lets a process
+#' take the name of its indicator,
 #' but here a statement such as \code{y1 ~ 1} would then not say which of the
 #' two it is about.
 #'
@@ -273,8 +275,12 @@ ctModelSyntax <- function(model, style = c('lavaan', 'mplus', 'formula')) {
   }
   w <- .ctSynDescribe(model)
   code <- .ctSynWrite(w, style)
-  build <- function(code) tryCatch(suppressMessages(eval(parse(text = code),
-    envir = new.env(parent = environment(ctModelSyntax)))),
+  # The model's warning that its predictors have no effects was given when
+  # the user built it, so the rebuild leaves it out.
+  build <- function(code) tryCatch(withCallingHandlers(
+    suppressMessages(eval(parse(text = code),
+      envir = new.env(parent = environment(ctModelSyntax)))),
+    ctTipredNoEffects = function(w) invokeRestart('muffleWarning')),
     error = function(e) e)
   # A transform is written only where it is not the cell's default, and the
   # defaults are whatever the model built from the code has.
@@ -1692,8 +1698,27 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
     }
     paste(out, collapse = ';')
   }, '')
-  # Matrices the syntax has no statements for go back as arguments.
-  asargs <- c('PARS', 'ASYMPTOTES', 'RESPONSE', 'WIENER')
+  # Matrices the syntax has no statements for go back as arguments, each cell
+  # with the predictors that act on it: the readers give such a cell none
+  # unless the cell says so. A threshold statement gives only the category
+  # count, from which ctModel() builds the default thresholds, so THRESHOLDS
+  # goes back only where its cells or their predictors differ from those.
+  argtip <- function(r) {
+    if (!length(tinames)) return('')
+    spec <- vapply(tinames, function(ti)
+      as.character(pars[[paste0(ti, '_effect')]][r]), '')
+    active <- .ctTipredEffectActive(spec)
+    # A fixed effect or a smooth's columns have no form in a cell's field;
+    # left out, the check of the written code names the difference.
+    if (!any(active) || any(active & spec != 'TRUE') ||
+        any(active & tinames %in% smoothcols)) return('')
+    paste0('||||', paste(tinames[active], collapse = ','))
+  }
+  thresholdrows <- which(pars$matrix %in% 'THRESHOLDS' & is.na(pars$value) &
+    !is.na(pars$param))
+  thresholdtips <- any(vapply(thresholdrows, function(r) nzchar(argtip(r)), NA))
+  asargs <- c('PARS', 'ASYMPTOTES', 'RESPONSE', 'WIENER',
+    if (!.ctThresholdsAtDefault(model) || thresholdtips) 'THRESHOLDS')
   extra <- setdiff(unique(pars$matrix), c(unique(cells$matrix), asargs,
     'THRESHOLDS', 'TDPREDEFFECT'))
   if (length(extra)) warning(paste(extra, collapse = ', '), ' is not written ',
@@ -1706,7 +1731,8 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
     text <- vapply(rows, function(r) {
       if (!is.na(pars$value[r]) && is.na(pars$param[r])) return(
         .ctSynNumber(pars$value[r]))
-      if (m != 'PARS' || !holdsall[r]) return(pars$param[r])
+      if (m != 'PARS' || !holdsall[r]) return(paste0(pars$param[r],
+        if (holdsall[r]) argtip(r) else ''))
       lev <- pars[r, levelcols, drop = TRUE] %in% TRUE
       ctPar(pars$param[r], transform = pars$transform[r],
         indvarying = if (all(lev)) TRUE else if (!any(lev)) FALSE else ids[lev],

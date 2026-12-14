@@ -13,8 +13,9 @@ test_that("the example data are there under their old name", {
 })
 
 .guard_model <- function() {
-  suppressMessages(ctModel(type = "ct", manifestNames = c("Y1", "Y2"),
-    latentNames = c("eta1", "eta2"), LAMBDA = diag(2), TIpredNames = "TI1"))
+  without_tipred_warning(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2), TIpredNames = "TI1")))
 }
 
 test_that("missing columns are listed together, with their roles", {
@@ -44,9 +45,9 @@ test_that("sameInitialTimes adds an empty first row where a subject has none", {
   dat <- as.data.frame(ctsemtestdat)
   dat$TD1[is.na(dat$TD1)] <- 0
   dat <- dat[!(dat$id %in% c(2, 5) & dat$time == 0), ]
-  m <- suppressMessages(ctModel(type = "ct", manifestNames = c("Y1", "Y2"),
-    latentNames = c("eta1", "eta2"), LAMBDA = diag(2), TDpredNames = "TD1",
-    TIpredNames = "TI2"))
+  m <- without_tipred_warning(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2), TDpredNames = "TD1", TIpredNames = "TI2")))
   added <- ctsem:::.ctSameInitialTimes(dat, m)
   expect_equal(nrow(added), nrow(dat) + 2)
   first <- added[added$id %in% c(2, 5) & added$time == 0, ]

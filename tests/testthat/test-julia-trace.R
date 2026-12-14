@@ -63,10 +63,17 @@ test_that("the callback fires while the fit runs, rate limited, without verbose"
   skip_without_julia()
   seen <- new.env()
   seen$iterations <- integer()
+  registry <- get("pkgLocal", asNamespace("JuliaConnectoR"))$callbacks
+  before <- ls(registry, all.names = TRUE)
   fit <- .trace_fit(callback = function(iteration, total, objective, gradnorm) {
     seen$iterations <- c(seen$iterations, as.integer(iteration))
     NULL
   })
+  # JuliaConnectoR keeps every R function handed to Julia until Julia reports
+  # it finalised, which it never does; the bridge drops each when its call
+  # returns. The optimiser's callback keeps the frame that holds the objective,
+  # so one left registered keeps the objective's workspaces for the session.
+  expect_identical(setdiff(ls(registry, all.names = TRUE), before), character())
   # Not tied to `verbose`: a front end that draws rather than prints passes a
   # callback and leaves verbose at zero, which reported nothing at all when the
   # callback shared the printed line's enable flag.

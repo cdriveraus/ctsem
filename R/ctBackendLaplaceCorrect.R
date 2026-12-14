@@ -112,9 +112,8 @@
 #            rounds with no Hessian, where the placed climb certified all seven
 #            (review/PLACED-rules-race-2026-10-30.md). At 5 nodes neither
 #            point was resolved better than the other on a 9-node reference.
-#   draws    a unit on importance draws keeps them for the whole run, placed
-#            again only where their effective size has collapsed, the run's
-#            L-BFGS memory then dropped (`ctsem_laplace_placed_optimize`).
+#   placed   every flagged unit's rule is placed at every evaluation
+#            (`ctsem_laplace_placed`), whatever its block tree.
 #   no worse the estimate is only reported if the objective there is not
 #            below its value at the Laplace optimum by more than `value_tol`;
 #            otherwise the fit keeps the Laplace optimum (status `no_gain`),
@@ -153,13 +152,12 @@
 # `rtol` (1e-8) is the identifiability report's: a direction the Laplace
 # curvature does not identify is held where the fit left it, in the shift
 # check's step. `draws_se` (0.05 nats) is the error every flagged unit's
-# rule is refined to. A unit no rule reaches it on is scored by frozen draws
-# instead, per block of its tree when it nests, `draws` (256) the first batch,
-# doubling to that standard error or `draws_max` (16384) draws, the blocks
-# beneath another each to its share of that, explained in
-# laplace_continuation.jl. `draws_df` (4) is the degrees of freedom of the proposal's components, a
-# Student t whose tails cover what a Gaussian's at the mode missed (0.6 to 1.0
-# nats over gA1's 40 units with the replicates' spread saying 0.1), `Inf` for
+# rule is refined to. A unit no rule reaches it on is searched for a maximum
+# the inner solve missed and refined again where one is found; one still
+# unsettled keeps its finest rule. `draws_df` (4) is the degrees of freedom
+# of the shift check's proposal components (`check` below), a Student t
+# whose tails cover what a Gaussian's at the mode missed (0.6 to 1.0 nats
+# over gA1's 40 units with the replicates' spread saying 0.1), `Inf` for
 # Gaussian; only a unit's top block takes it.
 # `check` (TRUE) runs the shift check first (`.ctLaplaceShiftCheck()`): every
 # unit, whatever its width, on `check_draws` (128) frozen draws at each of
@@ -181,7 +179,7 @@
   maxiter = 1000L, material = 0.1, slope_bar = 0.5, guard = 50,
   guard_per_subject = 0.5,
   rtol = 1e-8, value_tol = 1e-3,
-  draws = 256L, draws_se = 0.05, draws_max = 16384L, draws_df = 4,
+  draws_se = 0.05, draws_df = 4,
   check = TRUE, check_draws = 128L, check_seeds = 4L, stay = FALSE)
 
 # The refined fit's settings with what a user's control list sets, from
@@ -237,19 +235,16 @@
 }
 
 # The engine arguments of a continuation built under `control`: the screen's
-# node count and tolerance, the frozen importance rule's for units no rule
-# converges on (`draws`, `draws_se`, `draws_max`; laplace_continuation.jl's
-# module docstring), the units the caller names to flag whatever their gap
-# (`force`), and whether every unit is scored (`screen`). The modes a jump saw
-# reach the engine as the objective's known modes, from the fit's
-# specification. Optional entries are left out rather than sent empty, which
-# would hang the bridge.
+# node count and tolerance, the error each flagged unit's rule is refined to
+# (`draws_se`; laplace_continuation.jl's module docstring), the units the
+# caller names to flag whatever their gap (`force`), and whether every unit
+# is scored (`screen`). The modes a jump saw reach the engine as the
+# objective's known modes, from the fit's specification. Optional entries are
+# left out rather than sent empty, which would hang the bridge.
 .ctLaplaceContinuationArgs <- function(control, force = NULL, screen = TRUE) {
   args <- list(nodes = as.integer(control$nodes),
     tolerance = as.numeric(control$tolerance),
-    draws = as.integer(.ctJuliaOr(control$draws, 0L)),
     draws_se = as.numeric(.ctJuliaOr(control$draws_se, 0.05)),
-    draws_max = as.integer(.ctJuliaOr(control$draws_max, 16384L)),
     draws_df = as.numeric(.ctJuliaOr(control$draws_df, 4)),
     screen = isTRUE(screen))
   force <- suppressWarnings(as.integer(force))
@@ -581,10 +576,23 @@
 
 # What a fit the check flagged and nothing corrected says, in its message and
 # in print(): how far correcting would move the estimates, the parameter it
-# moves most, and the two calls -- the refined fit for corrected estimates to
-# build a model on, sampling the joint posterior, which has no Laplace error,
-# for intervals to report. The log likelihood's own error is left to print(),
-# whose log likelihood line gives both values.
+# moves most, and the two calls -- a variational fit from the estimate for
+# estimates to build a model on, sampling the joint posterior, which has no
+# Laplace error, for intervals to report. The log likelihood's own error is
+# left to print(), whose log likelihood line gives both values.
+#
+# The variational fit, not the refined fit, is named first (Charles,
+# 2026-12-09). Where the check flags a Laplace fit, the variational fit alone
+# ended within a few hundredths of a nat of the best point found, at a third
+# to a tenth of the time of a Laplace fit and its refinement (gD3, anomS1,
+# gB8, gA14; on the map-regions analogue 0.2 se from the refined fit in 361 s
+# against 3,547), and the refinement from the variational estimate was the
+# faster of the two starts on anomS1 (268 s against 1,854; but 3,438 against
+# 1,305 on gD3), the two ending 0.02-0.3 se apart
+# (review/DESIGN-unit-bound-2026-11-26.md, "Against the refined fit";
+# review/VARIATIONAL-refinement-from-each-route-2026-11-27.md). At width
+# (wideb, gN1) the bound stops 0.1-0.4 nats short, and its own check says so
+# and names the refined fit (`.ctVariationalShiftMessage()`).
 #
 # Some Laplace error is the usual case with random effects on dynamics or
 # noise, so below a standard error it is said as a message (Charles,
@@ -604,23 +612,28 @@
 # posterior mean was 1.9 posterior sds away and Laplace's interval held 1 per
 # cent of the mass (review/REVIEW-fit-uncertainty-2026-10-29.md, section 6).
 #
-# Past a standard error the message says to sample the refined fit, and a
-# joint sample of a fit flagged so refines it first (`.ctSampleRefined()`,
-# which says why).
+# A joint sample of a fit flagged a standard error or more starts from a
+# variational fit made first (`.ctSampleStart()`, which says why), so the
+# sample call is the same either way.
 .ctLaplaceShiftMessage <- function(shift, worst) {
-  refine <- "ctFitUncertainty(fit, intoverpop = 'quadrature')"
+  variational <- .ctLaplaceVariationalCall
   sample <- "ctFitUncertainty(fit, 'sample', intoverpop = 'none')"
   if (shift < 1) return(paste0("Correcting for Laplace approximation error would ",
     "move some estimates by about ", format(shift, digits = 2), " standard errors ",
-    "(most: ", worst, "). ", refine, " gives corrected estimates, and ", sample,
-    " intervals to report."))
+    "(most: ", worst, "). ", variational, " gives more accurate estimates, and ",
+    sample, " intervals to report."))
   paste0("Correcting for Laplace approximation error would move some estimates ",
     "by a standard error or more (most: ", worst, "), so they and their ",
     "intervals are approximate. This error comes from random effects on the ",
     "dynamics, noise or categorical items, and is larger with few observations ",
-    "per unit. Fewer such random effects reduce it. ", refine, " gives corrected ",
-    "estimates, and ", sample, " on the corrected fit gives intervals to report.")
+    "per unit. Fewer such random effects reduce it. ", variational, " gives more ",
+    "accurate estimates, and ", sample, " intervals to report.")
 }
+
+# The call that fits a Laplace fit again by the variational route, from its
+# estimate and curvature (`ctFitUpdate()` hands a julia fit to `ctFit()` as
+# `inits`).
+.ctLaplaceVariationalCall <- "ctFitUpdate(fit, refit = TRUE, intoverpop = 'variational')"
 
 # The log posterior the quadrature correction would report at `values`, from
 # its own screen (`ctsem_laplace_continuation`): quadrature for every unit,
@@ -665,7 +678,7 @@
 # adds units to those the refined fit integrates whatever the screen says: a
 # correction asked for after such a fit forces the units its check named.
 # `quiet` keeps the check's advice (a flag, a jump) in the record alone, for a
-# caller that acts on it itself (`.ctSampleRefined()`); a check that could not
+# caller that acts on it itself (`.ctSampleStart()`); a check that could not
 # be made is still said.
 .ctLaplaceContinue <- function(fit, cores = 1L, verbose = 0L,
   control = .ctLaplaceContinueDefaults, method = NULL, uncertaintycontrol = NULL,

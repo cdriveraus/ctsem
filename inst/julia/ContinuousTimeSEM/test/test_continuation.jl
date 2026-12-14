@@ -668,12 +668,13 @@ _fresh_nested_nonlinear() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIV
     @test drawn.error_nodes == 0
 end
 
-@testset "a rule that has not converged is refined, and takes draws only where no family converges" begin
+@testset "a rule that has not converged is refined, never drawn" begin
     # On the nonlinear fixture, at a point where some unit's 5-node rule
     # differs from its 3-node rule by more than the draws' target: with the
     # target out of reach the errors are those differences; at the target
-    # every flagged unit either reads within it, carries a finer rule, or is
-    # on draws, and the hybrid's error is no larger. See
+    # every flagged unit either reads within it or carries a finer rule, and
+    # the hybrid's error is no larger. A unit no rule settles keeps its
+    # finest rule, which the placed objective places at every evaluation. See
     # `_continuation_refine!`. The fixture's drift reads the state, and the
     # point was chosen on the single prediction step
     # (`ctsem_set_midpoint!(false)`).
@@ -686,11 +687,10 @@ end
     c = ctsem_laplace_continuation_info(coarse)
     worst = maximum(c.centre_error[U] for U in c.flagged if isfinite(c.centre_error[U]))
     @test worst > 0
-    # A target the worst unit's cheap check exceeds: that unit is refined or
-    # drawn, the rest keep their rule and their cheap measure.
+    # A target the worst unit's cheap check exceeds: that unit is refined,
+    # the rest keep their rule and their cheap measure.
     target = 0.5 * worst
-    fine = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws=256,
-        draws_se=target)
+    fine = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws_se=target)
     f = ctsem_laplace_continuation_info(fine)
     @test f.nflagged == c.nflagged
     refined = 0
@@ -701,12 +701,10 @@ end
             @test nodes == 5 && !fine.importance[U]
         else
             refined += 1
-            if fine.importance[U]
-                @test f.centre_error[U] == f.centre_se[U]
-            else
-                @test f.centre_error[U] <= target || nodes > 5
-                @test nodes <= C._CONTINUATION_NODES_MAX
-            end
+            @test !fine.importance[U]
+            @test f.centre_error[U] <= target || nodes > 5
+            @test nodes <= C._CONTINUATION_NODES_MAX ||
+                fine.unit_rules[U].family === :lattice
         end
     end
     @test refined >= 1
@@ -719,11 +717,10 @@ end
     # nodes a unit whose product rules converge -- the last node-step
     # difference below the one before -- keeps its finest product rule with
     # the geometric tail as its error, never less than that difference, or
-    # the lattice's finest where that one's error is smaller; it takes draws
-    # only where they do not converge. With draws off it keeps the rule with
-    # the smallest error either way. (The one-effect fixture above reads its
-    # 7-node rule within 1e-12 of its 5-node rule, so nothing there
-    # escalates.) See `_continuation_refine!`.
+    # the lattice's finest where that one's error is smaller; where they do
+    # not converge, the finest rule with the smaller error. (The one-effect
+    # fixture above reads its 7-node rule within 1e-12 of its 5-node rule, so
+    # nothing there escalates.) See `_continuation_refine!`.
     laplace, values = _fresh_2d3()
     theta = collect(Float64, values)
     tiny = 1e-12
@@ -752,40 +749,25 @@ end
         h = rule(U, C.CTSEMRuleChoice(:lattice, 5, C._LATTICE_MAX ÷ 2))
         return (se=max(f.se, abs(f.value - h.value)),)
     end
-    drawn = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws=256,
-        draws_se=tiny)
-    d = ctsem_laplace_continuation_info(drawn)
+    exact = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws_se=tiny)
+    d = ctsem_laplace_continuation_info(exact)
+    @test !any(exact.importance)
     checked = 0
-    for U in drawn.flagged
+    for U in exact.flagged
         t = tail(U)
         t.d9 <= tiny && continue
         checked += 1
-        @test drawn.importance[U] == !t.converging
-        if drawn.importance[U]
-            @test d.centre_error[U] == d.centre_se[U]
+        f = finest(U, exact)
+        if f.se < t.error
+            @test exact.unit_rules[U] == C.CTSEMRuleChoice(:lattice, 5, C._LATTICE_MAX)
+            @test isapprox(d.centre_error[U], f.se; rtol=1e-8)
         else
-            f = finest(U, drawn)
-            if f.se < t.error
-                @test drawn.unit_rules[U] == C.CTSEMRuleChoice(:lattice, 5, C._LATTICE_MAX)
-                @test isapprox(d.centre_error[U], f.se; rtol=1e-8)
-            else
-                @test isapprox(d.quadrature_units[U], t.q9; rtol=1e-10)
-                @test isapprox(d.centre_error[U], t.error; rtol=1e-8)
-                @test d.centre_error[U] >= t.d9
-            end
+            @test isapprox(d.quadrature_units[U], t.q9; rtol=1e-10)
+            @test isapprox(d.centre_error[U], t.error; rtol=1e-8)
+            @test d.centre_error[U] >= t.d9
         end
     end
     @test checked >= 1
-    nodrawn = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws=0,
-        draws_se=tiny)
-    n = ctsem_laplace_continuation_info(nodrawn)
-    @test !any(nodrawn.importance)
-    for U in nodrawn.flagged
-        t = tail(U)
-        t.d9 <= tiny && continue
-        f = finest(U, nodrawn)
-        @test isapprox(n.centre_error[U], min(t.error, f.se); rtol=1e-8)
-    end
 end
 
 @testset "a nested unit under draws_all gets frozen draws per block" begin

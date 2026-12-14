@@ -19,8 +19,10 @@ slower and usually unnecessary. Stan fits only.}
 
 \item{refit}{if TRUE, refits the model using the old estimates as a starting
 point. Only applicable for optimized fits, not sampling. If FALSE, the fit
-is returned with its data and model specification replaced, and its
-estimates and everything computed from them unchanged.}
+is returned with its data and model specification replaced. Its estimates,
+uncertainty, log likelihood and diagnostics are left as they were, computed
+from the original data. Functions that filter the data, such as
+\code{\link{ctPredict}}, use the new data.}
 
 \item{...}{extra arguments to pass to ctFit}
 }

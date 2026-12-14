@@ -34,8 +34,10 @@ while the engine compiles.
   `ctFit()` warns when that method meets nonlinear dynamics.
 - Each fit checks the approximation and says if it affects the estimates, with
   a warning when they would move by a standard error or more.
-  `intoverpop = 'quadrature'` then refines the fit, and
-  `ctFitUncertainty(fit, 'sample')` samples the full posterior instead.
+  `ctFitUpdate(fit, refit = TRUE, intoverpop = 'variational')` then fits a
+  more accurate approximation, `intoverpop = 'quadrature'` refines the fit
+  further, and `ctFitUncertainty(fit, 'sample')` samples the full posterior
+  instead.
 - `intoverpop = 'variational'` (experimental) integrates the random effects
   with an approximation to each subject's posterior that is fitted during the
   optimisation. Like a Laplace fit, it is checked afterwards, and
@@ -59,22 +61,48 @@ choice with its response time, in any mix, set for each variable with
 |---|---|---|
 | 0 | continuous | |
 | 1 | binary | optional `ASYMPTOTES` for guessing and ceiling |
-| 2 | ordinal | `ncategories` |
+| 2 | ordinal | `ncategories`, optional `THRESHOLDS` to fix thresholds or share them across variables |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax` |
-| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time and bias |
+| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
+
+`TDrandom` adds values that are drawn at each occasion and not observed. A
+value is binary, with an estimated proportion, or standard normal. A cell of
+the measurement model can read a value by its name, so
+`MANIFESTVAR = 'sd + extra * outlier'` with `TDrandom = list(name = 'outlier')`
+gives a proportion of occasions a larger measurement error. A value can act on
+the processes as a time dependent predictor does, so
+`TDrandom = list(name = 'shock', TDPREDEFFECT = c(eta1 = 'jump'))` makes the
+process jump at a proportion of occasions. A binary value can
+also name variables of types 1 to 5 and what they are when it is 1: a uniform
+density, for careless or contaminant responses, a single value, such as the
+structural zeros of a zero inflated count, or the variable itself with a
+shifted intercept or replaced cells. For example
+`TDrandom = list(name = 'zero', manifest = 'y', density = 'point', at = 0)`,
+or one draw for several items,
+`TDrandom = list(name = 'careless', manifest = c('i1', 'i2', 'i3'), density = 'uniform')`.
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
 observations, added until more steps no longer change the estimates.
-`nlcontrol = list(nsubsteps = 1)` takes one step per interval. See
+`nlcontrol = list(maxtimestep = Inf)` takes one step per interval, and a
+number sets the longest step, as in version 3. A measurement variance,
+threshold, asymptote or `WIENER` cell that depends on the state is averaged
+over the state's uncertainty at each observation, with quadrature nodes added
+until more no longer change the estimates.
+`nlcontrol = list(measurementnodes = 1)` evaluates it at the predicted state,
+as in version 3. See
 the vignettes on
 [measurement models](https://cdriveraus.github.io/ctsem/articles/measurement-models.html),
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
 and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html).
 
 `ctModelDDM()` builds a drift diffusion model of choices and response times
-with the drift as a latent process, constant or changing over the session.
+with the drift as a latent process, constant or changing over the session,
+and optionally variable nondecision times and starting points and contaminant
+trials.
+`ctResiduals()` and `ctFitAdequacy()` give each trial two residuals, one for
+the choice and one for the response time given the choice.
 
 ## Covariates and weights
 
@@ -104,7 +132,8 @@ with the drift as a latent process, constant or changing over the session.
   `ctFit(optimize = FALSE)` fits again from that point and
   `ctFitUncertainty(fit, 'sample')` gives a warning.
 - If the approximation for the random effects would move an estimate by a
-  standard error or more, sampling refines the fit first and starts there.
+  standard error or more, sampling first fits the model again with
+  `intoverpop = 'variational'` and starts there.
 - The sampler shortens its steps itself where they would lose accuracy,
   splitting a step into shorter ones inside a trajectory where needed (the
   WALNUTS algorithm), so divergent transitions are rare. `summary()` gives
@@ -126,6 +155,7 @@ with the drift as a latent process, constant or changing over the session.
 | `ctIdentify(data, model)` | see which parameters the data can inform, before fitting |
 | `ctScoreTest(fit)` | test whether the model is missing random effects, covariate effects or nonlinearity, without refitting ([vignette](https://cdriveraus.github.io/ctsem/articles/score-tests.html)) |
 | `ctFitAdequacy(fit)` | test the model's one-step-ahead predictions |
+| `ctPostPredPlots(fit, by = ~ condition)` | compare data generated from the fit with the observed data, in each group of rows. For a drift diffusion model, `panels = 'QuantileProbability'` gives the quantile probability plot by condition |
 | `ctModelImprove(fit)` | search for a better model step by step, guided by score tests |
 | `ctModelImprove(fit, reduceOnly = TRUE)` | simplify the parts of a model the data do not identify: parameters the data do not determine, or a random effects covariance of too high a rank |
 | `ctLOO(fit, method = 'psis')` | cross validation without refitting |
@@ -139,7 +169,8 @@ process, a cycle, or a process specific to one indicator.
 
 ## Plots
 
-`ctNetwork()` and `ctNetworkPlot()` draw temporal and contemporaneous networks,
+`ctNetwork()` computes temporal and contemporaneous networks, with a 95%
+interval for each edge, and `ctNetworkPlot()` draws them,
 `ctPhasePortrait()` a phase portrait, and `ctStateDependencePlot()` how a
 nonlinear model's parameters change with the state. `ctVarianceDecomposition()`
 splits variance into between subject, process and measurement parts and gives
@@ -174,6 +205,8 @@ values, and of persons with chosen values of a time independent predictor, as
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
+  `ctCoverageCheck()` runs it on the design of your own data, at the values
+  fitted to it.
 
 ## Changed defaults
 
@@ -185,7 +218,9 @@ values, and of persons with chosen values of a time independent predictor, as
 | `cores` in `ctFitUncertainty()`, `ctFitCheckCov()`, `ctKalmanArray()` | 1 | `getOption('mc.cores', 2)` | `cores = 1` |
 | `cores` when sampling | one per chain | `getOption('mc.cores', 2)` | `cores = 'maxneeded'` |
 | priors when sampling | none | normal(0,1) on every raw parameter | `priors = FALSE` |
-| integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(nsubsteps = 1)` |
+| time independent predictor effects | on every free parameter | on the parameters whose cells name them | `tipredDefault = TRUE` |
+| integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
+| measurement variance or thresholds that depend on the state | evaluated at the predicted state | averaged over the state | `nlcontrol = list(measurementnodes = 1)` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |

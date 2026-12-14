@@ -458,11 +458,8 @@
   }
   if (isTRUE(saturated) && isTRUE(gap$nflat > 0L)) {
     return(list(status = "saturated", certified = FALSE,
-      reason = paste0("a parameter transform has saturated, where the ",
-        "gradient underflows to zero and the curvature with it, so no ",
-        "tolerance here means anything for that coordinate. Nothing here says ",
-        "the estimate is not a maximum -- see fit$identifiability for which ",
-        "coordinate the data does not determine")))
+      reason = paste0("a parameter transform has saturated, so the data say ",
+        "nothing about that parameter there. fit$identifiability names it")))
   }
   if (!is.finite(gap$gap)) {
     return(list(status = "unknown", certified = FALSE,
@@ -1221,9 +1218,11 @@
 # review/bench/2026-11-17-se-vs-distance.md. The optimiser aims to be within
 # a tenth of it before a Hessian is formed (`_CTSEM_REACH_MARGIN`).
 # The engine's finish keeps the Hessian it took at the hand-over when its steps
-# moved the estimate less than this, and everything that reuses a stored
-# Hessian asks the same question (`.ctBackendStoredHessian()`), so one number
-# serves both sides and the engine is passed this one.
+# moved the estimate less than this and the curvature at the estimate along
+# that Hessian's softest direction is within a factor 1 + this of its own
+# (`_ctsem_kept_curvature`). Everything in R that reuses a stored Hessian asks
+# the distance (`.ctBackendStoredHessian()`), so one number serves both sides
+# and the engine is passed this one.
 #' @keywords internal
 .ctBackendHessianReuse <- function(optimcontrol = list(), default = 0.3) {
   value <- if (is.null(optimcontrol)) NULL else optimcontrol$hessianreuse
@@ -1261,6 +1260,17 @@
 # `$estimate$raw` is what stops a sampled fit's Hessian, taken at the Laplace
 # estimate, being reused at its posterior mean -- a different point, and
 # usually farther away than that.
+#
+# Not a Hessian curved downward by more than a flat direction is, at another
+# point (`.ctBackendSaddleCurvature()`): the engine's finish does not keep one
+# (`_ctsem_hessian_kept`), since its standard errors leave out a direction the
+# other point can have curvature along.
+#
+# The engine's finish also checks, before keeping a Hessian taken elsewhere,
+# that the curvature at its final point along the Hessian's softest direction
+# is the Hessian's own (`_ctsem_kept_curvature`), which needs the objective.
+# At a fit's own estimate that check has been made; at another point, such as
+# a sampled fit's posterior median, this asks the distance and the saddle only.
 #' @keywords internal
 .ctBackendStoredHessian <- function(fit, est) {
   stored <- fit$uncertainty$hessian
@@ -1274,7 +1284,19 @@
   if (isTRUE(all.equal(as.numeric(at), est, tolerance = 0))) return(stored)
   moved <- .ctBackendHessianDistance(stored, at, est)
   reuse <- .ctBackendHessianReuse(.ctBackendFitOptimcontrol(fit))
-  if (isTRUE(moved <= reuse * (1 + 1e-8))) stored else NULL
+  if (isTRUE(moved <= reuse * (1 + 1e-8)) && !.ctBackendSaddleCurvature(stored))
+    stored else NULL
+}
+
+# Whether a Hessian curves downward along some direction by more than
+# `rtol` of its largest curvature: past the curvature a flat direction has
+# (the flat screen's candidates, `.ctOptimFlatDirectionScreen()`, and the
+# engine's `_CTSEM_FLAT_CANDIDATE_RTOL`; change them together), so the matrix
+# is a saddle's. Such a matrix describes its own point only.
+#' @keywords internal
+.ctBackendSaddleCurvature <- function(hessian, rtol = 1e-7) {
+  split <- .ctBackendInformationSplit(hessian, negative = rtol)
+  !is.null(split) && any(split$negative)
 }
 
 # The curvature's numbers from an optimiser result: the Hessian the engine's
@@ -1593,10 +1615,16 @@
       coords <- as.integer(attr(from, "coordinates"))
       name <- paste(.ctJuliaSaturatedNames(list(p = coords), spec, npar, "p"),
         collapse = ", ")
-      if (ok) message(name, " ran off to where the data say little about it. ",
-        "Refitting from the other end of its range raised the log likelihood from ",
-        format(round(value, 2), nsmall = 2), " to ",
-        format(round(as.numeric(resumed$maximum_loglik)[1L], 2), nsmall = 2), ".")
+      # Said without values: a stage's objective need not be the fit's (a
+      # rough level's nodes or mesh), and its values matched no value the fit
+      # reports. Not said where the escape came back to the same maximum. Of
+      # a class `ctFitFlatRetry()` leaves out, since it reports the whole
+      # refit's gain.
+      if (ok && as.numeric(resumed$maximum_loglik)[1L] - value >= .ctFlatRetryGain)
+        message(structure(class = c("ctsemRunoffMessage", "message", "condition"),
+          list(message = paste0(name, " ran off to where the data say little ",
+            "about it. Fitting again from the other end of its range found a ",
+            "higher maximum.\n"), call = NULL)))
     }
     if (!inherits(resumed, "try-error")) totals <- totals + .ctJuliaRunCounts(resumed)
     history[[length(history) + 1L]] <- list(attempt = attempt,

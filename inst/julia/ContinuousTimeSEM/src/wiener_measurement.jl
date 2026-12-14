@@ -40,8 +40,32 @@ and the update is the exact Kalman update.
 
 `(sv, a, tau, w)`: `sv` is MANIFESTVAR's diagonal entry, read as a standard
 deviation as a count's dispersion is, and `a`, `tau`, `w` are the row's WIENER
-cells. The moments read the last three (`_extras_read`), which keeps the
-partials within the five the sweeps' dual carries (`_TanCatDual`).
+cells. The moments read the last three (`_extras_read`).
+
+# Variability
+
+A row whose item has a range of its nondecision time or start
+(`EKFParameters.wienerhidden`) carries three more: `(st0, sz, k)`, WIENER's
+fourth and fifth cells and the rule's node count. The nondecision time is
+uniform over `tau +- st0/2` and the relative start uniform over `w +- sz/2`.
+Given the boundary, nondecision time and start a trial is the exact Gaussian
+observation of the drift above, so the row is a mixture of Gaussian
+observations: `k`-point Gauss-Legendre rules over the uniforms. Its moments
+are the mixture's, collapsed to a mean and a variance (`_wiener_mixture!`),
+with partials by hand, so the sweeps take the row's second order as for any
+other kind. The nondecision time's rule is laid in the log of the decision
+time it leaves (`_wiener_rule`), and a range that passes the response time
+ends at the edge (held smoothly above `_WIENER_T0`), where the density ends:
+otherwise the nodes past the response take the continuation's charge and the
+objective follows whichever node crossed it.
+
+Two things once in this kind are not. Contaminant trials, either response at
+a time uniform up to a longest one, are a uniform mixture component of the
+manifest (`ctModel(TDrandom = )`, component_mixture.jl), whose row
+calls this kind for the rest. Delayed decisions, a proportion of trials whose
+nondecision time was longer by a uniform delay, were removed (Charles,
+2026-12-12); a component with its own nondecision time is a delay of a fixed
+length.
 
 # The edge
 
@@ -81,62 +105,89 @@ const _WIENER_HALFLOG2PI = 0.5 * log(2 * pi)
 """`log(1 + e^x)` without overflow, at any number type the engine runs."""
 @inline _wiener_softplus(x) = x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
 
-"""A series sum held at `floor` where it is not positive: there the series is
-outside its range and the blend gives it no weight."""
-@inline _wiener_floorpos(S, floor::Float64) =
-    _primal(S) > floor ? (S, true) : (zero(S) + floor, false)
+"""
+The log of a series sum, and whether the sum was above `floor`. Below it the
+series is outside its range and the blend gives it no weight, and the log is
+the constant `log(floor)`: the log of a floored number has a second
+derivative `-1 / floor^2`, which overflows at 1e-300 and made a trace jet's
+second part 0 * Inf, NaN, wherever a decision time was under about 8 ms.
+"""
+@inline _wiener_logpos(S, floor::Float64) =
+    _primal(S) > floor ? (log(S), true) : (zero(S) + log(floor), false)
 
 """
     _wiener_logS_small(u, ws)
 
 `log S` from the small-time series, `S = sum_k (ws + 2k) exp(-(2k^2 + 2k ws) / u)`,
 `k = -K..K`, and its partials in `u` and `ws`. Every exponent is at most zero.
+
+The exponentials come from three. On either side of `k = 0` the exponent of
+term `k + 1` is that of term `k` less `(4|k| + 2 +- 2ws) / u`, so each term's
+exponential is the last one's times a ratio, and each ratio is the last one's
+times `exp(-4 / u)`. The terms fall with `|k|`, so a term that underflows
+leaves the rest of its side at zero, which they are to working precision.
 """
 @inline function _wiener_logS_small(u, ws)
-    S = zero(u * ws)
+    S = zero(u * ws) + ws
     Su = zero(S)
-    Sw = zero(S)
-    for k in -_WIENER_KSMALL:_WIENER_KSMALL
-        if k == 0
-            S += ws
-            Sw += one(S)
-            continue
+    Sw = one(S)
+    iu = inv(u)
+    C = exp(-4 * iu)
+    for side in (1, -1)
+        # Term `side`'s exponential, and the ratio from it to the next.
+        e = exp(-(2 + 2 * side * ws) * iu)
+        ratio = e * C
+        for m in 1:_WIENER_KSMALL
+            k = side * m
+            c = 2 * k * k + 2 * k * ws
+            term = (ws + 2 * k) * e
+            S += term
+            Su += term * c * iu * iu
+            Sw += e - term * (2 * k) * iu
+            e *= ratio
+            ratio *= C
         end
-        c = 2 * k * k + 2 * k * ws
-        e = exp(-c / u)
-        term = (ws + 2 * k) * e
-        S += term
-        Su += term * c / (u * u)
-        Sw += e - term * (2 * k) / u
     end
-    S, ok = _wiener_floorpos(S, 1e-12)
-    ok || return (log(S), zero(S), zero(S))
-    return (log(S), Su / S, Sw / S)
+    lS, ok = _wiener_logpos(S, 1e-12)
+    ok || return (lS, zero(lS), zero(lS))
+    return (lS, Su / S, Sw / S)
 end
 
 """
-    _wiener_logS_large(u, ws)
+    _wiener_logS_large(u, ws, lu)
 
 `log S` from the large-time series, `log g + log(2 pi u^3) / 2 + ws^2 / 2u` with
 `g = pi sum_k k exp(-k^2 pi^2 u / 2) sin(k pi ws)`, `k = 1..K`, and its partials
-in `u` and `ws`.
+in `u` and `ws`. `lu` is `log(u)`, which the blend reads too.
+
+The terms come from one exponential and one sine and cosine: with
+`q = exp(-pi^2 u / 2)`, term `k`'s exponential (`k^2 pi^2 u / 2` less the
+`pi^2 u / 2` taken out) is `q^(k^2 - 1)`, the last one's times `q^(2k - 1)`, and
+`sin(k pi ws)` and `cos(k pi ws)` are the last ones turned by `pi ws`. The turn
+adds no cancellation where `ws` is near 0 or 1 and the sines are small.
 """
-@inline function _wiener_logS_large(u, ws)
+@inline function _wiener_logS_large(u, ws, lu)
     L = zero(u * ws)
     Lu = zero(L)
     Lw = zero(L)
+    q = exp(-pi * pi / 2 * u)
+    q2 = q * q
+    e = one(L)
+    step = q2 * q
+    s1, c1 = sincos(pi * ws)
+    s = s1
+    c = c1
     for k in 1:_WIENER_KLARGE
         r = (k * k - 1) * pi * pi / 2
-        e = exp(-r * u)
-        s = sin(k * pi * ws)
-        c = cos(k * pi * ws)
         L += k * e * s
         Lu -= k * e * s * r
         Lw += k * e * c * k * pi
+        e *= step
+        step *= q2
+        s, c = s * c1 + c * s1, c * c1 - s * s1
     end
-    L, ok = _wiener_floorpos(L, 1e-300)
-    value = _WIENER_LARGE_C + 1.5 * log(u) + ws * ws / (2 * u) - pi * pi / 2 * u +
-        log(L)
+    lL, ok = _wiener_logpos(L, 1e-300)
+    value = _WIENER_LARGE_C + 1.5 * lu + ws * ws / (2 * u) - pi * pi / 2 * u + lL
     du = 1.5 / u - ws * ws / (2 * u * u) - pi * pi / 2
     dw = ws / u
     ok && (du += Lu / L; dw += Lw / L)
@@ -150,9 +201,10 @@ end
 `u` and `ws`.
 """
 @inline function _wiener_logS(u, ws)
+    lu = log(u)
     ls, lsu, lsw = _wiener_logS_small(u, ws)
-    ll, llu, llw = _wiener_logS_large(u, ws)
-    ω = _logistic(_WIENER_BLEND * log(u))
+    ll, llu, llw = _wiener_logS_large(u, ws, lu)
+    ω = _logistic(_WIENER_BLEND * lu)
     dω = _WIENER_BLEND * ω * (1 - ω) / u
     value = (1 - ω) * ls + ω * ll
     du = (1 - ω) * lsu + ω * llu + dω * (ll - ls)
@@ -174,11 +226,24 @@ boundary was reached is decided on its value.
     sgn = up ? 1 : -1
     gap = abs(y) - tau - _WIENER_T0
     kg = _WIENER_EDGE * gap
-    t = _WIENER_T0 + _wiener_softplus(kg) / _WIENER_EDGE
-    t_tau = -_logistic(kg)
-    d = _wiener_softplus(-kg) / _WIENER_EDGE
+    # softplus and the logistic at kg and -kg from one exponential, each as
+    # `_wiener_softplus` and `_logistic` take it on that side of zero.
+    if kg > 0
+        e = exp(-kg)
+        l = log1p(e)
+        spp, spn = kg + l, l
+        lgp, lgn = inv(1 + e), e / (1 + e)
+    else
+        e = exp(kg)
+        l = log1p(e)
+        spp, spn = l, l - kg
+        lgp, lgn = e / (1 + e), inv(1 + e)
+    end
+    t = _WIENER_T0 + spp / _WIENER_EDGE
+    t_tau = -lgp
+    d = spn / _WIENER_EDGE
     charge = _WIENER_SLOPE * d + _WIENER_QUAD * d * d
-    charge_tau = (_WIENER_SLOPE + 2 * _WIENER_QUAD * d) * _logistic(-kg)
+    charge_tau = (_WIENER_SLOPE + 2 * _WIENER_QUAD * d) * lgn
     ws = up ? 1 - w : w
     ws_w = up ? -1 : 1
     u = t / (a * a)
@@ -201,34 +266,301 @@ they are, for the reason `_censor_limits` gives."""
 @inline _wiener_extras(extras) = (extras[1], extras[2], extras[3], extras[4])
 
 """
+Whether a Wiener row's extras carry variability that is not zero:
+`(st0, sz, k)` after `(sv, a, tau, w)` (the module's header). Decided on the
+values, so a row whose
+cells are all zero is the plain kernel's to the last bit; a free cell's
+transform does not reach zero.
+"""
+@inline function _wiener_mixed(extras)
+    length(extras) >= _WIENER_HIDDEN_EXTRAS || return false
+    return _primal(extras[5]) > 0 || _primal(extras[6]) > 0
+end
+
+"""The extras a Wiener row with variability carries:
+`(sv, a, tau, w, st0, sz, k)`, WIENER's five cells between `sv` and the rule's
+node count."""
+const _WIENER_HIDDEN_EXTRAS = 7
+
+# Gauss-Legendre rules on (0, 1), by Golub-Welsch, built with the module: read
+# per row, so a table rather than a locked cache.
+const _WIENER_GL_MAX = 41
+function _gauss_legendre01_build(k::Int)
+    k == 1 && return ([0.5], [1.0])
+    beta = [i / sqrt(4i^2 - 1) for i in 1:(k - 1)]
+    e = eigen(SymTridiagonal(zeros(k), beta))
+    return ((e.values .+ 1) ./ 2, e.vectors[1, :] .^ 2)
+end
+const _GL01_RULES = [_gauss_legendre01_build(k) for k in 1:_WIENER_GL_MAX]
+
+"""`k`-point Gauss-Legendre nodes and weights on (0, 1), `k` held to
+`1:_WIENER_GL_MAX`."""
+@inline _gauss_legendre01(k::Integer) =
+    @inbounds _GL01_RULES[clamp(Int(k), 1, _WIENER_GL_MAX)]
+
+"""
+    _wiener_rule(tau, st0, sz, y, k)
+
+A row's rules over its nondecision time and start: `(ua, wa, ub, wb, logt, rt,
+lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0)`, the Gauss-Legendre nodes and
+weights on (0, 1) for each (one node where its width is zero), and the
+nondecision time's range in the log of the decision time it leaves: from `xl`,
+the log of the shortest (`rt - lo - st0`, held above `_WIENER_T0` where the
+range passes the response, as the density ends there), to `xl + D`, the log of
+the longest (`rt - lo`), with their partials in `tau` and `st0`. The density
+rises from nothing at short decision times steeply in the decision time and
+smoothly in its log: on the same nodes the rule in the nondecision time erred
+10 to 17 times as much. `logt` is false where the whole range is past the
+response (the nodes then lie over it, each taking the continuation's charge).
+
+The shortest is held above the edge smoothly, on the kernel's own scale
+(`_WIENER_EDGE`), where the kernel's charge leaves no density. Held by a
+switch, the rule's lower end stopped moving with `tau` as it reached the edge,
+and the rule's slope in `tau` jumped there by its own error: at 3 nodes from
+-2.9 to -18.5 a second, 0.05 at 5 and 0.001 at 9. A unit's inner mode then
+sat on the jump, where Newton cannot end (a person with three responses at
+0.416 s on the speed/accuracy data, at the fit's start).
+"""
+@inline function _wiener_rule(tau::T, st0, sz, y::Real, k::Int) where {T}
+    hst0 = _primal(st0) > 0
+    ua, wa = _gauss_legendre01(hst0 ? k : 1)
+    ub, wb = _gauss_legendre01(_primal(sz) > 0 ? k : 1)
+    rt = abs(Float64(y))
+    lo = tau - st0 / 2
+    top = rt - lo
+    bot = top - st0
+    kb = _WIENER_EDGE * (bot - _WIENER_T0)
+    low = _WIENER_T0 + _wiener_softplus(kb) / _WIENER_EDGE
+    low_bot = _logistic(kb)
+    logt = hst0 && _primal(top) > _primal(low)
+    xh = logt ? log(top) : zero(T)
+    xl = logt ? log(low) : zero(T)
+    xh_tau = logt ? -inv(top) : zero(T)
+    xh_st0 = logt ? inv(2 * top) : zero(T)
+    xl_tau = logt ? -low_bot / low : zero(T)
+    xl_st0 = logt ? -low_bot / (2 * low) : zero(T)
+    return (ua, wa, ub, wb, logt, rt, lo, xl, xh - xl, xl_tau, xl_st0, xh_tau, xh_st0)
+end
+
+"""
+Node `(i, j)` of a row's rules (`_wiener_rule`): `(taui, wj, ta, ts, wsz, lw,
+lw_tau, lw_st0)`, its nondecision time and start and their partials (`taui` in
+`tau` and `st0`, `wj` in `sz`; in `w`, one), and the nondecision node's log
+weight beyond its rule weight -- the change of variable and the uniform's
+density -- with its partials in `tau` and `st0`.
+"""
+@inline function _wiener_node(rule, tau::T, w, st0, sz, i::Int, j::Int) where {T}
+    ua, _, ub, _, logt, rt, lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0 = rule
+    u = @inbounds ua[i]
+    v = @inbounds ub[j]
+    wj = length(ub) > 1 ? w + sz * (v - 0.5) : zero(T) + w
+    wsz = length(ub) > 1 ? T(v - 0.5) : zero(T)
+    if !(length(ua) > 1 || _primal(st0) > 0)
+        return (zero(T) + tau, wj, one(T), zero(T), wsz, zero(T), zero(T), zero(T))
+    end
+    logt || return (lo + st0 * u, wj, one(T), T(u - 0.5), wsz, zero(T), zero(T),
+        zero(T))
+    # t0 = rt - e^x, x uniform in its rule over (xl, xl + D): the weight is
+    # D e^x / st0.
+    x = xl + D * u
+    et = exp(x)
+    x_tau = xl_tau + (xh_tau - xl_tau) * u
+    x_st0 = xl_st0 + (xh_st0 - xl_st0) * u
+    lw = log(D) + x - log(st0)
+    lw_tau = (xh_tau - xl_tau) / D + x_tau
+    lw_st0 = (xh_st0 - xl_st0) / D + x_st0 - inv(st0)
+    return (rt - et, wj, -et * x_tau, -et * x_st0, wsz, lw, lw_tau, lw_st0)
+end
+
+"""
+    _wiener_mixture!(J, ebar, s, y, extras)
+
+`(logZ, mean - ebar, variance, true)` for a Wiener row with variability of its
+nondecision time or start (the module's header) under `eta ~ N(ebar, s^2)`,
+`s^2` holding `sv^2`: the mixture of the rules' Gaussian observations,
+collapsed. With a `J`, zero on entry, its partials by hand in the columns
+`_wiener_partials!` lays out, the extras' `(sv, a, tau, w, st0, sz, k)` -- `sv`
+and `k` not read; with `nothing`, the moments alone. Each component is
+`_wiener_mix_component!`'s. A start outside (0, 1) has no density: the row is
+then not finite, an invalid point.
+"""
+function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
+    _, a, tau, w = _wiener_extras(extras)
+    st0, sz = extras[5], extras[6]
+    k = round(Int, Float64(_primal(extras[7])))
+    partials = J !== nothing
+    b = s * s
+    rule = _wiener_rule(tau, st0, sz, y, k)
+    ua, wa, ub, wb = rule
+    sums = (-Inf, zero(T), zero(T), zero(T))
+    @inbounds for i in eachindex(ua), j in eachindex(ub)
+        taui, wj, ta, ts, wsz, lw, lw_tau, lw_st0 = _wiener_node(rule, tau, w, st0, sz, i, j)
+        (0 < _primal(wj) < 1) || return (T(-Inf), zero(T), zero(T), true)
+        sums = _wiener_mix_component!(J, sums, y, a, b, ebar, taui, wj,
+            log(wa[i] * wb[j]) + lw, ta, ts, lw_tau, lw_st0, wsz)
+    end
+    ref, S0, M0, Q0 = sums
+    isfinite(ref) || return (T(-Inf), zero(T), zero(T), true)
+    logZ = ref + log(S0)
+    M = M0 / S0
+    E2 = Q0 / S0
+    if partials
+        @inbounds for c in axes(J, 2)
+            dL = J[1, c] / S0
+            dM = J[2, c] / S0 - M * dL
+            J[1, c] = dL
+            J[2, c] = dM
+            J[3, c] = J[3, c] / S0 - E2 * dL - 2 * M * dM
+        end
+    end
+    return (logZ, M, E2 - M * M, true)
+end
+
+"""
+One Gaussian component of `_wiener_mixture!`, at nondecision time `t0`, start
+`wj` and log weight `lwt` beyond its kernel, added to the running sums
+`(ref, sum e^A, sum e^A m, sum e^A (v + m^2))`, taken against the running
+maximum `ref` and rescaled as it rises; returns the sums. With a `J`, the
+component's partials go into `J`'s rows as the module's header describes,
+through `t0` and `lwt` in `tau` and `st0` (`t0_*`, `lw_*`), and through the
+start in `w` (one) and `sz` (`wsz`).
+"""
+function _wiener_mix_component!(J, sums, y::Real, a, b, ebar::T, t0, wj, lwt,
+    t0_tau, t0_st0, lw_tau, lw_st0, wsz) where {T}
+    ref, S0, M0, Q0 = sums
+    z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, t0, wj)
+    V = q + b
+    dev = z - ebar
+    ll = h - dev * dev / (2 * V) - log(V) / 2 - _WIENER_HALFLOG2PI
+    m = dev * b / V
+    v = b * q / V
+    A = lwt + ll
+    Ap = Float64(_primal(A))
+    if Ap > ref
+        f = isfinite(ref) ? exp(ref - Ap) : 0.0
+        S0 *= f
+        M0 *= f
+        Q0 *= f
+        J === nothing || (J .*= f)
+        ref = Ap
+    end
+    e = exp(A - ref)
+    vm = v + m * m
+    S0 += e
+    M0 += e * m
+    Q0 += e * vm
+    J === nothing && return (ref, S0, M0, Q0)
+    # The component's partials in `ebar`, `b`, `a`, its own nondecision time
+    # and start (`_wiener_partials!`), then through the node maps.
+    L = (dev * dev - V) / (2 * V * V)
+    r = b / V
+    mq = -dev * b / (V * V)
+    lt = h_tau - (dev / V) * z_tau + L * q_tau
+    mt = r * z_tau + mq * q_tau
+    vt = r * r * q_tau
+    lw = h_w - (dev / V) * z_w
+    mw = r * z_w
+    _wiener_mix_add!(J, 1, e, dev / V, -b / V, zero(T), m, vm)
+    _wiener_mix_add!(J, 2, e, L, dev * q / (V * V), (q / V)^2, m, vm)
+    _wiener_mix_add!(J, 4, e, h_a - (dev / V) * z_a, r * z_a, zero(T), m, vm)
+    _wiener_mix_add!(J, 5, e, lt * t0_tau + lw_tau, mt * t0_tau, vt * t0_tau, m, vm)
+    _wiener_mix_add!(J, 6, e, lw, mw, zero(T), m, vm)
+    _wiener_mix_add!(J, 7, e, lt * t0_st0 + lw_st0, mt * t0_st0, vt * t0_st0, m, vm)
+    _wiener_mix_add!(J, 8, e, lw * wsz, mw * wsz, zero(T), m, vm)
+    return (ref, S0, M0, Q0)
+end
+
+"""A component's partials in column `c` into `_wiener_mixture!`'s sums at
+weight `e`: `dA`, `dm` and `dv`, with its mean `m` and `vm = v + m^2`."""
+@inline function _wiener_mix_add!(J, c::Int, e, dA, dm, dv, m, vm)
+    @inbounds begin
+        J[1, c] += e * dA
+        J[2, c] += e * (dA * m + dm)
+        J[3, c] += e * (dA * vm + dv + 2 * m * dm)
+    end
+    return nothing
+end
+
+"""
     _wiener_loglikelihood(eta, y, extras)
 
 A trial's log density given the drift's predictor `eta`, its variability `sv`
-integrated: `h + log N(z; eta, q + sv^2)`.
+integrated: `h + log N(z; eta, q + sv^2)`; with variability of the
+nondecision time or start, their mixture (`_wiener_mixture!` at prior variance
+`sv^2`).
 """
 @inline function _wiener_loglikelihood(eta, y::Real, extras)
     sv, a, tau, w = _wiener_extras(extras)
+    _wiener_mixed(extras) &&
+        return _wiener_mixture!(nothing, eta, zero(eta) + sv, y, extras)[1]
     z, q, h = _wiener_kernel(y, a, tau, w)
     V = q + sv * sv
     dev = z - eta
     return h - dev * dev / (2 * V) - log(V) / 2 - _WIENER_HALFLOG2PI
 end
 
-"""`(score, information)` of `_wiener_loglikelihood` in `eta`."""
+"""`(score, information)` of `_wiener_loglikelihood` in `eta`; with
+variability of the nondecision time or start, the mixture's score and observed
+information, the information held above a small floor."""
 @inline function _wiener_score(eta, y::Real, extras)
     sv, a, tau, w = _wiener_extras(extras)
+    _wiener_mixed(extras) && return _wiener_mixture_score(eta, y, extras)
     z, q, _ = _wiener_kernel(y, a, tau, w)
     V = q + sv * sv
     return ((z - eta) / V, inv(V))
+end
+
+function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
+    sv, a, tau, w = _wiener_extras(extras)
+    st0, sz = extras[5], extras[6]
+    k = round(Int, Float64(_primal(extras[7])))
+    rule = _wiener_rule(tau, st0, sz, y, k)
+    ua, wa, ub, wb = rule
+    sums = (-Inf, zero(T), zero(T), zero(T))
+    for i in eachindex(ua), j in eachindex(ub)
+        taui, wj, _, _, _, lw = _wiener_node(rule, tau, w, st0, sz, i, j)
+        (0 < _primal(wj) < 1) || return (zero(T), one(T))
+        sums = _wiener_score_component(sums, y, a, sv, eta, taui, wj,
+            @inbounds(log(wa[i] * wb[j])) + lw)
+    end
+    ref, S0, S1, S2 = sums
+    isfinite(ref) || return (zero(T), one(T))
+    score = S1 / S0
+    return (score, max(score * score - S2 / S0, T(1e-8)))
+end
+
+"""A component of `_wiener_mixture_score` at nondecision time `t0`, start `wj`
+and log weight `lwt`, added to the running sums `(ref, sum e^A, sum e^A score,
+sum e^A (score^2 - 1/V))`."""
+@inline function _wiener_score_component(sums, y::Real, a, sv, eta, t0, wj, lwt)
+    ref, S0, S1, S2 = sums
+    z, q, h = _wiener_kernel(y, a, t0, wj)
+    V = q + sv * sv
+    dev = z - eta
+    A = lwt + h - dev * dev / (2 * V) - log(V) / 2
+    Ap = Float64(_primal(A))
+    if Ap > ref
+        f = isfinite(ref) ? exp(ref - Ap) : 0.0
+        S0 *= f; S1 *= f; S2 *= f
+        ref = Ap
+    end
+    e = exp(A - ref)
+    sc = dev / V
+    return (ref, S0 + e, S1 + e * sc, S2 + e * (sc * sc - inv(V)))
 end
 
 """
     _wiener_moments(ebar, s, y, extras)
 
 `(logZ, mean - ebar, variance)` for a Wiener row under `eta ~ N(ebar, s^2)`, in
-closed form; `s^2` already holds `sv^2` (`_ekf_binary_update!`).
+closed form; `s^2` already holds `sv^2` (`_ekf_binary_update!`). With
+variability of the nondecision time or start, the mixture's (`_wiener_mixture!`).
 """
 @inline function _wiener_moments(ebar::T, s::T, y::Real, extras) where {T}
+    if _wiener_mixed(extras)
+        logZ, m, v, _ = _wiener_mixture!(nothing, ebar, s, y, extras)
+        return (logZ, m, v)
+    end
     _, a, tau, w = _wiener_extras(extras)
     z, q, h = _wiener_kernel(y, a, tau, w)
     b = s * s
@@ -251,7 +583,8 @@ Through the kernel's `z`, `q` and `h`, with `V = q + b` and `dev = z - ebar`:
 `d logZ = dh - (dev/V) dz + L dq`, `L = (dev^2 - V) / 2V^2`;
 `d m = (b/V) dz - (dev b / V^2) dq`; `d v = (b/V)^2 dq`.
 """
-function _wiener_partials!(J::Matrix{T}, ebar::T, s::T, y::Real, extras) where {T}
+function _wiener_partials!(J::AbstractMatrix{T}, ebar::T, s::T, y::Real, extras) where {T}
+    _wiener_mixed(extras) && return _wiener_mixture!(J, ebar, s, y, extras)
     _, a, tau, w = _wiener_extras(extras)
     z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, tau, w)
     b = s * s
@@ -303,16 +636,20 @@ end
 `P(T > t, lower boundary)` for a diffusion with drift `v` from `w a`: the
 large-time series of the density integrated from `t` to infinity,
 `(pi / a^2) e^{-v a w} sum_k k sin(k pi w) e^{-l_k t} / l_k`,
-`l_k = v^2/2 + k^2 pi^2 / 2a^2`, to 200 terms. Generation only.
+`l_k = v^2/2 + k^2 pi^2 / 2a^2`, to 200 terms, stopping once a term's bound
+with its sine at one is negligible: a term itself is zero wherever `k w` is an
+integer, every even `k` at `w = 1/2`, and stopping on one there ended the sum
+at `k = 12` before it converged for short times. For generation and the
+distribution function (`_wiener_item_cdf`), never the likelihood.
 """
 function _wiener_survival(t::Float64, v::Float64, a::Float64, w::Float64)
     total = 0.0
     for k in 1:200
         l = v * v / 2 + k * k * pi * pi / (2 * a * a)
         e = -v * a * w - l * t
-        term = k * sin(k * pi * w) * exp(min(e, 700.0)) / l
-        total += term
-        k > 10 && abs(term) < 1e-16 * abs(total) && break
+        bound = k * exp(min(e, 700.0)) / l
+        total += bound * sin(k * pi * w)
+        k > 10 && bound < 1e-16 * abs(total) && break
     end
     return pi / (a * a) * total
 end
@@ -345,21 +682,107 @@ function _wiener_draw(v::Float64, a::Float64, w::Float64, u1::Float64, u2::Float
 end
 
 """
+    _wiener_hidden(extras)
+
+A Wiener row's `(st0, sz, k)` (the module's header), zeros and one node where
+the row carries none.
+"""
+@inline function _wiener_hidden(extras)
+    length(extras) >= _WIENER_HIDDEN_EXTRAS || return (0.0, 0.0, 1)
+    return (extras[5], extras[6], round(Int, Float64(_primal(extras[7]))))
+end
+
+"""
+    _wiener_hidden_draw(extras, tau, w, rng)
+
+Generation's draw of a trial's hidden variables, as the update integrates
+them: a nondecision time uniform over `tau +- st0/2` and a start uniform over
+`w +- sz/2`. Draws nothing, and leaves the stream alone, where the row has
+none.
+"""
+function _wiener_hidden_draw(extras, tau::Float64, w::Float64, rng)
+    _wiener_mixed(extras) || return tau, w
+    st0, sz = map(x -> Float64(_primal(x)), _wiener_hidden(extras)[1:2])
+    st0 > 0 && (tau += st0 * (rand(rng) - 0.5))
+    sz > 0 && (w += sz * (rand(rng) - 0.5))
+    return tau, w
+end
+
+"""
     _wiener_choice_moments(ebar, s2, extras)
 
 The predicted choice of a Wiener row whose drift predictor is `N(ebar, s2)`
 (`s2` without `sv^2`, which is added here): the probability of the upper
-boundary averaged over the drift, by 41 Gauss-Hermite nodes, and the Bernoulli
-variance of that. What ctKalman and ctPredict report for the item.
+boundary averaged over the drift by 41 Gauss-Hermite nodes, and over the start
+where the row has its range, and the Bernoulli variance of that.
+What ctKalman and ctPredict report for the item.
 """
 function _wiener_choice_moments(ebar::T, s2::T, extras) where {T}
     sv, a, _, w = _wiener_extras(extras)
+    _, sz = _wiener_hidden(extras)
     spread = sqrt(max(s2 + sv * sv, zero(T)))
     nodes, weights = _gauss_hermite(41)
+    ub, wb = _gauss_legendre01(_primal(sz) > 0 ? 15 : 1)
     m = zero(T)
-    @inbounds for k in eachindex(nodes)
+    @inbounds for j in eachindex(ub), k in eachindex(nodes)
         v = ebar + sqrt(T(2)) * spread * T(nodes[k])
-        m += T(weights[k]) / sqrt(T(pi)) * _wiener_upper_probability(v, a, w)
+        wj = length(ub) > 1 ? w + sz * (ub[j] - 0.5) : w
+        m += T(wb[j] * weights[k] / sqrt(pi)) * _wiener_upper_probability(v, a, wj)
     end
     return (m, m * (1 - m))
+end
+
+"""
+    _wiener_item_cdf(ebar, s2, y, extras)
+
+A Wiener row's predictive distribution function, for the probability integral
+transforms the misfit tests use (item_pit.jl), whose drift predictor is
+`N(ebar, s2)` (`s2` holding `sv^2`, as the update has it): `(lower, upper, J)`.
+
+`lower` and `upper` are the choice's, the lower boundary ordered first, so
+`(0, P(lower))` for a response there and `(P(lower), 1)` for one at the upper;
+their difference is the probability of the boundary reached. `J` is the
+probability of reaching that boundary within the observed decision time
+`t = |y| - tau`, zero where `tau` passes the response. The response time's
+distribution function given the choice is `J / (upper - lower)`: uniform
+under the model given the choice, so independent of the choice's own
+transform. Each is averaged over the drift by 41 Gauss-Hermite nodes, as
+`_wiener_choice_moments`, and over the nondecision time and start where the
+row has their ranges; the ratio is taken by the caller, after the mixture
+predictive has averaged the three over its draws.
+"""
+function _wiener_item_cdf(ebar::Float64, s2::Float64, y::Real, extras)
+    _, a, tau, w = _wiener_extras(extras)
+    st0, sz = map(x -> Float64(_primal(x)), _wiener_hidden(extras)[1:2])
+    a = Float64(_primal(a)); tau = Float64(_primal(tau)); w = Float64(_primal(w))
+    up = y > 0
+    spread = sqrt(max(s2, 0.0))
+    nodes, weights = _gauss_hermite(41)
+    # The nondecision time and start over 15-node rules where they vary: a
+    # diagnostic, so one rule whatever the fit's.
+    ua, wa = _gauss_legendre01(st0 > 0 ? 15 : 1)
+    ub, wb = _gauss_legendre01(sz > 0 ? 15 : 1)
+    plower = 0.0
+    J = 0.0
+    @inbounds for j in eachindex(ub), k in eachindex(nodes)
+        v = ebar + sqrt(2.0) * spread * nodes[k]
+        wj = sz > 0 ? w + sz * (ub[j] - 0.5) : w
+        wk = wb[j] * weights[k] / sqrt(pi)
+        # The lower boundary's probability as the upper one's of the
+        # reflected process, so it keeps its digits where it is small.
+        pl = _wiener_upper_probability(-v, a, 1 - wj)
+        plower += wk * pl
+        # The upper boundary as the lower one with drift and start
+        # reflected (`_wiener_draw`).
+        pb, vv, ww = up ? (_wiener_upper_probability(v, a, wj), -v, 1 - wj) :
+            (pl, v, wj)
+        for i in eachindex(ua)
+            t = abs(y) - (st0 > 0 ? tau + st0 * (ua[i] - 0.5) : tau)
+            t > 0 || continue
+            J += wa[i] * wk * max(pb - _wiener_survival(t, vv, a, ww), 0.0)
+        end
+    end
+    plower = min(max(plower, 0.0), 1.0)
+    lower, upper = up ? (plower, 1.0) : (0.0, plower)
+    return (lower, upper, min(J, upper - lower))
 end

@@ -19,6 +19,8 @@ ctPostPredPlots(
   lags = 0:5,
   lagcor = TRUE,
   notes = TRUE,
+  by = NULL,
+  bydata = NULL,
   plot = FALSE,
   wait = FALSE
 )
@@ -65,6 +67,20 @@ correlations, which are usually easier to read; FALSE shows covariances.}
 \item{notes}{Logical. If TRUE (the default), each panel carries a caption saying what it
 shows and what a departure from its reference line means. Set FALSE for bare plots.}
 
+\item{by}{Groups of rows to draw each panel for. Either a character vector of column
+names, or a one-sided formula such as \code{~ condition + I(rt > 0)}. Each combination of the
+values of the columns or formula terms is a group. Columns can be the id, time,
+manifest variables and predictors of the fitted data, and the columns of \code{bydata}.
+A term that reads a manifest variable is evaluated on each generated dataset as well as
+on the observed data, so a generated row is in the group its own generated value puts
+it in. Such a term can take at most 20 values. NULL, the default, draws each panel
+once for all rows.}
+
+\item{bydata}{Data frame with further columns for \code{by}, such as a condition the
+model does not use. It must contain the id and time columns, and its rows are matched
+to the fitted data by them. The fitted data's own columns are used where both have a
+column, so the data the model was fitted to can be passed whole.}
+
 \item{plot}{Logical. If TRUE, prints the panels and returns them invisibly. If FALSE (the
 default) returns the list without printing.}
 
@@ -82,8 +98,9 @@ set of diagnostic plots. Works for both the stan and julia backends.
 Two families of panel are produced.
 
 \strong{structure} panels check whether the model reproduces the shape of
-the data: \code{Density} (marginal distributions), \code{MeanTrajectory}
-(the mean over subjects against time), \code{ValueByTime} and
+the data: \code{Density} (marginal distributions),
+\code{QuantileProbability} (quantiles of each group's values),
+\code{MeanTrajectory} (the mean over subjects against time), \code{ValueByTime} and
 \code{ValueByOccasion} (the model's predictive intervals for each variable
 at each time and occasion number, with the observed data as points and their
 smoothed mean and central 95\% as lines),
@@ -93,6 +110,25 @@ covariance or correlation structure). \code{ChangeByValue} is the phase
 plane. A linear model implies a straight band with a constant slope there,
 so curvature in the observed points relative to the model shading suggests
 nonlinear dynamics.
+
+\code{QuantileProbability} shows the .1, .3, .5, .7 and .9 quantiles of each
+variable's values in each group of rows, against the central interval of
+the same quantiles over the generated datasets. Without \code{by} there is
+one group. When \code{by} splits the rows by their values, the x axis is
+each group's share of the rows that have the same values of the other
+terms. For a choice and response time variable (\code{manifesttype = 5}) the
+panel shows the response time, with the rows also split by the boundary
+reached. With accuracy coding and \code{by} naming the condition, this is the
+quantile probability plot of a drift diffusion model.
+
+With \code{by}, each panel is drawn for each group, in facets or as separate
+plots whose names end in the group. A row's group can depend on its observed
+value, and then each generated dataset is grouped by its own values. The
+calibration panels then compare an observation with the generated values of
+its row in the datasets where that row is in the same group. In the
+rate of change panels a pair of observations is in the group of the later
+one. \code{LaggedCovariance} applies only the terms that do not read a
+manifest variable.
 
 \code{ValueByTime} shows where the model expects individual observations,
 so its band is as wide as the data. \code{MeanTrajectory} shows where it
@@ -135,6 +171,12 @@ allows. With few draws the picture is coarse, and the PIT takes only
 \donttest{
 plots <- ctPostPredPlots(ctstantestfit)
 print(plots$PIT)
+
+# Panels for rows with and without the time dependent predictor, and with Y1
+# above and below 5 within each.
+plots <- ctPostPredPlots(ctstantestfit, panels = c('Density', 'QuantileProbability'),
+  by = ~ TD1 + I(Y1 > 5))
+print(plots$QuantileProbability_Y1)
 }
 }
 \seealso{

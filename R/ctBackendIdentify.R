@@ -889,20 +889,31 @@
   identify <- fit$identifiability
   intervals <- fit$uncertainty$intervalcheck
   verdict <- .ctBackendCertifyVerdict(fit)
+  # The parameters the run-off check named (`.ctJuliaOptimiseFit()`), said in
+  # a message pointing to `ctFitFlatRetry()` unless the identifiability
+  # warning names it for them; said twice, one was skipped.
+  retry <- as.character(fit$optim$flatretry_parameters)
   if (!is.null(verdict) && isTRUE(verdict$failed)) {
+    if (length(retry)) message(.ctBackendFlatRetryMessage(retry))
     .ctBackendIdentifyWarn(identify, fit$collapsedScales, intervals,
       standard_errors = FALSE)
     warning(verdict$text, .ctBackendStandardErrorNote(identify, intervals,
       repairs), call. = FALSE)
     return(invisible(NULL))
   }
+  findings <- if (isTRUE(identify$nweak > 0L))
+    tryCatch(.ctReduceFindings(fit, candidates = FALSE), error = function(e) list())
+  rest <- setdiff(retry, .ctReduceRetryFirst(findings, retry))
+  if (length(rest)) message(.ctBackendFlatRetryMessage(rest))
   .ctBackendIdentifyWarn(identify, fit$collapsedScales, intervals,
-    findings = if (isTRUE(identify$nweak > 0L))
-      tryCatch(.ctReduceFindings(fit, candidates = FALSE), error = function(e) list()))
+    findings = findings, retry = retry)
   said <- isTRUE(identify$nweak > 0L) || isTRUE(intervals$nflagged > 0L) ||
     isTRUE(intervals$nunidentified > 0L)
   if (length(repairs) && !said) warning(repairs[1L], call. = FALSE)
-  if (!is.null(verdict)) warning(verdict$text, call. = FALSE)
+  # A saturated transform at a maximum (the one verdict that is no failure)
+  # is the coordinate the identifiability warning names, so it is said there.
+  if (!is.null(verdict) && !(isFALSE(verdict$failed) && isTRUE(identify$nweak > 0L)))
+    warning(verdict$text, call. = FALSE)
   invisible(NULL)
 }
 
@@ -936,8 +947,10 @@
 # `findings` (`.ctReduceFindings()`) says what kinds of direction these are,
 # where they are of a kind `ctModelImprove(fit, reduceOnly = TRUE)` has a
 # change for: said in place of the bare list of parameters, with that call.
+# `retry`, the parameters the run-off check named, which that call names
+# `ctFitFlatRetry()` for first.
 .ctBackendIdentifyWarn <- function(identify, collapsed, intervals = NULL,
-  standard_errors = TRUE, findings = list()) {
+  standard_errors = TRUE, findings = list(), retry = character()) {
   if (!isTRUE(standard_errors)) {
     identify <- NULL
     intervals <- NULL
@@ -957,7 +970,7 @@
     partition <- .ctIdentifyPartition(identify$directions)
     advice <- .ctIdentifyAdvice(partition, brief = TRUE,
       zero = .ctEffectRows(identify[["effects"]], "zero"))
-    reduce <- .ctReduceWarnText(findings)
+    reduce <- .ctReduceWarnText(findings, retry = retry)
     if (nzchar(reduce)) {
       other <- unlist(lapply(Filter(function(f) identical(f$kind, "other"), findings),
         `[[`, "parameters"))

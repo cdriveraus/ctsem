@@ -86,9 +86,9 @@ is not a parameter. The stationary variance is
 $\text{DIFFUSION}^2/(2|\text{DRIFT}|)$, a function of two estimated
 parameters.
 
-For the location, leave `CINT` and `T0MEANS` at zero and let `MANIFESTMEANS`
-hold the difficulties. Freeing both would not be identified, for the same
-reason.
+For the location, fix `CINT` and `T0MEANS` at zero and let `MANIFESTMEANS`
+hold the difficulties. Freeing `CINT` as well as `MANIFESTMEANS` would not be
+identified, for the same reason.
 
 `MANIFESTVAR` must be zero, because the logistic link already supplies the
 randomness. `ctFit()` fixes it to zero if it is left free.
@@ -220,7 +220,7 @@ practical points:
 * Fix either one loading or `DIFFUSION` to set the latent scale. The
   stationary variance cannot be fixed directly, since it is
   $\text{DIFFUSION}^2/(2|\text{DRIFT}|)$.
-* Keep `CINT` and `T0MEANS` at zero so `MANIFESTMEANS` are the difficulties,
+* Fix `CINT` and `T0MEANS` at zero so `MANIFESTMEANS` are the difficulties,
   and leave `MANIFESTVAR` at zero.
 * Share asymptotes across items and fit with priors. Treat an asymptote
   without a standard error as not estimated.

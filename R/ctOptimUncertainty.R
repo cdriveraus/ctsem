@@ -3655,7 +3655,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' against a more exact likelihood (\code{intoverpop = 'quadrature'} or
 #' \code{filter = 'particle'}), which moves the estimate to the corrected
 #' point. \code{method = 'sample'} draws from the posterior itself by MCMC and
-#' sets \code{$estimate$raw} to the posterior mean, as
+#' sets \code{$estimate$raw} to the median of each raw parameter's draws, as
 #' \code{ctFit(optimize = FALSE)} does. Both kinds of draws are stored in the
 #' same place. A fit with an approximate uncertainty carries
 #' \code{$uncertainty$settings}, and a sampled fit carries \code{$sample}.
@@ -3805,15 +3805,33 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' \emph{The sampler.} \code{control$sampler} chooses it. For the joint
 #' posterior the default is \code{'map'}, NUTS through a transport map learnt
-#' during warmup, and \code{'nuts'} runs NUTS on the parameters and random
-#' effects together, which usually mixes poorly. Both integrate out exactly
-#' the random effects the Kalman filter can (on intercepts, initial means,
+#' during warmup and refined while it samples, and \code{'nuts'} runs NUTS on
+#' the parameters and random effects together, which usually mixes poorly.
+#' Both integrate out exactly the random effects the Kalman filter can (on
+#' intercepts, initial means,
 #' manifest means and time dependent predictor effects, in a linear Gaussian
 #' model), and report them drawn from their exact conditional distribution.
 #' \code{'saem'} draws every random effect by Metropolis-within-Gibbs and the
 #' parameters given them by NUTS. All three sample the same posterior, and
 #' \code{'map'} is usually the fastest to reach the effective sample size
-#' target.
+#' target. With \code{placeUnits = TRUE} the map sampler finds each
+#' subject's most likely random effects at every step. A step then costs about
+#' 10 to 20 times as much, and this can help where the default map samples
+#' slowly. It applies to random effects at a single level.
+#'
+#' By default the map sampler also learns a common scale for the random
+#' effects (\code{unitScale}), learns how each subject's random effects
+#' depend on the population parameters (\code{unitFunctions}), and keeps
+#' refining the map while it samples (\code{keepLearning}). Each is
+#' \code{TRUE} by default and usually makes sampling faster and more accurate.
+#' The time \code{unitFunctions} needs grows with the number of random
+#' effects per subject. With many random effects per subject it can add
+#' hours, so set \code{unitFunctions = FALSE} there.
+#' Setting all three to \code{FALSE} gives the map without them.
+#' The map sampler also follows how the population parameters move each
+#' subject's random effects through the model's equations
+#' (\code{cellCoupling}, \code{TRUE} by default). Set it to \code{FALSE} to
+#' follow them by a linear approximation only.
 #'
 #' A marginal posterior is sampled by tempered sequential Monte Carlo
 #' (\code{'smc'}) where the interval check found that the posterior departs
@@ -3839,9 +3857,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' the chains start. \code{'fit'} starts them around the fit's estimate, and
 #' is the default. If the random-effects check finds that the Laplace
 #' approximation moves an estimate by a standard error or more, the joint
-#' posterior can lie far from that estimate, so the fit is first refined as
-#' with \code{intoverpop = 'quadrature'} and the chains start at the refined
-#' estimate. A fit with no check on record is checked first. Leaving
+#' posterior can lie far from that estimate, so the model is first fitted
+#' again with \code{intoverpop = 'variational'}, from the Laplace estimate,
+#' and the chains start at the variational estimate. A fit with no check on
+#' record is checked first. Leaving
 #' \code{'randomeffects'} out of \code{checks} starts the chains at the
 #' Laplace estimate. \code{'saem'} is for \code{sampler = 'saem'}, and its
 #' default there: it runs SAEM from the fit's estimate and starts each chain
@@ -3956,12 +3975,14 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{'randomeffects'}, \code{'intervals'} and \code{'maximum'}. The
 #' random-effects check (julia, \code{intoverpop = 'laplace'}) scores the
 #' Laplace approximation for each subject or group, and gives a message
-#' suggesting \code{intoverpop = 'quadrature'} where integrating the random
-#' effects more exactly would move an estimate, or a warning where it would
-#' move one by a standard error or more. A fit that has been checked
-#' already is not checked again. With \code{method = 'sample'} on the joint
-#' posterior, a fit whose check finds a move of a standard error or more is
-#' refined first (see Sampling). The interval check (julia,
+#' suggesting a fit with \code{intoverpop = 'variational'} where integrating
+#' the random effects more exactly would move an estimate, or a warning where
+#' it would move one by a standard error or more. On a variational fit it
+#' checks that approximation and suggests \code{intoverpop = 'quadrature'}.
+#' A fit that has been checked already is not checked again. With
+#' \code{method = 'sample'} on the joint posterior, a Laplace fit whose check
+#' finds a move of a standard error or more is fitted again with
+#' \code{intoverpop = 'variational'} first (see Sampling). The interval check (julia,
 #' \code{method = 'hessian'}) compares the Hessian's normal approximation
 #' with the posterior's gradients, records the result in
 #' \code{$uncertainty$details$normalcheck}, and reports in a message and in
@@ -4008,7 +4029,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' For \code{method = 'sample'} the entries are the sampler settings in the
 #' Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 #' \code{saveEffects}, \code{processes}, \code{tipredMissing},
-#' \code{sampler}, \code{particles}, \code{coreset}, \code{placement},
+#' \code{sampler}, \code{placeUnits}, \code{unitScale},
+#' \code{unitFunctions}, \code{keepLearning}, \code{cellCoupling},
+#' \code{particles},
+#' \code{coreset}, \code{placement},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 #' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
 #' \code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The
@@ -4066,6 +4090,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' split R-hat and effective sample size per parameter, divergences, tree
 #' depths, step sizes, E-BFMI (NUTS only), \code{sampler}, \code{converged},
 #' \code{diagnosis}, and \code{target}, which names the posterior sampled.
+#' A sample drawn by the map sampler also has \code{map}: the gradients each
+#' effective draw cost, as a number and as a multiple of the cost on a normal
+#' posterior of the same size, and how well the sampler's learnt map fits the
+#' posterior.
 #' This is what \code{ctFit(optimize = FALSE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
 #' predecessor of \code{method = 'stored'}. \code{\link{ctFit}} with
@@ -4181,8 +4209,8 @@ ctFitUncertainty <- function(fit,
   }
   # The maximum check, made from the joint sampler's first draws
   # (R/ctBackendMaximumCheck.R), and the random-effects check, read before a
-  # joint sample, whose chains start from the refined fit where it flags a
-  # standard error or more (`.ctSampleRefined()`).
+  # joint sample, whose chains start from a variational fit where it flags a
+  # standard error or more (`.ctSampleStart()`).
   if(julia && identical(method, 'sample')) {
     control$maximumcheck <- 'maximum' %in% checks
     control$randomeffectscheck <- 'randomeffects' %in% checks

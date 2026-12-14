@@ -2,7 +2,7 @@
 % Please edit documentation in R/ctJuliaBackend.R
 \name{ctJuliaEvaluate}
 \alias{ctJuliaEvaluate}
-\title{Evaluate a julia model's likelihood and gradient at given parameters}
+\title{Evaluate a julia model's objective and gradient at given parameters}
 \usage{
 ctJuliaEvaluate(
   object,
@@ -36,15 +36,22 @@ and more so for larger models. See \code{optimcontrol$gradient} in
 the limit already set.}
 }
 \value{
-A list containing the log likelihood and, when requested, the
-  gradient and the contributions.
+A list with elements \code{value}, the objective, and
+  \code{gradient}, its gradient with respect to \code{pars}, or
+  \code{NULL} with \code{gradient = FALSE}. With
+  \code{contributions = TRUE} it also holds \code{subject_loglik} and
+  \code{row_loglik}, each subject's and each data row's log likelihood,
+  without the prior.
 }
 \description{
-Evaluates the objective that the julia backend optimises, the log
-likelihood with the random effects integrated out as \code{intoverpop}
-specifies, and its gradient, at a vector of raw (unconstrained)
-parameters. Useful for checking a fit, profiling by hand, or passing
-ctsem's likelihood to another optimiser or sampler.
+Evaluates the objective that the julia backend optimises, and its
+gradient, at a vector of raw (unconstrained) parameters. The objective is
+the log likelihood with the random effects integrated out as
+\code{intoverpop} specifies, plus the log prior when the model was
+prepared with priors (\code{priors = TRUE}, or by default when sampling),
+and weighted by subject when it has sampling weights. Useful for checking
+a fit, profiling by hand, or passing ctsem's objective to another
+optimiser or sampler, which then should not add ctsem's prior again.
 }
 \examples{
 \donttest{

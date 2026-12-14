@@ -459,8 +459,15 @@
 # determined have their own lines (`.ctIdentifyAdvice()`,
 # `.ctEffectAdvice()`), so they are not described here. '' where no finding
 # has a change to try.
+#
+# `retry`, the parameters the fit's run-off check named
+# (`fit$optim$flatretry_parameters`): where the reduction would remove one,
+# `ctFitFlatRetry()` is named first. Removed, a variance at zero keeps the
+# basin the fit stopped in; on a DDM whose drift's diffusion ran to zero the
+# retry found a maximum 2.1 above it with the diffusion at 0.1.
 .ctReduceWarnText <- function(findings,
-    describe = c('parameters', 'own variances', 'sds', 'covariance')) {
+    describe = c('parameters', 'own variances', 'sds', 'covariance'),
+    retry = character()) {
   shown <- Filter(function(f) f$kind %in% describe && isTRUE(f$reducible), findings)
   if (!length(shown)) return('')
   parts <- vapply(shown, function(f) if (identical(f$kind, 'covariance'))
@@ -470,7 +477,18 @@
   # parameter's name, which stays as it is.
   text <- paste(parts, collapse = '; ')
   if (startsWith(text, 'the ')) text <- paste0('T', substring(text, 2))
+  first <- .ctReduceRetryFirst(findings, retry, describe)
   paste0(text, '. ',
+    if (length(first)) paste0('ctFitFlatRetry(fit) looks for a higher maximum ',
+      'with ', .ctNameList(first), ' elsewhere. '),
     'ctModelImprove(fit, reduceOnly = TRUE) refits the changes that remove these ',
     'and keeps those the data allow.')
+}
+
+# The parameters of `retry` that `.ctReduceWarnText()` names `ctFitFlatRetry()`
+# for: those a finding it describes would remove.
+.ctReduceRetryFirst <- function(findings, retry,
+    describe = c('parameters', 'own variances', 'sds', 'covariance')) {
+  shown <- Filter(function(f) f$kind %in% describe && isTRUE(f$reducible), findings)
+  intersect(as.character(retry), unlist(lapply(shown, `[[`, 'parameters')))
 }

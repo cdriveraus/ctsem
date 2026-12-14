@@ -94,11 +94,13 @@
 #'
 #' \itemize{
 #'   \item \strong{Nullclines}, the curves where one process stops changing.
-#'     Where the nullclines of two processes cross, the whole system is at
-#'     rest. That is a fixed point, and a nonlinear system may have several.
+#'     Where the nullclines of the two plotted processes cross, both stop
+#'     changing. In a model with only these two processes that is a fixed
+#'     point, and a nonlinear system may have several. With more processes,
+#'     those held at \code{state} may still change there.
 #'   \item \strong{The fixed point} found by \code{state='asymptotic'}, marked
 #'     when it lies inside the plotted region. Only one fixed point is found,
-#'     starting from T0MEANS. The nullcline crossings show whether there are
+#'     starting from T0MEANS. The nullcline crossings show where there may be
 #'     others.
 #'   \item \strong{Smoothed trajectories} for a few subjects, so the field can
 #'     be compared with where the data went.
@@ -108,8 +110,8 @@
 #' so the plot shows one slice of the state space, which changes with
 #' \code{state}.
 #'
-#' A linear model has an affine field, straight nullclines and exactly one
-#' fixed point. It can be drawn from a stan or a julia fit, but shows nothing
+#' A linear model has an affine field, straight nullclines and, when DRIFT
+#' is not singular, exactly one fixed point. It can be drawn from a stan or a julia fit, but shows nothing
 #' beyond the DRIFT matrix. A nonlinear stan fit is refused.
 #'
 #' @param fit A ctJuliaFit, or a ctStanFit of a linear model.

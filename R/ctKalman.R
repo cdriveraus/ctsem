@@ -134,8 +134,9 @@
 #'
 #' @param fit fit object from \code{\link{ctFit}}, from any backend.
 #' @param nsamples either NA (to extract all) or a positive integer from 1 to maximum samples in the fit.
-#' @param cores Integer number of cpu cores to use. Only needed if savescores was set to FALSE when fitting.
-#' \code{backend='stan'} only, and an error for a julia fit.
+#' @param cores Integer number of cpu cores to use. For a julia fit, the
+#' engine's threads, over which subjects are computed side by side. For a stan
+#' fit, only needed if savescores was set to FALSE when fitting.
 #' @param collapsefunc function to apply over samples, such as \code{mean}
 #' @param pointest If TRUE, uses the fit's point as the single sample: its
 #' estimate, or for a sampled fit the median of each raw parameter's draws.
@@ -167,13 +168,22 @@
 #' @return list containing Kalman filter elements, each element in array of
 #' iterations, data row, variables. llrow is the log likelihood for each row of data.
 #'
-#' For a binary or ordinal manifest variable the returned manifest quantities are
-#' the *linear predictor* \eqn{\nu = \Lambda \eta + \tau}, on the logit scale,
-#' not a probability and not a category. Turn one into a probability with
-#' \code{plogis(nu)} for binary, or into cumulative category probabilities with
-#' \code{plogis(tau_k - nu)} for ordinal, taking the thresholds from
-#' \code{summary(fit)$popmeans}. The manifest covariance for such a variable is
-#' likewise the covariance of the linear predictor.
+#' Manifest predictions are on the scale of the observations. On the julia
+#' backend, for a manifest variable that is not Gaussian, the prediction and its
+#' variance are the mean and variance of the observation, with the uncertainty
+#' in the latent states integrated over:
+#' \itemize{
+#'   \item binary: the probability of a 1;
+#'   \item ordinal: the expected category, with categories numbered from 1;
+#'   \item count: the expected count;
+#'   \item censored: the expected recorded value;
+#'   \item choice and response time: the probability of the upper boundary.
+#'     The observed value is reported as the choice, 1 for the upper boundary
+#'     and 0 for the lower.
+#' }
+#' The covariance between such a variable and any other manifest variable is
+#' set to zero. On the stan backend a binary prediction is the logistic
+#' function of the predicted linear predictor.
 #' @aliases ctStanKalman
 #' @export
 #'
@@ -191,22 +201,15 @@ ctKalmanArray <- function(fit,nsamples=NA,pointest=TRUE, collapsefunc=NA,cores=g
   # everything downstream of that is shared (see .ctKalmanArrayAssemble below
   # and R/ctBackendKalman.R).
   if(inherits(fit,'ctJuliaFit')){
-    # `cores` is a stan-path argument: it is handed to stan_constrainsamples()
-    # below to split the per-sample filter across R worker processes.
-    # ctBackendKalman() has no such parameter -- it walks the samples one at a
-    # time through the engine -- so a `cores` given here reached nothing and the
-    # call ran serially while reporting nothing. Refused rather than honoured:
-    # each worker would need its own Julia session, which is a design change and
-    # not a wiring-up.
-    if(!missing(cores)) stop(
-      "ctKalmanArray(cores=) is only available for backend='stan' fits: it ",
-      "splits the per-sample filter across R worker processes, and the julia ",
-      "path runs that loop serially in the engine. Drop it -- ctFit(cores=) is ",
-      "where the julia engine takes a thread count.", call.=FALSE)
-    return(ctBackendKalman(fit,subjects=subjects,timestep=timestep,maxtime=maxtime,
+    # `cores` is the engine's ceiling for the call: on a Laplace fit the
+    # predictions from each subject's earlier rows (ctsem_laplace_sequential,
+    # and its mixture) solve every subject's effects side by side. The samples
+    # go through the engine one at a time.
+    return(.ctBackendWithMaxChunks(cores, ctBackendKalman(fit,subjects=subjects,
+      timestep=timestep,maxtime=maxtime,
       removeObs=removeObs,pointest=pointest,nsamples=nsamples,collapsefunc=collapsefunc,
       standardisederrors=standardisederrors,subjectpars=subjectpars,
-      indvarstates=indvarstates,...))
+      indvarstates=indvarstates,...)))
   }
   if(!'ctStanFit' %in% class(fit)) stop('Not a fit from ctFit().')
   if(identical(subjects,'all')) subjects <- 1:max(fit$standata$subject)
@@ -669,7 +672,8 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 #'
 #' Outputs predicted, updated, and smoothed estimates of manifest indicators and latent states,
 #' with covariances, for specific subjects from data fit with \code{\link{ctFit}},
-#' based on either the mode (if optimized) or mean (if sampled) of parameter distribution.
+#' at the fit's point estimate. This is the optimum for an optimised fit, and
+#' the median of each raw parameter's draws for a sampled fit.
 #' \code{ctKalman} is an alias for this function. \code{ctStanKalman}, despite
 #' the similar name, is an alias for \code{\link{ctKalmanArray}}, which returns
 #' a list of arrays.
@@ -731,15 +735,22 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 #' observed gives a prediction at that time. A time dependent predictor left
 #' \code{NA} is taken as zero, as in \code{\link{ctFit}}.
 #' @param ... additional arguments to pass to \code{\link{plot.ctKalmanDF}}.
-#' @return Returns a list containing matrix objects etaprior, etaupd, etasmooth, y, yprior,
-#' yupd, ysmooth, errprior, errupd, errsmooth, time, loglik,  with values for each time point in each row.
-#' eta refers to latent states and y to manifest indicators - y itself is thus just
-#' the input data. With \code{standardisederrors=TRUE}, standardised versions
-#' errstdprior, errstdupd, errstdsmooth are included too.
-#' Covariance matrices etapriorcov, etaupdcov, etasmoothcov, ypriorcov, yupdcov, ysmoothcov,  
-#' are returned in a row * column * time array. 
-#' Some outputs are unavailable for ctStan fits at present.
-#' If plot=TRUE, nothing is returned but a plot is generated.
+#' @return A long format data frame of class \code{ctKalmanDF}, with one row
+#'   per subject, time, quantity and variable. \code{Element} names the
+#'   quantity: \code{etaprior}, \code{etaupd} and \code{etasmooth} for the
+#'   predicted, updated and smoothed latent states, \code{yprior},
+#'   \code{yupd} and \code{ysmooth} for the same of the manifest variables,
+#'   \code{y} for the data, \code{errprior}, \code{errupd} and
+#'   \code{errsmooth} for the data minus each prediction, the covariances
+#'   (\code{etapriorcov}, \code{ypriorcov} and so on) and \code{llrow}, the
+#'   log likelihood of each row. With \code{standardisederrors=TRUE},
+#'   \code{errstdprior}, \code{errstdupd} and \code{errstdsmooth} are
+#'   included too. \code{Subject} and \code{Time} give the subject and time,
+#'   \code{Row} the variable or a covariance's row, \code{Col} a covariance's
+#'   column, \code{value} the value, and \code{sd} the standard deviation of
+#'   a predicted, updated or smoothed value. Manifest values are
+#'   on the scales \code{\link{ctKalmanArray}} describes. With
+#'   \code{plot=TRUE}, a plot instead (see \code{\link{plot.ctKalmanDF}}).
 #' @examples
 #' \donttest{
 #' 

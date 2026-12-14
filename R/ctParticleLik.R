@@ -13,17 +13,22 @@
 #' state dependent parameter evaluated at its own state, is weighted by the
 #' density of the row's observations given that state (Gaussian, binary,
 #' ordinal, count and censored indicators are all handled), and is resampled
-#' when the weights become uneven. The estimate is unbiased, and its Monte
-#' Carlo error falls with the square root of \code{particles}.
+#' when the weights become uneven. Its estimate of the likelihood is
+#' unbiased, and its Monte Carlo error falls with the square root of
+#' \code{particles}. The log of an unbiased estimate is biased downwards, by
+#' about half the variance of the log estimate, so \code{loglik} is too low by
+#' about \code{se^2 / 2}.
 #'
 #' It is a check at fixed parameters, and does not estimate them. The
-#' comparison can be trusted when \code{se} is well below the difference that
-#' matters (raise \code{particles}, or set \code{replicates} for an empirical
-#' standard error), and doubling \code{substeps} does not change the answer.
+#' comparison can be trusted when \code{se} is well below 1 and below the
+#' difference that matters, and doubling \code{substeps} does not change the
+#' answer. Raise \code{particles} to lower \code{se}.
 #'
-#' @param fit A fit from \code{ctFit(..., backend = 'julia')} with the default
-#'   \code{intoverpop}. Random effects carried as extra states are integrated
-#'   by the particles. Fits using the Laplace approximation are refused.
+#' @param fit A fit from \code{ctFit(..., backend = 'julia')} without random
+#'   effects, or with random effects integrated as extra states
+#'   (\code{intoverpop = 'augmented'}), which the particles integrate too.
+#'   Fits using the Laplace approximation, the default when the model has
+#'   random effects, are refused.
 #' @param particles Particles per subject.
 #' @param substeps Transition steps per observation interval, independent of
 #'   the fit's own settings, but never coarser than the fit's
@@ -36,16 +41,22 @@
 #'   substeps.
 #' @param seed Seed for every draw, so the result is reproducible.
 #' @param replicates Number of independent runs (with seeds \code{seed},
-#'   \code{seed + 1}, ...). With one run, an approximate standard error is
-#'   computed from the effective sample sizes, and with more, the standard
-#'   deviation across runs is reported.
+#'   \code{seed + 1}, ...). The runs are combined on the likelihood scale,
+#'   which divides the bias of \code{loglik} by their number. With one run,
+#'   \code{se} is computed from the effective sample sizes, and is a rough
+#'   guide. With more, it is the standard error of the combined estimate,
+#'   from the spread of the runs.
 #' @param cores Engine threads. Each subject has its own random stream, so
 #'   the result does not depend on the number of cores.
-#' @return A list: \code{loglik}, the particle estimate (mean over replicates);
-#'   \code{se}; \code{fit_loglik}, the filter's log likelihood from the fit;
+#' @return A list: \code{verdict}, the comparison in the form
+#'   \code{\link{ctLaplaceCheck}} also reports; \code{loglik}, the particle
+#'   estimate, the log of the mean of the runs' likelihoods; \code{se};
+#'   \code{fit_loglik}, the filter's log likelihood from the fit;
 #'   \code{difference}, particle minus filter; \code{rows}, a data frame with
 #'   the subject, time, particle and filter log likelihood of every row and
-#'   their difference; \code{replicates}, the individual estimates;
+#'   their difference, where the particle value is the mean over runs, so that
+#'   with several runs the rows sum to the mean of the runs' log likelihoods,
+#'   which is below \code{loglik}; \code{replicates}, each run's estimate;
 #'   \code{ess_min}, the smallest effective sample size any row saw; and the
 #'   settings.
 #' @seealso \code{\link{ctFitUncertainty}} with \code{method = 'is'} and
@@ -102,7 +113,18 @@ ctParticleLik <- function(fit, particles = 2000, substeps = 20,
   estimates <- vapply(runs, function(x) as.numeric(x$loglik), numeric(1))
   rowmat <- vapply(runs, function(x) as.numeric(x$row_loglik), numeric(length(spec$times)))
   rowmean <- if (is.matrix(rowmat)) rowMeans(rowmat) else as.numeric(rowmat)
-  se <- if (replicates > 1L) stats::sd(estimates) / sqrt(replicates) else as.numeric(runs[[1L]]$se)
+  # Each run's likelihood estimate is unbiased and its log is not, so the runs
+  # are averaged as likelihoods. The mean is unbiased too, and the downward
+  # bias of its log, about half the variance of the log estimate, falls in
+  # proportion to the number of runs, where a mean of the logs keeps the bias
+  # of a single run. Its standard error is the delta method's,
+  # sd(L) / (sqrt(R) mean(L)), on likelihoods scaled by the largest so that
+  # none under- or overflows.
+  loglik <- .ctLogSumExp(estimates) - log(replicates)
+  se <- if (replicates > 1L) {
+    w <- exp(estimates - max(estimates))
+    stats::sd(w) / (sqrt(replicates) * mean(w))
+  } else as.numeric(runs[[1L]]$se)
   # The filter's own per-row increments, at the same values, for the same rows.
   # `juliaCall` hands a plain numeric vector straight back; only the NamedTuple
   # above needs `juliaGet`.
@@ -122,15 +144,15 @@ ctParticleLik <- function(fit, particles = 2000, substeps = 20,
   # the only one whose verdict can say whether the gap is distinguishable from
   # its own noise -- which `$se` allowed and nothing previously asked.
   verdict <- .ctFitGap("particle",
-    gap = mean(estimates) - fit_loglik, gap_se = se,
+    gap = loglik - fit_loglik, gap_se = se,
     nsubjects = .ctFitNsubjects(fit),
     remedy = paste0("A resolved positive gap means the filter's Gaussian ",
       "assumption is costing likelihood; ctFitUncertainty(fit, 'is', filter = ",
       "'particle') samples the posterior against the ",
       "particle filter."))
   list(verdict = verdict,
-    loglik = mean(estimates), se = se, fit_loglik = fit_loglik,
-    difference = mean(estimates) - fit_loglik, rows = rows, replicates = estimates,
+    loglik = loglik, se = se, fit_loglik = fit_loglik,
+    difference = loglik - fit_loglik, rows = rows, replicates = estimates,
     ess_min = min(vapply(runs, function(x) as.numeric(x$ess_min), numeric(1))),
     particles = particles, substeps = substeps, transition = transition)
 }

@@ -20,7 +20,7 @@ isdefined(@__MODULE__, :_oracle_hessian) ||
 function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, ti=false,
     td=false, stationary=false, continuous=true, rows=false, relin=false, plan=-1,
     moment=false, cat=false, timiss=false, elements=false, count=false, censor=false,
-    response=false, asym=false, floor=false)
+    response=false, asym=false, floor=false, noise=false)
     drift = [-0.6 0.2; 0.1 -0.5]
     # `floor`: the first and third manifests load on nothing, so with `cat`
     # their predictors have no variance -- the first a count or censored item
@@ -63,19 +63,27 @@ function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, t
     # cells (parameters 25 and 26), beside the TD predictor.
     predict = perrow ? Dict((:JAx, 1, 1) => "DRIFT[1,1]") : Dict{Tuple{Symbol,Int,Int},String}()
     update = Dict{Tuple{Symbol,Int,Int},String}()
-    if rows
+    # `noise`: of those, the diffusion alone, reading both states, beside drift
+    # and measurement cells that read none: linear dynamics whose noise moves
+    # with the state, which take the midpoint step too.
+    if rows || noise
         td = true
-        for key in ((:JAx, 1, 1), (:DRIFT, 1, 2), (:JAx, 1, 2), (:DIFFUSION, 2, 2),
-            (:MANIFESTMEANS, 3, 1))
+        for key in (noise ? ((:DIFFUSION, 2, 2),) : ((:JAx, 1, 1), (:DRIFT, 1, 2),
+            (:JAx, 1, 2), (:DIFFUSION, 2, 2), (:MANIFESTMEANS, 3, 1)))
             delete!(free, key)
         end
         free[(:PARS, 1, 1)] = (25, "param[25]")
         free[(:PARS, 2, 1)] = (26, "param[26]")
-        predict[(:DRIFT, 1, 2)] = "PARS[1,1] * state[1]"
-        predict[(:JAx, 1, 1)] = "DRIFT[1,1] + PARS[1,1] * state[2]"
-        predict[(:JAx, 1, 2)] = "PARS[1,1] * state[1]"
-        predict[(:DIFFUSION, 2, 2)] = "log1p_exp(PARS[2,1]) * (1 + 0.1 * state[1]^2)"
-        update[(:MANIFESTMEANS, 3, 1)] = "PARS[2,1] + 0.2 * state[1]^2"
+        if noise
+            predict[(:DIFFUSION, 2, 2)] =
+                "log1p_exp(PARS[2,1] + PARS[1,1] * state[2]) * (1 + 0.1 * state[1]^2)"
+        else
+            predict[(:DRIFT, 1, 2)] = "PARS[1,1] * state[1]"
+            predict[(:JAx, 1, 1)] = "DRIFT[1,1] + PARS[1,1] * state[2]"
+            predict[(:JAx, 1, 2)] = "PARS[1,1] * state[1]"
+            predict[(:DIFFUSION, 2, 2)] = "log1p_exp(PARS[2,1]) * (1 + 0.1 * state[1]^2)"
+            update[(:MANIFESTMEANS, 3, 1)] = "PARS[2,1] + 0.2 * state[1]^2"
+        end
     end
     # `relin`: a loading and its Jacobian reading the state, so the filter
     # iterates each row's update to its mode; `plan`, a frozen count of steps
@@ -130,7 +138,7 @@ function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, t
         manifestmeans=zeros(3, 1), manifestvar=Matrix(0.3I, 3, 3),
         t0var=[1.0 0.0; 0.2 1.0], t0means=zeros(2, 1), free=free,
         tdpredeffect=td ? zeros(2, 1) : nothing, jtd=td ? [1.0 0.0; 0.0 1.0] : nothing,
-        pars=rows ? zeros(2, 1) : zeros(1, 1), predict=predict, update=update,
+        pars=(rows || noise) ? zeros(2, 1) : zeros(1, 1), predict=predict, update=update,
         extra=extra)
     # `ti`: two TI predictors, with effects on a drift cell, a diffusion sd and
     # correlation, an intercept, a loading, a mean, a measurement sd, an
@@ -150,7 +158,7 @@ function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, t
         # over the closure the second drives into it.
         stationary_mean=elements ? [1, 0] : Int[], stationary_block=elements ? [1, 0] : Int[],
         stationary_closure=elements ? [1, 1] : Int[])
-    npar = ti ? (timiss ? 33 : 31) : cat ? npar_cat : rows ? 26 : td ? 24 : 22
+    npar = ti ? (timiss ? 33 : 31) : cat ? npar_cat : (rows || noise) ? 26 : td ? 24 : 22
     starts = Int[]
     times = Float64[]
     columns = Vector{Float64}[]
@@ -196,7 +204,7 @@ function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, t
     ti && append!(values, [0.1, -0.15, 0.2, 0.05, -0.1, 0.12, 0.08, -0.2, 0.15])
     timiss && append!(values, [0.4, -0.6])
     td && append!(values, [0.7, -0.4])
-    rows && append!(values, [0.3, -0.2])
+    (rows || noise) && append!(values, [0.3, -0.2])
     if cat
         append!(values, zeros(npar_cat - length(values)))
         values[27:28] = [-0.3, 0.2]
@@ -226,7 +234,7 @@ _tangent_dual_hessian(objective, values) = _oracle_hessian(objective, values)
         # Stationary moments on each subject's own layer, weighted in its walk,
         # beside the shared layer's once a block above.
         (ti=true, stationary=true), (ti=true, elements=true),
-        (ti=true, timiss=true))
+        (ti=true, timiss=true), (noise=true,), (noise=true, max_timestep=0.4))
         objective, values = _tangent_test_model(; opts...)
         n = length(values)
         @test ContinuousTimeSEM._tan_refusal(objective) === nothing
@@ -252,7 +260,8 @@ end
 @testset "the hand-coded Hessian follows the single step too" begin
     ContinuousTimeSEM.ctsem_set_midpoint!(false)
     try
-        for opts in ((rows=true,), (rows=true, moment=true, max_timestep=0.4))
+        for opts in ((rows=true,), (rows=true, moment=true, max_timestep=0.4),
+            (noise=true, max_timestep=0.4))
             objective, values = _tangent_test_model(; opts...)
             n = length(values)
             H = zeros(n, n)
@@ -382,6 +391,7 @@ end
     for (make, opts) in ((_tangent_test_model, (;)), (_tangent_test_model, (ti=true,)),
         (_tangent_test_model, (stationary=true,)), (_tangent_test_model, (elements=true,)),
         (_tangent_test_model, (rows=true, relin=true, max_timestep=0.4)),
+        (_tangent_test_model, (noise=true, max_timestep=0.4)),
         (_tangent_test_model, (cat=true, moment=true, rows=true)),
         (_tangent_test_model, (cat=true, count=true, asym=true)),
         (_tangent_test_model, (cat=true, censor=true, response=true)),
@@ -540,4 +550,12 @@ end
         # The Jacobian reads the state in each: the midpoint step.
         @test ws.midpoint
     end
+    # The noise alone reads the state: the midpoint step, and no moments.
+    objective, _ = _tangent_test_model(noise=true)
+    ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, objective.params)
+    @test ws.midpoint && !ws.moment && !ws.diffusion_static
+    # In discrete time there is no step to take at a midpoint.
+    objective, _ = _tangent_test_model(noise=true, continuous=false)
+    ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, objective.params)
+    @test !ws.midpoint
 end

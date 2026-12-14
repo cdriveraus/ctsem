@@ -230,6 +230,19 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
   isContextCell <- function(mi,i,j) !is.null(contextcells) &&
     any(contextcells$matrix %in% mi & contextcells$row %in% i & contextcells$col %in% j)
 
+  # A PARS cell's name in another cell's expression stands for that cell's
+  # value, its own transform applied, which is the PARS matrix's estimate. The
+  # raw estimate there showed `jumpsd * shock`, with jumpsd a PARS cell under
+  # log1p_exp, as -0.206 times shock where the effect was 0.6 times it.
+  if(!is.null(e[['pop_PARS']]) && length(estimates)){
+    parsmean <- ctCollapse(e[['pop_PARS']],1,mean)
+    for(r in which(pars$matrix %in% 'PARS' & pars$param %in% names(estimates))){
+      if(pars$row[r] <= NROW(parsmean) && pars$col[r] <= NCOL(parsmean))
+        estimates[[as.character(pars$param[r])]] <-
+          as.matrix(parsmean)[pars$row[r], pars$col[r]]
+    }
+  }
+
   for(mi in names(ctmodelmats)){
     # A matrix the backend does not report leaves its expressions in place,
     # rather than taking the whole document down on a NULL.
@@ -316,9 +329,16 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
   expression <- gsub('\\bstate\\s*\\[\\s*([0-9]+)\\s*\\]', '\\\\eta_{\\1}',
     expression, perl = TRUE)
 
+  # A time dependent predictor by its name, however the cell refers to it: by
+  # the name, or by its place as a julia fit's parameter table does. One past
+  # the names given keeps its place. The name's own backslashes are doubled,
+  # or the replacement drops the one that escapes an underscore.
   for (k in seq_along(TDpredNames)) {
-    expression <- gsub(quoted(TDpredNames[k]),
-      paste0('\\\\text{', texPrep(TDpredNames[k]), '}'), expression, perl = TRUE)
+    shown <- gsub('\\', '\\\\', paste0('\\text{', texPrep(TDpredNames[k]), '}'),
+      fixed = TRUE)
+    expression <- gsub(quoted(TDpredNames[k]), shown, expression, perl = TRUE)
+    expression <- gsub(paste0('tdpreds\\s*\\[\\s*rowi\\s*,\\s*', k, '\\s*\\]'),
+      shown, expression, perl = TRUE)
   }
   expression <- gsub('tdpreds\\s*\\[\\s*rowi\\s*,\\s*([0-9]+)\\s*\\]',
     '\\\\text{TD}_{\\1}', expression, perl = TRUE)
@@ -484,6 +504,96 @@ bmatrix = function(x, digits=NULL,nottext=FALSE, ...) {
   return(out)
 }
 
+# Values drawn at each row (ctModel's TDrandom, R/ctTDrandom.R) ---------------
+#
+# The model holds a value as a time dependent predictor, and after the values
+# one more that marks the rows of the data. The equations show a value where
+# it acts: in the cells that read it, by its name, and beside the observed
+# predictors where it has an effect on the processes. A value with no such
+# effect, and the mark, are not inputs to the dynamics and are left out of
+# them. A value that names manifest variables is in their cells of the
+# measurement equations, as a value a cell reads is in its cell: with z the
+# value, (1 - z) times the cell as specified plus z times what the value
+# makes it. A block of its own gives each value's distribution.
+
+# Whether each cell of a matrix as the equations hold it is other than zero: a
+# label or an expression, or a number that is not 0.
+.ctLatexCellNonzero <- function(x) {
+  value <- suppressWarnings(as.numeric(x))
+  is.na(value) | value != 0
+}
+
+# The model with its time dependent predictors as the dynamics show them: the
+# observed ones, and the drawn values with an effect on the processes.
+.ctLatexTDrandomShown <- function(ctmodel) {
+  values <- .ctTDrandomValues(ctmodel)
+  if (is.null(values)) return(ctmodel)
+  names <- ctmodel[['TDpredNames']]
+  effect <- ctmodel[['TDPREDEFFECT']]
+  if (is.null(effect) || NCOL(effect) != length(names)) return(ctmodel)
+  effect <- as.matrix(effect)
+  acts <- vapply(seq_along(names), function(j) any(.ctLatexCellNonzero(effect[, j])),
+    logical(1))
+  keep <- !names %in% c(values$name, .ctTDrandomMarkName) |
+    (names %in% values$name & acts)
+  ctmodel$TDPREDEFFECT <- effect[, keep, drop = FALSE]
+  ctmodel$TDpredNames <- names[keep]
+  ctmodel$n.TDpred <- sum(keep)
+  ctmodel
+}
+
+# What the values that name manifest variables make of them, one entry a
+# value and variable in the order written: the variable and its type, the
+# value's name, the component's body (1 the variable itself with a shifted
+# intercept and replaced cells, 2 a uniform density, 3 all mass at `value`),
+# `cell`, the text of its shift (body 1) or of the longest response time (a
+# choice and response time's uniform), and the cells it replaces with their
+# texts, all from the variable's row of MIXTURE. NULL without such values.
+.ctLatexComponentParts <- function(ctmodel) {
+  values <- .ctTDrandomValues(ctmodel)
+  comp <- .ctMixtureComponents(ctmodel)
+  if (is.null(values) || is.null(comp) || is.null(ctmodel[['MIXTURE']])) return(NULL)
+  cells <- as.matrix(ctmodel[['MIXTURE']])
+  lapply(seq_len(nrow(comp)), function(k) {
+    i <- comp$manifest[k]
+    type <- as.integer(ctmodel$manifesttype[i])
+    replaced <- NULL
+    if (comp$body[k] == 1L && length(comp$pos[[k]])) {
+      allowed <- .ctMixtureCells(type, i)
+      r <- allowed[match(comp$pos[[k]], allowed$pos), , drop = FALSE]
+      replaced <- data.frame(field = r$field, name = r$name,
+        text = as.character(cells[i, comp$col[[k]]]), stringsAsFactors = FALSE)
+    }
+    list(manifest = i, type = type, body = comp$body[k], value = comp$value[k],
+      name = values$name[comp$source[k]],
+      cell = if (comp$cellcol[k] > 0L) as.character(cells[i, comp$cellcol[k]]),
+      replaced = replaced)
+  })
+}
+
+# The block for the values drawn at each row: each value's distribution, a
+# binary one's proportion from its cell of TDRANDOM. "" without values.
+ctModelLatexDrawnBlock <- function(ctmodel, matrixnames=TRUE){
+  values <- .ctTDrandomValues(ctmodel)
+  if (is.null(values)) return("")
+  proportion <- ctmodel[['TDRANDOM']]
+  distribution <- vapply(seq_len(nrow(values)), function(v) {
+    if (values$distribution[v] %in% 'normal') return('\\mathrm{N}\\left(0,1\\right)')
+    p <- if (is.null(proportion) || NROW(proportion) < v) '?' else
+      ctModelLatexMathElement(as.character(as.matrix(proportion)[v, 1L]))
+    paste0('\\mathrm{Bernoulli}\\left(', p, '\\right)')
+  }, character(1))
+  shown <- bmatrix(matrix(distribution),nottext=TRUE)
+  if (matrixnames) shown <- paste0("\\underbrace{
+          ",shown,"
+        }_{\\textrm{TDrandom}}")
+  paste0("\\parbox{10em}{\\centering{Values drawn\\linebreak at each row:}}
+&\\underbrace{
+      ",bmatrix(matrix(values$name)),"
+      (t)}_{\\vect{z}(t)} \\sim
+        ",shown," \\\\ \\\\")
+}
+
 ctModelLatexDynamicsBlock <- function(ctmodel, showd, continuoustime, matrixnames=TRUE,
   splitDynamics=TRUE){
   drift <- paste0("\\underbrace{
@@ -570,43 +680,103 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
         ",observation," + ",noise," \\\\ \\\\"))
   }
   
+  # Values that name variables (ctModel's TDrandom, R/ctTDrandom.R) are
+  # written into those variables' cells, as a value a cell reads is in its
+  # cell: with z the value, a cell is (1 - z) times what it is as specified
+  # plus z times what the value makes it. A shift goes into the intercept
+  # here; the predicted observation and the error take theirs below. What no
+  # cell of these equations holds keeps a line of its own (`otherLines`).
+  parts <- .ctLatexComponentParts(ctmodel)
+  value <- function(p) ctModelLatexMathElement(p$name)
+  otherLines <- character()
+  if(length(parts)){
+    means <- as.matrix(ctmodel$MANIFESTMEANS)
+    for(p in parts) if(p$body == 1L && !is.null(p$cell)){
+      own <- as.character(means[p$manifest,1])
+      means[p$manifest,1] <- paste0(if(!identical(own,'0')) paste0(own,' + '),
+        p$cell,' * ',p$name)
+    }
+    ctmodel$MANIFESTMEANS <- means
+  }
+
   linearPredictor <- paste0("\\underbrace{
-          ",bmatrix(ctmodel$LAMBDA)," 
+          ",bmatrix(ctmodel$LAMBDA),"
         ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{\\Lambda}}",ifelse(!matrixnames,"}","_\\textrm{LAMBDA}}")," \\underbrace{
-          ",bmatrix(matrix(ctmodel$latentNames))," 
+          ",bmatrix(matrix(ctmodel$latentNames)),"
           (t)}_{\\vect{\\eta}(t)} +
         \\underbrace{
-          ",bmatrix(ctmodel$MANIFESTMEANS)," 
+          ",bmatrix(ctmodel$MANIFESTMEANS),"
         ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{\\tau}}",ifelse(!matrixnames,"}","_\\textrm{MANIFESTMEANS}}"))
   predictorLine <- paste0("\\parbox{10em}{\\centering{Linear\\linebreak predictor:}}
 &\\underbrace{",bmatrix(matrix(paste0('\\nu_{',manifestIndex,'}(t)')),nottext=TRUE),"
       }_{\\vect{\\nu}(t)} =
         ",linearPredictor," \\\\ \\\\")
-  yhat <- matrix(paste0('\\nu_{',manifestIndex,'}(t)'))
-  yhat[binary] <- paste0('\\operatorname{logit}^{-1}\\left(\\nu_{',binaryIndex,'}(t)\\right)')
+  # Each cell is what it says of the observation (`said`, an ordinal row's
+  # cumulative probability) and the quantity (`quantity`).
+  said <- rep('', length(manifestIndex))
+  quantity <- paste0('\\nu_{',manifestIndex,'}(t)')
+  quantity[binary] <- paste0('\\operatorname{logit}^{-1}\\left(\\nu_{',binaryIndex,'}(t)\\right)')
   # An ordinal row's predicted quantity is a set of cumulative probabilities
   # rather than a single number, so the cell carries the cumulative form and
   # the reader differences adjacent entries to get a category probability.
-  yhat[ordinal] <- paste0('\\Pr\\left(Y_{',ordinalIndex,
-    '}(t)\\leq k\\right)=\\operatorname{logit}^{-1}\\left(\\tau_{',
+  said[ordinal] <- paste0('\\Pr\\left(Y_{',ordinalIndex,'}(t)\\leq k\\right)=')
+  quantity[ordinal] <- paste0('\\operatorname{logit}^{-1}\\left(\\tau_{',
     ordinalIndex,',k}-\\nu_{',ordinalIndex,'}(t)\\right)')
   # A count's predicted quantity is its rate, and the link is the exponential:
   # the linear predictor is the log rate.
-  yhat[count] <- paste0('\\exp\\left(\\nu_{',countIndex,'}(t)\\right)')
+  quantity[count] <- paste0('\\exp\\left(\\nu_{',countIndex,'}(t)\\right)')
   # A censored variable's predicted quantity is its uncensored mean; what the
   # censoring changes is which values can be recorded, which the note explains
   # rather than the cell.
-  yhat[censored] <- paste0('\\nu_{',censoredIndex,'}(t)')
+  quantity[censored] <- paste0('\\nu_{',censoredIndex,'}(t)')
+  # A value's fixed density in the cell: all mass at a recorded value, or
+  # uniform. The value listed first applies where two are 1, so it is the
+  # outermost. `errorScale` is the factor a cell of the error takes where the
+  # density leaves none; `uniformLines` say what a censored variable's
+  # uniform draw is.
+  errorScale <- rep('', length(manifestIndex))
+  uniformLines <- character()
+  mixed <- rep(FALSE, length(manifestIndex))
+  for(p in rev(parts)){
+    i <- p$manifest
+    if(p$body == 1L) next
+    instead <- NULL
+    if(p$body == 3L) instead <- if(p$type == 2L) paste0('\\mathbf{1}\\left(k\\geq ',
+      format(p$value),'\\right)') else format(p$value)
+    if(p$body == 2L) instead <- switch(as.character(p$type),
+      '1' = '\\tfrac{1}{2}',
+      '2' = paste0('\\tfrac{k}{',format(p$value),'}'),
+      '4' = paste0('u_{',i,'}(t)'),
+      NULL)
+    if(is.null(instead)){
+      # A choice and response time's uniform density.
+      otherLines <- c(paste0(ctModelLatexMathElement(manifestNames[i]),
+        '(t)\\textrm{: either response, at a time} \\sim \\mathrm{Uniform}\\left(0,',
+        if(!is.null(p$cell) && !identical(p$cell,'0')) ctModelLatexMathElement(p$cell) else
+          '\\textrm{longest response time}','\\right) \\quad \\textrm{where } ',
+        value(p),' = 1'), otherLines)
+      next
+    }
+    if(p$body == 2L && p$type == 4L) uniformLines <- c(paste0('u_{',i,'}(t) \\sim ',
+      '\\mathrm{Uniform}\\left(',format(ctmodel$censormin[i]),',',
+      format(ctmodel$censormax[i]),'\\right)'), uniformLines)
+    quantity[i] <- paste0('\\left(1-',value(p),'\\right)',
+      if(mixed[i]) paste0('\\left[',quantity[i],'\\right]') else quantity[i],
+      if(!identical(instead,'0')) paste0('+',value(p),'\\,',instead))
+    mixed[i] <- TRUE
+    # A count's variance is zero with its rate; any other fixed value, and a
+    # censored variable's, leave no error where the value is 1.
+    if(p$type == 4L || (p$type == 3L && !identical(instead,'0')))
+      errorScale[i] <- paste0('\\left(1-',value(p),'\\right)',errorScale[i])
+  }
+  yhat <- matrix(paste0(said,quantity))
   predictedLine <- paste0("\\parbox{10em}{\\centering{Predicted\\linebreak observations:}}
 &\\underbrace{",bmatrix(matrix(paste0('\\hat{Y}_{',manifestIndex,'}(t)')),nottext=TRUE),"
       }_{\\widehat{\\vect{Y}}(t)} =
-        ",bmatrix(yhat,nottext=TRUE)," \\\\ \\\\")
-  observationLine <- paste0("\\parbox{10em}{\\centering{Observations:}}
-&\\underbrace{
-      ",bmatrix(matrix(manifestNames),nottext=FALSE),"  
-      (t)}_{\\vect{Y}(t)} = 
-        \\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t) \\\\ \\\\")
-  
+        ",bmatrix(yhat,nottext=TRUE),
+    if(length(uniformLines)) paste0(" \\\\ \n& ",paste(uniformLines,collapse=" \\\\ \n& ")),
+    " \\\\ \\\\")
+
   errorCov <- as.matrix(ctmodel$MANIFESTVAR)
   errorCovNumeric <- suppressWarnings(matrix(as.numeric(errorCov),
     nrow=nrow(errorCov), ncol=ncol(errorCov)))
@@ -616,6 +786,19 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   # Censored keeps the Gaussian form: it is the one non-Gaussian type with a
   # measurement error of its own, and that error is what MANIFESTVAR holds.
   gaussianerror <- !binary & !ordinal & !count
+  # A value's replaced cells: an error sd in its cell of the error, where the
+  # variable has one; every other in a line of its own.
+  for(p in parts) if(!is.null(p$replaced)) for(r in seq_len(nrow(p$replaced))){
+    i <- p$manifest
+    if(p$replaced$field[r] %in% 'MANIFESTVAR' && gaussianerror[i]){
+      diag(errorCov)[i] <- paste0('\\left(1-',value(p),'\\right)',diag(errorCov)[i],
+        '+',value(p),'\\,',ctModelLatexMathElement(p$replaced$text[r]))
+    } else otherLines <- c(otherLines, paste0(ctModelLatexMathElement(manifestNames[i]),
+      '(t)\\textrm{: ',p$replaced$field[r],
+      if(nzchar(p$replaced$name[r])) paste0(' ',p$replaced$name[r]),'} = ',
+      ctModelLatexMathElement(p$replaced$text[r]),' \\quad \\textrm{where } ',
+      value(p),' = 1'))
+  }
   diag(errorCov)[gaussianerror] <-
     paste0('\\left[',diag(errorCov)[gaussianerror],'\\right]^2')
   diag(errorCov)[binary] <- paste0('\\hat{Y}_{',binaryIndex,'}(t)\\left(1-\\hat{Y}_{',
@@ -631,23 +814,38 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   diag(errorCov)[count] <- paste0('\\hat{Y}_{',countIndex,'}(t)+\\hat{Y}_{',
     countIndex,'}(t)^{2}\\left(e^{\\Theta_{',countIndex,countIndex,
     '}}-1\\right)')
+  scaled <- nzchar(errorScale)
+  diag(errorCov)[scaled] <- paste0(errorScale[scaled],
+    ifelse(count[scaled],'\\left(',''),diag(errorCov)[scaled],
+    ifelse(count[scaled],'\\right)',''))
+  otherText <- if(length(otherLines)) paste0(" \\\\ \n& ",
+    paste(otherLines,collapse=" \\\\ \n& ")) else ""
+  observationLine <- paste0("\\parbox{10em}{\\centering{Observations:}}
+&\\underbrace{
+      ",bmatrix(matrix(manifestNames),nottext=FALSE),"
+      (t)}_{\\vect{Y}(t)} =
+        \\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t)",otherText," \\\\ \\\\")
   errorCovNote <- paste0(
-    if(!diagonalErrorCov) paste0(" \\\\ 
+    if(!diagonalErrorCov) paste0(" \\\\
 &\\textrm{Note: off-diagonal entries in }\\vect{\\Theta}\\textrm{ are shown as specified; binary diagonal entries are conditional approximations.}") else "",
-    if(any(ordinal)) paste0(" \\\\ 
+    if(any(ordinal)) paste0(" \\\\
 &\\textrm{Note: ordinal observations carry no measurement error term -- the likelihood is integrated over }\\vect{\\eta}\\textrm{ directly.}") else "",
-    if(any(count)) paste0(" \\\\ 
-&\\textrm{Note: count observations are Poisson with a log link, the rate being the exponential of the linear predictor in }\\vect{\\eta}\\textrm{. The }\\vect{\\Theta}\\textrm{ diagonal is a dispersion on that log scale rather than an additive error, so the observation is Poisson-lognormal and the variance shown is its marginal variance; at a dispersion of zero it is the rate itself.}") else "",
-    if(any(censored)) paste0(" \\\\ 
-&\\textrm{Note: a censored observation is recorded as the value above clamped to its limits, so the equation gives the uncensored mean and observations pile up at censormin and censormax rather than passing them; the error term shown is real for this kind, unlike the others, and applies to }\\vect{\\eta}\\textrm{ .}") else "")
+    if(any(count)) paste0(" \\\\
+&\\textrm{Note: count observations are Poisson with a log link, the rate being the exponential of the linear predictor in }\\vect{\\eta}\\textrm{.} \\\\
+&\\textrm{The }\\vect{\\Theta}\\textrm{ diagonal is a dispersion on that log scale rather than an additive error, so the observation is Poisson-lognormal} \\\\
+&\\textrm{and the variance shown is its marginal variance; at a dispersion of zero it is the rate itself.}") else "",
+    if(any(censored)) paste0(" \\\\
+&\\textrm{Note: a censored observation is recorded as the value above clamped to its limits, so the equation gives the uncensored mean} \\\\
+&\\textrm{and observations pile up at censormin and censormax rather than passing them;} \\\\
+&\\textrm{the error term shown is real for this kind, unlike the others, and applies to }\\vect{\\eta}\\textrm{ .}") else "")
   errorLine <- paste0("\\parbox{10em}{\\centering{Observation\\linebreak error:}}
 & \\qquad \\qquad \\quad \\vect{\\epsilon}(t) \\sim \\mathrm{N}\\left(\\mathbf{0},
       \\underbrace{",bmatrix(errorCov,nottext=TRUE),"
               ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{\\Theta}}",ifelse(!matrixnames,"}","_\\textrm{effective measurement covariance}}"),"\\right)",errorCovNote," \\\\ \\\\")
-  
+
   if(splitMeasurement) return(paste0(
     predictorLine,predictedLine,observationLine,errorLine))
-  
+
   paste0("\\parbox{10em}{\\centering{Measurement:}}
 & \\underbrace{",bmatrix(matrix(paste0('\\nu_{',manifestIndex,'}(t)')),nottext=TRUE),"
       }_{\\vect{\\nu}(t)} = ",linearPredictor," \\\\ \\\\
@@ -655,6 +853,8 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
       (t)}_{\\vect{Y}(t)} =
       \\widehat{\\vect{Y}}(t) + \\vect{\\epsilon}(t),\\quad
       \\widehat{\\vect{Y}}(t) = ",bmatrix(yhat,nottext=TRUE),
+    if(length(uniformLines)) paste0(" \\\\ \n& ",paste(uniformLines,collapse=" \\\\ \n& ")),
+    otherText,
     " \\\\ \\\\
 & \\vect{\\epsilon}(t) \\sim \\mathrm{N}\\left(\\mathbf{0},
       \\underbrace{",bmatrix(errorCov,nottext=TRUE),"
@@ -663,6 +863,12 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 
 
 #' Generate and optionally compile latex equation of subject level ctsem model.
+#'
+#' @details Values of \code{TDrandom} (see \code{\link{ctModel}}) are shown in
+#' the cells that read them and, where they have an effect on the processes,
+#' beside the time dependent predictors. A value that names manifest
+#' variables is in the cells of their measurement equations. A separate block
+#' gives the distribution of each value.
 #'
 #' @param x A model from \code{\link{ctModel}}, or a fit from
 #' \code{\link{ctFit}} on either backend (\code{ctStanFit} or
@@ -991,6 +1197,13 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
   }
   
   if(equationonly) compile <- FALSE
+
+  # Values drawn at each row (ctModel's TDrandom): their block, read off the
+  # model as it stands, and then the time dependent predictors as the dynamics
+  # show them.
+  drawn <- !is.null(.ctTDrandomValues(ctmodel))
+  drawnblock <- if(drawn) ctModelLatexDrawnBlock(ctmodel, matrixnames=matrixnames) else ""
+  if(drawn) ctmodel <- .ctLatexTDrandomShown(ctmodel)
   
   
   
@@ -1023,7 +1236,11 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
     
     for (name in names(dict)) {
       chmat = ctmodel[[dict[[name]]]]
-      if (!is.numeric(chmat)){
+      if (!length(chmat)){
+        # No cell at all: every time dependent predictor was a drawn value
+        # with no effect on the processes.
+        dict[[name]] = FALSE
+      } else if (!is.numeric(chmat)){
         dict[[name]] = TRUE
       } else {
         #print('Recognized as numeric')
@@ -1203,6 +1420,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         splitDynamics=splitDynamics),
       ctModelLatexMeasurementBlock(ctmodel=ctmodel, matrixnames=matrixnames,
         splitMeasurement=splitMeasurement),
+      drawnblock,
       "\\parbox{10em}{\\centering{System noise\\linebreak distribution per time step:}}
           &",ifelse(continuoustime,'\\Delta ',''),"\\big[W_{j \\in [1,",ctmodel$n.latent,"]}\\big](t",
       ifelse(continuoustime,'-u',''),")   \\sim  \\mathrm{N}(0,",W,") \\\\ \\\\
@@ -1216,6 +1434,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         # Only for a model that has such cells: for every other model this line
         # would be a caveat about something the reader cannot see.
         if(isTRUE(nrow(contextcells) > 0)) "&\\textrm{Cells depending on the latent state or a time dependent predictor keep their expression, with estimates substituted for parameter labels.} \\\\",
+        if(drawn) "&\\textrm{The values in }\\vect{z}(t)\\textrm{ are drawn at each row of the data, independently of the processes, of each other and of every other row.} \\\\",
         # A reduced-rank population covariance is a claim about the individual
         # differences, and a figure is read long after the message that
         # announced it. Note only: this branch renders no individual-differences

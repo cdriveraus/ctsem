@@ -247,24 +247,34 @@
     "random effects too, which is more accurate here and may be faster.")
 }
 
-# A joint sample of a Laplace fit starts from the refined fit wherever the
+# A joint sample of a Laplace fit starts from a variational fit wherever the
 # random-effects check finds that Laplace's error moves an estimate by a
-# standard error or more (Charles, 2026-11-25): the exception to the refined
-# fit being asked for, because sampling starts at the fit's estimate and the
+# standard error or more (Charles, 2026-11-25, with the refined fit;
+# variational from 2026-12-09): sampling starts at the fit's estimate, and the
 # joint posterior's mass can be far from it. On the hc-wellbeing
 # reanalysis's 1,000-subject analogue the Laplace estimate lay 20-65
 # posterior sds from all of it, in a basin only the Laplace term has; four map
 # chains started there took 57 to 212 minutes and ended in different basins
 # (R-hat 1.65-2.40), and started at the refined fit 23-26 minutes, all in the
 # one with the mass, after a refinement of 59 minutes on 8 cores
-# (review/SAMPLING-map-regions-2026-11-25.md). Below a standard error the
-# estimate is near the mass and the refinement would only add its cost. A fit
-# with no check on record (`ctFit(optimize = FALSE)`'s placement, a fit made
-# with checks off) is checked here, quietly: what its advice would be is what
-# happens next. A refinement that cannot run leaves the fit as it was. The
-# caller says whether to look (`control$randomeffectscheck`, from `checks`).
-.ctSampleRefined <- function(fit, cores, verbose) {
-  if (is.null(fit$model_spec$laplace) || .ctLaplaceIsCorrected(fit)) return(fit)
+# (review/SAMPLING-map-regions-2026-11-25.md). The variational fit ended 0.2
+# of the refined fit's se from it there, in 361 s against the refinement's
+# 3,547, and every chain from it stayed in the region with the mass
+# (review/DESIGN-unit-bound-2026-11-26.md); on four smaller models its joint
+# samples agreed with the Laplace start's to 0.13 posterior sds and were up
+# to 3.6 times shorter (review/VARIATIONAL-downstream-2026-11-27.md).
+# Below a standard error the estimate is near the mass and a new fit would
+# only add its cost. A variational or refined fit, or a sampled one, is
+# sampled from where it is. A fit with no check on record (`ctFit(optimize =
+# FALSE)`'s placement, a fit made with checks off) is checked here, quietly:
+# what its advice would be is what happens next. A variational fit that
+# cannot be made leaves the fit as it was. The caller says whether to look
+# (`control$randomeffectscheck`, from `checks`), and may say how to make the
+# variational fit (`refit`, a function of the fit): `ctFit(optimize =
+# FALSE)`'s placement is no fit `ctFitUpdate()` can replay.
+.ctSampleStart <- function(fit, cores, verbose, refit = NULL) {
+  if (is.null(fit$model_spec$laplace) || .ctLaplaceIsCorrected(fit) ||
+      .ctBackendVariational(fit$model_spec) || !is.null(fit$sample)) return(fit)
   if (.ctLaplaceCheckMissing(fit)) {
     fit <- .ctLaplaceContinue(fit, cores = cores, verbose = verbose,
       correct = FALSE, quiet = TRUE)
@@ -273,18 +283,31 @@
   if (!identical(correction$status, "flagged") ||
       !isTRUE(correction$check$max_shift >= 1)) return(fit)
   message("The Laplace approximation would move some estimates by a standard ",
-    "error or more (most: ", correction$check$worst, "), so the fit is refined ",
-    "by quadrature first and sampling starts from there. Leave 'randomeffects' ",
+    "error or more (most: ", correction$check$worst, "), so a variational fit ",
+    "is made first and sampling starts from there. Leave 'randomeffects' ",
     "out of checks to sample from the Laplace estimate.")
-  refined <- tryCatch(ctFitUncertainty(fit, intoverpop = "quadrature",
-      checks = "randomeffects", cores = cores, verbose = verbose),
-    error = function(e) e)
-  if (inherits(refined, "error")) {
-    message("The refinement stopped (", conditionMessage(refined), "), so ",
+  if (is.null(refit)) refit <- function(fit) .ctSampleVariationalFit(fit,
+    cores = cores, verbose = verbose)
+  vfit <- tryCatch(refit(fit), error = function(e) e)
+  if (inherits(vfit, "error")) {
+    message("The variational fit stopped (", conditionMessage(vfit), "), so ",
       "sampling starts from the Laplace estimate.")
     return(fit)
   }
-  refined
+  vfit
+}
+
+# The variational fit a joint sample starts from: the fit's own call
+# replayed by the variational route from its estimate and curvature
+# (`ctFitUpdate()`), as `ctFit(optimize = FALSE)`'s placement is made: an
+# estimate and its Hessian, with no checks, since the sample replaces what
+# they would say.
+.ctSampleVariationalFit <- function(fit, cores, verbose) {
+  oc <- .ctJuliaOr(.ctFitReplayArgs(fit)$optimcontrol, list())
+  oc <- utils::modifyList(oc, list(checks = FALSE, uncertainty = "hessian",
+    estonly = FALSE))
+  ctFitUpdate(fit, refit = TRUE, intoverpop = "variational", optimize = TRUE,
+    optimcontrol = oc, cores = cores, verbose = verbose)
 }
 
 # Sample a fit's posterior by MCMC: `uncertainty = 'sample'`
@@ -306,11 +329,13 @@
 # `optimcontrol$estonly` asked for it). `.ctJuliaSampleFit()` passes it
 # explicitly for `ctFit(optimize = FALSE, intoverstates = FALSE)`, and
 # `handles` when it has already warmed worker processes alongside the
-# placement optimisation that produced `fit`.
+# placement optimisation that produced `fit`, and `variationalfit`, how it
+# makes the variational fit a flagged placement is sampled from
+# (`.ctSampleStart()`).
 #' @keywords internal
 .ctBackendUncertaintySample <- function(fit, control = list(), cores = 1L,
   verbose = 0, state_explicit = FALSE, handles = NULL, checkcores = cores,
-  nutsgiven = NULL) {
+  nutsgiven = NULL, variationalfit = NULL) {
 
   .ctBackendSampleCheckControl(control)
   # The NUTS-only controls the caller set (`.ctBackendNutsControls()`): read
@@ -325,16 +350,17 @@
       "it has no warmup. Drop it, or use sampler = 'nuts'.", call. = FALSE)
   }
   # The joint target from the fit's estimate, where the random-effects check
-  # finds Laplace's error moving it a standard error or more, starts from the
-  # refined fit instead (`.ctSampleRefined()`). Before the TI values join the
-  # parameters, as the refinement climbs the fit's own objective. SAEM's
+  # finds Laplace's error moving it a standard error or more, starts from a
+  # variational fit instead (`.ctSampleStart()`). Before the TI values join the
+  # parameters, as the variational fit optimises with them imputed. SAEM's
   # kernel places its chains by its own run.
   if (isTRUE(control$randomeffectscheck) && !isTRUE(state_explicit) &&
       !identical(control$sampler, "saem") &&
       identical(.ctBackendSampleRoute(.ctBackendIntOverPop(fit$model_spec),
         requested = fit$args$input[["intoverpop"]], override = control$intoverpop,
         exact = isTRUE(.ctBackendSpec(fit)$laplace$quadratic)), "none")) {
-    fit <- .ctSampleRefined(fit, cores = checkcores, verbose = verbose)
+    fit <- .ctSampleStart(fit, cores = checkcores, verbose = verbose,
+      refit = variationalfit)
   }
   # Missing TI predictor values are sampled with the rest unless the fit or
   # `control$tipredMissing` says to impute them; a fit that imputed them, the
@@ -543,15 +569,145 @@
 # learning's share of it, and per window its draws a chain, the chains
 # restarted, the summaries refitted, theta's shrinkage (NaN for the check
 # window), the step its chains shared, the seconds its refit's rows and
-# theta's map took, and the smallest and largest step its chains settled and
-# their deepest mean tree depth (a window lasts as long as its slowest chain).
-.ctBackendMapRecord <- function(m) {
+# theta's map took, the smallest and largest step its chains settled and
+# their deepest mean tree depth (a window lasts as long as its slowest chain),
+# and how well the map it drew in fits (`.ctMapFitReading()`: `split`,
+# `units_spread`, `units_link`). `kept` is that reading of the kept draws,
+# `learnt` of the last full window where it says the map fits poorly, with
+# the direction the map fits worst along, NULL otherwise.
+.ctBackendMapRecord <- function(m, parnames, npar) {
   w <- m$windows
   windows <- if (length(w)) do.call(rbind, lapply(w, function(x)
     as.data.frame(lapply(x, function(v) as.numeric(v)[1L])))) else NULL
   list(gradients = as.numeric(m$gradients), learn_gradients = as.numeric(m$learn_gradients),
     learn_seconds = as.numeric(m$learn_secs), coordinates = as.integer(m$coordinates),
-    integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows)
+    integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows,
+    kept_gradients = as.numeric(m$kept_gradients),
+    kept_seconds = as.numeric(.ctJuliaOr(m$kept_secs, NA_real_)),
+    dimension = as.integer(npar) + as.integer(m$coordinates),
+    kept = .ctMapFitReading(m$kept, parnames),
+    learnt = .ctMapFitReading(m$learnt, parnames),
+    placed = isTRUE(m$placed),
+    scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
+    functions = if (!is.null(m$functions)) lapply(m$functions, as.numeric),
+    relearned = if (length(m$relearned)) do.call(rbind, lapply(m$relearned, function(x)
+      as.data.frame(lapply(x, function(v) as.numeric(v)[1L])))),
+    relearn_dropped = as.integer(.ctJuliaOr(m$relearn_dropped, 0L)))
+}
+
+# One of the map sampler's readings of how well its map fits
+# (`_jmap_fit_reading`, sample_map.jl), named: the share of transitions that
+# split a step and the parameters whose values where they started differ most
+# from the others' (posterior sds, signed); the units' latent sum of squares'
+# spread against a map that fits (1 there; NA without random effects) and the
+# parameters it moves with (rank correlations); and, where read, the direction
+# the map fits worst along (weights, the largest 1, signed relative to each
+# other), its curvature times width and the gradients it took.
+.ctMapFitReading <- function(r, parnames) {
+  if (is.null(r)) return(NULL)
+  named <- function(value, at) {
+    at <- as.integer(at)
+    stats::setNames(as.numeric(value)[seq_along(at)], parnames[at])
+  }
+  number <- function(x) {
+    x <- as.numeric(x)[1L]
+    if (is.nan(x)) NA_real_ else x
+  }
+  out <- list(draws = as.integer(r$draws), split = number(r$split),
+    split_at = named(r$split_shift, r$split_at), spread = number(r$spread),
+    link = named(r$link, r$link_at))
+  if (!is.null(r$direction_at)) {
+    out$direction <- named(r$direction, r$direction_at)
+    out$direction_value <- number(r$direction_value)
+    out$direction_gradients <- as.integer(r$direction_gradients)
+  }
+  out
+}
+
+# Gradients per effective draw on a standard normal of `dimension`
+# coordinates under the map sampler's own settle and draws: `2^depth - 1`, its
+# mean tree depth interpolated on log10 of the dimension between those
+# measured (`scripts/map-fit-2026-12/normalref.R`, three seeds a size), whose
+# draws are as good as independent.
+.ctMapNormalCost <- function(dimension) {
+  at <- c(6, 10, 30, 100, 300, 1000, 3000, 10000)
+  depth <- c(2.8, 2.9, 3.0, 3.6, 4.0, 4.0, 4.7, 5.0)
+  2^stats::approx(log10(at), depth, log10(max(dimension, 1)), rule = 2)$y - 1
+}
+
+# The kept draws' gradients per effective draw of the worst parameter (bulk),
+# and that as a multiple of a normal target of the sample's size.
+.ctMapFitCost <- function(map, ess, npar) {
+  fewest <- suppressWarnings(min(as.numeric(ess)[seq_len(npar)], na.rm = TRUE))
+  map$cost <- if (is.finite(fewest) && fewest > 0 && length(map$kept_gradients))
+    map$kept_gradients / fewest else NA_real_
+  map$cost_normal <- map$cost / .ctMapNormalCost(map$dimension)
+  map
+}
+
+# Up to three names joined in words.
+.ctMapFitNames <- function(x) {
+  x <- utils::head(x, 3L)
+  if (length(x) < 2L) return(x)
+  paste0(paste(x[-length(x)], collapse = ", "), " and ", x[length(x)])
+}
+
+# The parameters a reading names, by kind: those the random effects' spread
+# moves with (where it is twice a map that fits or more), where the steps
+# split, and the direction the map fits worst along. Entries under 0.3 name
+# nothing a map that fits would not show.
+.ctMapFitNamed <- function(r) {
+  pick <- function(x) names(x)[abs(x) >= 0.3]
+  split <- character()
+  if (isTRUE(r$split >= 0.02)) {
+    x <- r$split_at[abs(r$split_at) >= 0.3]
+    if (length(x)) split <- paste(names(x), ifelse(x > 0, "is high", "is low"))
+  }
+  list(link = if (isTRUE(r$spread >= 2)) pick(r$link) else character(),
+    split = split,
+    direction = if (length(r$direction)) pick(r$direction) else character())
+}
+
+# The sampler's word once learning ends, where the last full learning window
+# says the map fits poorly (sample_map.jl's `notice`): the remaining draws
+# will be slow, and the parameters the random effects' spread moves with and
+# the direction it fits worst along. Called from the engine, so it never
+# throws.
+.ctMapFitNotice <- function(parnames) {
+  function(reading) {
+    tryCatch(message(.ctMapFitLearntText(.ctMapFitReading(reading, parnames))),
+      error = function(e) NULL)
+    NULL
+  }
+}
+
+.ctMapFitLearntText <- function(r) {
+  named <- .ctMapFitNamed(r)
+  paste0("The map the sampler learnt fits this posterior poorly, so the ",
+    "remaining draws will be slow.",
+    if (length(named$link)) paste0(" The spread of the random effects changes ",
+      "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
+      "spread does not change with them usually makes sampling faster."),
+    if (length(named$direction)) paste0(" The map fits worst along a direction ",
+      "that moves ", .ctMapFitNames(named$direction), "."))
+}
+
+# For a sample that ended short of its targets where an effective draw cost
+# ten times a normal target's or more: what the map's kept draws say, in place
+# of the advice to raise the draws. NULL otherwise.
+.ctMapFitShortText <- function(diagnostics) {
+  map <- diagnostics$map
+  if (is.null(map) || !isTRUE(map$cost_normal >= 10)) return(NULL)
+  named <- .ctMapFitNamed(map$kept)
+  paste0("An effective draw cost ", signif(map$cost_normal, 2), " times what it ",
+    "would on a normal posterior of this size, because the map the sampler ",
+    "learnt fits this one poorly.",
+    if (length(named$link)) paste0(" The spread of the random effects changes ",
+      "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
+      "spread does not change with them usually makes sampling faster."),
+    if (length(named$split)) paste0(" Steps were shortened most where ",
+      .ctMapFitNames(named$split), "."),
+    " More draws help only slowly. ")
 }
 
 # Every name the sampler reads out of `control`, in one place.
@@ -605,10 +761,29 @@
   # caller rather than warned about, which `ctFit(optimize = FALSE)` sets.
   "maximumcheck", "maximumstop",
   # Whether a joint sample of a Laplace fit reads the random-effects check,
-  # making it where the fit has none, and starts from the refined fit where it
-  # flags a standard error or more (`.ctSampleRefined()`): `checks` says
+  # making it where the fit has none, and starts from a variational fit where
+  # it flags a standard error or more (`.ctSampleStart()`): `checks` says
   # (`ctFitUncertainty()`, `optimcontrol$checks`).
   "randomeffectscheck",
+  # Whether the map sampler places each unit of one block at its mode and
+  # curvature given the parameters at every evaluation (`placed` in
+  # `ctsem_sample_map`, sample_map.jl) rather than through its members'
+  # learnt summaries: TRUE, or FALSE (the default). Read by
+  # `.ctBackendSampleControl()`.
+  "placeUnits",
+  # The map sampler's three learnt corrections, each TRUE by default: a common
+  # scale on the units' latent coordinates (`unit_scale`), each member's
+  # summary as a function of the parameters fitted to exact solves
+  # (`unit_functions`, sample_map_units.jl), and refits during the kept draws
+  # (`keep_learning`). The functions' solves, memory and matrix form grow with
+  # the square of a member's random effects, so a wide model may need them off;
+  # all three FALSE is the map without them, the oracle. Read by
+  # `.ctBackendSampleControl()`.
+  "unitScale", "unitFunctions", "keepLearning",
+  # Each member coupled to the parameters through the model cells its effects
+  # reach, not by a straight line in the parameters alone (`cell_coupling`,
+  # sample_map_cells.jl): TRUE by default, FALSE the oracle.
+  "cellCoupling",
   "callback")
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
@@ -872,6 +1047,19 @@
   .ctJuliaOr(placement, "saem")
 }
 
+# One of the map sampler's corrections (`unitScale`, `unitFunctions`,
+# `keepLearning`, `cellCoupling`): TRUE unless the control says FALSE.
+#' @keywords internal
+#' @noRd
+.ctMapSwitch <- function(control, name) {
+  value <- control[[name]]
+  if (is.null(value)) return(TRUE)
+  if (!is.logical(value) || length(value) != 1L || is.na(value)) {
+    stop("control$", name, " must be TRUE or FALSE.", call. = FALSE)
+  }
+  value
+}
+
 # The sampler settings, from either spelling of the control list.
 #
 # `ctFit(optimize = FALSE)` took Stan's names for two of these and
@@ -962,7 +1150,12 @@
     # against the full density (sample_surrogate.jl). Either way this costs
     # accuracy nothing and `FALSE` is the oracle, as for the importance
     # sampler's coreset (`.ctCoresetLpg()`). Inert with fewer than two units.
-    coreset = !isFALSE(control$coreset))
+    coreset = !isFALSE(control$coreset),
+    placed = isTRUE(control$placeUnits),
+    unit_scale = .ctMapSwitch(control, "unitScale"),
+    unit_functions = .ctMapSwitch(control, "unitFunctions"),
+    keep_learning = .ctMapSwitch(control, "keepLearning"),
+    cell_coupling = .ctMapSwitch(control, "cellCoupling"))
 
   # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
   # parameters' metric at the conditional curvature it was placed with, so
@@ -1405,6 +1598,20 @@
   module <- .ctJuliaModule(fit$model_spec$project)
   mapped <- identical(settings$sampler, "map")
   saem <- identical(settings$sampler, "saem")
+  if (isTRUE(settings$placed) && !mapped) {
+    stop("control$placeUnits places the random effects in the map sampler, and this ",
+      "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
+      "sampler = 'map'.", call. = FALSE)
+  }
+  switches <- c("unitScale", "unitFunctions", "keepLearning", "cellCoupling")
+  switches <- switches[switches %in% names(control)]
+  if (length(switches) && !mapped) {
+    stop("control$", paste(switches, collapse = " and control$"), " set",
+      if (length(switches) > 1L) "" else "s", " the map sampler, and this run samples ",
+      "with control$sampler = '", settings$sampler, "'. Drop ",
+      if (length(switches) > 1L) "them" else "it", ", or use sampler = 'map'.",
+      call. = FALSE)
+  }
   objective <- .ctBackendSampleObjective(fit, target, settings$sampler)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1498,7 +1705,20 @@
     if (!saem && !mapped) arguments$adapt_effects <- settings$adapt_effects
     if (saem && identical(target$placement, "saem")) arguments$saem <- TRUE
     if (!is.null(report)) arguments$report <- report
-    if (mapped) arguments$nwarmup <- NULL
+    if (mapped) {
+      arguments$nwarmup <- NULL
+      # The map's window lines name theta's coordinates, and where its last
+      # learning window says it fits poorly the sampler says so before the
+      # kept draws start (`.ctMapFitNotice()`).
+      parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
+      arguments$parameter_names <- parnames
+      arguments$notice <- .ctMapFitNotice(parnames)
+    }
+    if (mapped && isTRUE(settings$placed)) arguments$placed <- TRUE
+    if (mapped && !settings$unit_scale) arguments$unit_scale <- FALSE
+    if (mapped && !settings$unit_functions) arguments$unit_functions <- FALSE
+    if (mapped && !settings$keep_learning) arguments$keep_learning <- FALSE
+    if (mapped && !settings$cell_coupling) arguments$cell_coupling <- FALSE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one. `ctsem_sample` (the
@@ -1914,7 +2134,8 @@
       list(method = "saem", saem_iterations = as.integer(result$placement$saem_iterations),
         saem_settled = isTRUE(result$placement$saem_settled),
         saem_seconds = as.numeric(result$placement$saem_secs)),
-    map = if (is.null(result$map)) NULL else .ctBackendMapRecord(result$map),
+    map = if (is.null(result$map)) NULL else
+      .ctBackendMapRecord(result$map, colnames(posterior), npar),
     start = placed)
   if (length(out$sample$effect_mean)) {
     out$sample$effectIndex <- .ctBackendEffectIndex(fit)
@@ -1930,6 +2151,10 @@
         ncol(out$sample$effects) == nrow(out$sample$effectIndex)) {
       colnames(out$sample$effects) <- out$sample$effectIndex$label
     }
+  }
+  # What an effective draw cost, against a normal target of the sample's size.
+  if (!is.null(out$sample$map)) {
+    out$sample$map <- .ctMapFitCost(out$sample$map, out$sample$ess, npar)
   }
   class(out$sample) <- "ctSampleDiagnostics"
 
@@ -2281,7 +2506,16 @@
       "parameter. See fit$estimate$rawposterior.", call. = FALSE)
   }
   worst <- suppressWarnings(max(diagnostics$rhat, na.rm = TRUE))
-  if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics)) {
+  # Where the map sampler's map fits poorly, what its kept draws say replaces
+  # the advice to raise the draws, said once over the two warnings below.
+  mapped <- if (length(flat)) NULL else .ctMapFitShortText(diagnostics)
+  if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics) &&
+      !is.null(mapped)) {
+    warning("Largest R-hat is ", signif(worst, 4), ". The chains have not ",
+      "agreed on the same distribution, so the draws are not yet a posterior. ",
+      mapped, "See fit$sample$rhat and fit$sample$map.", call. = FALSE)
+    mapped <- ""
+  } else if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics)) {
     # Naming the arguments, because "run longer" is advice the reader then has
     # to go and look up. Both entry points land here and they are controlled
     # differently: `ctFit` takes `iter`, which counts warmup and sampling
@@ -2315,7 +2549,8 @@
       if (is.finite(target)) paste0(", short of the target of ", target,
         ": the sampler stopped at its budget") else "",
       ". Interval estimates rest on that many effective draws. ",
-      if (is.finite(target)) paste0("Raise sampleControl$maxDraws in ctFit ",
+      if (!is.null(mapped)) mapped
+      else if (is.finite(target)) paste0("Raise sampleControl$maxDraws in ctFit ",
         "(control$maxDraws in ctFitUncertainty) to let it run longer. ")
       else paste0("Raise the draw count (iter in ctFit, control$draws ",
         "otherwise), or set sampleControl$minESS to keep sampling until an ",
@@ -2381,7 +2616,24 @@ print.ctSampleDiagnostics <- function(x, ...) {
     "   max tree depth reached: ", x$saturated, "\n", sep = "")
   cat("  step size: ", paste(signif(x$stepsize, 3), collapse = ", "),
     "\n", sep = "")
-  if (length(x$walnuts_halved)) cat("  steps split (WALNUTS): ",
+  map <- x$map
+  if (!is.null(map)) {
+    # How well the map fits, in place of E-BFMI, which says less: what an
+    # effective draw cost against a normal target of this size, where steps
+    # split, and how far the random effects' spread is from a map that fits.
+    named <- .ctMapFitNamed(map$kept)
+    if (isTRUE(is.finite(map$cost))) cat("  gradients per effective draw: ",
+      signif(map$cost, 3), ", ", signif(map$cost_normal, 2),
+      " times a normal posterior of this size\n", sep = "")
+    if (isTRUE(is.finite(map$kept$split))) cat("  steps split (WALNUTS): ",
+      signif(100 * map$kept$split, 2), "% of transitions",
+      if (length(named$split)) paste0(", most where ", .ctMapFitNames(named$split)),
+      "\n", sep = "")
+    if (isTRUE(is.finite(map$kept$spread))) cat("  random effects' spread: ",
+      signif(map$kept$spread, 2), " times a map that fits",
+      if (length(named$link)) paste0(", changing with ", .ctMapFitNames(named$link)),
+      "\n", sep = "")
+  } else if (length(x$walnuts_halved)) cat("  steps split (WALNUTS): ",
     signif(100 * mean(x$walnuts_halved > 0L), 2), "% of transitions\n", sep = "")
   target <- suppressWarnings(as.numeric(x$target_accept))
   if (any(is.finite(target))) cat("  target_accept: ",
@@ -2390,7 +2642,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
     cat("  scale moves accepted, centred / non-centred: ",
       paste(signif(x$scale_accept, 2), collapse = ", "), " / ",
       paste(signif(x$ncp_accept, 2), collapse = ", "), "\n", sep = "")
-  } else {
+  } else if (is.null(map)) {
     cat("  E-BFMI:    ", paste(signif(x$ebfmi, 3), collapse = ", "),
       if (any(x$ebfmi < 0.3, na.rm = TRUE)) "  (below 0.3 suggests a funnel)" else "",
       "\n", sep = "")
@@ -2555,7 +2807,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   #
   # Any substep mesh does too, but the maxtimestep rule does not: the engine's
   # subject objective is typed on its substep policy, a `Float64` rule or a
-  # per-row `Vector{Int}` mesh. Under `nsubsteps = 'auto'` the placement
+  # per-row `Vector{Int}` mesh. Under `maxtimestep = 'auto'` the placement
   # replaces the rule with a mesh and the chains filter with that, so a worker
   # warmed at the rule compiled code no chain calls, then compiled the filter
   # and its gradient again when its chain began. Ones are a valid mesh on any
@@ -2610,8 +2862,8 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # off here and `uncertainty` forced to `'hessian'`: the fit only places the
   # chains, from its optimum and curvature, so only the Hessian is needed, not
   # importance draws. The random-effects check is made by the sampling call
-  # below, which starts from the refined fit where it flags a standard error
-  # or more (`.ctSampleRefined()`). `finishsamples = 2` (the least
+  # below, which starts from a variational fit where it flags a standard
+  # error or more (`.ctSampleStart()`). `finishsamples = 2` (the least
   # `ctFitUncertainty()` accepts) for the same reason: it would otherwise
   # draw a thousand Gaussian pseudo-posterior samples around the placement
   # point only for `.ctBackendSampleAssemble()` to overwrite them with the
@@ -2647,10 +2899,12 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # starting values ... Treat this fit as failed" came with every default
   # sampled fit. The sampler's diagnostics are what judge a sampled fit.
   # `resume`: the modes that go with `inits`, where the maximum check found
-  # the point (its record's `modes`).
-  place <- function(inits, cores, resume = NULL) {
+  # the point (its record's `modes`). `spec`: the variational fit a flagged
+  # placement is sampled from places on the variational specification
+  # (`.ctSampleStart()`), from the Laplace placement's estimate and curvature.
+  place <- function(inits, cores, resume = NULL, spec = model_spec) {
     placementwarnings <- character()
-    placementfit <- withCallingHandlers(.ctJuliaOptimiseFit(model_spec = model_spec,
+    placementfit <- withCallingHandlers(.ctJuliaOptimiseFit(model_spec = spec,
       datalong = datalong, model = model, prepared_data = prepared_data,
       inits = inits, cores = cores,
       optimcontrol = placementcontrol, verbose = verbose, priors = priors,
@@ -2667,6 +2921,10 @@ print.ctSampleDiagnostics <- function(x, ...) {
     placementfit
   }
   placementfit <- place(inits, placementcores)
+  variationalspec <- model_spec
+  if (!is.null(variationalspec$laplace))
+    variationalspec$laplace$variational <- list(family = "auto", rule = "auto")
+  variationalfit <- function(fit) place(fit, placementcores, spec = variationalspec)
 
   # From here, sampling is exactly `ctFitUncertainty(placementfit, 'sample')`:
   # one function for both entry points (`.ctBackendUncertaintySample()`,
@@ -2694,7 +2952,8 @@ print.ctSampleDiagnostics <- function(x, ...) {
       control = samplecontrol, cores = cores, verbose = verbose,
       state_explicit = !isTRUE(intoverstates),
       handles = if (rounds == 0L) handles else NULL,
-      checkcores = placementcores, nutsgiven = nutsgiven),
+      checkcores = placementcores, nutsgiven = nutsgiven,
+      variationalfit = variationalfit),
       ctHigherMaximum = function(e) e)
     if (!inherits(out, "ctHigherMaximum")) break
     rounds <- rounds + 1L

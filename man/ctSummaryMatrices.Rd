@@ -87,8 +87,8 @@ estimate, unrounded. For example \code{ctSummaryMatrices(fit)$estimate$DRIFT}
 is the estimated drift matrix, and \code{ctSummaryMatrices(fit, state = s)$estimate$JAx} is the
 model linearised at \code{s} at the estimate. On a julia fit whose draws come
 from the normal approximation at its estimate, the median of an element that
-depends on a single parameter is its value at the estimate, and the default
-summary gives that value. A sampled fit has no \code{estimate}, and a
+is a monotone function of a single parameter is its value at the estimate,
+and the default summary gives that value. A sampled fit has no \code{estimate}, and a
 \code{backend='stan'} fit's has no \code{popcov}.
 }
 \description{

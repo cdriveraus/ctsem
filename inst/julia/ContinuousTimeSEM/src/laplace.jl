@@ -1991,6 +1991,21 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
     _laplace_nti(offsets) == 0 || (checkbounds(values, maximum(offsets.ti_pos));
         checkbounds(u, offsets.ti_start + _laplace_nti(offsets)))
     copyto!(shifted, values)
+    _laplace_level_shift!(shifted, spec, Ls, u, offsets)
+    _laplace_ti_shift!(shifted, u, offsets)
+    return shifted
+end
+
+"""
+    _laplace_level_shift!(shifted, spec, Ls, u, offsets)
+
+Adds every level's `L u` for one member to `shifted`, at the parameters the
+level moves: `_laplace_member_values!` without the copy of the population
+vector and without the missing TI values. Bounds are the caller's to check.
+"""
+@inline function _laplace_level_shift!(shifted::AbstractVector, spec::CTSEMLaplaceSpec,
+    Ls::Vector{<:AbstractMatrix}, u::AbstractVector, offsets::AbstractVector{Int})
+    S = eltype(shifted)
     @inbounds for l in eachindex(spec.levels)
         level = spec.levels[l]
         k = nrandomeffects(level)
@@ -2008,7 +2023,6 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
             shifted[level.re_index[p]] += acc
         end
     end
-    _laplace_ti_shift!(shifted, u, offsets)
     return shifted
 end
 
@@ -2784,7 +2798,9 @@ function _laplace_subject_value_gradient!(gradient::AbstractVector{T},
         br = _laplace_mark()
         fill!(aws.theta_bar, zero(T))
         _ctsem_tipred_bar_reset!(aws, subject_objective.tipreds, length(tipreds))
-        _ctsem_reverse_tape!(tape, subject_objective.params, aws, aws.n, aws.m)
+        _ctsem_reverse_tape!(tape, subject_objective.params, aws, aws.n, aws.m,
+            CTSEMMixtureReplay(ws, ws.pars, subject_objective.data,
+                subject_objective.tdpreds, tipreds))
         fill!(gradient, zero(T))
         _ctsem_parameter_layer!(gradient, aws.theta_bar, tape.subject_values,
             subject_objective.params, aws, subject_objective.tipreds, values)
@@ -6399,10 +6415,11 @@ Returns the modes, their primals, the term, each mode's share `pi` and the
 weight `route` of its own gradient, what the closing passes are seeded with
 (`gbar`, `Mbar` and the valley points `pts`; `_laplace_mode_sum_gradient!`)
 with each mode's geometry `E` (`_laplace_modes_geometry`), the index of the
-records' mode, `dominant`, and the fades (`fades`, with each mode's `f`), which the
-refined fit ranks its own rules by (`_placed_mode_sum!`). Where one share
-takes the whole term, every mode is returned all the same, for that ranking;
-the unit's gradient is then the one mode's.
+records' mode, `dominant`, and the fades (`fades`, with each mode's `f`), which
+with the terms weigh the refined fit's share of the integrand at each maximum
+(`_placed_mode_sum!`). Where one share takes the whole term, every mode is
+returned all the same, for those weights; the unit's gradient is then the one
+mode's.
 """
 function _laplace_mode_sum(laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls, aws, primal)
@@ -6509,8 +6526,7 @@ small only where that maximum is at a fold too.
 A best maximum at full weight takes the whole term, and one that fades hands
 what it loses to the rest. The combination `sum_k pi_k a_k` is continuous
 where two ranks swap only if their `a` are equal there, so the values
-combined are the values ranked: the Laplace terms in the mode sum, the
-placed rules' integrals in the refined fit (`_placed_mode_sum!`), a block's
+combined are the values ranked: the Laplace terms in the mode sum, a block's
 configurations (`_laplace_block_sum`). Returns `pi`, the ranking `order`,
 `rest`, the best, and `claimed`, `sum(w)` (zero where the best took the
 term unclaimed).
@@ -6581,8 +6597,9 @@ What `_laplace_mode_sum_gradient!`'s closing passes are seeded with for
 weighted by `c`: each mode's fading eigenvalues' `Mbar`, as weights and
 vectors (`w`, `v`; `_laplace_mode_close`), and each valley's point with the
 weight its depth's derivative takes (`gbar`, `pts`). The mode sum weights
-them by `f_k dT/df_k` of its terms, the refined fit's combination of placed
-rules by the same of their integrals (`_laplace_mode_fade_coefficients`).
+them by `f_k dT/df_k` of its terms (`_laplace_mode_fade_coefficients`), the
+refined fit by what its shares of the integrand ask of each `log f_k`
+(`_placed_mode_sum!`).
 """
 function _laplace_mode_seeds(fades, c::Vector{Float64})
     geo, x, y = fades.geo, fades.x, fades.y
@@ -12372,21 +12389,41 @@ function _laplace_hybrid_mode_jacobian(laplace::CTSEMLaplaceObjective, U::Intege
 end
 
 """
-    ctsem_laplace_subject_values(laplace, draws, thetahat)
+    ctsem_laplace_subject_values(laplace, draws, thetahat; tolerance = 0.1)
 
 Each subject's own raw parameter vector at every posterior draw.
 
-The population Cholesky factors are rebuilt exactly at each draw, because they
-are `k x k` and cost nothing. Only the *mode* is approximated, by
+Each subject's deviation from the population, `L u` at its mode, is
+linearised about `thetahat` on the raw scale, the population root with the
+mode:
 
-    uhat(theta) ~= uhat + (duhat/dtheta) (theta - thetahat)
+    L(theta) uhat(theta) ~= Lhat uhat + Lhat J step + dL(step) uhat
 
-rather than re-solved. That is deliberate and it is an approximation: solving a
-mode per draw is a Newton iteration per unit per draw, where this is a
-matrix-vector product, and the linearisation is accurate exactly where a
-normal-approximation posterior puts its draws. It degrades for draws far from
-the estimate, which is also where the normal approximation the draws come from
-is itself least trustworthy.
+with `step = theta - thetahat`, `J` the mode's derivative
+(`_laplace_mode_jacobian`) and `dL` the root's
+(`_laplace_level_chol_derivatives`). The population vector itself is each
+draw's own. The deviation, not the mode's coordinates, is what is linearised:
+a person whose data determine its values keeps them when a draw moves a
+population sd, while its coordinates go as one over that sd. With the root
+rebuilt exactly at each draw and only the coordinates linearised, the
+deviation scaled with each draw's sd: on a DDM fit of 17 persons with 1800
+trials each, draws of one person's speed effect on the boundary reached 3.8
+where the modes re-solved at those draws stayed between -0.18 and -0.12.
+
+The linearisation's error is second order in the step, and the step is a
+posterior draw's: on `ctsemtestfit` it was 7 where the values moved 12 over
+the draws, and on the DDM fit up to 0.04 for the speed effect on the boundary
+and 0.23 on the drift. So each unit's linearisation is checked at each draw
+and moved where it is not within `tolerance` of the unit's mode there, in the
+Newton decrement `sqrt(g' M^-1 g)`: the distance to the mode in the unit's own
+posterior standard deviations (`_laplace_draw_refine`), on each unit's
+curvature at the estimate taken to the draw. The check costs a gradient of the
+unit at the draw, a tenth of a Newton step's cost on the DDM fit, and so does
+each step on that curvature. A raw value
+is then within `tolerance` times its conditional posterior sd of its value at
+that draw's modes. `tolerance = Inf` keeps the linearisation unchecked, and a
+small `tolerance` solves the modes. A unit not brought within `tolerance`
+keeps its best point, and the count of such unit draws is warned about.
 
 `ti_effects` and `from_level` mean what they do for the other methods:
 `from_level = l` leaves out the effects of the levels inside `l`, so a draw at
@@ -12395,27 +12432,33 @@ jointly over its levels and the inner ones then dropped, which leaves a draw
 from the group's marginal posterior; the same `seed` at two `from_level`s
 makes the same joint draw, so their difference is one level's share of it.
 
-Deviations each member's filter integrates (`CTSEMHybrid`) are linearised with
-the effects (`ctsem_laplace_mode_jacobian`) and enter at each draw's own
-variances, as the layer holding them as coordinates would have them.
+Deviations each member's filter integrates (`CTSEMHybrid`) are at their
+conditional modes at the draw given the unit's effects
+(`_hybrid_member_modes`), mapped by the draw's `B` (`_hybrid_dev_map`), a
+filter pass per member and draw. With `tolerance = Inf` they are linearised as
+the effects are, `B` to first order with their coordinates
+(`ctsem_laplace_mode_jacobian`).
 
 With `conditional = true` each draw also carries a draw of every unit's
-effects from their conditional posterior given its data, `N(0, M^-1)` about
-the linearised mode in the unit's coordinates (`_laplace_effect_posterior`,
-deviations included): plausible values, whose spread is the population
+effects from their conditional posterior given its data, `N(0, M^-1)` in the
+unit's coordinates (`_laplace_effect_posterior`, deviations included), added
+to its values: plausible values, whose spread is the population
 parameters' uncertainty and each person's own. Without it the spread is the
 population parameters' alone, which for a person with little data is far too
 narrow. The posterior's covariance is taken at `thetahat`, as the mode's
-Jacobian is. `seed` makes those draws reproducible from the R side's seed. A
+Jacobian is, and mapped to the raw scale by the root at `thetahat`. `seed`
+makes those draws reproducible from the R side's seed. A
 unit whose curvature cannot be factorized keeps its linearised mode, and the
 count of such units is warned about.
 
 Returns `ndraws x nsubjects x npar`, NaN at a draw whose population covariance
-does not factor (`_laplace_draw_popchols`).
+does not factor (`_laplace_draw_popchols`, and the hybrid's block,
+`_hybrid_dev_map`).
 """
 function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     draws::AbstractMatrix, thetahat::AbstractVector; ti_effects::Bool=true,
-    conditional::Bool=false, seed::Integer=1, from_level::Integer=1)
+    conditional::Bool=false, seed::Integer=1, from_level::Integer=1,
+    tolerance::Real=0.1)
     # The Jacobian is computed here rather than handed in: it is a vector of
     # matrices, and round-tripping one through the R bridge only to send it
     # straight back costs two marshalling steps for no gain.
@@ -12432,42 +12475,375 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     lv = laplace.spec.levels[1]
     factors = conditional ? _laplace_conditional_factors(laplace, centre, linear, nh) :
         nothing
+    # The roots at the estimate and their derivatives, and each unit's modes
+    # with the levels inside `from_level` left out, for the first-order terms.
+    Ls = _laplace_popchols(centre, laplace.spec)
+    dL = _laplace_level_chol_derivatives(centre, laplace.spec)
+    positions = [_laplace_level_positions(laplace.spec, l)
+        for l in eachindex(laplace.spec.levels)]
+    modes = [_laplace_restrict_levels(laplace, U, linear.modes[U][1:units.dims[U]],
+        from_level) for U in eachindex(units.members)]
+    hybrid = nh > 0 && from_level <= 1
+    B = hybrid ? _hybrid_dev_map(hyb, lv, centre) : zeros(Float64, 0, 0)
+    dB = hybrid ? _ctsem_jacobian(t -> vec(_hybrid_dev_map(hyb, lv, t)), centre) :
+        zeros(Float64, 0, 0)
     rng = MersenneTwister(seed)
     out = zeros(Float64, ndraws, nsubjects, npar)
-    for s in 1:ndraws
-        theta = collect(Float64, view(draws, s, :))
-        step = theta .- centre
-        w = [linear.modes[U] .+ linear.jacobians[U] * step for U in eachindex(units.members)]
-        if factors !== nothing
-            for U in eachindex(units.members)
-                F = factors[U]
-                F === nothing && continue
-                w[U] .+= F * randn(rng, size(F, 1))
+    nunits = length(units.members)
+    checked = isfinite(tolerance)
+    tol = Float64(tolerance)
+    # Each unit's curvature at the estimate, which the check takes to each draw
+    # through the roots' pseudo-inverses (`_laplace_draw_curvature`).
+    Lpinv = Matrix{Float64}[pinv(L) for L in Ls]
+    curvatures = Vector{Union{Nothing,CTSEMBlockMatrix{Float64}}}(nothing, nunits)
+    checked && _laplace_parallel(laplace, eachindex(units.members)) do U
+        dU = units.dims[U]
+        dU == 0 && return true
+        Mc = _laplace_unit_curvature(laplace, U, centre, Ls,
+            linear.modes[U][1:dU])::CTSEMBlockMatrix{Float64}
+        curvatures[U] = _laplace_copy_blockmatrix(Mc)
+        return true
+    end
+    # Draws are checked a batch at a time, every unit of every draw in the batch
+    # on the pool at once, so a unit that takes Newton steps holds one worker
+    # rather than its whole draw: about 16 units a worker.
+    batch = checked ? clamp(cld(16 * _laplace_pool_size(), max(nunits, 1)), 1,
+        max(ndraws, 1)) : 1
+    unsettled = 0
+    for lead in 1:batch:ndraws
+        span = lead:min(lead + batch - 1, ndraws)
+        nb = length(span)
+        thetas = Vector{Vector{Float64}}(undef, nb)
+        noises = Vector{Union{Nothing,Vector{Union{Nothing,Vector{Float64}}}}}(nothing, nb)
+        rootsets = Vector{Union{Nothing,Vector{Matrix{Float64}}}}(nothing, nb)
+        rootsteps = Vector{Vector{Matrix{Float64}}}(undef, nb)
+        linears = Vector{Vector{Vector{Float64}}}(undef, nb)
+        maps = Vector{Matrix{Float64}}(undef, nb)
+        # Each draw's pieces, in draw order, so the effects' stream is drawn as
+        # one draw at a time draws it.
+        for (j, s) in enumerate(span)
+            theta = collect(Float64, view(draws, s, :))
+            step = theta .- centre
+            thetas[j] = theta
+            noises[j] = factors === nothing ? nothing :
+                Union{Nothing,Vector{Float64}}[F === nothing ? nothing :
+                    F * randn(rng, size(F, 1)) for F in factors]
+            # After the effects' draws, so a draw left out does not move the
+            # others' stream. A draw outside the support stays NaN: a level's
+            # covariance, or the block the filter integrates, does not factor
+            # there.
+            roots = _laplace_draw_popchols(theta, laplace.spec)
+            Bt = nh > 0 ? _hybrid_dev_map(hyb, lv, theta) : zeros(Float64, 0, 0)
+            if roots === nothing || any(isnan, Bt)
+                out[s, :, :] .= NaN
+                continue
             end
+            rootsets[j] = roots
+            rootsteps[j] = _laplace_root_step(laplace.spec, dL, positions, step)
+            linears[j] = [linear.modes[U] .+ linear.jacobians[U] * step
+                for U in eachindex(units.members)]
+            maps[j] = Bt
         end
-        # After the effects' draws, so a draw left out does not move the
-        # others' stream.
-        Ls = _laplace_draw_popchols(theta, laplace.spec)
-        if Ls === nothing
-            out[s, :, :] .= NaN
-            continue
+        # Each unit's linearisation checked at the draw and moved where it is
+        # not within `tolerance` of the mode there, and its values built at the
+        # draw from the coordinates checked: at a reduced-rank level the
+        # linearised deviation leaves the draw's loadings, and only its part in
+        # them is what the check measures. `nothing` keeps the linearised
+        # values. The region's locals are named apart from the loop's, which a
+        # closure would otherwise share.
+        stepped = Matrix{Union{Nothing,Vector{Float64}}}(nothing, nb, nunits)
+        hooks = Matrix{Union{Nothing,_HybridModeHook{Float64}}}(nothing, nb, nunits)
+        settled = fill(true, nb, nunits)
+        if checked
+            work = [(j, U) for j in 1:nb if rootsets[j] !== nothing
+                for U in eachindex(units.members)]
+            _laplace_parallel(laplace, work) do item
+                jd, U = item
+                slotws = _laplace_workspace!(laplace, Float64, npar)
+                Ld = rootsets[jd]::Vector{Matrix{Float64}}
+                dU = units.dims[U]
+                ustart = dU == 0 ? Float64[] :
+                    _laplace_draw_start(laplace, U, linear.modes[U][1:dU],
+                        linears[jd][U][1:dU], Ls, rootsteps[jd], Ld)
+                if ustart === nothing
+                    settled[jd, U] = false
+                    return true
+                end
+                found = dU == 0 ? (u=ustart, how=0) :
+                    _laplace_draw_refine(laplace, U, thetas[jd], Ld, Lpinv, ustart,
+                        curvatures[U], slotws, tol)
+                settled[jd, U] = found.how < 8
+                if hybrid
+                    hk = _hybrid_member_modes(laplace, U, thetas[jd], Ld, found.u,
+                        slotws)
+                    hk === nothing && (settled[jd, U] = false)
+                    hooks[jd, U] = hk
+                    stepped[jd, U] = hk === nothing ? nothing : found.u
+                else
+                    stepped[jd, U] = found.u
+                end
+                return true
+            end
+            unsettled += count(!, settled)
         end
-        shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
-            _laplace_restrict_levels(laplace, U, w[U][1:units.dims[U]], from_level))
-        # The integrated deviations are the subject level's own.
-        if nh > 0 && from_level <= 1
-            B = _hybrid_dev_map(hyb, lv, theta)
+        for (j, s) in enumerate(span)
+            rootsets[j] === nothing && continue
+            theta = thetas[j]
+            step = theta .- centre
+            noise = noises[j]
+            Lt = rootsets[j]::Vector{Matrix{Float64}}
+            dLs = rootsteps[j]
+            w = linears[j]
+            Bt = maps[j]
+            # The linearisation, which a unit within `tolerance` keeps.
+            shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
+                _laplace_restrict_levels(laplace, U, w[U][1:units.dims[U]], from_level))
             for U in eachindex(units.members), (m, i) in enumerate(units.members[U])
-                at = units.dims[U] + (m - 1) * nh
-                for (c, k) in enumerate(items), p in axes(B, 1)
-                    b = B[p, k]
-                    iszero(b) || (shifted[i, lv.re_index[p]] += b * w[U][at + c])
+                _laplace_level_shift!(view(shifted, i, :), laplace.spec, dLs, modes[U],
+                    units.offsets[U][m])
+            end
+            # The integrated deviations are the subject level's own.
+            if hybrid
+                dBs = reshape(dB * step, size(B))
+                for U in eachindex(units.members), (m, i) in enumerate(units.members[U])
+                    at = units.dims[U] + (m - 1) * nh
+                    for (c, k) in enumerate(items), p in axes(B, 1)
+                        b = B[p, k] * w[U][at + c] + dBs[p, k] * linear.modes[U][at + c]
+                        iszero(b) || (shifted[i, lv.re_index[p]] += b)
+                    end
                 end
             end
+            # The moved units' values, built at the draw.
+            for U in eachindex(units.members)
+                u1 = stepped[j, U]
+                u1 === nothing && continue
+                ur = _laplace_restrict_levels(laplace, U, u1, from_level)
+                for (m, i) in enumerate(units.members[U])
+                    shifted[i, :] = _laplace_member_values(theta, laplace.spec, Lt, ur,
+                        units.offsets[U][m])
+                    hybrid || continue
+                    hook = hooks[j, U]::_HybridModeHook{Float64}
+                    for (c, k) in enumerate(hook.items[m]), p in axes(Bt, 1)
+                        b = Bt[p, k] * hook.dhat[m][c]
+                        iszero(b) || (shifted[i, lv.re_index[p]] += b)
+                    end
+                end
+            end
+            # The conditional draws, on the raw scale through the estimate's roots.
+            if noise !== nothing
+                for U in eachindex(units.members)
+                    z = noise[U]
+                    z === nothing && continue
+                    d = units.dims[U]
+                    zr = _laplace_restrict_levels(laplace, U, z[1:d], from_level)
+                    for (m, i) in enumerate(units.members[U])
+                        row = view(shifted, i, :)
+                        _laplace_level_shift!(row, laplace.spec, Ls, zr, units.offsets[U][m])
+                        _laplace_ti_direction!(row, units.offsets[U][m], zr)
+                        hybrid || continue
+                        at = d + (m - 1) * nh
+                        for (c, k) in enumerate(items), p in axes(B, 1)
+                            b = B[p, k] * z[at + c]
+                            iszero(b) || (shifted[i, lv.re_index[p]] += b)
+                        end
+                    end
+                end
+            end
+            out[s, :, :] = ti_effects ? _laplace_add_ti_effects(laplace, shifted) : shifted
         end
-        out[s, :, :] = ti_effects ? _laplace_add_ti_effects(laplace, shifted) : shifted
+    end
+    unsettled > 0 && @warn string("At ", unsettled, " of ", ndraws * nunits,
+        " unit draws the subject values could not be brought within ", tolerance,
+        " posterior sd of the modes at the draw.")
+    return out
+end
+
+"""
+    _laplace_root_step(spec, dL, positions, step)
+
+Each level's population root's first-order change along `step`,
+`sum_t step[positions[l][t]] * dL[l][t]` (`_laplace_level_chol_derivatives`),
+`k x r` a level and zero for one without free scales.
+"""
+function _laplace_root_step(spec::CTSEMLaplaceSpec, dL, positions, step::AbstractVector)
+    out = Vector{Matrix{Float64}}(undef, length(spec.levels))
+    for l in eachindex(spec.levels)
+        level = spec.levels[l]
+        D = zeros(Float64, nrandomeffects(level), nlatent(level))
+        for (t, position) in enumerate(positions[l])
+            t <= length(dL[l]) || break
+            D .+= step[position] .* dL[l][t]
+        end
+        out[l] = D
     end
     return out
+end
+
+"""
+    _laplace_draw_start(laplace, U, uhat, ulin, Ls, dLs, Lt)
+
+Unit `U`'s coordinates at a draw whose population roots are `Lt`, from the
+raw-scale linearisation of its deviation (`ctsem_laplace_subject_values`): a
+level block's deviation `Lhat ulin + dL(step) uhat`, with `ulin = uhat + J step`
+and `Ls`, `dLs` the roots at the estimate and their change along the step
+(`_laplace_root_step`), solved through `Lt` (least squares at a reduced-rank
+level). Coordinates past the level blocks (missing TI values) keep `ulin`.
+`nothing` where a root at the draw is singular.
+"""
+function _laplace_draw_start(laplace::CTSEMLaplaceObjective, U::Integer,
+    uhat::Vector{Float64}, ulin::Vector{Float64}, Ls::Vector{Matrix{Float64}},
+    dLs::Vector{Matrix{Float64}}, Lt::Vector{Matrix{Float64}})
+    u0 = copy(ulin)
+    units = laplace.units
+    for l in eachindex(laplace.spec.levels)
+        level = laplace.spec.levels[l]
+        r = nlatent(level)
+        (nrandomeffects(level) == 0 || r == 0) && continue
+        # A block above the members' own is shared by them: solved once.
+        seen = Int[]
+        for m in eachindex(units.members[U])
+            base = units.offsets[U][m][l]
+            base in seen && continue
+            push!(seen, base)
+            block = (base + 1):(base + r)
+            deviation = Ls[l] * ulin[block] .+ dLs[l] * uhat[block]
+            coords = try
+                Lt[l] \ deviation
+            catch err
+                err isa LinearAlgebra.SingularException || rethrow()
+                return nothing
+            end
+            all(isfinite, coords) || return nothing
+            u0[block] .= coords
+        end
+    end
+    return u0
+end
+
+"""
+    _laplace_draw_curvature(laplace, U, Mhat, Lt, Lpinv)
+
+Unit `U`'s curvature at a posterior draw whose roots are `Lt`, from its
+curvature `Mhat` at the estimate, in the draw's own coordinates: the prior's
+`I` exactly, and the data's `B' (Mhat - I) B` on each level block, where
+`B = pinv(Ls) Lt` (`Lpinv`) takes coordinates at the draw to those at the
+estimate that give the same deviation, and is the identity on a block's
+missing TI values. The data's part is first order in the step, and exact in
+the deviation where `Ls` has full row rank, which a level with more
+coordinates than effects has. `nothing` where a map is not finite.
+"""
+function _laplace_draw_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
+    Mhat::CTSEMBlockMatrix{Float64}, Lt::Vector{Matrix{Float64}},
+    Lpinv::Vector{Matrix{Float64}})
+    blocks = laplace.units.blocks[U]
+    maps = Vector{Matrix{Float64}}(undef, length(blocks))
+    widths = zeros(Int, length(blocks))
+    for (b, block) in enumerate(blocks)
+        r = nlatent(laplace.spec.levels[block.level])
+        B = Matrix{Float64}(I, block.size, block.size)
+        r > 0 && (B[1:r, 1:r] = Lpinv[block.level] * Lt[block.level])
+        all(isfinite, B) || return nothing
+        maps[b] = B
+        widths[b] = r
+    end
+    M = _laplace_copy_blockmatrix(Mhat)
+    for (b, block) in enumerate(blocks)
+        D = copy(Mhat.diag[b])
+        for j in 1:widths[b]
+            D[j, j] -= 1.0
+        end
+        D = transpose(maps[b]) * D * maps[b]
+        for j in 1:widths[b]
+            D[j, j] += 1.0
+        end
+        M.diag[b] = D
+        for (t, ancestor) in enumerate(block.ancestors)
+            M.coupling[b][t] = transpose(maps[b]) * Mhat.coupling[b][t] * maps[ancestor]
+        end
+    end
+    return M
+end
+
+"""
+    _laplace_draw_refine(laplace, U, theta, Lt, Lpinv, u0, Mhat, aws, tolerance)
+
+Unit `U`'s effects at a posterior draw `theta`, whose roots are `Lt`, within
+`tolerance` of their mode there, from `u0`, the linearisation about the
+estimate taken to the draw's coordinates (`_laplace_draw_start`). Distance is
+the Newton decrement `sqrt(g' M^-1 g)`, the distance to the mode in the unit's
+own posterior standard deviations, so a raw value is within `tolerance` times
+its conditional posterior sd of its value at the mode.
+
+The decrement is measured on the curvature at the estimate `Mhat` taken to the
+draw (`_laplace_draw_curvature`), so the check costs a gradient. Over
+`tolerance`, quasi-Newton steps are taken from that curvature, each a
+gradient, while the decrement at least halves: L-BFGS whose initial inverse
+Hessian is that curvature's (`_ctsem_lbfgs_hmul`), so the decrement measures
+the curvature the steps have met. `how` counts them, 0 keeping `u0`. Failing
+that, Newton steps on the exact curvature until its decrement is under
+`tolerance` (`how = 7`), or `how = 8` with the best point where none reaches
+it. Writes nothing to `laplace` beyond the slot's scratch.
+"""
+function _laplace_draw_refine(laplace::CTSEMLaplaceObjective, U::Integer,
+    theta::Vector{Float64}, Lt::Vector{Matrix{Float64}},
+    Lpinv::Vector{Matrix{Float64}}, u0::Vector{Float64},
+    Mhat::Union{Nothing,CTSEMBlockMatrix{Float64}}, aws, tolerance::Float64)
+    blocks = laplace.units.blocks[U]
+    start = _laplace_unit_objective_gradient(laplace, U, theta, Lt, u0, aws)
+    isfinite(start.value) || return (u=u0, how=8)
+    u = u0
+    value = start.value
+    gradient = copy(start.gradient)
+    Md = Mhat === nothing ? nothing : _laplace_draw_curvature(laplace, U, Mhat, Lt, Lpinv)
+    fac = Md === nothing ? nothing : _laplace_factor_repaired!(Md, blocks)
+    if fac !== nothing && fac.ok && !fac.repaired
+        # The pairs are on the minimised objective, whose gradient is `-gradient`.
+        factors = fac.factors
+        coupling = fac.coupling
+        initial = q -> _laplace_block_solve(factors, coupling, blocks, q)
+        pairs = CTSEMLBFGSMemory(6)
+        previous = Inf
+        for k in 0:6
+            direction = _ctsem_lbfgs_hmul(pairs, gradient, 1.0, Float64[], initial)
+            decrement = dot(gradient, direction)
+            decrement <= tolerance^2 && return (u=u, how=k)
+            (k == 6 || !(decrement <= previous / 2)) && break
+            previous = decrement
+            utry = u .+ direction
+            trial = _laplace_unit_objective_gradient(laplace, U, theta, Lt, utry, aws)
+            (isfinite(trial.value) && trial.value >= value - 1e-12) || break
+            _ctsem_lbfgs_push!(pairs, direction, gradient .- trial.gradient)
+            u = utry
+            value = trial.value
+            gradient = copy(trial.gradient)
+        end
+    end
+    # Newton on the exact curvature, which measures the decrement exactly.
+    for _ in 1:20
+        _CTSEM_OPCOUNT.inner_curvatures[] += 1
+        M = _laplace_unit_curvature(laplace, U, theta, Lt, u)::CTSEMBlockMatrix{Float64}
+        exact = _laplace_factor_repaired!(M, blocks)
+        (exact.ok && !exact.repaired) || return (u=u, how=8)
+        direction = _laplace_block_solve(exact.factors, exact.coupling, blocks, gradient)
+        decrement = dot(gradient, direction)
+        moved = false
+        scale = 1.0
+        for _ in 1:20
+            utry = u .+ scale .* direction
+            trial = _laplace_unit_objective_gradient(laplace, U, theta, Lt, utry, aws)
+            if isfinite(trial.value) && trial.value >= value - 1e-12
+                u = utry
+                value = trial.value
+                gradient = copy(trial.gradient)
+                moved = true
+                break
+            end
+            scale /= 2
+        end
+        decrement <= tolerance^2 && return (u=u, how=7)
+        moved || return (u=u, how=8)
+    end
+    return (u=u, how=8)
 end
 
 """

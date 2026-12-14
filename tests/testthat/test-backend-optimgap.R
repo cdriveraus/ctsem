@@ -344,6 +344,29 @@ test_that("a stored Hessian is reused within the fit's hessianreuse standard err
   expect_null(ctsem:::.ctBackendStoredHessian(fit, c(1, 1)))
 })
 
+test_that("a stored Hessian curved downward past a flat direction is reused only at its own point", {
+  # The update test's fixture with 20 subjects kept a Hessian curving down
+  # by -0.084 against a largest curvature of 4540, 0.155 standard errors
+  # from where it was taken.
+  saddle <- -diag(c(4540, -0.084))
+  fit <- list(uncertainty = list(hessian = saddle, evaluated_at = c(0, 0)))
+  expect_true(ctsem:::.ctBackendSaddleCurvature(saddle))
+  expect_identical(ctsem:::.ctBackendStoredHessian(fit, c(0, 0)), saddle)
+  expect_lte(ctsem:::.ctBackendHessianDistance(saddle, c(0, 0), c(0, 0.155)), 0.3)
+  expect_null(ctsem:::.ctBackendStoredHessian(fit, c(0, 0.155)))
+  expect_null(ctsem:::.ctBackendStoredHessian(fit, c(0.003, 0)))
+  # A curvature zero by symmetry comes out at rounding of either sign: the
+  # affect pilot's -0.16 against about 2.2e6 is reused.
+  a <- 0.02
+  R <- matrix(c(cos(a), sin(a), -sin(a), cos(a)), 2)
+  rounding <- -R %*% diag(c(2.2e6, -0.16)) %*% t(R)
+  expect_false(ctsem:::.ctBackendSaddleCurvature(rounding))
+  pilot <- list(uncertainty = list(hessian = rounding, evaluated_at = c(0, 0)))
+  expect_identical(ctsem:::.ctBackendStoredHessian(pilot, 0.0046 * R[, 2]),
+    rounding)
+  expect_false(ctsem:::.ctBackendSaddleCurvature(-diag(c(4540, 0.035))))
+})
+
 test_that("the flat walk's record is the screen R reads, and is reused only for its own Hessian", {
   # A record as the engine sends it (`_ctsem_flatwalk_fields`): three
   # parameters, the engine's eigenvalues ascending, two candidates of which
@@ -1033,6 +1056,23 @@ test_that("a stored fit's 'unidentified' reads as 'saturated' everywhere", {
   expect_warning(ctsem:::.ctBackendCertifyWarn(old),
     "This fit is a maximum, but a parameter transform has saturated.",
     fixed = TRUE)
+  # Beside the identifiability warning, which names the coordinate, it is
+  # not said again; alone, it is.
+  testthat::local_mocked_bindings(.ctBackendIdentifyWarn = function(identify, ...)
+    if (isTRUE(identify$nweak > 0L)) warning("identify", call. = FALSE))
+  said <- function(f) {
+    out <- character(0)
+    withCallingHandlers(ctsem:::.ctBackendFitWarnings(f),
+      warning = function(w) {
+        out <<- c(out, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      })
+    out
+  }
+  old$identifiability <- list(nweak = 1L)
+  expect_identical(said(old), "identify")
+  old$identifiability <- list(nweak = 0L)
+  expect_match(said(old), "^This fit is a maximum, but")
 })
 
 test_that("a Laplace spec is differentiated by ctsem_hessian whatever gradient says", {

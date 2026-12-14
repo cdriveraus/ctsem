@@ -90,6 +90,12 @@ include("buffered_lyapunov.jl")
 include("series_discretization.jl")
 include("discrete_time_form.jl")
 include("log_likelihood.jl")
+# The mixture update's settings, buffers and record, before the workspace
+# and the tape hold them; its functions after the tape (mixture_update.jl).
+include("mixture_types.jl")
+# The buffers and record of a row run once per drawn value, likewise
+# (drawn_update.jl).
+include("drawn_types.jl")
 include("workspace_buffers.jl")
 include("kalman_filters.jl")
 include("ctsem_backend.jl")
@@ -101,6 +107,8 @@ include("reverse_scratch.jl")
 # record type must exist when `CTSEMAdjointTape` is defined.
 include("adjoint_binary.jl")
 include("adjoint_ekf.jl")
+include("mixture_update.jl")
+include("drawn_update.jl")
 include("hybrid_filter.jl")
 include("tangent_primitives.jl")
 include("tangent_kernels.jl")
@@ -148,6 +156,8 @@ include("variational_readers.jl")
 # observation with the Gauss-Hermite rule defined there.
 include("binary_measurement.jl")
 include("wiener_measurement.jl")
+# A manifest's mixture components, over the kinds those two define.
+include("component_mixture.jl")
 # After binary_measurement.jl and kalman_trace.jl: the predictive distribution
 # function of a non-Gaussian observation, taken in the update for the trace.
 include("item_pit.jl")
@@ -185,6 +195,9 @@ include("saem.jl")
 # After saem.jl and sample_run.jl: the joint sampled through a learnt map, on the
 # chains, the stopping rule and the hybrid's reporting above it.
 include("sample_map.jl")
+# Its units' common scale and the members' summaries as functions of theta.
+include("sample_map_units.jl")
+include("sample_map_cells.jl")
 # A climb of a fit's objective from where the sampler's chains are centred
 # (`ctsem_map_centre`), for R's check for a higher maximum.
 include("higher_maximum.jl")

@@ -330,23 +330,35 @@ estimate. With \code{optimcontrol$estonly=TRUE} the mode is returned anyway,
 without standard errors.}
 
 \item{nlcontrol}{List of non-linear control parameters.
-\code{maxtimestep} must be a positive numeric,  specifying the largest time
-span covered by the numerical integration. The large default ensures that for each observation time interval,
-only a single step of exponential integration is used. When \code{maxtimestep} is smaller than the observation time interval,
-the integration is nested within an Euler like loop.
-Smaller values may offer greater accuracy, but are slower and not always necessary. Given the exponential integration,
-linear model elements are fit exactly with only a single step.
-With \code{backend='julia'}, \code{nsubsteps = 'auto'}, the default, instead
-measures how nonlinear each observation interval is and adds integration
-steps only to the intervals that need them, for models whose dynamics
-depend on the state. Near the optimum the steps are refined until
-finer steps no longer move the estimates by more than \code{substeptol}
-standard errors (default 0.5). \code{maxsubsteps} (default 64) is the most
-steps for one interval, and \code{maxtimestep} still limits the step size.
-The steps chosen, and how far the last refinement moved the estimates, are
-reported in \code{fit$substeps}. When
-sampling, they are chosen at the optimised fit that starts the sampler, and
-kept for the chains.
+\code{maxtimestep} sets the integration steps between observations. A
+positive number splits each observation interval into equal steps no
+longer than this. \code{Inf} gives one step per
+interval, which is exact for linear models. Smaller values may offer
+greater accuracy for nonlinear models, but are slower. With
+\code{backend='stan'} the default is one step per interval. With
+\code{backend='julia'} the default is \code{'auto'}: for continuous time
+models whose drift or noise depends on the state, the number of steps is chosen for each observation
+interval from how nonlinear that interval is, and other models take one
+step per interval. Near the optimum the steps are refined until finer steps
+no longer move the estimates by more than \code{substeptol} standard
+errors (default 0.5). \code{maxsubsteps} (default 64) is the most steps
+for one interval. The steps chosen, and how far the last refinement moved
+the estimates (\code{shift}, in standard errors) and the log likelihood
+(\code{llshift}), are reported in \code{fit$substeps}. When sampling, they are
+chosen at the optimised fit that starts the sampler, and kept for the
+chains.
+\code{measurementnodes} (julia backend) sets how many quadrature nodes are
+used where a measurement variance, threshold, asymptote or \code{WIENER}
+cell depends on a latent state, per state, and for a choice and response
+time indicator with \code{ndtrange} or \code{biasrange}. The default,
+\code{'auto'}, starts at 3 and adds nodes in the same refinement as the
+substeps, until more no longer move the estimates by more than
+\code{substeptol} standard errors. Where several such states covary, so
+that nodes per state would multiply into many points, \code{'auto'} uses a
+lattice rule instead, starting at 144 points and doubling in the same
+refinement. The numbers used are reported in \code{fit$substeps}. A number
+fixes the nodes per state, and 1 evaluates such cells at the predicted
+state, as in earlier versions.
 \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 free of the filter's approximations, and needs a small \code{maxtimestep}. See also

@@ -16,16 +16,21 @@
 # the standard greedy partition and it lands within a few percent of balanced
 # here.
 #
-# dev/test-timings.csv is the measurement and it goes stale -- it is a
-# snapshot and files get added (tt_fast() in dev/test-local.R lists the ones
-# it lacks). A file it does not know about is weighted at the median of the
-# ones it does.
+# dev/test-timings-ci.csv is the measurement: each file's time in the shards
+# of one CI run that passed, summed from the per-test times every run keeps
+# (ctTestShardTimings() below). It goes stale as tests change, so refresh it
+# when a shard runs much longer than the others. dev/test-timings.csv is the
+# laptop's, for tt_fast(), and is not used here: by 2026-12-09 it put
+# test-julia-sample.R at 4 minutes where CI took 25, and the shards measured
+# 67, 44, 16 and 18 minutes, so the first ran out of time whenever the engine
+# image was rebuilt first. A file the csv does not know about is weighted at
+# the median of the ones it does.
 # That is only ever a balance question: every test file on disk lands in
 # exactly one shard whatever the csv says, and the workflow asserts that the
 # files it was handed are the files that ran.
 
 ctTestShard <- function(shard, shards, dir = 'tests/testthat',
-  timings = 'dev/test-timings.csv') {
+  timings = 'dev/test-timings-ci.csv') {
 
   shard <- as.integer(shard); shards <- as.integer(shards)
   stopifnot(length(shard) == 1L, length(shards) == 1L, !is.na(shard),
@@ -74,6 +79,22 @@ ctTestShard <- function(shard, shards, dir = 'tests/testthat',
     'Extra: ', paste(setdiff(sel, mine), collapse = ' '), '.')
 
   list(files = mine, secs = load[shard], filter = filter)
+}
+
+# Write dev/test-timings-ci.csv from a CI run's per-test times, the
+# r-test-timings-shard<k>.csv artifacts of julia-tests.yaml. Use a run in
+# which every shard passed, so that every file is timed:
+#   gh run download <run id> -p 'r-test-timings-shard*' -D <dir>
+#   Rscript -e 'source("dev/test-shard.R"); ctTestShardTimings("<dir>")'
+ctTestShardTimings <- function(dir, out = 'dev/test-timings-ci.csv') {
+  f <- list.files(dir, '^r-test-timings-shard[0-9]+[.]csv$', recursive = TRUE,
+    full.names = TRUE)
+  if(!length(f)) stop('no r-test-timings-shard*.csv under ', dir)
+  x <- do.call(rbind, lapply(f, utils::read.csv, stringsAsFactors = FALSE))
+  t <- stats::aggregate(real ~ file, x, sum)
+  t <- data.frame(file = t$file, secs = round(t$real, 1))
+  utils::write.csv(t[order(t$file), ], out, row.names = FALSE)
+  invisible(t)
 }
 
 # With no arguments, check the partition instead of printing one: that every

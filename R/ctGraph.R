@@ -319,44 +319,129 @@
     # ctSummaryMatrices() resolve the shorthand a second time would pay for both
     # twice and then report the result as 'the supplied state'.
     resolved <- .ctResolveState(x, state)
-    mats <- suppressMessages(ctSummaryMatrices(x, state = resolved$state, ...))
     nl <- .ctFitNlatent(x)
-    nm <- length(m$manifestNames)
-    trim <- function(mat, nrow, ncol) as.matrix(mat)[seq_len(nrow), seq_len(ncol), drop = FALSE]
-    asym <- if(is.null(mats$asymDIFFUSIONcov)) NULL else trim(mats$asymDIFFUSIONcov, nl, nl)
-    if(!is.null(asym) && (any(!is.finite(diag(asym))) || any(diag(asym) < 0))) asym <- NULL
-    out <- list(DRIFT = trim(mats$DRIFT, nl, nl),
-      DIFFUSIONcov = trim(mats$DIFFUSIONcov, nl, nl),
-      asymDIFFUSIONcov = asym, LAMBDA = trim(mats$LAMBDA, nm, nl),
-      latentNames = m$latentNames[seq_len(nl)],
-      manifestNames = m$manifestNames[seq_len(nm)],
-      continuoustime = isTRUE(m$continuoustime), source = 'fit')
-    # The edges are the model linearised at the point: the drift's and the
-    # measurement's Jacobians there (JAx, Jy), which are DRIFT and LAMBDA
-    # wherever no cell reads the state. A cell nonlinear in the state has a
-    # value there that is no slope ('a + b*Y' in Y's column has slope
-    # a + 2 b Y). ctSummaryMatrices() summarises them over the draws as it does
-    # the rest. A stan fit reports no Jacobians; its edges are the cells'
-    # values there, and its messages say so.
-    out$jacobian <- !is.null(mats$JAx)
-    if(out$jacobian) out$DRIFT <- trim(mats$JAx, nl, nl)
-    if(!is.null(mats$Jy)) out$LAMBDA <- trim(mats$Jy, nm, nl)
+    # The matrices are computed draw by draw in .ctNetworkDraws(), from the
+    # state resolved here.
+    out <- list(latentNames = m$latentNames[seq_len(nl)],
+      manifestNames = m$manifestNames[seq_len(length(m$manifestNames))],
+      continuoustime = isTRUE(m$continuoustime), source = 'fit',
+      state = resolved$state)
     out$stateLabel <- resolved$label
     out$stateDependent <- .ctNetworkStateDependentCells(x)
   } else stop(call. = FALSE, paste0('ctNetwork() needs a ctModel(type="ct"/"dt") ',
     'specification or a fit from ctFit(); got ', paste(class(x), collapse = '/'), '.'))
 
   out$omitted <- omitted
-  ln <- out$latentNames
-  dimnames(out$DRIFT) <- dimnames(out$DIFFUSIONcov) <- list(ln, ln)
-  if(!is.null(out$asymDIFFUSIONcov)) dimnames(out$asymDIFFUSIONcov) <- list(ln, ln)
-  dimnames(out$LAMBDA) <- list(out$manifestNames, ln)
+  if(identical(out$source, 'model')){
+    ln <- out$latentNames
+    dimnames(out$DRIFT) <- dimnames(out$DIFFUSIONcov) <- list(ln, ln)
+    if(!is.null(out$asymDIFFUSIONcov)) dimnames(out$asymDIFFUSIONcov) <- list(ln, ln)
+    dimnames(out$LAMBDA) <- list(out$manifestNames, ln)
+  }
+  out
+}
+
+# The temporal network at one set of matrices. It goes through
+# ctDiscreteParsDrift() rather than a local expm() call, so that `impulseType`
+# and `standardise` mean what they mean everywhere else in the package. With
+# `asym` NULL (no stationary variance) the standardised network is NA.
+.ctNetworkTemporal <- function(drift, diffusioncov, asym, dt, continuoustime,
+  impulseType, standardise){
+  nl <- nrow(drift)
+  if(standardise && is.null(asym)) return(matrix(NA_real_, nl, nl,
+    dimnames = dimnames(drift)))
+  as4d <- function(mat) array(mat, dim = c(1, 1, dim(mat)))
+  ctpars <- list(DRIFT = as4d(drift), DIFFUSIONcov = as4d(diffusioncov),
+    asymDIFFUSIONcov = as4d(if(is.null(asym)) diffusioncov else asym))
+  temporal <- ctDiscreteParsDrift(ctpars, times = dt, impulseType = impulseType,
+    standardise = standardise, cov = FALSE, discreteInput = !continuoustime,
+    quiet = TRUE)
+  matrix(temporal[1, 1, 1, , ], nl, nl, dimnames = dimnames(drift))
+}
+
+# A fit's networks, computed at each of its draws by ctCalcPerDraw() and
+# summarised there: medians, with the exact medians it knows, and 2.5% and
+# 97.5% quantiles. A network built from a matrix of medians is no draw's
+# network and not the network's median.
+#
+# The edges are the model linearised at the point: the drift's and the
+# measurement's Jacobians there (JAx, Jy), which are DRIFT and LAMBDA wherever
+# no cell reads the state. A cell nonlinear in the state has a value there
+# that is no slope ('a + b*Y' in Y's column has slope a + 2 b Y). A stan fit
+# reports no Jacobians; its edges are the cells' values there, and its
+# messages say so.
+#
+# The asymptotic network, the stationary covariance and standardised temporal
+# edges are reported only where every draw has a stationary variance: a median
+# over the draws that have one would describe a different posterior.
+.ctNetworkDraws <- function(x, inputs, dt, impulseType, standardise){
+  nl <- length(inputs$latentNames)
+  nm <- length(inputs$manifestNames)
+  shapes <- list(temporal = c(nl, nl), standardised = c(nl, nl),
+    contemporaneous = c(nl, nl), asymptotic = c(nl, nl),
+    measurement = c(nm, nl), innovation = c(nl, nl), DRIFT = c(nl, nl),
+    DIFFUSIONcov = c(nl, nl), asymDIFFUSIONcov = c(nl, nl))
+  sizes <- vapply(shapes, prod, numeric(1))
+  ends <- cumsum(sizes)
+  index <- function(name) seq_len(sizes[[name]]) + ends[[name]] - sizes[[name]]
+  trim <- function(mat, nrow, ncol) as.matrix(mat)[seq_len(nrow), seq_len(ncol),
+    drop = FALSE]
+  none <- matrix(NA_real_, nl, nl)
+  jacobian <- FALSE
+  FUN <- function(m){
+    jacobian <<- !is.null(m$JAx)
+    drift <- trim(if(is.null(m$JAx)) m$DRIFT else m$JAx, nl, nl)
+    lambda <- trim(if(is.null(m$Jy)) m$LAMBDA else m$Jy, nm, nl)
+    diffusioncov <- trim(m$DIFFUSIONcov, nl, nl)
+    asym <- if(!is.null(m$asymDIFFUSIONcov)) trim(m$asymDIFFUSIONcov, nl, nl)
+    if(!is.null(asym) && (any(!is.finite(asym)) || any(diag(asym) < 0))) asym <- NULL
+    innovation <- .ctNetworkInnovation(drift, diffusioncov, dt, inputs$continuoustime)
+    c(.ctNetworkTemporal(drift, diffusioncov, asym, dt, inputs$continuoustime,
+        impulseType, FALSE),
+      if(standardise) .ctNetworkTemporal(drift, diffusioncov, asym, dt,
+        inputs$continuoustime, impulseType, TRUE) else none,
+      .ctNetworkPcor(innovation),
+      if(is.null(asym)) none else .ctNetworkPcor(asym),
+      lambda, innovation, drift, diffusioncov,
+      if(is.null(asym)) none else asym)
+  }
+  draws <- suppressMessages(ctCalcPerDraw(x, FUN, state = inputs$state))
+  ndraws <- dim(draws)[1L]
+  flat <- matrix(unclass(draws), nrow = ndraws)
+  unstationary <- sum(!apply(is.finite(flat[, index('asymDIFFUSIONcov'),
+    drop = FALSE]), 1L, all))
+  s <- summary(draws)
+  ln <- inputs$latentNames
+  piece <- function(name, column){
+    shape <- shapes[[name]]
+    matrix(s[[column]][index(name)], shape[1L], shape[2L],
+      dimnames = list(if(name == 'measurement') inputs$manifestNames else ln, ln))
+  }
+  stationary <- unstationary == 0L
+  temporal <- if(standardise && stationary) 'standardised' else 'temporal'
+  out <- list(temporal = piece(temporal, '50%'),
+    contemporaneous = piece('contemporaneous', '50%'),
+    asymptotic = if(stationary) piece('asymptotic', '50%'),
+    measurement = piece('measurement', '50%'),
+    innovation = piece('innovation', '50%'),
+    DRIFT = piece('DRIFT', '50%'), DIFFUSIONcov = piece('DIFFUSIONcov', '50%'),
+    asymDIFFUSIONcov = if(stationary) piece('asymDIFFUSIONcov', '50%'))
+  bound <- function(column) list(temporal = piece(temporal, column),
+    contemporaneous = piece('contemporaneous', column),
+    asymptotic = if(stationary) piece('asymptotic', column),
+    measurement = piece('measurement', column))
+  out$lower <- bound('2.5%')
+  out$upper <- bound('97.5%')
+  out$jacobian <- jacobian
+  out$ndraws <- ndraws
+  out$unstationary <- unstationary
   out
 }
 
 # Matrix -> tidy edges. `mat[i,j]` is always the effect of column j on row i, so
 # an edge runs from the column name to the row name.
-.ctNetworkEdges <- function(mat, network, directed, threshold, selfloops = TRUE){
+.ctNetworkEdges <- function(mat, network, directed, threshold, selfloops = TRUE,
+  lower = NULL, upper = NULL){
   if(is.null(mat) || !length(mat)) return(NULL)
   idx <- which(abs(mat) > threshold & is.finite(mat), arr.ind = TRUE)
   if(!nrow(idx)) return(NULL)
@@ -367,7 +452,9 @@
   idx <- idx[keep, , drop = FALSE]
   if(!nrow(idx)) return(NULL)
   data.frame(network = network, from = colnames(mat)[idx[, 2]],
-    to = rownames(mat)[idx[, 1]], weight = mat[idx], directed = directed,
+    to = rownames(mat)[idx[, 1]], weight = mat[idx],
+    lower = if(is.null(lower)) NA_real_ else lower[idx],
+    upper = if(is.null(upper)) NA_real_ else upper[idx], directed = directed,
     self = rownames(mat)[idx[, 1]] == colnames(mat)[idx[, 2]],
     stringsAsFactors = FALSE)
 }
@@ -402,14 +489,19 @@
 #'     the asymptotic covariance.}
 #'   \item{\code{asymptotic}}{Partial correlations of
 #'     \code{asymDIFFUSIONcov}, the long run within-subject covariance. This is
-#'     the network a cross-sectional study of a stationary system would find.
+#'     the network a cross-sectional study of a stationary system would find
+#'     if subjects did not differ in their parameters. Differences between
+#'     subjects add to the covariance a cross-sectional study sees.
 #'     \code{NULL} if the system is not stationary.}
 #'   \item{\code{measurement}}{\code{LAMBDA}, as a bipartite manifest by latent
 #'     graph, directed from latent to manifest.}
 #' }
 #'
-#' From a fit, the matrices are the posterior medians that
-#' \code{\link{ctSummaryMatrices}} reports. From an unfitted specification, a
+#' From a fit, each network is computed at each of the fit's draws, as
+#' \code{\link{ctCalcPerDraw}} does, and the matrices hold the medians over
+#' draws. \code{$edges} also gives the 2.5\% and 97.5\% quantiles of each
+#' edge. The asymptotic network and standardised temporal edges are reported
+#' only when every draw has a stationary variance. From an unfitted specification, a
 #' fixed cell takes its value, and a free cell takes the value its transform
 #' gives at a raw parameter of zero. The number of DRIFT, DIFFUSION and LAMBDA
 #' cells set this way is reported.
@@ -453,7 +545,6 @@
 #' @param impulseType What a one unit change in a process brings with it; see
 #'   \code{\link{ctDiscretePars}}. \code{'unit'} (the default) changes that
 #'   process alone, giving the partial regression.
-#' @param observational Deprecated. Use \code{impulseType}.
 #' @param threshold Edges with \code{abs(weight)} at or below this are dropped
 #'   from \code{$edges} and from any plot. The matrices are not thresholded.
 #' @param networks Which networks appear in \code{$edges} and in the plot. Any
@@ -462,8 +553,7 @@
 #' @param plot If TRUE, returns the \code{\link{ctNetworkPlot}} of the result
 #'   instead of the result.
 #' @param quiet Suppress the messages about how the numbers were computed.
-#' @param ... Passed to \code{\link{ctSummaryMatrices}} when \code{x} is a fit,
-#'   and to \code{\link{ctNetworkPlot}} when \code{plot=TRUE}.
+#' @param ... Passed to \code{\link{ctNetworkPlot}} when \code{plot=TRUE}.
 #'
 #' @return A list of class \code{ctNetwork}:
 #' \describe{
@@ -471,19 +561,23 @@
 #'     \code{measurement}}{Weight matrices with the model's names, in the form
 #'     \code{qgraph::qgraph()} takes. \code{asymptotic} may be \code{NULL}.}
 #'   \item{\code{edges}}{Data frame with columns \code{network}, \code{from},
-#'     \code{to}, \code{weight}, \code{directed} and \code{self}, thresholded
-#'     and restricted to \code{networks}.}
+#'     \code{to}, \code{weight}, \code{lower}, \code{upper}, \code{directed}
+#'     and \code{self}, thresholded and restricted to \code{networks}.
+#'     \code{lower} and \code{upper} are the 2.5\% and 97.5\% quantiles over
+#'     a fit's draws, and \code{NA} for a specification.}
 #'   \item{\code{nodes}}{Data frame of \code{name} and \code{type}
 #'     (\code{'latent'} or \code{'manifest'}).}
 #'   \item{\code{DRIFT}, \code{DIFFUSIONcov}, \code{asymDIFFUSIONcov},
-#'     \code{innovation}}{The matrices the networks were computed from. On a
-#'     julia fit \code{DRIFT} is the drift's Jacobian at the evaluation point,
-#'     which equals DRIFT when no cell depends on the state.}
+#'     \code{innovation}}{The matrices the networks were computed from, for a
+#'     fit their medians over draws. On a julia fit \code{DRIFT} is the drift's
+#'     Jacobian at the evaluation point, which equals DRIFT when no cell depends
+#'     on the state.}
 #' }
 #' With attributes \code{dt}, \code{standardise}, \code{impulseType},
 #'   \code{threshold}, \code{networks}, \code{continuoustime}, \code{source},
-#'   \code{stateLabel} (the evaluation point, for a fit) and
-#'   \code{stateDependent} (the state dependent cells, or \code{NULL}).
+#'   \code{stateLabel} (the evaluation point, for a fit),
+#'   \code{stateDependent} (the state dependent cells, or \code{NULL}) and
+#'   \code{ndraws} (the number of draws, for a fit).
 #'
 #' @seealso \code{\link{ctNetworkPlot}} to draw it,
 #'   \code{\link{ctDiscretePars}} for the temporal network over a range of
@@ -508,15 +602,8 @@
 ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
   impulseType = 'unit', threshold = 0,
   networks = c('temporal', 'contemporaneous'), plot = FALSE,
-  quiet = FALSE, ..., observational){
+  quiet = FALSE, ...){
 
-  if(!missing(observational)){
-    if(!missing(impulseType)) stop(call. = FALSE,
-      'Use only one of impulseType or deprecated observational')
-    warning(call. = FALSE, "observational is deprecated, use impulseType='",
-      .ctCompanionType(observational), "'")
-    impulseType <- observational
-  }
   impulseType <- .ctCompanionType(impulseType)
 
   if(length(dt) != 1 || !is.finite(dt) || dt <= 0) stop(call. = FALSE,
@@ -526,55 +613,63 @@ ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
 
   dots <- list(...)
   plotargs <- dots[names(dots) %in% names(formals(ctNetworkPlot))]
-  summaryargs <- dots[!names(dots) %in% names(formals(ctNetworkPlot))]
 
-  inputs <- do.call(.ctNetworkInputs,
-    c(list(x, state = state, quiet = quiet), summaryargs))
+  inputs <- .ctNetworkInputs(x, state = state, quiet = quiet)
   if(!inputs$continuoustime && abs(dt - round(dt)) > 1e-8) stop(call. = FALSE,
     'This is a discrete time model, so dt must be a whole number of steps.')
 
-  if(standardise && is.null(inputs$asymDIFFUSIONcov)){
-    if(!quiet) message('standardise=TRUE needs a stationary variance to standardise by, ',
-      'and this system has none; reporting unstandardised temporal edges.')
-    standardise <- FALSE
+  lower <- upper <- list()
+  if(identical(inputs$source, 'fit')){
+    drawn <- .ctNetworkDraws(x, inputs, dt, impulseType, standardise)
+    if(standardise && drawn$unstationary > 0L){
+      if(!quiet) message('standardise=TRUE needs a stationary variance to ',
+        'standardise by, and ', drawn$unstationary, ' of ', drawn$ndraws,
+        ' draws have none; reporting unstandardised temporal edges.')
+      standardise <- FALSE
+    }
+    out <- drawn[c('temporal', 'contemporaneous', 'asymptotic', 'measurement',
+      'DRIFT', 'DIFFUSIONcov', 'asymDIFFUSIONcov', 'innovation')]
+    lower <- drawn$lower
+    upper <- drawn$upper
+    inputs$jacobian <- drawn$jacobian
+  } else {
+    if(standardise && is.null(inputs$asymDIFFUSIONcov)){
+      if(!quiet) message('standardise=TRUE needs a stationary variance to standardise by, ',
+        'and this system has none; reporting unstandardised temporal edges.')
+      standardise <- FALSE
+    }
+    innovation <- .ctNetworkInnovation(inputs$DRIFT, inputs$DIFFUSIONcov, dt,
+      inputs$continuoustime)
+    out <- list(temporal = .ctNetworkTemporal(inputs$DRIFT, inputs$DIFFUSIONcov,
+        inputs$asymDIFFUSIONcov, dt, inputs$continuoustime, impulseType,
+        standardise),
+      contemporaneous = .ctNetworkPcor(innovation),
+      asymptotic = if(!is.null(inputs$asymDIFFUSIONcov))
+        .ctNetworkPcor(inputs$asymDIFFUSIONcov),
+      measurement = inputs$LAMBDA, DRIFT = inputs$DRIFT,
+      DIFFUSIONcov = inputs$DIFFUSIONcov,
+      asymDIFFUSIONcov = inputs$asymDIFFUSIONcov, innovation = innovation)
   }
+  if('asymptotic' %in% networks && is.null(out$asymptotic) && !quiet)
+    message('The asymptotic network needs a stationary variance, and ',
+      if(identical(inputs$source, 'fit')) paste(drawn$unstationary, 'of',
+        drawn$ndraws, 'draws have none') else 'this system has none',
+      ', so it is not reported.')
 
-  # The temporal network goes through ctDiscreteParsDrift() rather than a local
-  # expm() call, so that `impulseType` and `standardise` mean exactly what
-  # they mean everywhere else in the package, with one implementation.
-  as4d <- function(mat) array(mat, dim = c(1, 1, dim(mat)))
-  ctpars <- list(DRIFT = as4d(inputs$DRIFT), DIFFUSIONcov = as4d(inputs$DIFFUSIONcov),
-    asymDIFFUSIONcov = as4d(if(is.null(inputs$asymDIFFUSIONcov))
-      inputs$DIFFUSIONcov else inputs$asymDIFFUSIONcov))
-  temporal <- ctDiscreteParsDrift(ctpars, times = dt, impulseType = impulseType,
-    standardise = standardise, cov = FALSE, discreteInput = !inputs$continuoustime,
-    quiet = TRUE)
-  temporal <- matrix(temporal[1, 1, 1, , ], nrow(inputs$DRIFT),
-    dimnames = dimnames(inputs$DRIFT))
-
-  innovation <- .ctNetworkInnovation(inputs$DRIFT, inputs$DIFFUSIONcov, dt,
-    inputs$continuoustime)
-  contemporaneous <- .ctNetworkPcor(innovation)
-  asymptotic <- if(is.null(inputs$asymDIFFUSIONcov)) NULL else
-    .ctNetworkPcor(inputs$asymDIFFUSIONcov)
-
-  out <- list(temporal = temporal, contemporaneous = contemporaneous,
-    asymptotic = asymptotic, measurement = inputs$LAMBDA,
-    DRIFT = inputs$DRIFT, DIFFUSIONcov = inputs$DIFFUSIONcov,
-    asymDIFFUSIONcov = inputs$asymDIFFUSIONcov, innovation = innovation)
-
+  edgesof <- function(network, directed, selfloops = TRUE)
+    .ctNetworkEdges(out[[network]], network, directed = directed,
+      threshold = threshold, selfloops = selfloops, lower = lower[[network]],
+      upper = upper[[network]])
   edges <- do.call(rbind, c(
-    if('temporal' %in% networks) list(.ctNetworkEdges(temporal, 'temporal',
-      directed = TRUE, threshold = threshold)),
-    if('contemporaneous' %in% networks) list(.ctNetworkEdges(contemporaneous,
-      'contemporaneous', directed = FALSE, threshold = threshold, selfloops = FALSE)),
-    if('asymptotic' %in% networks) list(.ctNetworkEdges(asymptotic, 'asymptotic',
-      directed = FALSE, threshold = threshold, selfloops = FALSE)),
-    if('measurement' %in% networks) list(.ctNetworkEdges(inputs$LAMBDA,
-      'measurement', directed = TRUE, threshold = threshold))))
+    if('temporal' %in% networks) list(edgesof('temporal', TRUE)),
+    if('contemporaneous' %in% networks) list(edgesof('contemporaneous', FALSE,
+      selfloops = FALSE)),
+    if('asymptotic' %in% networks) list(edgesof('asymptotic', FALSE,
+      selfloops = FALSE)),
+    if('measurement' %in% networks) list(edgesof('measurement', TRUE))))
   if(is.null(edges)) edges <- data.frame(network = character(), from = character(),
-    to = character(), weight = numeric(), directed = logical(), self = logical(),
-    stringsAsFactors = FALSE)
+    to = character(), weight = numeric(), lower = numeric(), upper = numeric(),
+    directed = logical(), self = logical(), stringsAsFactors = FALSE)
   rownames(edges) <- NULL
   out$edges <- edges
 
@@ -593,6 +688,7 @@ ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
   attributes(out)$jacobian <- inputs$jacobian
   attributes(out)$stateDependent <- inputs$stateDependent
   attributes(out)$omitted <- inputs$omitted
+  if(identical(inputs$source, 'fit')) attributes(out)$ndraws <- drawn$ndraws
   class(out) <- c('ctNetwork', 'list')
 
   # Said once, after the object exists, so a caller that suppressed the
@@ -612,8 +708,9 @@ ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
 print.ctNetwork <- function(x, ...){
   cat('ctNetwork from a ', attributes(x)$source, ', dt = ',
     format(attributes(x)$dt), ', ',
-    if(attributes(x)$standardise) 'standardised' else 'unstandardised', '\n',
-    sep = '')
+    if(attributes(x)$standardise) 'standardised' else 'unstandardised',
+    if(!is.null(attributes(x)$ndraws)) paste0(', medians over ',
+      attributes(x)$ndraws, ' draws'), '\n', sep = '')
   cat(sum(x$nodes$type == 'latent'), ' latent processes: ',
     paste(x$nodes$name[x$nodes$type == 'latent'], collapse = ', '), '\n', sep = '')
   if(nrow(x$edges)){

@@ -119,8 +119,11 @@ test_that("the number of two-implementation forks does not grow", {
   # R/ctModelSyntax.R that answer different cases rather than one question
   # twice: .ctSynMod reads a quoted cell through .ctSynModCell, which its
   # ctPar() branch shares, and .ctSynDescribe writes a fixed PARS, ASYMPTOTES
-  # or RESPONSE cell as its number (.ctSynNumber).
-  expect_lte(nforks, 37L)
+  # or RESPONSE cell as its number (.ctSynNumber). 38 since ctKalmanArray
+  # takes `cores` on julia (2026-12-08): its julia branch always handed the
+  # call to ctBackendKalman(), and the refusal of `cores` before that return
+  # kept the walk from seeing it.
+  expect_lte(nforks, 38L)
 })
 
 test_that("the duplication detectors are present and runnable", {

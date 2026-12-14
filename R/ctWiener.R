@@ -7,18 +7,22 @@
 # indicator's linear predictor, LAMBDA eta + MANIFESTMEANS; trial to trial
 # drift variability is the MANIFESTVAR diagonal (a standard deviation, as a
 # count's dispersion is); boundary separation, nondecision time and relative
-# start are the indicator's row of WIENER.
+# start are the indicator's row of WIENER, and so are the widths of a uniform
+# nondecision time and start. Contaminant trials are a uniform mixture
+# component of the indicator (R/ctTDrandom.R), which
+# `ctModelDDM(contaminant = )` writes.
 
-.ctWienerColumns <- c('boundary', 'ndt', 'bias')
-.ctWienerDefaults <- c('1', '0', '0.5')
+.ctWienerColumns <- c('boundary', 'ndt', 'bias', 'ndtrange', 'biasrange')
+.ctWienerDefaults <- c('1', '0', '0.5', '0', '0')
 
 #' Check the WIENER matrix argument.
 #'
-#' One row per manifest variable, columns boundary, ndt and bias, so the engine
+#' One row per manifest variable, columns `.ctWienerColumns`, so the engine
 #' reads a row by the manifest's own index. The rows of other indicators are
 #' unread and sit at fixed defaults. NA, or no matrix, gives a Wiener row a free
-#' boundary and nondecision time and an unbiased start. A length 3 vector fills
-#' every Wiener row.
+#' boundary and nondecision time, an unbiased start, and no variability. A
+#' vector of length 3 or 5 fills every Wiener row, and a matrix may have 3
+#' columns, the rest at their defaults.
 #' @noRd
 .ctCheckWienerMatrix <- function(WIENER, manifesttype, manifestNames) {
   wiener <- manifesttype %in% 5L
@@ -29,30 +33,39 @@
     return(NULL)
   }
   n <- length(manifestNames)
-  out <- matrix(.ctWienerDefaults, n, 3, byrow = TRUE,
+  nc <- length(.ctWienerColumns)
+  out <- matrix(.ctWienerDefaults, n, nc, byrow = TRUE,
     dimnames = list(manifestNames, .ctWienerColumns))
   out[wiener, 1] <- paste0('boundary_', manifestNames[wiener])
   out[wiener, 2] <- paste0('ndt_', manifestNames[wiener])
+  widths <- paste0('3 or ', nc, ' columns (', paste(.ctWienerColumns,
+    collapse = ', '), '); contaminant trials are a uniform density of a TDrandom value')
   if (given) {
     if (!is.matrix(WIENER)) {
-      if (length(WIENER) != 3L) stop('WIENER must be a matrix with one row per ',
-        'manifest variable and three columns (boundary, ndt, bias), or a ',
-        'length 3 vector applied to every choice and response time indicator',
-        call. = FALSE)
-      fill <- matrix(as.character(WIENER), sum(wiener), 3, byrow = TRUE)
+      if (!length(WIENER) %in% c(3L, nc)) stop('WIENER must be a matrix ',
+        'with one row per manifest variable and ', widths, ', or a vector of ',
+        'length 3 or ', nc, ' applied to every choice and response time ',
+        'indicator', call. = FALSE)
+      k <- length(WIENER)
+      fill <- matrix(as.character(WIENER), sum(wiener), k, byrow = TRUE)
       blank <- is.na(fill) | trimws(fill) %in% 'NA'
-      out[wiener, ][!blank] <- fill[!blank]
+      part <- out[wiener, seq_len(k), drop = FALSE]
+      part[!blank] <- fill[!blank]
+      out[wiener, seq_len(k)] <- part
     } else {
-      if (!identical(dim(WIENER), c(n, 3L))) stop('WIENER needs one row per ',
-        'manifest variable (', n, ') and three columns (boundary, ndt, bias); ',
-        'got ', paste(dim(WIENER), collapse = ' * '), call. = FALSE)
-      given <- matrix(as.character(WIENER), n, 3)
+      if (nrow(WIENER) != n || !ncol(WIENER) %in% c(3L, nc)) stop('WIENER needs ',
+        'one row per manifest variable (', n, ') and ', widths, '; got ',
+        paste(dim(WIENER), collapse = ' * '), call. = FALSE)
+      k <- ncol(WIENER)
+      given <- matrix(as.character(WIENER), n, k)
       blank <- is.na(given) | trimws(given) %in% 'NA'
       if (any(!blank[!wiener, ])) stop('WIENER applies to choice and response ',
         'time indicators only; leave the rows of ',
         paste(manifestNames[!wiener & rowSums(!blank) > 0], collapse = ', '),
         ' as NA', call. = FALSE)
-      out[!blank] <- given[!blank]
+      part <- out[, seq_len(k), drop = FALSE]
+      part[!blank] <- given[!blank]
+      out[, seq_len(k)] <- part
     }
   }
   .ctCheckWienerValues(out[wiener, , drop = FALSE])
@@ -61,14 +74,20 @@
 
 # Fixed values a Wiener row cannot take.
 .ctCheckWienerValues <- function(cells) {
-  num <- suppressWarnings(matrix(as.numeric(cells), nrow(cells), 3))
-  if (any(num[, 1] <= 0, na.rm = TRUE)) stop('a fixed WIENER boundary ',
+  num <- suppressWarnings(matrix(as.numeric(cells), nrow(cells), ncol(cells)))
+  col <- function(k) if (ncol(num) >= k) num[, k] else numeric()
+  if (any(col(1) <= 0, na.rm = TRUE)) stop('a fixed WIENER boundary ',
     'separation must be positive', call. = FALSE)
-  if (any(num[, 2] < 0, na.rm = TRUE)) stop('a fixed WIENER nondecision time ',
+  if (any(col(2) < 0, na.rm = TRUE)) stop('a fixed WIENER nondecision time ',
     'cannot be negative', call. = FALSE)
-  if (any(num[, 3] <= 0 | num[, 3] >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
-    'bias is the start as a share of the boundary separation, so lies ',
+  if (any(col(3) <= 0 | col(3) >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
+    'bias is the start as a proportion of the boundary separation, so lies ',
     'strictly between 0 and 1', call. = FALSE)
+  if (any(col(4) < 0, na.rm = TRUE)) stop('a fixed WIENER ndtrange cannot be ',
+    'negative', call. = FALSE)
+  if (any(col(5) < 0 | col(5) >= 1, na.rm = TRUE)) stop('a fixed WIENER ',
+    'biasrange is a width on the scale of the bias, so lies in [0, 1)',
+    call. = FALSE)
   invisible(NULL)
 }
 
@@ -84,16 +103,18 @@
       call. = FALSE)
     return(invisible(NULL))
   }
-  if (!nrow(r) || max(r$row) != length(manifesttype)) stop('choice and response ',
-    'time indicators need a WIENER matrix with one row per manifest variable; ',
-    'rebuild the model with ctModel()', call. = FALSE)
+  if (!nrow(r) || max(r$row) != length(manifesttype) ||
+      max(r$col) != length(.ctWienerColumns)) stop('choice and response time ',
+    'indicators need a WIENER matrix with one row per manifest variable and ',
+    length(.ctWienerColumns), ' columns; rebuild the model with ctModel()',
+    call. = FALSE)
   if (any(!is.na(r$param) & !r$row %in% wiener)) stop('WIENER applies to choice ',
     'and response time indicators only (manifesttype 5); rows ',
     paste(unique(r$row[!is.na(r$param) & !r$row %in% wiener]), collapse = ', '),
     ' are not', call. = FALSE)
   fixed <- r[r$row %in% wiener & is.na(r$param), , drop = FALSE]
   if (nrow(fixed)) {
-    cells <- matrix(NA_character_, length(manifesttype), 3)
+    cells <- matrix(NA_character_, length(manifesttype), max(r$col))
     cells[cbind(fixed$row, fixed$col)] <- as.character(fixed$value)
     .ctCheckWienerValues(cells[wiener, , drop = FALSE])
   }
@@ -121,4 +142,18 @@
       'seconds', call. = FALSE)
   }
   invisible(NULL)
+}
+
+#' Per manifest variable, whether a choice and response time indicator has
+#' variability of its nondecision time or start: WIENER's ndtrange or
+#' biasrange free or fixed above zero. The engine then integrates them
+#' (`_wiener_mixture!`); otherwise its rows take the plain density.
+#' @noRd
+.ctWienerHidden <- function(pars, manifesttype) {
+  out <- logical(length(manifesttype))
+  r <- pars[pars$matrix %in% 'WIENER' & pars$col %in% 4:5, , drop = FALSE]
+  if (!nrow(r)) return(out)
+  on <- !is.na(r$param) | (!is.na(r$value) & r$value != 0)
+  out[unique(r$row[on])] <- TRUE
+  out & manifesttype %in% 5L
 }

@@ -150,8 +150,13 @@
     rows[[nm]] <- ifelse(observed[, nm], 0, NA_real_)
   }
   defaulted <- character()
+  # A drawn value's column is zero, whatever the design holds
+  # (R/ctTDrandom.R): the engine draws it at each row.
+  drawnvalues <- .ctTDrandomValues(model)$name
   for (nm in model$TDpredNames) {
-    if (is.null(original[[nm]])) {
+    if (nm %in% drawnvalues) {
+      rows[[nm]] <- 0
+    } else if (is.null(original[[nm]])) {
       rows[[nm]] <- 0
       defaulted <- c(defaulted, paste0(nm, " at 0"))
     } else rows[[nm]] <- as.numeric(original[[nm]][order])
@@ -521,6 +526,15 @@
     .ctGenerateDesign(model, design, quiet = quiet)
   skeleton <- if (is.null(designed)) .ctGenerateSkeleton(model, n.subjects, times) else
     designed$skeleton
+  # Every row of a design is a row of data, where the model's TDrandom values
+  # are drawn: the mark of those rows is 1 (R/ctTDrandom.R), whatever filled
+  # the time dependent predictors a design does not give.
+  if (.ctTDrandomMark(model) > 0L) skeleton[[.ctTDrandomMarkName]] <- 1
+  # A uniform mixture component's longest response time, from the design's
+  # response times where it has them, as a fit takes it from its data.
+  model <- .ctMixtureFillMaxrt(model, if (is.null(design)) data.frame() else
+    as.data.frame(design))
+  .ctMixtureCheckMaxrt(model)
   prepared <- .ctGeneratePrepare(model, skeleton, values = values,
     project = project, quiet = quiet)
   handle <- prepared$handle
@@ -559,11 +573,15 @@
   # index it positionally. What generated it rides along as attributes, keyed
   # by id (and time) so they survive the burnin trim: each subject's
   # parameters, and on the state-explicit route the latent states.
-  out <- if (is.null(designed)) as.matrix(skeleton) else {
+  # Without the drawn values' columns, which hold zero and not what was
+  # drawn, and without the mark of the rows they are drawn at.
+  drawnvalues <- .ctTDrandomValues(model)$name
+  out <- if (is.null(designed)) as.matrix(skeleton[, setdiff(colnames(skeleton),
+      c(drawnvalues, if (length(drawnvalues)) .ctTDrandomMarkName)), drop = FALSE]) else {
     # The caller's own data frame and rows, with the generated values (and any
     # predictor it lacked) filled in.
     filled <- designed$original
-    for (nm in c(model$manifestNames, model$TDpredNames, model$TIpredNames)) {
+    for (nm in c(model$manifestNames, .ctTDobservedNames(model), model$TIpredNames)) {
       if (is.null(filled[[nm]])) filled[[nm]] <- NA_real_
       filled[designed$order, nm] <- skeleton[[nm]]
     }
@@ -580,6 +598,13 @@
       if (ncol(states) > nl) paste0("state", seq_len(ncol(states) - nl)))
     attr(out, "states") <- cbind(skeleton[, c(model$subjectIDname,
       model$timeName)], states[, seq_len(min(nl, ncol(states))), drop = FALSE])
+  }
+  # The values drawn at each row (ctModel's TDrandom), by id and time.
+  if (length(drawnvalues) && is.list(generated) && !is.null(generated$drawn)) {
+    values <- t(matrix(as.numeric(generated$drawn), nrow = length(drawnvalues)))
+    colnames(values) <- drawnvalues
+    attr(out, "TDrandom") <- cbind(skeleton[, c(model$subjectIDname,
+      model$timeName)], values)
   }
   out
 }

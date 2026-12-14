@@ -65,7 +65,8 @@ tipredFit <- function() .ctTestFit('tipred', function() {
   datalong$TI1 <- values[match(datalong$id, unique(datalong$id))]
   model <- suppressMessages(ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
     n.TIpred = 1, manifestNames = c('Y1', 'Y2'), latentNames = c('eta1', 'eta2'),
-    TIpredNames = 'TI1', LAMBDA = diag(2), PARS = c('dr11|-log1p_exp(param)'),
+    TIpredNames = 'TI1', tipredDefault = TRUE, LAMBDA = diag(2),
+    PARS = c('dr11|-log1p_exp(param)'),
     DRIFT = matrix(c('dr11 * (1 + 0.2 * eta2)', 'd21', 0, 'd22'), 2, 2),
     CINT = matrix(c('c1', 'c2'), 2, 1), MANIFESTMEANS = matrix(0, 2, 1),
     MANIFESTVAR = diag(.2, 2), DIFFUSION = matrix(c('df1', 0, 0, 'df2'), 2, 2)))
@@ -326,8 +327,11 @@ test_that("a fitted network's edges are the linearisation it says they are", {
   expect_equal(unname(jac), unname(draws), tolerance = 0.05)
   expect_equal(unname(net$DRIFT), unname(jac))
   expect_gt(abs(net$DRIFT[1, 2]), 1e-3)
-  expect_equal(unname(net$temporal), unname(as.matrix(Matrix::expm(jac))),
-    tolerance = 1e-8)
+  # The temporal network is the median of each draw's transition.
+  pop <- ctsem:::.ctBackendPopArrays(fit, state = state)$pop_JAx
+  transitions <- apply(pop, 1, function(d) as.matrix(Matrix::expm(d)))
+  expect_equal(unname(c(net$temporal)), apply(transitions, 1, stats::median),
+    tolerance = 0.05)
   # Where no cell reads the state the Jacobians are DRIFT and LAMBDA.
   linear <- linearFit()
   lnet <- ctNetwork(linear, dt = 1, standardise = FALSE, quiet = TRUE)

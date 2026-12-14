@@ -497,6 +497,45 @@ _ADJOINT_SP_STATEDEP_MANIFESTVAR = _adjoint_state_dependent_manifestvar_paramete
     _check_adjoint(objective, values)
 end
 
+# A drift that no parameter reaches (`jax_fixed`): the reverse pass forms no
+# cotangent for JAx or its exponential, so it queues no Frechet block. At a
+# zero drift, a random walk, every interval takes the intercept and noise
+# series; away from zero, the closed forms. The free CINT, DIFFUSION and
+# MANIFESTMEANS still need everything else the predict step's reverse forms.
+function _adjoint_fixed_drift_2d_parameters(drift)
+    df = _adjoint_test_dataframe(
+        drift=drift, jax=drift, cint=[0.0; 0.0;;], diffusion=[0.2 0.0; 0.05 0.15],
+        lambda=[1.0 0.0; 0.0 1.0], jy=[1.0 0.0; 0.0 1.0],
+        manifestmeans=[0.0; 0.0;;], manifestvar=[0.1 0.0; 0.0 0.1],
+        t0var=[1.0 0.0; 0.0 1.0], t0means=[0.0; 0.0;;],
+        free=Dict(
+            (:CINT, 1, 1) => (1, "param[1]"),
+            (:DIFFUSION, 1, 1) => (2, "log1p_exp(param[2])"),
+            (:DIFFUSION, 2, 1) => (3, "param[3]"),
+            (:DIFFUSION, 2, 2) => (4, "log1p_exp(param[4])"),
+            (:MANIFESTMEANS, 2, 1) => (5, "param[5]"),
+        ),
+    )
+    ekf_from_data_frame(df)
+end
+
+@testset "Forward-gradient validation: a fixed drift" begin
+    CT = ContinuousTimeSEM
+    @test !CT._init_continuous_ekf_workspace(Float64, _ADJOINT_SP_FREE_COVARIANCE).jax_fixed
+    data = reshape([0.1, -0.2, 0.15, 0.05, -0.1, 0.2, 0.3, -0.05, 0.2, 0.1], 2, :)
+    times = [0.0, 0.37, 1.21, 2.04, 4.9]
+    values = [0.3, 0.2, -0.1, 0.4, 0.15]
+    for drift in ([0.0 0.0; 0.0 0.0], [-0.5 0.3; 0.1 -0.3])
+        sp = _adjoint_fixed_drift_2d_parameters(drift)
+        @test CT._init_continuous_ekf_workspace(Float64, sp).jax_fixed
+        objective = CT.ctsem_objective(sp, [1], times, data)
+        _check_adjoint(objective, values)
+        CT.ctsem_reset_opcounts!()
+        CT.ctsem_adjoint_gradient(objective, values)
+        @test CT.ctsem_opcounts().frechet == 0
+    end
+end
+
 @testset "Forward-gradient validation: state-dependent MANIFESTVAR" begin
     sp = _ADJOINT_SP_STATEDEP_MANIFESTVAR
     data = reshape([0.1, -0.2, 0.15, 0.3], 1, :)

@@ -329,7 +329,7 @@ test_that("binary works with random effects and with laplace", {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 3,
     manifestNames = c("b1", "b2", "b3"), latentNames = "eta1",
     LAMBDA = matrix(1, 3, 1), MANIFESTMEANS = matrix(0, 3, 1),
-    CINT = matrix("cint"), T0MEANS = matrix(0), MANIFESTVAR = diag(0, 3),
+    CINT = matrix("cint||||age"), T0MEANS = matrix(0), MANIFESTVAR = diag(0, 3),
     n.TIpred = 1, TIpredNames = "age"))
   m$manifesttype[] <- 1L
   m$pars$indvarying <- FALSE

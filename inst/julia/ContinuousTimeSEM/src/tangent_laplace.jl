@@ -100,7 +100,7 @@ function _tan_laplace_build(objective::CTSEMObjective, values::AbstractVector, m
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0, fixed=mode == _HYBRID_FIXED && nh > 0,
-        cat=cat)
+        cat=cat, tdeye=aws0.ekf_ws.td_identity)
     awsW = CTSEMAdjointWorkspace(DC, sp, nv, ntd)
     return TanLaplaceContext(awsW, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanRows(awsW, sp, n, m, ntd, Val(W), DC),
@@ -461,15 +461,17 @@ own (`_record_row_prior!`, `_record_row_update!`) at the cells the row's
 filter holds (`TanRows.allW`), so the trace is the filter's at the dual,
 response scale and all, without the filter there.
 """
-struct TanTraceRecorder{TR,WS,V,SO,SP}
+struct TanTraceRecorder{TR,WS,V,SO,SP,TB}
     trace::TR
     ws::WS
     cells::V
     so::SO
     sp::SP
     i::Int
-    tp::Base.RefValue{AbstractVector}   # the TI predictors the cells read
+    tpbuf::TB   # the sampled TI predictors' buffer (`_tan_tipreds`)
 end
+
+_tan_mixture_trace(rec::TanTraceRecorder, tape) = rec.trace
 
 function _tan_record!(rec::TanTraceRecorder, kind::Int, t::Int, x::TanVec, P::TanMat,
     sw::TanSweep{W}) where {W}
@@ -487,11 +489,34 @@ function _tan_record!(rec::TanTraceRecorder, kind::Int, t::Int, x::TanVec, P::Ta
     o = (t - 1) * (1 + W)
     ll = DC(sw.llrow[o + 1], ForwardDiff.Partials(ntuple(a -> sw.llrow[o + 1 + a], Val(W))))
     times = rec.so.timesteps
-    ctx = CTSEMRowContext(ws.state, pars, view(rec.so.tdpreds, :, t), rec.tp[], times[t],
+    ctx = CTSEMRowContext(ws.state, pars, view(rec.so.tdpreds, :, t),
+        _tan_tipreds(rec.tpbuf, rec.so.tipreds), times[t],
         t == 1 ? 0.0 : times[t] - times[t - 1], rec.i, t)
     _record_row_update!(rec.trace, ws, pars, sp, ctx, t, ll)
     return nothing
 end
+
+"""
+Row `t`'s interval transition into the trace as the filter composes it
+(`_record_transition!`, `_record_td_transition!`): substep `s`'s transition
+`A` after the substeps before it, and a TD impulse's `Jtd` after them all.
+The smoother reads it (`_kalman_smooth!`); other recorders take none.
+"""
+function _tan_record_transition!(rec::TanTraceRecorder, t::Int, s::Int, A::TanMat)
+    tr = rec.trace
+    r = tr.offset + t
+    if s == 1
+        _tan_to_duals!(tr.transition[r], A)
+    else
+        M = _tan_to_duals!(similar(tr.transition[r]), A)
+        tr.transition[r] = M * tr.transition[r]
+    end
+    return nothing
+end
+@inline _tan_record_transition!(rec, t::Int, s::Int, A) = nothing
+_tan_record_td_transition!(rec::TanTraceRecorder, t::Int, Jtd::TanMat) =
+    _tan_record_transition!(rec, t, 2, Jtd)
+@inline _tan_record_td_transition!(rec, t::Int, Jtd) = nothing
 
 """
 Subject `i`'s plug-in Kalman trace at the duals `xw` (the curvature's, their
@@ -521,7 +546,7 @@ function _tan_laplace_trace_sweep!(trace::CTSEMKalmanTrace, ctx::TanLaplaceConte
     _tan_layer_fill!(mod, ctx.awsW, sp, xw, nl, so.tipreds, ctx.buf) || return _TAN_REFUSED
     ws = ctx.awsW.ekf_ws
     R = ctx.rows
-    rec = TanTraceRecorder(trace, ws, R.allW, so, sp, i, R.tp)
+    rec = TanTraceRecorder(trace, ws, R.allW, so, sp, i, ctx.awsW.tipreds)
     return _tan_sweep!(ctx.acc, ctx.Hb, sw, mod, R, objective, i, 1.0, xw, nl;
         forward=true, rec=rec)
 end
@@ -1252,7 +1277,7 @@ function _tan_jet_build(objective::CTSEMObjective, values::AbstractVector, ::Typ
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0,
-        fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat)
+        fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat, tdeye=aws0.ekf_ws.td_identity)
     awsJ = CTSEMAdjointWorkspace(J, sp, nv, ntd)
     return TanJetContext(awsJ, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanSweep(n, m, ntd, nh, W, na, length(dyn)), _tan_layer_buffers(J, awsJ, sp, nv, ntd),

@@ -201,15 +201,22 @@ ctLaplaceCheck <- function(fit, nodes = 5L, correction = TRUE, step = 1e-3,
   # `ctParticleLik()` report, so "how good is this approximation" has one answer
   # shape whichever reference it was asked against. The fields beside it are
   # unchanged; see R/ctFitGap.R.
+  # A Laplace fit is pointed to a variational fit first, as its check's
+  # message points it (`.ctLaplaceShiftMessage()`); a variational fit to the
+  # refined fit.
+  variational <- .ctBackendVariational(fit$model_spec)
   verdict <- .ctFitGap("quadrature", gap = gap, nsubjects = nsubjects,
-    remedy = paste0("A gap that matters means the Laplace approximation is ",
-      "limiting the fit rather than the data; ctFitUncertainty(fit, intoverpop = ",
-      "'quadrature') refines the estimates with the units integrated by quadrature, ",
+    remedy = paste0("A gap that matters means the ",
+      if (variational) "variational" else "Laplace", " approximation is ",
+      "limiting the fit rather than the data; ",
+      if (variational) paste0("ctFitUncertainty(fit, intoverpop = ",
+        "'quadrature') refines the estimates with the units integrated by quadrature, ")
+      else paste0(.ctLaplaceVariationalCall, " fits a more accurate approximation, "),
       "and ctFitUncertainty(fit, 'sample', intoverpop = 'none') samples the ",
       "posterior without the approximation, for intervals to report."))
   out <- list(verdict = verdict,
     gap = gap, quadrature = quadrature, laplace = laplacevalue,
-    approximation = if (.ctBackendVariational(fit$model_spec)) "variational" else "laplace",
+    approximation = if (variational) "variational" else "laplace",
     gap_per_subject = gap / max(1L, nsubjects),
     nodes = as.integer(nodes), nsubjects = nsubjects,
     at = if (corrected) "corrected" else "laplace")

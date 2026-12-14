@@ -103,7 +103,7 @@ test_that("named routes, stan, sampling and the state-explicit target", {
   # The automatic substep mesh does not change the route: the laplace route
   # chooses its mesh at the random-effect modes.
   expect_identical(.auto_resolve(drift,
-    nlcontrol = list(nsubsteps = "auto"))$route, "laplace")
+    nlcontrol = list(maxtimestep = "auto"))$route, "laplace")
   # T0VAR cannot vary on any route -- the flag is cleared with a message -- so
   # a flag there alone does not send the model to laplace, which would refuse
   # it for having nothing to integrate.

@@ -129,6 +129,11 @@ test_that("a state dependent cell keeps its expression for a julia fit", {
   # then to its estimate, rather than being printed as `PARS[1,1]`.
   expect_false(grepl('PARS[', tex, fixed = TRUE))
   expect_false(grepl('dr11', tex, fixed = TRUE))
+  # The estimate is the PARS cell's value, its own transform applied, since
+  # that is what the drift multiplies: not the raw value under it.
+  raw <- ctsem:::.ctLatexRawEstimates(fit)[['dr11']]
+  expect_true(grepl(paste0(format(round(-log1p(exp(raw)), 2), trim = TRUE),
+    ' \\cdot (1+0.2 \\cdot \\eta_{2})'), tex, fixed = TRUE))
 })
 
 # An intoverpop fit is written over an augmented state -- one extra latent per
@@ -190,7 +195,7 @@ test_that("a julia fit's subject distribution is the one it holds", {
 
   model <- suppressMessages(ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
     manifestNames = c('Y1','Y2'), latentNames = c('L1','L2'), LAMBDA = diag(2),
-    n.TIpred = 2, TIpredNames = c('Z1','Z2'),
+    n.TIpred = 2, TIpredNames = c('Z1','Z2'), tipredDefault = TRUE,
     MANIFESTMEANS = matrix(0,2,1), CINT = matrix(c('cint1','cint2'),2,1),
     T0MEANS = matrix(0,2,1), T0VAR = diag(1,2)))
   model$pars$indvarying <- FALSE
@@ -432,4 +437,95 @@ test_that("a T0 covariance is shown as zero only where the construction makes it
   shown <- ctsem:::ctModelLatexT0DisplayCov(t0, covmattransform = 'z')
   expect_true(all(shown[1, ] == '0') && all(shown[, 1] == '0'))
   expect_false(any(shown[-1, -1] == '0'))
+})
+
+test_that("values drawn at each row are shown where they act, with their distributions", {
+  tex <- function(m, ...) ctModelLatex(m, tex = FALSE, compile = FALSE, open = FALSE, ...)
+  base <- function(...) suppressMessages(ctModel(type = "ct", latentNames = "eta",
+    DRIFT = matrix("drift"), T0MEANS = matrix(0), T0VAR = matrix("stationary"),
+    silent = TRUE, ...))
+  # A value a cell reads has no effect on the processes: it is in its cell and
+  # in the block of values, and is no input to the dynamics. The mark of the
+  # data's rows is nowhere.
+  read <- tex(base(manifestNames = "y", LAMBDA = matrix(1), PARS = c("sd", "extra"),
+    MANIFESTVAR = matrix("sd + extra * outlier"), TDrandom = list(name = "outlier")))
+  expect_match(read, "Values drawn", fixed = TRUE)
+  expect_match(read, "\\mathrm{Bernoulli}\\left(\\text{proportion\\_outlier}\\right)",
+    fixed = TRUE)
+  expect_match(read, "sd + extra * outlier", fixed = TRUE)
+  expect_no_match(read, "TDrandomRow", fixed = TRUE)
+  expect_no_match(read, "TDPREDEFFECT", fixed = TRUE)
+  expect_no_match(read, "textrm{where }", fixed = TRUE)
+  # A value with an effect stands beside the observed predictors.
+  jump <- tex(base(manifestNames = "y", LAMBDA = matrix(1), TDpredNames = "dose",
+    PARS = "jumpsd", TDrandom = list(
+      list(name = "shock", proportion = "pshock", TDPREDEFFECT = c(eta = "jump")),
+      list(name = "size", distribution = "normal",
+        TDPREDEFFECT = c(eta = "jumpsd * shock")),
+      list(name = "quiet", proportion = 0.2))))
+  expect_match(jump, "TDPREDEFFECT", fixed = TRUE)
+  expect_match(jump, "jumpsd * shock", fixed = TRUE)
+  expect_match(jump, "\\text{dose}\\\\ \n\\text{shock}\\\\ \n\\text{size}\n", fixed = TRUE)
+  expect_match(jump, "\\mathrm{N}\\left(0,1\\right)", fixed = TRUE)
+  expect_match(jump, "\\mathrm{Bernoulli}\\left(0.2\\right)", fixed = TRUE)
+  expect_no_match(jump, "TDrandomRow", fixed = TRUE)
+  # A value that names variables is in their cells of the measurement
+  # equations, as a value a cell reads is in its cell: with z the value,
+  # (1 - z) times the cell as specified plus z times what the value makes it.
+  named <- tex(base(manifestNames = c("i1", "i2", "drinks", "rating"),
+    manifesttype = c(2, 2, 3, 4), ncategories = c(5, 5, NA, NA),
+    censormin = c(NA, NA, NA, 1), censormax = c(NA, NA, NA, 7),
+    LAMBDA = matrix(c(1, "l2", "l3", "l4"), 4, 1),
+    MANIFESTMEANS = matrix(c("m1", "m2", "m3", "m4"), 4, 1), TDrandom = list(
+      list(name = "careless", manifest = c("i1", "i2", "rating"), density = "uniform"),
+      list(name = "zero", manifest = "drinks", proportion = "pzero", density = "point",
+        at = 0),
+      list(name = "tired", manifest = "i1", shift = "dshift"))))
+  # An ordinal item's uniform density, in its cumulative probability.
+  expect_match(named, paste0("\\Pr\\left(Y_{2}(t)\\leq k\\right)=\\left(1-\\text{careless}\\right)",
+    "\\operatorname{logit}^{-1}\\left(\\tau_{2,k}-\\nu_{2}(t)\\right)+\\text{careless}\\,",
+    "\\tfrac{k}{5}"), fixed = TRUE)
+  # A count's structural zero, in its rate.
+  expect_match(named, "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{3}(t)\\right)",
+    fixed = TRUE)
+  # A censored variable's uniform density: a uniform draw in place of its
+  # mean, and no error with it.
+  expect_match(named, "\\left(1-\\text{careless}\\right)\\nu_{4}(t)+\\text{careless}\\,u_{4}(t)",
+    fixed = TRUE)
+  expect_match(named, "& u_{4}(t) \\sim \\mathrm{Uniform}\\left(1,7\\right)", fixed = TRUE)
+  expect_match(named, "\\left(1-\\text{careless}\\right)\\left[", fixed = TRUE)
+  # A shift, in the intercept.
+  expect_match(named, "\\text{m1 + dshift * tired}", fixed = TRUE)
+  expect_no_match(named, "textrm{where }", fixed = TRUE)
+  # Where two values name a variable the one listed first applies, so it is
+  # the outermost; a fixed value other than a count's zero leaves no error.
+  both <- tex(base(manifestNames = "drinks", manifesttype = 3, LAMBDA = matrix(1),
+    TDrandom = list(
+      list(name = "none", manifest = "drinks", density = "point", at = 0),
+      list(name = "three", manifest = "drinks", density = "point", at = 3))))
+  expect_match(both, paste0("\\left(1-\\text{none}\\right)\\left[\\left(1-\\text{three}\\right)",
+    "\\exp\\left(\\nu_{1}(t)\\right)+\\text{three}\\,3\\right]"), fixed = TRUE)
+  expect_match(both, "\\left(1-\\text{three}\\right)\\left(\\hat{Y}_{1}(t)+", fixed = TRUE)
+  # A replaced error sd, in its cell of the error; a cell these equations do
+  # not hold, in a line of its own.
+  replaced <- tex(base(manifestNames = c("rating", "drinks"), manifesttype = c(4, 3),
+    censormin = c(1, NA), censormax = c(7, NA), LAMBDA = matrix(c(1, "l2"), 2, 1),
+    MANIFESTVAR = matrix(c("sd", 0, 0, "disp"), 2, 2), TDrandom = list(
+      list(name = "rushed", manifest = "rating", MANIFESTVAR = "sdrushed"),
+      list(name = "binge", manifest = "drinks", MANIFESTVAR = "dispbinge"))))
+  expect_match(replaced, paste0("\\left[\\left(1-\\text{rushed}\\right)\\text{sd}+",
+    "\\text{rushed}\\,\\text{sdrushed}\\right]^2"), fixed = TRUE)
+  expect_match(replaced, paste0("& \\text{drinks}(t)\\textrm{: MANIFESTVAR} = ",
+    "\\text{dispbinge} \\quad \\textrm{where } \\text{binge} = 1"), fixed = TRUE)
+  # On one line too.
+  expect_match(tex(base(manifestNames = "drinks", manifesttype = 3, LAMBDA = matrix(1),
+    TDrandom = list(name = "zero", manifest = "drinks", density = "point", at = 0)),
+    splitMeasurement = FALSE), "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{1}(t)\\right)",
+    fixed = TRUE)
+  # The reduced form counts the predictors that are shown.
+  expect_no_match(tex(base(manifestNames = "y", LAMBDA = matrix(1),
+    TDrandom = list(name = "outlier")), minimal = TRUE), "chi", fixed = TRUE)
+  # A model without values is as it was.
+  expect_no_match(tex(base(manifestNames = "y", LAMBDA = matrix(1))), "Values drawn",
+    fixed = TRUE)
 })

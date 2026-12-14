@@ -433,7 +433,11 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     compile_transforms::Bool=false, stationary_mean=Int[], stationary_block=Int[],
     stationary_closure=Int[], stationary_drivers=Int[], stationary_given_mean=Int[],
     stationary_given_cov=Int[], stationary_reevaluate::Bool=false, nfree::Integer=0,
-    anchor_values=Float64[])
+    anchor_values=Float64[], measurement_nodes::Integer=1, measurement_points::Integer=0,
+    wiener_hidden=Bool[], mixture_item=Int[], mixture_body=Int[],
+    mixture_value=Float64[], mixture_proportion=Int[], mixture_cell=Int[],
+    mixture_replace=Int[], mixture_source=Int[], drawn_kind=Int[], drawn_slot=Int[],
+    drawn_mark::Integer=0)
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -572,7 +576,110 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
         sp.anchors.nfree = Int(nfree)
         sp.anchors.values = Float64.(anchor_values)
     end
+    measurement_nodes >= 1 || throw(ArgumentError("measurement_nodes is at least one"))
+    sp.measurement.nodes = Int(measurement_nodes)
+    measurement_points >= 0 || throw(ArgumentError("measurement_points is not negative"))
+    sp.measurement.points = Int(measurement_points)
+    sp.measurement.wienerhidden = Bool.(collect(wiener_hidden))
+    if any(sp.measurement.wienerhidden)
+        # Such a row reads WIENER's five columns (`_ordinal_thresholds!`).
+        l = sp.parameter_axis
+        s = _layout_index(l, :WIENER)
+        (s != 0 && l.ncols[s] == 5) || throw(ArgumentError("a choice and " *
+            "response time item with a range of its nondecision time or start " *
+            "needs WIENER's five columns; rebuild the model with ctModel()"))
+    end
+    sp.measurement.drawn = _ctsem_drawn(sp, drawn_kind, drawn_slot, drawn_mark)
+    sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
+        mixture_value, mixture_proportion, mixture_cell, mixture_replace, mixture_source)
     return sp
+end
+
+"""
+The values drawn at each row (`CTSEMDrawn`) from the columns R sends: each
+value's kind and its place among a row's TD predictors, and `mark`, the TD
+predictor that is not zero at the rows the values are drawn at (0 for none). A
+binary value's proportion is its row of TDRANDOM.
+"""
+function _ctsem_drawn(sp, kind, slot, mark::Integer=0)
+    isempty(kind) && return CTSEMDrawn()
+    nv = length(kind)
+    length(slot) == nv || throw(ArgumentError(
+        "the drawn values' columns do not have one entry a value"))
+    l = sp.parameter_axis
+    s = _layout_index(l, :TDRANDOM)
+    (s != 0 && l.nrows[s] >= nv) || throw(ArgumentError("drawn values need the " *
+        "TDRANDOM matrix; rebuild the model with ctModel()"))
+    td = _layout_index(l, :TDPREDEFFECT)
+    ntd = td == 0 ? 0 : l.ncols[td]
+    for v in 1:nv
+        Int(kind[v]) in (1, 2) || throw(ArgumentError("drawn value $v has kind $(kind[v])"))
+        1 <= Int(slot[v]) <= ntd || throw(ArgumentError("drawn value $v is TD " *
+            "predictor $(slot[v]) of $ntd"))
+    end
+    (0 <= mark <= ntd && !(Int(mark) in Int.(slot))) || throw(ArgumentError(
+        "the drawn values' mark is TD predictor $mark of $ntd"))
+    return CTSEMDrawn(Int.(collect(kind)), Int.(collect(slot)), Int(mark))
+end
+
+"""
+Each manifest's mixture components (`CTSEMItemMixture`) from the flat columns R
+sends, one entry a component in the order written: its manifest, body, value,
+and the MIXTURE columns of its proportion and of its shift or parameter (0 for
+none); `replace`, three numbers a replaced extra: the component (its place
+in those columns), the extra's position and the MIXTURE column of its value;
+and `source`, the drawn value each belongs to (none where empty).
+Empty for a model without components.
+"""
+function _ctsem_item_mixtures(sp, item, body, value, proportion, cell, replace,
+    source=Int[])
+    isempty(item) && return CTSEMItemMixture[]
+    nc = length(item)
+    (length(body) == nc && length(value) == nc && length(proportion) == nc &&
+        length(cell) == nc && length(replace) % 3 == 0 &&
+        (isempty(source) || length(source) == nc)) || throw(ArgumentError(
+        "the mixture components' columns do not have one entry a component"))
+    nv = length(sp.measurement.drawn.kind)
+    l = sp.parameter_axis
+    s = _layout_index(l, :MIXTURE)
+    s == 0 && throw(ArgumentError("mixture components need the MIXTURE matrix; " *
+        "rebuild the model with ctModel()"))
+    m = length(sp.manifesttype)
+    out = [CTSEMItemMixture() for _ in 1:m]
+    place = zeros(Int, nc)
+    for c in 1:nc
+        i = Int(item[c])
+        1 <= i <= m || throw(ArgumentError("mixture component $c names manifest $i of $m"))
+        sp.manifesttype[i] == 0 && throw(ArgumentError("mixture components are for " *
+            "manifest types 1 to 5; manifest $i is type 0"))
+        b = Int(body[c])
+        b in (1, 2, 3) || throw(ArgumentError("mixture component $c has body $b"))
+        (1 <= Int(proportion[c]) <= l.ncols[s] && 0 <= Int(cell[c]) <= l.ncols[s]) ||
+            throw(ArgumentError("mixture component $c reads a MIXTURE column the " *
+                "matrix does not have"))
+        mx = out[i]
+        push!(mx.body, b)
+        push!(mx.value, Float64(value[c]))
+        push!(mx.proportion, Int(proportion[c]))
+        push!(mx.cell, Int(cell[c]))
+        push!(mx.pos, Int[])
+        push!(mx.col, Int[])
+        src = isempty(source) ? 0 : Int(source[c])
+        (0 <= src <= nv && (src == 0 || sp.measurement.drawn.kind[src] == 1)) ||
+            throw(ArgumentError("mixture component $c belongs to drawn value " *
+                "$src, which is not a binary value of the model"))
+        push!(mx.source, src)
+        place[c] = length(mx.body)
+    end
+    for q in 1:3:length(replace)
+        c, p, col = Int(replace[q]), Int(replace[q + 1]), Int(replace[q + 2])
+        (1 <= c <= nc && Int(body[c]) == 1 && p >= 1 && 1 <= col <= l.ncols[s]) ||
+            throw(ArgumentError("a replaced cell of the mixture components is out of range"))
+        mx = out[Int(item[c])]
+        push!(mx.pos[place[c]], p)
+        push!(mx.col[place[c]], col)
+    end
+    return out
 end
 
 """

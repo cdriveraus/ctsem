@@ -51,6 +51,20 @@ const _CTSEM_KALMAN_UPD = 2
 const _CTSEM_KALMAN_SMOOTH = 3
 
 """
+A mixture row's non-Gaussian item before the response map, one entry a
+component (`CTSEMMixtureReport`): the components' weights, summing to one, and
+each one's linear predictor, its variance and its extras. The sequential
+predictive maps each with the effects' uncertainty added and mixes them
+(`_laplace_sequential_response!`).
+"""
+struct CTSEMMixtureLinear{T}
+    w::Vector{Float64}
+    lin::Vector{T}
+    var::Vector{T}
+    extras::Vector{Vector{Float64}}
+end
+
+"""
     CTSEMKalmanTrace(nlatent, nmanifest, nrows, nsubjects, nall)
 
 Sink for per-row Kalman output, indexed by *global* data row so that one
@@ -97,6 +111,9 @@ mutable struct CTSEMKalmanTrace{T}
     pitwanted::Bool
     pitlower::Matrix{Float64}
     pitupper::Matrix{Float64}
+    # A choice-RT item's probability of the boundary it reached within the
+    # observed decision time (`_wiener_item_cdf`); NaN elsewhere.
+    pittime::Matrix{Float64}
     # Each non-Gaussian observation's linear predictor, its variance and its
     # extras (`thresholds`), before the response map, for every pass: the
     # sequential predictive adds the effects' uncertainty to that variance and
@@ -107,6 +124,13 @@ mutable struct CTSEMKalmanTrace{T}
     ylinvar::Array{T,3}
     yextras::Array{Vector{Float64},3}
     ykind::Vector{Int}
+    # Each non-Gaussian observation's log predictive probability, which a
+    # mixture row's bounds are weighted by (`CTSEMMixtureReport`); sized with
+    # the bounds.
+    pitlogz::Matrix{Float64}
+    # A mixture row's items before the response map, by (row, item), for the
+    # prior pass when `linearwanted` (`CTSEMMixtureLinear`).
+    mixlinear::Dict{Tuple{Int,Int},CTSEMMixtureLinear{T}}
 end
 
 function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
@@ -121,8 +145,10 @@ function CTSEMKalmanTrace(::Type{T}, nlatent::Int, nmanifest::Int, nrows::Int,
         [T[] for _ in 1:nsubjects],
         zeros(T, nall), zeros(T, nmanifest, nmanifest), 0, 0,
         false, fill(NaN, nrows, nmanifest), fill(NaN, nrows, nmanifest),
+        fill(NaN, nrows, nmanifest),
         false, zeros(T, 0, 0, 0), zeros(T, 0, 0, 0),
-        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest))
+        Array{Vector{Float64},3}(undef, 0, 0, 0), zeros(Int, nmanifest), zeros(0, 0),
+        Dict{Tuple{Int,Int},CTSEMMixtureLinear{T}}())
 end
 
 """Have `trace` keep each non-Gaussian observation's linear predictor, its
@@ -215,6 +241,9 @@ predictor is `N(ηbar, s2)`. `kind` is one of the kinds `_is_response_scale`
 admits.
 """
 @inline function _response_moments(ηbar::T, s2::T, kind::Int, thresholds) where {T}
+    # With mixture components, theirs at their weights (component_mixture.jl).
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_response_moments(ηbar, s2, kind, thresholds)
     s2 = max(s2, zero(T))
     # A Wiener item is reported as its choice: the probability of the upper
     # boundary.
@@ -381,9 +410,9 @@ function _kalman_store_response_rows!(trace::CTSEMKalmanTrace, kind::Int, row::I
             trace.ylin[kind, row, i] = ηbar
             trace.ylinvar[kind, row, i] = s2
             trace.yextras[kind, row, i] = Float64[_primal(v) for v in τ]
-            trace.ykind[i] = Int(types[i])
+            trace.ykind[i] = _item_kind(ws.sp, i)
         end
-        value, variance = _response_moments(promote(ηbar, s2)..., Int(types[i]),
+        value, variance = _response_moments(promote(ηbar, s2)..., _item_kind(ws.sp, i),
             τ)
         trace.y[kind, row, i] = value
         trace.ycov[kind, row, i, i] = variance
@@ -465,6 +494,7 @@ end
 
 function _record_row_prior!(trace::CTSEMKalmanTrace, ws, pars, row::Int)
     r = trace.offset + row
+    isempty(trace.mixlinear) || _mixlinear_clear!(trace, r)
     _kalman_store!(trace, _CTSEM_KALMAN_PRIOR, r, ws, pars, ws.state, ws.P_predict.data)
     trace.subject[r] = trace.current_subject
     return nothing
@@ -519,6 +549,60 @@ function _record_row_update!(trace::CTSEMKalmanTrace, ws, pars, sp, context,
     return nothing
 end
 
+# A mixture row's report (`CTSEMMixtureReport`): the prior slot's moments and
+# state, and the plug-in linear predictor, which the components' stores
+# overwrite and the report puts back.
+_report_mixture_begin!(trace::CTSEMKalmanTrace{T}, obs_col::Int, J::Int,
+    observed) where {T} = _report_mixture_new(trace, T, obs_col, trace.offset + obs_col,
+        J, observed, trace.nmanifest)
+@inline _drawn_reports(::CTSEMKalmanTrace) = true
+_trace_prior_y(trace::CTSEMKalmanTrace, r::Int) = view(trace.y, _CTSEM_KALMAN_PRIOR, r, :)
+_trace_prior_ycov(trace::CTSEMKalmanTrace, r::Int) =
+    view(trace.ycov, _CTSEM_KALMAN_PRIOR, r, :, :)
+_trace_response_scale(trace::CTSEMKalmanTrace, ws, i::Int) =
+    _is_response_scale(ws.sp.manifesttype, i)
+function _trace_prior_state!(trace::CTSEMKalmanTrace, r::Int, m0, P0, n::Int)
+    @inbounds for i in 1:n
+        trace.eta[_CTSEM_KALMAN_PRIOR, r, i] = m0[i]
+        for j in 1:n
+            trace.etacov[_CTSEM_KALMAN_PRIOR, r, i, j] = P0[i, j]
+        end
+    end
+    return nothing
+end
+function _trace_linear_save(trace::CTSEMKalmanTrace, r::Int)
+    trace.linearwanted || return nothing
+    k = _CTSEM_KALMAN_PRIOR
+    return (copy(view(trace.ylin, k, r, :)), copy(view(trace.ylinvar, k, r, :)),
+        trace.yextras[k, r, :])
+end
+_trace_linear_restore!(::CTSEMKalmanTrace, ::Int, ::Nothing) = nothing
+_trace_lin_wanted(trace::CTSEMKalmanTrace) = trace.linearwanted
+_trace_lin_wanted(::Any) = false
+_trace_prior_lin(trace::CTSEMKalmanTrace, r::Int) =
+    (view(trace.ylin, _CTSEM_KALMAN_PRIOR, r, :), view(trace.ylinvar, _CTSEM_KALMAN_PRIOR, r, :),
+        view(trace.yextras, _CTSEM_KALMAN_PRIOR, r, :))
+function _mixlinear_clear!(trace::CTSEMKalmanTrace, r::Int)
+    for i in 1:trace.nmanifest
+        delete!(trace.mixlinear, (r, i))
+    end
+    return nothing
+end
+_mixlinear_set!(::Any, args...) = nothing
+function _mixlinear_set!(trace::CTSEMKalmanTrace{T}, r::Int, i::Int, w, lin, var,
+    extras) where {T}
+    trace.mixlinear[(r, i)] = CTSEMMixtureLinear{T}(collect(Float64, w), collect(T, lin),
+        collect(T, var), collect(Vector{Float64}, extras))
+    return nothing
+end
+function _trace_linear_restore!(trace::CTSEMKalmanTrace, r::Int, saved)
+    k = _CTSEM_KALMAN_PRIOR
+    trace.ylin[k, r, :] .= saved[1]
+    trace.ylinvar[k, r, :] .= saved[2]
+    trace.yextras[k, r, :] .= saved[3]
+    return nothing
+end
+
 # The interval transition, composed as the filter composed it: the substeps
 # propagate x <- A_s x + b_s, so the interval Jacobian is A_S ... A_1. For a
 # state-independent JAx this equals the whole-interval exponential exactly; for
@@ -566,26 +650,54 @@ function _kalman_smooth_response!(trace::CTSEMKalmanTrace, ws, row::Int, Jyr,
     return nothing
 end
 
+"""
+Without a workspace (the sequential passes, `_laplace_sequential_rows!`) the
+smoothed linear predictor of each item the updated row kept one for, its
+variance and extras, into the trace's linear slots, for the caller to map
+(`_laplace_sequential_response!`); the response-scale `y` is left as the
+linear correction wrote it.
+"""
+function _kalman_smooth_response!(trace::CTSEMKalmanTrace, ::Nothing, row::Int, Jyr,
+    Δ, covsm, ysm, ycovsm)
+    trace.linearwanted || return nothing
+    @inbounds for i in 1:trace.nmanifest
+        isnan(_primal(trace.ylin[_CTSEM_KALMAN_UPD, row, i])) && continue
+        ηbar, s2 = _kalman_smooth_predictor(trace, row, i, Jyr, Δ, covsm)
+        trace.ylin[_CTSEM_KALMAN_SMOOTH, row, i] = ηbar
+        trace.ylinvar[_CTSEM_KALMAN_SMOOTH, row, i] = s2
+        trace.yextras[_CTSEM_KALMAN_SMOOTH, row, i] = trace.yextras[_CTSEM_KALMAN_UPD, row, i]
+    end
+    return nothing
+end
+
+"""Item `i`'s smoothed linear predictor and its variance: the updated one
+corrected by `Jy Δ`, and `Jy P_sm Jy'`."""
+function _kalman_smooth_predictor(trace::CTSEMKalmanTrace, row::Int, i::Int, Jyr, Δ,
+    covsm)
+    n = trace.nlatent
+    ηbar = trace.ylinear[row, i]
+    s2 = zero(eltype(covsm))
+    @inbounds for a in 1:n
+        ηbar += Jyr[i, a] * Δ[a]
+        inner = zero(eltype(covsm))
+        for b in 1:n
+            inner += covsm[a, b] * Jyr[i, b]
+        end
+        s2 += Jyr[i, a] * inner
+    end
+    return ηbar, s2
+end
+
 function _kalman_smooth_response_rows!(trace::CTSEMKalmanTrace, ws, row::Int, Jyr,
     Δ, covsm, ysm, ycovsm)
     types = ws.sp.manifesttype
     pars = ws.pars
-    n = trace.nlatent
     m = trace.nmanifest
     @inbounds for i in 1:m
         _is_response_scale(types, i) || continue
-        ηbar = trace.ylinear[row, i]
-        s2 = zero(eltype(covsm))
-        for a in 1:n
-            ηbar += Jyr[i, a] * Δ[a]
-            inner = zero(eltype(covsm))
-            for b in 1:n
-                inner += covsm[a, b] * Jyr[i, b]
-            end
-            s2 += Jyr[i, a] * inner
-        end
+        ηbar, s2 = _kalman_smooth_predictor(trace, row, i, Jyr, Δ, covsm)
         τ = _ordinal_thresholds!(ws, pars, i)
-        value, variance = _response_moments(promote(ηbar, s2)..., Int(types[i]),
+        value, variance = _response_moments(promote(ηbar, s2)..., _item_kind(ws.sp, i),
             τ)
         ysm[i] = value
         ycovsm[i, i] = variance
@@ -609,7 +721,9 @@ written as one rather than disguised as part of the first.
 
 `ws` is here only for the response-scale rows: they need the manifest types and,
 for an ordinal variable, the subject's thresholds, which are constant within a
-subject and so are the ones the filter finished with.
+subject and so are the ones the filter finished with. With `ws = nothing` those
+rows keep their linear predictor for the caller to map (the sequential passes,
+which run this at a seeded dual: `_laplace_sequential_rows!`).
 """
 function _kalman_smooth!(trace::CTSEMKalmanTrace{T}, ws, first::Int,
     nobs::Int) where {T}
@@ -624,6 +738,15 @@ function _kalman_smooth!(trace::CTSEMKalmanTrace{T}, ws, first::Int,
             @inbounds trace.y[_CTSEM_KALMAN_SMOOTH, r, :] .= trace.y[_CTSEM_KALMAN_UPD, r, :]
             @inbounds trace.ycov[_CTSEM_KALMAN_SMOOTH, r, :, :] .=
                 trace.ycov[_CTSEM_KALMAN_UPD, r, :, :]
+            if trace.linearwanted
+                @inbounds for i in 1:trace.nmanifest
+                    trace.ylin[_CTSEM_KALMAN_SMOOTH, r, i] = trace.ylin[_CTSEM_KALMAN_UPD, r, i]
+                    trace.ylinvar[_CTSEM_KALMAN_SMOOTH, r, i] =
+                        trace.ylinvar[_CTSEM_KALMAN_UPD, r, i]
+                    trace.yextras[_CTSEM_KALMAN_SMOOTH, r, i] =
+                        trace.yextras[_CTSEM_KALMAN_UPD, r, i]
+                end
+            end
             continue
         end
         # gain = P_upd[r] A[r+1]' inv(P_prior[r+1]), with Stan's makesym() ridge
@@ -684,6 +807,7 @@ function _ctsem_kalman_compact(out)
     return (eta12=out.eta[1:2, :, :], etavar12=etavar, y1=out.y[1, :, :],
         ycov1=out.ycov[1, :, :, :], llrow=out.llrow, subject=out.subject,
         pitlower=out.pitlower, pitupper=out.pitupper,
+        pittime=hasproperty(out, :pittime) ? out.pittime : zeros(0, 0),
         pitgauss=hasproperty(out, :pitgauss) ? out.pitgauss : zeros(0, 0),
         pitseq=hasproperty(out, :pitseq) ? out.pitseq : zeros(0, 0),
         ess=hasproperty(out, :ess) ? out.ess : Float64[])
@@ -735,7 +859,8 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
 
     trace = CTSEMKalmanTrace(Float64, n, m, nrows, length(subjects), nall)
     wantedfields = fields isa AbstractString ? [fields] : collect(fields)
-    trace.pitwanted = any(f -> f in ("pitlower", "pitupper"), wantedfields)
+    trace.pitwanted = any(f -> f in ("pitlower", "pitupper", "pittime"), wantedfields)
+    trace.pitwanted && (trace.pitlogz = fill(NaN, size(trace.pitlower)))
     loglik = zeros(Float64, length(subjects))
 
     offset = 0
@@ -808,7 +933,8 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
     end
     result = (eta=trace.eta, etacov=trace.etacov, y=trace.y, ycov=trace.ycov,
         llrow=trace.llrow, subject=trace.subject, subject_loglik=loglik,
-        transition=transitions, pitlower=trace.pitlower, pitupper=trace.pitupper)
+        transition=transitions, pitlower=trace.pitlower, pitupper=trace.pitupper,
+        pittime=trace.pittime)
     compact && return _ctsem_kalman_compact(result)
     # `fields` keeps only the named arrays. The covariance and transition
     # arrays are the bulk -- `etacov` alone is `nrows * nlatent^2` -- and a
@@ -960,10 +1086,13 @@ mutable struct CTSEMGenerateSpec
     llrow::Vector{Float64}
     offset::Int
     rng::MersenneTwister
+    # The values drawn at each row (`_drawn_generate!`), value by row.
+    drawn::Matrix{Float64}
 end
 
 CTSEMGenerateSpec(base, out, llrow) =
-    CTSEMGenerateSpec(base, out, llrow, 0, MersenneTwister(0))
+    CTSEMGenerateSpec(base, out, llrow, 0, MersenneTwister(0),
+        zeros(0, size(out, 2)))
 
 """
     _ctsem_generate_rng(seed, i)
@@ -1047,6 +1176,8 @@ function _ctsem_generate(ws, objective::CTSEMObjective, values::AbstractVecOrMat
 
     generate = CTSEMGenerateSpec(Matrix{Float64}(base), fill(NaN, m, nrows),
         zeros(Float64, nrows))
+    nv = length(sp.measurement.drawn.kind)
+    generate.drawn = fill(NaN, nv, nrows)
     loglik = zeros(Float64, length(subjects))
 
     offset = 0
@@ -1059,5 +1190,9 @@ function _ctsem_generate(ws, objective::CTSEMObjective, values::AbstractVecOrMat
             i, sub.max_timestep, nothing, generate)
         offset += size(sub.data, 2)
     end
+    # The drawn values only where the model has any: an empty matrix does not
+    # cross the bridge to R.
+    nv > 0 && return (Y=generate.out, llrow=generate.llrow, subject_loglik=loglik,
+        drawn=generate.drawn)
     return (Y=generate.out, llrow=generate.llrow, subject_loglik=loglik)
 end

@@ -865,6 +865,44 @@ test_that("a draw whose population covariance does not factor is left out", {
   expect_true(all(is.finite(pars$result)))
 })
 
+test_that("subject values at draws are those at each draw's modes", {
+  skip_without_julia()
+  # Each subject's values at a draw are linearised about the estimate and
+  # checked against the modes at the draw. Over this fit's 1000 posterior
+  # draws a subject's values move by up to 12, where the linearisation alone
+  # was off by 7 (0.4 at the five draws here); its effects are Gaussian and
+  # integrated by the filter, so the values at a draw are exact.
+  fit <- ctsemtestfit
+  pars <- ctSubjectPars(fit, pointest = FALSE, nsamples = 5,
+    uncertainty = "population")
+  draws <- ctsem:::.ctBackendRawSamples(fit)
+  keep <- unique(round(seq(1, nrow(draws), length.out = 5)))
+  exact <- vapply(keep, function(k) {
+    at <- fit
+    at$estimate$raw <- draws[k, ]
+    at$estimate$rawposterior <- NULL
+    ctSubjectPars(at)[1, , ]
+  }, matrix(0, dim(pars)[2], dim(pars)[3]))
+  exact <- aperm(exact, c(3, 1, 2))
+  # The modes re-solved at the fit's own estimate, for the tests after this.
+  invisible(ctSubjectPars(fit))
+  expect_equal(unname(pars), unname(exact), tolerance = 1e-6)
+
+  # The linearisation alone, which the check replaces.
+  spec <- ctsem:::.ctBackendSpec(fit)
+  module <- ctsem:::.ctJuliaModule(spec$project)
+  objective <- ctsem:::.ctJuliaObjective(fit,
+    layer = !ctsem:::.ctBackendHybridReports(spec))
+  linear <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
+    objective, ctsem:::.ctJuliaPut(as.matrix(draws[keep, , drop = FALSE])),
+    ctsem:::.ctJuliaNumericVector(fit$estimate$raw), ti_effects = FALSE,
+    tolerance = Inf))
+  checked <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
+    objective, ctsem:::.ctJuliaPut(as.matrix(draws[keep, , drop = FALSE])),
+    ctsem:::.ctJuliaNumericVector(fit$estimate$raw), ti_effects = FALSE))
+  expect_gt(max(abs(as.numeric(linear) - as.numeric(checked))), 0.1)
+})
+
 test_that("the Stan summary path is unchanged by the shared refactor", {
   skip_without_julia()
   # ctSummaryMatrices.ctStanFit and ctDiscretePars now route through shared

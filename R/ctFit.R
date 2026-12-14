@@ -381,8 +381,10 @@
 #' slower and usually unnecessary. Stan fits only.
 #' @param refit if TRUE, refits the model using the old estimates as a starting
 #' point. Only applicable for optimized fits, not sampling. If FALSE, the fit
-#' is returned with its data and model specification replaced, and its
-#' estimates and everything computed from them unchanged.
+#' is returned with its data and model specification replaced. Its estimates,
+#' uncertainty, log likelihood and diagnostics are left as they were, computed
+#' from the original data. Functions that filter the data, such as
+#' \code{\link{ctPredict}}, use the new data.
 #' @param ... extra arguments to pass to ctFit
 #'
 #' @return updated fit object, of the same class as \code{oldfit}.
@@ -456,7 +458,18 @@ ctFitUpdate <- function(oldfit, data=NA, recompile=FALSE,refit=FALSE,...){
     args[[n]] <- dots[[n]]
   }
   args$fit <- refit
-  args$inits <- .ctFitRawEstimate(oldfit)
+  # From the fit's estimate unless other starting values are given. A julia
+  # fit refitted on its own data is handed over whole, so the optimiser also
+  # starts from its curvature (`.ctJuliaInverseFromFit()`): a variational fit
+  # from a Laplace fit, the refit the random-effects check suggests, took 427
+  # iterations from the estimate alone and 76 from the fit
+  # (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md, part 20).
+  # Until 2026-12-09 `inits` given here was overwritten by the estimate.
+  if(is.null(dots$inits)) {
+    args$inits <- if(julia && refit && !newdata &&
+        !identical(as.character(args$backend)[1L], 'stan')) oldfit else
+      .ctFitRawEstimate(oldfit)
+  }
   args$model <- basemodel
   args$ctstanmodel <- NULL
   # The data the fit was made with, unless replacement data is given.
@@ -510,6 +523,8 @@ ctStanFitUpdate <- ctFitUpdate
 # since a fit and a replacement differ in whether the basis exists yet.
 .ctFitDataCheck <- function(datalong, model) {
   datalong <- data.frame(datalong)
+  # A drawn value's column, which no data hold (R/ctTDrandom.R).
+  datalong <- .ctTDrandomData(model, datalong)
   idname <- model$subjectIDname
   # Counted within each subject. This read `model$id`, which is no field of a
   # model, so the count ran over every row.
@@ -978,23 +993,35 @@ T0VARredundancies <- function(ctm) {
 #' sampler does not use is an error. For \code{backend='stan'} the settings
 #' are passed to the \code{control} argument of \code{\link[rstan]{stan}}.
 #' @param nlcontrol List of non-linear control parameters.
-#' \code{maxtimestep} must be a positive numeric,  specifying the largest time
-#' span covered by the numerical integration. The large default ensures that for each observation time interval,
-#' only a single step of exponential integration is used. When \code{maxtimestep} is smaller than the observation time interval,
-#' the integration is nested within an Euler like loop.
-#' Smaller values may offer greater accuracy, but are slower and not always necessary. Given the exponential integration,
-#' linear model elements are fit exactly with only a single step.
-#' With \code{backend='julia'}, \code{nsubsteps = 'auto'}, the default, instead
-#' measures how nonlinear each observation interval is and adds integration
-#' steps only to the intervals that need them, for models whose dynamics
-#' depend on the state. Near the optimum the steps are refined until
-#' finer steps no longer move the estimates by more than \code{substeptol}
-#' standard errors (default 0.5). \code{maxsubsteps} (default 64) is the most
-#' steps for one interval, and \code{maxtimestep} still limits the step size.
-#' The steps chosen, and how far the last refinement moved the estimates, are
-#' reported in \code{fit$substeps}. When
-#' sampling, they are chosen at the optimised fit that starts the sampler, and
-#' kept for the chains.
+#' \code{maxtimestep} sets the integration steps between observations. A
+#' positive number splits each observation interval into equal steps no
+#' longer than this. \code{Inf} gives one step per
+#' interval, which is exact for linear models. Smaller values may offer
+#' greater accuracy for nonlinear models, but are slower. With
+#' \code{backend='stan'} the default is one step per interval. With
+#' \code{backend='julia'} the default is \code{'auto'}: for continuous time
+#' models whose drift or noise depends on the state, the number of steps is chosen for each observation
+#' interval from how nonlinear that interval is, and other models take one
+#' step per interval. Near the optimum the steps are refined until finer steps
+#' no longer move the estimates by more than \code{substeptol} standard
+#' errors (default 0.5). \code{maxsubsteps} (default 64) is the most steps
+#' for one interval. The steps chosen, and how far the last refinement moved
+#' the estimates (\code{shift}, in standard errors) and the log likelihood
+#' (\code{llshift}), are reported in \code{fit$substeps}. When sampling, they are
+#' chosen at the optimised fit that starts the sampler, and kept for the
+#' chains.
+#' \code{measurementnodes} (julia backend) sets how many quadrature nodes are
+#' used where a measurement variance, threshold, asymptote or \code{WIENER}
+#' cell depends on a latent state, per state, and for a choice and response
+#' time indicator with \code{ndtrange} or \code{biasrange}. The default,
+#' \code{'auto'}, starts at 3 and adds nodes in the same refinement as the
+#' substeps, until more no longer move the estimates by more than
+#' \code{substeptol} standard errors. Where several such states covary, so
+#' that nodes per state would multiply into many points, \code{'auto'} uses a
+#' lattice rule instead, starting at 144 points and doubling in the same
+#' refinement. The numbers used are reported in \code{fit$substeps}. A number
+#' fixes the nodes per state, and 1 evaluates such cells at the predicted
+#' state, as in earlier versions.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 #' free of the filter's approximations, and needs a small \code{maxtimestep}. See also
@@ -1404,6 +1431,12 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     optimcontrol$.variational <- TRUE
   }
 
+  # The longest response time of a uniform mixture component of a choice
+  # and response time, where left to the data (R/ctTDrandom.R).
+  if(any(ctstanmodel$manifesttype %in% 5)) {
+    ctstanmodel <- .ctMixtureFillMaxrt(ctstanmodel, datalong)
+    .ctMixtureCheckMaxrt(ctstanmodel)
+  }
   setup <- .ctFitModelSetup(ctstanmodel, backend = backend,
     intoverpop = intoverpop, intoverstates = intoverstates, optimize = optimize,
     priors = priors, priorscope = priorscope, stationary = stationary,

@@ -62,9 +62,9 @@ per indicator is also accepted. Ordinal indicators need
 \item{...}{For \code{ctModelFormula}, the formulas, followed by any named
 arguments for \code{\link{ctModel}}. For \code{ctModelLavaan} and
 \code{ctModelMplus}, named arguments for \code{\link{ctModel}}. Useful
-ones are \code{ncategories}, \code{censormin}, \code{censormax},
-\code{TIpredNames}, \code{tipredDefault}, \code{PARS} and
-\code{driftScaled}. \code{latentNames}, \code{manifestNames} and
+ones are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
+\code{censormax}, \code{TIpredNames}, \code{tipredDefault},
+\code{PARS} and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
 \code{TDpredNames} set the order of the variables. The model matrices
 themselves are written by the syntax.}
 
@@ -112,9 +112,11 @@ of the drift matrix. With \code{type = 'ct'} it is the effect of one process
 on the rate of change of another, and with \code{type = 'dt'} the effect on
 its value at the next occasion. A time dependent predictor acts as an
 impulse, shifting the process at each occasion by the effect times the
-value of the predictor. A covariance that is not written, or is fixed to
-zero, is zero in the fitted model. Processes and indicators need different
-names. \code{\link{ctModel}} lets a process take the name of its indicator,
+value of the predictor. A residual covariance of two indicators that is not
+written is zero. Process noise and initial covariances are free unless
+fixed. Any covariance fixed to zero is zero in the fitted model. Processes
+and indicators need different names. \code{\link{ctModel}} lets a process
+take the name of its indicator,
 but here a statement such as \code{y1 ~ 1} would then not say which of the
 two it is about.
 

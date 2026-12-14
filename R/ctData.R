@@ -239,7 +239,9 @@ expmGetSubsets <- function(m){
       nmanifest=as.integer(ctm$n.manifest),
       nlatentpop = ctm$nlatentpop,
       Jstep = ctm$nlcontrol$Jstep,
-      maxtimestep = ctm$nlcontrol$maxtimestep,
+      # 'auto' is the julia engine's to resolve (`.ctJuliaPrepare()`); stan
+      # never sees it.
+      maxtimestep = if (is.numeric(ctm$nlcontrol$maxtimestep)) ctm$nlcontrol$maxtimestep else 999999,
       dokalman=as.integer(is.null(ctm$dokalman)),
       intoverstates=as.integer(ctm$intoverstates),
       verbose=0L,

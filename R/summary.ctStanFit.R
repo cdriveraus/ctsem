@@ -150,8 +150,8 @@ ctStanRawSamples<-function(fit){
 #'is the estimated drift matrix, and \code{ctSummaryMatrices(fit, state = s)$estimate$JAx} is the
 #'model linearised at \code{s} at the estimate. On a julia fit whose draws come
 #'from the normal approximation at its estimate, the median of an element that
-#'depends on a single parameter is its value at the estimate, and the default
-#'summary gives that value. A sampled fit has no \code{estimate}, and a
+#'is a monotone function of a single parameter is its value at the estimate,
+#'and the default summary gives that value. A sampled fit has no \code{estimate}, and a
 #'\code{backend='stan'} fit's has no \code{popcov}.
 #'@aliases ctStanContinuousPars
 #'@export
@@ -445,9 +445,9 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #'   The parameter tables and \code{parmatrices} give the mean, sd and
 #'   quantiles of each quantity's draws. The \code{50\%} column, the median,
 #'   is the point value. For an optimised fit whose draws come from the normal
-#'   approximation at its estimate, the median of a quantity that depends on a
-#'   single parameter is that quantity at the estimate, and \code{50\%} holds
-#'   it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
+#'   approximation at its estimate, the median of a quantity that is a
+#'   monotone function of a single parameter is that quantity at the estimate,
+#'   and \code{50\%} holds it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
 #'
 #'   \code{popmeans} reports each free parameter. A \code{T0VAR},
 #'   \code{DIFFUSION} or \code{MANIFESTVAR} parameter on the diagonal is a

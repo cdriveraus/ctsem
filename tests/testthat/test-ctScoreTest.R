@@ -91,7 +91,8 @@ test_that("the per-subject pieces reproduce the engine's derivatives", {
   # A covariate's score is the gradient, at zero, in the TI effect it would add:
   # the same model with z as a TI predictor, effects on every parameter.
   withz <- suppressMessages(ctModel(type = 'ct', manifestNames = 'Y1',
-    latentNames = 'eta1', LAMBDA = matrix(1), TIpredNames = 'z'))
+    latentNames = 'eta1', LAMBDA = matrix(1), TIpredNames = 'z',
+    tipredDefault = TRUE))
   args <- ctsem:::.ctFitReplayArgs(fit)
   args$model <- withz; args$fit <- FALSE; args$inits <- NULL
   args$datalong <- x$data[, c('id', 'time', 'Y1', 'z')]
@@ -139,6 +140,88 @@ test_that("a parameter that varies over subjects is found", {
   expect_gt(h$z[h$parameter == 'drift_eta1'], stats::qnorm(0.99))
   expect_lt(h$p[h$parameter == 'drift_eta1'], 0.05)
   expect_gt(h$sd_natural[h$parameter == 'drift_eta1'], 0)
+})
+
+test_that("with few subjects, a heterogeneity test that cannot be made says so", {
+  x <- fit_cached('scoretest null 10 subjects', {
+    d <- .score_data('null', nsub = 10L, nobs = 50L)
+    list(data = d, fit = suppressMessages(ctFit(d[, c('id', 'time', 'Y1')], .score_model(),
+      backend = 'julia', cores = 1, verbose = 0)))
+  })
+  real <- ctsem:::.ctScoreHeterogeneity
+  captured <- NULL
+  local_mocked_bindings(.ctScoreHeterogeneity = function(pieces, ptab, items, ...) {
+    captured <<- list(pieces = pieces, ptab = ptab, items = items)
+    real(pieces, ptab, items, ...)
+  })
+  # By default the heterogeneity tests take the Gaussian information whatever
+  # the number of subjects, and every one is made.
+  st0 <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+    verbose = FALSE))
+  expect_identical(st0$info$variance, 'auto')
+  expect_true(all(is.na(st0$heterogeneity$note)))
+  expect_true(all(st0$heterogeneity$p > 0 & st0$heterogeneity$p <= 1))
+  expect_equal(st0$heterogeneity, real(captured$pieces, captured$ptab, captured$items,
+    'information', 1999L))
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity',
+    variance = 'robust', cores = 1, verbose = FALSE))
+  expect_identical(robust$info$variance, 'robust')
+  expect_true(all(is.na(robust$heterogeneity$note)))
+  expect_true(all(robust$heterogeneity$p > 0 & robust$heterogeneity$p <= 1))
+  st <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', variance = 'model',
+    cores = 1, verbose = FALSE))
+  expect_identical(st$info$variance, 'model')
+  expect_setequal(st$heterogeneity$parameter, c('drift_eta1', 'diff_eta1', 'mvarY1'))
+  # The model variance is the information less estimation's share,
+  # D' I^-1 D. With I a hundredth of the fit's, that share is a hundred times
+  # what it was and exceeds the information: no variance, no test, and the
+  # row says so instead of reading as LM 0.
+  pieces <- captured$pieces
+  pieces$Hsum <- pieces$Hsum / 100
+  h <- real(pieces, captured$ptab, captured$items, 'model', 199L)
+  out <- h$note %in% 'model-based variance not positive'
+  expect_true(any(out))
+  expect_true(all(is.na(h$LM[out]) & is.na(h$z[out]) & is.na(h$p[out]) &
+    is.na(h$p_adj[out])))
+  tested <- st$heterogeneity
+  st$heterogeneity <- h
+  printed <- capture.output(print(st))
+  expect_true(any(grepl(paste0('^Not tested, model-based variance not positive: ',
+    paste(h$parameter[out], collapse = ', '), '$'), printed)))
+  # A search does not propose what was not tested, and takes what was.
+  model <- ctsem:::.ctFitBaseModel(x$fit)
+  keys <- function(h) vapply(ctsem:::.ctImproveProposals(list(heterogeneity = h), model,
+    alpha = 1), `[[`, '', 'key')
+  expect_false(any(paste0('het:', h$parameter[out]) %in% keys(h)))
+  expect_true(any(is.na(tested$note)))
+  expect_setequal(keys(tested),
+    paste0('het:', tested$parameter[which(is.na(tested$note) & tested$p_adj < 1)]))
+})
+
+test_that("with few subjects, a parameter that varies over subjects is found", {
+  # The spread of a variance's contributions grows with the heterogeneity, so
+  # with 12 subjects the robust variance's z stays near sqrt(12 / 2) however
+  # large the effect. The Gaussian information does not grow with it. Refitted
+  # with the drift varying, these data gain 7.8 in log likelihood; at seeds 4
+  # to 6, 4.9 to 23.9, with the default p .002 or less and the robust .09 to
+  # .2.
+  x <- fit_cached('scoretest het 12 subjects', {
+    d <- .score_data('het', nsub = 12L, nobs = 100L)
+    list(data = d, fit = suppressMessages(ctFit(d[, c('id', 'time', 'Y1')], .score_model(),
+      backend = 'julia', cores = 1, verbose = 0)))
+  })
+  st <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+    verbose = FALSE))
+  h <- st$heterogeneity
+  drift <- h$parameter == 'drift_eta1'
+  expect_lt(h$p[drift], 0.01)
+  expect_identical(h$parameter[1], 'drift_eta1')
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity',
+    variance = 'robust', cores = 1, verbose = FALSE))$heterogeneity
+  expect_lt(h$p[drift], robust$p[robust$parameter == 'drift_eta1'])
+  # Its p is not a bootstrap's, so it is printed as it is, without a floor.
+  printed <- capture.output(print(st))
+  expect_false(any(grepl('<', printed[grepl('^ *drift_eta1', printed)])))
 })
 
 test_that("a varying intercept is tested with its covariance with the initial state", {
@@ -311,6 +394,26 @@ test_that("a drift that depends on the state is found by the extended model", {
   expect_setequal(st3$statedependence$terms$term, c('eta1*eta1', 'eta1*eta1*eta1'))
 })
 
+test_that("a fit whose drift reads the state is extended on its own mesh", {
+  # Such a fit chooses its integration step at its optimum. The extended model
+  # is rebuilt from the fit's arguments and takes that step from the fit
+  # (.ctJuliaCarryFit()); rebuilt without it, it filtered on the step a fit
+  # starts from, missed the fit at zero by 0.013 nats here, and was refused.
+  x <- .score_fit('sdep', seed = 4L)
+  m <- suppressMessages(ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
+    LAMBDA = matrix(1), DRIFT = 'dr + ds * eta1', PARS = c('dr|-log1p_exp(-param)', 'ds'),
+    silent = TRUE))
+  fit <- fit_cached('scoretest sdep state drift', suppressMessages(ctFit(
+    x$data[, c('id', 'time', 'Y1')], m, backend = 'julia', cores = 1, verbose = 0)))
+  expect_true(is.integer(fit$model_spec$max_timestep) && any(fit$model_spec$max_timestep > 1L))
+  st <- suppressMessages(ctScoreTest(fit, tests = 'statedependence', cores = 1,
+    verbose = FALSE))
+  expect_null(st$info$errors)
+  # The term the model already has is at its maximum.
+  expect_equal(st$statedependence$terms$term, 'eta1*eta1')
+  expect_lt(st$statedependence$terms$LM, 1e-4)
+})
+
 test_that("innovations whose size depends on the state are found", {
   # The extended model reproduces the fit at zero (.ctScoreExtended stops
   # otherwise), so reaching the table is part of the assertion.
@@ -441,6 +544,13 @@ test_that("results are reproducible and leave the caller's random numbers alone"
   b <- suppressMessages(ctScoreTest(x$fit, covariates = unique(x$data[, c('id', 'w')]),
     tests = 'covariates', cores = 1, verbose = FALSE, nboot = 199))
   expect_identical(a$covariates$w$joint$p, b$covariates$w$joint$p)
+  # A test's p-value does not depend on the other tests the call makes: here
+  # bootstrapped heterogeneity tests and another covariate run before it.
+  d <- suppressMessages(ctScoreTest(x$fit, covariates = unique(x$data[, c('id', 'z', 'w')]),
+    tests = c('heterogeneity', 'covariates'), variance = 'robust', cores = 1,
+    verbose = FALSE, nboot = 199))
+  expect_identical(d$covariates$w$joint$p, a$covariates$w$joint$p)
+  expect_identical(d$covariates$w$parameters$p, a$covariates$w$parameters$p)
 })
 
 test_that("a predictor the model has is tested on the parameters it does not act on", {
@@ -521,11 +631,42 @@ test_that("joint heterogeneity: a dimension test beside the per-parameter ones",
   expect_true(is.finite(d$lambda))
   expect_true(d$p > 0 && d$p <= 1)
   expect_setequal(names(d$direction), st$heterogeneity$parameter)
-  # The largest eigenvalue of the standardised score matrix is at least its
-  # largest diagonal, each variance's own z.
+  # The largest eigenvalue of the score matrix, each variance standardised as
+  # its own test standardises it, is at least its largest diagonal: each
+  # variance's own z, under the Gaussian information by default and the
+  # subjects' spread under 'robust'.
   expect_gte(d$lambda, max(st$heterogeneity$z, na.rm = TRUE) - 1e-8)
+  robust <- suppressMessages(ctScoreTest(x$fit, tests = 'heterogeneity', cores = 1,
+    verbose = FALSE, nboot = 499, variance = 'robust'))
+  expect_gte(robust$dimension$lambda, max(robust$heterogeneity$z, na.rm = TRUE) - 1e-8)
+  expect_lt(robust$dimension$lambda, d$lambda)
   expect_true('class' %in% names(st$heterogeneity))
   expect_output(print(st), 'new dimension')
+})
+
+test_that("the dimension test's information reference is its statistic's distribution for Gaussian scores", {
+  # Without the projection (Iinv zero) the statistic is the largest
+  # eigenvalue of sum_i (s_i s_i' + H_i) / 2, scaled by the Gaussian
+  # information, and for scores s_i ~ N(0, -H_i) the reference draws that
+  # statistic, so its p is uniform. Eight subjects, three parameters, each
+  # subject's curvature its own.
+  set.seed(11)
+  n <- 8L; K <- 3L
+  A <- lapply(seq_len(n), function(i)
+    crossprod(matrix(stats::rnorm(K * K), K)) / K + diag(K))
+  H <- array(0, c(n, K, K))
+  for (i in seq_len(n)) H[i, , ] <- -A[[i]]
+  ptab <- data.frame(name = paste0('p', seq_len(K)))
+  p <- vapply(seq_len(300L), function(r) {
+    S <- t(vapply(A, function(a) as.numeric(t(chol(a)) %*% stats::rnorm(K)), numeric(K)))
+    pieces <- list(S = S, H = H, rows = seq_len(K), D2 = array(0, c(n, K, K)),
+      second = seq_len(K), Iinv = matrix(0, K, K))
+    ctsem:::.ctScoreDimension(pieces, ptab, seq_len(K), 'information', nboot = 99L)$p
+  }, numeric(1))
+  expect_gt(mean(p <= 0.05), 0.015)
+  expect_lt(mean(p <= 0.05), 0.095)
+  expect_gt(mean(p <= 0.5), 0.41)
+  expect_lt(mean(p <= 0.5), 0.59)
 })
 
 test_that("a threshold covariate finds the step and reports where", {
@@ -848,6 +989,9 @@ test_that("a reduced-rank level's blocks are tested for a further dimension and 
   expect_identical(cv$blocks, 'dynamics x items')
   expect_equal(cv$df, 1L)
   expect_gt(cv$p, 0.05)
+  # By default the covariances take the Gaussian information, as the
+  # per-parameter tests do: a chi-square test of their LM.
+  expect_equal(cv$p, stats::pchisq(cv$LM, cv$df, lower.tail = FALSE))
   expect_output(print(st), 'further shared dimension')
   # A block naming a matrix reaches the extended models, which move the
   # varying MANIFESTMEANS into PARS: the level family ran.
