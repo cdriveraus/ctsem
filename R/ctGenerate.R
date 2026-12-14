@@ -627,7 +627,7 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
   # population means. Julia generates from the model, random effects and
   # measurement included; the R generator integrates a linear Gaussian system
   # at fixed values and says so when the model asks for more.
-  nonlinear <- isTRUE(try(ctModelIsNonlinear(ctmodelobj), silent=TRUE))
+  nonlinear <- isTRUE(try(.ctModelIsContextDependent(ctmodelobj), silent=TRUE))
   # The R generator has no notion of a link, so it would produce continuous
   # values for a manifest the model declares binary, ordinal or count.
   categorical <- !is.null(ctmodelobj$manifesttype) &&

@@ -177,7 +177,7 @@
 #' observed, such as a lapse on a trial or an outlying measurement. Each value
 #' is a list with a \code{name}, and a single value can be given without the
 #' outer list. A value is drawn independently at every row of the data. Rows
-#' that a function such as \code{ctKalman()} adds between them draw nothing.
+#' that a function such as \code{ctPredict()} adds between them draw nothing.
 #' Its \code{distribution} is \code{'binary'}, the default, which is 1 with
 #' probability \code{proportion} and 0 otherwise, or \code{'normal'}, which is
 #' standard normal. \code{proportion} takes a parameter name, a value or an

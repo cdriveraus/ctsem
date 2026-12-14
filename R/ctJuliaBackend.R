@@ -1630,7 +1630,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     isTRUE(savesubjectmatrices))]
   if (length(saved)) failures <- c(failures, paste0(paste(saved,
     collapse = " and "), ", which a julia fit computes afterwards: ",
-    "ctKalman() for the filter output, ctSubjectPars() for subject matrices"))
+    "ctPredict() for the filter output, ctSubjectPars() for subject matrices"))
   # `...` reaches rstan::stan() on the stan path and nothing on this one.
   if (length(dots)) failures <- c(failures, paste0("the extra argument",
     if (length(dots) > 1L) "s" else "", " ", paste(dots, collapse = ", "),

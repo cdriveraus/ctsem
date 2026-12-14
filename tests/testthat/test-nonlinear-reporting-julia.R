@@ -77,7 +77,7 @@ tipredFit <- function() .ctTestFit('tipred', function() {
 
 test_that('the state-dependent cell is found, and only it', {
   cells <- ctsem:::.ctFitContextDependentCells(nonlinearFit())
-  expect_true(ctModelIsNonlinear(nonlinearFit()))
+  expect_true(.ctModelIsContextDependent(nonlinearFit()))
   expect_true(all(cells$kind == 'state'))
   expect_true('DRIFT' %in% cells$matrix)
   expect_true(any(cells$matrix == 'DRIFT' & cells$row == 1 & cells$col == 1))
@@ -180,7 +180,7 @@ carrierModel <- function() .ctTestFit('carrier', function() {
 
 test_that('a carrier cell follows raw whether or not a state is supplied', {
   fit <- carrierModel()
-  expect_true(ctModelIsNonlinear(fit))
+  expect_true(.ctModelIsContextDependent(fit))
 
   set.seed(4)
   npar <- ctsem:::.ctBackendNpar(fit)
@@ -233,7 +233,7 @@ test_that('on the default route a varying DRIFT cell follows raw, and no state m
   expect_false(is.null(fit$laplace))
   # Nothing here depends on where the processes are once the effect is not a
   # state, so the model is linear.
-  expect_false(ctModelIsNonlinear(fit))
+  expect_false(.ctModelIsContextDependent(fit))
 
   set.seed(4)
   npar <- ctsem:::.ctBackendNpar(fit)
@@ -254,7 +254,7 @@ test_that('on the default route a varying DRIFT cell follows raw, and no state m
 
 test_that("method='simulate' reduces exactly to the linearised answer when linear", {
   linear <- linearFit()
-  expect_false(ctModelIsNonlinear(linear))
+  expect_false(.ctModelIsContextDependent(linear))
 
   times <- c(0, .5, 1, 2, 4)
   simulated <- suppressMessages(ctDiscretePars(linear, times = times,

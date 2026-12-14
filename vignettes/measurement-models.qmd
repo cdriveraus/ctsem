@@ -494,11 +494,11 @@ data.frame(
   row.names = NULL)
 ```
 
-`ctKalman()` estimates the latent trajectories from mixed indicators as from
+`ctPredict()` estimates the latent trajectories from mixed indicators as from
 any others:
 
 ```{r kalman-twolatent, fig.height = 4.6}
-plot(ctKalman(f2, subjects = 1:2, timestep = .2), kalmanvec = 'etasmooth')
+plot(ctPredict(f2, subjects = 1:2, timestep = .2), kalmanvec = 'etasmooth')
 ```
 
 # State-dependent measurement
@@ -566,15 +566,10 @@ data.frame(
   row.names = NULL)
 ```
 
-`ctModelIsNonlinear()` reports that such a model has cells that change with
-the state, so any summary of it is a reading at one particular state:
-
-```{r nonlinear-flag}
-ctModelIsNonlinear(fsd)
-```
-
-A state dependent model is therefore better described by curves than by
-single numbers. `ctStateDependencePlot()` finds the cells that change with the
+A matrix cell that changes with the state has a value only at a given state,
+so a summary of it is a reading at one particular state, and the summary
+functions say which. A state dependent model is better described by curves
+than by single numbers. `ctStateDependencePlot()` finds the cells that change with the
 state, by computing every model matrix over a grid of states, and plots each
 of them against the process. This includes cells that depend on the state
 indirectly, through a `PARS` entry or a covariance built from a state

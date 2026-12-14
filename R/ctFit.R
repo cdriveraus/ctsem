@@ -1081,7 +1081,7 @@ T0VARredundancies <- function(ctm) {
 #' the parent frame as ctsem.compiled (unless that object already exists and is not from ctsem), to avoid unnecessary recompilation.
 #' @param savescores Logical. If TRUE, output from the Kalman filter is saved in output. For datasets with many variables
 #' or time points, will increase file size substantially. \code{backend='stan'} only.
-#' For julia fits, \code{\link{ctKalman}} computes it from the fit.
+#' For julia fits, \code{\link{ctPredict}} computes it from the fit.
 #' @param savesubjectmatrices Logical. If TRUE, subject specific matrices are saved --
 #' only relevant when either time dependent predictors or individual differences are
 #' used. Can increase memory usage dramatically in large models, and can be computed after fitting using ctExtract

@@ -340,7 +340,7 @@ within-study variation.
 
 # Trajectories
 
-`ctPredict()` and `ctKalman()` work as for any other fit:
+`ctPredict()` works as for any other fit:
 
 ```{r predict}
 k <- ctPredict(fit, subjects = c(1, 7, 13), timestep = .25,

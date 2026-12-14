@@ -99,8 +99,7 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
   }
   if (!nrow(.ctFitConditionalCells(fit))) {
     stop(call. = FALSE, paste0("No cell of this model depends on the latent ",
-      "state or a time dependent predictor, so there is nothing to plot. ",
-      "ctModelIsNonlinear() says the same, without the error."))
+      "state or a time dependent predictor, so there is nothing to plot."))
   }
 
   resolved <- .ctResolveState(fit, state, tipreds = tipreds)

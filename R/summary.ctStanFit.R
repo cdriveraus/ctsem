@@ -312,7 +312,7 @@ ctSubjectPars <- function(fit,pointest=TRUE,cores=getOption("mc.cores", 2L),nsam
   if(!is.null(uncertainty)){
     if(!.ctFitIsJulia(fit)) stop("ctSubjectPars(uncertainty=) is for ",
       "backend='julia' fits. A stan fit's draws vary the population parameters, ",
-      "and with intoverpop each subject's own uncertainty is ctKalman()'s ",
+      "and with intoverpop each subject's own uncertainty is ctPredict()'s ",
       "smoothed covariance of its individually varying states.", call.=FALSE)
     uncertainty <- match.arg(uncertainty, c('total', 'conditional', 'population'))
     if(isTRUE(pointest)) stop("uncertainty describes draws; use pointest=FALSE ",

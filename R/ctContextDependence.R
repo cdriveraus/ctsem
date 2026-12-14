@@ -452,32 +452,12 @@
   x
 }
 
-#' Does a model or fit have context-dependent (nonlinear) matrix cells?
-#'
-#' A ctsem matrix cell may be an expression of a latent process or a time
-#' dependent predictor, such as
-#' \code{DRIFT[1,1] = '-log1p(exp(param)) * eta2'}. Such a cell has a value
-#' only at a given state and set of predictor values, so summaries and plots
-#' report the point at which they evaluated it.
-#'
-#' References to the state that carries an individually varying parameter
-#' (with \code{intoverpop='augmented'}) do not count, since these are
-#' parameters, reported exactly.
-#'
-#' @param x A \code{ctStanModel}, \code{ctStanFit} or \code{ctJuliaFit}.
-#' @return Logical.
-#' @examples
-#' # FALSE: no cell of the bundled fit's model reads a latent state or a time
-#' # dependent predictor.
-#' ctModelIsNonlinear(ctsemtestfit)
-#'
-#' # TRUE for a model in which the auto effect of eta1 changes with eta2.
-#' model <- ctModel(LAMBDA = diag(2), manifestNames = c('Y1', 'Y2'),
-#'   latentNames = c('eta1', 'eta2'), PARS = c('a|-log1p_exp(param)', 'b'),
-#'   DRIFT = matrix(c('a + b * eta2', 'drift21', 0, 'drift22'), 2, 2))
-#' ctModelIsNonlinear(model)
-#' @export
-ctModelIsNonlinear <- function(x) {
+# Whether a model or fit has cells that read a latent process or a time
+# dependent predictor, so that a reported matrix holds only at one point.
+# References to the carrier state of an individually varying parameter
+# (intoverpop = 'augmented') do not count: those are parameters. NA where
+# the cells cannot be read.
+.ctModelIsContextDependent <- function(x) {
   cells <- try(.ctFitConditionalCells(x), silent = TRUE)
   if (inherits(cells, "try-error")) return(NA)
   nrow(cells) > 0L
@@ -506,8 +486,8 @@ ctModelIsNonlinear <- function(x) {
 #'     observed row.
 #' }
 #'
-#' \code{\link{ctKalman}} and \code{\link{ctPredict}} evaluate every cell at
-#' every step of the filter, so they report no single point.
+#' \code{\link{ctPredict}} evaluates every cell at every step of the filter,
+#' so it reports no single point.
 #'
 #' References to an \emph{individually varying} parameter are not affected,
 #' since the subject's estimate of such a parameter uses all of that
@@ -517,7 +497,6 @@ ctModelIsNonlinear <- function(x) {
 #'
 #' Functions affected by this attach the cells as
 #' \code{attr(x, 'contextDependent')}, and give a message naming the point.
-#' \code{\link{ctModelIsNonlinear}} reports whether a model has such cells.
 #' With \code{backend='julia'} the evaluation point can be chosen with the
 #' \code{state} argument of \code{\link{ctSummaryMatrices}},
 #' \code{\link{ctDiscretePars}}, \code{\link{ctExtract}} and
@@ -539,7 +518,6 @@ ctModelIsNonlinear <- function(x) {
 #'   CINT = matrix(c('cint1', 'cint2'), 2, 1), MANIFESTMEANS = 0)
 #' model$pars$indvarying <- FALSE
 #' fit <- ctFit(ctsemtestdat, model)
-#' print(ctModelIsNonlinear(fit))
 #'
 #' # The population matrices at the default point, which the message names
 #' # as the T0MEANS state, with time dependent predictors at zero. The
@@ -558,7 +536,7 @@ ctModelIsNonlinear <- function(x) {
 #' }
 #'
 #' @name ctContextDependence
-#' @seealso \code{\link{ctModelIsNonlinear}}, \code{\link{ctSummaryMatrices}},
+#' @seealso \code{\link{ctSummaryMatrices}},
 #'   \code{\link{ctPhasePortrait}}, \code{\link{ctStateDependencePlot}}
 NULL
 

@@ -36,7 +36,7 @@
       value
     })
   }
-  if (isTRUE(ctModelIsNonlinear(fit))) stop(call. = FALSE, paste0(
+  if (isTRUE(.ctModelIsContextDependent(fit))) stop(call. = FALSE, paste0(
     "The vector field of a model whose matrices depend on the state can only ",
     "be evaluated by the engine that fitted it; this needs backend='julia'."))
   linear <- .ctPhaseLinearParts(fit)
@@ -282,7 +282,7 @@ ctPhasePortrait <- function(fit, latents = 1:2, extent = "data", gridsize = 15,
 
 .ctPhasePortraitPlot <- function(portrait, fit) {
   x <- y <- xend <- yend <- speed <- process <- piece <- Subject <- NULL
-  contextual <- isTRUE(ctModelIsNonlinear(fit))
+  contextual <- isTRUE(.ctModelIsContextDependent(fit))
 
   g <- ggplot2::ggplot() +
     ggplot2::geom_segment(data = portrait$field,

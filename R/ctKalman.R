@@ -448,7 +448,7 @@ ctPredictVarying <- function(fit, vary = 'all', sdValues = c(-1, 0, 1),
   # nonlinear dynamics panel needs the fit as estimated, not the one refitted
   # against all-missing data.
   originalfit <- sf
-  contextdependent <- isTRUE(ctModelIsNonlinear(sf))
+  contextdependent <- isTRUE(.ctModelIsContextDependent(sf))
 
   dat <- data.frame(.ctFitLongData(sf))
   idmap <- .ctFitIdMap(sf)
