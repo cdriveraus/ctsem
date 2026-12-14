@@ -8334,8 +8334,18 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       } else {
         warmran <- as.integer(.ctJuliaOr(warmed$iterations, 0L))[1L]
         values <- as.numeric(warmed$minimizer)
-        if (length(values) == npar && all(is.finite(values))) start <- values else
-          warmskip <- "the warm-up returned no usable point"
+        if (length(values) == npar && all(is.finite(values))) {
+          start <- values
+          # The warm-up's modes go with its point, where none came with the
+          # start: further starts for the opening search of the fit's first
+          # stage, a run on another objective, as each level's stage takes
+          # the modes of the stage before it. Without them one of six seeded
+          # fits of a choice and response time model with contaminant trials
+          # stopped at that search, a person's inner mode not found from the
+          # origin where the warm-up had held it (CT-SEM
+          # review/LEVELS-where-a-level-is-judged-2026-12-14.md).
+          if (is.null(resume)) resume <- .ctJuliaResultModes(warmed)
+        } else warmskip <- "the warm-up returned no usable point"
       }
     }
   }

@@ -1080,6 +1080,32 @@ test_that("a checkpoint keeps the point and the anchored modes, and a fit resume
   expect_identical(readRDS(path)$npar, saved$npar)
 })
 
+# The prior warm-up is a run on another objective, and the fit's first stage
+# starts where it ended. Its modes go with its point, as starts for that
+# stage's opening search: on a choice and response time model with contaminant
+# trials one of six seeded fits stopped at that search, a person's inner mode
+# not found from the origin where the warm-up had held it.
+test_that("the fit's first stage is handed the modes the prior warm-up ended with", {
+  skip_without_julia()
+  optimise <- ctsem:::.ctJuliaOptimise
+  stages <- list()
+  local_mocked_bindings(.ctJuliaOptimise = function(model_spec, start, ..., resume = NULL) {
+    result <- optimise(model_spec, start, ..., resume = resume)
+    label <- list(...)$progress_label
+    stages[[length(stages) + 1L]] <<- list(label = if (is.null(label)) "" else label,
+      resume = resume, modes = ctsem:::.ctJuliaResultModes(result))
+    result
+  })
+  fit <- withr::with_seed(5, suppressWarnings(suppressMessages(ctFit(.modes_sign_data(),
+    .modes_sign_model(), backend = "julia", intoverpop = "laplace", cores = 1L,
+    optimcontrol = list(checks = FALSE, estonly = TRUE)))))
+  expect_gte(length(stages), 2L)
+  expect_identical(stages[[1]]$label, "prior warm-up")
+  expect_false(is.null(stages[[1]]$modes))
+  expect_null(stages[[1]]$resume)
+  expect_identical(stages[[2]]$resume, stages[[1]]$modes)
+})
+
 # The exact Hessian a finish forms is kept beside the checkpoint, and a resume
 # at the same point walks on it rather than forming it again: on the affect
 # pilot a run lost after forming its certification's Hessian formed it again
