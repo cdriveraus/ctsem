@@ -121,3 +121,17 @@
   }
   out
 }
+
+# Which of a model's TI predictors act on it, one logical each: an effect on
+# some parameter, or a cell that reads the predictor, by name ('dr * age') or
+# as tipreds[i].
+#' @keywords internal
+.ctTipredActs <- function(pars, TIpredNames) {
+  read <- unlist(lapply(pars$param, .ctSpecBareNames))
+  vapply(seq_along(TIpredNames), function(j) {
+    col <- pars[[paste0(TIpredNames[j], '_effect')]]
+    (!is.null(col) && any(.ctTipredEffectActive(col))) ||
+      TIpredNames[j] %in% read ||
+      any(grepl(paste0('tipreds\\[\\s*', j, '\\s*\\]'), pars$param, perl = TRUE))
+  }, logical(1))
+}

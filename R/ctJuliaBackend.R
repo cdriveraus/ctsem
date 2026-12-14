@@ -4223,17 +4223,28 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 .ctJuliaTIAffine <- function(spec, j) {
   model <- spec$model
   setup <- if (!is.null(model$modelmats$matsetup)) as.data.frame(model$modelmats$matsetup) else NULL
-  table <- spec$parameter_table
-  exprs <- .ctJuliaNoNA(c(as.character(table$transform), as.character(table$predicttransform),
-    as.character(table$updatetransform), as.character(table$tdtransform)), "")
-  if (any(grepl(paste0("\\btipreds\\s*\\[\\s*", j, "\\s*\\]"), exprs, perl = TRUE))) {
-    return(FALSE)
-  }
+  if (.ctJuliaTIReadInText(spec$parameter_table, j)) return(FALSE)
   params <- unique(c(as.integer(spec$ti_effects$parameter[spec$ti_effects$predictor %in% j]),
     as.integer(spec$ti_fixed$parameter[spec$ti_fixed$predictor %in% j])))
   if (!length(params)) return(TRUE)
   affine <- .ctJuliaLaplaceAffine(model, setup, list(list(re_index = params)))
   !is.null(affine) && all(unlist(affine))
+}
+
+# Whether any text column of the parameter table reads predictor `j` as
+# `tipreds[j]`, the form a cell's reference to a predictor's name is written
+# in (`ctModelWriter.R`).
+.ctJuliaTIReadInText <- function(table, j) {
+  text <- vapply(table, function(x) is.character(x) || is.factor(x), logical(1))
+  exprs <- .ctJuliaNoNA(unlist(lapply(table[text], as.character), use.names = FALSE), "")
+  any(grepl(paste0("\\btipreds\\s*\\[\\s*", j, "\\s*\\]"), exprs, perl = TRUE))
+}
+
+# Whether predictor `j` moves anything the engine evaluates: an effect on some
+# parameter, estimated or fixed, or an expression that reads it.
+.ctJuliaTIActs <- function(table, ti_effects, ti_fixed, j) {
+  any(ti_effects$predictor %in% j) || any(ti_fixed$predictor %in% j) ||
+    .ctJuliaTIReadInText(table, j)
 }
 
 # Whether a fit's units can integrate missing TI predictor values: its
@@ -4870,6 +4881,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_effects <- .ctJuliaTIEffects(parameter_table, model)
   }
   ti_fixed <- .ctJuliaTIFixed(parameter_table, model)
+  # A missing value of a predictor that moves nothing stays at its imputed
+  # mean, or 0 where it has none, so no fit integrates or samples it. The
+  # predictor's observed values still inform the imputation of the others'.
+  if (NROW(ti_imputed)) {
+    acts <- vapply(seq_len(ncol(tipred_data)), function(j)
+      .ctJuliaTIActs(parameter_table, ti_effects, ti_fixed, j), logical(1))
+    idle <- !acts[ti_imputed$predictor]
+    if (any(idle)) {
+      cells <- cbind(ti_imputed$subject[idle], ti_imputed$predictor[idle])
+      tipred_data[cells][is.na(tipred_data[cells])] <- 0
+      ti_imputed <- if (all(idle)) NULL else ti_imputed[!idle, , drop = FALSE]
+    }
+  }
   # Whether the start's noise reads a latent whose start mean is solved, so
   # the engine evaluates it again at that mean (`.ctJuliaStationaryCheck()`).
   stationary_reevaluate <- FALSE

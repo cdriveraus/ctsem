@@ -816,11 +816,8 @@ ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=FALSE){
   # predictor effect (`.ctSpecDropNoParameterFlags()`).
   ctspec <- .ctSpecDropNoParameterFlags(ctspec, latentNames, TDpredNames)
 
-  # Predictors with no effect anywhere, which no cell reads either: a cell may
-  # read one by name ('dr * age') or as tipreds[i].
-  if(n.TIpred > 0 && !any(.ctTipredEffectActive(ctspec[,paste0(TIpredNames,'_effect')])) &&
-      !any(TIpredNames %in% unlist(lapply(ctspec$param, .ctSpecBareNames))) &&
-      !any(grepl('tipreds[', ctspec$param, fixed = TRUE)))
+  # Predictors with no effect anywhere, which no cell reads either.
+  if(n.TIpred > 0 && !any(.ctTipredActs(ctspec, TIpredNames)))
     .ctTipredNoEffectsWarning(TIpredNames, TIsmooths)
   
 

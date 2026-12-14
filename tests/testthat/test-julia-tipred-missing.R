@@ -99,6 +99,40 @@ test_that("fitting a missing TI predictor with the default (adjoint) gradient no
   expect_s3_class(fit_forward, "ctJuliaFit")
 })
 
+# A predictor with no effect, which no cell reads, moves nothing, so its
+# missing values are held and not integrated or sampled; observed once, it is
+# not refused. Without random effects, only an acting predictor's missing
+# values take the fit to a Laplace term.
+test_that("a missing value of a predictor that acts nowhere is held", {
+  model <- suppressWarnings(suppressMessages(ctModel(
+    type = "ct", LAMBDA = diag(1), DRIFT = matrix("drift", 1, 1),
+    DIFFUSION = matrix(.2, 1, 1), MANIFESTVAR = matrix(.1, 1, 1),
+    MANIFESTMEANS = matrix(0, 1, 1), T0VAR = matrix(1, 1, 1),
+    T0MEANS = matrix("t0m", 1, 1), n.TIpred = 2,
+    TIpredNames = c("group", "idle"), tipredDefault = FALSE)))
+  model$pars$group_effect[model$pars$param == "t0m"] <- TRUE
+  dat <- data.frame(id = rep(1:4, each = 3), time = rep(0:2, 4), Y1 = 0,
+    group = rep(c(-1, 2, NA, 1), each = 3), idle = rep(c(NA, 1, NA, NA), each = 3))
+  prep <- function(model, dat) suppressWarnings(suppressMessages(ctFit(dat, model,
+    backend = "julia", fit = FALSE)))
+
+  spec <- prep(model, dat)
+  expect_identical(spec$tipredMissing, "integrate")
+  expect_equal(spec$ti_imputed$subject, 3L)
+  expect_equal(spec$ti_imputed$predictor, 1L)
+  expect_false(anyNA(spec$tipred_data))
+  expect_equal(unname(spec$tipred_data[c(1, 3, 4), 2]), c(0, 0, 0))
+
+  fixed <- model
+  fixed$pars$indvarying <- FALSE
+  observed <- dat
+  observed$group[observed$id == 3] <- 0
+  held <- prep(fixed, observed)
+  expect_false(identical(held$intoverpop, "laplace"))
+  expect_null(held$ti_imputed)
+  expect_identical(prep(fixed, dat)$intoverpop, "laplace")
+})
+
 # Missing TI predictor values are integrated with the random effects where
 # the route integrates them, sampled when sampling, and held at their imputed
 # means elsewhere, unless `optimcontrol$tipredMissing = 'impute'` holds them
@@ -538,6 +572,7 @@ test_that("the joint posterior with missing TI predictor values sampled is drawn
     T0MEANS = matrix("t0m"), DIFFUSION = matrix("diff"), MANIFESTVAR = matrix("mvar"),
     MANIFESTMEANS = matrix(0), n.TIpred = 1, TIpredNames = "x")))
   model$pars$indvarying[model$pars$param %in% c("drift", "t0m")] <- TRUE
+  model$pars$x_effect[model$pars$param %in% c("drift", "t0m")] <- TRUE
   set.seed(4)
   nsub <- 16
   x <- stats::rnorm(nsub)
@@ -611,18 +646,11 @@ test_that("a profile of a sampled fit holds its missing TI predictor value at it
   expect_true(all(is.finite(prof$profile$loglik)))
 })
 
-test_that("closed form via ctFit(): posterior of an isolated missing predictor recovers its prior", {
+test_that("a sampled fit holds the missing value of a predictor with no effect", {
   skip_without_julia()
-  # No TI effect at all (the `group_effect` column is never set), so the
-  # sampled value has no process-likelihood contribution and its marginal
-  # posterior is exactly its Normal(mu, sigma) imputation conditional -- the
-  # same construction as the julia engine suite's closed-form test, run here
-  # through the real R -> Julia bridge. `t0m` is left free -- a model with
-  # zero free parameters at all hits an unrelated, pre-existing
-  # `.ctModelMatSetup()` error (`undefined columns selected`), reproduced
-  # independently of backend and of this feature; one free parameter with no
-  # TI effect on it keeps the raw vector at "one ordinary parameter plus one
-  # sampled predictor value" without touching that.
+  # No TI effect at all (the `group_effect` column is never set), so the value
+  # moves nothing: it stays at its imputed mean and is not sampled. `t0m` is
+  # left free, since a model with no free parameter stops `.ctModelMatSetup()`.
   model <- suppressWarnings(ctModel(
     type = "ct", LAMBDA = diag(1), DRIFT = matrix(-1.5, 1, 1),
     DIFFUSION = matrix(.3, 1, 1), MANIFESTVAR = matrix(.4, 1, 1),
@@ -634,29 +662,13 @@ test_that("closed form via ctFit(): posterior of an isolated missing predictor r
   dat <- data.frame(id = rep(1:6, each = 4), time = rep(0:3, 6),
     Y1 = rnorm(24, 0, 1),
     group = rep(c(-2, -1, 1, 2, 0.5, NA), each = 4))
-  mu <- mean(c(-2, -1, 1, 2, 0.5))
-  sigma <- sd(c(-2, -1, 1, 2, 0.5))
-
-  # On the default route, which here samples the exact marginal: the random
-  # initial mean with a Gaussian indicator is integrated exactly.
   fit <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
     optimize = FALSE, chains = 1, cores = 1,
     sampleControl = list(iter = 300L, warmup = 150L))))
-  expect_identical(fit$args$resolved$intoverpop, "laplace")
-  draws <- fit$estimate$rawposterior[, fit$model_spec$ti_missing$parameter]
-
-  # One draw count, not two. The error shrinking with the draws -- the error at
-  # 4000 draws below the error at 200 -- is the sampler's property, and the
-  # julia engine suite (test_ti_missing_predictor.jl) shows it, with several
-  # counts and a fixed seed. What this test adds is that the R side reaches
-  # that posterior through `ctFit()`, which one count shows. It ran a second
-  # chain of 1500 draws against the same two bounds, 90% of this file's time,
-  # and no comparison between the two was ever asserted: one realisation per
-  # count cannot order them. The bounds catch what the R side can get wrong --
-  # the imputation's spread handed to the engine doubled, or its mean moved by
-  # a unit, fail them at 150 draws.
-  expect_lt(abs(mean(draws) - mu), 0.6)
-  expect_lt(abs(var(draws) - sigma^2), sigma^2)
+  expect_null(fit$model_spec$ti_missing)
+  expect_null(fit$model_spec$ti_imputed)
+  expect_equal(unname(fit$model_spec$tipred_data[6, 1]), mean(c(-2, -1, 1, 2, 0.5)))
+  expect_equal(ncol(fit$estimate$rawposterior), ctsem:::.ctBackendNpar(fit$model_spec))
 })
 
 test_that("targeted stan comparison: same model, same gap, agreeing posteriors", {
