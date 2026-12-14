@@ -250,6 +250,8 @@ A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `uncertainty = 'surrogate'` | `'checked'` |
 | `ctFit(vb = TRUE)` | removed |
 | `ctEmpiricalBayesFit()` | `ctFit()` with random effects, and `ctSubjectPars()` for each subject's estimates |
+| `ctPlotArray()` | `ctTIpredEffects(plot = TRUE)` (deprecated) |
+| `ctPoly()`, `sdpcor2cov()`, `stanWplot()`, `test_isclose()` | deprecated |
 
 ## Later 4.x releases
 

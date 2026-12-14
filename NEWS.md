@@ -46,6 +46,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - `ctFitUpdateModel()` and `ctStanUpdModel()` are defunct. Use `ctFitUpdate()`.
 - The `vb` argument of `ctFit()` (Stan's variational inference) is removed.
 - `ctEmpiricalBayesFit()` is defunct. Fit random effects with `ctFit()` and get each subject's estimates with `ctSubjectPars()`.
+- `ctPlotArray()`, `ctPoly()`, `sdpcor2cov()`, `stanWplot()` and `test_isclose()` are deprecated. Use `ctTIpredEffects(plot=TRUE)` in place of `ctPlotArray()`.
 - Fixed: in `ctPredict()` and `ctKalmanArray()`, integer `removeObs` now counts observed occasions within each subject. Adding interpolation times or rows with all indicators missing no longer changes which observations enter the filter.
 - Fixed: standard errors for combinations of parameters the data do not identify came from numerical rounding, and could inflate the standard errors of other parameters. Such parameters are now reported as unidentified.
 - Fixed: computing quantities over several posterior draws with `cores > 1` could stop with a Stan exception, or return draws out of order, in `ctGenerateFromPriors()`, `ctKalman()`, `ctPredict()` and `plot()`.
