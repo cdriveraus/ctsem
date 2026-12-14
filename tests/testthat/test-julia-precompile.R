@@ -319,7 +319,7 @@ test_that("a fresh session's first follow-ups of a fit compile almost nothing", 
   # compiles); a sampled ctFit follows the Laplace shape only, and the
   # particle filter the augmented one, as there. Not PSIS: it refuses a fit
   # whose covariance is not positive definite, as the augmented fit to this
-  # data's is.
+  # data's is. The samplers are named as there.
   then <- list(
     kalman = function(fit) ctKalman(fit),
     loo = function(fit) ctLOO(fit, folds = 2, cores = 1L),
@@ -335,8 +335,8 @@ test_that("a fresh session's first follow-ups of a fit compile almost nothing", 
       particle = function(fit) ctParticleLik(fit, particles = 20, cores = 1L)),
     laplace = list(sampled = function(fit) ctFit(.data(), .model(),
       backend = "julia", optimize = FALSE, priors = TRUE, cores = 1L, verbose = 0,
-      sampleControl = list(iter = 10L, chains = 1L, warmup = 5L, maxdepth = 3L,
-        processes = FALSE))))
+      sampleControl = list(sampler = "nuts", iter = 10L, chains = 1L,
+        warmup = 5L, maxdepth = 3L, processes = FALSE))))
   for (route in c("augmented", "laplace")) {
     res <- .first_fit_compiles(.precompile_model, .precompile_data, route,
       c(then, extra[[route]]))
