@@ -27,9 +27,10 @@ is weighted by the conditional density of the observations given its state --
 the same `_ctsem_state_row!` the state-explicit path uses, so Gaussian,
 binary, ordinal, count and censored indicators, time-dependent predictors and
 state-dependent measurement parameters all come for free -- and the particles
-are resampled when the weights degenerate. The log of the mean weight, row by
-row, is an unbiased estimate of the marginal likelihood (Del Moral 2004), with
-Monte Carlo error that falls as `1 / sqrt(N)`.
+are resampled when the weights degenerate. The product over rows of the mean
+weights is an unbiased estimate of the marginal likelihood (Del Moral 2004),
+with Monte Carlo error that falls as `1 / sqrt(N)`. Its log, which is what is
+returned, is biased downwards by about half its own variance.
 
 Random effects carried as augmented states ride along as static particle
 coordinates and are integrated exactly by the same mechanism. The Laplace
