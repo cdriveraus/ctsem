@@ -315,7 +315,7 @@
   out <- list(table = tab, grid = do.call(rbind, grid), base = base,
     spread = spread, expected = expected, npar = npar, truncated = truncated,
     haveboth = haveboth)
-  class(out) <- "ctReportProfile"
+  class(out) <- "ctReportSlice"
   out
 }
 

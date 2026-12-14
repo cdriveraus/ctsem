@@ -132,8 +132,8 @@ test_that("a component the backend cannot do is recorded, and the run continues 
 test_that("the slice's quadratic reference is calibrated: a determined parameter drops by 2 at 2 SE", {
   skip_on_cran()
 
-  pr <- ctsem:::.ctReportProfile(ctstantestfit, npoints = 5L)
-  expect_s3_class(pr, "ctReportProfile")
+  pr <- ctsem:::.ctReportSlice(ctstantestfit, npoints = 5L)
+  expect_s3_class(pr, "ctReportSlice")
   expect_true(all(c("parameter", "estimate", "se_report", "se_slice", "ridge",
     "drop_lo", "drop_hi", "peak", "flag") %in% names(pr$table)))
   expect_identical(nrow(pr$table), length(ctsem:::.ctFitRawEstimate(ctstantestfit)))
@@ -174,7 +174,7 @@ test_that("the slice degrades to the reported SE when the fit carries no Hessian
   expect_null(ses$conditional)
   expect_false(is.null(ses$marginal))
 
-  pr <- ctsem:::.ctReportProfile(f, npoints = 5L)
+  pr <- ctsem:::.ctReportSlice(f, npoints = 5L)
   expect_false(pr$haveboth)
   expect_true(all(is.na(pr$table$ridge)))
   expect_equal(pr$table$se_slice, pr$table$se_report)
@@ -298,7 +298,7 @@ test_that("ctReport writes the same folder for a julia fit, and its own diagnost
 
   # Same calibration check as for stan, on the other backend's Hessian and
   # its own log-probability function.
-  pr <- ctsem:::.ctReportProfile(fit, npoints = 5L)
+  pr <- ctsem:::.ctReportSlice(fit, npoints = 5L)
   expect_true(pr$haveboth)
   .ctReportCheckCalibration(pr)
 })
