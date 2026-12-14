@@ -16,7 +16,7 @@ ctReport(
   nsubjects = 6,
   lags = 0:3,
   folds = 10,
-  profilepoints = 9,
+  slicepoints = 9,
   verbose = TRUE
 )
 }
@@ -28,11 +28,11 @@ ctReport(
 from a previous \code{ctReport} run in the same folder are removed first,
 so the folder always matches its index.}
 
-\item{components}{Either one of \code{'quick'} (nothing that needs generated
-data or further model evaluations), \code{'default'}, \code{'all'} (adds
-cross validation and LaTeX), or a character vector of component names:
+\item{components}{Either one of \code{'quick'} (no generated data, score
+tests or refits), \code{'default'}, \code{'all'} (adds cross validation
+and LaTeX), or a character vector of component names:
 \code{summary}, \code{parmatrices}, \code{identification},
-\code{profile}, \code{discretepars}, \code{network},
+\code{slice}, \code{discretepars}, \code{network},
 \code{predictions}, \code{residuals}, \code{adequacy}
 (\code{\link{ctFitAdequacy}}), \code{scoretests}
 (\code{\link{ctScoreTest}}, julia fits), \code{covcheck},
@@ -63,7 +63,7 @@ those with the most observations.}
 
 \item{folds}{Folds for \code{crossval}.}
 
-\item{profilepoints}{Grid points per parameter in the likelihood profile.}
+\item{slicepoints}{Grid points per parameter in \code{slice}.}
 
 \item{verbose}{Report each component as it runs.}
 }
@@ -83,9 +83,16 @@ The slow parts are \code{adequacy}, \code{covcheck} and \code{postpred},
 which generate data from the fit (once, shared between them),
 \code{scoretests}, which evaluates the model extended with new terms, and
 \code{crossval}, which refits. \code{components = 'quick'} leaves them all
-out.
+out. It is \code{summary}, \code{parmatrices}, \code{identification},
+\code{slice}, \code{discretepars}, \code{network}, \code{predictions}
+and \code{residuals}, of which \code{slice} evaluates the model at
+\code{slicepoints} points per parameter, and \code{discretepars} and
+\code{network} compute over \code{nsamples} draws. \code{'default'} adds
+\code{adequacy}, \code{scoretests}, \code{covcheck}, \code{postpred}
+and \code{tipredeffects}, and \code{'all'} adds \code{crossval} and
+\code{equations}.
 
-\code{profile} evaluates the log probability along each raw parameter,
+\code{slice} evaluates the log probability along each raw parameter,
 holding the others at the estimate, over a grid in units of the standard
 error implied by that parameter's own curvature. It flags parameters whose
 slice peaks away from the estimate (the optimiser did not reach the
@@ -132,7 +139,7 @@ directions.
 \examples{
 \donttest{
 f <- ctReport(ctstantestfit, folder = file.path(tempdir(), 'ctReport'),
-  components = c('summary', 'identification', 'profile'), profilepoints = 5)
+  components = c('summary', 'identification', 'slice'), slicepoints = 5)
 list.files(f$folder)
 }
 }

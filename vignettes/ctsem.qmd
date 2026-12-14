@@ -38,7 +38,14 @@ and the variables measured at the times they were observed. Within each
 subject the processes $\boldsymbol\eta(t)$ follow
 
 $$
-\mathrm{d}\boldsymbol\eta(t) = \big(A\,\boldsymbol\eta(t) + \mathbf b + M\boldsymbol\chi(t)\big)\,\mathrm{d}t + G\,\mathrm{d}\mathbf W(t)
+\mathrm{d}\boldsymbol\eta(t) = \big(A\,\boldsymbol\eta(t) + \mathbf b\big)\,\mathrm{d}t + G\,\mathrm{d}\mathbf W(t)
+$$
+
+At each time $t_i$ where time dependent predictors $\boldsymbol\chi(t_i)$ are
+observed, the processes are shifted by
+
+$$
+\boldsymbol\eta(t_i) \leftarrow \boldsymbol\eta(t_i) + M\boldsymbol\chi(t_i)
 $$
 
 and the measurements are
@@ -60,7 +67,7 @@ Each symbol is a matrix of `ctModel()`:
 | `T0VAR` | | their variance at the first observation | covered by the random `T0MEANS` |
 | `LAMBDA` | $\Lambda$ | loadings of the measured variables on the processes | must be given |
 | `MANIFESTMEANS` | $\boldsymbol\tau$ | intercepts of the measured variables | free, varying over subjects |
-| `MANIFESTVAR` | $\Theta$ | measurement error | free standard deviations |
+| `MANIFESTVAR` | | standard deviations of the measurement error, which give $\Theta$ | free |
 
 The drift matrix describes how the processes change. With a negative auto
 effect, a process on its own returns towards its equilibrium after a shock. A

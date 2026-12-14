@@ -206,7 +206,7 @@ and keeps the point estimate at the optimum. The exception is a method run
 against a more exact likelihood (\code{intoverpop = 'quadrature'} or
 \code{filter = 'particle'}), which moves the estimate to the corrected
 point. \code{method = 'sample'} draws from the posterior itself by MCMC and
-sets \code{$estimate$raw} to the posterior mean, as
+sets \code{$estimate$raw} to the median of each raw parameter's draws, as
 \code{ctFit(optimize = FALSE)} does. Both kinds of draws are stored in the
 same place. A fit with an approximate uncertainty carries
 \code{$uncertainty$settings}, and a sampled fit carries \code{$sample}.

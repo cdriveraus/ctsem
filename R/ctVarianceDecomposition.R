@@ -1684,8 +1684,11 @@
 #'
 #'   The moments are computed over each subject's observation times without
 #'   using the observed values, so unequal spacing, missing observations and
-#'   time dependent predictors are all accounted for. The result is exact for
-#'   models with linear dynamics. For a model whose \code{DRIFT} or
+#'   time dependent predictors are all accounted for. For models with linear
+#'   dynamics the within person moments are exact. The between person
+#'   variance is computed over \code{npersons} persons, so it has Monte Carlo
+#'   error, and \code{scale = 'response'} integrates the link numerically. For
+#'   a model whose \code{DRIFT} or
 #'   \code{DIFFUSION} depends on the state, \code{method='moment'} is refused,
 #'   and \code{method='simulation'} applies the same decomposition to simulated
 #'   trajectories. State dependent measurement cells (\code{LAMBDA},

@@ -141,12 +141,14 @@ log(2) / abs(eigen(drift)$values)    # half-lives in days
 
 ```{r firsthalflives, include = FALSE}
 halflives <- round(sort(log(2) / abs(eigen(drift)$values)))
+autohalflives <- round(sort(log(2) / abs(diag(drift))))
 ```
 
 A disturbance halves in about `r halflives[1]` days along one combination of
-the processes and `r halflives[2]` days along the other. That is slower than
-either auto effect alone would give, because the cross effects form a loop:
-higher fat lowers yield, and lower yield raises fat.
+the processes and `r halflives[2]` days along the other. The slower of the
+two is slower than either auto effect alone would give (`r autohalflives[1]`
+and `r autohalflives[2]` days), because the cross effects form a loop: higher
+fat lowers yield, and lower yield raises fat.
 
 ```{r firstdiscrete, fig.height = 4.4, fig.width = 8, fig.alt = "Auto and cross regression coefficients plotted against time intervals of up to 150 days. The autoregressions fall towards zero, and the effect of fat on yield becomes negative, is strongest at about six weeks, and then returns towards zero; the effect of yield on fat stays near zero."}
 ctDiscretePars(fit, times = seq(0, 150, by = 1), plot = TRUE)

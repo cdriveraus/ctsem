@@ -26,7 +26,9 @@ then describe the sample rather than the population. Sampling weights correct
 this: each person counts in proportion to how many people like them there are
 in the population, relative to how many are in the sample.
 
-`ctFit(weights = )` does this for the julia backend.
+`ctFit(weights = )` does this for the julia backend, when optimizing. With
+nested ids, the weights must be constant within each group of the outermost
+level.
 
 ## An over-sampled group
 

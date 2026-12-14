@@ -5774,11 +5774,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #'   \code{\link{ctOptimControl}}.
 #' @param cores The most engine threads this evaluation uses. \code{NA} keeps
 #'   the limit already set.
-#' @return A list: \code{value}, the objective; \code{gradient}, its
-#'   gradient with respect to \code{pars}, or \code{NULL} with
-#'   \code{gradient = FALSE}; and with \code{contributions = TRUE},
-#'   \code{subject_loglik} and \code{row_loglik}, each subject's and each
-#'   data row's log likelihood, without the prior.
+#' @return A list with elements \code{value}, the objective, and
+#'   \code{gradient}, its gradient with respect to \code{pars}, or
+#'   \code{NULL} with \code{gradient = FALSE}. With
+#'   \code{contributions = TRUE} it also holds \code{subject_loglik} and
+#'   \code{row_loglik}, each subject's and each data row's log likelihood,
+#'   without the prior.
 #' @examples
 #' \donttest{
 #' # Needs a working julia backend, so the example is inert where Julia is

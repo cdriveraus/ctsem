@@ -60,7 +60,10 @@ and then applies the observation model set by that variable's `manifesttype`:
 | `1` | binary, coded 0/1 | $P(y_j = 1) = \text{logit}^{-1}(\mu_j)$ | none |
 | `2` | ordinal, coded $1..K$ | $P(y_j \le k) = \text{logit}^{-1}(\tau_{jk} - \mu_j)$ | none |
 | `3` | count, non-negative integers | $y_j \sim \text{Poisson}(e^{\mu_j + e_j})$, $e_j \sim N(0, \text{MANIFESTVAR})$ | free |
-| `4` | censored | $N(\mu_j,\ \text{MANIFESTVAR})$, observed only inside $[\,c^-_j, c^+_j\,]$ | free |
+| `4` | censored | $N(\mu_j,\ \text{MANIFESTVAR})$, recorded at $c^-_j$ or $c^+_j$ when beyond them | free |
+
+Choice and response time pairs (`manifesttype = 5`) have an observation model
+of their own, described in the drift diffusion vignette.
 
 Four things follow from that table.
 
@@ -74,13 +77,15 @@ zero, and `ctFit()` fixes any that were left free.
 
 **The other three types have a residual, with a different meaning in each.**
 For a continuous indicator it is the usual measurement error variance. For a
-censored indicator it is the variance of the Gaussian that is observed only
-inside the limits. For a count it is a *dispersion*, a Gaussian term added to
+censored indicator it is the variance of the Gaussian before values beyond the
+limits are recorded at the limits. For a count it is a *dispersion*, a Gaussian term added to
 the log rate, which makes the observation Poisson-lognormal. A Poisson's
 variance equals its mean, which is why the dispersion is identified. It shifts
 the mean by $v/2$, which `MANIFESTMEANS` absorbs, and multiplies the variance by a
-factor nothing else in the model can produce. It is the only parameter in a
-ctsem model that changes a count's variance-to-mean ratio. If it is left out,
+factor nothing else in the model can produce. Given the latent state, it is
+the only parameter that changes a count's variance-to-mean ratio. Variation in
+the latent state, over time and between people, also raises the ratio of the
+counts overall. If it is left out,
 `DIFFUSION` absorbs any overdispersion, and `DIFFUSION` is usually a parameter
 of interest. For counts and censored indicators only the diagonal is used.
 Each is scored on its own, so it cannot have correlated measurement error, and
@@ -89,13 +94,16 @@ Each is scored on its own, so it cannot have correlated measurement error, and
 **The scale of the latent process has to be fixed somewhere.** With a Gaussian
 indicator you can fix a loading or fix `DIFFUSION`. With only binary or ordinal
 indicators there is no residual variance to trade against, so a loading and
-the process scale describe the same quantity. Fix the loadings and let
-`DIFFUSION` carry the scale.
+the process scale describe the same quantity. In both cases one constraint on
+each process sets its scale: fix one loading and let `DIFFUSION` be free, or
+fix `DIFFUSION` and let the loadings be free, as the IRT vignette does.
 
 **Location works the same way.** `CINT` and `T0MEANS` set the level of the
 process, and each indicator's `MANIFESTMEANS` sets the level of that indicator
-relative to it. By default ctsem fixes `CINT` and `T0MEANS` to zero and frees
-`MANIFESTMEANS`, and the examples below, ordinal ones included, do the same.
+relative to it. By default ctsem fixes `CINT` to zero, and frees
+`MANIFESTMEANS` and `T0MEANS`, the process's initial deviation from that
+level. The examples below, ordinal ones included, also fix `T0MEANS` to
+zero.
 An ordinal indicator's thresholds are also locations, so one of them is
 redundant: adding a constant to $\mu_j$ and to every $\tau_{jk}$ leaves the
 cumulative logit unchanged. ctsem fixes $\tau_{j1}$ at zero, so the location
@@ -598,8 +606,8 @@ can too, and on the dynamic side so can `DRIFT`, `DIFFUSION` and `CINT`.
   indicator. `THRESHOLDS` fixes the first threshold at zero and estimates the
   K-2 gaps, so a person level shift of the whole category scale is one random
   effect on the mean.
-* Fix the latent scale once, with a fixed loading or a fixed `DIFFUSION`. With
-  no Gaussian indicator on a process, fix the loadings.
+* Fix the latent scale once on each process, with one fixed loading or a
+  fixed `DIFFUSION`.
 * A count indicator's loading sets how far its log rate moves. Keep that range
   moderate, because the filter's Gaussian approximation of a Poisson update
   degrades once the rate varies over orders of magnitude, and the dynamic

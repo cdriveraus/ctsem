@@ -122,8 +122,9 @@ the quadrature log likelihood, and `ctFit(intoverpop = 'quadrature')` does
 the same when fitting. This is more exact than the variational fit and
 usually slower. `print(fit)` says when the estimate moved, or should have.
 
-`ctLaplaceCheck()` reports the same check for any Laplace fit, as how far the
-estimate would move if the integral were computed exactly. Values of
+`ctLaplaceCheck()` is a separate check for any Laplace fit. It computes each
+unit's integral by quadrature over its random effects, and reports how far the
+estimate would move if the integral were computed that way. Values of
 `delta_se` well below one mean the approximation does not limit the result,
 and values near or above one mean it does. Read `dropped_directions` as well.
 A direction the data do not identify well enough to correct along is also
@@ -244,8 +245,11 @@ fit <- ctFit(dat, m, backend = 'julia', intoverpop = 'laplace', cores = 4)
 
 `cores` sets the number of threads used for the integration units, which are
 studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`. With
-`optimize = FALSE` the same model is sampled instead, with the random effects
-drawn along with the parameters, and the Laplace approximation is not used.
+`optimize = FALSE` and `intoverpop` left at its default, the same model is
+sampled instead, with the random effects drawn along with the parameters, and
+the Laplace approximation is not used. Sampling with `intoverpop = 'laplace'`,
+as written here, samples the Laplace approximation of the marginal
+likelihood.
 
 # Reading the output
 

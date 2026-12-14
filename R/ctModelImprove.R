@@ -20,8 +20,9 @@
 #'
 #' Starting from a fitted model, repeatedly screens it with
 #' \code{\link{ctScoreTest}}, refits it with the most strongly indicated
-#' relaxations one at a time, starting from the current estimates, and keeps
-#' the best of them if the refit's likelihood confirms it. The search stops
+#' relaxations one at a time, strongest first and starting from the current
+#' estimates, and keeps the first whose refit improves the likelihood by
+#' \code{criterion}. The search stops
 #' when no relaxation is indicated and \code{\link{ctFitAdequacy}} finds the
 #' model adequate. When nothing is indicated but the model is not adequate,
 #' it tries structural changes in the same way: a slow process driving a

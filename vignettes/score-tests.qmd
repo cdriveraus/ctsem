@@ -412,8 +412,9 @@ next section screens with the score tests and stops on the checks.
 ## Automating the search
 
 `ctModelImprove()` runs the tests in a loop. It screens the fit, refits with
-the most strongly indicated changes one at a time (starting from the current
-estimates), and keeps the best if the refit's likelihood confirms it. It
+the most strongly indicated changes one at a time, strongest first and
+starting from the current estimates, and keeps the first whose refit improves
+the likelihood by the chosen criterion. It
 repeats this until nothing more is indicated, and then checks the model with
 `ctFitAdequacy()`. If a check fails, it tries structural changes the score
 tests cannot propose: a slow process driving a latent
@@ -471,9 +472,11 @@ and tests are too optimistic about the structure the search added. Treat that
 structure as a hypothesis to confirm on other data. Within one data set,
 `holdout = 0.3` sets aside 30 per cent of the subjects. The search runs on the
 rest, and each change it keeps is then tested on the held-out subjects alone.
-With a large data set, `close = 0.05` also stops the search once the remaining
-residual correlations are not significantly larger than 0.05, since otherwise
-every small misfit would be significant.
+With a large data set, `close = 0.05` also stops the search once the root
+mean square of the remaining residual correlations is shown to be below 0.05,
+since otherwise every small misfit would be significant. This needs the upper
+end of its interval below 0.05, so with few subjects a model can show neither
+a significant misfit nor a close fit.
 
 ## How the tests work, briefly
 
@@ -493,11 +496,14 @@ every small misfit would be significant.
 * State dependence is tested on the fitted model extended with the drift
   terms at zero, which gives exactly the same fit.
 * The fitted model's curvature is used to project the fitted parameters out of
-  each test and to size the one-step estimates. Each test's variance comes from
-  the spread of the subjects' contributions, and its p-value from resampling
-  subjects. This keeps a test valid when the model is wrong in some other way,
-  which is when a screen is used. A variance based on the model's curvature
-  would make unrelated tests reject too.
+  each test and to size the one-step estimates. The heterogeneity tests take
+  their variance from the curvature of each subject's log likelihood, and their
+  p-values from the normal and chi-square distributions. The other tests take
+  their variance from the spread of the subjects' contributions, and their
+  p-values from resampling subjects. This keeps those tests valid when the
+  model is wrong in some other way, which is when a screen is used. A
+  heterogeneity test can be significant on such a model without any
+  heterogeneity, so relax what stands out most, refit, and test again.
 
 The tests need subjects to be independent units, so a model with levels above
 the subject can only be tested for state dependence. See `?ctScoreTest` for

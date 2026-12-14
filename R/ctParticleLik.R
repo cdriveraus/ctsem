@@ -55,8 +55,8 @@
 #'   \code{difference}, particle minus filter; \code{rows}, a data frame with
 #'   the subject, time, particle and filter log likelihood of every row and
 #'   their difference, where the particle value is the mean over runs, so that
-#'   with several runs the rows sum to the mean of the runs' log likelihoods
-#'   rather than to \code{loglik}; \code{replicates}, each run's estimate;
+#'   with several runs the rows sum to the mean of the runs' log likelihoods,
+#'   which is below \code{loglik}; \code{replicates}, each run's estimate;
 #'   \code{ess_min}, the smallest effective sample size any row saw; and the
 #'   settings.
 #' @seealso \code{\link{ctFitUncertainty}} with \code{method = 'is'} and

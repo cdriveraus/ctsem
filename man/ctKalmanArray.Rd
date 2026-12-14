@@ -75,13 +75,22 @@ draws) are used without refitting. See \code{\link{ctPredict}}.}
 list containing Kalman filter elements, each element in array of
 iterations, data row, variables. llrow is the log likelihood for each row of data.
 
-For a binary or ordinal manifest variable the returned manifest quantities are
-the *linear predictor* \eqn{\nu = \Lambda \eta + \tau}, on the logit scale,
-not a probability and not a category. Turn one into a probability with
-\code{plogis(nu)} for binary, or into cumulative category probabilities with
-\code{plogis(tau_k - nu)} for ordinal, taking the thresholds from
-\code{summary(fit)$popmeans}. The manifest covariance for such a variable is
-likewise the covariance of the linear predictor.
+Manifest predictions are on the scale of the observations. On the julia
+backend, for a manifest variable that is not Gaussian, the prediction and its
+variance are the mean and variance of the observation, with the uncertainty
+in the latent states integrated over:
+\itemize{
+  \item binary: the probability of a 1;
+  \item ordinal: the expected category, with categories numbered from 1;
+  \item count: the expected count;
+  \item censored: the expected recorded value;
+  \item choice and response time: the probability of the upper boundary.
+    The observed value is reported as the choice, 1 for the upper boundary
+    and 0 for the lower.
+}
+The covariance between such a variable and any other manifest variable is
+set to zero. On the stan backend a binary prediction is the logistic
+function of the predicted linear predictor.
 }
 \description{
 Get Kalman filter estimates from a fit from \code{\link{ctFit}}.

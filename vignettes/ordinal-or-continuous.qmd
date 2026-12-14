@@ -151,10 +151,11 @@ ordinalfit <- ctFit(d[, c('id', 'time', 'y1', 'y2')], ordinalmodel,
   backend = 'julia')
 ```
 
-Everything else is left at its default. `CINT` is zero by default, so the
-process mean is in `T0MEANS`, which is estimated and varies over people. So
-does `MANIFESTMEANS`, which gives each person their own level and their own
-item locations. `ctFit()` fixes `MANIFESTVAR` to zero for binary and ordinal
+Everything else is left at its default. `CINT` is zero by default, so each
+process settles at zero. `T0MEANS`, the initial state, is estimated and varies
+over people, and its effect fades over time. `MANIFESTMEANS` also varies over
+people, which gives each person their own level and their own item
+locations. `ctFit()` fixes `MANIFESTVAR` to zero for binary and ordinal
 indicators, because the cumulative logit already supplies the randomness and a
 residual variance would not be identified.
 
@@ -231,8 +232,10 @@ invariant to rescaling the latent processes.
 * *`MANIFESTMEANS`*, a location on the latent scale in the Gaussian fit and
   the thresholds' anchor in the ordinal one.
 
-Only the ordinal fit's scale has a meaning outside the questionnaire, so where
-the raw quantities differ, report the ordinal fit.
+Each fit's scale is set by its fixed loadings, so neither is a unit with a
+meaning outside this questionnaire. The ordinal fit describes how the answers
+arise, so where the raw quantities differ, report the ordinal fit, and compare
+with other studies through the quantities expected to agree.
 
 # Comparison
 

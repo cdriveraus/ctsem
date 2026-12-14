@@ -59,8 +59,9 @@ fit, but the approximation is a normal distribution, which describes a skewed,
 bounded or multimodal posterior poorly. Variance parameters estimated from few
 subjects often have such posteriors.
 
-For a given `priors` setting both approaches target the same density. The
-sections below compare them, show the options between a single Hessian and
+For a given `priors` setting both approaches target the same posterior. With
+random effects, an optimized fit integrates them with an approximation, and
+sampling draws them. The sections below compare them, show the options between a single Hessian and
 full sampling, and then show what changes without priors.
 
 ## A small model, fit several ways
@@ -331,8 +332,9 @@ decides what an interval describes.
   together from their joint posterior.
 
 Sampling can be quick. It stops when targets for the effective sample size
-and R-hat are met, and lower targets give a rougher posterior with a known
-precision. A reported 5% or 95% quantile has a Monte Carlo error of about
+and R-hat are met, and lower targets give a rougher posterior. For a
+posterior close to normal, a reported 5% or 95% quantile has a Monte Carlo
+error of about
 `1.96 * 2.1 / sqrt(ESS)` posterior standard deviations, and the median
 `1.96 * 1.25 / sqrt(ESS)`. Chains whose means differ by `d` standard
 deviations show an R-hat of about `sqrt(1 + d^2)`. `minESS = 50` with
@@ -456,8 +458,9 @@ the safer choice for sampling, whatever the default for optimizing.
 ## Summary
 
 - For a given `priors` setting, sampling and optimizing target the same
-  density. Sampling returns draws, and optimizing returns a point estimate
-  with an approximation around it.
+  posterior, apart from the approximation an optimized fit uses to integrate
+  random effects. Sampling returns draws, and optimizing returns a point
+  estimate with an approximation around it.
 - For an optimized fit, `uncertainty` chooses the approximation. `hessian` is
   the cheapest and the default, and `checked` corrects it where it is wrong.
   `opg`, `sandwich` and `bootstrap` use per-subject scores and need enough
@@ -466,9 +469,10 @@ the safer choice for sampling, whatever the default for optimizing.
   proposal.
 - With random effects, the uncertainty of an optimized fit describes the
   integrated objective, including its approximation, whichever method is
-  used. `ctFitUncertainty(fit, 'sample')` samples the joint posterior, and a
-  lower `minESS` and higher `rhatTarget` make that quicker, with a known
-  precision.
+  used. On a fit with the default `intoverpop`, `ctFitUncertainty(fit,
+  'sample')` samples the joint posterior of the parameters and random effects,
+  and a lower `minESS` and higher `rhatTarget` make that quicker and
+  rougher.
 - `intoverstates = FALSE` is for sampling, which draws the states along with
   the parameters. Optimizing is refused unless `optimcontrol$estonly = TRUE`
   asks for the joint mode, and then only `hessian` is available.

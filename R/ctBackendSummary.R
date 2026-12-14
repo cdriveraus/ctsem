@@ -1007,8 +1007,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # Where a median is known without the draws' noise. An optimised fit's draws
 # from the normal at its estimate are symmetric about it in every raw
 # coordinate, so a quantity that is a monotone function of one coordinate --
-# a single parameter on its own scale, its square, its exponential -- has its
-# median exactly at the estimate's value. `values` are draws x quantities
+# a single parameter on its own scale, its exponential, its square where the
+# parameter keeps one sign -- has its median exactly at the estimate's value. `values` are draws x quantities
 # (rows the draws of `raw`), `at` the quantities at the estimate; returned is
 # `at` where so and NA elsewhere. Monotone is read off the draws: ordered by
 # the coordinate, the quantity never turns. One that also moves with any other
