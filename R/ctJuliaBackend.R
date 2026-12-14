@@ -5748,13 +5748,16 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   out
 }
 
-#' Evaluate a julia model's likelihood and gradient at given parameters
+#' Evaluate a julia model's objective and gradient at given parameters
 #'
-#' Evaluates the objective that the julia backend optimises, the log
-#' likelihood with the random effects integrated out as \code{intoverpop}
-#' specifies, and its gradient, at a vector of raw (unconstrained)
-#' parameters. Useful for checking a fit, profiling by hand, or passing
-#' ctsem's likelihood to another optimiser or sampler.
+#' Evaluates the objective that the julia backend optimises, and its
+#' gradient, at a vector of raw (unconstrained) parameters. The objective is
+#' the log likelihood with the random effects integrated out as
+#' \code{intoverpop} specifies, plus the log prior when the model was
+#' prepared with priors (\code{priors = TRUE}, or by default when sampling),
+#' and weighted by subject when it has sampling weights. Useful for checking
+#' a fit, profiling by hand, or passing ctsem's objective to another
+#' optimiser or sampler, which then should not add ctsem's prior again.
 #'
 #' @param object A fit from \code{ctFit(..., backend = 'julia')}, or a model
 #'   prepared without fitting by \code{ctFit(..., backend = 'julia', fit =
@@ -5771,8 +5774,11 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #'   \code{\link{ctOptimControl}}.
 #' @param cores The most engine threads this evaluation uses. \code{NA} keeps
 #'   the limit already set.
-#' @return A list containing the log likelihood and, when requested, the
-#'   gradient and the contributions.
+#' @return A list: \code{value}, the objective; \code{gradient}, its
+#'   gradient with respect to \code{pars}, or \code{NULL} with
+#'   \code{gradient = FALSE}; and with \code{contributions = TRUE},
+#'   \code{subject_loglik} and \code{row_loglik}, each subject's and each
+#'   data row's log likelihood, without the prior.
 #' @examples
 #' \donttest{
 #' # Needs a working julia backend, so the example is inert where Julia is
