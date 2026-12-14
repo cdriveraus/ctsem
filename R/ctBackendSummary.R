@@ -2835,6 +2835,18 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$loglikNote <- paste0("The log likelihood is the variational lower bound ",
       "the fit maximised. With checks = TRUE the random-effects check integrates it.")
   }
+  # A refined fit's value is the placed rules' sum, with their error as print()
+  # gives it (`fit$laplace$correction$error`); nothing is said where the error
+  # is zero, as on a linear Gaussian fit, whose screen flags nothing. Not
+  # "Laplace's plus its error": `loglik_laplace` is Laplace's where the climb
+  # started, not at this estimate.
+  quaderror <- object$laplace$correction$error
+  if (!sampled && identical(object$estimate$loglik_method, "quadrature") &&
+      is.list(quaderror) && isTRUE(is.finite(quaderror$nats)) &&
+      isTRUE(quaderror$nats > 0)) {
+    out$loglikNote <- paste0("The log likelihood is integrated by quadrature: ",
+      "within ", format(quaderror$nats, digits = 2), ".")
+  }
   if (weighted) {
     w <- .ctBackendSpec(object)$subject_weights
     out$weights <- sprintf("%d subjects, relative weights %s to %s (mean 1)",
