@@ -1021,7 +1021,8 @@ T0VARredundancies <- function(ctm) {
 #' lattice rule instead, starting at 144 points and doubling in the same
 #' refinement. The numbers used are reported in \code{fit$substeps}. A number
 #' fixes the nodes per state, and 1 evaluates such cells at the predicted
-#' state, as in earlier versions.
+#' state, as in earlier versions. An \code{ndtrange} is integrated with four
+#' more nodes than the number.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 #' free of the filter's approximations, and needs a small \code{maxtimestep}. See also
