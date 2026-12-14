@@ -634,10 +634,11 @@ _fresh_nested_nonlinear() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIV
 
 @testset "each flagged unit reports its rule's error, and the hybrid its total" begin
     # A product rule's error is its value against the rule two nodes fewer,
-    # placed at the same centre; a frozen rule's is its standard error; an
-    # unflagged unit has none; and the hybrid's error is the draws' in
-    # quadrature plus the node errors plus what the screen leaves. With the
-    # draws' target out of reach no rule is refined (below).
+    # placed at the same centre, signed against the step; a frozen rule's is
+    # its standard error; an unflagged unit has none; and the hybrid's error is
+    # the draws' in quadrature plus the node errors summed with their signs
+    # plus what the screen leaves. With the draws' target out of reach no rule
+    # is refined (below).
     laplace, values = _fresh_nonlinear()
     theta = collect(Float64, values)
     five = ctsem_laplace_continuation_info(ctsem_laplace_continuation(laplace, theta;
@@ -648,9 +649,12 @@ _fresh_nested_nonlinear() = (ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIV
     for U in five.flagged
         @test isapprox(five.centre_error[U],
             abs(five.quadrature_units[U] - three.quadrature_units[U]); atol=1e-8)
+        @test isapprox(five.centre_bias[U],
+            three.quadrature_units[U] - five.quadrature_units[U]; atol=1e-8)
+        @test five.centre_bias_se[U] == 0
     end
     @test five.error_draws == 0
-    @test five.error_nodes ≈ sum(five.centre_error[U] for U in five.flagged)
+    @test five.error_nodes ≈ abs(sum(five.centre_bias[U] for U in five.flagged))
     @test five.error ≈ five.error_draws + five.error_nodes + five.error_residual
     # Nothing flagged: no unit has an error, and the hybrid's is the residual.
     none = ctsem_laplace_continuation_info(ctsem_laplace_continuation(laplace, theta;

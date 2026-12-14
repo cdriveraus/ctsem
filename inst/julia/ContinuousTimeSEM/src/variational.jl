@@ -455,7 +455,9 @@ struct CTSEMVLayout
     rule::Symbol
 end
 
-# Each member's chain of coordinates, outermost level first.
+# Each member's chain of coordinates, outermost level first, and last its
+# missing TI predictor values (`CTSEMLaplaceTI`), which sit after the subject
+# level's coordinates in its block.
 function _vf_chains(laplace::CTSEMLaplaceObjective, U::Int)
     spec = laplace.spec
     out = Vector{Vector{Int}}()
@@ -467,6 +469,7 @@ function _vf_chains(laplace::CTSEMLaplaceObjective, U::Int)
             r == 0 && continue
             append!(chain, offs[l] .+ (1:r))
         end
+        append!(chain, offs.ti_start .+ (1:_laplace_nti(offs)))
         push!(out, chain)
     end
     return out
@@ -1229,7 +1232,6 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
     family in ("auto", "gauss", "skew", "bend") ||
         throw(ArgumentError("family: auto, gauss, skew or bend"))
     rule in ("auto", "product", "rot") || throw(ArgumentError("rule: auto, product or rot"))
-    _laplace_refuse_ti(laplace, "The variational bound")
     _laplace_ensure_pool!(laplace)
     n = length(laplace.units.dims)
     layouts = CTSEMVLayout[]

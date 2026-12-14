@@ -141,15 +141,17 @@ test_that("a fit holds the stated mean, and reports it as stated", {
 })
 
 test_that("a sampled TI predictor value is a free parameter, before the stated mean", {
-  # Missing TI predictor values imputed by a fit become parameters when it is
-  # sampled (`.ctJuliaTIMissingSampled()`), and a rebuild carries them
-  # (`.ctJuliaCarryTIMissing()`). Numbered from the free count, they once took
-  # the stated mean's position, and the sampler refused the vector.
+  # Missing TI predictor values held at their imputed means by a fit become
+  # parameters when it is sampled (`.ctJuliaTIMissingSampled()`), and a
+  # rebuild carries them (`.ctJuliaCarryTIMissing()`). Numbered from the free
+  # count, they once took the stated mean's position, and the sampler refused
+  # the vector.
   skip_without_julia()
   dat <- .stated_data()
   dat$age[dat$id %in% c(3, 7)] <- NA
   prep <- function(d) suppressWarnings(suppressMessages(ctFit(d, .stated_model(),
-    backend = "julia", fit = FALSE, cores = 2)))
+    backend = "julia", fit = FALSE, cores = 2,
+    optimcontrol = list(tipredMissing = "impute"))))
   imputed <- prep(dat)
   cells <- imputed$ti_imputed
   n <- ctsem:::.ctBackendNpar(imputed)

@@ -363,7 +363,7 @@
 #' also use a time independent predictor by name, which gives the subject's
 #' value of it, as in \code{MANIFESTVAR = 'rsd + mvar'} with
 #' \code{PARS = c('mvar|1e-10 + 5 * log1p_exp(2 * param)')}. Missing values of
-#' such a predictor are imputed or sampled like other missing predictor values
+#' such a predictor are handled like other missing predictor values
 #' (\code{optimcontrol$tipredMissing}). Population summaries evaluate the cell
 #' at a predictor value of zero. A cell cannot refer to a manifest variable or
 #' to the time interval. Predictor \emph{effects} on a parameter are set with

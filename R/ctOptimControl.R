@@ -329,16 +329,14 @@
 #'  \item{\code{tipredMissing}}{How missing values of time independent
 #'  predictors are handled. Each missing value gets a normal distribution from
 #'  a regression on the other TI predictors, the means of any time dependent
-#'  predictors, and the group above the subject. \code{'impute'} sets it to the mean
-#'  of that distribution, \code{'sample'} samples it with that distribution as
-#'  its prior and needs \code{optimize = FALSE}, \code{'integrate'} integrates
-#'  it with the subject's random effects in the Laplace approximation, and
-#'  \code{'auto'}, the default, imputes when optimizing and samples when
-#'  sampling. Use \code{'integrate'} when whether a value is missing may
-#'  depend on the subject's data, where an imputed value is biased. It needs
-#'  random effects and \code{intoverpop = 'laplace'}.
-#'  \code{ctFitUncertainty(fit, 'sample')} uses the fit's setting, and its
-#'  \code{control$tipredMissing} overrides it.}
+#'  predictors, and the group above the subject. \code{'integrate'}, the
+#'  default, integrates over that distribution together with the subject's
+#'  random effects, and samples the value when sampling. \code{'impute'} sets
+#'  the value to the mean of the distribution, which is faster but biased when
+#'  whether a value is missing depends on the subject's data. With
+#'  \code{intoverpop = 'augmented'} or SAEM, missing values are set to the mean
+#'  when optimizing. \code{ctFitUncertainty(fit, 'sample')} uses the fit's
+#'  setting, and its \code{control$tipredMissing} overrides it.}
 #'  \item{\code{tipredMissingIncludeOutcome}}{Default FALSE. TRUE adds each
 #'  subject's means and standard deviations of the manifest variables to that
 #'  regression. The data are then used twice, which makes the predictors'

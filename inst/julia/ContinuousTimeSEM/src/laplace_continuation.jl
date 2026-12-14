@@ -223,6 +223,12 @@ mutable struct CTSEMLaplaceContinuation{L}
     # Each flagged unit's rule error at the centre, in nats
     # (`_continuation_node_errors`); `NaN` for an unflagged unit.
     centre_error::Vector{Float64}
+    # Each flagged unit's systematic error at the centre with its sign, the
+    # rule's value less the exact one as its last step implies, and that
+    # estimate's standard error from the two rules' spreads (zero for a product
+    # rule); `NaN` where no step was taken (`_continuation_bias!`).
+    centre_bias::Vector{Float64}
+    centre_bias_se::Vector{Float64}
     importance::Vector{Bool}
     # Whether a placement scores every unit, or only the flagged ones (a fit
     # rescued from a jump, which needs the units the optimiser named and no
@@ -1388,7 +1394,8 @@ end
     _continuation_refine!(laplace, theta, opts, placed, flagged)
 
 Each flagged unit's rule, chosen by counted cost for the accuracy, and every
-flagged unit's rule error at the centre, in nats. What
+flagged unit's rule error at the centre, in nats (`errors`), with its
+systematic part signed (`bias`, `bias_se`; `_continuation_bias!`). What
 `ctsem_laplace_continuation_info` sums into the hybrid's own error, the one
 number a fit reports for how far its objective is from the exact marginal.
 
@@ -1447,7 +1454,8 @@ function _continuation_refine!(laplace::CTSEMLaplaceObjective, theta::Vector{Flo
     opts, placed, flagged::Vector{Int})
     nunits = length(laplace.units.members)
     errors = fill(NaN, nunits)
-    isempty(flagged) && return errors
+    out = (errors=errors, bias=fill(NaN, nunits), bias_se=fill(NaN, nunits))
+    isempty(flagged) && return out
     target = Float64(opts.draws_se)
     Ls = _laplace_popchols(theta, laplace.spec)
     todo = Int[]
@@ -1463,20 +1471,21 @@ function _continuation_refine!(laplace::CTSEMLaplaceObjective, theta::Vector{Flo
     # the units, for their sum to stand where independent errors would.
     systematic = target / sqrt(length(flagged))
     _laplace_parallel(laplace, 1:length(todo)) do i
-        _continuation_refine_unit!(errors, laplace, todo[i], theta, Ls, opts, placed,
+        _continuation_refine_unit!(out, laplace, todo[i], theta, Ls, opts, placed,
             target, systematic)
         return true
     end
-    return errors
+    return out
 end
 
 """One unit of `_continuation_refine!`, as a function of its own so that the
 task's locals are its own (a closure assigning a name its enclosing function
 uses rebinds that function's). `search = false` once the unit's other maxima
 have been searched for (`_continuation_search!`)."""
-function _continuation_refine_unit!(errors::Vector{Float64},
+function _continuation_refine_unit!(out::NamedTuple,
     laplace::CTSEMLaplaceObjective, U::Int, theta::Vector{Float64}, Ls, opts, placed,
     target::Float64, systematic::Float64=target; search::Bool=true)
+    errors = out.errors
     ws = _laplace_workspace!(laplace, Float64, length(theta))
     families = _continuation_steps(laplace, U, opts)
     nf = length(families)
@@ -1656,7 +1665,7 @@ function _continuation_refine_unit!(errors::Vector{Float64},
                 placed.rules[U] = again.rule
                 placed.quadrature[U] = again.value
                 placed.se[U] = again.se
-                return _continuation_refine_unit!(errors, laplace, U, theta, Ls, opts,
+                return _continuation_refine_unit!(out, laplace, U, theta, Ls, opts,
                     placed, target, systematic; search=false)
             end
         end
@@ -1673,7 +1682,58 @@ function _continuation_refine_unit!(errors::Vector{Float64},
     placed.se[U] = ses[f][s]
     placed.choices[U] = families[f][s]
     errors[U] = chosen.err
+    _continuation_bias!(out, U, values[f], ses[f], s,
+        families[f][s].family === :lattice, chosen.err)
     return nothing
+end
+
+"""
+    _continuation_bias!(out, U, values, ses, s, lattice, err)
+
+Unit `U`'s systematic error with its sign, in `out.bias` and `out.bias_se`:
+from the step between its chosen rule `s` and the next rule of its family, or
+the one before where `s` is the finest evaluated. The value moves on towards
+the exact one, so the chosen value's error has the step's opposite sign. A
+lattice's estimate is the step itself, with the two rules' spreads as its
+standard error; a product or mixed rule's is its node error (`err`), with that
+sign and no spread. Nothing where the family has a single step.
+"""
+function _continuation_bias!(out::NamedTuple, U::Int, values::Vector{Float64},
+    ses::Vector{Float64}, s::Int, lattice::Bool, err::Float64)
+    a, b = s < length(values) && isfinite(values[s + 1]) ? (s, s + 1) : (s - 1, s)
+    (a >= 1 && isfinite(values[a]) && isfinite(values[b])) || return nothing
+    step = values[b] - values[a]
+    if lattice
+        out.bias[U] = -step
+        out.bias_se[U] = sqrt(ses[a]^2 + ses[b]^2)
+    else
+        out.bias[U] = -sign(step) * err
+        out.bias_se[U] = 0.0
+    end
+    return nothing
+end
+
+"""
+    _continuation_systematic(bias, bias_se, units)
+
+The systematic error of `units` in total: their signed errors summed, or the
+sum's own standard error where that is larger, since a shared shortfall
+smaller than its estimate's noise cannot be told from none. A lattice's count
+step is mostly the noise of two rules and its sign differs between units: the
+absolute steps summed read 0.52 nats where the refined value was 0.046 from
+the exact one (CT-SEM review/NLSEM-latent-interaction-2026-12-14.md). A
+shortfall the units share, such as a tail every shift misses, still adds.
+"""
+function _continuation_systematic(bias::Vector{Float64}, bias_se::Vector{Float64},
+    units)
+    total = 0.0
+    var = 0.0
+    for U in units
+        isfinite(bias[U]) || continue
+        total += bias[U]
+        var += bias_se[U]^2
+    end
+    return max(abs(total), sqrt(var))
 end
 
 """
@@ -1783,7 +1843,7 @@ function ctsem_laplace_continuation(laplace::CTSEMLaplaceObjective,
         max(Int(draws_max), Int(draws)), Float64(draws_floor), Float64(draws_prior),
         Float64(draws_df), Int(draws_seed), Dict{Int,Vector{Vector{Float64}}}(),
         _continuation_proposals(laplace, proposals), zeros(nunits), fill(NaN, nunits),
-        fill(false, nunits), Bool(screen), Int[],
+        fill(NaN, nunits), fill(NaN, nunits), fill(false, nunits), Bool(screen), Int[],
         fill(NaN, nunits), fill(NaN, nunits), fill(false, nunits), NaN,
         0, 0, 0, 0, 0, 0.0, 0.0, 0.0,
         false, CTSEMRuleChoice[_rule_default(laplace, U, nodes) for U in 1:nunits])
@@ -1883,7 +1943,7 @@ function _continuation_place!(o::CTSEMLaplaceContinuation, theta::Vector{Float64
     # A unit flagged before whose rule could not be placed here keeps its
     # Laplace term: an honest Laplace term beats a rule placed somewhere else.
     filter!(U -> placed.rules[U] !== nothing, flagged)
-    errors = _continuation_refine!(laplace, theta, opts, placed, flagged)
+    refined = _continuation_refine!(laplace, theta, opts, placed, flagged)
     # And a unit keeps the rule the refine chose for it (`o.unit_rules`): a new
     # vector, since a saved placement holds the old one.
     o.unit_rules = placed.choices
@@ -1904,7 +1964,9 @@ function _continuation_place!(o::CTSEMLaplaceContinuation, theta::Vector{Float64
     o.centre_laplace = placed.laplace
     o.centre_se = placed.se
     o.importance = placed.importance
-    o.centre_error = errors
+    o.centre_error = refined.errors
+    o.centre_bias = refined.bias
+    o.centre_bias_se = refined.bias_se
     o.rule_failed = failed
     prior = _ctsem_log_prior(laplace.objective, theta)
     o.centre_value = sum(_laplace_unit_weight(laplace, U) * placed.laplace[U]
@@ -2428,15 +2490,15 @@ their sum (`total`). What `ctsem_laplace_continuation_info` reports.
 function _continuation_error(o::CTSEMLaplaceContinuation)
     gaps = o.centre_quadrature .- o.centre_laplace
     residual = _continuation_screen(gaps[o.rest_units], o.centre_se[o.rest_units])
-    # Draws' and lattices' spreads are random and add in quadrature; product
-    # rules' node errors, and a lattice's count step where it exceeds its
-    # spread (`_continuation_count_step`), share a sign and add.
-    random(U) = o.importance[U] || (o.unit_rules[U].family === :lattice &&
-        !(o.centre_error[U] > o.centre_se[U]))
-    draws = sqrt(sum(abs2(o.importance[U] ? o.centre_se[U] : o.centre_error[U])
-        for U in o.flagged if random(U) && isfinite(o.centre_error[U]); init=0.0))
-    nodes = sum(o.centre_error[U] for U in o.flagged
-        if !random(U) && isfinite(o.centre_error[U]); init=0.0)
+    # Draws' and lattices' spreads are random and add in quadrature. The
+    # rules' systematic errors add with their signs (`_continuation_systematic`),
+    # and a product or mixed rule's whose sign no step gave adds unsigned.
+    spread(U) = o.importance[U] || o.unit_rules[U].family === :lattice
+    draws = sqrt(sum(abs2(o.centre_se[U]) for U in o.flagged
+        if spread(U) && isfinite(o.centre_se[U]); init=0.0))
+    nodes = _continuation_systematic(o.centre_bias, o.centre_bias_se, o.flagged) +
+        sum(o.centre_error[U] for U in o.flagged if !spread(U) &&
+            !isfinite(o.centre_bias[U]) && isfinite(o.centre_error[U]); init=0.0)
     return (draws=draws, nodes=nodes, residual=residual,
         total=draws + nodes + residual)
 end
@@ -2478,7 +2540,8 @@ function ctsem_laplace_continuation_info(o::CTSEMLaplaceContinuation)
         gap=sum(gaps[isfinite.(gaps)]; init=0.0),
         bar=isempty(flaggedgaps) ? 0.0 : minimum(flaggedgaps),
         residual=residual,
-        centre_error=copy(o.centre_error), error_draws=error_draws,
+        centre_error=copy(o.centre_error), centre_bias=copy(o.centre_bias),
+        centre_bias_se=copy(o.centre_bias_se), error_draws=error_draws,
         error_nodes=error_nodes, error_residual=residual,
         error=error_draws + error_nodes + residual,
         centre=copy(o.centre), value=o.centre_value,

@@ -166,7 +166,7 @@ test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
     m, backend = "julia", fit = FALSE, ...)))
   # Sampling integrates random intercepts with Gaussian indicators exactly and
   # samples the exact marginal ('laplace'), and the missing value with it:
-  # imputed for the placement, a parameter of the sample.
+  # integrated for the placement, a parameter of the sample.
   sampled <- prep(optimize = FALSE)
   expect_identical(sampled$args$resolved$intoverpop, "laplace")
   expect_identical(sampled$ti_imputed$predictor, 1L)

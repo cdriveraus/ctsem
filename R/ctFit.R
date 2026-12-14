@@ -250,8 +250,8 @@
       "stan optimizer does not draw one. Use verbose=1")),
   tipredMissing = list(only = 'julia',
     inert = function(v) identical(v, 'auto'),
-    msg = paste0("chooses whether julia imputes, samples or integrates missing ",
-      "TI predictors; stan imputes them when optimizing and samples them when ",
+    msg = paste0("chooses whether julia integrates or imputes missing TI ",
+      "predictors; stan imputes them when optimizing and samples them when ",
       "sampling. Drop it")),
   tipredMissingIncludeOutcome = list(only = 'julia',
     inert = function(v) isFALSE(v),
@@ -1022,7 +1022,8 @@ T0VARredundancies <- function(ctm) {
 #' lattice rule instead, starting at 144 points and doubling in the same
 #' refinement. The numbers used are reported in \code{fit$substeps}. A number
 #' fixes the nodes per state, and 1 evaluates such cells at the predicted
-#' state, as in earlier versions.
+#' state, as in earlier versions. An \code{ndtrange} is integrated with four
+#' more nodes than the number.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
 #' free of the filter's approximations, and needs a small \code{maxtimestep}. See also
@@ -1603,9 +1604,13 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
         if(!optimize && .ctAnyVarying(ctm)) 'none' else
           'augmented'
     # Missing TI predictor values to integrate in a model with no random
-    # effects: a Laplace term over those values alone.
-    if(identical(optimcontrol[['tipredMissing']], 'integrate') && !.ctAnyVarying(ctm) &&
-        ctm$n.TIpred > 0 && anyNA(datalong[intersect(ctm$TIpredNames, colnames(datalong))]))
+    # effects: a Laplace term over those values alone, for the predictors
+    # that act on the model.
+    if(identical(.ctJuliaTIMissingRequest(optimcontrol[['tipredMissing']]), 'integrate') &&
+        .ctJuliaTICanIntegrate('laplace', optimcontrol) && isTRUE(intoverstates) &&
+        !.ctAnyVarying(ctm) && ctm$n.TIpred > 0 &&
+        anyNA(datalong[intersect(ctm$TIpredNames[.ctTipredActs(ctm$pars, ctm$TIpredNames)],
+          colnames(datalong))]))
       juliaintoverpop <- 'laplace'
     juliafit <- .ctFitJuliaBackend(datalong=datalong, model=ctm, prepared_data=standata, inits=inits,
       cores=cores, optimcontrol=optimcontrol, forcerecompile=forcerecompile,

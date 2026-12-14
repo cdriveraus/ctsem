@@ -2799,7 +2799,12 @@ function _placed_raise!(P::CTSEMLaplacePlaced, values::AbstractVector,
             end
             P.sets[U] = _rule_sets(laplace, U, choice)
             r = _placed_unit!(row, P, U, theta, Ls, nothing, positions, false)
-            (previous.ok && r.ok) && (o.centre_error[U] = abs(r.value - previous.value))
+            if previous.ok && r.ok
+                o.centre_error[U] = abs(r.value - previous.value)
+                o.centre_bias[U] = previous.value - r.value
+                o.centre_bias_se[U] = choice.family === :lattice ?
+                    sqrt(previous.se^2 + r.se^2) : 0.0
+            end
             r.ok && choice.family !== :product && (P.se[U] = r.se)
             P.unit_ess_placed[U] = NaN
         else
@@ -2809,7 +2814,11 @@ function _placed_raise!(P::CTSEMLaplacePlaced, values::AbstractVector,
                 P.unit_ess_placed[U] = NaN
                 r = _placed_unit!(row, P, U, theta, Ls, nothing, positions, false)
                 r.ok || continue
-                previous.ok && (o.centre_error[U] = abs(r.value - previous.value))
+                if previous.ok
+                    o.centre_error[U] = abs(r.value - previous.value)
+                    o.centre_bias[U] = previous.value - r.value
+                    o.centre_bias_se[U] = sqrt(previous.se^2 + r.se^2)
+                end
                 P.se[U] = r.se
                 max(r.se, previous.ok ? o.centre_error[U] : Inf) <= o.draws_se && break
                 previous = r
@@ -2992,10 +3001,10 @@ end
 The refined objective's error against the exact marginal at its last
 evaluation, in `ctsem_laplace_continuation_info`'s fields (`error`,
 `error_draws`, `error_nodes`, `error_residual`, `centre_error`): each placed
-lattice or mixed unit's spread there (`P.se`) in quadrature, and summed with
-them the product rules' node errors, a
-lattice unit's count step where it exceeds its spread (`o.centre_error`, from
-where its count was set) and what the screen left on Laplace as at the
+lattice or mixed unit's spread there (`P.se`) in quadrature; the product
+rules' node errors and the lattice units' count steps, from where their counts
+were set, summed with their signs (`o.centre_bias`,
+`_continuation_systematic`); and what the screen left on Laplace as at the
 placement. A lattice rule's spread is free at every evaluation and moves with
 where the rule sits; read at the placement alone it said 0.18 nats on w6 where
 the estimate the climb reached carried 1.16.
@@ -3005,29 +3014,38 @@ function ctsem_laplace_placed_error(P::CTSEMLaplacePlaced)
     err = _continuation_error(o)
     units = copy(o.centre_error)
     random = 0.0
-    nodes = 0.0
+    unsignederror = 0.0
+    signedunits = Int[]
     for U in P.placed
         if !any(ps -> ps.family === :lattice, P.sets[U]) && P.live[U] <= 1
-            # A product rule's node error, from the placement.
-            isfinite(o.centre_error[U]) && (nodes += o.centre_error[U])
+            # A product rule's node error, from the placement: with its sign
+            # where a step gave one.
+            if isfinite(o.centre_bias[U])
+                push!(signedunits, U)
+            elseif isfinite(o.centre_error[U])
+                unsignederror += o.centre_error[U]
+            end
             continue
         end
         isfinite(P.se[U]) || continue
         if any(ps -> ps.family === :lattice, P.sets[U])
-            # Its spread where it sits, or its count step where larger: the
-            # systematic error the spread cannot see, from where its count was
-            # set (`_continuation_count_step`, `_placed_raise!`).
+            # Its spread where it sits, and its count step from where its
+            # count was set, the systematic error the spread cannot see
+            # (`_continuation_count_step`, `_placed_raise!`), with its sign.
             cs = isfinite(o.centre_error[U]) ? o.centre_error[U] : 0.0
             units[U] = max(P.se[U], cs)
-            cs > P.se[U] ? (nodes += cs) : (random += P.se[U]^2)
+            random += P.se[U]^2
+            isfinite(o.centre_bias[U]) && push!(signedunits, U)
         elseif P.live[U] > 1
             # A product rule's node error beside its maxima's rules' errors
             # (`_placed_mode_sum!`), the larger.
             units[U] = max(P.se[U], isfinite(o.centre_error[U]) ? o.centre_error[U] : 0.0)
-            nodes += units[U]
+            unsignederror += units[U]
         end
     end
     draws = sqrt(random)
+    nodes = _continuation_systematic(o.centre_bias, o.centre_bias_se, signedunits) +
+        unsignederror
     return (error=draws + nodes + err.residual, error_draws=draws, error_nodes=nodes,
         error_residual=err.residual, centre_error=units)
 end

@@ -4132,19 +4132,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 }
 
 # `optimcontrol$tipredMissing`, or `control$tipredMissing` for a sample:
-# 'impute' holds a missing TI predictor value at its imputed mean, 'sample'
-# makes it a parameter with its imputation as prior, 'integrate' integrates it
-# with its person's random effects in the Laplace term
-# (`.ctJuliaTIIntegrated()`), and 'auto' imputes when optimizing and samples
-# when sampling. A sample samples the values whatever the fit did with them,
-# unless asked to impute.
+# 'integrate', the default, makes a missing TI predictor value latent, with its
+# imputation as prior -- integrated with its person's random effects where the
+# fit's route integrates them (`.ctJuliaTIIntegrateSetup()`), sampled when
+# sampling -- and 'impute' holds it at its imputed mean. 'auto' and 'sample',
+# the earlier names (an optimised 'auto' imputed, 'sample' needed
+# optimize = FALSE), now mean 'integrate', for scripts that name them.
 .ctJuliaTIMissingRequest <- function(x, name = "optimcontrol$tipredMissing") {
-  if (is.null(x)) return("auto")
+  if (is.null(x)) return("integrate")
   if (!is.character(x) || length(x) != 1L ||
       !x %in% c("auto", "impute", "sample", "integrate")) {
-    stop(name, " must be 'auto', 'impute', 'sample' or 'integrate'.", call. = FALSE)
+    stop(name, " must be 'integrate' or 'impute'.", call. = FALSE)
   }
-  x
+  if (identical(x, "impute")) "impute" else "integrate"
 }
 
 # Missing TI predictor values integrated by their person's Laplace unit
@@ -4223,12 +4223,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 .ctJuliaTIAffine <- function(spec, j) {
   model <- spec$model
   setup <- if (!is.null(model$modelmats$matsetup)) as.data.frame(model$modelmats$matsetup) else NULL
-  table <- spec$parameter_table
-  exprs <- .ctJuliaNoNA(c(as.character(table$transform), as.character(table$predicttransform),
-    as.character(table$updatetransform), as.character(table$tdtransform)), "")
-  if (any(grepl(paste0("\\btipreds\\s*\\[\\s*", j, "\\s*\\]"), exprs, perl = TRUE))) {
-    return(FALSE)
-  }
+  if (.ctJuliaTIReadInText(spec$parameter_table, j)) return(FALSE)
   params <- unique(c(as.integer(spec$ti_effects$parameter[spec$ti_effects$predictor %in% j]),
     as.integer(spec$ti_fixed$parameter[spec$ti_fixed$predictor %in% j])))
   if (!length(params)) return(TRUE)
@@ -4236,30 +4231,53 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   !is.null(affine) && all(unlist(affine))
 }
 
-# A specification whose missing TI predictor values its Laplace units
-# integrate (`optimcontrol$tipredMissing = 'integrate'`): refused on routes
-# with no such integral, and given each cell's `affine` flag and the
-# objective's quadratic flags. `laplace$quadratic` stays what every R reader
-# takes it for, that each unit's integrand is Gaussian, so it now needs every
-# integrated value affine too; the engine's own flag
-# (`laplace$quadratic_effects`) stays the effects', and the engine judges a
-# unit holding a value that is not affine on its own (`_laplace_unit_quadratic`),
-# so the units without missing values keep their shortcuts.
-.ctJuliaTIIntegrateSetup <- function(spec, intoverpop, optimcontrol) {
-  if (!NROW(spec$ti_imputed)) return(spec)
-  route <- as.character(intoverpop)[1L]
-  if (is.null(spec$laplace) || !route %in% c("laplace", "none")) {
-    stop("optimcontrol$tipredMissing = 'integrate' integrates missing TI ",
-      "predictor values with each subject's random effects, so it needs ",
-      "random effects integrated by Laplace (intoverpop = 'laplace'). Use ",
-      "tipredMissing = 'impute' here.", call. = FALSE)
-  }
-  if (isTRUE(optimcontrol$.variational) || .ctJuliaSaemIterations(optimcontrol) > 0L ||
-      isTRUE(optimcontrol$laplace_onestep)) {
-    stop("optimcontrol$tipredMissing = 'integrate' takes the Laplace term, not ",
-      "the variational bound, SAEM or the one-step term.", call. = FALSE)
-  }
-  .ctJuliaTIIntegrateFlags(spec)
+# Whether any text column of the parameter table reads predictor `j` as
+# `tipreds[j]`, the form a cell's reference to a predictor's name is written
+# in (`ctModelWriter.R`).
+.ctJuliaTIReadInText <- function(table, j) {
+  text <- vapply(table, function(x) is.character(x) || is.factor(x), logical(1))
+  exprs <- .ctJuliaNoNA(unlist(lapply(table[text], as.character), use.names = FALSE), "")
+  any(grepl(paste0("\\btipreds\\s*\\[\\s*", j, "\\s*\\]"), exprs, perl = TRUE))
+}
+
+# Whether predictor `j` moves anything the engine evaluates: an effect on some
+# parameter, estimated or fixed, or an expression that reads it.
+.ctJuliaTIActs <- function(table, ti_effects, ti_fixed, j) {
+  any(ti_effects$predictor %in% j) || any(ti_fixed$predictor %in% j) ||
+    .ctJuliaTIReadInText(table, j)
+}
+
+# Whether a fit's units can integrate missing TI predictor values: its
+# random effects integrated by the Laplace term (two-step or one-step) or the
+# variational bound, on the route that optimises or places a sampler
+# ('laplace', or 'none'), and no SAEM, whose draws are laid out over the
+# levels' coordinates alone (`_laplace_refuse_ti` in the engine). Decided
+# from the request, before the specification is prepared.
+.ctJuliaTICanIntegrate <- function(intoverpop, optimcontrol) {
+  as.character(intoverpop)[1L] %in% c("laplace", "none") &&
+    .ctJuliaSaemIterations(optimcontrol) == 0L
+}
+
+# What a new fit does with its missing TI predictor values, recorded as
+# `spec$tipredMissing`: 'integrate' where its units integrate them
+# (`.ctJuliaTIIntegrated()`), with each cell's `affine` flag and the
+# objective's quadratic flags; 'auto' where the request makes them latent but
+# the route cannot integrate them, so an optimisation holds them at their
+# imputed means and a sample samples them (`.ctJuliaTIMissingSamples()`); and
+# 'impute' where they are held throughout. A named 'integrate' is the default,
+# so only an optimised fit's route stops it, and then only by name.
+# `laplace$quadratic` stays what every R reader takes it for, that each unit's
+# integrand is Gaussian, so it needs every integrated value affine too; the
+# engine's own flag (`laplace$quadratic_effects`) stays the effects', and the
+# engine judges a unit holding a value that is not affine on its own
+# (`_laplace_unit_quadratic`), so the units without missing values keep their
+# shortcuts.
+.ctJuliaTIIntegrateSetup <- function(spec, request, intoverpop, optimcontrol) {
+  can <- !is.null(spec$laplace) && .ctJuliaTICanIntegrate(intoverpop, optimcontrol)
+  spec$tipredMissing <- if (identical(request, "impute")) "impute" else
+    if (can) "integrate" else "auto"
+  if (identical(spec$tipredMissing, "integrate")) spec <- .ctJuliaTIIntegrateFlags(spec)
+  spec
 }
 
 # The flags `.ctJuliaTIIntegrateSetup()` sets, for a fit and for any rebuild
@@ -4301,12 +4319,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   which <- paste(spec$model$TIpredNames[sort(unique(cells$predictor))], collapse = ", ")
   integrated <- !sampled && !is.null(.ctJuliaTIIntegrated(spec))
   warning("NA's in TIpreds (", nrow(cells), " in ", which, ") - ",
-    if (integrated) paste0("integrated with each subject's random effects, ",
-      "their distribution imputed from the other predictors.")
-    else if (!sampled) paste0("imputed from the other predictors. If missingness ",
-      "may depend on the data, optimcontrol$tipredMissing = 'integrate' or ",
-      "ctFitUncertainty(fit, 'sample') takes it into account.")
-    else "sampled, with their imputation from the other predictors as prior.",
+    if (integrated) paste0("integrated over their distribution given the other ",
+      "predictors.")
+    else if (sampled) "sampled, with their distribution given the other predictors as prior."
+    else if (identical(spec[["tipredMissing"]], "auto")) paste0("set to their mean ",
+      "given the other predictors, as this route cannot integrate over them. ",
+      "ctFitUncertainty(fit, 'sample') samples them.")
+    else "set to their mean given the other predictors.",
     call. = FALSE)
 }
 
@@ -4376,11 +4395,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   spec <- fit$model_spec
   tiint <- .ctJuliaTIIntegrated(spec)
   start <- cells$mu
-  if (is.null(tiint) && !is.null(spec$laplace) && is.null(spec$laplace$variational) &&
-      !isTRUE(spec$laplace$onestep)) {
+  if (is.null(tiint) && !is.null(spec$laplace)) {
     # The fit held the values at their means: the specification that
-    # integrates them, for their modes alone (the Laplace term, which the
-    # variational bound and the one-step term are not).
+    # integrates them, for their modes alone.
     spec$tipredMissing <- "integrate"
     spec <- .ctJuliaTIIntegrateFlags(spec)
     tiint <- .ctJuliaTIIntegrated(spec)
@@ -4864,6 +4881,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     ti_effects <- .ctJuliaTIEffects(parameter_table, model)
   }
   ti_fixed <- .ctJuliaTIFixed(parameter_table, model)
+  # A missing value of a predictor that moves nothing stays at its imputed
+  # mean, or 0 where it has none, so no fit integrates or samples it. The
+  # predictor's observed values still inform the imputation of the others'.
+  if (NROW(ti_imputed)) {
+    acts <- vapply(seq_len(ncol(tipred_data)), function(j)
+      .ctJuliaTIActs(parameter_table, ti_effects, ti_fixed, j), logical(1))
+    idle <- !acts[ti_imputed$predictor]
+    if (any(idle)) {
+      cells <- cbind(ti_imputed$subject[idle], ti_imputed$predictor[idle])
+      tipred_data[cells][is.na(tipred_data[cells])] <- 0
+      ti_imputed <- if (all(idle)) NULL else ti_imputed[!idle, , drop = FALSE]
+    }
+  }
   # Whether the start's noise reads a latent whose start mean is solved, so
   # the engine evaluates it again at that mean (`.ctJuliaStationaryCheck()`).
   stationary_reevaluate <- FALSE
@@ -7751,18 +7781,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `[[`, not `$`: `$` would read `tipredMissingIncludeOutcome` when this is
   # absent.
   tipredMissing <- .ctJuliaTIMissingRequest(optimcontrol[["tipredMissing"]])
-  if (isTRUE(optimize) && identical(tipredMissing, "sample")) {
-    stop("optimcontrol$tipredMissing = 'sample' samples missing TI predictor ",
-      "values, so it needs optimize = FALSE. To sample them after an ",
-      "optimized fit, use ctFitUncertainty(fit, 'sample').", call. = FALSE)
-  }
   model_spec <- .ctJuliaPrepare(datalong, model, prepared_data = prepared_data,
     priors = priors, priorscope = priorscope, intoverpop = intoverpop,
     tipredMissingIncludeOutcome = isTRUE(optimcontrol$tipredMissingIncludeOutcome),
     laplacecontrol = list(inner_maxiter = optimcontrol$laplace_inner_maxiter,
       inner_tol = optimcontrol$laplace_inner_tol,
       onestep = isTRUE(optimcontrol$laplace_onestep),
-      tiintegrate = identical(tipredMissing, "integrate"),
+      tiintegrate = identical(tipredMissing, "integrate") &&
+        .ctJuliaTICanIntegrate(intoverpop, optimcontrol),
       saem = .ctJuliaSaemIterations(optimcontrol) > 0L,
       # The default is resolved here, at the one place a *new* fit is
       # specified, and only for the routes that have a Laplace term: every
@@ -7774,9 +7800,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       soft_directions = if (as.character(intoverpop)[1L] %in% c("laplace", "none"))
         .ctJuliaOr(optimcontrol$laplace_soft_directions, .ctJuliaSoftDirectionsDefault)
         else optimcontrol$laplace_soft_directions))
-  model_spec$tipredMissing <- tipredMissing
-  if (identical(tipredMissing, "integrate")) {
-    model_spec <- .ctJuliaTIIntegrateSetup(model_spec, intoverpop, optimcontrol)
+  model_spec <- .ctJuliaTIIntegrateSetup(model_spec, tipredMissing, intoverpop, optimcontrol)
+  if (isTRUE(optimize) && NROW(model_spec$ti_imputed) &&
+      identical(model_spec[["tipredMissing"]], "auto") &&
+      identical(optimcontrol[["tipredMissing"]], "integrate")) {
+    stop("optimcontrol$tipredMissing = 'integrate': missing TI predictor ",
+      "values are integrated with the random effects by the Laplace term or ",
+      "the variational bound, not by intoverpop = 'augmented' or SAEM. Leave ",
+      "tipredMissing unset to hold them at their means here.", call. = FALSE)
   }
   # `intoverpop = 'variational'` (ctFit()): the bound's settings, on the
   # specification so every objective built from it is the variational one.
@@ -7793,7 +7824,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # effects. 'none' prepares exactly as 'laplace', so only the route changes,
   # and ctFit() records it from here.
   if (isTRUE(exactmarginal) && identical(as.character(intoverpop)[1L], "none") &&
-      isTRUE(model_spec$laplace$quadratic)) {
+      isTRUE(.ctJuliaOr(model_spec$laplace$quadratic_effects, model_spec$laplace$quadratic))) {
     intoverpop <- "laplace"
     model_spec$intoverpop <- "laplace"
   }
