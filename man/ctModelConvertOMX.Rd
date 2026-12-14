@@ -5,7 +5,7 @@
 \alias{ctStanModel}
 \title{Convert an old OpenMx-style ctsem model to the modern ctsem model format.}
 \usage{
-ctModelConvertOMX(ctmodelobj, type = "ct", tipredDefault = TRUE)
+ctModelConvertOMX(ctmodelobj, type = "ct", tipredDefault = FALSE)
 }
 \arguments{
 \item{ctmodelobj}{ctsem model object created by \code{\link{ctModel}} with
@@ -14,15 +14,17 @@ ctModelConvertOMX(ctmodelobj, type = "ct", tipredDefault = TRUE)
 \item{type}{Either \code{'ct'} for continuous time, or \code{'dt'} for
 discrete time.}
 
-\item{tipredDefault}{Logical. TRUE sets any parameters with unspecified time independent 
-predictor effects to have effects estimated, FALSE fixes the effect to zero unless individually specified.}
+\item{tipredDefault}{Logical. FALSE (the default) gives time independent
+predictors effects only on the parameters whose cells name them in their
+\code{tipreds} field. TRUE also estimates effects of every predictor on each
+free parameter whose cell leaves the field out, the default before ctsem 4.0.}
 }
 \value{
 List object of class ctStanModel in the modern ctsem model format,
 with a \code{pars} data frame used by \code{\link{ctFit}}. Random effects are
 specified for any intercept type parameters (T0MEANS, MANIFESTMEANS, and or
-CINT), and time independent predictor effects are specified for all
-parameters. Adjust these after initial specification by directly editing the
+CINT), and time independent predictor effects for the parameters whose cells
+name them (every free parameter under \code{tipredDefault = TRUE}). Adjust these after initial specification by directly editing the
 \code{pars} subobject, so \code{model$pars}, or by editing the pars-backed
 matrix view, so \code{model$matrices}.
 }

@@ -156,11 +156,12 @@ test_that("arguments a fit would coerce or drop are refused or named before any 
 })
 
 test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
-  # The ?ctFit example: random intercepts, TI predictors, one TI1 value missing.
+  # Random intercepts, TI predictors acting on every parameter, one TI1 value
+  # missing.
   m <- suppressMessages(ctModel(type = "ct", latentNames = c("eta1", "eta2"),
     manifestNames = c("Y1", "Y2"), MANIFESTVAR = diag(.1, 2),
     TDpredNames = "TD1", TIpredNames = c("TI1", "TI2", "TI3"),
-    LAMBDA = diag(2)))
+    tipredDefault = TRUE, LAMBDA = diag(2)))
   prep <- function(...) suppressWarnings(suppressMessages(ctFit(ctsemtestdat,
     m, backend = "julia", fit = FALSE, ...)))
   # Sampling integrates random intercepts with Gaussian indicators exactly and

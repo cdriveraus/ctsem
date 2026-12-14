@@ -230,7 +230,7 @@ border-radius: 0 4px 4px 0;
 </div>
 <p>The tests flag several parameters. In a model that leaves the cohorts out, one cohort difference can show up in several parameters: a cohort’s smaller measurement error, for instance, can look like smaller random change in the process (<code>diff_eta</code>). The drift and the measurement error are the differences the design suggests, so the next model adds those, and the tests are run again on it.</p>
 <h1 id="cohort-effects">Cohort effects</h1>
-<p>In the model, the cohorts are dummy variables, with the first cohort as the reference. <code>tipredDefault = FALSE</code> stops them from affecting every parameter, and the <code>tipreds</code> field of the drift and measurement error names the predictors that affect them. The cohorts shift these parameters, while the size of the individual differences stays the same in every cohort.</p>
+<p>In the model, the cohorts are dummy variables, with the first cohort as the reference. The <code>tipreds</code> field of the drift and measurement error names the predictors that affect them, and no other parameter takes their effects. The cohorts shift these parameters, while the size of the individual differences stays the same in every cohort.</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>cohorts <span class="ot">&lt;-</span> <span class="st">&#39;tipreds = c(cohort2, cohort3, cohort4)&#39;</span></span>
 <span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>m2 <span class="ot">&lt;-</span> <span class="fu">ctModel</span>(<span class="at">type =</span> <span class="st">&#39;ct&#39;</span>,</span>

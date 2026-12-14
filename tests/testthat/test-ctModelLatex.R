@@ -195,7 +195,7 @@ test_that("a julia fit's subject distribution is the one it holds", {
 
   model <- suppressMessages(ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
     manifestNames = c('Y1','Y2'), latentNames = c('L1','L2'), LAMBDA = diag(2),
-    n.TIpred = 2, TIpredNames = c('Z1','Z2'),
+    n.TIpred = 2, TIpredNames = c('Z1','Z2'), tipredDefault = TRUE,
     MANIFESTMEANS = matrix(0,2,1), CINT = matrix(c('cint1','cint2'),2,1),
     T0MEANS = matrix(0,2,1), T0VAR = diag(1,2)))
   model$pars$indvarying <- FALSE

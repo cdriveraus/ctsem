@@ -275,8 +275,12 @@ ctModelSyntax <- function(model, style = c('lavaan', 'mplus', 'formula')) {
   }
   w <- .ctSynDescribe(model)
   code <- .ctSynWrite(w, style)
-  build <- function(code) tryCatch(suppressMessages(eval(parse(text = code),
-    envir = new.env(parent = environment(ctModelSyntax)))),
+  # The model's warning that its predictors have no effects was given when
+  # the user built it, so the rebuild leaves it out.
+  build <- function(code) tryCatch(withCallingHandlers(
+    suppressMessages(eval(parse(text = code),
+      envir = new.env(parent = environment(ctModelSyntax)))),
+    ctTipredNoEffects = function(w) invokeRestart('muffleWarning')),
     error = function(e) e)
   # A transform is written only where it is not the cell's default, and the
   # defaults are whatever the model built from the code has.

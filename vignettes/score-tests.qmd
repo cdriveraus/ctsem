@@ -202,12 +202,12 @@ example. This scans the possible cuts and allows for having chosen the best
 one.
 
 The refit includes `age` as a time independent predictor, with effects on
-every parameter:
+every parameter (`tipredDefault = TRUE`):
 
 ```{r cov-refit}
 model2b <- ctModel(type = "ct", silent = TRUE,
   manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
-  LAMBDA = diag(2), TIpredNames = "age")
+  LAMBDA = diag(2), TIpredNames = "age", tipredDefault = TRUE)
 fit2b <- ctFit(d2, model2b, backend = "julia", cores = 2)
 effects <- summary(fit2b)$tipreds
 effects[grepl("mm_Y1|drift_eta2_eta1|T0m_eta1", rownames(effects)), ]

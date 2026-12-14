@@ -783,8 +783,8 @@ test_that('the two representations agree with a TI predictor', {
   timodel <- ctModel(type = 'ct', n.latent = 1, n.manifest = 1,
     LAMBDA = matrix(1), DRIFT = matrix(truedrift),
     DIFFUSION = matrix(truediffusion), MANIFESTVAR = matrix(truemanifestvar),
-    CINT = matrix('cint1'), T0MEANS = matrix('t0m'), T0VAR = matrix(1),
-    MANIFESTMEANS = matrix(0), TIpredNames = 'TI1')
+    CINT = matrix('cint1||||TI1'), T0MEANS = matrix('t0m||||TI1'),
+    T0VAR = matrix(1), MANIFESTMEANS = matrix(0), TIpredNames = 'TI1')
   timodel$pars$indvarying <- timodel$pars$matrix == 'CINT'
   fits <- fit_intoverpop(datalong = tidata, model = timodel, cores = 1,
     verbose = 0, optimcontrol = .vd_tightgap)

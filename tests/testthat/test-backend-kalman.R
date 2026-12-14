@@ -718,9 +718,9 @@ test_that('the integration method is read from the fit rather than guessed', {
 
 .kalman_ti_model <- function() {
   model <- suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
-    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix("drift"),
-    DIFFUSION = matrix("diffusion"), MANIFESTVAR = matrix(.3),
-    MANIFESTMEANS = matrix("mm"), T0VAR = matrix(1), T0MEANS = matrix(0),
+    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix("drift||||TI1"),
+    DIFFUSION = matrix("diffusion||||TI1"), MANIFESTVAR = matrix(.3),
+    MANIFESTMEANS = matrix("mm||||TI1"), T0VAR = matrix(1), T0MEANS = matrix(0),
     CINT = matrix(0), TIpredNames = "TI1"))
   model$pars$indvarying <- model$pars$param %in% "mm"
   model

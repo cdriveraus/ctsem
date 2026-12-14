@@ -217,6 +217,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | `cores` in `ctFitUncertainty()`, `ctFitCheckCov()`, `ctKalmanArray()` | 1 | `getOption('mc.cores', 2)` | `cores = 1` |
 | `cores` when sampling | one per chain | `getOption('mc.cores', 2)` | `cores = 'maxneeded'` |
 | priors when sampling | none | normal(0,1) on every raw parameter | `priors = FALSE` |
+| time independent predictor effects | on every free parameter | on the parameters whose cells name them | `tipredDefault = TRUE` |
 | integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
 | measurement variance or thresholds that depend on the state | evaluated at the predicted state | averaged over the state | `nlcontrol = list(measurementnodes = 1)` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |

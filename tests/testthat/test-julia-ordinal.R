@@ -143,9 +143,10 @@ test_that("ctModel(THRESHOLDS = ) states cells over the default thresholds", {
   expect_identical(cellsof(ragged), c("0", "gap2", "gap3", "0", "gap2", "0"))
 
   # A cell's fields are read as in any matrix: an empty predictor field gives
-  # the thresholds no predictor effects.
+  # the thresholds no predictor effects, where tipredDefault = TRUE gives every
+  # other cell one.
   m <- .jord_model(nindicators = 2, ncategories = 4, TIpredNames = "z",
-    THRESHOLDS = c(0, "gap2||||", "gap3"))
+    tipredDefault = TRUE, THRESHOLDS = c(0, "gap2||||", "gap3"))
   p <- thr(m)
   expect_identical(p$z_effect[p$param %in% "gap2"], c("FALSE", "FALSE"))
   expect_identical(p$z_effect[p$param %in% "gap3"], c("TRUE", "TRUE"))

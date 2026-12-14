@@ -586,9 +586,11 @@ test_that("cells a change adds take effects of the user's predictors, not a cloc
   expect_gt(sum(added), 3L)
   for (p in cm$statedTIpreds)
     expect_true(all(m2$pars[[paste0(p, '_effect')]][added] %in% 'FALSE'))
-  # A predictor of the user's own still follows tipredDefault.
+  # A predictor of the user's own still follows tipredDefault, here TRUE so
+  # that following it differs from the clock's FALSE.
   u <- suppressMessages(ctModel(type = 'ct', silent = TRUE, manifestNames = c('Y1', 'Y2'),
-    latentNames = c('eta1', 'eta2'), LAMBDA = diag(2), n.TIpred = 1, TIpredNames = 'g'))
+    latentNames = c('eta1', 'eta2'), LAMBDA = diag(2), n.TIpred = 1, TIpredNames = 'g',
+    tipredDefault = TRUE))
   u2 <- ctModelHigherOrder(u, 1L, diffusion = FALSE)
   added <- !is.na(u2$pars$param) & grepl('deta1', u2$pars$param)
   expect_gt(sum(added), 0L)

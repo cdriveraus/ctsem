@@ -317,7 +317,8 @@ test_that("values takes summary()'s sections, so a model written for fitting gen
   # Every parameter free, as a model is written for fitting: T0MEANS and
   # MANIFESTMEANS vary, and TI1 acts on everything.
   m <- ctModel(type = "ct", manifestNames = "Y1", latentNames = "eta1",
-    LAMBDA = matrix(1), TIpredNames = "TI1", silent = TRUE)
+    LAMBDA = matrix(1), TIpredNames = "TI1", tipredDefault = TRUE,
+    silent = TRUE)
   truth <- list(popmeans = c(drift_eta1 = -0.5, diff_eta1 = 1, mvarY1 = 0.5,
     mm_Y1 = 2), popsd = c(mm_Y1 = 0.6, T0m_eta1 = 1),
     rawpopcorr = c(mm_Y1__T0m_eta1 = 0.4), tipreds = c(tip_TI1_mm_Y1 = 0.8))

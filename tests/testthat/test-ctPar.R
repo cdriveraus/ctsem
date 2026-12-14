@@ -6,10 +6,10 @@
 # in isolation.
 
 .ctPar_model <- function(spec) {
-  suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
-    MANIFESTMEANS = matrix(spec), n.TIpred = 2,
-    TIpredNames = c("age", "sex"), Tpoints = 5))
+  without_tipred_warning(suppressMessages(ctModel(type = "ct", n.latent = 1,
+    n.manifest = 1, manifestNames = "Y1", latentNames = "eta1",
+    LAMBDA = matrix(1), MANIFESTMEANS = matrix(spec), n.TIpred = 2,
+    TIpredNames = c("age", "sex"), Tpoints = 5)))
 }
 
 .ctPar_row <- function(model) {
@@ -60,9 +60,10 @@ test_that("tipreds takes names, and says so when given something else", {
 # same. So every test below compares the two forms rather than inspecting one.
 
 .ctPar_blankmodel <- function() {
-  suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
-    n.TIpred = 2, TIpredNames = c("age", "sex"), Tpoints = 5))
+  without_tipred_warning(suppressMessages(ctModel(type = "ct", n.latent = 1,
+    n.manifest = 1, manifestNames = "Y1", latentNames = "eta1",
+    LAMBDA = matrix(1), n.TIpred = 2, TIpredNames = c("age", "sex"),
+    Tpoints = 5)))
 }
 
 test_that("a named cell and a pipe cell build the same model", {
