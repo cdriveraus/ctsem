@@ -1724,7 +1724,10 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
 #' \code{\link{ctPostPredPlots}}, except that they print the panels by default.
 #'
 #' @param fit A fitted ctsem model.
-#' @param ... Passed to \code{\link{ctPostPredPlots}}.
+#' @param ... Passed to \code{\link{ctPostPredPlots}}. Arguments given without
+#'   names are read in the order of version 3's \code{ctPostPredict}:
+#'   \code{diffsize}, \code{jitter}, \code{wait}, \code{probs},
+#'   \code{datarows}, \code{nsamples}, \code{resolution}, \code{plot}.
 #' @return A named list of ggplot objects, invisibly.
 #' @aliases ctStanPostPredict
 #' @export
@@ -1734,6 +1737,19 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
 #' }
 ctPostPredict <- function(fit, ...){
   args <- list(...)
+  # Version 3's positions, so ctPostPredict(fit, 2) is still diffsize = 2 and
+  # does not reach ctPostPredPlots() as panels = 2.
+  old <- c('diffsize', 'jitter', 'wait', 'probs', 'datarows', 'nsamples',
+    'resolution', 'plot')
+  argnames <- if(is.null(names(args))) rep('', length(args)) else names(args)
+  unnamed <- which(!nzchar(argnames))
+  if(length(unnamed)){
+    free <- setdiff(old, argnames)
+    if(length(unnamed) > length(free)) stop('ctPostPredict(): too many ',
+      'arguments without names. Name them; see ?ctPostPredPlots.', call. = FALSE)
+    argnames[unnamed] <- free[seq_along(unnamed)]
+    names(args) <- argnames
+  }
   # Arguments the old ctPostPredict() took that the merged function cannot mean
   # the same thing by. Named rather than silently ignored -- an argument accepted
   # on one path and dropped on another is the trap this file has already had once.

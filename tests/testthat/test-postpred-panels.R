@@ -484,3 +484,23 @@ test_that("QuantileProbability splits a choice-RT item by the boundary reached (
   expect_identical(levels(tab$Group), c("rt > 0: FALSE", "rt > 0: TRUE"))
   expect_true(all(tab$Observed > 0))
 })
+
+test_that("ctPostPredict() reads unnamed arguments in version 3's order", {
+  # 3.11.1's ctPostPredict(fit, diffsize, jitter, wait, probs, datarows,
+  # nsamples, resolution, plot): passed on as they stood, a 2 in second place
+  # reached ctPostPredPlots() as panels = 2.
+  seen <- NULL
+  testthat::local_mocked_bindings(ctPostPredPlots = function(fit, panels = 'all',
+    diffsize = 1, jitter = 0, wait = FALSE, datarows = 'all', nsamples = NA,
+    resolution = 100, plot = FALSE) {
+    seen <<- list(panels = panels, diffsize = diffsize, jitter = jitter,
+      wait = wait, plot = plot)
+    invisible(NULL)
+  })
+  ctPostPredict(list(), 2, 0.1)
+  expect_equal(seen[c('panels', 'diffsize', 'jitter', 'plot')],
+    list(panels = 'all', diffsize = 2, jitter = 0.1, plot = TRUE))
+  # A named argument takes its own place, and the unnamed fill the rest.
+  ctPostPredict(list(), 3, diffsize = 2)
+  expect_equal(seen[c('diffsize', 'jitter')], list(diffsize = 2, jitter = 3))
+})
