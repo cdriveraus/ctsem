@@ -8,7 +8,7 @@ ctScoreTest(
   fit,
   covariates = NULL,
   tests = c("heterogeneity", "covariates", "statedependence", "volatility", "fixed",
-    "level", "instability"),
+    "level"),
   form = c("auto", "linear", "spline", "factor", "threshold"),
   df = 3,
   parameters = NULL,

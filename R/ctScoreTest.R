@@ -461,7 +461,7 @@
 #' @export
 ctScoreTest <- function(fit, covariates = NULL,
   tests = c('heterogeneity', 'covariates', 'statedependence', 'volatility', 'fixed',
-    'level', 'instability'),
+    'level'),
   form = c('auto', 'linear', 'spline', 'factor', 'threshold'), df = 3, parameters = NULL,
   order = 2L, variance = c('auto', 'robust', 'model'), nboot = 1999L, exact = 5L,
   intoverpop = c('laplace', 'quadrature'), cores = getOption('mc.cores', 2L),
@@ -481,10 +481,11 @@ ctScoreTest <- function(fit, covariates = NULL,
   # (a cluster job) ran every pass at getOption('mc.cores', 2) threads.
   .ctBackendResolveThreads(cores)
   testsgiven <- !missing(tests)
-  tests <- match.arg(tests, several.ok = TRUE)
   # Stability needs a dual pass of the filter per eight parameters (on the
-  # Laplace route one per truncated record), so it is run when asked for.
-  if (!testsgiven) tests <- setdiff(tests, 'instability')
+  # Laplace route one per truncated record), so it is run only when asked for
+  # and is not in the default.
+  tests <- match.arg(tests, c('heterogeneity', 'covariates', 'statedependence',
+    'volatility', 'fixed', 'level', 'instability'), several.ok = TRUE)
   # Asked for without covariates, the family tests the model's own predictors
   # on the parameters they do not act on (`.ctScoreOwnPredictors()`).
   if ('covariates' %in% tests && is.null(covariates)) {
