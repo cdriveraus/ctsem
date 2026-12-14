@@ -650,6 +650,11 @@ ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
       DIFFUSIONcov = inputs$DIFFUSIONcov,
       asymDIFFUSIONcov = inputs$asymDIFFUSIONcov, innovation = innovation)
   }
+  if('asymptotic' %in% networks && is.null(out$asymptotic) && !quiet)
+    message('The asymptotic network needs a stationary variance, and ',
+      if(identical(inputs$source, 'fit')) paste(drawn$unstationary, 'of',
+        drawn$ndraws, 'draws have none') else 'this system has none',
+      ', so it is not reported.')
 
   edgesof <- function(network, directed, selfloops = TRUE)
     .ctNetworkEdges(out[[network]], network, directed = directed,

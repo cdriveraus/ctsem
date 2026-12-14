@@ -112,6 +112,23 @@ test_that('the contemporaneous network is a dt-free property of DIFFUSION when t
 })
 
 
+test_that('an asymptotic network that cannot be computed is reported as absent', {
+  m <- suppressMessages(suppressWarnings(ctModel(type = 'ct', n.latent = 2,
+    n.manifest = 2, manifestNames = c('y1', 'y2'), latentNames = c('a', 'b'),
+    LAMBDA = diag(2), DRIFT = matrix(c(.2, 0, .5, -2), 2, 2, byrow = TRUE),
+    DIFFUSION = matrix(c(1, 0, .3, 1), 2, 2, byrow = TRUE))))
+  expect_message(net <- ctNetwork(m, dt = 1, standardise = FALSE,
+    networks = c('temporal', 'asymptotic')),
+    'asymptotic network needs a stationary variance, and this system has none',
+    fixed = TRUE)
+  expect_null(net$asymptotic)
+  expect_false('asymptotic' %in% net$edges$network)
+  # Not asked for, nothing said.
+  expect_silent(ctNetwork(m, dt = 1, standardise = FALSE,
+    networks = 'temporal', quiet = FALSE))
+})
+
+
 test_that('the returned object has the documented structure and edge directions', {
   m <- .netmodel()
   net <- ctNetwork(m, dt = 1, standardise = FALSE, quiet = TRUE,
