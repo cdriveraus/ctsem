@@ -565,7 +565,7 @@ test_that("an innovation sd is scaled by a state through PARS, other cells untou
 
 test_that("a model's cycles are not proposed again, nor given slow processes or a second order", {
   cm <- ctModelPeriodicComponent(.ho_ct(), 24, indices = 1:2, individual = FALSE)
-  expect_equal(ctsem:::.ctModelCyclePeriods(cm), 24)
+  expect_equal(unname(ctsem:::.ctModelCyclePeriods(cm)), 24)
   expect_equal(ctsem:::.ctModelCyclePeriods(.ho_ct()), numeric())
   ad <- list(families = data.frame(family = 'periodic', p = 1e-4),
     statistics = data.frame(family = 'periodic',

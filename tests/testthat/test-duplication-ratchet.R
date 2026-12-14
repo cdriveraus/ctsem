@@ -122,8 +122,11 @@ test_that("the number of two-implementation forks does not grow", {
   # or RESPONSE cell as its number (.ctSynNumber). 38 since ctKalmanArray
   # takes `cores` on julia (2026-12-08): its julia branch always handed the
   # call to ctBackendKalman(), and the refusal of `cores` before that return
-  # kept the walk from seeing it.
-  expect_lte(nforks, 38L)
+  # kept the walk from seeing it. 39 since ctNetworkPlot() became
+  # ctNetwork(plot = TRUE) (2026-12-14): ctNetwork hands a plotting call to
+  # .ctNetworkPlot, which computes each network through ctNetwork, so one
+  # implementation is reached from both ends.
+  expect_lte(nforks, 39L)
 })
 
 test_that("the duplication detectors are present and runnable", {
