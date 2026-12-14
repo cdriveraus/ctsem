@@ -20,9 +20,13 @@
   TDpredNames = "TD1", TIpredNames = c("TI1", "TI2", "TI3"), LAMBDA = diag(2),
   silent = TRUE)
 
+# The data's one missing TI1 value held at its imputed mean on both routes:
+# the augmented route cannot integrate it, and the routes' likelihoods are
+# compared.
 .cb_spec <- function(route) structure(suppressWarnings(suppressMessages(ctFit(
   ctsemtestdat, .cb_model(), backend = "julia", intoverpop = route, priors = FALSE,
-  fit = FALSE))), class = c("ctJuliaModel", "ctFitModel"))
+  fit = FALSE, optimcontrol = list(tipredMissing = "impute")))),
+  class = c("ctJuliaModel", "ctFitModel"))
 
 # The wall, from the correlation matrix the block's coordinates build.
 .cb_wall <- function(block, raw, bound = ctsem:::.ctCorBoundValue(), steepness = 100) {
