@@ -23,6 +23,7 @@ ctModel(
   T0MEANS = "auto",
   MANIFESTMEANS = "auto",
   MANIFESTVAR = "diag",
+  THRESHOLDS = NA,
   ASYMPTOTES = NA,
   RESPONSE = NA,
   WIENER = NA,
@@ -136,6 +137,19 @@ Under the default \code{covmattransform}, \code{'z'}, a cell below the diagonal 
 gives a covariance of zero.
 "auto" freely estimates variance parameters,
 and fixes covariances between manifests to 0. "free" frees all values, including covariances.}
+
+\item{THRESHOLDS}{Matrix with one row per manifest variable and
+\code{max(ncategories) - 1} columns, setting the thresholds of ordinal
+indicators (manifesttype 2). Rows for other indicators keep their defaults.
+Column 1 is the lowest threshold. It is fixed at 0 by default, because
+\code{MANIFESTMEANS} sets the location of the indicator, and it can be
+freed when the manifest mean is fixed. Each later column is the distance from
+the previous threshold, estimated as a positive parameter by default. A
+parameter name estimates a cell, a number fixes it, and a name repeated
+across rows estimates one threshold for those indicators. \code{NA} keeps
+the default. A vector of length \code{max(ncategories) - 1} fills every
+ordinal row, so \code{c(0, paste0('gap', 2:9))} gives indicators with ten
+categories one set of thresholds. Julia backend only.}
 
 \item{ASYMPTOTES}{Matrix with one row per binary indicator, in manifest
 order, and two columns giving the lower and upper asymptotes of its

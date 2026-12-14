@@ -62,9 +62,9 @@ per indicator is also accepted. Ordinal indicators need
 \item{...}{For \code{ctModelFormula}, the formulas, followed by any named
 arguments for \code{\link{ctModel}}. For \code{ctModelLavaan} and
 \code{ctModelMplus}, named arguments for \code{\link{ctModel}}. Useful
-ones are \code{ncategories}, \code{censormin}, \code{censormax},
-\code{TIpredNames}, \code{tipredDefault}, \code{PARS} and
-\code{driftScaled}. \code{latentNames}, \code{manifestNames} and
+ones are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
+\code{censormax}, \code{TIpredNames}, \code{tipredDefault},
+\code{PARS} and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
 \code{TDpredNames} set the order of the variables. The model matrices
 themselves are written by the syntax.}
 
