@@ -292,7 +292,8 @@ test_that("the linear predictor is the state, and the categories give the report
   k <- .pscale("binary")
   expect_equal(dimnames(k$yprobprior)[[4]], c("0", "1"))
   for (type in c("prior", "upd", "smooth")) {
-    p <- k[[paste0("yprob", type)]][1, , 1, ]
+    p <- unname(k[[paste0("yprob", type)]][1, , 1, ])
+    colnames(p) <- dimnames(k$yprobprior)[[4]]
     expect_equal(p[, "1"], .pscale_vec(k, paste0("y", type), 1), tolerance = 1e-12)
     expect_equal(p[, "0"] + p[, "1"], rep(1, nrow(p)), tolerance = 1e-12)
   }
@@ -300,7 +301,8 @@ test_that("the linear predictor is the state, and the categories give the report
   k <- .pscale("ordinal")
   expect_equal(dimnames(k$yprobprior)[[4]], as.character(0:4))
   for (type in c("prior", "upd", "smooth")) {
-    p <- k[[paste0("yprob", type)]][1, , 1, ]
+    p <- unname(k[[paste0("yprob", type)]][1, , 1, ])
+    colnames(p) <- dimnames(k$yprobprior)[[4]]
     expect_true(all(is.na(p[, "0"])))
     p <- p[, as.character(1:4)]
     expect_equal(rowSums(p), rep(1, nrow(p)), tolerance = 1e-12)
