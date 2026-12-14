@@ -4516,6 +4516,25 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
             fromwarm = false
         end
     end
+    # Where Newton from the origin does not end, the search goes on from the
+    # first of the unit's known modes from which it does (`known`: the fit's,
+    # and those a run is handed for its opening search). Taken only after the
+    # origin's solve had ended, they could not help the unit that needed them
+    # most. On a choice and response time model with contaminant trials, a
+    # person answering faster than the population's nondecision time had no
+    # solve from the origin at a finer rule's nodes, where the stage before
+    # held its mode, and that level could not start (CT-SEM
+    # scripts/ddm-eval-cost-2026-12/stage_starts.R).
+    if !best.converged && !isempty(laplace.known[U])
+        for start in laplace.known[U]
+            length(start) == d || continue
+            r = _laplace_newton_unit_mode(laplace, U, values, Ls, aws, start)
+            (r.converged && isfinite(r.value)) || continue
+            best = r
+            fromwarm = false
+            break
+        end
+    end
     # Not where every unit's inner problem is a concave quadratic: there is no
     # second maximum to find, and screening for one cost 25-50% of an
     # evaluation on random-intercept models, values unchanged

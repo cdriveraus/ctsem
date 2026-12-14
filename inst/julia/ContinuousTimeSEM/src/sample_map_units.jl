@@ -289,30 +289,12 @@ function _jmap_learn_scale(m::CTSEMJointMap, X::AbstractMatrix)
         residual=std(y .- fitted), with=F.use[top], slope=sc.g[top])
 end
 
-"""The units' scale on `m` (`_jmap_learn_scale`) from the draws of `stages`
-(each its map and chains, `nothing` where there was none) carried into `m`."""
-function _jmap_scale_stage(m::CTSEMJointMap, stages...)
-    cols = Vector{Float64}[]
-    for st in stages
-        st === nothing && continue
-        for r in st.results, t in axes(r.draws, 2)
-            x = r.draws[:, t]
-            try
-                push!(cols, st.map === m ? x : _jmap_carry(st.map, m, x))
-            catch err
-                _ctsem_must_propagate(err) && rethrow()
-            end
-        end
-    end
-    isempty(cols) && return m, nothing
-    return _jmap_learn_scale(m, reduce(hcat, cols))
-end
-
 ################################################################################
 # The members' summaries as functions of theta
 ################################################################################
 
-_jmap_vech(L::AbstractMatrix) = [L[a, c] for c in axes(L, 2) for a in c:size(L, 1)]
+"""The symmetric `nP x nP` matrix whose lower triangle, column by column, is
+`v`."""
 function _jmap_unvech(v::AbstractVector, nP::Int)
     L = zeros(nP, nP)
     k = 0
@@ -328,8 +310,8 @@ end
 _jmap_qv(q::Int) = q * (q + 1) ÷ 2
 
 """Where the leading `q x q` block's lower triangle sits in a `qmax x qmax`
-matrix's (`_jmap_vech`'s order), in the block's own order, and whether each
-entry is on the diagonal."""
+matrix's (column by column, `_jmap_unvech`'s order), in the block's own
+order, and whether each entry is on the diagonal."""
 function _jmap_vech_block(qmax::Int, q::Int)
     pos = Int[]
     diag = Bool[]
@@ -1253,32 +1235,19 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     sampler = m.sampler
     laplace = sampler.laplace
     t0 = time()
-    picks = Tuple{CTSEMJointMap,_ChainResult,Int,Int}[]
-    nchain = 0
-    for st in stages
-        st === nothing && continue
-        moved = _jmap_moved(st.results, m.npar)
-        nchain = max(nchain, length(st.results))
-        for (c, r) in enumerate(st.results)
-            moved[c] || continue
-            for t in axes(r.draws, 2)
-                push!(picks, (st.map, r, t, c))
-            end
-        end
-    end
+    picks = _jmap_picks(stages, maxdraws, m.npar)
     isempty(picks) && return m, nothing
-    nd = length(picks)
-    keep = nd > maxdraws ? unique(round.(Int, range(1, nd; length=maxdraws))) : collect(1:nd)
+    nchain = maximum(st -> st === nothing ? 0 : length(st.results), stages)
     units = [U for U in 1:sampler.nunits if sampler.udims[U] > 0 &&
              any(s -> fit.kof[s] > 0, m.members[U])]
     m0 = _jmap_with(m; fns=nothing)
     cands = (m0, _jmap_unitfns_build(m0, fit, fill(2, sampler.nunits)))
     score = zeros(2, sampler.nunits, nchain)
     drawn = zeros(Int, nchain)
-    for (i, j) in enumerate(keep)
-        mp, r, t, ch = picks[j]
+    for (i, (k, ch, t)) in enumerate(picks)
+        mp = stages[k].map
         point = try
-            _jmap_point(mp, view(r.draws, :, t))
+            _jmap_point(mp, view(stages[k].results[ch].draws, :, t))
         catch err
             _ctsem_must_propagate(err) && rethrow()
             nothing
@@ -1311,7 +1280,7 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
             return true
         end
         drawn[ch] += 1
-        _ctsem_call_hook(progress, i, length(keep))
+        _ctsem_call_hook(progress, i, length(picks))
     end
     chains = findall(>(0), drawn)
     used = sum(drawn)
@@ -1361,8 +1330,11 @@ those coordinates, the least it can save. The sampling still to come is taken
 as the run's time so far without the functions' own, which the kept draws
 outlast. The next batch is made where that share is at least its cost, the
 last batch's time as a share of the same; never where no unit takes the
-functions or the batch lowered their gain. Charles ruled out a rule by model
-size (2026-12-14); this one reads only what the solves bought and cost.
+functions or the batch lowered their gain. At a refit the functions are
+scored on newer draws without new solves; a gain lower than the last one is
+misfit those draws expose, valued in the same way, since solves at the newer
+draws are what can remove it. Charles ruled out a rule by model size
+(2026-12-14); this one reads only what the solves bought and cost.
 """
 function _jmap_fn_pays!(c::_JMapSolveCache, chose, solves::Int, secs::Float64,
     ahead::Int, elapsed::Float64)
@@ -1373,6 +1345,8 @@ function _jmap_fn_pays!(c::_JMapSolveCache, chose, solves::Int, secs::Float64,
         c.value = (chose.taken > 0 && step > 0) ?
             sqrt(step / max(chose.coordinates, 1)) : 0.0
         c.persolve = secs / solves
+    elseif gain < c.gain && chose.taken > 0
+        c.value = max(c.value, sqrt((c.gain - gain) / max(chose.coordinates, 1)))
     end
     c.gain = gain
     cost = ahead * c.persolve / max(elapsed - c.secs, 1e-3)

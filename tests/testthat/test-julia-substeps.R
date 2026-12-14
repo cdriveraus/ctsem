@@ -157,6 +157,40 @@ test_that("intoverpop = 'laplace' chooses a mesh and fits with it", {
   expect_true(is.finite(fit$estimate$loglik))
 })
 
+# A level's stage is a new run on a new objective, and a run's opening search
+# starts each unit's Newton from the origin. On a choice and response time
+# model with contaminant trials that search put one or two of 20 persons on a
+# maximum hundreds of log likelihood below the one the stage before had held,
+# and the stage was optimised around it. Each stage's search therefore also
+# starts from the modes the stage it follows ended with.
+test_that("a level's stage is handed the modes of the stage it starts from", {
+  optimise <- ctsem:::.ctJuliaOptimise
+  stages <- list()
+  local_mocked_bindings(.ctJuliaOptimise = function(model_spec, start, ..., resume = NULL) {
+    result <- optimise(model_spec, start, ..., resume = resume)
+    stages[[length(stages) + 1L]] <<- list(start = as.numeric(start), resume = resume,
+      rough = identical(list(...)$progress_label, "choosing substeps"),
+      end = as.numeric(result$minimizer)[seq_along(start)],
+      modes = ctsem:::.ctJuliaResultModes(result))
+    result
+  })
+  fit <- withr::with_seed(1, suppressWarnings(suppressMessages(ctFit(
+    .substep_laplace_data(), .substep_laplace_model(), backend = "julia",
+    intoverpop = "laplace", cores = 1, verbose = 0, optimcontrol = list(estonly = TRUE),
+    nlcontrol = list(maxtimestep = "auto", substeptol = 0.02)))))
+  rough <- which(vapply(stages, function(s) s$rough, logical(1)))
+  expect_gte(length(rough), 2L)
+  expect_false(is.null(stages[[rough[1]]]$modes))
+  # Every stage after the first, and the stage that finishes on the level
+  # kept: the modes of the earlier stage that ended where it starts.
+  for (i in c(rough[-1], max(rough) + 1L)) {
+    before <- Filter(function(s) isTRUE(all.equal(s$end, stages[[i]]$start)),
+      rev(stages[rough[rough < i]]))
+    expect_gte(length(before), 1L)
+    expect_identical(stages[[i]]$resume, before[[1]]$modes)
+  }
+})
+
 test_that("the Laplace mesh is measured with each subject at its random-effect modes", {
   fit <- .substep_laplace_fit()
   spec <- fit$model_spec
