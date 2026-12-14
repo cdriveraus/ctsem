@@ -263,11 +263,9 @@ test_that("a stationary block beside a settling driver and a clock is conditione
     n.TIpred = 1, TIpredNames = "g", tipredDefault = FALSE, silent = TRUE)))
   m$pars$indvarying <- FALSE
   m$pars$g_effect[m$pars$param %in% c("c1", "c3")] <- TRUE
-  cyc <- ctPeriodicPhases(dat, period = 24)
   for (clock in c(FALSE, TRUE)) {
     model <- if (clock) ctModelPeriodicComponent(m, 24, indices = c(1, 3)) else m
-    spec <- suppressMessages(ctFit(if (clock) cyc else dat, model, backend = "julia",
-      fit = FALSE))
+    spec <- suppressMessages(ctFit(dat, model, backend = "julia", fit = FALSE))
     nl <- if (clock) 5 else 3
     expect_equal(as.logical(spec$t0stationary$given_mean), c(FALSE, TRUE, TRUE,
       rep(FALSE, nl - 3)))
@@ -386,7 +384,7 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
   # and Sigma the clock's starting covariance; a's mean is the point on the
   # clock's path at its start, D z + k with A k = -c. Worked out here by
   # Kronecker solves, not by the engine's own.
-  dat <- ctPeriodicPhases(.stat_data(), period = 24)
+  dat <- .stat_data()
   m <- ctModelPeriodicComponent(.stat_marked(T0MEANS = c("stationary", "t0b"),
     T0VAR = matrix(c("stationary", "stationary", 0, "stationary"), 2, 2)), 24, indices = 1)
   spec <- suppressMessages(ctFit(dat, m, backend = "julia", fit = FALSE))

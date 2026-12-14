@@ -525,6 +525,7 @@ ctStanFitUpdate <- ctFitUpdate
   datalong <- data.frame(datalong)
   # A drawn value's column, which no data hold (R/ctTDrandom.R).
   datalong <- .ctTDrandomData(model, datalong)
+  datalong <- .ctPeriodicPhaseData(model, datalong)
   idname <- model$subjectIDname
   # Counted within each subject. This read `model$id`, which is no field of a
   # model, so the count ran over every row.
@@ -736,8 +737,8 @@ T0VARredundancies <- function(ctm) {
 #' @seealso \code{\link{ctOptimControl}} for the optimiser settings,
 #' \code{\link{ctFitUncertainty}} for uncertainty after a fit,
 #' \code{\link{ctIdentify}} to check which parameters the data can inform
-#' before fitting, and \code{\link{ctTracePlot}} to plot the optimisation trace
-#' of a julia fit.
+#' before fitting, and \code{plot(fit, types = 'trace')} to plot the
+#' optimisation trace of a julia fit.
 #' @param datalong long format data containing columns for subject id, time,
 #' manifest variables, any time dependent (i.e. varying within subject)
 #' predictors, and any time independent (not varying within subject)
@@ -1666,7 +1667,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     # genuinely live output, `optimcontrol$callback` is called while the fit
     # runs and can draw whatever it likes.
     if(isTRUE(fit) && !identical(plot, FALSE) && !is.null(juliafit$optim$trace)) {
-      try(print(ctTracePlot(juliafit)), silent=TRUE)
+      try(print(.ctTracePlot(juliafit)), silent=TRUE)
     }
     return(juliafit)
   }

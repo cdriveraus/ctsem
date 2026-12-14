@@ -417,11 +417,20 @@ test_that("a cycle's drift is its Jacobian exactly", {
 })
 
 test_that("the phase predictors are the clock at each subject's first row", {
-  d <- data.frame(id = rep(1:2, each = 3), time = c(8, 12, 20, 30, 34, 42))
-  out <- ctPeriodicPhases(d, period = 24)
+  d <- data.frame(id = rep(1:2, each = 3), time = c(8, 12, 20, 30, 34, 42),
+    Y1 = 0, Y2 = 0)
+  m <- ctModelPeriodicComponent(ctModel(type = 'ct', silent = TRUE,
+    manifestNames = c('Y1', 'Y2'), latentNames = c('eta1', 'eta2'),
+    LAMBDA = diag(2)), period = 24)
+  out <- ctsem:::.ctFitDataCheck(d, m)
   expect_equal(out$cycle_cos0, rep(cos(2 * pi * c(8, 30) / 24), each = 3))
   expect_equal(out$cycle_sin0, rep(sin(2 * pi * c(8, 30) / 24), each = 3))
-  expect_error(ctPeriodicPhases(d, 24, id = 'subject'), 'subject')
+  # Phases the data hold are kept.
+  d$cycle_cos0 <- 1; d$cycle_sin0 <- 0
+  expect_equal(ctsem:::.ctFitDataCheck(d, m)$cycle_cos0, rep(1, 6))
+  # A generated design gets the clock too.
+  sk <- ctsem:::.ctGenerateDesign(m, d[c('id', 'time')], quiet = TRUE)$skeleton
+  expect_equal(sk$cycle_sin0, rep(sin(2 * pi * c(8, 30) / 24), each = 3))
 })
 
 # ctModelUniqueProcess: a persistent process loading on one item alone.

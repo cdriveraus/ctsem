@@ -175,7 +175,7 @@
 # parameters and TI-predictor effects agree exactly, and the vectors are the
 # same length in the same order, so nothing is misaligned; only the spelling
 # differs. That predates this and already reaches users through
-# `ctCoverageCheck()` and `ctReport()`, which read the same two name functions.
+# `ctPower()` and `ctReport()`, which read the same two name functions.
 # Unifying it means changing a user-visible vocabulary on one backend, which is
 # a decision of its own rather than a side effect of labelling three fields.
 .ctFitNameRawUncertainty <- function(fit) {

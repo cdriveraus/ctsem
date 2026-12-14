@@ -21,8 +21,8 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - Model matrix cells accept a named form, `'mm, indvarying=TRUE, sdscale=0.5'`, as well as `'mm||TRUE|0.5'`. `ctPar()` writes either form, and `ctCov()` writes a covariance matrix as cells.
 - Covariance matrices are parameterised by a matrix logarithm, so any positive definite matrix can be reached, and a covariance parameter fixed to zero gives a covariance of zero. Use `model$covmattransform='rawcorr'` for the previous parameterisation.
 - A parameter used in cells with different default transforms, such as a DRIFT diagonal and an off-diagonal, now gives an error. Previously each cell transformed it differently.
-- New checks: `ctReport()` runs the reporting and checking functions on a fit and saves the results to a folder. `ctIdentify()` and `ctFitProfile()` check identification on the julia backend, `ctLaplaceCheck()` and `ctParticleLik()` check the approximations a julia fit makes, and `ctTracePlot()` plots a julia fit's optimisation or chains.
-- New plots of the dynamics: `ctNetwork()`, `ctNetworkPlot()`, `ctPhasePortrait()`, `ctStateDependencePlot()` and `ctVarianceDecomposition()`.
+- New checks: `ctReport()` runs the reporting and checking functions on a fit and saves the results to a folder. `ctIdentify()` and `ctFitProfile()` check identification on the julia backend, `ctLaplaceCheck()` and `ctParticleLik()` check the approximations a julia fit makes, and `plot(fit, types = 'trace')` plots a julia fit's optimisation or chains.
+- New plots of the dynamics: `ctNetwork()`, `ctPhasePortrait()`, `ctStateDependencePlot()` and `ctVarianceDecomposition()`.
 - Posterior predictive checks are combined in `ctPostPredPlots()`, with panels for the mean trajectory and the lagged covariance. `ctFitCovCheck()` is renamed `ctFitCheckCov()` and can split by group. The old name still works.
 - `ctLOO(method='psis')` cross-validates a Laplace fit without refitting.
 - `coef()`, `vcov()`, `logLik()`, `print()` and `anova()`, a likelihood ratio test table for nested fits, work for fits from either backend, and `summary()`, `plot()` and `ctPlotPosterior()` for julia fits.
@@ -41,7 +41,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - `ctDiscretePars()`'s `observational` is deprecated in favour of `impulseType`. `'unit'` replaces `observational=FALSE` and `'observed'` replaces `observational=TRUE`.
 - For a model whose dynamics depend on the state, `ctDiscretePars()` on a julia fit now uses the drift's Jacobian at the evaluation point, which is the model linearised there. `ctSummaryMatrices(fit, state=)$DRIFT` gives DRIFT's value at that point.
 - `ctFit()`'s `iter`, `chains` and `control` are deprecated in favour of entries of `sampleControl`. They still work, with a warning.
-- `ctModelCoverage_check()` is replaced by `ctCoverageCheck()`, which simulates with `ctPower()`. The old name is defunct.
+- `ctModelCoverage_check()` is defunct. `ctPower(fit)` checks interval coverage by simulation from a fit.
 - `ctCheckFit()` is defunct, replaced by `ctPostPredPlots()` and `ctFitCheckCov()`.
 - `ctFitUpdateModel()` and `ctStanUpdModel()` are defunct. Use `ctFitUpdate()`.
 - The `vb` argument of `ctFit()` (Stan's variational inference) is removed.

@@ -149,16 +149,25 @@ ctDocs <- function(){
 
 #' Tests if 2 values are close to each other
 #'
+#' This function is deprecated and will be removed in a later version. Use
+#' \code{testthat::expect_equal()} or \code{all.equal()}.
+#'
 #' @param ... values to compare. At least two, and none of them empty.
 #'   Comparing a zero-length or NULL value is an error.
 #' @param tol tolerance
 #'
 #' @return Logical or testthat output.
+#' @keywords internal
 #' @export
-#'
-#' @examples
-#' test_isclose(1,1.0000001, tol=1e-4)
 test_isclose <- function(..., tol = 1e-8) {
+  .Deprecated(msg = paste0("test_isclose() is deprecated. Use ",
+    "testthat::expect_equal() or all.equal()."))
+  .ctIsClose(..., tol = tol)
+}
+
+# test_isclose()'s comparison, for the package's own tests
+# (tests/testthat/helper-isclose.R).
+.ctIsClose <- function(..., tol = 1e-8) {
   values <- list(...)
   n <- length(values)
   # A zero-length or NULL argument used to make every comparison against it

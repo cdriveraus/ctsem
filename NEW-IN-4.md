@@ -169,12 +169,12 @@ process, a cycle, or a process specific to one indicator.
 ## Plots
 
 `ctNetwork()` computes temporal and contemporaneous networks, with a 95%
-interval for each edge, and `ctNetworkPlot()` draws them,
+interval for each edge, and draws them with `plot = TRUE`,
 `ctPhasePortrait()` a phase portrait, and `ctStateDependencePlot()` how a
 nonlinear model's parameters change with the state. `ctVarianceDecomposition()`
 splits variance into between subject, process and measurement parts and gives
 intraclass correlations, each with a 95% interval from the fit's parameter
-draws, and `ctTracePlot()` shows the path of the optimiser or sampler.
+draws, and `plot(fit, types = 'trace')` shows the path of the optimiser or sampler.
 `ctPredictVarying()` plots the expected trajectories of persons whose random
 effects are one standard deviation either side of the mean, or at other chosen
 values, and of persons with chosen values of a time independent predictor, as
@@ -204,8 +204,8 @@ values, and of persons with chosen values of a time independent predictor, as
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
-  `ctCoverageCheck()` runs it on the design of your own data, at the values
-  fitted to it.
+  Given a fit, `ctPower(fit)` runs it on the design of the fit's data, at the
+  fitted values.
 
 ## Changed defaults
 
@@ -235,7 +235,7 @@ A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `ctFitCovCheck()` | `ctFitCheckCov()` (old name still works) |
 | `ctstantestdat` | `ctsemtestdat` (old name still works) |
 | `ctGenerateFromPriors()` | `ctGenerate(fromPriors = TRUE)` |
-| `ctModelCoverage_check()` | `ctCoverageCheck()` |
+| `ctModelCoverage_check()` | `ctPower(fit)` |
 | `ctCheckFit()` | `ctPostPredPlots()` and `ctFitCheckCov()` |
 | `ctFitUpdateModel()`, `ctStanUpdModel()` | `ctFitUpdate()` |
 | `ctGenerate(n.subjects = )` | `ctGenerate(n = )` |

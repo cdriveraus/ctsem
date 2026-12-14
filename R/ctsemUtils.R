@@ -362,6 +362,9 @@ if(ylimsindex[1] %in% 'all') ylimsindex <- 1:length(denslist)
 
 #' Plots uncertainty bands with shading
 #'
+#' This function is deprecated and will be removed in a later version. Use
+#' \code{graphics::polygon()}.
+#'
 #' @param x x values
 #' @param y y values
 #' @param ylow lower limits of y
@@ -371,6 +374,7 @@ if(ylimsindex[1] %in% 'all') ylimsindex <- 1:length(denslist)
 #' @param ... arguments to pass to polygon()
 #'
 #' @return Nothing. Adds a polygon to existing plot.
+#' @keywords internal
 #' @export
 #'
 #' @examples
@@ -380,6 +384,11 @@ if(ylimsindex[1] %in% 'all') ylimsindex <- 1:length(denslist)
 #' ylow=sqrt(0:100) + runif(101),
 #' col=adjustcolor('red',alpha.f=.1))
 ctPoly <- function(x,y,ylow,yhigh,steps=20,...){
+  .Deprecated(msg = "ctPoly() is deprecated. Use graphics::polygon().")
+  .ctPoly(x, y, ylow, yhigh, steps = steps, ...)
+}
+
+.ctPoly <- function(x,y,ylow,yhigh,steps=20,...){
   for(i in 1:steps){
     tylow= y + (ylow-y)*i/steps
     tyhigh= y + (yhigh-y)*i/steps

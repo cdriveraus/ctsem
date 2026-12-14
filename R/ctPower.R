@@ -7,7 +7,9 @@
 #' hypothesis, the success rate is the power.
 #'
 #' @param model A \code{\link{ctModel}} to generate data from. It is also the
-#'   model fitted, unless an analysis in \code{fitArgs} gives another.
+#'   model fitted, unless an analysis in \code{fitArgs} gives another. Or a
+#'   fit from \code{\link{ctFit}}: its model is used, \code{values} defaults to
+#'   its estimates, and \code{designs} to the data it was fitted to.
 #' @param designs A named list of study designs. Each is either a list of
 #'   \code{\link{ctGenerate}} design arguments (\code{n}, \code{Tpoints},
 #'   \code{dtmean}, \code{logdtsd}, \code{dtmat}, \code{burnin}), such as
@@ -94,6 +96,11 @@
 #'
 #' To see how often a rule succeeds when an effect is absent, run it again
 #' with that effect's generating value at zero.
+#'
+#' Given a fit as \code{model}, the data are generated at the fit's
+#' estimates with the subjects, times, predictor values and missing
+#' observations of the data it was fitted to, so the summary shows how often
+#' each interval of a fit like it covers the generating value.
 #' @examples
 #' \dontrun{
 #' model <- ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
@@ -109,6 +116,17 @@
 #'   rule = list(effect = function(x) x$lower > 0),
 #'   reps = 100, cores = 4)
 #' summary(power)
+#'
+#' # Do the Hessian and bootstrap intervals of a fit cover as often as they
+#' # say? 100 datasets like ctsemtestdat, generated at the fit's estimates.
+#' fit <- ctFit(ctsemtestdat, ctModel(type = 'ct', manifestNames = c('Y1', 'Y2'),
+#'   latentNames = c('eta1', 'eta2'), LAMBDA = diag(2)))
+#' check <- ctPower(fit,
+#'   fitArgs = list(
+#'     hessian = list(),
+#'     bootstrap = list(optimcontrol = list(uncertainty = 'bootstrap'))),
+#'   reps = 100, cores = 4)
+#' summary(check)
 #' }
 #' @export
 ctPower <- function(model, designs, values = NULL, targets = NULL, rule = NULL,
@@ -120,7 +138,15 @@ ctPower <- function(model, designs, values = NULL, targets = NULL, rule = NULL,
   kind <- RNGkind()
   stream <- get0(".Random.seed", envir = globalenv(), inherits = FALSE)
   on.exit(.ctPowerRestoreStream(kind, stream), add = TRUE)
-  if (!inherits(model, "ctStanModel")) stop("model must be a ctModel.",
+  if (inherits(model, c("ctStanFit", "ctJuliaFit"))) {
+    fit <- model
+    model <- .ctFitBaseModel(fit)
+    if (is.null(model)) stop("This fit does not carry the model it was built ",
+      "from. Pass the model, and the values to generate at.", call. = FALSE)
+    if (is.null(values)) values <- .ctFitGenerateValues(fit)
+    if (missing(designs)) designs <- list(data = .ctFitLongData(fit))
+  }
+  if (!inherits(model, "ctStanModel")) stop("model must be a ctModel or a fit.",
     call. = FALSE)
   reps <- suppressWarnings(as.integer(reps)[1L])
   if (is.na(reps) || reps < 1L) stop("reps must be a positive whole number.",
@@ -767,5 +793,22 @@ print.ctPower <- function(x, digits = 3, ...) {
   })
   out <- do.call(rbind, rows)
   rownames(out) <- NULL
+  out
+}
+
+# A fit's estimates as generating values: each population mean, sd and
+# random effect correlation and TI predictor effect, at its median.
+.ctFitGenerateValues <- function(fit) {
+  s <- summary(fit, parmatrices = FALSE)
+  sections <- grep("^(popmeans|tipreds)$|^(popsd|rawpopcorr)(\\..+)?$",
+    names(s), value = TRUE)
+  out <- list()
+  for (name in sections) {
+    tab <- s[[name]]
+    if (!(is.data.frame(tab) || is.matrix(tab)) || !nrow(tab)) next
+    column <- intersect(c("50%", "mean"), colnames(tab))[1L]
+    if (is.na(column)) next
+    out[[name]] <- stats::setNames(as.numeric(tab[, column]), rownames(tab))
+  }
   out
 }

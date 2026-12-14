@@ -9561,8 +9561,12 @@ print.ctJuliaFit <- function(x, ...) {
 #' (\code{\link{ctDiscretePars}}), \code{'kalman'} plots expectations
 #' (\code{\link{ctPredict}}), \code{'priorcheck'} plots each population
 #' parameter's prior and posterior (\code{\link{ctPlotPosterior}}), and
-#' \code{'trace'} plots the optimiser's path to the estimate, or the chains
-#' of a sampled fit (\code{\link{ctTracePlot}}). The stan plot types
+#' \code{'trace'} plots the log posterior and the gradient norm against
+#' iteration, from the record the engine kept while fitting
+#' (\code{fit$optim$trace}), or for a sampled fit each chain's draws of every
+#' population mean and standard deviation, on the scale \code{summary()}
+#' reports them on, so chains that have not settled on one distribution can
+#' be seen. The stan plot types
 #' \code{'density'} and \code{'intervals'} are not available, and
 #' \code{'priorcheck'} shows the posterior densities instead.
 #'
@@ -9573,8 +9577,12 @@ print.ctJuliaFit <- function(x, ...) {
 #'   fit with nothing to trace.
 #' @param wait Logical. Pause between plots?
 #' @param ... Passed through to \code{\link{ctDiscretePars}} and
-#'   \code{\link{ctPredict}}. Beware clashes when \code{types='all'}.
-#' @return Nothing. Generates plots.
+#'   \code{\link{ctPredict}}. Beware clashes when \code{types='all'}. For
+#'   \code{'trace'}, \code{which} selects the panels: trace columns
+#'   (\code{'objective'}, \code{'gradient_norm'}, \code{'inner_converged'})
+#'   for an optimized fit, parameter names for a sampled one.
+#' @return Nothing, or with \code{types = 'trace'} alone, the trace plot as a
+#'   ggplot, invisibly. Generates plots.
 #' @method plot ctJuliaFit
 #' @examples
 #' \donttest{
@@ -9632,8 +9640,11 @@ plot.ctJuliaFit <- function(x, types = "all", wait = TRUE, ...) {
     if (!waitf()) return(invisible(NULL))
   }
   if ("trace" %in% types) {
-    message("Plotting how the fit reached its estimate using ctTracePlot")
-    print(ctTracePlot(x))
+    message("Plotting how the fit reached its estimate")
+    dots <- list(...)
+    g <- .ctTracePlot(x, which = dots$which)
+    print(g)
+    if (identical(types, "trace")) return(invisible(g))
   }
   invisible(NULL)
 }

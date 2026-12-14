@@ -520,7 +520,7 @@
 #'
 #' When such cells are present, \code{ctNetwork} gives a message naming the
 #' evaluation point, and records the cells in \code{attr(x, 'stateDependent')}.
-#' \code{\link{ctNetworkPlot}} puts the point in the plot's subtitle. Use
+#' A plot puts the point in its subtitle. Use
 #' \code{state} to change the point, and \code{\link{ctPhasePortrait}} or
 #' \code{\link{ctStateDependencePlot}} to see how the system varies over the
 #' state space. For a linear model there is no message.
@@ -528,10 +528,11 @@
 #' From an unfitted specification such cells are reported and left out.
 #'
 #' @param x A \code{ctStanModel} from \code{\link{ctModel}}, or a fit from
-#'   \code{\link{ctFit}} on either backend.
+#'   \code{\link{ctFit}} on either backend. For \code{plot()}, a
+#'   \code{ctNetwork}.
 #' @param dt Time interval for the temporal and contemporaneous networks, a
-#'   whole number of steps for a discrete time model. A single value. To
-#'   compare intervals, call \code{\link{ctNetworkPlot}} with a vector.
+#'   whole number of steps for a discrete time model. A single value, or with
+#'   \code{plot = TRUE} several, drawn side by side.
 #' @param standardise If TRUE (the default), temporal edges are in standard
 #'   deviation units of the processes, using \code{asymDIFFUSIONcov}, so edges
 #'   between processes on different scales are comparable. Set to FALSE, with
@@ -550,10 +551,25 @@
 #' @param networks Which networks appear in \code{$edges} and in the plot. Any
 #'   of \code{'temporal'}, \code{'contemporaneous'}, \code{'asymptotic'},
 #'   \code{'measurement'}. All four matrices are always computed.
-#' @param plot If TRUE, returns the \code{\link{ctNetworkPlot}} of the result
-#'   instead of the result.
+#' @param plot If TRUE, draws the networks instead of returning them, with a
+#'   panel for each network and each \code{dt}.
 #' @param quiet Suppress the messages about how the numbers were computed.
-#' @param ... Passed to \code{\link{ctNetworkPlot}} when \code{plot=TRUE}.
+#' @param ... Plot settings, for \code{plot = TRUE} and \code{plot()}:
+#'   \describe{
+#'     \item{\code{engine}}{\code{'ggplot'} (the default) or \code{'qgraph'},
+#'       which draws one network with \code{qgraph::qgraph()} if that package
+#'       is installed. Other arguments are then passed to \code{qgraph()}.}
+#'     \item{\code{maxwidth}}{Line width of the largest edge drawn, default 3.}
+#'     \item{\code{arrowsize}}{Arrowhead length in mm, default 2.6.}
+#'     \item{\code{nodesize}, \code{labelsize}}{Node and label size, default
+#'       10 and 3.2.}
+#'     \item{\code{poscolour}, \code{negcolour}}{Colours for positive and
+#'       negative edges. The defaults are a colour-blind safe blue and red.
+#'       For the common green and red, use \code{'darkgreen'} and
+#'       \code{'red'}.}
+#'     \item{\code{title}}{Panel title, or NULL for none. \code{'auto'}, the
+#'       default, names the source and the interval.}
+#'   }
 #'
 #' @return A list of class \code{ctNetwork}:
 #' \describe{
@@ -579,8 +595,22 @@
 #'   \code{stateDependent} (the state dependent cells, or \code{NULL}) and
 #'   \code{ndraws} (the number of draws, for a fit).
 #'
-#' @seealso \code{\link{ctNetworkPlot}} to draw it,
-#'   \code{\link{ctDiscretePars}} for the temporal network over a range of
+#' With \code{plot = TRUE}, a ggplot2 object, which can be modified further
+#' or printed; with \code{engine = 'qgraph'}, the qgraph object, invisibly,
+#' after drawing it. \code{plot()} of a \code{ctNetwork} draws it the same
+#' way.
+#'
+#' @section Plotting:
+#' The plot follows the usual style of network psychometrics: signed edges
+#' with width by magnitude, arrowheads and self-loops on the directed temporal
+#' network, and no arrowheads on the undirected contemporaneous network. For a
+#' state dependent system the evaluation point appears in the subtitle. Given
+#' more than one \code{dt}, the networks are drawn side by side at each
+#' interval, showing how the network a study finds depends on how often it
+#' measures. The matrices can also be passed to qgraph directly, as in
+#' \code{qgraph::qgraph(ctNetwork(fit)$temporal, directed = TRUE)}.
+#'
+#' @seealso \code{\link{ctDiscretePars}} for the temporal network over a range of
 #'   intervals, \code{\link{ctPhasePortrait}} and
 #'   \code{\link{ctStateDependencePlot}} for how a state dependent system
 #'   varies away from the evaluation point.
@@ -598,6 +628,15 @@
 #' round(net$contemporaneous, 4)
 #' net$edges
 #'
+#' # Three processes in a chain. The indirect path a -> b -> c is invisible
+#' # at a short interval and present at a long one.
+#' m3 <- ctModel(type='ct', n.latent=3, n.manifest=3,
+#'   manifestNames=c('y1','y2','y3'), latentNames=c('a','b','c'),
+#'   LAMBDA=diag(3),
+#'   DRIFT=matrix(c(-.4,0,0, .3,-.5,0, 0,.4,-.6), 3, 3, byrow=TRUE),
+#'   DIFFUSION=matrix(c(1,0,0, .3,1,0, 0,-.4,1), 3, 3, byrow=TRUE))
+#' ctNetwork(m3, dt=c(.2, 2), networks='temporal', plot=TRUE)
+#'
 #' @export
 ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
   impulseType = 'unit', threshold = 0,
@@ -606,13 +645,13 @@ ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
 
   impulseType <- .ctCompanionType(impulseType)
 
+  if(plot) return(.ctNetworkPlot(x, dt = dt, state = state, networks = networks,
+    threshold = threshold, standardise = standardise, impulseType = impulseType,
+    quiet = quiet, ...))
   if(length(dt) != 1 || !is.finite(dt) || dt <= 0) stop(call. = FALSE,
-    'dt must be a single positive number. ctNetworkPlot() takes a vector of them.')
+    'dt must be a single positive number, or several with plot = TRUE.')
   networks <- match.arg(networks,
     c('temporal', 'contemporaneous', 'asymptotic', 'measurement'), several.ok = TRUE)
-
-  dots <- list(...)
-  plotargs <- dots[names(dots) %in% names(formals(ctNetworkPlot))]
 
   inputs <- .ctNetworkInputs(x, state = state, quiet = quiet)
   if(!inputs$continuoustime && abs(dt - round(dt)) > 1e-8) stop(call. = FALSE,
@@ -693,16 +732,19 @@ ctNetwork <- function(x, dt = 1, state = NULL, standardise = TRUE,
 
   # Said once, after the object exists, so a caller that suppressed the
   # specification path's messages does not also lose this one -- and so that
-  # ctNetworkPlot() over a vector of dt says it once rather than per interval.
+  # a plot over a vector of dt says it once rather than per interval.
   if(!quiet){
     note <- .ctNetworkStateNote(inputs$stateDependent, inputs$stateLabel,
       inputs$jacobian)
     if(!is.null(note)) message(note)
   }
 
-  if(plot) return(do.call(ctNetworkPlot, c(list(out), plotargs)))
   out
 }
+
+#' @rdname ctNetwork
+#' @export
+plot.ctNetwork <- function(x, ...) .ctNetworkPlot(x, ...)
 
 #' @export
 print.ctNetwork <- function(x, ...){
@@ -857,65 +899,14 @@ print.ctNetwork <- function(x, ...){
     ggplot2::theme(plot.margin = ggplot2::unit(rep(6, 4), 'pt'))
 }
 
-#' Draw the temporal and contemporaneous networks of a continuous time model
-#'
-#' @description
-#' Plots the networks \code{\link{ctNetwork}} computes, in the usual style of
-#' network psychometrics: signed edges with width by magnitude, arrowheads and
-#' self-loops on the directed temporal network, and no arrowheads on the
-#' undirected contemporaneous network.
-#'
-#' Given more than one \code{dt}, the networks are drawn side by side at each
-#' interval, showing how the network a study finds depends on how often it
-#' measures.
-#'
-#' @details
-#' Drawn with ggplot2. \code{engine='qgraph'} passes the weight matrix to
-#' \code{qgraph::qgraph()} instead, if that package is installed. The matrices
-#' from \code{\link{ctNetwork}} can also be passed to qgraph directly, as in
-#' \code{qgraph::qgraph(ctNetwork(fit)$temporal, directed=TRUE)}.
-#'
-#' @param x A \code{ctStanModel}, a fit, or a \code{ctNetwork} from
-#'   \code{\link{ctNetwork}}.
-#' @param dt One or more time intervals. Ignored, with a message, when \code{x}
-#'   is already a \code{ctNetwork}.
-#' @param state Where state dependent cells are evaluated; see
-#'   \code{\link{ctNetwork}}. Ignored, with a message, when \code{x} is already
-#'   a \code{ctNetwork}. For a state dependent system the point appears in the
-#'   plot's subtitle. A linear system gets no subtitle.
-#' @param networks Which networks to draw; see \code{\link{ctNetwork}}. Each
-#'   network and each \code{dt} gets its own panel.
-#' @param threshold Edges with \code{abs(weight)} at or below this are not drawn.
-#' @param engine \code{'ggplot'} (the default) or \code{'qgraph'}.
-#' @param maxwidth Line width of the largest edge drawn.
-#' @param arrowsize Arrowhead length in mm.
-#' @param nodesize,labelsize Node and label size.
-#' @param poscolour,negcolour Colours for positive and negative edges. The
-#'   defaults are a colour-blind safe blue and red. For the common green and
-#'   red, use \code{'darkgreen'} and \code{'red'}.
-#' @param title Panel title, or NULL for none. \code{'auto'} names the source
-#'   and the interval.
-#' @param ... Passed to \code{\link{ctNetwork}}, or to \code{qgraph::qgraph()}
-#'   when \code{engine='qgraph'}.
-#'
-#' @return A ggplot2 object, which can be modified further or printed. With
-#'   \code{engine='qgraph'}, the qgraph object, invisibly, after drawing it.
-#'
-#' @examples
-#' m <- ctModel(type='ct', n.latent=3, n.manifest=3,
-#'   manifestNames=c('y1','y2','y3'), latentNames=c('a','b','c'),
-#'   LAMBDA=diag(3),
-#'   DRIFT=matrix(c(-.4,0,0, .3,-.5,0, 0,.4,-.6), 3, 3, byrow=TRUE),
-#'   DIFFUSION=matrix(c(1,0,0, .3,1,0, 0,-.4,1), 3, 3, byrow=TRUE))
-#'
-#' # The indirect path a -> b -> c is invisible at a short interval and present
-#' # at a long one -- the same model, two networks.
-#' ctNetworkPlot(m, dt=c(.2, 2), networks='temporal')
-#'
-#' @export
-ctNetworkPlot <- function(x, dt = 1, state = NULL,
+# Draws what ctNetwork() computes, for ctNetwork(plot = TRUE) and
+# plot.ctNetwork(): from a model or fit at each of several dt, or from a
+# ctNetwork already computed. `...` goes to qgraph::qgraph() under
+# engine = 'qgraph'.
+.ctNetworkPlot <- function(x, dt = 1, state = NULL,
   networks = c('temporal', 'contemporaneous'),
-  threshold = 0, engine = c('ggplot', 'qgraph'), maxwidth = 3, arrowsize = 2.6,
+  threshold = 0, standardise = TRUE, impulseType = 'unit', quiet = FALSE,
+  engine = c('ggplot', 'qgraph'), maxwidth = 3, arrowsize = 2.6,
   nodesize = 10, labelsize = 3.2, poscolour = '#2166AC', negcolour = '#B2182B',
   title = 'auto', ...){
 
@@ -938,7 +929,8 @@ ctNetworkPlot <- function(x, dt = 1, state = NULL,
       'dt must be positive.')
     nets <- lapply(seq_along(dt), function(i) ctNetwork(x, dt = dt[i],
       state = state, networks = networks, threshold = threshold,
-      quiet = i > 1, ...))
+      standardise = standardise, impulseType = impulseType,
+      quiet = quiet || i > 1))
   }
   networks <- match.arg(networks,
     c('temporal', 'contemporaneous', 'asymptotic', 'measurement'), several.ok = TRUE)

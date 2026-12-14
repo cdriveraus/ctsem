@@ -106,7 +106,7 @@ test_that("ctCheckFit, ctModelCoverage_check and ctEmpiricalBayesFit, exported i
   expect_error(ctCheckFit(ctstantestfit), 'defunct')
   expect_error(ctCheckFit(ctstantestfit), 'ctPostPredPlots')
   expect_error(ctModelCoverage_check(), 'defunct')
-  expect_error(ctModelCoverage_check(), 'ctCoverageCheck')
+  expect_error(ctModelCoverage_check(), 'ctPower(fit)', fixed = TRUE)
   expect_error(ctEmpiricalBayesFit(), 'defunct')
   expect_error(ctEmpiricalBayesFit(), 'ctSubjectPars')
 })

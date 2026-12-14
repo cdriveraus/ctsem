@@ -237,13 +237,14 @@ test_that('a fit gives the medians and quantiles of its draws\' networks', {
 
 test_that('plotting returns a ggplot, one panel per network and interval', {
   m <- .netmodel()
-  g <- suppressMessages(ctNetworkPlot(m, dt = c(.5, 2), networks = 'temporal'))
+  g <- suppressMessages(ctNetwork(m, dt = c(.5, 2), networks = 'temporal',
+    plot = TRUE))
   expect_s3_class(g, 'ggplot')
   expect_equal(nlevels(g$layers[[1]]$data$panel), 2)
 
   net <- ctNetwork(m, dt = 1, quiet = TRUE)
-  expect_s3_class(suppressMessages(ctNetworkPlot(net)), 'ggplot')
-  expect_error(suppressMessages(ctNetworkPlot(m, dt = 1, threshold = 10)),
+  expect_s3_class(suppressMessages(plot(net)), 'ggplot')
+  expect_error(suppressMessages(ctNetwork(m, dt = 1, threshold = 10, plot = TRUE)),
     'nothing to draw')
 
   # print() says what it is without erroring on either source.
@@ -291,9 +292,9 @@ test_that('a linear model says nothing about state dependence, anywhere', {
   expect_false(any(grepl('linearisation', capture.output(print(net)))))
 
   # And no subtitle: the plot object is the one it was before state= existed.
-  g <- suppressMessages(ctNetworkPlot(ctstantestfit, dt = 1))
+  g <- suppressMessages(ctNetwork(ctstantestfit, dt = 1, plot = TRUE))
   expect_false('subtitle' %in% names(g$labels))
-  g <- suppressMessages(ctNetworkPlot(m, dt = 1))
+  g <- suppressMessages(ctNetwork(m, dt = 1, plot = TRUE))
   expect_false('subtitle' %in% names(g$labels))
 })
 
@@ -324,14 +325,14 @@ test_that('a state dependent fit is reported once, named, and captioned', {
   # Once, not once per matrix and not once per interval.
   msgs <- testthat::capture_messages(ctNetwork(fit, dt = 1))
   expect_equal(sum(grepl(said, msgs, fixed = TRUE)), 1)
-  msgs <- testthat::capture_messages(ctNetworkPlot(fit, dt = c(.5, 2),
-    networks = 'temporal'))
+  msgs <- testthat::capture_messages(ctNetwork(fit, dt = c(.5, 2),
+    networks = 'temporal', plot = TRUE))
   expect_equal(sum(grepl(said, msgs, fixed = TRUE)), 1)
 
   expect_silent(ctNetwork(fit, dt = 1, quiet = TRUE))
 
   # The figure carries the caveat, because a saved plot outlives the session.
-  g <- suppressMessages(ctNetworkPlot(fit, dt = 1))
+  g <- suppressMessages(ctNetwork(fit, dt = 1, plot = TRUE))
   expect_true(grepl("edges use the cells' values at", g$labels$subtitle,
     fixed = TRUE))
   expect_true(grepl(ctsem:::.ctContextPopLabel, g$labels$subtitle, fixed = TRUE))
@@ -388,11 +389,12 @@ test_that('state= is honoured where it can be and refused where it cannot', {
   expect_error(ctSummaryMatrices(ctstantestfit, state = 'mean'), "backend='julia'")
   expect_error(ctSummaryMatrices(ctstantestfit, state = c(0, 0)), "backend='julia'")
   expect_error(ctNetwork(ctstantestfit, dt = 1, state = 'asymptotic'), "backend='julia'")
-  expect_error(ctNetworkPlot(ctstantestfit, dt = 1, state = 'mean'), "backend='julia'")
+  expect_error(ctNetwork(ctstantestfit, dt = 1, state = 'mean', plot = TRUE),
+    "backend='julia'")
 
   # state= on an already-built ctNetwork cannot be honoured by relabelling.
   net <- suppressMessages(ctNetwork(ctstantestfit, dt = 1))
-  expect_message(ctNetworkPlot(net, state = 'mean'), 'state is ignored')
+  expect_message(plot(net, state = 'mean'), 'state is ignored')
 })
 
 
@@ -405,7 +407,7 @@ test_that('a state dependent specification says which cells it left out, in the 
   # The specification path omits such a cell rather than linearising it, so
   # there is no evaluation point to name -- the caveat is about absence.
   expect_message(ctNetwork(msd, dt = 1), 'shown as absent')
-  g <- suppressMessages(ctNetworkPlot(msd, dt = 1, networks = 'temporal'))
+  g <- suppressMessages(ctNetwork(msd, dt = 1, networks = 'temporal', plot = TRUE))
   expect_true(grepl('absent from these edges', g$labels$subtitle))
   expect_null(attr(suppressMessages(ctNetwork(msd, dt = 1)), 'stateLabel'))
 })

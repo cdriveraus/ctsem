@@ -406,7 +406,7 @@ the parent frame as ctsem.compiled (unless that object already exists and is not
 
 \item{savescores}{Logical. If TRUE, output from the Kalman filter is saved in output. For datasets with many variables
 or time points, will increase file size substantially. \code{backend='stan'} only.
-For julia fits, \code{\link{ctKalman}} computes it from the fit.}
+For julia fits, \code{\link{ctPredict}} computes it from the fit.}
 
 \item{savesubjectmatrices}{Logical. If TRUE, subject specific matrices are saved --
 only relevant when either time dependent predictors or individual differences are
@@ -505,6 +505,6 @@ summary(fitgrowth)$popsd
 \code{\link{ctOptimControl}} for the optimiser settings,
 \code{\link{ctFitUncertainty}} for uncertainty after a fit,
 \code{\link{ctIdentify}} to check which parameters the data can inform
-before fitting, and \code{\link{ctTracePlot}} to plot the optimisation trace
-of a julia fit.
+before fitting, and \code{plot(fit, types = 'trace')} to plot the
+optimisation trace of a julia fit.
 }

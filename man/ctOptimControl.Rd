@@ -318,7 +318,7 @@ is a misspelled name. Settings left unset take the backend's default.
  intervals and once at the end, for example to show progress in a front
  end. An error inside it disables it, with a warning.
  \code{fit$optim$trace} holds every iteration after the fit, and
- \code{\link{ctTracePlot}} plots it. To save a checkpoint to resume from,
+ \code{plot(fit, types = 'trace')} plots it. To save a checkpoint to resume from,
  use \code{checkpoint}.}
  \item{\code{checkpoint}}{A file path. While the fit optimises, its current
  point is saved there every \code{checkpoint_every} seconds (default 60)
@@ -365,5 +365,5 @@ is a misspelled name. Settings left unset take the backend's default.
 
 \seealso{
 \code{\link{ctFit}}, \code{\link{ctFitUncertainty}},
-\code{\link{ctTracePlot}}.
+\code{\link{plot.ctJuliaFit}}.
 }

@@ -24,7 +24,8 @@ smoother changes in transparency between y and yhigh / ylow.}
 Nothing. Adds a polygon to existing plot.
 }
 \description{
-Plots uncertainty bands with shading
+This function is deprecated and will be removed in a later version. Use
+\code{graphics::polygon()}.
 }
 \examples{
 plot(0:100,sqrt(0:100),type='l')
@@ -33,3 +34,4 @@ yhigh=sqrt(0:100) - runif(101),
 ylow=sqrt(0:100) + runif(101),
 col=adjustcolor('red',alpha.f=.1))
 }
+\keyword{internal}

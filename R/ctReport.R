@@ -838,8 +838,7 @@
     # engine = 'ggplot' rather than qgraph, which is a Suggests.
     net <- suppressMessages(ctNetwork(fit, dt = ctx$timeinterval, plot = FALSE))
     .ctReportPdf(file.path(ctx$folder, f),
-      print(suppressMessages(ctNetworkPlot(net, dt = ctx$timeinterval,
-        engine = "ggplot"))))
+      print(suppressMessages(plot(net, engine = "ggplot"))))
     utils::write.csv(net$edges, file.path(ctx$folder, "06-network-edges.csv"),
       row.names = FALSE)
     c(f, "06-network-edges.csv")
@@ -1114,8 +1113,8 @@
 #'   fitting; \code{fit$identifiability} and \code{\link{ctFitProfile}} after.}
 #' \item{Did the optimiser, or the sampler, get there?}{\code{print(fit)} says
 #'   whether it converged, \code{summary(fit)} adds R-hat and effective sample
-#'   sizes for a sampled fit, and \code{\link{ctTracePlot}} draws the
-#'   optimiser's trace or each chain's draws.}
+#'   sizes for a sampled fit, and \code{plot(fit, types = 'trace')} draws
+#'   the optimiser's trace or each chain's draws.}
 #' \item{How far did the data move each parameter from its prior?}{
 #'   \code{\link{ctPlotPosterior}}.}
 #' \item{Does data generated from the fit look like the data?}{
@@ -1136,7 +1135,7 @@
 #'   effects, \code{\link{ctParticleLik}} for the filter's Gaussian
 #'   approximation of the states.}
 #' \item{Do the intervals cover as often as they claim?}{
-#'   \code{\link{ctCoverageCheck}}, by simulation.}
+#'   \code{\link{ctPower}} on the fit, by simulation.}
 #' }
 #'
 #' @examples

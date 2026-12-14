@@ -16,8 +16,7 @@ Comparing a zero-length or NULL value is an error.}
 Logical or testthat output.
 }
 \description{
-Tests if 2 values are close to each other
+This function is deprecated and will be removed in a later version. Use
+\code{testthat::expect_equal()} or \code{all.equal()}.
 }
-\examples{
-test_isclose(1,1.0000001, tol=1e-4)
-}
+\keyword{internal}

@@ -34,7 +34,7 @@ nobody acts on them until Charles calls the deprecation.
 | parsteps auto-freeing machinery, `R/stanoptimis.R:203-560` | stan-path staged freeing of parameters; untested, and its roxygen points at a `ctFitAuto` that does not exist | about 350 lines | only if julia has no equivalent staged fit; check whether `carefulfit` covers the need first | J1.3 F4 |
 | `ctFit(vb=TRUE)` branch, `R/ctFit.R:1232-1246,1280` | Stan variational Bayes. It crashes on the default `fit=TRUE` because the branch never sets `rawest`/`rawposterior`, and it is silently ignored when `optimize=TRUE` | the branch and the `vb` argument | an error for a call that already errors | J1.4 F1 |
 | `ctFitCheck()`, `ctFitMelt()`, `R/ctFitCovCheck.R` | generated-versus-observed diagnostic dashboard, about 440 lines including large commented-out former features. No longer stan-only: it reads both backends through `$standata`, `.ctFitModelObject()` and `.ctFitMeltStates()`, and only its prior predictive panel is stan-bound (via `ctGenerateFromPriors()`) | the commented-out former features; nothing backend-specific | none for the stan retirement | J1.5 F4, F13; W22 |
-| `ctChisqTest()`, `R/ctCompare.R:100-109`; `ctCoverageCheck()`, `R/ctCoverageCheck.R` | stan-only, no backend check, no functional test | two exports | removal needs a deprecation cycle | J1.5 F7, F8 |
+| `ctChisqTest()`, `R/ctCompare.R:100-109` | stan-only, no backend check, no functional test | one export | removal needs a deprecation cycle | J1.5 F7 |
 | `R/stanWplot.R`, `R/stan_unconstrainsamples.R`, and the `stan_reinitsf` call sites | Stan HMC plotting and re-initialisation helpers | the files | nothing for julia users | J1.4 |
 | `R/ctStanParMatrices.R` | stan-only `expm(DRIFT*t)`, reachable only through `ctTIpredEffects()` | the file; `ctDiscreteParsDrift()` in `R/ctDiscretePars.R:317` is the shared version | nothing | J1.2 F8 |
 | `R/ctData.R:88-149,197-206` and `R/ctFit.R:1046` | Stan's data convention: a missing TI predictor becomes 99999 for the generated model to impute, a missing TD predictor becomes 0 | the placeholder convention and the pre-fill. The julia path is handed the same pre-filled data and cannot read the sentinel, so it currently fits a covariate value of 99999 | nothing once julia handles missing values itself | J1.1 F1, V2 |
@@ -63,7 +63,7 @@ fit no julia model.
 | `tests/testthat/test-dtVct.R` (154 lines, 55 s) and `tests/testthat/test-ukfpoptest.R` (136 lines, 54 s) | ct-versus-dt agreement, and random CINT and random DRIFT against a hand-written augmented model, on stan. The ct/dt claim has a julia twin in `test-backend-discretetime.R` and random DRIFT one in `test-tdeffectvariation_covtest.R::randomEffectsDRIFT_julia`; the random-CINT half has none -- see the blocker below | the two files, once the merge design in J15 R3 exists | nothing | J15 §8, R3 |
 
 `tests/testthat/test-tdeffectvariation_covtest.R`, `test-binary-path.R`,
-`test-binary-binary-mix.R`, `test-ctChisqTest.R` and `test-ctCoverageCheck.R`
+`test-binary-binary-mix.R` and `test-ctChisqTest.R`
 were checked and are **not** stan-only: each fits
 or refuses a julia model in at least one block, so each loses only part of
 itself when stan goes.
@@ -75,7 +75,7 @@ resolved or explicitly dropped before deprecation starts.
 
 | capability | stan location | status | found by |
 |---|---|---|---|
-| plotting a sampled fit's draws | `R/ctStanPlotPost.R`, `R/plot.ctStanFit.R` | no function reads a sampled julia fit's `estimate$rawposterior`; `ctTracePlot` covers the optimiser trace only. Also undocumented: stan takes the median of draws as the point estimate and julia the mean | J1.4 F6, F9 |
+| plotting a sampled fit's draws | `R/ctStanPlotPost.R`, `R/plot.ctStanFit.R` | no function reads a sampled julia fit's `estimate$rawposterior`; `plot(fit, types = 'trace')` covers the optimiser trace only. Also undocumented: stan takes the median of draws as the point estimate and julia the mean | J1.4 F6, F9 |
 | `fullbootstrap` uncertainty | `R/ctOptimUncertainty.R` | not supported on julia, because each resample needs the model rebuilt rather than re-evaluated | survey |
 | `summary(priorcheck=)` | `R/summary.ctStanFit.R` | accepted and ignored on julia; it compares posteriors against the *Stan* model's prior block | survey |
 | `ctTIpredEffects()` | `R/ctStanTIpredeffects.R:67-71` reads `fit$ctstanmodel` | fails on julia fits. `ctPredictTIP()` and `summary()` already report TI effects there, so this may want a pointer rather than a port | J1.2 F1 |

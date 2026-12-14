@@ -12,9 +12,6 @@ ctModel(
   Tpoints = NULL,
   manifestNames = "auto",
   manifesttype = rep(0, nrow(LAMBDA)),
-  ncategories = NULL,
-  censormin = NULL,
-  censormax = NULL,
   latentNames = "auto",
   id = "id",
   time = "time",
@@ -23,10 +20,6 @@ ctModel(
   T0MEANS = "auto",
   MANIFESTMEANS = "auto",
   MANIFESTVAR = "diag",
-  THRESHOLDS = NA,
-  ASYMPTOTES = NA,
-  RESPONSE = NA,
-  WIENER = NA,
   DRIFT = "auto",
   CINT = 0,
   DIFFUSION = "auto",
@@ -39,6 +32,13 @@ ctModel(
   TIpredNames = "auto",
   tipredDefault = FALSE,
   PARS = NULL,
+  ncategories = NULL,
+  censormin = NULL,
+  censormax = NULL,
+  THRESHOLDS = NA,
+  ASYMPTOTES = NA,
+  RESPONSE = NA,
+  WIENER = NA,
   driftScaled = character(),
   TDrandom = NULL
 )
@@ -84,17 +84,6 @@ its \code{MANIFESTVAR} diagonal the trial to trial standard deviation of the
 drift, and \code{WIENER} sets the rest. Types other than 0 need the julia
 backend, except binary, which stan also fits.}
 
-\item{ncategories}{n.manifest length integer vector giving the number of
-categories of each ordinal manifest variable, ignored for other types.
-Required when any \code{manifesttype} is 2, by \code{ctGenerate} as well as
-\code{ctFit}.}
-
-\item{censormin, censormax}{n.manifest length numeric vectors giving the lower
-and upper censoring limits of each \code{manifesttype = 4} variable, ignored
-for other types. The defaults are \code{-Inf} and \code{Inf}, so a variable
-censored on one side keeps the other limit infinite. The limits are fixed,
-known values.}
-
 \item{latentNames}{n.latent length vector of latent variable names 
 (used for naming parameters, defaults to eta1, eta2, etc).}
 
@@ -137,69 +126,6 @@ Under the default \code{covmattransform}, \code{'z'}, a cell below the diagonal 
 gives a covariance of zero.
 "auto" freely estimates variance parameters,
 and fixes covariances between manifests to 0. "free" frees all values, including covariances.}
-
-\item{THRESHOLDS}{Matrix with one row per manifest variable and
-\code{max(ncategories) - 1} columns, setting the thresholds of ordinal
-indicators (manifesttype 2). Rows for other indicators keep their defaults.
-Column 1 is the lowest threshold. It is fixed at 0 by default, because
-\code{MANIFESTMEANS} sets the location of the indicator, and it can be
-freed when the manifest mean is fixed. Each later column is the distance from
-the previous threshold, estimated as a positive parameter by default. A
-parameter name estimates a cell, a number fixes it, and a name repeated
-across rows estimates one threshold for those indicators. \code{NA} keeps
-the default. A vector of length \code{max(ncategories) - 1} fills every
-ordinal row, so \code{c(0, paste0('gap', 2:9))} gives indicators with ten
-categories one set of thresholds. Julia backend only.}
-
-\item{ASYMPTOTES}{Matrix with one row per binary indicator, in manifest
-order, and two columns giving the lower and upper asymptotes of its
-response probability. The probability is then lower + (upper - lower)
-times the logistic of the linear predictor. \code{NA} means no asymptote
-on that side, and the default of all \code{NA} gives the two parameter
-logistic model. A parameter name in the lower column estimates a guessing
-probability (three parameter model), in the upper column a ceiling below
-one, and in both the four parameter model. A number between 0 and 1 fixes
-the asymptote, and a name repeated across rows estimates one asymptote for
-those items. A length 2 vector applies to every binary indicator, so
-\code{c('guess', NA)} estimates one guessing parameter for the whole test.
-Julia backend only.}
-
-\item{RESPONSE}{Matrix with one row per manifest variable and two columns,
-setting the response scale of censored indicators (manifesttype 4). Rows
-for other indicators keep their defaults. Column 1, \code{halfwidth}, is
-half the width of the interval a recorded value stands for. A value
-\code{y} means the latent response lies between the transformed
-\code{y - halfwidth} and \code{y + halfwidth}, a value at \code{censormin}
-that it lies below \code{censormin + halfwidth}, and a value at
-\code{censormax} that it lies above \code{censormax - halfwidth}. The
-default, 0, treats values as exact. For a rating scale use half the step
-between categories. A step that differs between studies can be written as
-a time independent predictor in the cell. Column 2, \code{power}, sets the
-transform from the recorded scale to the latent response,
-\eqn{G(r) = L + ((1 + r - L)^p - 1)/p}, with \eqn{L} the censormin (0 if
-there is none). The default, 1, is linear. Values below 1 make the latent
-response change less per recorded unit towards the top of the scale, and 0
-gives the log transform. A parameter name estimates the power, and a name
-shared across items or studies estimates one power from all of them.
-\code{NA} keeps the default, and a length 2 vector fills every censored
-row, so \code{c(0.5, 'power')} suits integer data with one estimated
-transform. Julia backend only.}
-
-\item{WIENER}{Matrix with one row per manifest variable and five columns
-for choice and response time indicators (manifesttype 5): the boundary
-separation, the nondecision time (seconds), the relative start point (as a
-proportion of the boundary separation, from the lower boundary), the width
-of a uniform distribution of the nondecision time over trials
-(\code{ndtrange}), and the width of a uniform distribution of the start
-point over trials (\code{biasrange}). Rows for other indicators are not
-used. The default estimates the boundary and nondecision time, and fixes
-the start at 0.5 and the ranges at 0. Cells take parameter names, values,
-random effects and time dependent predictors as other matrices do, so
-\code{'a * exp(b_speed * speed)'} lets the boundary change with a speed
-instruction. \code{NA} keeps a default. A matrix with three columns sets
-the first three, and a vector of length 3 or 5 fills every choice and
-response time row. Contaminant trials are a uniform density under a value
-of \code{TDrandom}. Julia backend only.}
 
 \item{DRIFT}{n.latent*n.latent matrix of drift coefficients: auto effects on
 the diagonal and cross effects off it. The cell in row i and column j is the
@@ -276,6 +202,80 @@ under \code{tipredDefault = TRUE}. The setting is stored on the model as
 
 \item{PARS}{for types 'ct' and 'dt' only. May be of any structure, only needed to contain extra parameters for certain non-linear models.}
 
+\item{ncategories}{n.manifest length integer vector giving the number of
+categories of each ordinal manifest variable, ignored for other types.
+Required when any \code{manifesttype} is 2, by \code{ctGenerate} as well as
+\code{ctFit}.}
+
+\item{censormin, censormax}{n.manifest length numeric vectors giving the lower
+and upper censoring limits of each \code{manifesttype = 4} variable, ignored
+for other types. The defaults are \code{-Inf} and \code{Inf}, so a variable
+censored on one side keeps the other limit infinite. The limits are fixed,
+known values.}
+
+\item{THRESHOLDS}{Matrix with one row per manifest variable and
+\code{max(ncategories) - 1} columns, setting the thresholds of ordinal
+indicators (manifesttype 2). Rows for other indicators keep their defaults.
+Column 1 is the lowest threshold. It is fixed at 0 by default, because
+\code{MANIFESTMEANS} sets the location of the indicator, and it can be
+freed when the manifest mean is fixed. Each later column is the distance from
+the previous threshold, estimated as a positive parameter by default. A
+parameter name estimates a cell, a number fixes it, and a name repeated
+across rows estimates one threshold for those indicators. \code{NA} keeps
+the default. A vector of length \code{max(ncategories) - 1} fills every
+ordinal row, so \code{c(0, paste0('gap', 2:9))} gives indicators with ten
+categories one set of thresholds. Julia backend only.}
+
+\item{ASYMPTOTES}{Matrix with one row per binary indicator, in manifest
+order, and two columns giving the lower and upper asymptotes of its
+response probability. The probability is then lower + (upper - lower)
+times the logistic of the linear predictor. \code{NA} means no asymptote
+on that side, and the default of all \code{NA} gives the two parameter
+logistic model. A parameter name in the lower column estimates a guessing
+probability (three parameter model), in the upper column a ceiling below
+one, and in both the four parameter model. A number between 0 and 1 fixes
+the asymptote, and a name repeated across rows estimates one asymptote for
+those items. A length 2 vector applies to every binary indicator, so
+\code{c('guess', NA)} estimates one guessing parameter for the whole test.
+Julia backend only.}
+
+\item{RESPONSE}{Matrix with one row per manifest variable and two columns,
+setting the response scale of censored indicators (manifesttype 4). Rows
+for other indicators keep their defaults. Column 1, \code{halfwidth}, is
+half the width of the interval a recorded value stands for. A value
+\code{y} means the latent response lies between the transformed
+\code{y - halfwidth} and \code{y + halfwidth}, a value at \code{censormin}
+that it lies below \code{censormin + halfwidth}, and a value at
+\code{censormax} that it lies above \code{censormax - halfwidth}. The
+default, 0, treats values as exact. For a rating scale use half the step
+between categories. A step that differs between studies can be written as
+a time independent predictor in the cell. Column 2, \code{power}, sets the
+transform from the recorded scale to the latent response,
+\eqn{G(r) = L + ((1 + r - L)^p - 1)/p}, with \eqn{L} the censormin (0 if
+there is none). The default, 1, is linear. Values below 1 make the latent
+response change less per recorded unit towards the top of the scale, and 0
+gives the log transform. A parameter name estimates the power, and a name
+shared across items or studies estimates one power from all of them.
+\code{NA} keeps the default, and a length 2 vector fills every censored
+row, so \code{c(0.5, 'power')} suits integer data with one estimated
+transform. Julia backend only.}
+
+\item{WIENER}{Matrix with one row per manifest variable and five columns
+for choice and response time indicators (manifesttype 5): the boundary
+separation, the nondecision time (seconds), the relative start point (as a
+proportion of the boundary separation, from the lower boundary), the width
+of a uniform distribution of the nondecision time over trials
+(\code{ndtrange}), and the width of a uniform distribution of the start
+point over trials (\code{biasrange}). Rows for other indicators are not
+used. The default estimates the boundary and nondecision time, and fixes
+the start at 0.5 and the ranges at 0. Cells take parameter names, values,
+random effects and time dependent predictors as other matrices do, so
+\code{'a * exp(b_speed * speed)'} lets the boundary change with a speed
+instruction. \code{NA} keeps a default. A matrix with three columns sets
+the first three, and a vector of length 3 or 5 fills every choice and
+response time row. Contaminant trials are a uniform density under a value
+of \code{TDrandom}. Julia backend only.}
+
 \item{driftScaled}{for type 'ct' only: which of "DIFFUSION" and "CINT" to
 parameterise by what they add over one time unit, given the process's own
 drift diagonal \code{a}. A diffusion sd \code{s} becomes
@@ -295,7 +295,7 @@ expression of that cell and the drift diagonal. Not available with
 observed, such as a lapse on a trial or an outlying measurement. Each value
 is a list with a \code{name}, and a single value can be given without the
 outer list. A value is drawn independently at every row of the data. Rows
-that a function such as \code{ctKalman()} adds between them draw nothing.
+that a function such as \code{ctPredict()} adds between them draw nothing.
 Its \code{distribution} is \code{'binary'}, the default, which is 1 with
 probability \code{proportion} and 0 otherwise, or \code{'normal'}, which is
 standard normal. \code{proportion} takes a parameter name, a value or an

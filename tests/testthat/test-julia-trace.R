@@ -133,26 +133,26 @@ test_that("the laplace route traces the inner solve as well", {
   expect_gt(nrow(fit$optim$trace), 1L)
 })
 
-test_that("ctTracePlot draws, and refuses a fit with no trace", {
+test_that("plot(fit, types = 'trace') draws, and refuses a fit with no trace", {
   skip_without_julia()
   fit <- .trace_fit()
   file <- file.path(tempdir(), "ctsem-trace-test.png")
   on.exit(unlink(file), add = TRUE)
-  result <- ctTracePlot(fit)
+  result <- suppressMessages(plot(fit, types = "trace"))
   expect_s3_class(result, "ggplot")
   grDevices::png(file, width = 600, height = 500)
   print(result)
   grDevices::dev.off()
   expect_true(file.exists(file))
   expect_gt(file.info(file)$size, 0)
-  trace <- ctTracePlot(fit, plot = FALSE)
+  trace <- ctsem:::.ctTracePlot(fit, plot = FALSE)
   expect_s3_class(trace, "data.frame")
   expect_equal(nrow(trace), nrow(fit$optim$trace))
 
   bare <- fit
   bare$optim$trace <- NULL
-  expect_error(ctTracePlot(bare), "no optimisation trace")
-  expect_error(ctTracePlot(ctstantestfit), "types = 'trace'")
+  expect_error(suppressMessages(plot(bare, types = "trace")), "no optimisation trace")
+  expect_error(ctsem:::.ctTracePlot(ctstantestfit), "types = 'trace'")
 })
 
 test_that("a sampled fit's trace is each chain's draws, and plot() offers it", {
@@ -167,15 +167,19 @@ test_that("a sampled fit's trace is each chain's draws, and plot() offers it", {
   sampled <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, "sample",
     cores = 1, control = list(sampler = "nuts", chains = 2, minESS = 50,
       rhatTarget = 1.1, processes = FALSE))))
-  draws <- ctTracePlot(sampled, plot = FALSE)
+  draws <- ctsem:::.ctTracePlot(sampled, plot = FALSE)
   expect_equal(levels(draws$chain), c("1", "2"))
   expect_equal(nrow(draws),
     nrow(sampled$estimate$rawposterior) * nlevels(draws$parameter))
   # The draws summary() reports, on its scale.
   expect_equal(mean(draws$value[draws$parameter == "drift_eta1"]),
     summary(sampled)$popmeans["drift_eta1", "mean"], tolerance = 1e-3)
-  expect_s3_class(ctTracePlot(sampled, which = "drift_eta1"), "ggplot")
-  expect_error(ctTracePlot(sampled, which = "nope"), "Not a population parameter")
+  grDevices::pdf(NULL)
+  expect_s3_class(suppressMessages(plot(sampled, types = "trace",
+    which = "drift_eta1")), "ggplot")
+  grDevices::dev.off()
+  expect_error(suppressMessages(plot(sampled, types = "trace", which = "nope")),
+    "Not a population parameter")
 
   file <- file.path(tempdir(), "ctsem-plot-julia-test.pdf")
   on.exit(unlink(file), add = TRUE)

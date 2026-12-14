@@ -52,8 +52,7 @@ subjects, 1 to N, with a message. If FALSE, they are read as that numbering.}
 A list of posterior sample arrays. The point at which the
 \code{pop_*} matrices were evaluated is recorded in the
 \code{'evaluatedAt'} attribute, without a message.
-\code{\link{ctModelIsNonlinear}} shows whether the point matters for the
-model.
+\code{\link{ctContextDependence}} says when the point matters.
 
 Where parameters vary over subjects, the list also holds, per draw,
 \code{popsd} (draws by parameters), \code{rawpopcov} and \code{rawpopcorr}

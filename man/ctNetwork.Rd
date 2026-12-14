@@ -2,6 +2,7 @@
 % Please edit documentation in R/ctGraph.R
 \name{ctNetwork}
 \alias{ctNetwork}
+\alias{plot.ctNetwork}
 \title{Temporal and contemporaneous networks of a continuous time model}
 \usage{
 ctNetwork(
@@ -16,14 +17,17 @@ ctNetwork(
   quiet = FALSE,
   ...
 )
+
+\method{plot}{ctNetwork}(x, ...)
 }
 \arguments{
 \item{x}{A \code{ctStanModel} from \code{\link{ctModel}}, or a fit from
-\code{\link{ctFit}} on either backend.}
+\code{\link{ctFit}} on either backend. For \code{plot()}, a
+\code{ctNetwork}.}
 
 \item{dt}{Time interval for the temporal and contemporaneous networks, a
-whole number of steps for a discrete time model. A single value. To
-compare intervals, call \code{\link{ctNetworkPlot}} with a vector.}
+whole number of steps for a discrete time model. A single value, or with
+\code{plot = TRUE} several, drawn side by side.}
 
 \item{state}{Where state dependent cells are evaluated, when \code{x} is a
 fit: \code{'T0MEANS'} (the default, as in \code{\link{ctSummaryMatrices}}),
@@ -48,12 +52,27 @@ from \code{$edges} and from any plot. The matrices are not thresholded.}
 of \code{'temporal'}, \code{'contemporaneous'}, \code{'asymptotic'},
 \code{'measurement'}. All four matrices are always computed.}
 
-\item{plot}{If TRUE, returns the \code{\link{ctNetworkPlot}} of the result
-instead of the result.}
+\item{plot}{If TRUE, draws the networks instead of returning them, with a
+panel for each network and each \code{dt}.}
 
 \item{quiet}{Suppress the messages about how the numbers were computed.}
 
-\item{...}{Passed to \code{\link{ctNetworkPlot}} when \code{plot=TRUE}.}
+\item{...}{Plot settings, for \code{plot = TRUE} and \code{plot()}:
+\describe{
+  \item{\code{engine}}{\code{'ggplot'} (the default) or \code{'qgraph'},
+    which draws one network with \code{qgraph::qgraph()} if that package
+    is installed. Other arguments are then passed to \code{qgraph()}.}
+  \item{\code{maxwidth}}{Line width of the largest edge drawn, default 3.}
+  \item{\code{arrowsize}}{Arrowhead length in mm, default 2.6.}
+  \item{\code{nodesize}, \code{labelsize}}{Node and label size, default
+    10 and 3.2.}
+  \item{\code{poscolour}, \code{negcolour}}{Colours for positive and
+    negative edges. The defaults are a colour-blind safe blue and red.
+    For the common green and red, use \code{'darkgreen'} and
+    \code{'red'}.}
+  \item{\code{title}}{Panel title, or NULL for none. \code{'auto'}, the
+    default, names the source and the interval.}
+}}
 }
 \value{
 A list of class \code{ctNetwork}:
@@ -79,6 +98,11 @@ With attributes \code{dt}, \code{standardise}, \code{impulseType},
   \code{stateLabel} (the evaluation point, for a fit),
   \code{stateDependent} (the state dependent cells, or \code{NULL}) and
   \code{ndraws} (the number of draws, for a fit).
+
+With \code{plot = TRUE}, a ggplot2 object, which can be modified further
+or printed; with \code{engine = 'qgraph'}, the qgraph object, invisibly,
+after drawing it. \code{plot()} of a \code{ctNetwork} draws it the same
+way.
 }
 \description{
 Computes the directed temporal network and the undirected contemporaneous
@@ -140,12 +164,24 @@ cells' values at \code{T0MEANS}, with a message saying so.
 
 When such cells are present, \code{ctNetwork} gives a message naming the
 evaluation point, and records the cells in \code{attr(x, 'stateDependent')}.
-\code{\link{ctNetworkPlot}} puts the point in the plot's subtitle. Use
+A plot puts the point in its subtitle. Use
 \code{state} to change the point, and \code{\link{ctPhasePortrait}} or
 \code{\link{ctStateDependencePlot}} to see how the system varies over the
 state space. For a linear model there is no message.
 
 From an unfitted specification such cells are reported and left out.
+}
+
+\section{Plotting}{
+
+The plot follows the usual style of network psychometrics: signed edges
+with width by magnitude, arrowheads and self-loops on the directed temporal
+network, and no arrowheads on the undirected contemporaneous network. For a
+state dependent system the evaluation point appears in the subtitle. Given
+more than one \code{dt}, the networks are drawn side by side at each
+interval, showing how the network a study finds depends on how often it
+measures. The matrices can also be passed to qgraph directly, as in
+\code{qgraph::qgraph(ctNetwork(fit)$temporal, directed = TRUE)}.
 }
 
 \examples{
@@ -161,10 +197,18 @@ round(net$temporal, 4)          # exp(-1) and exp(-2) on the diagonal
 round(net$contemporaneous, 4)
 net$edges
 
+# Three processes in a chain. The indirect path a -> b -> c is invisible
+# at a short interval and present at a long one.
+m3 <- ctModel(type='ct', n.latent=3, n.manifest=3,
+  manifestNames=c('y1','y2','y3'), latentNames=c('a','b','c'),
+  LAMBDA=diag(3),
+  DRIFT=matrix(c(-.4,0,0, .3,-.5,0, 0,.4,-.6), 3, 3, byrow=TRUE),
+  DIFFUSION=matrix(c(1,0,0, .3,1,0, 0,-.4,1), 3, 3, byrow=TRUE))
+ctNetwork(m3, dt=c(.2, 2), networks='temporal', plot=TRUE)
+
 }
 \seealso{
-\code{\link{ctNetworkPlot}} to draw it,
-  \code{\link{ctDiscretePars}} for the temporal network over a range of
+\code{\link{ctDiscretePars}} for the temporal network over a range of
   intervals, \code{\link{ctPhasePortrait}} and
   \code{\link{ctStateDependencePlot}} for how a state dependent system
   varies away from the evaluation point.

@@ -114,7 +114,7 @@ test_that("the number of two-implementation forks does not grow", {
   # the held estimates under variance = 'robust' and takes the Wald form under
   # 'model' (.ctScoreBoot); ctFitUncertainty()'s julia branch hands 'is' with
   # a quadrature or particle likelihood to .ctBackendUncertaintyLikelihood()
-  # (c50bffd3); ctTracePlot() draws a sampled fit's chains (.ctTracePlotChains).
+  # (c50bffd3); plot(fit, types = 'trace') draws a sampled fit's chains (.ctTracePlotChains).
   # 37 since the model syntaxes (fb538739, 2026-11-20), two case dispatches in
   # R/ctModelSyntax.R that answer different cases rather than one question
   # twice: .ctSynMod reads a quoted cell through .ctSynModCell, which its

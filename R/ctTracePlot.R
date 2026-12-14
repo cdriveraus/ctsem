@@ -15,49 +15,12 @@
 # natural scale summary() reports them on: the picture that says whether the
 # chains settled on one distribution, which R-hat summarises in a number.
 
-#' Plot how a fit reached its estimate
-#'
-#' For an optimized fit, draws the log posterior and the gradient norm against
-#' iteration, from the record the engine kept while fitting. For a sampled fit,
-#' draws each chain's draws of every population mean and standard deviation,
-#' on the scale \code{summary()} reports them on, so chains that have not
-#' settled on one distribution can be seen.
-#'
-#' @param fit A fit from \code{\link{ctFit}} with the Julia backend.
-#' @param which Which panels to draw: trace columns (\code{'objective'},
-#'   \code{'gradient_norm'}, \code{'inner_converged'}) for an optimized fit,
-#'   parameter names for a sampled one. Defaults to all of them.
-#' @param plot If \code{FALSE}, return the data instead of plotting it. For an
-#'   optimized fit this is the trace, and for a sampled fit one row per draw
-#'   and parameter.
-#'
-#' @return A ggplot, or with \code{plot = FALSE} a data frame.
-#'
-#' @details The Julia backend records the optimisation trace during the fit and
-#'   returns it as \code{fit$optim$trace}. For output while a fit is still
-#'   running, see \code{optimcontrol$callback} in \code{\link{ctFit}}. The
-#'   chains of a sampled stan fit are drawn by \code{plot(fit, types =
-#'   'trace')}.
-#'
-#' @examples
-#' \donttest{
-#' # Needs a working julia backend, so the example is inert where Julia is
-#' # absent -- including on CRAN, whose check machines have none.
-#' if (isTRUE(ctJuliaStatus()$available)) {
-#'   model <- ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
-#'     LAMBDA = matrix(1))
-#'   model$pars$indvarying <- FALSE
-#'   fit <- ctFit(ctsemtestdat, model, backend = 'julia', cores = 1)
-#'   print(ctTracePlot(fit))
-#'   # Julia keeps running between calls, holding what it has compiled;
-#'   # this ends it.
-#'   ctJuliaKill("session")
-#' }
-#' }
-#' @export
-ctTracePlot <- function(fit, which = NULL, plot = TRUE) {
-  if (inherits(fit, 'ctStanFit')) stop("ctTracePlot() reads the trace the ",
-    "julia engine records. For a sampled stan fit, plot(fit, types = 'trace') ",
+# Drawn by plot(fit, types = 'trace') and, after a fit, by ctFit(plot = TRUE).
+# `which` picks trace columns for an optimized fit and parameters for a
+# sampled one; `plot = FALSE` returns the data drawn.
+.ctTracePlot <- function(fit, which = NULL, plot = TRUE) {
+  if (inherits(fit, 'ctStanFit')) stop("The optimisation trace is the ",
+    "julia engine's. For a sampled stan fit, plot(fit, types = 'trace') ",
     "draws its chains.", call. = FALSE)
   if (!is.data.frame(fit) && !is.null(fit$sample))
     return(.ctTracePlotChains(fit, which, plot))

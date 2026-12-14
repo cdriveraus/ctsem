@@ -107,8 +107,9 @@
   for (nm in model$TDpredNames) rows[[nm]] <- 0
   # Time-independent predictors are drawn, one standard normal per subject,
   # so an effect has variation to act on and reads as change per standard
-  # deviation.
-  for (nm in model$TIpredNames) {
+  # deviation. A cycle's phases are the clock at each subject's first time.
+  rows <- .ctPeriodicPhaseData(model, rows)
+  for (nm in setdiff(model$TIpredNames, names(rows))) {
     rows[[nm]] <- stats::rnorm(nsubjects)[rows[[idname]]]
   }
   rows
@@ -136,6 +137,7 @@
   if (anyNA(original[[idname]]) || anyNA(original[[timename]])) {
     stop("datastruct has missing ids or times.", call. = FALSE)
   }
+  original <- .ctPeriodicPhaseData(model, original)
   # The order `.ctJuliaPrepare()` gives the data the engine reads, which is
   # the order generated values come back in: by id's own sort, then time.
   # First appearance put "b" before "a", and every subject's values back on

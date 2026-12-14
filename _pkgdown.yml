@@ -84,7 +84,6 @@ reference:
   - ctModelHigherOrder
   - ctModelSlowComponent
   - ctModelPeriodicComponent
-  - ctPeriodicPhases
   - ctModelUniqueProcess
   - ctModelLatentLevel
   - ctModelConvertOMX
@@ -127,12 +126,10 @@ reference:
   - ctDiscreteParsPlot
   - summary.ctDiscretePars
   - ctNetwork
-  - ctNetworkPlot
   - ctPhasePortrait
   - ctStateDependencePlot
   - ctContextDependence
   - ctVarianceDecomposition
-  - ctTracePlot
 - title: Predict
   contents:
   - ctPredict
@@ -165,7 +162,6 @@ reference:
   - print.ctFitProfile
   - ctLaplaceCheck
   - ctParticleLik
-  - ctCoverageCheck
 - title: Generate data
   contents:
   - ctGenerate
@@ -199,12 +195,8 @@ reference:
   - ctsem-package
   - ctDocs
   - ctCollapse
-  - ctPlotArray
-  - ctPoly
   - inv_logit
   - log1p_exp
-  - sdpcor2cov
-  - test_isclose
 - title: Stan internals
   desc: Lower level functions of the Stan backend.
   contents:
@@ -212,8 +204,12 @@ reference:
   - stan_reinitsf
   - stan_unconstrainsamples
   - standatact_specificsubjects
-  - stanWplot
 - title: Deprecated
   contents:
   - ctFitAddSamples
   - ctGenerateFromPriors
+  - ctPlotArray
+  - ctPoly
+  - sdpcor2cov
+  - stanWplot
+  - test_isclose

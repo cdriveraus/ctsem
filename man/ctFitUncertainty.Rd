@@ -8,7 +8,7 @@
 ctFitUncertainty(
   fit,
   method = c("hessian", "checked", "is", "sample", "sandwich", "opg", "bootstrap",
-    "fullbootstrap", "stored"),
+    "fullbootstrap", "redraw"),
   intoverpop = NULL,
   filter = c("kalman", "particle"),
   checks = TRUE,
@@ -22,7 +22,7 @@ ctFitUncertainty(
 ctOptimUncertainty(
   fit,
   uncertainty = c("hessian", "checked", "is", "bootstrap", "fullbootstrap", "sandwich",
-    "opg", "stored"),
+    "opg", "redraw"),
   draws = c("auto", "normal", "empirical", "imis"),
   finishsamples = NULL,
   cores = getOption("mc.cores", 2L),
@@ -38,7 +38,7 @@ ctOptimUncertainty(
 \item{method}{How the posterior is described: \code{'hessian'} (the
 default), \code{'checked'}, \code{'is'}, \code{'sample'},
 \code{'sandwich'}, \code{'opg'}, \code{'bootstrap'},
-\code{'fullbootstrap'} or \code{'stored'}. See the Methods and Sampling
+\code{'fullbootstrap'} or \code{'redraw'}. See the Methods and Sampling
 sections.}
 
 \item{intoverpop}{How the random effects are integrated, with the values
@@ -213,7 +213,7 @@ same place. A fit with an approximate uncertainty carries
 Methods other than \code{'sample'} refuse a fit that has been sampled.
 \code{'sample'} can be run again on a sampled fit to draw more.
 
-To change only the number of draws, use \code{method = 'stored'}, which
+To change only the number of draws, use \code{method = 'redraw'}, which
 redraws from the covariance the fit already carries.
 }
 \section{Functions}{
@@ -322,7 +322,7 @@ recorded in \code{fit$laplace$correction}, or for a particle filter in
 approximation is too far from the target to correct by reweighting, and
 \code{method = 'sample'} with \code{intoverpop = 'none'} should be used
 instead.}
-\item{\code{'stored'}}{Computes nothing new. Redraws \code{finishsamples}
+\item{\code{'redraw'}}{Computes nothing new. Redraws \code{finishsamples}
 normal draws from the covariance already on the fit, leaves the
 covariance, the Hessian and the recorded \code{method} unchanged, and sets
 \code{$uncertainty$settings$redrawn = TRUE}. Gives a warning if the
@@ -400,11 +400,9 @@ A marginal posterior is sampled by tempered sequential Monte Carlo
 (\code{'smc'}) where the interval check found that the posterior departs
 from the Hessian's normal approximation, and otherwise by NUTS
 (\code{'nuts'}), whose metric is set from the checked widths. If the fit
-has no interval check, one is made first. Setting \code{warmup},
-\code{stepsize}, \code{adapt_metric}, \code{adapt_effects} or
-\code{settleTol} selects NUTS, and \code{sampler = 'smc'} together with
-\code{warmup} or \code{stepsize} is an error. \code{chains} does not
-select a sampler, and SMC does not use it (with a warning). Tempered SMC
+has no interval check, one is made first. The other settings do not
+select the sampler. A setting that the sampler does not use, such as
+\code{chains} or \code{warmup} with SMC, gives a warning. Tempered SMC
 moves \code{particles} (200) draws from the normal approximation to the
 posterior in stages, then runs as many further chains as the effective
 sample size target needs. It is for posteriors that NUTS, started from the
@@ -415,8 +413,8 @@ the subjects for most steps and correct with the full density, so the
 draws are exact. \code{coreset = FALSE} evaluates every subject throughout.
 
 \code{adapt_metric}, \code{adapt_effects} and \code{settleTol} apply to
-NUTS's warmup. All three are refused with \code{'saem'} and \code{'smc'},
-and the last two with \code{'map'}. \code{control$placement} sets where
+NUTS's warmup, and the map sampler uses \code{adapt_metric} too.
+\code{control$placement} sets where
 the chains start. \code{'fit'} starts them around the fit's estimate, and
 is the default. If the random-effects check finds that the Laplace
 approximation moves an estimate by a standard error or more, the joint
@@ -515,7 +513,7 @@ not on julia. The raw parameter covariance and draws are complete on both.
 
 \examples{
 # Redraw from the covariance already on the fit, evaluating no model:
-fit <- ctFitUncertainty(ctstantestfit, method = 'stored',
+fit <- ctFitUncertainty(ctstantestfit, method = 'redraw',
   finishsamples = 200)
 fit$stanfit$uncertainty$settings$redrawn
 
@@ -544,7 +542,7 @@ if (isTRUE(ctJuliaStatus()$available)) {
 }
 \seealso{
 \code{\link{ctFitAddSamples}}, the deprecated stan only
-predecessor of \code{method = 'stored'}. \code{\link{ctFit}} with
+predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
 \code{optimize = FALSE} samples when fitting. \code{\link{ctLaplaceCheck}}
 and \code{\link{ctParticleLik}} measure the approximations a julia fit
 makes, which \code{intoverpop = 'quadrature'} and

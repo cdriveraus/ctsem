@@ -24,8 +24,8 @@ model they evaluate it at one of two points, depending on the function:
     observed row.
 }
 
-\code{\link{ctKalman}} and \code{\link{ctPredict}} evaluate every cell at
-every step of the filter, so they report no single point.
+\code{\link{ctPredict}} evaluates every cell at every step of the filter,
+so it reports no single point.
 
 References to an \emph{individually varying} parameter are not affected,
 since the subject's estimate of such a parameter uses all of that
@@ -35,7 +35,6 @@ point.
 
 Functions affected by this attach the cells as
 \code{attr(x, 'contextDependent')}, and give a message naming the point.
-\code{\link{ctModelIsNonlinear}} reports whether a model has such cells.
 With \code{backend='julia'} the evaluation point can be chosen with the
 \code{state} argument of \code{\link{ctSummaryMatrices}},
 \code{\link{ctDiscretePars}}, \code{\link{ctExtract}} and
@@ -57,7 +56,6 @@ model <- ctModel(LAMBDA = diag(2),
   CINT = matrix(c('cint1', 'cint2'), 2, 1), MANIFESTMEANS = 0)
 model$pars$indvarying <- FALSE
 fit <- ctFit(ctsemtestdat, model)
-print(ctModelIsNonlinear(fit))
 
 # The population matrices at the default point, which the message names
 # as the T0MEANS state, with time dependent predictors at zero. The
@@ -77,6 +75,6 @@ print(ctSummaryMatrices(fit, state = c(8, 14))$estimate$DRIFT)
 
 }
 \seealso{
-\code{\link{ctModelIsNonlinear}}, \code{\link{ctSummaryMatrices}},
+\code{\link{ctSummaryMatrices}},
   \code{\link{ctPhasePortrait}}, \code{\link{ctStateDependencePlot}}
 }

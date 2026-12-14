@@ -47,12 +47,17 @@ and vector of corresponding x values \code{$x}.}
 \item{polygonalpha}{Numeric, multiplier for alpha (transparency) of the 
 uncertainty polygon.}
 
-\item{polygoncontrol}{list of arguments to pass to \code{\link{ctPoly}}}
+\item{polygoncontrol}{list of arguments to pass to \code{\link{ctPoly}}:
+\code{steps}, and arguments of \code{graphics::polygon()}.}
 }
 \value{
 Nothing. Generates plots.
 }
 \description{
+This function is deprecated and will be removed in a later version.
+\code{ctTIpredEffects(plot = TRUE)} draws the same plot with ggplot2.
+}
+\details{
 1st margin of $Y sets line values, 2nd sets variables, 3rd quantiles.
 }
 \examples{
@@ -70,3 +75,4 @@ dimnames(input$y)
 ctPlotArray(input = input)
 }
 }
+\keyword{internal}

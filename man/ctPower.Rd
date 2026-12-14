@@ -25,7 +25,9 @@ ctPower(
 }
 \arguments{
 \item{model}{A \code{\link{ctModel}} to generate data from. It is also the
-model fitted, unless an analysis in \code{fitArgs} gives another.}
+model fitted, unless an analysis in \code{fitArgs} gives another. Or a
+fit from \code{\link{ctFit}}: its model is used, \code{values} defaults to
+its estimates, and \code{designs} to the data it was fitted to.}
 
 \item{designs}{A named list of study designs. Each is either a list of
 \code{\link{ctGenerate}} design arguments (\code{n}, \code{Tpoints},
@@ -138,6 +140,11 @@ between runs.
 
 To see how often a rule succeeds when an effect is absent, run it again
 with that effect's generating value at zero.
+
+Given a fit as \code{model}, the data are generated at the fit's
+estimates with the subjects, times, predictor values and missing
+observations of the data it was fitted to, so the summary shows how often
+each interval of a fit like it covers the generating value.
 }
 \examples{
 \dontrun{
@@ -154,5 +161,16 @@ power <- ctPower(model,
   rule = list(effect = function(x) x$lower > 0),
   reps = 100, cores = 4)
 summary(power)
+
+# Do the Hessian and bootstrap intervals of a fit cover as often as they
+# say? 100 datasets like ctsemtestdat, generated at the fit's estimates.
+fit <- ctFit(ctsemtestdat, ctModel(type = 'ct', manifestNames = c('Y1', 'Y2'),
+  latentNames = c('eta1', 'eta2'), LAMBDA = diag(2)))
+check <- ctPower(fit,
+  fitArgs = list(
+    hessian = list(),
+    bootstrap = list(optimcontrol = list(uncertainty = 'bootstrap'))),
+  reps = 100, cores = 4)
+summary(check)
 }
 }

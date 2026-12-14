@@ -32,9 +32,8 @@ simpleStateCheck <- function(x){   #checks if system matrix elements that refere
 #'     or \code{\link{ctFitCheckCov}} for the lagged covariance check alone.
 #'   \item \code{ctFitUpdateModel} and \code{ctStanUpdModel}: use
 #'     \code{\link{ctFitUpdate}}, which takes new data and new arguments.
-#'   \item \code{ctModelCoverage_check}: use \code{\link{ctCoverageCheck}},
-#'     with arguments \code{initialData}, \code{fittingModel}, \code{niter},
-#'     \code{fitArgs}, \code{targets}, \code{seed} and \code{cores}.
+#'   \item \code{ctModelCoverage_check}: fit the model with
+#'     \code{\link{ctFit}}, then use \code{\link{ctPower}} on the fit.
 #'   \item \code{ctEmpiricalBayesFit}: fit random effects with
 #'     \code{\link{ctFit}}, and get each subject's estimates with
 #'     \code{\link{ctSubjectPars}}.
@@ -63,9 +62,10 @@ ctCheckFit <- function(...) .Defunct('ctPostPredPlots', msg = paste0(
 
 #' @rdname ctsem-defunct
 #' @export
-ctModelCoverage_check <- function(...) .Defunct('ctCoverageCheck', msg = paste0(
-  "'ctModelCoverage_check' is defunct. Use ctCoverageCheck(), whose arguments ",
-  "are initialData, fittingModel, niter, fitArgs, targets, seed and cores."))
+ctModelCoverage_check <- function(...) .Defunct('ctPower', msg = paste0(
+  "'ctModelCoverage_check' is defunct. Fit the model with ctFit(), then use ",
+  "ctPower(fit), which generates data at the fit's estimates with the design ",
+  "of its data and reports how often each interval covers."))
 
 #' @rdname ctsem-defunct
 #' @export

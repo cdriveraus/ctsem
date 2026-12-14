@@ -19,14 +19,14 @@ fit object with extra samples
 }
 \description{
 Appends normal draws from the fit's covariance to its raw posterior.
-Deprecated, use \code{\link{ctOptimUncertainty}} with
-\code{uncertainty = 'stored'}, which works on both backends.
+Deprecated, use \code{\link{ctFitUncertainty}} with
+\code{method = 'redraw'}, which works on both backends.
 }
 \details{
 The draws come from the fitted covariance, not from a sampler. To
   sample the posterior of a fit, use \code{ctFitUncertainty(fit, 'sample')}.
 
-  \code{ctOptimUncertainty(fit, uncertainty = 'stored', finishsamples = n)}
+  \code{ctFitUncertainty(fit, 'redraw', finishsamples = n)}
   draws from the same covariance, records the number of draws in
   \code{$uncertainty$settings}, and replaces the existing draws instead of
   appending to them, so that draws from different methods are not mixed.
@@ -36,7 +36,7 @@ The draws come from the fitted covariance, not from a sampler. To
 }
 \examples{
 \dontrun{
-newfit <- ctOptimUncertainty(ctstantestfit, uncertainty = 'stored',
+newfit <- ctFitUncertainty(ctstantestfit, 'redraw',
   finishsamples = 30, cores = 1)
 }
 }

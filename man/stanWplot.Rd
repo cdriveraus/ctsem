@@ -19,7 +19,7 @@ stanWplot(object, iter = 2000, chains = 4, ...)
 The stanfit object \code{rstan::sampling} returns.
 }
 \description{
-Runs stan, and plots sampling information while sampling.
+This function is deprecated and will be removed in a later version.
 }
 \details{
 On windows, requires Rtools installed and able to be found by pkgbuild::rtools_path()
@@ -40,3 +40,4 @@ model {
 #sm <- stan_model(model_code = scode)
 #fit1 <- stanWplot(object = sm,iter = 100000,chains=2,cores=1)
 }
+\keyword{internal}

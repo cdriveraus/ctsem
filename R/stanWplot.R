@@ -1,10 +1,13 @@
 #' Runs stan, and plots sampling information while sampling.
 #'
+#' This function is deprecated and will be removed in a later version.
+#'
 #' @param object stan model object
 #' @param iter Number of iterations
 #' @param chains Number of chains
 #' @param ... All the other regular arguments to stan()
 #' @return The stanfit object \code{rstan::sampling} returns.
+#' @keywords internal
 #' @export
 #' @details On windows, requires Rtools installed and able to be found by pkgbuild::rtools_path()
 #' @examples
@@ -24,6 +27,7 @@
 #' #fit1 <- stanWplot(object = sm,iter = 100000,chains=2,cores=1)
 
 stanWplot <- function(object,iter=2000,chains=4,...){
+  .Deprecated(msg = "stanWplot() is deprecated.")
   
     tmpdir=tempdir()
     tmpdir=gsub('\\','/',tmpdir,fixed=TRUE)

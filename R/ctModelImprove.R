@@ -1641,8 +1641,7 @@ print.ctModelProposals <- function(x, digits = 3, ...) {
           function(model, data, covs, args = list()) list(
             model = ctModelPeriodicComponent(model, period, intersect(drives,
               seq_len(model$n.latent)), name = name),
-            data = ctPeriodicPhases(data, period, name, id = model$subjectIDname,
-              time = model$timeName)) }))
+            data = data) }))
     }
   }
   # An item whose errors stay correlated with its own over time, given a

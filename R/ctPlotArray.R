@@ -37,6 +37,9 @@ ctPlotArrayGG <- function(input,
 
 #' Plots three dimensional y values for quantile plots
 #' 
+#' This function is deprecated and will be removed in a later version.
+#' \code{ctTIpredEffects(plot = TRUE)} draws the same plot with ggplot2.
+#'
 #' 1st margin of $Y sets line values, 2nd sets variables, 3rd quantiles.
 #'
 #' @param input list containing 3 dimensional array to use for Y values, \code{$y}
@@ -53,9 +56,11 @@ ctPlotArrayGG <- function(input,
 #' @param polygon Logical. Draw the uncertainty polygon?
 #' @param polygonalpha Numeric, multiplier for alpha (transparency) of the 
 #' uncertainty polygon.
-#' @param polygoncontrol list of arguments to pass to \code{\link{ctPoly}}
+#' @param polygoncontrol list of arguments to pass to \code{\link{ctPoly}}:
+#'   \code{steps}, and arguments of \code{graphics::polygon()}.
 #'
 #' @return Nothing. Generates plots.
+#' @keywords internal
 #' @export
 #'
 #' @examples
@@ -78,6 +83,8 @@ ctPlotArray <- function(input,
   plotcontrol=list(ylab='Array values',xaxs='i'),
   legend=TRUE,legendcontrol=list(),
   polygon=TRUE, polygonalpha=.1,polygoncontrol=list(steps=25)){
+  .Deprecated(msg = paste0("ctPlotArray() is deprecated. ",
+    "ctTIpredEffects(plot = TRUE) draws the same plot with ggplot2."))
   if(!'list' %in% class(input)) stop('Input must be a list containing y and x subobjects!')
   
   x <- input$x
@@ -153,7 +160,7 @@ ctPlotArray <- function(input,
       ctpolyargs$yhigh = input$y[,pari,3][!is.na(plotargs$x) & !is.na(input$y[,pari,2])] #predict(loess(input$y[,pari,3]~ctpolyargs$x))
       ctpolyargs$ylow = input$y[,pari,1][!is.na(plotargs$x) & !is.na(input$y[,pari,2])]#predict(loess(input$y[,pari,1]~ctpolyargs$x))
       
-      do.call(ctPoly,ctpolyargs) 
+      do.call(.ctPoly,ctpolyargs) 
     }
   }
   
