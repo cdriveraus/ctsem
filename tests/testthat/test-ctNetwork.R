@@ -123,13 +123,15 @@ test_that('the returned object has the documented structure and edge directions'
     'nodes') %in% names(net)))
   expect_equal(dim(net$temporal), c(2, 2))
   expect_equal(dim(net$measurement), c(2, 2))
+  # A specification has no draws, so no interval.
+  expect_true(all(is.na(net$edges$lower) & is.na(net$edges$upper)))
   expect_equal(dimnames(net$measurement), list(c('y1', 'y2'), c('a', 'b')))
   expect_equal(net$nodes$name, c('a', 'b', 'y1', 'y2'))
   expect_equal(net$nodes$type, c('latent', 'latent', 'manifest', 'manifest'))
   expect_equal(attr(net, 'dt'), 1)
 
   expect_named(net$edges,
-    c('network', 'from', 'to', 'weight', 'directed', 'self'))
+    c('network', 'from', 'to', 'weight', 'lower', 'upper', 'directed', 'self'))
   # mat[i,j] is the effect of column j on row i, so the only cross-lagged edge,
   # temporal[2,1], must run from a to b and not the other way.
   cross <- net$edges[net$edges$network == 'temporal' & !net$edges$self, ]
@@ -172,7 +174,7 @@ test_that('a discrete time model uses powers of DRIFT and whole steps', {
 })
 
 
-test_that('a fit gives the networks its own reported matrices imply', {
+test_that('a fit gives the medians and quantiles of its draws\' networks', {
   utils::data('ctstantestfit', package = 'ctsem', envir = environment())
   net <- suppressMessages(ctNetwork(ctstantestfit, dt = 1.4,
     standardise = FALSE, networks = c('temporal', 'contemporaneous', 'measurement')))
@@ -183,13 +185,32 @@ test_that('a fit gives the networks its own reported matrices imply', {
   nl <- nrow(net$temporal)
   expect_equal(net$DRIFT, as.matrix(mats$DRIFT)[1:nl, 1:nl],
     ignore_attr = TRUE)
-  # The temporal network is expm of the fit's own DRIFT, computed here without
-  # any of ctNetwork's machinery.
-  expect_equal(unname(net$temporal),
-    unname(as.matrix(expm::expm(net$DRIFT * 1.4))), tolerance = 1e-8)
-  expect_equal(unname(net$contemporaneous),
-    unname(ctsem:::.ctNetworkPcor(ctsem:::.ctNetworkInnovation(net$DRIFT,
-      net$DIFFUSIONcov, 1.4, TRUE))))
+  # Each network is the median over draws of that draw's network, computed
+  # here from the draws without any of ctNetwork's machinery. The network of
+  # the median DRIFT is no draw's network.
+  e <- ctExtract(ctstantestfit)
+  expect_equal(attr(net, 'ndraws'), dim(e$pop_DRIFT)[1])
+  drift <- e$pop_DRIFT[, 1:nl, 1:nl, drop = FALSE]
+  diffusion <- e$pop_DIFFUSIONcov[, 1:nl, 1:nl, drop = FALSE]
+  temporal <- apply(drift, 1, function(d) as.matrix(expm::expm(d * 1.4)))
+  contemporaneous <- vapply(seq_len(dim(drift)[1]), function(i)
+    c(ctsem:::.ctNetworkPcor(ctsem:::.ctNetworkInnovation(drift[i, , ],
+      diffusion[i, , ], 1.4, TRUE))), numeric(nl * nl))
+  expect_equal(unname(c(net$temporal)), apply(temporal, 1, stats::median),
+    tolerance = 1e-8)
+  expect_equal(unname(c(net$contemporaneous)),
+    apply(contemporaneous, 1, stats::median), tolerance = 1e-8)
+  expect_false(isTRUE(all.equal(unname(net$temporal),
+    unname(as.matrix(expm::expm(net$DRIFT * 1.4))), tolerance = 1e-6)))
+  # The edges carry the 2.5% and 97.5% quantiles of the same draws.
+  edge <- net$edges[net$edges$network == 'temporal', ]
+  cell <- match(paste(edge$to, edge$from),
+    paste(rownames(net$temporal)[row(net$temporal)],
+      colnames(net$temporal)[col(net$temporal)]))
+  bounds <- apply(temporal, 1, stats::quantile, probs = c(.025, .975))
+  expect_equal(edge$lower, unname(bounds[1, cell]), tolerance = 1e-8)
+  expect_equal(edge$upper, unname(bounds[2, cell]), tolerance = 1e-8)
+  expect_true(all(edge$lower <= edge$weight & edge$weight <= edge$upper))
   expect_equal(rownames(net$temporal), ctstantestfit$ctstanmodel$latentNames[1:nl])
   expect_true(nrow(net$edges) > 0)
   expect_setequal(unique(net$edges$network),

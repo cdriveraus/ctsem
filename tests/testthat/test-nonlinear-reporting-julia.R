@@ -326,8 +326,11 @@ test_that("a fitted network's edges are the linearisation it says they are", {
   expect_equal(unname(jac), unname(draws), tolerance = 0.05)
   expect_equal(unname(net$DRIFT), unname(jac))
   expect_gt(abs(net$DRIFT[1, 2]), 1e-3)
-  expect_equal(unname(net$temporal), unname(as.matrix(Matrix::expm(jac))),
-    tolerance = 1e-8)
+  # The temporal network is the median of each draw's transition.
+  pop <- ctsem:::.ctBackendPopArrays(fit, state = state)$pop_JAx
+  transitions <- apply(pop, 1, function(d) as.matrix(Matrix::expm(d)))
+  expect_equal(unname(c(net$temporal)), apply(transitions, 1, stats::median),
+    tolerance = 0.05)
   # Where no cell reads the state the Jacobians are DRIFT and LAMBDA.
   linear <- linearFit()
   lnet <- ctNetwork(linear, dt = 1, standardise = FALSE, quiet = TRUE)

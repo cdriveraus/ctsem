@@ -351,15 +351,6 @@ test_that('observational= is accepted, deprecated, and refused alongside impulse
   expect_equal(attributes(out)$impulseType, 'observed')
   expect_error(ctDiscretePars(ctstantestfit, times = 1, observational = TRUE,
     impulseType = 'shock'), 'only one of')
-
-  # ctNetwork shares the argument and therefore shares the deprecation.
-  m <- ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
-    manifestNames = c('y1', 'y2'), latentNames = c('a', 'b'), LAMBDA = diag(2),
-    DRIFT = matrix(c(-1, 0, .5, -2), 2, 2, byrow = TRUE),
-    DIFFUSION = matrix(c(1, 0, .3, 1), 2, 2, byrow = TRUE))
-  expect_warning(net <- ctNetwork(m, dt = 1, quiet = TRUE, observational = TRUE),
-    "impulseType='observed'")
-  expect_equal(attributes(net)$impulseType, 'observed')
 })
 
 test_that('ctDiscreteParsDrift applies the companion matrix it was asked for', {

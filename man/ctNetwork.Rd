@@ -14,8 +14,7 @@ ctNetwork(
   networks = c("temporal", "contemporaneous"),
   plot = FALSE,
   quiet = FALSE,
-  ...,
-  observational
+  ...
 )
 }
 \arguments{
@@ -54,10 +53,7 @@ instead of the result.}
 
 \item{quiet}{Suppress the messages about how the numbers were computed.}
 
-\item{...}{Passed to \code{\link{ctSummaryMatrices}} when \code{x} is a fit,
-and to \code{\link{ctNetworkPlot}} when \code{plot=TRUE}.}
-
-\item{observational}{Deprecated. Use \code{impulseType}.}
+\item{...}{Passed to \code{\link{ctNetworkPlot}} when \code{plot=TRUE}.}
 }
 \value{
 A list of class \code{ctNetwork}:
@@ -66,19 +62,23 @@ A list of class \code{ctNetwork}:
     \code{measurement}}{Weight matrices with the model's names, in the form
     \code{qgraph::qgraph()} takes. \code{asymptotic} may be \code{NULL}.}
   \item{\code{edges}}{Data frame with columns \code{network}, \code{from},
-    \code{to}, \code{weight}, \code{directed} and \code{self}, thresholded
-    and restricted to \code{networks}.}
+    \code{to}, \code{weight}, \code{lower}, \code{upper}, \code{directed}
+    and \code{self}, thresholded and restricted to \code{networks}.
+    \code{lower} and \code{upper} are the 2.5\% and 97.5\% quantiles over
+    a fit's draws, and \code{NA} for a specification.}
   \item{\code{nodes}}{Data frame of \code{name} and \code{type}
     (\code{'latent'} or \code{'manifest'}).}
   \item{\code{DRIFT}, \code{DIFFUSIONcov}, \code{asymDIFFUSIONcov},
-    \code{innovation}}{The matrices the networks were computed from. On a
-    julia fit \code{DRIFT} is the drift's Jacobian at the evaluation point,
-    which equals DRIFT when no cell depends on the state.}
+    \code{innovation}}{The matrices the networks were computed from, for a
+    fit their medians over draws. On a julia fit \code{DRIFT} is the drift's
+    Jacobian at the evaluation point, which equals DRIFT when no cell depends
+    on the state.}
 }
 With attributes \code{dt}, \code{standardise}, \code{impulseType},
   \code{threshold}, \code{networks}, \code{continuoustime}, \code{source},
-  \code{stateLabel} (the evaluation point, for a fit) and
-  \code{stateDependent} (the state dependent cells, or \code{NULL}).
+  \code{stateLabel} (the evaluation point, for a fit),
+  \code{stateDependent} (the state dependent cells, or \code{NULL}) and
+  \code{ndraws} (the number of draws, for a fit).
 }
 \description{
 Computes the directed temporal network and the undirected contemporaneous
@@ -108,14 +108,19 @@ Three networks over the latent processes, plus the measurement model:
     the asymptotic covariance.}
   \item{\code{asymptotic}}{Partial correlations of
     \code{asymDIFFUSIONcov}, the long run within-subject covariance. This is
-    the network a cross-sectional study of a stationary system would find.
+    the network a cross-sectional study of a stationary system would find
+    if subjects did not differ in their parameters. Differences between
+    subjects add to the covariance a cross-sectional study sees.
     \code{NULL} if the system is not stationary.}
   \item{\code{measurement}}{\code{LAMBDA}, as a bipartite manifest by latent
     graph, directed from latent to manifest.}
 }
 
-From a fit, the matrices are the posterior medians that
-\code{\link{ctSummaryMatrices}} reports. From an unfitted specification, a
+From a fit, each network is computed at each of the fit's draws, as
+\code{\link{ctCalcPerDraw}} does, and the matrices hold the medians over
+draws. \code{$edges} also gives the 2.5\% and 97.5\% quantiles of each
+edge. The asymptotic network and standardised temporal edges are reported
+only when every draw has a stationary variance. From an unfitted specification, a
 fixed cell takes its value, and a free cell takes the value its transform
 gives at a raw parameter of zero. The number of DRIFT, DIFFUSION and LAMBDA
 cells set this way is reported.
