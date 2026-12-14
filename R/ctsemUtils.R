@@ -96,11 +96,16 @@ if(1==99) Row <- Col <- NULL
       x <- melt(as.data.table(l[[i]],keep.rownames = TRUE,na.rm = FALSE),measure.vars = 'value')
       x$Obs <- as.integer(x$Obs)
       x <- merge(cbind(x,Element = names(l)[i]),TimeSubject,by='Obs')
-      if(grepl('(prior)|(upd)|(smooth)',names(l)[i]) &!grepl('(cov$)|(^err)',names(l)[i])){
-        # browser()
-        xsd<-melt(as.data.table(l[[ paste0(names(l)[i],'cov') ]],
+      # An estimate's sd, from its covariance or, for a linear predictor,
+      # its variance (ylinpriorvar).
+      covname <- paste0(names(l)[i], 'cov')
+      varname <- paste0(names(l)[i], 'var')
+      if(grepl('(prior)|(upd)|(smooth)',names(l)[i]) &&
+          !grepl('(cov$)|(var$)|(^err)|(^yprob)',names(l)[i]) &&
+          (!is.null(l[[covname]]) || !is.null(l[[varname]]))){
+        xsd<-melt(as.data.table(l[[ if(is.null(l[[covname]])) varname else covname ]],
           keep.rownames = TRUE,na.rm = FALSE),measure.vars='value')
-        xsd <-subset(xsd,Row==Col)
+        if('Col' %in% colnames(xsd)) xsd <-subset(xsd,Row==Col)
         xsd$value <- sqrt(xsd$value+1e-8)
         xsd$Obs <- as.integer(xsd$Obs)
         setnames(xsd,'value','sd')

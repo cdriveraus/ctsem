@@ -371,6 +371,112 @@ admits.
 end
 
 """
+    _category_slots(sp)
+
+The categories `ctsem_kalman(...; linear = true)` reports probabilities for,
+slot `c` holding category `c - 1`: `0:K` for `K` the most categories of an
+ordinal item, `0:1` with binary items alone, and no slots without either kind.
+"""
+function _category_slots(sp)
+    K = 0
+    for i in eachindex(sp.manifesttype)
+        kind = _item_kind(sp, i)
+        if kind == CTSEM_OBS_BINARY
+            K = max(K, 1)
+        elseif kind == CTSEM_OBS_ORDINAL
+            K = max(K, i <= length(sp.ncategories) ? sp.ncategories[i] : 0)
+        end
+    end
+    return K == 0 ? 0 : K + 1
+end
+
+"""
+    _category_probabilities!(p, ηbar, s2, kind, thresholds)
+
+Each category's probability for a binary or ordinal observation whose linear
+predictor is `N(ηbar, s2)`, into `p`, whose slot `c` is category `c - 1`:
+`P(y = 0)` and `P(y = 1)` for a binary item, `P(y = k)` for an ordinal item's
+categories `1:K`. They are the integrals the filter's update takes
+(`_binary_moments`), normalised as `_response_moments` normalises the ordinal
+mean, so the probabilities and the reported mean agree. Other slots are left.
+"""
+function _category_probabilities!(p::AbstractVector{Float64}, ηbar::Float64,
+    s2::Float64, kind::Int, thresholds)
+    (isfinite(ηbar) && isfinite(s2)) || return p
+    nodes, weights = _binary_rule()
+    s = sqrt(max(s2, 0.0))
+    if kind == CTSEM_OBS_BINARY || isempty(thresholds)
+        logZ, _, _ = _binary_moments(ηbar, s, 1, nodes, weights, (), CTSEM_OBS_BINARY)
+        q = isfinite(logZ) ? exp(logZ) : inv(1.0 + exp(-ηbar))
+        q = min(max(q, 0.0), 1.0)
+        p[1] = 1.0 - q
+        p[2] = q
+        return p
+    end
+    K = length(thresholds) + 1
+    total = 0.0
+    @inbounds for k in 1:K
+        logZ, _, _ = _binary_moments(ηbar, s, k, nodes, weights, thresholds,
+            CTSEM_OBS_ORDINAL)
+        p[k + 1] = isfinite(logZ) ? exp(logZ) : 0.0
+        total += p[k + 1]
+    end
+    if total > 0.0
+        @inbounds for k in 1:K
+            p[k + 1] /= total
+        end
+        return p
+    end
+    # Every category underflowed: all of it in the category the predictor
+    # falls in, as `_response_moments` reports it.
+    c = 1
+    @inbounds for τ in thresholds
+        ηbar > τ && (c += 1)
+    end
+    @inbounds for k in 1:K
+        p[k + 1] = k == c ? 1.0 : 0.0
+    end
+    return p
+end
+
+"""
+    _category_record!(yprob, k, row, item, ηbar, s2, kind, thresholds)
+
+Row `row`'s category probabilities for `item` in pass `k` of `yprob`, for a
+binary or ordinal item; nothing for any other.
+"""
+function _category_record!(yprob::Array{Float64,4}, k::Int, row::Int, item::Int,
+    ηbar::Float64, s2::Float64, kind::Int, thresholds)
+    size(yprob, 4) > 0 || return nothing
+    (kind == CTSEM_OBS_BINARY || kind == CTSEM_OBS_ORDINAL) || return nothing
+    _category_probabilities!(view(yprob, k, row, item, :), ηbar, s2, kind, thresholds)
+    return nothing
+end
+
+"""
+The linear predictors behind the response-scale values of a traced filter
+(`linearwanted`): `ylin` and `ylinvar`, each non-Gaussian item's linear
+predictor mean and variance in each pass, and `yprob`, each binary and ordinal
+item's category probabilities (`_category_slots`), left out without such an
+item: the bridge does not carry an empty array. NaN elsewhere.
+"""
+function _kalman_linear_result(trace::CTSEMKalmanTrace, sp)
+    nrows = trace.nrows
+    m = trace.nmanifest
+    lin = (ylin=Array{Float64}(trace.ylin), ylinvar=Array{Float64}(trace.ylinvar))
+    slots = _category_slots(sp)
+    slots == 0 && return lin
+    yprob = fill(NaN, 3, nrows, m, slots)
+    @inbounds for k in 1:3, r in 1:nrows, a in 1:m
+        ηbar = Float64(trace.ylin[k, r, a])
+        isnan(ηbar) && continue
+        _category_record!(yprob, k, r, a, ηbar, Float64(trace.ylinvar[k, r, a]),
+            trace.ykind[a], trace.yextras[k, r, a])
+    end
+    return merge(lin, (yprob=yprob,))
+end
+
+"""
     _kalman_store_response!(trace, kind, row, ws, pars, statecov)
 
 Replace the linear predictor and its Gaussian variance with response-scale
@@ -699,6 +805,12 @@ function _kalman_smooth_response_rows!(trace::CTSEMKalmanTrace, ws, row::Int, Jy
         τ = _ordinal_thresholds!(ws, pars, i)
         value, variance = _response_moments(promote(ηbar, s2)..., _item_kind(ws.sp, i),
             τ)
+        if trace.linearwanted && !isnan(_primal(trace.ylin[_CTSEM_KALMAN_UPD, row, i]))
+            trace.ylin[_CTSEM_KALMAN_SMOOTH, row, i] = ηbar
+            trace.ylinvar[_CTSEM_KALMAN_SMOOTH, row, i] = s2
+            trace.yextras[_CTSEM_KALMAN_SMOOTH, row, i] =
+                trace.yextras[_CTSEM_KALMAN_UPD, row, i]
+        end
         ysm[i] = value
         ycovsm[i, i] = variance
         for j in 1:m
@@ -839,7 +951,8 @@ latent state with no drift and no diffusion, so the smoothed t0 estimate of that
 state is the subject's value for it.
 """
 function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
-    subject_matrices::Bool=true, fields=String[], compact::Bool=false)
+    subject_matrices::Bool=true, fields=String[], compact::Bool=false,
+    linear::Bool=false)
 
     sp = objective.params
     persubject = values isa AbstractMatrix
@@ -858,6 +971,9 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
     nrows = sum(size(sub.data, 2) for sub in subjects)
 
     trace = CTSEMKalmanTrace(Float64, n, m, nrows, length(subjects), nall)
+    # `linear`: the linear predictors behind the response-scale values, and
+    # the category probabilities (`_kalman_linear_result`).
+    linear && _kalman_want_linear!(trace)
     wantedfields = fields isa AbstractString ? [fields] : collect(fields)
     trace.pitwanted = any(f -> f in ("pitlower", "pitupper", "pittime"), wantedfields)
     trace.pitwanted && (trace.pitlogz = fill(NaN, size(trace.pitlower)))
@@ -956,6 +1072,7 @@ function ctsem_kalman(objective::CTSEMObjective, values::AbstractVecOrMat;
             "unknown kalman field(s): " * join(sort(collect(missing_fields)), ", ")))
         result = NamedTuple{Tuple(k for k in keys(result) if k in wanted)}(result)
     end
+    linear && (result = merge(result, _kalman_linear_result(trace, sp)))
     subject_matrices || return result
     return merge(result, (subject_matrices=_ctsem_subject_matrices(objective, trace),))
 end

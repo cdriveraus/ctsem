@@ -12117,11 +12117,11 @@ exactly as it does in the fit.
 """
 function ctsem_kalman(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     from_level::Integer=1, subject_matrices::Bool=true, fields=String[], compact::Bool=false,
-    subject_values::Union{Nothing,AbstractMatrix}=nothing)
+    subject_values::Union{Nothing,AbstractMatrix}=nothing, linear::Bool=false)
     persubject = _laplace_filter_values(laplace, values; from_level=from_level,
         subject_values=subject_values)
     return ctsem_kalman(laplace.objective, persubject;
-        subject_matrices=subject_matrices, fields=fields, compact=compact)
+        subject_matrices=subject_matrices, fields=fields, compact=compact, linear=linear)
 end
 
 # One draw of `ctsem_kalman_subject_matrices` on the Laplace route.

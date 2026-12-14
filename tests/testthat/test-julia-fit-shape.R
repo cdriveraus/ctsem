@@ -73,7 +73,8 @@ suppressWarnings(suppressPackageStartupMessages(library(ctsem)))
     sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
       backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
       optimize = FALSE,
-      sampleControl = list(chains = 1, warmup = 25, draws = 25, placement = "fit"))))
+      sampleControl = list(sampler = "nuts", chains = 1, warmup = 25, draws = 25,
+        placement = "fit"))))
     cached <<- list(optimised = optimised, sampled = sampled)
     cached
   }

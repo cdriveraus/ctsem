@@ -596,7 +596,7 @@
 #'   \code{ndraws} (the number of draws, for a fit).
 #'
 #' With \code{plot = TRUE}, a ggplot2 object, which can be modified further
-#' or printed; with \code{engine = 'qgraph'}, the qgraph object, invisibly,
+#' or printed. With \code{engine = 'qgraph'}, the qgraph object, invisibly,
 #' after drawing it. \code{plot()} of a \code{ctNetwork} draws it the same
 #' way.
 #'

@@ -2537,7 +2537,8 @@ to its bound in the objective. The smoothed rows take the approximation given
 the whole record.
 """
 ctsem_laplace_sequential(V::CTSEMVariational, values::AbstractVector;
-    compact::Bool=false) = _laplace_sequential_run(V, V.laplace, values, compact)
+    compact::Bool=false, linear::Bool=false) =
+    _laplace_sequential_run(V, V.laplace, values, compact, linear)
 
 function _laplace_sequential_prep(V::CTSEMVariational, theta::Vector{Float64})
     spec = V.laplace.spec

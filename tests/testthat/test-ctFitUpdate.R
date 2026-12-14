@@ -186,7 +186,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
       optimcontrol = list(finishsamples = 20)))
     sampled <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
       intoverpop = "laplace", optimize = FALSE,
-      sampleControl = list(chains = 1, warmup = 25, draws = 25)))
+      sampleControl = list(sampler = "nuts", chains = 1, warmup = 25, draws = 25)))
     meshed <- .quietly(ctFit(data, .update_model(nonlinear = TRUE), backend = "julia",
       cores = 1, nlcontrol = list(maxtimestep = "auto"),
       optimcontrol = list(finishsamples = 20)))

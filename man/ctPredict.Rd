@@ -16,6 +16,7 @@ ctPredict(
   realid = TRUE,
   randomEffects = NULL,
   newdata = NULL,
+  linearPredictor = FALSE,
   ...
 )
 }
@@ -86,6 +87,10 @@ population's prediction for its covariate values. A row with nothing
 observed gives a prediction at that time. A time dependent predictor left
 \code{NA} is taken as zero, as in \code{\link{ctFit}}.}
 
+\item{linearPredictor}{If TRUE, also return the linear predictor of each
+manifest variable that is not Gaussian, and the category probabilities of
+binary and ordinal variables, as described under Value. Julia fits only.}
+
 \item{...}{additional arguments to pass to \code{\link{plot.ctKalmanDF}}.}
 }
 \value{
@@ -104,7 +109,12 @@ A long format data frame of class \code{ctKalmanDF}, with one row
   column, \code{value} the value, and \code{sd} the standard deviation of
   a predicted, updated or smoothed value. Manifest values are
   on the scales \code{\link{ctKalmanArray}} describes. With
-  \code{plot=TRUE}, a plot instead (see \code{\link{plot.ctKalmanDF}}).
+  \code{linearPredictor=TRUE}, \code{ylinprior}, \code{ylinupd} and
+  \code{ylinsmooth} give the linear predictor of each manifest variable
+  that is not Gaussian, with its \code{sd}, and \code{yprobprior},
+  \code{yprobupd} and \code{yprobsmooth} the probability of each category
+  of a binary or ordinal variable, with the category value in \code{Col}.
+  With \code{plot=TRUE}, a plot instead (see \code{\link{plot.ctKalmanDF}}).
 }
 \description{
 Outputs predicted, updated, and smoothed estimates of manifest indicators and latent states,

@@ -97,6 +97,11 @@ the vignettes on
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
 and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html).
 
+`ctPredict()` reports these variables on the scale of the observations, as
+the probability of a 1, the expected category or the expected count. With
+`linearPredictor = TRUE` it also gives each one's linear predictor, and the
+probability of each category of a binary or ordinal variable.
+
 `ctModelDDM()` builds a drift diffusion model of choices and response times
 with the drift as a latent process, constant or changing over the session,
 and optionally variable nondecision times and starting points and contaminant

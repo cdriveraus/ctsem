@@ -327,7 +327,8 @@ test_that("a fresh session's first follow-ups of a fit compile almost nothing", 
       maxiter = 20L, cores = 1L),
     generate = function(fit) ctGenerateFromFit(fit, nsamples = 2, cores = 1L),
     sample = function(fit) ctFitUncertainty(fit, "sample", control = list(
-      chains = 1L, warmup = 5L, draws = 5L, maxdepth = 3L, processes = FALSE),
+      sampler = "nuts", chains = 1L, warmup = 5L, draws = 5L, maxdepth = 3L,
+      processes = FALSE),
       cores = 1L))
   extra <- list(
     augmented = list(

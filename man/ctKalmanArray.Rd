@@ -20,6 +20,7 @@ ctKalmanArray(
   removeObs = F,
   realid = TRUE,
   newdata = NULL,
+  linearPredictor = FALSE,
   ...
 )
 }
@@ -69,6 +70,10 @@ can hold new subjects, the fit's subjects with other covariate values, or a
 record cut short. The fit's estimates (or, with \code{pointest=FALSE}, its
 draws) are used without refitting. See \code{\link{ctPredict}}.}
 
+\item{linearPredictor}{If TRUE, also return the linear predictor of each
+manifest variable that is not Gaussian, and the category probabilities of
+binary and ordinal variables. Julia fits only. See Value.}
+
 \item{...}{additional arguments to collpsefunc.}
 }
 \value{
@@ -91,6 +96,16 @@ in the latent states integrated over:
 The covariance between such a variable and any other manifest variable is
 set to zero. On the stan backend a binary prediction is the logistic
 function of the predicted linear predictor.
+
+With \code{linearPredictor = TRUE}, \code{ylinprior}, \code{ylinupd} and
+\code{ylinsmooth} hold the mean of each such variable's linear predictor,
+the value the measurement model gives before the link function (the log
+rate of a count, for example), and \code{ylinpriorvar} and so on its
+variance. \code{yprobprior}, \code{yprobupd} and \code{yprobsmooth} hold
+the probability of each category of a binary or ordinal variable, with the
+category value in the last dimension: 0 and 1 for a binary variable, 1 to
+the number of categories for an ordinal one. Each is NA for a variable it
+does not apply to.
 }
 \description{
 Get Kalman filter estimates from a fit from \code{\link{ctFit}}.
