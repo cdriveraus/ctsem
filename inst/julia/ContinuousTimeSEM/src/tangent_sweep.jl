@@ -154,7 +154,12 @@ categorical manifest they are initial means folded into the first state
 (`fold`, `_hybrid_fold!`): `G` and its cotangent without columns
 (`_tan_hcols`). Where manifests are categorical (`gmask`), the cells their
 extras read (`XC`) and how each row's are assembled from them (`cat`,
-`tangent_categorical.jl`).
+`tangent_categorical.jl`). Where the hybrid's slopes vary by subject
+(`CTSEMHybrid`'s `varying`), `G = J F` is each subject's: `F` the effects'
+factor, the parameter layer's, and `J` the slopes at the subject's values
+(`_tan_hybrid_slopes!`); `Fbar` and `Jbar` are the closing's cotangent split
+between them (`_tan_hybrid_split!`). Every one of these is `nh x nh`, `nh` the
+larger of the items' and the effects' counts, the rest zero.
 """
 struct TanModel{W}
     n::Int
@@ -187,6 +192,10 @@ struct TanModel{W}
     XC::TanVec{W}
     cat::TanCatPlan
     fold::Bool
+    F::TanMat{W}
+    J::TanMat{W}
+    Fbar::TanMat{W}
+    Jbar::TanMat{W}
 end
 TanModel(n::Int, m::Int, W::Int; ct::Bool=true, rows::Bool=false, drows::Bool=rows,
     gmask::Vector{Bool}=Bool[], na::Int=n, dyn::Vector{Int}=collect(1:n), ntd::Int=0,
@@ -199,7 +208,12 @@ TanModel(n::Int, m::Int, W::Int; ct::Bool=true, rows::Bool=false, drows::Bool=ro
     TanMat{W}(length(dyn), length(dyn)), ntd, tdeye, TanMat{W}(n, ntd), TanMat{W}(n, n),
     nh, hyb,
     TanMat{W}(nh, nh), wlog, fixed, _tan_setnz!(TanVec{W}(nh), false), TanVec{W}(cat.nxc),
-    cat, nh > 0 && !isempty(gmask))
+    cat, nh > 0 && !isempty(gmask), TanMat{W}(nh, nh), TanMat{W}(nh, nh), TanMat{W}(nh, nh),
+    TanMat{W}(nh, nh))
+
+"""Whether the sweep builds each subject's hybrid factor from its slopes
+(`TanModel`'s `J`)."""
+@inline _tan_hvarying(mod::TanModel) = mod.nh > 0 && mod.hyb.varying && !mod.fold
 
 """Whether the sweep carries the hybrid's columns: integrated deviations
 that are not folded into the first state (`TanModel.fold`)."""

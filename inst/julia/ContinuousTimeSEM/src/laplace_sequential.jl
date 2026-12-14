@@ -370,7 +370,7 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
     # observed by then, which a prediction of that item still carries.
     tt = min(next, T)
     _laplace_truncate!(so, full, tt)
-    pass_items = c.hybrid && !fold ? collect(1:_hybrid_items(c.hyb)) : Int[]
+    pass_items = c.hybrid && !fold ? collect(1:_hybrid_neff(c.hyb)) : Int[]
     D = d + length(pass_items)
     z0 = zeros(Float64, D)
     SigmaP = zeros(Float64, D, D)
@@ -482,7 +482,7 @@ function _laplace_sequential_filtered!(out, laplace::CTSEMLaplaceObjective, U::I
     sp = laplace.objective.params
     hyb = sp.hybrid
     lv = spec.levels[1]
-    D = _hybrid_on(hyb) ? _hybrid_items(hyb) : 0
+    D = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     B = D > 0 ? _hybrid_dev_map(hyb, lv, theta) : zeros(Float64, nrandomeffects(lv), 0)
     items = collect(1:D)
     ews = _laplace_workspace!(laplace, Float64, length(theta)).ekf_ws
