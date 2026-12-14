@@ -145,6 +145,12 @@ is the hybrid item each coordinate of `u` belongs to, and `_hybrid_ndev` reads
 `Lb` is a block's factor, kept with the level parameters it was built at
 (`lkey`, `lok`, `lversion`; `_hybrid_block_cached!`).
 
+Where the slopes vary (`CTSEMHybrid`'s `varying`), `J` holds the pass's slopes,
+items by effects with a scratch column past them (`_hybrid_pass_slopes!`),
+`svj` and `apj` their scratch, and `Fm` the effects' factor, `G = J F`
+(`_hybrid_factor_varying!`); `rd` is then the effects' count, and `gv`, `dgv`
+are by effect.
+
 `fold` marks a pass that integrated initial means beside a categorical
 indicator by widening the first state's covariance, or at fixed deviations
 moved its mean (`_hybrid_fold!`). `active`, which says columns were carried,
@@ -188,13 +194,18 @@ mutable struct CTSEMHybridBuffers{T}
     Jc::Matrix{T}
     jv::Vector{T}
     piv::Vector{Int}
+    J::Matrix{T}
+    svj::Vector{T}
+    apj::Vector{T}
+    Fm::Matrix{T}
 end
 CTSEMHybridBuffers{T}() where {T} = CTSEMHybridBuffers{T}(false, false, _HYBRID_PROFILE,
     zero(T), T[], T[], T[], T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), 0, Int[], zeros(T, 0, 0), T[], false, -1, 0,
     Int[], Int[], Int[], Int[], Float64[], Int[],
     zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
-    zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), T[], Int[])
+    zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), T[], Int[], zeros(T, 0, 0), T[], T[],
+    zeros(T, 0, 0))
 
 """
     CTSEMMomentClass

@@ -93,7 +93,7 @@ profile is not a quantity a fold has: the first state's covariance carries
 their integral and nothing else.
 """
 _hybrid_foldable(h::CTSEMHybrid, mode::Int) =
-    (mode == _HYBRID_FULL || mode == _HYBRID_FIXED) && all(==(2), h.kind)
+    (mode == _HYBRID_FULL || mode == _HYBRID_FIXED) && all(==(2), h.kind) && !h.varying
 
 """
     _hybrid_fold!(hb, h, values, data, P, x, n, m, trace)
@@ -148,6 +148,110 @@ function _hybrid_fold!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid, values::Abstra
     return true
 end
 
+"""
+    _hybrid_set_varying!(h, sp, ieff, lv)
+
+Mark `h`'s slopes as computed per subject (`CTSEMHybrid`'s `varying`): each
+item's own effect among `h.effect` (`ieff`, 0 for an item whose slopes are
+computed), the position of a computed item's cell in the parameter vector,
+which must be a cell evaluated once per subject (a regular transform), and the
+subject value each effect shifts, its position in `lv`, the subject level.
+"""
+function _hybrid_set_varying!(h::CTSEMHybrid, sp, ieff::Vector{Int}, lv)
+    ni = length(h.kind)
+    h.varying = true
+    h.ieff = [e > 0 ? findfirst(==(e), h.effect) : 0 for e in ieff]
+    marker = CTSEMPars(collect(1:length(sp.mutables)), sp.parameter_axis)
+    names = (:MANIFESTMEANS, :T0MEANS, :CINT, :TDPREDEFFECT)
+    h.cell = zeros(Int, ni)
+    h.want = fill(false, length(sp.mutables))
+    for k in 1:ni
+        h.ieff[k] == 0 || continue
+        M = getproperty(marker, names[h.kind[k]])
+        c = h.kind[k] == 4 ? Int(M[h.target[k], h.pred[k]]) : Int(M[h.target[k]])
+        (sp.mutables[c] && !sp.predict_transforms_indices[c] &&
+            !sp.update_transforms_indices[c] && !sp.td_transforms_indices[c]) ||
+            throw(ArgumentError(string("hybrid item ", k, ": its cell is not one ",
+                "evaluated once per subject, so its slopes cannot be computed")))
+        h.cell[k] = c
+        h.want[c] = true
+    end
+    h.vpos = [lv.re_index[e] for e in h.effect]
+    return h
+end
+
+"""
+The wanted cells (`want`) of the regular transforms at the subject values `v`
+into `out`, a group at a time with each group's type known, as
+`_apply_regular_groups!` runs them.
+"""
+@inline _hybrid_cells_eval!(out, v, ::Tuple{}, cells, want, g::Int) = nothing
+@inline function _hybrid_cells_eval!(out, v, groups::Tuple, cells, want, g::Int)
+    _hybrid_cells_group!(out, v, groups[1], cells[g], want)
+    return _hybrid_cells_eval!(out, v, Base.tail(groups), cells, want, g + 1)
+end
+function _hybrid_cells_group!(out::AbstractVector, v::AbstractVector, group::Vector{F},
+    cells::Vector{Int}, want::Vector{Bool}) where {F}
+    P = eltype(out)
+    @inbounds for k in eachindex(group)
+        c = cells[k]
+        want[c] && (out[c] = group[k](v)::P)
+    end
+    return nothing
+end
+
+"""
+    _hybrid_slopes!(J, jb, svj, apj, h, sv, sp)
+
+The items' slopes in the integrated effects at the subject values `sv` into
+`J` (items by effects, `CTSEMHybrid`'s `varying`): an item's own constant
+slope on its own effect, and a computed item's `cell(sv + e_e) - cell(sv)`,
+`e_e` a unit shift of effect `e`'s subject value, which is the slope exactly
+since the cell is affine in each effect. Generic in the element type, so its
+derivatives ride along. `jb` holds the cells at `sv`; `svj` and `apj` are
+scratch as long as `sv` and the parameter vector.
+"""
+function _hybrid_slopes!(J::AbstractMatrix{T}, jb::AbstractVector{T},
+    svj::AbstractVector{T}, apj::AbstractVector{T}, h::CTSEMHybrid,
+    sv::AbstractVector, sp) where {T}
+    ni, ne = _hybrid_items(h), _hybrid_neff(h)
+    @inbounds for k in 1:ni, f in 1:ne
+        J[k, f] = h.ieff[k] == f ? T(h.slope[k]) : zero(T)
+    end
+    @inbounds for i in eachindex(sv)
+        svj[i] = sv[i]
+    end
+    _hybrid_cells_eval!(apj, svj, sp.regular_groups, sp.regular_group_cells, h.want, 1)
+    @inbounds for k in 1:ni
+        c = h.cell[k]
+        c == 0 || (jb[k] = apj[c])
+    end
+    @inbounds for f in 1:ne
+        p = h.vpos[f]
+        base = svj[p]
+        svj[p] = base + one(base)
+        _hybrid_cells_eval!(apj, svj, sp.regular_groups, sp.regular_group_cells, h.want, 1)
+        svj[p] = base
+        for k in 1:ni
+            c = h.cell[k]
+            c == 0 || (J[k, f] = apj[c] - jb[k])
+        end
+    end
+    return J
+end
+
+"""The pass's slopes (`_hybrid_slopes!`) into `hb.J`, where they vary."""
+function _hybrid_pass_slopes!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid,
+    sv::AbstractVector, sp) where {T}
+    (hb.active && h.varying) || return nothing
+    ni, ne = _hybrid_items(h), _hybrid_neff(h)
+    size(hb.J, 1) >= ni && size(hb.J, 2) >= ne + 1 || (hb.J = zeros(T, ni, ne + 1))
+    length(hb.svj) == length(sv) || (hb.svj = zeros(T, length(sv)))
+    length(hb.apj) == length(sp.mutables) || (hb.apj = zeros(T, length(sp.mutables)))
+    _hybrid_slopes!(hb.J, view(hb.J, :, ne + 1), hb.svj, hb.apj, h, sv, sp)
+    return nothing
+end
+
 """Start a pass: which hybrid items this subject carries, and their state."""
 function _hybrid_start!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid, data,
     n::Int, m::Int) where {T}
@@ -156,15 +260,16 @@ function _hybrid_start!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid, data,
     hb.half_logdet = zero(T)
     hb.active || return nothing
     nh = _hybrid_items(h)
+    nc = _hybrid_cap(h)
     length(hb.col) == m || (hb.col = zeros(Int, m))
     fill!(hb.col, 0)
-    if length(hb.item) < nh
-        hb.item = zeros(Int, nh)
-        hb.uitem = zeros(Int, nh)
-        hb.ckind = zeros(Int, nh)
-        hb.clat = zeros(Int, nh)
-        hb.cslope = zeros(Float64, nh)
-        hb.cpred = zeros(Int, nh)
+    if length(hb.item) < nc
+        hb.item = zeros(Int, nc)
+        hb.uitem = zeros(Int, nc)
+        hb.ckind = zeros(Int, nc)
+        hb.clat = zeros(Int, nc)
+        hb.cslope = zeros(Float64, nc)
+        hb.cpred = zeros(Int, nc)
     end
     q = 0
     @inbounds for k in 1:nh
@@ -193,27 +298,28 @@ function _hybrid_start!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid, data,
     end
     hb.q = q
     q == 0 && return nothing
-    if size(hb.X, 1) < n || size(hb.X, 2) < nh
-        hb.X = zeros(T, n, nh)
-        hb.Xt = zeros(T, n, nh)
-        hb.Xinc = zeros(T, n, nh)
+    if size(hb.X, 1) < n || size(hb.X, 2) < nc
+        hb.X = zeros(T, n, nc)
+        hb.Xt = zeros(T, n, nc)
+        hb.Xinc = zeros(T, n, nc)
     end
-    if size(hb.V, 1) < m || size(hb.V, 2) < nh
-        hb.V = zeros(T, m, nh)
-        hb.W = zeros(T, m, nh)
+    if size(hb.V, 1) < m || size(hb.V, 2) < nc
+        hb.V = zeros(T, m, nc)
+        hb.W = zeros(T, m, nc)
         hb.e = zeros(T, m)
     end
-    if size(hb.S, 1) < nh
-        hb.S = zeros(T, nh, nh)
-        hb.s = zeros(T, nh)
-        hb.Mh = zeros(T, nh, nh)
-        hb.Mw = zeros(T, nh, nh)
-        hb.gv = zeros(T, nh)
-        hb.dgv = zeros(T, nh)
-        hb.bv = zeros(T, nh)
-        hb.dhat = zeros(T, nh)
-        hb.r = zeros(T, nh)
-        hb.G = zeros(T, nh, nh)
+    if size(hb.S, 1) < nc
+        hb.S = zeros(T, nc, nc)
+        hb.s = zeros(T, nc)
+        hb.Mh = zeros(T, nc, nc)
+        hb.Mw = zeros(T, nc, nc)
+        hb.gv = zeros(T, nc)
+        hb.dgv = zeros(T, nc)
+        hb.bv = zeros(T, nc)
+        hb.dhat = zeros(T, nc)
+        hb.r = zeros(T, nc)
+        hb.G = zeros(T, nc, nc)
+        hb.Fm = zeros(T, nc, nc)
     end
     if h.block && size(hb.Lb, 1) < length(h.perm)
         hb.Lb = zeros(T, length(h.perm), length(h.perm))
@@ -377,6 +483,7 @@ kept. `rd` is 0 where a block's covariance does not factor.
 """
 function _hybrid_factor!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid,
     values::AbstractVector) where {T}
+    h.varying && return _hybrid_factor_varying!(hb, h, values)
     q = hb.q
     G = hb.G
     if !h.block
@@ -413,6 +520,54 @@ function _hybrid_factor!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid,
     end
     hb.rd = nh
     return nh
+end
+
+"""
+`_hybrid_factor!` where the slopes vary (`CTSEMHybrid`'s `varying`): the
+effects' factor `F` into `hb.Fm` (`ne x ne`) -- their own sds on the diagonal
+(`gv`, `dgv` the derivative in the raw own sd), or the trailing block of the
+level's factor -- and `G = J F` over the subject's columns, `J` the pass's
+slopes (`_hybrid_pass_slopes!`). Every effect is a dimension of `u`, so `rd`
+is their count.
+"""
+function _hybrid_factor_varying!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid,
+    values::AbstractVector) where {T}
+    q = hb.q
+    ne = _hybrid_neff(h)
+    F, G, J = hb.Fm, hb.G, hb.J
+    if !h.block
+        @inbounds for e in 1:ne
+            raw = values[h.psi_index[e]]
+            g = log1p_exp(2 * raw - 1) * h.sd_scale[e] + 1e-10
+            hb.gv[e] = g
+            hb.dgv[e] = h.sd_scale[e] * 2 / (1 + exp(-(2 * raw - 1)))
+            for f in 1:ne
+                F[e, f] = e == f ? g : zero(T)
+            end
+        end
+    else
+        _hybrid_block_cached!(hb, h, values) || (hb.rd = 0; return 0)
+        nL = length(h.perm) - ne
+        Lb = hb.Lb
+        @inbounds for e in 1:ne, f in 1:ne
+            F[e, f] = f <= e ? Lb[nL + f, nL + e] : zero(T)
+        end
+    end
+    @inbounds for f in 1:ne
+        hb.uitem[f] = f
+    end
+    @inbounds for c in 1:q
+        k = hb.item[c]
+        for f in 1:ne
+            acc = zero(T)
+            for e in f:ne
+                acc += J[k, e] * F[e, f]
+            end
+            G[c, f] = acc
+        end
+    end
+    hb.rd = ne
+    return ne
 end
 
 """
@@ -683,6 +838,25 @@ function _record_hybrid_state!(rec::CTSEMHybridTape{T}, hb::CTSEMHybridBuffers{T
             rec.dfix[a] = hb.dfix[a]
         end
     end
+    if h.varying
+        ne = _hybrid_neff(h)
+        if size(rec.J, 1) < nh || size(rec.J, 2) < ne
+            rec.J = zeros(T, nh, ne)
+            rec.F = zeros(T, ne, ne)
+            rec.Jbar = zeros(T, nh, ne)
+            rec.Fbar = zeros(T, ne, ne)
+        end
+        @inbounds for a in 1:q, e in 1:ne
+            rec.J[a, e] = hb.J[hb.item[a], e]
+        end
+        @inbounds for e in 1:ne
+            rec.g[e] = hb.gv[e]
+            rec.dg[e] = hb.dgv[e]
+            for f in 1:ne
+                rec.F[e, f] = hb.Fm[e, f]
+            end
+        end
+    end
     if h.block
         np = length(h.lparams)
         length(rec.lvals) == np || (rec.lvals = zeros(T, np))
@@ -833,6 +1007,7 @@ free scales and correlations (`lpbar`, `_hybrid_block_pullback!`).
 """
 function _hybrid_gbar_pullback!(rec::CTSEMHybridTape{T}, h::CTSEMHybrid,
     Gbar::AbstractMatrix{T}, q::Int, rd::Int) where {T}
+    h.varying && return _hybrid_gbar_pullback_varying!(rec, h, Gbar, q, rd)
     if rec.block
         _hybrid_block_pullback!(rec, h, Gbar, q, rd)
     else
@@ -841,6 +1016,132 @@ function _hybrid_gbar_pullback!(rec::CTSEMHybridTape{T}, h::CTSEMHybrid,
         end
     end
     return nothing
+end
+
+"""
+`_hybrid_gbar_pullback!` where the slopes vary: with `G = J F`, the slopes'
+cotangent `Jbar = Gbar F'` into the record for `_hybrid_slope_pullback!`, and
+the effects' factor's `Fbar = J' Gbar` on to the own sds (by effect, `F`'s
+diagonal) or the level's scales and correlations, as `Gbar` goes where the
+slopes are constant.
+"""
+function _hybrid_gbar_pullback_varying!(rec::CTSEMHybridTape{T}, h::CTSEMHybrid,
+    Gbar::AbstractMatrix{T}, q::Int, rd::Int) where {T}
+    ne = _hybrid_neff(h)
+    J, F, Jbar, Fbar = rec.J, rec.F, rec.Jbar, rec.Fbar
+    @inbounds for c in 1:q, e in 1:ne
+        acc = zero(T)
+        for f in 1:e
+            acc += Gbar[c, f] * F[e, f]
+        end
+        Jbar[c, e] = acc
+    end
+    @inbounds for e in 1:ne, f in 1:ne
+        acc = zero(T)
+        for c in 1:q
+            acc += J[c, e] * Gbar[c, f]
+        end
+        Fbar[e, f] = acc
+    end
+    if !rec.block
+        @inbounds for e in 1:ne
+            rec.psibar[e] += Fbar[e, e] * rec.dg[e]
+        end
+        return nothing
+    end
+    np = length(h.lparams)
+    np == 0 && return nothing
+    _hybrid_block_derivatives!(rec, h)
+    nL = length(h.perm) - ne
+    dLb = rec.dLb
+    @inbounds for j in 1:np
+        rec.dok[j] || continue
+        acc = zero(T)
+        for e in 1:ne, f in 1:e
+            acc += Fbar[e, f] * dLb[nL + f, nL + e, j]
+        end
+        rec.lpbar[j] = acc
+    end
+    return nothing
+end
+
+"""
+    _hybrid_slope_pullback!(gradient, rec, h, aws, sv, tipreds, values)
+
+The slopes' cotangent (`rec.Jbar`, `_hybrid_gbar_pullback_varying!`) back
+through the items' cells onto the raw gradient: with
+`J[k, e] = cell_k(sv + e_e) - cell_k(sv)`, the subject values' cotangent is
+`sum_e sum_k Jbar[k, e] (grad cell_k(sv + e_e) - grad cell_k(sv))`, each term
+the cells' own reverse (`_ctsem_regular_pullback!`) at a shifted point, then
+the TI effects' (`_ctsem_ti_pullback!`). Per subject and onto raw positions,
+as `_hybrid_scatter!` is. Nothing where the slopes are constant.
+"""
+function _hybrid_slope_pullback!(gradient::AbstractVector, rec::CTSEMHybridTape{T},
+    h::CTSEMHybrid, aws, sv::AbstractVector, tipreds, values::AbstractVector) where {T}
+    sp = aws.sp
+    (h.varying && rec.active && !rec.fold && rec.q > 0) || return gradient
+    nall = length(sp.mutables)
+    apbar = rec.apbar
+    length(apbar) == nall || (resize!(apbar, nall); fill!(apbar, zero(T)))
+    svbar = rec.svbar
+    resize!(svbar, length(sv))
+    fill!(svbar, zero(T))
+    svs = rec.svs
+    resize!(svs, length(sv))
+    copyto!(svs, sv)
+    _hybrid_slope_cells_pullback!(svbar, apbar, svs, rec.Jbar, rec.item, rec.q, h, sp,
+        aws.regular_supports, aws.regular_dual_scratch) || return gradient
+    _ctsem_ti_pullback!(gradient, svbar, sp, tipreds, values)
+    return gradient
+end
+
+"""
+The slopes' cotangent `Jbar` (column `c` the item `item[c]`, `q` of them)
+through the items' cells onto the subject values' cotangent `svbar`:
+`sum_e sum_c Jbar[c, e] (grad cell(svs + e_e) - grad cell(svs))`. `apbar`, the
+cells' cotangent, is zero on entry and left so; `svs`, the subject values, is
+shifted in place and put back. `false` where no item's slopes are computed.
+"""
+function _hybrid_slope_cells_pullback!(svbar::AbstractVector, apbar::AbstractVector,
+    svs::AbstractVector, Jbar::AbstractMatrix, item::AbstractVector{Int}, q::Int,
+    h::CTSEMHybrid, sp, supports, scratch)
+    T = eltype(svbar)
+    ne = _hybrid_neff(h)
+    # Minus each cell's gradient at `svs`, weighted by its row of `Jbar` summed.
+    found = false
+    @inbounds for c in 1:q
+        cell = h.cell[item[c]]
+        cell == 0 && continue
+        acc = zero(T)
+        for e in 1:ne
+            acc += Jbar[c, e]
+        end
+        apbar[cell] -= acc
+        found = true
+    end
+    found || return false
+    _ctsem_regular_pullback!(svbar, apbar, svs, sp, supports, scratch)
+    @inbounds for c in 1:q
+        cell = h.cell[item[c]]
+        cell == 0 || (apbar[cell] = zero(T))
+    end
+    # Plus each cell's gradient at each shift.
+    @inbounds for e in 1:ne
+        p = h.vpos[e]
+        base = svs[p]
+        svs[p] = base + one(base)
+        for c in 1:q
+            cell = h.cell[item[c]]
+            cell == 0 || (apbar[cell] += Jbar[c, e])
+        end
+        _ctsem_regular_pullback!(svbar, apbar, svs, sp, supports, scratch)
+        for c in 1:q
+            cell = h.cell[item[c]]
+            cell == 0 || (apbar[cell] = zero(T))
+        end
+        svs[p] = base
+    end
+    return true
 end
 
 """
@@ -1144,11 +1445,15 @@ end
 
 """`_hybrid_scatter!` after a pass of either kind: the columns' cotangents in an
 all-Gaussian model (`_ekf_gaussian_call`), a fold's beside a categorical
-indicator (`_hybrid_fold!`)."""
+indicator (`_hybrid_fold!`). Where the slopes vary, their cotangent through the
+items' cells too (`_hybrid_slope_pullback!`), at the subject values `sv` the
+pass ran at, from the raw `values` and the subject's `tipreds`."""
 function _hybrid_scatter_pass!(ws, gradient::AbstractVector, rec::CTSEMHybridTape,
-    h::CTSEMHybrid)
+    h::CTSEMHybrid, aws=nothing, sv=nothing, tipreds=nothing, values=nothing)
     rec.fold && return _ctsem_barrier(_hybrid_scatter!, gradient, rec, h)
     _ekf_gaussian_call(ws, _hybrid_scatter!, _ctsem_noop, gradient, rec, h)
+    h.varying && _ekf_gaussian_call(ws, _hybrid_slope_pullback!, _ctsem_noop, gradient,
+        rec, h, aws, sv, tipreds, values)
     return gradient
 end
 

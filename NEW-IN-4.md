@@ -30,7 +30,9 @@ while the engine compiles.
 - Random effects are integrated with a Laplace approximation. Version 3 carried
   them as extra states of the Kalman filter, which underestimates individual
   differences in the dynamics. In linear models, random intercepts are
-  integrated exactly. `intoverpop = 'augmented'` gives the old method, and
+  integrated exactly, and in a latent interaction all but one of the
+  interacting effects are too. `intoverpop = 'augmented'` gives the old
+  method, and
   `ctFit()` warns when that method meets nonlinear dynamics.
 - Each fit checks the approximation and says if it affects the estimates, with
   a warning when they would move by a standard error or more.

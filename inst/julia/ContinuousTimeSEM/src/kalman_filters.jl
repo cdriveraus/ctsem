@@ -2591,6 +2591,9 @@ function _extended_kalman_filter_continuous!(
     _hybrid_inactive!(ws.hyb, sp.hybrid, _ekf_has_categorical(ws))
     _ekf_gaussian_call(ws, _hybrid_start!, _ctsem_noop, ws.hyb, sp.hybrid, data,
         ws.state_dim, ws.manifest_dim)
+    # Slopes that depend on the subject's values, once a pass.
+    sp.hybrid.varying && _ekf_gaussian_call(ws, _hybrid_pass_slopes!, _ctsem_noop,
+        ws.hyb, sp.hybrid, ws.subject_values, sp)
     # Beside a categorical indicator, initial means into the first state
     # instead (`_hybrid_fold!`), once a pass, behind a barrier so a
     # categorical model without them compiles none of it.

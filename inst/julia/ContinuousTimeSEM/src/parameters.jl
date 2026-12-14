@@ -188,6 +188,21 @@ deviations are its own is built after the `EKFParameters` it wraps:
     correlations, which the closing term's cotangent reaches; `version`,
     counted up each time the fields are set, which the filter's cached factor
     is checked against (`_hybrid_block_cached!`).
+
+Items and the effects they read are one to one, item `h` reading effect
+`effect[h]` with its constant `slope[h]`, unless `varying`: then an item may
+also be a mean cell that is affine in several integrated effects jointly, with
+slopes that depend on the unit's coordinates and the population parameters
+(a latent interaction's `w * xi1 * xi2`, with `xi1` a coordinate). The effects
+are then a list of their own, `effect`, `psi_index`, `sd_scale` and `vpos`
+(the subject value each shifts) indexed by effect, and the items' slopes are
+the matrix `J` (items by effects): `slope[h]` on effect `ieff[h]` for an item
+whose cell is the effect's own (`cell[h]` 0), else, for the item's cell at
+position `cell[h]` of the parameter vector, `J[h, e] = cell(v + e_e) - cell(v)`
+at the subject's values `v`, exact since the cell is affine in each effect
+(`_hybrid_slopes!`). The columns' factor is then `G = J F`, `F` the effects'
+own sds or the trailing block of the level's factor (`_hybrid_factor!`).
+`want` marks the item cells among the parameter vector's.
 """
 mutable struct CTSEMHybrid
     kind::Vector{Int}
@@ -207,12 +222,25 @@ mutable struct CTSEMHybrid
     lparams::Vector{Int}
     version::Int
     pred::Vector{Int}
+    varying::Bool
+    ieff::Vector{Int}
+    cell::Vector{Int}
+    vpos::Vector{Int}
+    want::Vector{Bool}
 end
 CTSEMHybrid() = CTSEMHybrid(Int[], Int[], Int[], Int[], Float64[], Float64[], false,
-    Int[], Int[], Float64[], Float64[], Float64[], 0, Int[], Int[], 0, Int[])
+    Int[], Int[], Float64[], Float64[], Float64[], 0, Int[], Int[], 0, Int[], false,
+    Int[], Int[], Int[], Bool[])
 _hybrid_on(h::CTSEMHybrid) = !isempty(h.effect)
-"""The model's hybrid item count, the capacity every per-item array is sized by."""
-_hybrid_items(h::CTSEMHybrid) = length(h.effect)
+"""The model's hybrid item count: the columns a pass can carry."""
+_hybrid_items(h::CTSEMHybrid) = length(h.kind)
+"""The integrated effects' count: the dimension of the deviations `u`."""
+_hybrid_neff(h::CTSEMHybrid) = length(h.effect)
+"""The capacity every per-item and per-deviation array is sized by."""
+_hybrid_cap(h::CTSEMHybrid) = max(length(h.kind), length(h.effect))
+"""An item's constant slope in effect space: 1 for the effects' own factor
+where the slopes are a matrix (`varying`), the item's own otherwise."""
+@inline _hybrid_eslope(h::CTSEMHybrid, k::Integer) = h.varying ? 1.0 : h.slope[k]
 
 """
     CTSEMStationaryElements

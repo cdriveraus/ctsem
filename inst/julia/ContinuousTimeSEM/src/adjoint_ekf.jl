@@ -245,7 +245,11 @@ the closing term, the cotangent of `X` carried backwards through the rows,
 (`lpbar`, over `CTSEMHybrid`'s `lparams`), which the caller adds to the raw
 gradient; and a block factor's derivatives in the level parameters, kept with
 the values they were taken at (`dkey`, `dLb`, `dok`, `dversion`;
-`_hybrid_block_derivatives!`). Scratch for
+`_hybrid_block_derivatives!`). Where the slopes vary (`CTSEMHybrid`'s
+`varying`), the columns' slopes `J` (`q x ne`, by column) and the effects'
+factor `F`, `G = J F`, and the slopes' cotangent `Jbar = Gbar F'`, which
+`_hybrid_slope_pullback!` takes back through the items' cells (`apbar`,
+`svbar`, `svs` its scratch); `g`, `dg` and `psibar` are then by effect. Scratch for
 the per-row work beside it. Every array is sized by capacity -- the model's
 hybrid item count, the manifest count, the state count -- and grows only, so a
 pass after the first allocates nothing; loops read the leading block they need.
@@ -295,6 +299,13 @@ mutable struct CTSEMHybridTape{T}
     wv::Vector{T}
     uv::Vector{T}
     beta::Vector{T}
+    J::Matrix{T}
+    F::Matrix{T}
+    Jbar::Matrix{T}
+    Fbar::Matrix{T}
+    apbar::Vector{T}
+    svbar::Vector{T}
+    svs::Vector{T}
 end
 CTSEMHybridTape{T}() where {T} = CTSEMHybridTape{T}(false, false, 0, T[],
     zeros(T, 0, 0), 0,
@@ -302,6 +313,7 @@ CTSEMHybridTape{T}() where {T} = CTSEMHybridTape{T}(false, false, 0, T[],
     zeros(T, 0, 0), T[], T[], T[], zeros(T, 0, 0), T[], zeros(T, 0, 0), T[],
     zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
+    zeros(T, 0, 0), T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), T[], T[], T[])
 
 """
@@ -2777,7 +2789,7 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         # The integrated deviations' closing term; last in the forward, so
         # first here (`CTSEMHybrid`).
         _ekf_gaussian_call(aws.ekf_ws, _reverse_hybrid_marginal!, _ekf_hybrid_refused,
-            tape.hyb, n, _hybrid_items(sp.hybrid), sp.hybrid)
+            tape.hyb, n, _hybrid_cap(sp.hybrid), sp.hybrid)
     elseif kind === :binary
         # After the Gaussian block of the same row, because the forward
         # applied binary observations before it. By the workspace's type,

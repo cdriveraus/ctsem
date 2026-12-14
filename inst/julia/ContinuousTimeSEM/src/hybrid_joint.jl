@@ -609,7 +609,7 @@ block's covariance does not factor.
 function _hybrid_dev_map(h::CTSEMHybrid, lv::CTSEMLaplaceLevel, theta::AbstractVector)
     T = eltype(theta)
     k = nrandomeffects(lv)
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     B = zeros(T, k, nh)
     if h.block
         np = length(h.perm)
@@ -678,7 +678,7 @@ did not integrate keeps its prior, `B B'` over those columns.
 """
 function _hybrid_add_mode_rows!(raw, rawcov, g, m, slice, laplace, h::CTSEMHybrid,
     lv::CTSEMLaplaceLevel, theta, modes, cross, factors, coupling, blocks, d)
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     seen = falses(nh)
     L = _laplace_popchol(theta, lv)
     B = _hybrid_dev_map(h, lv, theta)

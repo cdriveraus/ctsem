@@ -1215,7 +1215,11 @@ dependent predictor's effect), the manifest or latent it moves, that cell's
 transform's slope in the raw value, and a predictor effect's predictor, 0 for
 the others (`CTSEMHybrid`). They leave the level's
 root and its block, and fill the wrapped objective's `params.hybrid`, which
-every subject's filter shares.
+every subject's filter shares. An item whose `hybrid_effect` is 0 is a mean
+cell affine in the integrated effects jointly given the unit's coordinates,
+its slopes computed per subject from the cell (`CTSEMHybrid`'s `varying`);
+`hybrid_veffect` lists the effects such items read beyond the items' own,
+and the integrated effects are the items' own in item order, then these.
 
 `quadratic`, when sent, says every unit's inner problem is a concave quadratic,
 so the mode probes are skipped (`CTSEMLaplaceObjective`'s field of that name).
@@ -1239,7 +1243,7 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     level_rank=Int[], load_index=Int[], sd_fixed=Float64[], cor_fixed=Float64[],
     unique_index=Int[], inert_level=Int[], inert_group=Int[], inert_effect=Int[],
     hybrid_effect=Int[], hybrid_kind=Int[], hybrid_target=Int[], hybrid_slope=Float64[],
-    hybrid_pred=Int[], level_nload=Int[], load_row=Int[], load_col=Int[],
+    hybrid_pred=Int[], hybrid_veffect=Int[], level_nload=Int[], load_row=Int[], load_col=Int[],
     inner_maxiter::Integer=_LAPLACE_INNER_MAXITER[], inner_tol::Real=1e-10,
     soft_directions="logdet_floor", soft_blend_lo::Real=0.2, soft_blend_hi::Real=0.7, quadratic::Bool=false,
     hybrid_term="twostep", affine_level=Int[], affine_effect=Int[], known_unit=Int[],
@@ -1276,6 +1280,9 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     length(ranks) == length(counts) || throw(DimensionMismatch(
         "level_rank must hold one rank per level"))
 
+    # The integrated effects: the items' own, then those computed items read.
+    heffects = vcat(Int[e for e in hybrid_effect if e > 0], Int.(hybrid_veffect))
+    allunique(heffects) || throw(ArgumentError("an integrated effect is listed twice"))
     levels = CTSEMLaplaceLevel[]
     # Four cursors rather than one reused for two things: a reduced level
     # consumes loadings and no scales or correlations, so the scale cursor and
@@ -1309,8 +1316,8 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
                 Float64.(cor_fixed[(cor_at + 1):(cor_at + ncor)]),
             unique_index=isempty(unique_index) ? Int[] :
                 Int.(unique_index[(re_at + 1):(re_at + k)]),
-            hybrid=(l == 1 && !isempty(hybrid_effect)) ?
-                [p in hybrid_effect for p in 1:k] : Bool[],
+            hybrid=(l == 1 && !isempty(heffects)) ?
+                [p in heffects for p in 1:k] : Bool[],
             load_row=patterned ? Int.(load_row[(load_at + 1):(load_at + nload)]) : Int[],
             load_col=patterned ? Int.(load_col[(load_at + 1):(load_at + nload)]) : Int[]))
         re_at += k; sd_at += nsd; cor_at += ncor; load_at += nload
@@ -1319,6 +1326,8 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     hyb = objective.params.hybrid
     hyb.block = false
     hyb.version += 1
+    hyb.varying = false
+    hyb.ieff = Int[]; hyb.cell = Int[]; hyb.vpos = Int[]; hyb.want = Bool[]
     if isempty(hybrid_effect)
         hyb.kind = Int[]; hyb.target = Int[]; hyb.psi_index = Int[]; hyb.effect = Int[]
         hyb.sd_scale = Float64[]; hyb.slope = Float64[]; hyb.pred = Int[]
@@ -1335,23 +1344,25 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
         hyb.kind = Int.(hybrid_kind)
         hyb.pred = pred
         hyb.target = Int.(hybrid_target)
-        hyb.effect = Int.(hybrid_effect)
+        hyb.effect = heffects
         hyb.slope = Float64.(hybrid_slope)
+        if any(==(0), hybrid_effect) || !isempty(hybrid_veffect)
+            _hybrid_set_varying!(hyb, objective.params, Int.(hybrid_effect), lv)
+        end
         if _laplace_block(lv)
             # The level's construction, in the block order with the items last
             # in item order, and its free scales and correlations.
             hyb.block = true
-            hyb.psi_index = zeros(Int, length(hybrid_effect))
-            hyb.sd_scale = zeros(length(hybrid_effect))
+            hyb.psi_index = zeros(Int, length(heffects))
+            hyb.sd_scale = zeros(length(heffects))
             hyb.lv_sd = copy(lv.sd_index); hyb.lv_cor = copy(lv.cor_index)
             hyb.lv_sdfix = copy(lv.sd_fixed); hyb.lv_corfix = copy(lv.cor_fixed)
             hyb.lv_scale = copy(lv.sd_scale); hyb.lv_code = lv.covmatcode
-            hyb.perm = vcat(findall(p -> !(p in hybrid_effect), 1:nrandomeffects(lv)),
-                Int.(hybrid_effect))
+            hyb.perm = vcat(findall(p -> !(p in heffects), 1:nrandomeffects(lv)), heffects)
             hyb.lparams = sort!(unique!(filter(>(0), vcat(lv.sd_index, lv.cor_index))))
         else
-            hyb.psi_index = [lv.unique_index[p] for p in hybrid_effect]
-            hyb.sd_scale = [lv.sd_scale[p] for p in hybrid_effect]
+            hyb.psi_index = [lv.unique_index[p] for p in heffects]
+            hyb.sd_scale = [lv.sd_scale[p] for p in heffects]
         end
     end
     inert = nothing
@@ -2805,7 +2816,8 @@ function _laplace_subject_value_gradient!(gradient::AbstractVector{T},
         _ctsem_parameter_layer!(gradient, aws.theta_bar, tape.subject_values,
             subject_objective.params, aws, subject_objective.tipreds, values)
         _hybrid_scatter_pass!(aws.ekf_ws, gradient, tape.hyb,
-            subject_objective.params.hybrid)
+            subject_objective.params.hybrid, aws, tape.subject_values,
+            subject_objective.tipreds, values)
         _ctsem_tipred_scatter!(gradient, aws, subject_objective.tipreds)
         _laplace_charge!(_LAPLACE_BYTES_REV, br)
         return loglik
@@ -12252,7 +12264,7 @@ function _laplace_mode_jacobian(laplace::CTSEMLaplaceObjective, theta::Vector{Fl
     positions = [_laplace_level_positions(laplace.spec, l)
         for l in eachindex(laplace.spec.levels)]
     hyb = laplace.objective.params.hybrid
-    nh = _hybrid_on(hyb) ? _hybrid_items(hyb) : 0
+    nh = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     slot = nh > 0 ? invperm(sortperm(hyb.effect)) : Int[]
     out = Vector{Matrix{Float64}}(undef, nunits)
     modes = Vector{Vector{Float64}}(undef, nunits)
@@ -12470,7 +12482,7 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     nsubjects = length(laplace.objective.subject_objectives)
     units = laplace.units
     hyb = laplace.objective.params.hybrid
-    nh = _hybrid_on(hyb) ? _hybrid_items(hyb) : 0
+    nh = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     items = nh > 0 ? sortperm(hyb.effect) : Int[]
     lv = laplace.spec.levels[1]
     factors = conditional ? _laplace_conditional_factors(laplace, centre, linear, nh) :

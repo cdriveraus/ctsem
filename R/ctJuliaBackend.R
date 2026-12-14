@@ -2945,6 +2945,17 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     slope <- c(slope, sl[1])
     pred <- c(pred, if (k == 4L) as.integer(setup$col[rows[1]]) else 0L)
   }
+  # Effects carried by PARS cells that mean cells read, integrated given the
+  # unit's other effects where those cells are affine in them jointly.
+  given <- if (fold) NULL else .ctJuliaLaplaceHybridGiven(model, setup, lv,
+    setdiff(own, effect), calc, kinds, stationary, meanreads)
+  if (!is.null(given)) {
+    effect <- c(effect, rep(0L, length(given$kind)))
+    kind <- c(kind, given$kind)
+    target <- c(target, given$target)
+    slope <- c(slope, rep(0, length(given$kind)))
+    pred <- c(pred, given$pred)
+  }
   if (!length(effect)) return(NULL)
   # Every qualifying effect, a single one beside the level's others too: in
   # the filter it is integrated exactly given the other effects (the two-step
@@ -2956,11 +2967,118 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # is does not follow from what is cheaper.
   out <- list(effect = effect, kind = kind, target = target, slope = slope, pred = pred,
     block = block)
+  if (!is.null(given)) out$veffect <- given$veffect
   # R's own record that the filter folds them: the engine reads it off the
   # model, and a one-step term (`.ctLaplaceOneStep()`) puts them back in the
   # layer, since a fold has no profile.
   if (fold) out$fold <- TRUE
   out
+}
+
+# The effects the filter integrates given the unit's coordinates, for
+# `.ctJuliaLaplaceHybrid()`: an effect `p` among `cand` (indices into the
+# level's) whose one matsetup cell is a PARS cell with the affine transform,
+# read only by calculations that write a MANIFESTMEANS, T0MEANS, CINT or
+# TDPREDEFFECT cell from cells evaluated once per subject (no state, no time
+# dependent predictor, no cell another calculation writes), and read by no
+# PARS cell. Each such reader is affine in the effects it reads jointly once a
+# set of them is held fixed: an edge joins two effects where the reader's
+# derivative in one reads the other, a loop where it reads the effect itself,
+# and the held set, the unit's coordinates, is the smallest that covers every
+# edge, the earlier effects kept where sizes tie. The filter integrates the
+# rest, with slopes in the readers that depend on the coordinates and the
+# population parameters (the engine's `CTSEMHybrid`, `varying`). A latent
+# interaction `w * xi1 * xi2` keeps `xi1` and integrates `xi2`. Returns the
+# integrated effects (`veffect`) and the readers as items (`kind`, `target`,
+# `pred`), or NULL.
+.ctJuliaLaplaceHybridGiven <- function(model, setup, lv, cand, calc, kinds,
+    stationary, meanreads) {
+  calcs <- gsub("\\s+", "", unlist(model$modelmats$calcs))
+  if (!length(cand) || !length(calcs)) return(NULL)
+  base <- .ctMatricesList()$base
+  param <- as.integer(setup$param)
+  lhs <- sub("=.*$", "", calcs)
+  rhs <- sub("^[^=]*=", "", calcs)
+  ref <- "\\b([A-Z][A-Z0-9]*)\\[([0-9]+),([0-9]+)\\]"
+  # Each candidate's PARS cell, or none.
+  cell <- vapply(cand, function(p) {
+    rows <- which(param == as.integer(lv$re_index[p]))
+    if (length(rows) != 1L || as.integer(setup$matrix[rows]) != base[["PARS"]] ||
+        as.integer(setup$transform[rows]) != 0L) return(NA_character_)
+    sprintf("PARS[%d,%d]", as.integer(setup$row[rows]), as.integer(setup$col[rows]))
+  }, character(1))
+  ok <- !is.na(cell) & !cell %in% lhs
+  # A PARS cell's own expression reading a candidate hides it from the rule.
+  pars <- model$pars
+  ptext <- if (is.null(pars)) character() else
+    gsub("\\s+", "", as.character(pars$param[pars$matrix %in% "PARS"]))
+  for (j in which(ok)) {
+    if (any(grepl(cell[j], ptext, fixed = TRUE))) ok[j] <- FALSE
+  }
+  if (!any(ok)) return(NULL)
+  vars <- sprintf("x__%d", cand)
+  reads_of <- function(text) which(ok)[vapply(cell[ok], function(cl)
+    grepl(cl, text, fixed = TRUE), logical(1))]
+  edges <- matrix(FALSE, length(cand), length(cand))
+  item <- list()
+  for (r in seq_along(calcs)) {
+    reads <- reads_of(rhs[r])
+    if (!length(reads)) next
+    m <- regmatches(lhs[r], regexec(paste0("^", ref, "$"), lhs[r]))[[1]]
+    k <- if (length(m) && m[2] %in% names(kinds)) kinds[[m[2]]] else NA_integer_
+    row <- if (length(m)) as.integer(m[3]) else NA_integer_
+    sub <- rhs[r]
+    for (j in reads) sub <- gsub(cell[j], vars[j], sub, fixed = TRUE)
+    others <- regmatches(sub, gregexpr(ref, sub))[[1]]
+    f <- tryCatch(str2lang(gsub(ref, "\\1_\\2_\\3", sub)), error = function(e) NULL)
+    good <- !is.na(k) && !is.null(f) && !any(others %in% lhs) &&
+      !grepl("[a-z_.][a-z0-9_.]*\\[", gsub(ref, "", sub)) &&
+      !(k == 2L && stationary) && !(k == 3L && meanreads(row))
+    if (good) {
+      for (j in reads) {
+        d <- tryCatch(.ctWithStableDerivRules(Deriv::Deriv(f, vars[j],
+          cache.exp = FALSE)), error = function(e) NULL)
+        if (is.null(d)) { good <- FALSE; break }
+        edges[j, ] <- edges[j, ] | vars %in% all.vars(d)
+      }
+    }
+    if (!good) {
+      ok[reads] <- FALSE
+      next
+    }
+    item[[length(item) + 1L]] <- list(reads = reads, kind = k, target = row,
+      pred = if (k == 4L) as.integer(m[4]) else 0L)
+  }
+  edges <- edges | t(edges)
+  idx <- which(ok)
+  if (!length(idx)) return(NULL)
+  forced <- idx[diag(edges)[idx]]
+  free <- setdiff(idx, forced)
+  covers <- function(held) {
+    rest <- setdiff(idx, held)
+    !any(edges[rest, rest, drop = FALSE])
+  }
+  held <- NULL
+  for (size in 0:length(free)) {
+    sets <- if (size == 0L) list(integer()) else
+      if (length(free) > 20L) list(free[seq_len(size)]) else
+      utils::combn(free, size, simplify = FALSE)
+    for (sset in sets) {
+      if (covers(c(forced, sset))) {
+        held <- c(forced, sset)
+        break
+      }
+    }
+    if (!is.null(held)) break
+  }
+  integrated <- setdiff(idx, held)
+  if (!length(integrated)) return(NULL)
+  item <- Filter(function(it) any(it$reads %in% integrated), item)
+  if (!length(item)) return(NULL)
+  list(veffect = as.integer(cand[integrated]),
+    kind = vapply(item, `[[`, integer(1), "kind"),
+    target = vapply(item, `[[`, integer(1), "target"),
+    pred = vapply(item, `[[`, integer(1), "pred"))
 }
 
 # Which integral a Laplace fit's objective approximates how, for comparing two
@@ -3017,10 +3135,24 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # one-step term is the layer's, every effect a coordinate.
 .ctLaplaceOneStep <- function(x) {
   spec <- if (.ctFitIsJulia(x)) x$model_spec else x
-  if (isTRUE(spec$laplace$hybrid$fold)) spec$laplace$hybrid <- NULL else
-    spec$laplace$onestep <- TRUE
+  spec$laplace$hybrid <- .ctLaplaceHybridOneStep(spec$laplace$hybrid)
+  if (!is.null(spec$laplace$hybrid)) spec$laplace$onestep <- TRUE
   if (.ctFitIsJulia(x)) x$model_spec <- spec else x <- spec
   x
+}
+
+# The hybrid a one-step term keeps: none for a fold, and without the effects
+# integrated given the coordinates (`veffect`), whose deviations the filter
+# profiles at slopes that move with the coordinates, so the layer takes them;
+# NULL where nothing is left.
+.ctLaplaceHybridOneStep <- function(hybrid) {
+  if (is.null(hybrid) || isTRUE(hybrid$fold)) return(NULL)
+  if (is.null(hybrid$veffect)) return(hybrid)
+  keep <- hybrid$effect > 0L
+  if (!any(keep)) return(NULL)
+  for (f in c("effect", "kind", "target", "slope", "pred")) hybrid[[f]] <- hybrid[[f]][keep]
+  hybrid$veffect <- NULL
+  hybrid
 }
 
 # Whether every unit's inner problem is a concave quadratic in its effects, so
@@ -4850,7 +4982,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # the filter integrates something it could change; for initial means
     # folded beside a categorical indicator, the layer's (`.ctLaplaceOneStep()`).
     if (isTRUE(laplacecontrol$onestep) && !is.null(laplace$hybrid)) {
-      if (isTRUE(laplace$hybrid$fold)) laplace$hybrid <- NULL else laplace$onestep <- TRUE
+      laplace$hybrid <- .ctLaplaceHybridOneStep(laplace$hybrid)
+      if (!is.null(laplace$hybrid)) laplace$onestep <- TRUE
     }
     # On the specification rather than passed at optimise time, because the
     # inner tolerance changes the *value* the objective returns: two fits
@@ -5565,6 +5698,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       laplace_args$hybrid_target <- V(as.integer(hybrid$target))
       laplace_args$hybrid_slope <- V(as.numeric(hybrid$slope))
       if (any(hybrid$kind == 4L)) laplace_args$hybrid_pred <- V(as.integer(hybrid$pred))
+      if (length(hybrid$veffect)) laplace_args$hybrid_veffect <- V(as.integer(hybrid$veffect))
     }
     # Sent only when every unit's inner problem is a concave quadratic
     # (`.ctJuliaLaplaceQuadratic`), so every other model crosses as before.

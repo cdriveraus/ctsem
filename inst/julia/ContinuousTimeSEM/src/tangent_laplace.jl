@@ -95,7 +95,7 @@ function _tan_laplace_build(objective::CTSEMObjective, values::AbstractVector, m
     na, dyn = aws0.affine_dim, collect(aws0.diffusion_state_indices)
     rows = _tan_rows_cells(sp)
     h = sp.hybrid
-    nh = _hybrid_on(h) && mode != _HYBRID_OFF ? _hybrid_items(h) : 0
+    nh = _hybrid_on(h) && mode != _HYBRID_OFF ? _hybrid_cap(h) : 0
     gmask, cat = _tan_cat_masks(sp, m)
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
@@ -257,13 +257,15 @@ function _tan_keep_columns!(k::CTSEMUnitColumns, Hb::Matrix{Float64},
 end
 
 """The hybrid's factor into the context's model (a curvature's or a jet's),
-at `values`; `false` where its block has none."""
+at `values`; `false` where its block has none. Where the slopes vary by
+subject, the effects' factor `F`, which each subject's sweep multiplies by
+its slopes (`_tan_hybrid_slopes!`)."""
 function _tan_laplace_hybrid!(ctx, values::AbstractVector{Float64})
     mod = ctx.mod
-    nh = mod.nh
-    nh == 0 && return true
+    mod.nh == 0 && return true
     h = mod.hyb
-    G = mod.G
+    nh = _hybrid_neff(h)
+    G = h.varying ? mod.F : mod.G
     fill!(G.v, 0.0)
     _tan_setnz!(G, false)
     if !h.block
@@ -381,6 +383,15 @@ _tan_hybrid_seen(h::CTSEMHybrid, k::Int, data::AbstractMatrix) = h.kind[k] != 1 
     any(c -> _ctsem_observed(data[h.target[k], c]), axes(data, 2))
 
 """
+Whether coordinate `k` of the deviations `u` is one of the filter's for a
+subject with `data` (`_hybrid_factor!`): every one of a block's, or of the
+effects where the slopes vary (`CTSEMHybrid`'s `varying`); an own variance's
+item where the subject observes it (`_tan_hybrid_seen`).
+"""
+_tan_hybrid_kept(h::CTSEMHybrid, k::Int, data::AbstractMatrix) =
+    (h.block || h.varying) ? k <= _hybrid_neff(h) : _tan_hybrid_seen(h, k, data)
+
+"""
 Member `m`'s fixed deviations from the joint coordinates (`_HybridJointHook`,
 as `_hybrid_before!` hands them to the filter) into the model's `dfix`, one
 per item: the filter's coordinates mapped as `_tan_laplace_cross!` maps them,
@@ -396,7 +407,7 @@ function _tan_laplace_dfix!(mod::TanModel, joint, m::Int, data::AbstractMatrix)
     off = joint.layout.offs[m]
     c = 0
     @inbounds for k in 1:mod.nh
-        (h.block || _tan_hybrid_seen(h, k, data)) || continue
+        _tan_hybrid_kept(h, k, data) || continue
         c += 1
         c <= q && (dfix.v[k] = joint.z[off + c])
     end
@@ -418,8 +429,8 @@ function _tan_laplace_cross!(cross::CTSEMHybridCross{Float64}, m::Int, hs::TanHy
     h = mod.hyb
     nh = mod.nh
     seen(k) = _tan_hybrid_seen(h, k, data)
-    nobs = nh == 0 ? 0 : count(seen, 1:nh)
-    q = nobs == 0 ? 0 : (h.block ? nh : nobs)
+    nobs = nh == 0 ? 0 : count(seen, 1:_hybrid_items(h))
+    q = nobs == 0 ? 0 : (h.block || h.varying ? _hybrid_neff(h) : nobs)
     cross.q[m] = q
     q == 0 && return nothing
     if size(cross.H[m], 1) < q
@@ -430,7 +441,7 @@ function _tan_laplace_cross!(cross::CTSEMHybridCross{Float64}, m::Int, hs::TanHy
     A, dhat, H = cross.A[m], cross.dhat[m], cross.H[m]
     M, b, beta = hs.M, hs.b, hs.beta
     dref = mod.fixed ? mod.dfix : beta
-    keep(k) = h.block || seen(k)
+    keep(k) = _tan_hybrid_kept(h, k, data)
     ci = 0
     @inbounds for k in 1:nh
         keep(k) || continue
@@ -981,7 +992,7 @@ form, a block's from `dG` (`_tan_hybrid_block_dG`).
 """
 function _tan_laplace_gbar!(g0::AbstractVector{Float64}, H::AbstractMatrix{Float64},
     Gbar::TanMat, h::CTSEMHybrid, values::AbstractVector{Float64}, dG, nl::Int)
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     if !h.block
         @inbounds for k in 1:nh
             idx = h.psi_index[k]
@@ -1114,7 +1125,7 @@ function _tan_laplace_dfix_lanes!(mod::TanModel{W}, layout, m::Int, z::Vector{Fl
     off = layout.offs[m]
     c = 0
     @inbounds for k in 1:mod.nh
-        (h.block || _tan_hybrid_seen(h, k, data)) || continue
+        _tan_hybrid_kept(h, k, data) || continue
         c += 1
         c <= q || continue
         dfix.v[k] = z[off + c]
@@ -1141,7 +1152,7 @@ function _tan_laplace_fixed_gradient!(Gz::Matrix{Float64}, hs::TanHybState{W},
     M, b, dfix = hs.M, hs.b, mod.dfix
     c = 0
     @inbounds for k in 1:nh
-        (h.block || _tan_hybrid_seen(h, k, data)) || continue
+        _tan_hybrid_kept(h, k, data) || continue
         c += 1
         c <= q || continue
         v = b.v[k]
@@ -1183,7 +1194,7 @@ width-1 dual `D1`; `nothing` where the block does not factor.
 """
 function _tan_hybrid_block_dG(h::CTSEMHybrid, values::AbstractVector{Float64},
     ::Type{D1}) where {D1}
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     k = length(h.perm)
     dG = zeros(nh, nh, length(h.lparams))
     vd = Vector{D1}(undef, length(values))
@@ -1269,7 +1280,7 @@ function _tan_jet_build(objective::CTSEMObjective, values::AbstractVector, ::Typ
     n, m, ntd = size(m0.JAx, 1), size(m0.LAM, 1), size(m0.TDE, 2)
     na, dyn = aws0.affine_dim, collect(aws0.diffusion_state_indices)
     h = sp.hybrid
-    nh = _hybrid_on(h) ? _hybrid_items(h) : 0
+    nh = _hybrid_on(h) ? _hybrid_cap(h) : 0
     rows = _tan_rows_cells(sp)
     gmask, cat = _tan_cat_masks(sp, m)
     # The deviations at their profile (the closing term's logdet weight 0),
@@ -1430,7 +1441,7 @@ function _tan_jet_dfix!(mod::TanModel{W}, layout, m::Int, z::Vector{Float64},
     off = layout.offs[m]
     c = 0
     @inbounds for k in 1:mod.nh
-        (h.block || _tan_hybrid_seen(h, k, data)) || continue
+        _tan_hybrid_kept(h, k, data) || continue
         c += 1
         c <= q || continue
         dfix.v[k] = z[off + c]
@@ -1461,7 +1472,7 @@ function _tan_jet_fixed_s!(Gzs::Vector{Float64}, hs::TanHybState{W}, mod::TanMod
     V = Val(W)
     c = 0
     @inbounds for k in 1:nh
-        (h.block || _tan_hybrid_seen(h, k, data)) || continue
+        _tan_hybrid_kept(h, k, data) || continue
         c += 1
         c <= q || continue
         v = sb ? b.s[k] : 0.0
@@ -1505,7 +1516,7 @@ second parts into `gS`.
 """
 function _tan_jet_gbar!(g0, gS, Hb, ctx::TanJetContext, h::CTSEMHybrid,
     values::AbstractVector{Float64}, dG, nd::Int)
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     Gv, Gd, Gs = ctx.Gv, ctx.Gd, ctx.Gs
     if !h.block
         @inbounds for k in 1:nh
