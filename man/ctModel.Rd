@@ -37,7 +37,7 @@ ctModel(
   TDPREDVAR = "auto",
   n.TIpred = "auto",
   TIpredNames = "auto",
-  tipredDefault = TRUE,
+  tipredDefault = FALSE,
   PARS = NULL,
   driftScaled = character(),
   TDrandom = NULL
@@ -265,12 +265,14 @@ effect, name the covariate in its cell's \code{tipreds} field
 \code{tipreds} field get the smooth effect if their parameter is free and
 varies between subjects.}
 
-\item{tipredDefault}{Logical. TRUE sets any parameters with unspecified time independent
-predictor effects to have effects estimated, FALSE fixes the effect to zero unless individually specified.
-A cell's effects are unspecified only when its \code{tipreds} field is left
-out. An empty field (\code{'mypar||||'}) means no predictor effects, which
-excludes a parameter under \code{tipredDefault = TRUE}. The setting is
-stored on the model as \code{$tipredDefault}.}
+\item{tipredDefault}{Logical. FALSE (the default) gives time independent
+predictors effects only on the parameters whose cells name them in their
+\code{tipreds} field, such as \code{'cint||||age'}. TRUE also estimates
+effects of every predictor on each free parameter whose cell leaves the
+\code{tipreds} field out, the default before ctsem 4.0. An empty field
+(\code{'mypar||||'}) means no predictor effects, which excludes a parameter
+under \code{tipredDefault = TRUE}. The setting is stored on the model as
+\code{$tipredDefault}.}
 
 \item{PARS}{for types 'ct' and 'dt' only. May be of any structure, only needed to contain extra parameters for certain non-linear models.}
 
@@ -502,7 +504,7 @@ model$pars[model$pars$matrix \%in\% 'DRIFT', c('row', 'col', 'param', 'value')]
 # affecting its auto effect only.
 model <- ctModel(LAMBDA = matrix(c(1, 'lambda2', 'lambda3'), 3, 1),
   manifestNames = c('Y1', 'Y2', 'Y3'), latentNames = 'eta',
-  TDpredNames = 'treatment', TIpredNames = 'age', tipredDefault = FALSE,
+  TDpredNames = 'treatment', TIpredNames = 'age',
   DRIFT = 'drift_eta, tipreds=c(age)')
 
 # A random effect: the auto effect varies between subjects.
