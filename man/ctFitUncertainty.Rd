@@ -387,9 +387,9 @@ effects (\code{unitScale}), learns how each subject's random effects
 depend on the population parameters (\code{unitFunctions}), and keeps
 refining the map while it samples (\code{keepLearning}). Each is
 \code{TRUE} by default and usually makes sampling faster and more accurate.
-The time \code{unitFunctions} needs grows with the number of random
-effects per subject. With many random effects per subject it can add
-hours, so set \code{unitFunctions = FALSE} there.
+\code{unitFunctions} learns from exact calculations made in batches, and
+makes no more once a batch is not expected to save as much sampling time
+as it took.
 Setting all three to \code{FALSE} gives the map without them.
 The map sampler also follows how the population parameters move each
 subject's random effects through the model's equations

@@ -572,15 +572,17 @@ function _jmap_exact_summaries(m::CTSEMJointMap, theta::AbstractVector)
 end
 
 """
-    _jmap_fn_rows(stages, n, npar)
+    _jmap_fn_rows(stages, n, npar; batches = 1)
 
 Draws of theta to solve at, from the moving chains of each stage (`(map,
-results)`), at most `n` spread through each chain's share, and which are held
-out: the last quarter of each chain's, a contiguous block, since a draw
-between two fitted neighbours of its chain says little about a new one. The
-chains' draws are taken in turn, so that the first solves, which fix the
-members' bases (`_jmap_cache_freeze!`), come from every chain."""
-function _jmap_fn_rows(stages, n::Int, npar::Int)
+results)`), at most `n` spread through each chain's share, which are held
+out, and the batch each is solved in. Held out: the last quarter of each
+chain's, a contiguous block, since a draw between two fitted neighbours of its
+chain says little about a new one. Each chain's draws are dealt to the
+`batches` in turn, so that every batch is spread through every chain and holds
+out a quarter. The chains' draws are taken in turn, so that the first solves,
+which fix the members' bases (`_jmap_cache_freeze!`), come from every chain."""
+function _jmap_fn_rows(stages, n::Int, npar::Int; batches::Int=1)
     chains = Tuple{CTSEMJointMap,_ChainResult}[]
     for st in stages
         st === nothing && continue
@@ -589,21 +591,23 @@ function _jmap_fn_rows(stages, n::Int, npar::Int)
             moved[c] && push!(chains, (st.map, r))
         end
     end
-    isempty(chains) && return zeros(npar, 0), Bool[]
+    isempty(chains) && return zeros(npar, 0), Bool[], Int[]
     k = cld(n, length(chains))
     per = Matrix{Float64}[_jmap_spread_columns(_jmap_fit_theta(mp, [r]), k)
                           for (mp, r) in chains]
     cols = Vector{Float64}[]
     held = Bool[]
-    for t in 1:maximum(Th -> size(Th, 2), per)
+    batch = Int[]
+    for b in 1:batches, t in b:batches:maximum(Th -> size(Th, 2), per)
         for Th in per
             nk = size(Th, 2)
             t <= nk || continue
             push!(cols, Th[:, t])
             push!(held, nk >= 4 && t > nk - cld(nk, 4))
+            push!(batch, b)
         end
     end
-    return reduce(hcat, cols), held
+    return reduce(hcat, cols), held, batch
 end
 
 ################################################################################
@@ -639,6 +643,12 @@ row, and a member whose summary could not be formed at some solve is left out
 of every fit after (`failed`, by flat member). A solve's summaries hold every
 member's curvature (21 MB at 46 effects a person on the affect pilot); its
 targets about a sixteenth of that.
+
+It also keeps the run's account of the solves (`_jmap_fn_pays!`): the seconds
+spent on the functions (`secs`: solving, fitting, scoring) and a solve's share
+of the last batch's (`persolve`), whether the run has stopped solving
+(`stopped`), the functions' gain on the draws at the last fit (`gain`), and
+the share of the sampling to come the last batch is taken to save (`value`).
 """
 mutable struct _JMapSolveCache
     theta::Vector{Vector{Float64}}
@@ -650,11 +660,16 @@ mutable struct _JMapSolveCache
     rows::Vector{Vector{Float64}}
     failed::Vector{Bool}
     frozen::Bool
+    secs::Float64
+    persolve::Float64
+    stopped::Bool
+    gain::Float64
+    value::Float64
 end
 
 """An empty store of exact solves for `_jmap_fit_unitfns`'s `cache`."""
 _jmap_solve_cache() = _JMapSolveCache(Vector{Float64}[], Bool[], NamedTuple[], Int[],
-    _JMapBasis[], Int[], Vector{Float64}[], Bool[], false)
+    _JMapBasis[], Int[], Vector{Float64}[], Bool[], false, 0.0, 0.0, false, 0.0, 0.0)
 
 _jmap_cache_empty(c::_JMapSolveCache) = isempty(c.theta)
 
@@ -1113,8 +1128,9 @@ on the held solves, and the coefficients from all of them. Expanded at the
 mode, the unit's centre is right whatever the curvature, so centre and width
 are fitted apart. Which units take the functions is chosen on draws
 (`_jmap_choose_unitfns`). With a `cache` (`_jmap_solve_cache`) the solves join
-those it holds and the functions are fitted to all of them. Returns the fit
-(`nothing` where fewer than 40 solves succeed) and a summary.
+those it holds and the functions are fitted to all of them; with no columns,
+to those it holds. Returns the fit (`nothing` where fewer than 40 solves
+succeed) and a summary.
 """
 function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::AbstractVector{Bool};
     progress=nothing, cache=nothing)
@@ -1123,8 +1139,9 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
     nP = length(m.P)
     n0 = size(Theta, 2)
     t0 = time()
-    (isempty(flat) || nP == 0 || n0 == 0) && return nothing, nothing
     store = cache === nothing ? _jmap_solve_cache() : cache
+    (isempty(flat) || nP == 0 || (n0 == 0 && _jmap_cache_empty(store))) &&
+        return nothing, nothing
     solved = 0
     for t in 1:n0
         ex = try
@@ -1318,10 +1335,50 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
         end
     end
     totals ./= used
-    info = (units=length(units), taken=count(==(2), form), draws=used,
-        chains=length(chains), score_today=totals[1], score_functions=totals[2],
-        score_chosen=totals[3], choose_secs=time() - t0)
+    info = (units=length(units), taken=count(==(2), form),
+        coordinates=sum(U -> form[U] == 2 ? sampler.udims[U] : 0, units; init=0),
+        draws=used, chains=length(chains), score_today=totals[1],
+        score_functions=totals[2], score_chosen=totals[3], choose_secs=time() - t0)
     return _jmap_unitfns_build(m0, fit, form), info
+end
+
+"""
+    _jmap_fn_pays!(c, chose, solves, secs, ahead, elapsed)
+
+Whether the next batch of `ahead` exact solves pays, from the choice just made
+(`chose`, `_jmap_choose_unitfns`) on the run's store `c`, whose account it
+updates. The fit before it took `secs`, solving, fitting and scoring, and
+added `solves` solves; with none, a fit from the solves held alone, it sets
+the gain the next batch is measured from. `elapsed` is the run's time so far.
+
+A unit's misfit of size `e` (its scale off by a share `e`, or its centre off
+by `e` sds as theta moves) costs the sampler about a share `e` of its steps,
+and removing it raises the draws' log density by about `e^2` a coordinate. So
+a batch that raised the chosen map's gain on the draws by `dG` nats a draw, in
+units with `D` coordinates in all that take the functions, is taken to save a
+share `sqrt(dG / D)` of the sampling still to come: as if spread evenly over
+those coordinates, the least it can save. The sampling still to come is taken
+as the run's time so far without the functions' own, which the kept draws
+outlast. The next batch is made where that share is at least its cost, the
+last batch's time as a share of the same; never where no unit takes the
+functions or the batch lowered their gain. Charles ruled out a rule by model
+size (2026-12-14); this one reads only what the solves bought and cost.
+"""
+function _jmap_fn_pays!(c::_JMapSolveCache, chose, solves::Int, secs::Float64,
+    ahead::Int, elapsed::Float64)
+    gain = chose.score_chosen - chose.score_today
+    gain = isfinite(gain) ? gain : 0.0
+    if solves > 0
+        step = gain - c.gain
+        c.value = (chose.taken > 0 && step > 0) ?
+            sqrt(step / max(chose.coordinates, 1)) : 0.0
+        c.persolve = secs / solves
+    end
+    c.gain = gain
+    cost = ahead * c.persolve / max(elapsed - c.secs, 1e-3)
+    pays = chose.taken > 0 && c.value >= cost
+    c.stopped = !pays
+    return (pays=pays, value=c.value, cost=cost, gain=gain)
 end
 
 """A random scale and random learnt summaries on `m`, for the exactness check
