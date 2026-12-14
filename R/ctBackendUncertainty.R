@@ -218,7 +218,7 @@
       "needs the model rebuilt per resample rather than re-evaluated. ",
       # `stored` is served by `ctOptimUncertainty()` before it reaches here, so
       # it is named in the message rather than added to the list checked above.
-      "Available: ", paste(c(.ctBackendUncertaintySupported, "stored"),
+      "Available: ", paste(c(.ctBackendUncertaintySupported, "redraw"),
         collapse = ", "), ".", call. = FALSE)
   }
 
@@ -1072,7 +1072,7 @@
   }
   fit <- do.call(.ctParticleCorrect, args)
   # The record every other method writes, so `summary()` and a later
-  # `uncertainty = 'stored'` describe these draws rather than the pass before.
+  # `uncertainty = 'redraw'` describe these draws rather than the pass before.
   fit$uncertainty$settings <- list(method = "is", draws = "imis",
     finishsamples = nrow(fit$estimate$rawposterior), cores = cores,
     control = c(list(likelihood = "particle"), control))

@@ -3063,7 +3063,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     centre = as.numeric(centre - sweep(V, 2, sq, "*") %*% (U %*% crossprod(U, shift))))
 }
 
-# uncertainty='stored': redraw from the covariance the fit already carries.
+# uncertainty='redraw': redraw from the covariance the fit already carries.
 #
 # Every other method here builds a covariance out of model evaluations -- 2*npar
 # log-probability/gradient calls for the finite-difference Hessian, more for the
@@ -3569,15 +3569,15 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
   cov <- if(julia) fit$estimate$cov else fit$stanfit$cov
   est <- if(julia) as.numeric(fit$estimate$raw) else fit$stanfit$rawest
   if(is.null(cov) || !length(cov) || any(!is.finite(cov))) stop(
-    "uncertainty='stored' redraws from the covariance already on the fit, and ",
+    "'redraw' draws again from the covariance already on the fit, and ",
     "this fit has no usable one. Run ctFitUncertainty() with a method that ",
     "computes one first -- 'hessian' is the default.", call.=FALSE)
   if(is.null(est) || length(est) != ncol(cov)) stop(
-    "uncertainty='stored' needs the fit's raw estimate and stored covariance ",
+    "'redraw' needs the fit's raw estimate and stored covariance ",
     "to describe the same parameters; they do not.", call.=FALSE)
 
   uncertaintyfit <- if(julia) fit$uncertainty else fit$stanfit$uncertainty
-  if(is.null(uncertaintyfit)) uncertaintyfit <- list(method='stored', cov=cov)
+  if(is.null(uncertaintyfit)) uncertaintyfit <- list(method='redraw', cov=cov)
   previousdraws <- uncertaintyfit$settings$draws
   if(!is.null(previousdraws) && !identical(previousdraws, 'normal')) {
     warning("This fit's draws came from '", previousdraws, "'; redrawing from ",
@@ -3598,7 +3598,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
   # records that the draws were regenerated from it afterwards.
   uncertaintyfit$draws <- 'normal'
   uncertaintyfit$settings$method <- .ctJuliaOr(uncertaintyfit$settings$method,
-    'stored')
+    'redraw')
   uncertaintyfit$settings$draws <- 'normal'
   uncertaintyfit$settings$finishsamples <- finishsamples
   uncertaintyfit$settings$cores <- cores
@@ -3662,7 +3662,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' Methods other than \code{'sample'} refuse a fit that has been sampled.
 #' \code{'sample'} can be run again on a sampled fit to draw more.
 #'
-#' To change only the number of draws, use \code{method = 'stored'}, which
+#' To change only the number of draws, use \code{method = 'redraw'}, which
 #' redraws from the covariance the fit already carries.
 #'
 #' @section Methods:
@@ -3761,7 +3761,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' approximation is too far from the target to correct by reweighting, and
 #' \code{method = 'sample'} with \code{intoverpop = 'none'} should be used
 #' instead.}
-#' \item{\code{'stored'}}{Computes nothing new. Redraws \code{finishsamples}
+#' \item{\code{'redraw'}}{Computes nothing new. Redraws \code{finishsamples}
 #' normal draws from the covariance already on the fit, leaves the
 #' covariance, the Hessian and the recorded \code{method} unchanged, and sets
 #' \code{$uncertainty$settings$redrawn = TRUE}. Gives a warning if the
@@ -3837,11 +3837,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' (\code{'smc'}) where the interval check found that the posterior departs
 #' from the Hessian's normal approximation, and otherwise by NUTS
 #' (\code{'nuts'}), whose metric is set from the checked widths. If the fit
-#' has no interval check, one is made first. Setting \code{warmup},
-#' \code{stepsize}, \code{adapt_metric}, \code{adapt_effects} or
-#' \code{settleTol} selects NUTS, and \code{sampler = 'smc'} together with
-#' \code{warmup} or \code{stepsize} is an error. \code{chains} does not
-#' select a sampler, and SMC does not use it (with a warning). Tempered SMC
+#' has no interval check, one is made first. The other settings do not
+#' select the sampler. A setting that the sampler does not use, such as
+#' \code{chains} or \code{warmup} with SMC, gives a warning. Tempered SMC
 #' moves \code{particles} (200) draws from the normal approximation to the
 #' posterior in stages, then runs as many further chains as the effective
 #' sample size target needs. It is for posteriors that NUTS, started from the
@@ -3852,8 +3850,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' draws are exact. \code{coreset = FALSE} evaluates every subject throughout.
 #'
 #' \code{adapt_metric}, \code{adapt_effects} and \code{settleTol} apply to
-#' NUTS's warmup. All three are refused with \code{'saem'} and \code{'smc'},
-#' and the last two with \code{'map'}. \code{control$placement} sets where
+#' NUTS's warmup, and the map sampler uses \code{adapt_metric} too.
+#' \code{control$placement} sets where
 #' the chains start. \code{'fit'} starts them around the fit's estimate, and
 #' is the default. If the random-effects check finds that the Laplace
 #' approximation moves an estimate by a standard error or more, the joint
@@ -3952,7 +3950,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' @param method How the posterior is described: \code{'hessian'} (the
 #' default), \code{'checked'}, \code{'is'}, \code{'sample'},
 #' \code{'sandwich'}, \code{'opg'}, \code{'bootstrap'},
-#' \code{'fullbootstrap'} or \code{'stored'}. See the Methods and Sampling
+#' \code{'fullbootstrap'} or \code{'redraw'}. See the Methods and Sampling
 #' sections.
 #' @param intoverpop How the random effects are integrated, with the values
 #' of \code{\link{ctFit}}'s argument. \code{NULL} (the default) keeps the
@@ -4096,14 +4094,14 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' posterior.
 #' This is what \code{ctFit(optimize = FALSE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
-#' predecessor of \code{method = 'stored'}. \code{\link{ctFit}} with
+#' predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
 #' \code{optimize = FALSE} samples when fitting. \code{\link{ctLaplaceCheck}}
 #' and \code{\link{ctParticleLik}} measure the approximations a julia fit
 #' makes, which \code{intoverpop = 'quadrature'} and
 #' \code{filter = 'particle'} correct.
 #' @examples
 #' # Redraw from the covariance already on the fit, evaluating no model:
-#' fit <- ctFitUncertainty(ctstantestfit, method = 'stored',
+#' fit <- ctFitUncertainty(ctstantestfit, method = 'redraw',
 #'   finishsamples = 200)
 #' fit$stanfit$uncertainty$settings$redrawn
 #'
@@ -4132,7 +4130,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' @export
 ctFitUncertainty <- function(fit,
   method=c('hessian','checked','is','sample','sandwich','opg','bootstrap',
-    'fullbootstrap','stored'),
+    'fullbootstrap','redraw'),
   intoverpop=NULL, filter=c('kalman','particle'), checks=TRUE,
   finishsamples=NULL, cores=getOption("mc.cores", 2L), control=list(),
   verbose=0, ...){
@@ -4256,7 +4254,7 @@ ctFitUncertainty <- function(fit,
 # controls.
 .ctFitUncertaintyImpl <- function(fit,
   uncertainty=c('hessian','checked','is','bootstrap','fullbootstrap',
-    'sandwich','opg','stored','sample'),
+    'sandwich','opg','redraw','sample'),
   draws=c('auto','normal','empirical','imis'), finishsamples=NULL,
   cores=getOption("mc.cores", 2L), control=list(), verbose=0){
   .ctUncertaintyRemoved(uncertainty)
@@ -4372,7 +4370,7 @@ ctFitUncertainty <- function(fit,
     if(is.null(cores)) cores <- getOption("mc.cores", 2L)
     cores <- max(1L, suppressWarnings(as.integer(cores[1])))
     if(is.na(cores)) cores <- 1L
-    if(uncertainty == 'stored') return(.ctOptimStoredRedraw(fit,
+    if(uncertainty == 'redraw') return(.ctOptimStoredRedraw(fit,
       finishsamples=finishsamples, cores=cores, verbose=verbose))
     if(!identical(likelihood, 'fit')) return(.ctBackendUncertaintyLikelihood(fit,
       uncertainty, likelihood, finishsamples=finishsamples, cores=cores,
@@ -4422,7 +4420,7 @@ ctFitUncertainty <- function(fit,
   if(!is.finite(cores) || is.na(cores) || cores < 1) cores <- 1L
   # Before `ctOptimFitLpgFunc()`, which reinitialises the stan model object,
   # and before any of it is needed: a stored redraw evaluates no model.
-  if(uncertainty == 'stored') return(.ctOptimStoredRedraw(fit,
+  if(uncertainty == 'redraw') return(.ctOptimStoredRedraw(fit,
     finishsamples=finishsamples, cores=cores, verbose=verbose))
   # The density in worker processes only for importance sampling, which
   # evaluates it thousands of times, on data large enough for that to run for
@@ -4539,7 +4537,7 @@ ctFitUncertainty <- function(fit,
 #' @export
 ctOptimUncertainty <- function(fit,
   uncertainty=c('hessian','checked','is','bootstrap','fullbootstrap',
-    'sandwich','opg','stored'),
+    'sandwich','opg','redraw'),
   draws=c('auto','normal','empirical','imis'), finishsamples=NULL,
   cores=getOption("mc.cores", 2L), control=list(), verbose=0, ...){
   .ctUncertaintyRemoved(uncertainty)

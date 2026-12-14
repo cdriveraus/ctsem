@@ -1,8 +1,8 @@
 #' Append pseudo-posterior samples to an optimized ctStanFit object (deprecated)
 #'
 #' Appends normal draws from the fit's covariance to its raw posterior.
-#' Deprecated, use \code{\link{ctOptimUncertainty}} with
-#' \code{uncertainty = 'stored'}, which works on both backends.
+#' Deprecated, use \code{\link{ctFitUncertainty}} with
+#' \code{method = 'redraw'}, which works on both backends.
 #'
 #' @param fit fit object
 #' @param nsamples number of samples desired
@@ -13,7 +13,7 @@
 #' @details The draws come from the fitted covariance, not from a sampler. To
 #'   sample the posterior of a fit, use \code{ctFitUncertainty(fit, 'sample')}.
 #'
-#'   \code{ctOptimUncertainty(fit, uncertainty = 'stored', finishsamples = n)}
+#'   \code{ctFitUncertainty(fit, 'redraw', finishsamples = n)}
 #'   draws from the same covariance, records the number of draws in
 #'   \code{$uncertainty$settings}, and replaces the existing draws instead of
 #'   appending to them, so that draws from different methods are not mixed.
@@ -25,7 +25,7 @@
 #'
 #' @examples
 #' \dontrun{
-#' newfit <- ctOptimUncertainty(ctstantestfit, uncertainty = 'stored',
+#' newfit <- ctFitUncertainty(ctstantestfit, 'redraw',
 #'   finishsamples = 30, cores = 1)
 #' }
 ctFitAddSamples <- function(fit,nsamples,cores=2){
@@ -39,7 +39,7 @@ ctFitAddSamples <- function(fit,nsamples,cores=2){
   # seed.
   .Deprecated(msg = paste0(
     "ctFitAddSamples() is deprecated. Use ctFitUncertainty(fit, ",
-    "uncertainty = 'stored', finishsamples = n), which redraws from the same ",
+    "'redraw', finishsamples = n), which redraws from the same ",
     "covariance and works on both backends."))
 
   if(length(fit$stanfit$stanfit@sim) > 0) stop('ctStanFit object was sampled and not optimized, cannot add samples!')

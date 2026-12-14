@@ -338,17 +338,10 @@
   nutsgiven = NULL, variationalfit = NULL) {
 
   .ctBackendSampleCheckControl(control)
-  # The NUTS-only controls the caller set (`.ctBackendNutsControls()`): read
-  # off `control` here, and handed in by `ctFit(optimize = FALSE)`, whose
-  # control carries its own resolved chain count and warmup either way.
+  # The chain controls the caller set (`.ctBackendNutsControls()`): read off
+  # `control` here, and handed in by `ctFit(optimize = FALSE)`, whose control
+  # carries its own resolved chain count and warmup either way.
   if (is.null(nutsgiven)) nutsgiven <- .ctBackendNutsControls(control)
-  nutsonly <- setdiff(nutsgiven, "chains")
-  if (identical(control$sampler, "smc") && length(nutsonly)) {
-    stop("control$", paste(nutsonly, collapse = ", control$"),
-      " is a setting of NUTS, which tempered SMC (control$sampler = 'smc') ",
-      "does not read: its chains start from its particles (control$particles), and ",
-      "it has no warmup. Drop it, or use sampler = 'nuts'.", call. = FALSE)
-  }
   # The joint target from the fit's estimate, where the random-effects check
   # finds Laplace's error moving it a standard error or more, starts from a
   # variational fit instead (`.ctSampleStart()`). Before the TI values join the
@@ -423,9 +416,9 @@
   control$sampler <- .ctBackendSamplerName(control$sampler,
     joint = !marginal && !isTRUE(state_explicit),
     named = if (marginal && !isTRUE(state_explicit) && !tisampled &&
-      !is.null(directions)) NCOL(directions) else 0L,
-    nutsonly = .ctBackendNutsAsked(control, nutsgiven))
-  if ("chains" %in% nutsgiven) .ctSampleChainsUnused(control$sampler)
+      !is.null(directions)) NCOL(directions) else 0L)
+  .ctSampleSettingsUnused(control, control$sampler, nutsgiven,
+    effects = !marginal)
   # After the sampler: the map's default placement is the fit's estimate.
   placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
   # The map sampler's warm-up is its learning schedule's (`ctsem_sample_map`'s
@@ -435,15 +428,8 @@
   # the whole schedule in the posterior before its first kept draw. A longer
   # first warm-up would only tune the starting map's step size for longer,
   # which settles no chain further, so a warmup the caller wrote is unused and
-  # said to be.
-  if (identical(control$sampler, "map")) {
-    if ("warmup" %in% nutsgiven) {
-      message("warmup is not used by the map sampler, which learns its map over ",
-        "warm-up windows of its own before keeping draws. sampler = 'nuts' ",
-        "runs a NUTS warmup.")
-    }
-    control$warmup <- NULL
-  }
+  # said to be (`.ctSampleSettingsUnused()`).
+  if (identical(control$sampler, "map")) control$warmup <- NULL
   # The maximum check reads the map's first window against the fit's Hessian
   # and climbs the fit's objective, which has no coordinate for a sampled TI
   # value.
@@ -916,8 +902,7 @@
 # On a marginal target the default is chosen by the fit's own check
 # (`$normalcheck`, which the sampler makes where the fit has none): tempered
 # SMC where it named directions in which the posterior departs from the
-# Hessian's normal, NUTS where it named none, and NUTS whenever the call sets
-# a control only NUTS reads (`.ctBackendNutsAsked()`). Over nine fits -- the six small models of
+# Hessian's normal, and NUTS where it named none. Over nine fits -- the six small models of
 # scripts/gsm-uncertainty-2026-10/smc_broad_local.R, the time series and two
 # shells -- SMC reached the effective-size target first wherever the check
 # named a direction, by 1.2 to 7 times (NUTS did not converge on the time
@@ -960,10 +945,10 @@
 # state-explicit target has no effects for its sweeps, so NUTS or SMC is the
 # sampler there; the state-explicit one has no check, so NUTS.
 #' @keywords internal
-.ctBackendSamplerName <- function(sampler, joint = TRUE, named = 0L, nutsonly = FALSE) {
+.ctBackendSamplerName <- function(sampler, joint = TRUE, named = 0L) {
   if (is.null(sampler)) {
     if (isTRUE(joint)) return("map")
-    return(if (!isTRUE(nutsonly) && isTRUE(named > 0L)) "smc" else "nuts")
+    return(if (isTRUE(named > 0L)) "smc" else "nuts")
   }
   if (!is.character(sampler) || length(sampler) != 1L ||
       !sampler %in% c("nuts", "saem", "map", "smc")) {
@@ -972,43 +957,61 @@
   sampler
 }
 
-# The sample controls only samplers that run chains read, by the names a
-# caller set: the chain count (NUTS, the map and SAEM's kernel; tempered SMC's
-# chains start from its particles), the warmup (SMC has none) and the starting
-# step size. A call that sets the warmup or the step size is asking for NUTS,
-# so on a marginal target it gets NUTS by default, and naming 'smc' beside one
-# is refused rather than the setting ignored. The chain count chooses no
-# sampler (Charles, 2026-11-27): `ctFit(chains = 4)` is how 3.x asked for four
-# chains, and read as a request for NUTS it gave the ctsem book's N = 1
-# wearable model NUTS where its check had chosen SMC; NUTS ended there with
-# R-hat up to 1.06 and up to 133 divergent transitions, SMC with neither. It
-# applies wherever the sampler runs chains, and under SMC it is said to be
-# unused (`.ctSampleChainsUnused()`). `ctFit(optimize = FALSE)` folds a
-# resolved chain count and warmup into every control it passes on, so it says
-# which of them its caller wrote instead (`.ctJuliaSampleFit()`).
-.CT_NUTS_CONTROL_NAMES <- c("chains", "warmup", "stepsize")
+# No setting chooses the sampler: the target and the fit's check do
+# (`.ctBackendSamplerName()`), and a setting the sampler that runs does not
+# read is said to be unused. Charles decided it for the chain count on
+# 2026-11-27 and for the rest on 2026-12-14. `ctFit(chains = 4)` is how 3.x
+# asked for four chains, and read as a request for NUTS it gave the ctsem
+# book's N = 1 wearable model NUTS where its check had chosen SMC; NUTS ended
+# there with R-hat up to 1.06 and up to 133 divergent transitions, SMC with
+# neither. The warmup, the starting step size and the warmup metric's settings
+# had chosen NUTS the same way since 2026-10-24.
+#
+# The samplers that read each setting (`.ctBackendSampleEngine()`): tempered
+# SMC reads none of them, since its chains start from its particles and it
+# has no warmup; the map learns over windows of its own and replaces the
+# joint metric; SAEM's kernel keeps the parameters' metric it was placed
+# with; and NUTS reads the effects' metric only where there are effects.
+.CT_SAMPLE_SETTING_READERS <- list(
+  chains = c("nuts", "map", "saem"),
+  warmup = c("nuts", "saem"),
+  stepsize = c("nuts", "map", "saem"),
+  adapt_metric = c("nuts", "map"),
+  adapt_effects = "nuts",
+  settleTol = "nuts")
 
-# A chain count the caller set, where the sampler that runs takes none.
-.ctSampleChainsUnused <- function(sampler) {
-  if (!identical(sampler, "smc")) return(invisible(FALSE))
-  warning("chains is not used by tempered SMC, the sampler for this fit, ",
-    "which runs as many chains as it needs. Use sampleControl = ",
-    "list(sampler = 'nuts') (control in ctFitUncertainty) for a set number ",
-    "of NUTS chains.", call. = FALSE)
-  invisible(TRUE)
-}
+# The controls that `ctFit(optimize = FALSE)` resolves whether set or not, so
+# that it says which of them its caller wrote (`.ctJuliaSampleFit()`).
+.CT_NUTS_CONTROL_NAMES <- c("chains", "warmup", "stepsize")
 
 .ctBackendNutsControls <- function(control) {
   given <- names(control)[!vapply(control, is.null, logical(1))]
   .CT_NUTS_CONTROL_NAMES[.CT_NUTS_CONTROL_NAMES %in% given]
 }
 
-# Whether a call asks for NUTS on a marginal target: a NUTS-only control it
-# set (`nutsgiven`, names; the chain count is not one), or a setting of NUTS's
-# warmup metric.
-.ctBackendNutsAsked <- function(control, nutsgiven = .ctBackendNutsControls(control)) {
-  length(setdiff(nutsgiven, "chains")) > 0L || isTRUE(control$adapt_metric) ||
-    isTRUE(control$adapt_effects) || !is.null(control$settleTol)
+# A warning naming the settings the caller wrote that `sampler` does not read.
+# `given` names the chain controls the caller wrote; the metric's settings are
+# read off `control`. `effects`: whether the target has random effects to
+# draw, which NUTS's effects metric needs.
+.ctSampleSettingsUnused <- function(control, sampler, given, effects = TRUE) {
+  set <- c(given, names(which(c(adapt_metric = isTRUE(control$adapt_metric),
+    adapt_effects = isTRUE(control$adapt_effects),
+    settleTol = !is.null(control$settleTol)))))
+  unused <- set[vapply(set, function(name) {
+    !sampler %in% .CT_SAMPLE_SETTING_READERS[[name]] ||
+      (identical(name, "adapt_effects") && !isTRUE(effects))
+  }, logical(1))]
+  if (!length(unused)) return(invisible(character()))
+  label <- c(nuts = "NUTS", map = "the map sampler", saem = "SAEM's kernel",
+    smc = "tempered SMC")[[sampler]]
+  nutsreads <- vapply(unused, function(name) "nuts" %in%
+    .CT_SAMPLE_SETTING_READERS[[name]], logical(1))
+  warning(paste(unused, collapse = ", "), if (length(unused) > 1L) " are" else
+    " is", " not used by ", label, ", the sampler for this fit.",
+    if (!identical(sampler, "nuts") && all(nutsreads))
+      " Add sampler = 'nuts' to sampleControl (control in ctFitUncertainty) to sample with NUTS.",
+    call. = FALSE)
+  invisible(unused)
 }
 
 # Where the chains start, `control$placement` resolved against the sampler
@@ -1157,32 +1160,9 @@
     keep_learning = .ctMapSwitch(control, "keepLearning"),
     cell_coupling = .ctMapSwitch(control, "cellCoupling"))
 
-  # The SAEM kernel draws the effects by SAEM's own sweeps and keeps the
-  # parameters' metric at the conditional curvature it was placed with, so
-  # the joint metric's adaptation and the warmup's early stop have nothing to
-  # act on there. Refused by name rather than accepted and ignored.
-  if (identical(settings$sampler, "map")) {
-    unused <- c(adapt_effects = isTRUE(control$adapt_effects),
-      settleTol = !is.null(control$settleTol))
-    if (any(unused)) {
-      stop("control$", paste(names(unused)[unused], collapse = ", control$"),
-        " is a setting of the NUTS sampler's joint metric, which the map sampler ",
-        "(control$sampler = 'map') replaces with its own coordinates. Add ",
-        "sampler = 'nuts' to use it.", call. = FALSE)
-    }
-  }
-  if (settings$sampler %in% c("saem", "smc")) {
-    unused <- c(adapt_metric = isTRUE(control$adapt_metric),
-      adapt_effects = isTRUE(control$adapt_effects),
-      settleTol = !is.null(control$settleTol))
-    if (any(unused)) {
-      stop("control$", paste(names(unused)[unused], collapse = ", control$"),
-        " is a setting of the NUTS sampler's joint metric, which the SAEM ",
-        "kernel (control$sampler = 'saem') and tempered SMC ('smc', no ",
-        "warmup) do not use. Add ",
-        "sampler = 'nuts' to use it.", call. = FALSE)
-    }
-  }
+  # A setting the sampler does not read is said to be unused before any
+  # engine call (`.ctSampleSettingsUnused()`), and the engine call leaves it
+  # out (`.ctBackendSampleEngine()`).
 
   # Sampling targets, when asked for, and absent from the call when not: the
   # engine reads zero as "no target", so an unset element here and an omitted
@@ -1657,7 +1637,7 @@
     progress_sink = if (isTRUE(progress)) .ctProgressSink(
       .ctProgressOverwrite(verbose)) else NULL)
   # The joint metric's adaptation belongs to NUTS on the joint vector; the
-  # SAEM kernel has none (`.ctBackendSampleControl()` refuses it there).
+  # SAEM kernel has none (`.ctSampleSettingsUnused()` says so).
   if (!saem) arguments$adapt_metric <- settings$adapt_metric
   for (name in c("min_ess", "mean_ess", "max_draws", "rhat_target",
     if (!saem && !mapped) "settle_tol")) {
@@ -2839,8 +2819,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # (`.ctBackendSamplerName()`), so workers warmed now might serve nothing;
   # if NUTS is chosen they start after the check instead.
   maybesmc <- !identical(intoverpop, "none") && isTRUE(intoverstates) &&
-    !identical(control$sampler, "nuts") &&
-    !(is.null(control$sampler) && .ctBackendNutsAsked(control, nutsgiven))
+    !identical(control$sampler, "nuts")
   overlap <- processes && !maybesmc && workers > 1L &&
     as.integer(cores) > workers && .ctBackendCanWarm()
   placementcores <- if (overlap) as.integer(cores) - workers else cores

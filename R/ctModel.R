@@ -463,16 +463,19 @@
 #'   \code{\link{ctGenerate}} or \code{\link{ctModelConvertOMX}}.
 #' @export
 
-ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoints=NULL, 
-  manifestNames='auto', manifesttype=rep(0,nrow(LAMBDA)), ncategories=NULL,
-  censormin=NULL, censormax=NULL,
+ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoints=NULL,
+  manifestNames='auto', manifesttype=rep(0,nrow(LAMBDA)),
   latentNames='auto', id='id',time='time', silent=FALSE,
   T0VAR="auto", T0MEANS="auto", MANIFESTMEANS="auto", MANIFESTVAR="diag",
-  THRESHOLDS=NA, ASYMPTOTES=NA, RESPONSE=NA, WIENER=NA,
   DRIFT="auto", CINT=0, DIFFUSION="auto",
   n.TDpred='auto', TDpredNames='auto', TDPREDEFFECT="auto", TDPREDMEANS="auto", TDPREDVAR="auto",
   n.TIpred='auto', TIpredNames='auto', tipredDefault=FALSE,
-  PARS=NULL, driftScaled=character(), TDrandom=NULL){
+  PARS=NULL,
+  # Arguments added since 3.11.1 come after its own, so that a call giving
+  # them by position binds as it did there.
+  ncategories=NULL, censormin=NULL, censormax=NULL,
+  THRESHOLDS=NA, ASYMPTOTES=NA, RESPONSE=NA, WIENER=NA,
+  driftScaled=character(), TDrandom=NULL){
 
   # Whether the caller chose tipredDefault, for the note that its default
   # changed in 4.0 (`.ctTipredDefaultNote()`).

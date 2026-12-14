@@ -435,22 +435,26 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
     control = list(sampler = "map", placement = "saem")),
     "does not apply to control$sampler = 'map'", fixed = TRUE)
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(sampler = "map", adapt_effects = TRUE)),
-    "control$adapt_effects", fixed = TRUE)
+  # A setting the map does not read is said to be unused.
+  expect_warning(ctsem:::.ctSampleSettingsUnused(list(adapt_effects = TRUE),
+    "map", character(0)), "adapt_effects is not used by the map sampler", fixed = TRUE)
 
   # The map's learning windows report, as one phase counted over the whole
   # schedule, before the kept draws' warm-up and draws. They reported nothing
   # once, and a run in worker processes, which reports only through this
   # callback, showed nothing until its kept draws began: hours on a hard model.
   seen <- list()
-  said <- testthat::capture_messages(out <- suppressWarnings(ctFitUncertainty(fit,
+  warned <- character()
+  said <- testthat::capture_messages(out <- withCallingHandlers(ctFitUncertainty(fit,
     method = "sample", intoverpop = "none", cores = 1, verbose = 1,
     control = list(chains = 2, warmup = 2000L, draws = 20L, minESS = 0,
       processes = FALSE, sampler = "map",
       callback = function(phase, iteration, total, logp, divergent)
         seen[[length(seen) + 1L]] <<- list(phase = phase, iteration = iteration,
-          total = total)))))
+          total = total))), warning = function(w) {
+      warned <<- c(warned, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }))
   phase <- vapply(seen, `[[`, "", "phase")
   learning <- which(phase == "learning")
   # The refit after each window reports too, theta's triangular map
@@ -479,7 +483,7 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_gt(out$sample$warmup, max(at))
   # A warmup written is unused, and said to be: it would only lengthen the
   # first window's step-size tuning, which settles no chain further.
-  expect_true(any(grepl("warmup is not used by the map sampler", said, fixed = TRUE)))
+  expect_true(any(grepl("warmup is not used by the map sampler", warned, fixed = TRUE)))
   expect_lt(max(at), 2000)
 })
 
@@ -1247,14 +1251,12 @@ test_that("the SAEM kernel is refused by name where it cannot apply", {
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
     control = list(sampler = "saem")),
     "control$sampler = 'saem'", fixed = TRUE)
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(sampler = "saem", adapt_metric = TRUE)),
-    "control$adapt_metric", fixed = TRUE)
-  # Refused under the default too, the map, whose coordinates replace NUTS's
-  # joint metric, and the message says how to get NUTS.
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(settleTol = 0.1)),
-    "sampler = 'nuts'", fixed = TRUE)
+  expect_warning(ctsem:::.ctSampleSettingsUnused(list(adapt_metric = TRUE),
+    "saem", character(0)), "adapt_metric is not used by SAEM's kernel", fixed = TRUE)
+  # Said to be unused under the default too, the map, whose coordinates
+  # replace NUTS's joint metric, and the message says how to get NUTS.
+  expect_warning(ctsem:::.ctSampleSettingsUnused(list(settleTol = 0.1),
+    "map", character(0)), "Add sampler = 'nuts'", fixed = TRUE)
   # The default follows the target: the map on the joint one, sampled TI
   # predictor values or not, and neither it nor SAEM's kernel on the marginal
   # one, which has no effects.
@@ -1267,8 +1269,8 @@ test_that("the SAEM kernel is refused by name where it cannot apply", {
 
 test_that("a marginal target's default sampler is chosen by the fit's check", {
   # Tempered SMC where the check named a direction in which the posterior
-  # departs from the Hessian's normal, NUTS where it named none or where the
-  # call set a control only NUTS reads; the joint target keeps the map.
+  # departs from the Hessian's normal, NUTS where it named none; the joint
+  # target keeps the map. No setting chooses the sampler.
   # The tests below of NUTS's own mechanics on a marginal target -- its
   # worker processes, step size, draw budget, R-hat -- name it for that
   # reason: their fixtures' checks name directions.
@@ -1277,32 +1279,30 @@ test_that("a marginal target's default sampler is chosen by the fit's check", {
   expect_identical(name(NULL, joint = TRUE, named = 3L), "map")
   expect_identical(name(NULL, joint = FALSE), "nuts")
   expect_identical(name(NULL, joint = FALSE, named = 3L), "smc")
-  expect_identical(name(NULL, joint = FALSE, named = 3L, nutsonly = TRUE), "nuts")
   expect_identical(name("nuts", joint = FALSE, named = 3L), "nuts")
   expect_identical(name("smc", joint = FALSE), "smc")
-  # What counts as asking for NUTS: its warmup or starting step, or a setting
-  # of its warmup metric; not the draws, which SMC reads too, nor the chain
-  # count, which the map and SAEM's kernel read too and which 3.x scripts
-  # set (`ctFit(chains = 4)` gave the book's N = 1 model NUTS, which did not
-  # converge there, where its check had chosen SMC).
+  # The chain controls a caller wrote, as ctFit(optimize = FALSE) reads them
+  # before it folds its own resolved ones into the control.
   nutsctl <- ctsem:::.ctBackendNutsControls
-  asked <- ctsem:::.ctBackendNutsAsked
   expect_identical(nutsctl(list()), character(0))
   expect_identical(nutsctl(list(draws = 10, chains = 2, seed = 1)), "chains")
   expect_identical(nutsctl(list(stepsize = 0.1, warmup = 50, chains = NULL)),
     c("warmup", "stepsize"))
-  expect_false(asked(list(draws = 400, minESS = 100, particles = 40)))
-  expect_false(asked(list(chains = 2)))
-  expect_true(asked(list(chains = 2, warmup = 100)))
-  expect_true(asked(list(adapt_metric = TRUE)))
-  # A chain count where SMC runs is said to be unused; elsewhere it applies.
-  expect_warning(ctsem:::.ctSampleChainsUnused("smc"),
-    "chains is not used by tempered SMC", fixed = TRUE)
-  expect_no_warning(ctsem:::.ctSampleChainsUnused("nuts"))
-  expect_no_warning(ctsem:::.ctSampleChainsUnused("map"))
-  # ctFit(optimize = FALSE) folds its own resolved chains into every control,
-  # and says which the caller set instead.
-  expect_false(asked(list(chains = 4, warmup = 200), nutsgiven = character(0)))
+  # A setting the sampler that runs does not read is said to be unused, and
+  # one it reads is not: the chain count and warmup under SMC (`ctFit(chains =
+  # 4)` is how 3.x scripts asked for chains), the warmup under the map, the
+  # effects' metric where there are no effects.
+  unused <- ctsem:::.ctSampleSettingsUnused
+  expect_warning(unused(list(), "smc", c("chains", "warmup")),
+    "chains, warmup are not used by tempered SMC", fixed = TRUE)
+  expect_warning(unused(list(), "map", "warmup"),
+    "warmup is not used by the map sampler", fixed = TRUE)
+  expect_warning(unused(list(adapt_effects = TRUE), "nuts", character(0),
+    effects = FALSE), "adapt_effects is not used by NUTS", fixed = TRUE)
+  expect_no_warning(unused(list(adapt_metric = TRUE), "nuts",
+    c("chains", "warmup", "stepsize")))
+  expect_no_warning(unused(list(adapt_metric = TRUE), "map", c("chains", "stepsize")))
+  expect_no_warning(unused(list(draws = 400, particles = 40), "smc", character(0)))
 })
 
 test_that("tempered SMC samples the marginal posterior through the same assembly", {
@@ -1342,7 +1342,7 @@ test_that("tempered SMC samples the marginal posterior through the same assembly
   # The other sampler on the same target, for the means.
   nuts <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", intoverpop = "laplace", cores = 1,
-      control = list(chains = 2, warmup = 100, draws = 400,
+      control = list(sampler = "nuts", chains = 2, warmup = 100, draws = 400,
         processes = FALSE))))
   expect_lt(max(abs(colMeans(smc$estimate$rawposterior) -
     colMeans(nuts$estimate$rawposterior)) / nuts$estimate$se), 0.5)
@@ -1350,14 +1350,6 @@ test_that("tempered SMC samples the marginal posterior through the same assembly
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
     control = list(sampler = "smc")),
     "control$sampler = 'smc'", fixed = TRUE)
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
-    control = list(sampler = "smc", settleTol = 0.1)),
-    "sampler = 'nuts'", fixed = TRUE)
-  # As are NUTS's own warmup and step beside it, which SMC would otherwise
-  # ignore. A chain count beside it is only said to be unused (above).
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
-    control = list(sampler = "smc", warmup = 50)),
-    "control$warmup is a setting of NUTS", fixed = TRUE)
 })
 
 test_that("a sampled fit keeps the exact Hessian it was built from", {

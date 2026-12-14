@@ -640,17 +640,17 @@ test_that("uncertainty data checks report small sample limitations", {
   )
 })
 
-# uncertainty='stored' is the cheap redraw: same covariance, new draws, no model
+# uncertainty='redraw' is the cheap redraw: same covariance, new draws, no model
 # evaluations. It replaces `ctFitAddSamples()`, which did this on stan alone and
 # appended rather than replaced.
 
-test_that("uncertainty='stored' redraws from the fit's covariance and computes nothing", {
+test_that("uncertainty='redraw' redraws from the fit's covariance and computes nothing", {
   skip_if_not_installed('rstan')
   fit <- ctstantestfit
   before <- fit$stanfit$cov
 
   set.seed(41)
-  redrawn <- suppressMessages(ctOptimUncertainty(fit, uncertainty='stored',
+  redrawn <- suppressMessages(ctOptimUncertainty(fit, uncertainty='redraw',
     finishsamples=37, cores=1))
 
   expect_equal(nrow(redrawn$stanfit$rawposterior), 37L)
@@ -675,16 +675,16 @@ test_that("uncertainty='stored' redraws from the fit's covariance and computes n
   trace(ctsem:::ctOptimFitLpgFunc, tracer=function() calls <<- calls + 1L,
     where=asNamespace('ctsem'), print=FALSE)
   on.exit(untrace(ctsem:::ctOptimFitLpgFunc, where=asNamespace('ctsem')), add=TRUE)
-  suppressMessages(ctOptimUncertainty(fit, uncertainty='stored', finishsamples=5,
+  suppressMessages(ctOptimUncertainty(fit, uncertainty='redraw', finishsamples=5,
     cores=1))
   expect_identical(calls, 0L)
 })
 
-test_that("uncertainty='stored' refuses a fit with no covariance and warns on non-normal draws", {
+test_that("uncertainty='redraw' refuses a fit with no covariance and warns on non-normal draws", {
   skip_if_not_installed('rstan')
   nocov <- ctstantestfit
   nocov$stanfit$cov <- NULL
-  expect_error(ctOptimUncertainty(nocov, uncertainty='stored'),
+  expect_error(ctOptimUncertainty(nocov, uncertainty='redraw'),
     'no usable one')
 
   # Redrawing an importance-sampled or bootstrapped posterior gives normal
@@ -693,7 +693,7 @@ test_that("uncertainty='stored' refuses a fit with no covariance and warns on no
   wasimis <- ctstantestfit
   wasimis$stanfit$uncertainty$settings$draws <- 'imis'
   wasimis$stanfit$uncertainty$settings$method <- 'is'
-  expect_warning(suppressMessages(ctOptimUncertainty(wasimis, uncertainty='stored',
+  expect_warning(suppressMessages(ctOptimUncertainty(wasimis, uncertainty='redraw',
     finishsamples=5, cores=1)), "came from 'imis'")
 })
 

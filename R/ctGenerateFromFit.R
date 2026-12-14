@@ -88,7 +88,7 @@ ctGenerateFromFit<-function(fit,nsamples=200,fullposterior=FALSE, verboseErrors=
   # draws resamples them with replacement below, as it always did.
   if(fullposterior && nsamples > nrow(fit$stanfit$rawposterior) &&
       length(fit$stanfit$stanfit@sim) == 0) {
-    fit <- suppressMessages(ctOptimUncertainty(fit, uncertainty='stored',
+    fit <- suppressMessages(ctOptimUncertainty(fit, uncertainty='redraw',
       finishsamples=nsamples, cores=1))
   }
 

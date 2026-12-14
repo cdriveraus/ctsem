@@ -223,12 +223,12 @@ test_that("unsupported uncertainty methods are refused by name, not silently", {
       ctsem:::.ctBackendUncertaintySupported))
 })
 
-# uncertainty='stored' is backend-neutral, which is the point of it: the cheap
+# uncertainty='redraw' is backend-neutral, which is the point of it: the cheap
 # redraw used to exist only as ctFitAddSamples(), which writes into
 # fit$stanfit and so could never work here. Nothing about drawing from a
 # covariance is backend-specific, and this asserts that the julia route reaches
 # the same code and leaves the fit in the same shape.
-test_that("uncertainty='stored' redraws a julia fit without touching the engine", {
+test_that("uncertainty='redraw' redraws a julia fit without touching the engine", {
   skip_without_julia()
   model <- .backend_uncertainty_model()
   data <- .backend_uncertainty_data()[1:96, ]
@@ -243,7 +243,7 @@ test_that("uncertainty='stored' redraws a julia fit without touching the engine"
   hess0 <- fit$uncertainty$hessian
 
   set.seed(29)
-  redrawn <- suppressMessages(ctOptimUncertainty(fit, uncertainty = "stored",
+  redrawn <- suppressMessages(ctOptimUncertainty(fit, uncertainty = "redraw",
     finishsamples = 220, cores = 1))
 
   expect_equal(nrow(redrawn$estimate$rawposterior), 220L)
@@ -274,7 +274,7 @@ test_that("uncertainty='stored' redraws a julia fit without touching the engine"
     where = asNamespace("ctsem"), print = FALSE)
   on.exit(untrace(ctsem:::.ctBackendHessian, where = asNamespace("ctsem")),
     add = TRUE)
-  suppressMessages(ctOptimUncertainty(fit, uncertainty = "stored",
+  suppressMessages(ctOptimUncertainty(fit, uncertainty = "redraw",
     finishsamples = 10, cores = 1))
   expect_identical(asked, 0L)
 
@@ -283,7 +283,7 @@ test_that("uncertainty='stored' redraws a julia fit without touching the engine"
 
   nocov <- fit
   nocov$estimate$cov <- NULL
-  expect_error(ctOptimUncertainty(nocov, uncertainty = "stored"), "no usable one")
+  expect_error(ctOptimUncertainty(nocov, uncertainty = "redraw"), "no usable one")
 })
 
 test_that("the value-only log probability is the value the gradient route returns", {
