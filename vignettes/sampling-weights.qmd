@@ -76,8 +76,8 @@ model <- ctModel(type = "ct", manifestNames = "mood", latentNames = "eta",
 unweighted <- ctFit(dat, model, backend = "julia")
 weighted <- ctFit(dat, model, backend = "julia", weights = "w")
 
-rbind(unweighted = summary(unweighted)$popmeans["mm_mood", 1:2],
-  weighted = summary(weighted)$popmeans["mm_mood", 1:2])
+round(rbind(unweighted = summary(unweighted)$popmeans["mm_mood", 1:2],
+  weighted = summary(weighted)$popmeans["mm_mood", 1:2]), 3)
 ```
 
 The unweighted fit estimates the sample's average baseline, the weighted fit

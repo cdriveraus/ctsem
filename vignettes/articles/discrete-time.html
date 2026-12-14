@@ -131,7 +131,7 @@ border-radius: 0 4px 4px 0;
   <li><a href="#a-factor-model-for-stress" id="toc-a-factor-model-for-stress">A factor model for stress</a></li>
   </ul>
 </nav>
-<p>Everything ctsem does in continuous time it can also do in discrete time, where the model describes change from one occasion to the next: vector autoregressions, cross-lagged panel models with random intercepts, factor models for the processes, and checks of the fit. A discrete time model treats the occasions as equally spaced, so it suits data collected at a fixed interval, and its parameters refer to that interval. <a href="continuous-time.html">Why continuous time</a> says more about the choice between the two.</p>
+<p>Most of what ctsem does in continuous time it can also do in discrete time, where the model describes change from one occasion to the next: vector autoregressions, cross-lagged panel models with random intercepts, factor models for the processes, and checks of the fit. A discrete time model treats the occasions as equally spaced, so it suits data collected at a fixed interval, and its parameters refer to that interval. <a href="continuous-time.html">Why continuous time</a> says more about the choice between the two.</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(ctsem)</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(ggplot2)</span></code></pre></div>
@@ -367,22 +367,22 @@ border-radius: 0 4px 4px 0;
 <div class="sourceCode cell-code" id="cb14"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>factorfit <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(dat, factormodel, <span class="at">cores =</span> <span class="dv">2</span>)</span>
 <span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a><span class="fu">summary</span>(factorfit)<span class="sc">$</span>popmeans</span>
 <span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                              mean         sd          2.5%          50%</span></span>
-<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_stress            4.184188582 0.10514575  3.9728782992  4.181248830</span></span>
-<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_quality          -0.005264518 0.11930765 -0.2339997818 -0.003708177</span></span>
-<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; stressLoading         0.771626183 0.01665752  0.7398351555  0.771363485</span></span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_stress            4.184188582 0.10514575  3.9728782993  4.181248830</span></span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_quality          -0.005264518 0.11930765 -0.2339997817 -0.003708177</span></span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; stressLoading         0.771626183 0.01665752  0.7398351556  0.771363485</span></span>
 <span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_stress          0.631952863 0.04211602  0.5502926601  0.632040223</span></span>
 <span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_stress_quality  0.061464253 0.03119202 -0.0003943517  0.060839414</span></span>
 <span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_quality_stress -0.282522753 0.02842223 -0.3351099943 -0.283538935</span></span>
 <span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_quality         0.692222634 0.02357347  0.6439810440  0.691366441</span></span>
 <span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; diff_stress           0.821650776 0.02968248  0.7675177823  0.821245463</span></span>
-<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; diff_quality_stress   0.013868139 0.06108966 -0.1088393431  0.014130781</span></span>
+<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; diff_quality_stress   0.013868139 0.06108966 -0.1088393432  0.014130781</span></span>
 <span id="cb14-13"><a href="#cb14-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; diff_quality          0.504600574 0.04538918  0.4194031204  0.503437661</span></span>
 <span id="cb14-14"><a href="#cb14-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; mvarStress            0.461494352 0.02796484  0.4106970824  0.460469803</span></span>
 <span id="cb14-15"><a href="#cb14-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; mvarStress2           0.518040786 0.01767578  0.4854895808  0.519078774</span></span>
 <span id="cb14-16"><a href="#cb14-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; mvarQuality           0.506251033 0.03641906  0.4388461965  0.504486878</span></span>
 <span id="cb14-17"><a href="#cb14-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; mi_stress2            1.096799858 0.05685187  0.9899090933  1.098999918</span></span>
-<span id="cb14-18"><a href="#cb14-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_stress           0.987728775 0.16196543  0.6754351277  0.989808904</span></span>
-<span id="cb14-19"><a href="#cb14-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_quality          1.426660226 0.11502376  1.2051358384  1.432451194</span></span>
+<span id="cb14-18"><a href="#cb14-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_stress           0.987728775 0.16196543  0.6754351279  0.989808904</span></span>
+<span id="cb14-19"><a href="#cb14-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; cint_quality          1.426660226 0.11502376  1.2051358383  1.432451194</span></span>
 <span id="cb14-20"><a href="#cb14-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                           97.5%</span></span>
 <span id="cb14-21"><a href="#cb14-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_stress            4.3813687</span></span>
 <span id="cb14-22"><a href="#cb14-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; T0m_quality           0.2310809</span></span>
@@ -424,7 +424,7 @@ border-radius: 0 4px 4px 0;
 <span id="cb15-18"><a href="#cb15-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Covariances with: T0m_stress, T0m_quality, cint_stress, cint_quality</span></span>
 <span id="cb15-19"><a href="#cb15-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Not tested, determined by the fitted parameters: MANIFESTMEANS[Quality]</span></span>
 <span id="cb15-20"><a href="#cb15-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb15-21"><a href="#cb15-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 3.47, p = 0.906; direction diff_quality 1, diff_quality_stress -0.93, mvarStress 0.76, drift_quality 0.49, diff_stress -0.26</span></span>
+<span id="cb15-21"><a href="#cb15-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 3.47, p = 0.896; direction diff_quality 1, diff_quality_stress -0.93, mvarStress 0.76, drift_quality 0.49, diff_stress -0.26</span></span>
 <span id="cb15-22"><a href="#cb15-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb15-23"><a href="#cb15-23" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; State dependence of the drift:</span></span>
 <span id="cb15-24"><a href="#cb15-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  equation    LM df     p</span></span>

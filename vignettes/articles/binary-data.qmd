@@ -99,7 +99,7 @@ s$popmeans
 
 The auto effects (`drift_eta1`, `drift_eta2`) are close to the generating -1.
 The cross effects are much less certain. The effect of `eta1` on `eta2`
-(`drift_eta2_eta1`), generated as 0.5, comes out at 0.21 with a standard
+(`drift_eta2_eta1`), generated as 0.5, comes out at 0.23 with a standard
 error of 0.19, and the effect of `eta2` on `eta1`, generated as 0, at -0.22.
 A yes or no answer says much less about the process than a continuous
 measurement would, so effects that involve a process measured only that way
