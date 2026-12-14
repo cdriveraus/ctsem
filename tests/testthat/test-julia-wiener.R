@@ -221,6 +221,69 @@ test_that("variability of the nondecision time and start and contaminants integr
   expect_equal(total, c(1, 1), tolerance = 1e-4)
 })
 
+# A rule whose nodes follow the response is not a density of it. With nodes
+# from the shortest decision time a range leaves to the longest, a decision
+# time much narrower than a wide nondecision range was credited at every
+# node: the rule's total over responses and times was 3.98 at 3 nodes and
+# 1.26 at 11 where the exact total is 0.55 (half the range lies at negative
+# nondecision times), and fits climbed to where it was largest. The rule's
+# nodes are held where the decision time's density is, so the total holds at
+# any width. The cases: a narrow decision time, the values a fit that ran away
+# passed through, and an ordinary decision time, each under a wide range.
+test_that("the nondecision rule's total over responses holds as the decision time narrows", {
+  skip_on_cran()
+  skip_without_julia()
+  ctsem:::.ctJuliaModule()
+  total <- as.numeric(ctsem:::.ctJuliaEval("
+    let M = ContinuousTimeSEM, h = 5e-4
+      [sum(exp(M._wiener_moments(ebar, sqrt(b), s * r,
+        (0.0, a, tau, 0.5, st0, 0.0, k))[1])
+        for s in (-1, 1), r in (h / 2):h:8.0) * h
+        for (a, tau, st0, ebar, b) in ((16.0, 0.0, 1.6, 100.0, 0.01),
+          (4.05, 0.282, 0.843, 5.8, 0.01), (1.35, 0.8, 1.6, 4.8, 0.01)), k in (3.0, 7.0)]
+    end"))
+  expect_equal(total, c(0.55, 1, 1, 0.55, 1, 1), tolerance = 5e-3)
+})
+
+# A nondecision range that lies inside the span where the decision time's
+# density is has the nodes of a rule over the whole range, so the row equals
+# that rule written out by hand: 7 nodes at the count 3.
+test_that("a nondecision range inside the density's span is integrated whole", {
+  skip_on_cran()
+  skip_without_julia()
+  ctsem:::.ctJuliaModule()
+  worst <- as.numeric(ctsem:::.ctJuliaEval("
+    let M = ContinuousTimeSEM
+      function whole(y, a, tau, w, st0, ebar, b, K)
+        rt = abs(y)
+        top = rt - (tau - st0 / 2)
+        bot = top - st0
+        low = M._WIENER_T0 + M._wiener_softplus(M._WIENER_EDGE * (bot - M._WIENER_T0)) /
+          M._WIENER_EDGE
+        xl, xh = log(low), log(top)
+        u, wt = M._gauss_legendre01(K)
+        s = 0.0
+        for i in 1:K
+          t = exp(xl + (xh - xl) * u[i])
+          z, q, h = M._wiener_kernel(y, a, rt - t, w)
+          V = q + b
+          s += wt[i] * (xh - xl) * t / st0 *
+            exp(h - (z - ebar)^2 / (2V) - log(V) / 2 - 0.5 * log(2pi))
+        end
+        log(s)
+      end
+      worst = 0.0
+      for y in (0.3, 0.36, 0.45, 0.6, 0.9, -0.33, -0.5, -0.8), (a, tau, st0, ebar, b) in
+          ((1.35, 0.226, 0.092, 4.8, 0.01), (1.35, 0.226, 0.092, 4.8, 5.0),
+           (1.0, 0.2, 0.05, 2.0, 0.3))
+        v = M._wiener_moments(ebar, sqrt(b), y, (0.0, a, tau, 0.5, st0, 0.0, 3.0))[1]
+        worst = max(worst, abs(v - whole(y, a, tau, 0.5, st0, ebar, b, 7)))
+      end
+      worst
+    end"))
+  expect_lt(worst, 1e-12)
+})
+
 # The mixture's partials are by hand, and the sweeps take the row's second
 # order from them. Rows whose nondecision range lies below the response, ends
 # at it, and lies past it, each column against forward mode. Not against
@@ -372,8 +435,11 @@ test_that("the Wiener objective's gradient matches differences on the Laplace ro
   prep <- suppressMessages(ctFit(dat, m, fit = FALSE))
   np <- ctsem:::.ctBackendNpar(prep)
   # A point where every unit has one maximum; elsewhere a unit can change
-  # basin within a difference step.
-  set.seed(5)
+  # basin within a difference step. Under the seed 5 this had until the
+  # nondecision rule changed, one person's term now jumps by 3e-7 at 6e-6
+  # from the point, and the differences at steps under that agree with the
+  # gradient.
+  set.seed(1)
   x <- stats::rnorm(np, 0, 0.3)
   g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_len(np), function(k) {

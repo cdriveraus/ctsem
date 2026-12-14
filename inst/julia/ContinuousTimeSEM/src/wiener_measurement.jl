@@ -50,12 +50,13 @@ fourth and fifth cells and the rule's node count. The nondecision time is
 uniform over `tau +- st0/2` and the relative start uniform over `w +- sz/2`.
 Given the boundary, nondecision time and start a trial is the exact Gaussian
 observation of the drift above, so the row is a mixture of Gaussian
-observations: `k`-point Gauss-Legendre rules over the uniforms. Its moments
-are the mixture's, collapsed to a mean and a variance (`_wiener_mixture!`),
-with partials by hand, so the sweeps take the row's second order as for any
-other kind. The nondecision time's rule is laid in the log of the decision
-time it leaves (`_wiener_rule`), and a range that passes the response time
-ends at the edge (held smoothly above `_WIENER_T0`), where the density ends:
+observations: a `k`-point Gauss-Legendre rule over the start, and over the
+nondecision time `k + 4` nodes in the log of the decision time it leaves,
+held where the decision time's density is (`_wiener_panel`). Its
+moments are the mixture's, collapsed to a mean and a variance
+(`_wiener_mixture!`), with partials by hand, so the sweeps take the row's
+second order as for any other kind. A range that passes the response time ends
+at the edge (held smoothly above `_WIENER_T0`), where the density ends:
 otherwise the nodes past the response take the continuation's charge and the
 objective follows whichever node crossed it.
 
@@ -298,78 +299,255 @@ const _GL01_RULES = [_gauss_legendre01_build(k) for k in 1:_WIENER_GL_MAX]
 @inline _gauss_legendre01(k::Integer) =
     @inbounds _GL01_RULES[clamp(Int(k), 1, _WIENER_GL_MAX)]
 
+"""How many more nodes than the rule's count the nondecision range takes
+(`_wiener_panel`): 7 at the count 3 that `measurementnodes = 'auto'` starts
+at."""
+const _WIENER_CORE_MORE = 4
+@inline _wiener_core(k::Int) = k + _WIENER_CORE_MORE
+"""How far the density's exponent has fallen at the ends of a span of `K`
+nodes: 4 at 5 nodes and 0.75 more a node, 5.5 at 7. At those the rule's total
+over response times was within 0.3% of the exact one at 7 nodes for a
+decision time however narrow; a longer span at the same nodes credited it
+more, a shorter one less."""
+@inline _wiener_span_fall(K::Int) = 4.0 + 0.75 * (K - 5)
+"""How far past a span's end a range wholly outside it is given nodes, in the
+density's own rate of change there."""
+const _WIENER_ZONE = 8.0
+"""The span's length over the scale of the smooth minimum and maximum that
+bring a span's end to such a range, and over the width of the ramp that holds
+the panel inside a range."""
+const _WIENER_HOLD = 40.0
+const _WIENER_RAMP = 8.0
+"""The drift times the distance to the boundary over which the span turns from
+a drift towards the boundary to one away from it. At 0.001 the span's ends
+turned within a change of drift a difference step crosses, and the Laplace
+objective's gradient was 1e-4 of itself from its differences."""
+const _WIENER_SIGN = 0.3
+
+"""
+A value and its partials in the six inputs a Wiener row's nondecision rule
+reads, `(ebar, b, a, tau, w, st0)`. `_wiener_panel` is run at these where a
+row's partials are wanted, so the layout's partials are the chain rule's.
+"""
+struct _WienerG{T}
+    v::T
+    d::NTuple{6,T}
+end
+@inline _wg(v::T, i::Int) where {T} =
+    _WienerG{T}(v, ntuple(c -> c == i ? one(T) : zero(T), Val(6)))
+@inline _wg_chain(x::_WienerG{T}, v::T, dv::T) where {T} =
+    _WienerG{T}(v, ntuple(c -> dv * x.d[c], Val(6)))
+@inline _primal(x::_WienerG) = _primal(x.v)
+@inline Base.:+(x::_WienerG{T}, y::_WienerG{T}) where {T} =
+    _WienerG{T}(x.v + y.v, ntuple(c -> x.d[c] + y.d[c], Val(6)))
+@inline Base.:-(x::_WienerG{T}, y::_WienerG{T}) where {T} =
+    _WienerG{T}(x.v - y.v, ntuple(c -> x.d[c] - y.d[c], Val(6)))
+@inline Base.:*(x::_WienerG{T}, y::_WienerG{T}) where {T} =
+    _WienerG{T}(x.v * y.v, ntuple(c -> x.d[c] * y.v + x.v * y.d[c], Val(6)))
+@inline function Base.:/(x::_WienerG{T}, y::_WienerG{T}) where {T}
+    q = x.v / y.v
+    return _WienerG{T}(q, ntuple(c -> (x.d[c] - q * y.d[c]) / y.v, Val(6)))
+end
+@inline Base.:-(x::_WienerG{T}) where {T} = _WienerG{T}(-x.v, ntuple(c -> -x.d[c], Val(6)))
+@inline Base.:+(x::_WienerG{T}, y::Real) where {T} = _WienerG{T}(x.v + y, x.d)
+@inline Base.:+(y::Real, x::_WienerG) = x + y
+@inline Base.:-(x::_WienerG{T}, y::Real) where {T} = _WienerG{T}(x.v - y, x.d)
+@inline Base.:-(y::Real, x::_WienerG{T}) where {T} =
+    _WienerG{T}(y - x.v, ntuple(c -> -x.d[c], Val(6)))
+@inline Base.:*(x::_WienerG{T}, y::Real) where {T} =
+    _WienerG{T}(x.v * y, ntuple(c -> x.d[c] * y, Val(6)))
+@inline Base.:*(y::Real, x::_WienerG) = x * y
+@inline Base.:/(x::_WienerG{T}, y::Real) where {T} =
+    _WienerG{T}(x.v / y, ntuple(c -> x.d[c] / y, Val(6)))
+@inline function Base.:/(y::Real, x::_WienerG{T}) where {T}
+    q = y / x.v
+    return _WienerG{T}(q, ntuple(c -> -q * x.d[c] / x.v, Val(6)))
+end
+@inline Base.log(x::_WienerG) = _wg_chain(x, log(x.v), inv(x.v))
+@inline Base.log1p(x::_WienerG) = _wg_chain(x, log1p(x.v), inv(1 + x.v))
+@inline function Base.sqrt(x::_WienerG)
+    r = sqrt(x.v)
+    return _wg_chain(x, r, inv(2 * r))
+end
+@inline function Base.exp(x::_WienerG)
+    e = exp(x.v)
+    return _wg_chain(x, e, e)
+end
+@inline _wiener_softplus(x::_WienerG) =
+    _wg_chain(x, _wiener_softplus(x.v), _logistic(x.v))
+@inline Base.zero(x::_WienerG{T}) where {T} =
+    _WienerG{T}(zero(T), ntuple(c -> zero(T), Val(6)))
+"""`_wiener_softplus` for the panel's smooth minimum and maximum. Most rows are
+far from their corners, where the value is its argument or nothing to a
+double, and past 40 either way that is what is returned, without the
+exponential."""
+@inline function _wiener_hold(x)
+    p = _primal(x)
+    p > 40 && return x
+    p < -40 && return zero(x)
+    return _wiener_softplus(x)
+end
+"""
+A ramp that is 0 up to 0 and `z - 1/2` from 1, twice differentiable between
+(`z^3 - z^4 / 2`). It holds a panel's end inside a range: an end that is
+outside leaves the range's own end where it is, exactly.
+"""
+@inline function _wiener_ramp(z)
+    p = _primal(z)
+    p <= 0 && return zero(z)
+    p >= 1 && return z - 0.5
+    return z * z * z * (1 - z / 2)
+end
+"""A row input as the layout reads it: itself for the moments alone, with its
+partials where a Jacobian is filled."""
+@inline _wiener_seed(::Nothing, v, i::Int) = v
+@inline _wiener_seed(::AbstractMatrix{T}, v, i::Int) where {T} = _wg(zero(T) + v, i)
+"""A value and six partials given apart, at the type their sum has: a row's
+inputs can be of several (a jet beside plain numbers)."""
+@inline function _wg_of(v, d::NTuple{6,Any})
+    z = zero(v) + zero(d[1]) + zero(d[2]) + zero(d[3]) + zero(d[4]) + zero(d[5]) + zero(d[6])
+    return _WienerG{typeof(z)}(z + v, (z + d[1], z + d[2], z + d[3], z + d[4], z + d[5],
+        z + d[6]))
+end
+"""A node or its log weight as a component takes it: the value for the moments
+alone, with its partials where a Jacobian is filled."""
+@inline _wiener_pack(::Nothing, v, d) = v
+@inline _wiener_pack(::AbstractMatrix, v, d) = _wg_of(v, d)
+@inline _wg_value(x::_WienerG) = x.v
+@inline _wg_value(x) = x
+
+"""
+    _wiener_panel(ebar, b, a, tau, wj, st0, rt, up, K)
+
+Where a row's rule over its nondecision range puts its `K` Gauss-Legendre
+nodes, in the log of the decision time: `(start, length)` of one panel inside
+the range of decision times the nondecision range leaves, `(xl, xh)`: from
+the log of the shortest, held smoothly above `_WIENER_T0` where the range
+passes the response (a hold by a switch left the rule's slope in `tau` jumping
+there by its own error, and a unit's inner mode sat on the jump, where Newton
+cannot end), to the log of the longest.
+
+The panel is the range held inside the span where the decision time's
+density is. Under `eta ~ N(ebar, b)` the density's exponent in the decision
+time `t` is `-(d - m t)^2 / (2 t (1 + b t))`, `d = a ws` the distance to the
+boundary reached and `m` the drift towards it, and the times at which it has
+fallen by `L` (`_wiener_span_fall`) from its largest are the roots of a
+quadratic: the span `(t_lo, t_hi)`, the upper end no later than the
+two-boundary decay allows. A drift away from the boundary has the shape of the
+drift `|m| - 2 d b` towards it.
+
+- A range inside the span is integrated whole: an end of the span outside the
+  range leaves that end of the range where it is, to the last bit
+  (`_wiener_ramp`), so such a row has the nodes of a rule over its whole range.
+- A range that covers the span has its nodes on the span, which do not depend
+  on the response time. Between, an end of the span that is inside the range
+  by more than the ramp's width moves the panel's end to it, half the width
+  beyond.
+- A range wholly below or above the span has its mass at the end nearest it,
+  within a few of the density's rates of change there (`_WIENER_ZONE`), and
+  the span's end is brought to that.
+
+A rule whose nodes follow the response is not a density of it. With `k` nodes
+from the shortest decision time to the longest, the nodes of a range that
+passes the response sat at nearly the same decision times for every response,
+and a decision time narrower than their spacing was credited at every one: the
+rule's total over response times reached 3.98 at 3 nodes and 1.26 at 11 where
+the exact total was 0.55, and fits climbed to where it was largest (CT-SEM
+scripts/ddm-eval-cost-2026-12). Here the spacing follows the density's width
+wherever the range is longer than it, so the total stays within a fraction of
+a percent of the exact one however narrow the decision time is.
+
+Generic in its numbers: the row's own type for the moments, `_WienerG` for
+their partials.
+"""
+function _wiener_panel(ebar, b, a, tau, wj, st0, rt::Float64, up::Bool, K::Int)
+    top = rt - (tau - st0 / 2)
+    bot = top - st0
+    low = _WIENER_T0 + _wiener_hold(_WIENER_EDGE * (bot - _WIENER_T0)) / _WIENER_EDGE
+    xl = log(low)
+    xh = log(top)
+    ws = up ? 1 - wj : wj
+    m = up ? ebar : -ebar
+    d = a * ws
+    L = _wiener_span_fall(K)
+    delta = _WIENER_SIGN / d
+    n = sqrt(m * m + delta * delta)
+    ve = n - d * b * (1 - m / n)
+    vp = (ve + sqrt(ve * ve + delta * delta)) / 2
+    dv = d * vp
+    Sq = sqrt(L * L + 2 * L * dv + 2 * L * (b * (d * d)))
+    den = dv + L + Sq
+    tlo = d * d / den
+    rhi = (vp * vp - 2 * L * b) / den
+    a2 = a * a
+    rcap = (pi * pi / (2 * (L + 2))) / a2
+    dr = rhi - rcap
+    r = (rhi + rcap + sqrt(dr * dr + 0.01 * (rcap * rcap))) / 2
+    # The rates the density changes at past the span's ends: in 1 / t below
+    # it, `(d^2 - vp^2 t_lo^2) / 2` written without its cancellation, and in t
+    # above it.
+    frac = (L + Sq) / den
+    klo = d * d * frac * (2 - frac) / 2
+    x = vp * vp - (d * r) * (d * r)
+    eps = (0.1 * pi * pi) / a2
+    lhi = (pi * pi / 2) / a2 + (x + sqrt(x * x + eps * eps)) / 4
+    xa = log(tlo)
+    xb = -log(r)
+    span = xb - xa
+    h = span / _WIENER_HOLD
+    width = span / _WIENER_RAMP
+    # The span's ends, or the zone at the range's nearer end where the range
+    # lies outside the span.
+    lower = xa - h * _wiener_hold((xa - (xh - log1p(_WIENER_ZONE * top / klo))) / h)
+    upper = xb + h * _wiener_hold(((xl + log1p(_WIENER_ZONE / (lhi * low))) - xb) / h)
+    start = xl + width * _wiener_ramp((lower - xl) / width)
+    stop = xh - width * _wiener_ramp((xh - upper) / width)
+    return (start, stop - start)
+end
+
 """
     _wiener_rule(tau, st0, sz, y, k)
 
-A row's rules over its nondecision time and start: `(ua, wa, ub, wb, logt, rt,
-lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0)`, the Gauss-Legendre nodes and
-weights on (0, 1) for each (one node where its width is zero), and the
-nondecision time's range in the log of the decision time it leaves: from `xl`,
-the log of the shortest (`rt - lo - st0`, held above `_WIENER_T0` where the
-range passes the response, as the density ends there), to `xl + D`, the log of
-the longest (`rt - lo`), with their partials in `tau` and `st0`. The density
-rises from nothing at short decision times steeply in the decision time and
-smoothly in its log: on the same nodes the rule in the nondecision time erred
-10 to 17 times as much. `logt` is false where the whole range is past the
-response (the nodes then lie over it, each taking the continuation's charge).
-
-The shortest is held above the edge smoothly, on the kernel's own scale
-(`_WIENER_EDGE`), where the kernel's charge leaves no density. Held by a
-switch, the rule's lower end stopped moving with `tau` as it reached the edge,
-and the rule's slope in `tau` jumped there by its own error: at 3 nodes from
--2.9 to -18.5 a second, 0.05 at 5 and 0.001 at 9. A unit's inner mode then
-sat on the jump, where Newton cannot end (a person with three responses at
-0.416 s on the speed/accuracy data, at the fit's start).
+What a row's rules over its nondecision time and start need: `(ua, wa, ub, wb,
+reaches, rt, lo)`. `ub` and `wb` are the start's `k` Gauss-Legendre nodes and
+weights on (0, 1), one node where its width is zero. `reaches` says whether
+the nondecision range leaves this response a decision time above the edge:
+the longest, `rt - lo` with `lo` the range's lower end, against the shortest
+as it is held above `_WIENER_T0`. Its nondecision nodes are then
+`_wiener_panel`'s. Otherwise they are `ua` and `wa`, `k` nodes in the
+nondecision time itself: a range wholly past the response, whose nodes each
+take the continuation's charge. One node, `k = 1`, is the nondecision time at
+its centre.
 """
 @inline function _wiener_rule(tau::T, st0, sz, y::Real, k::Int) where {T}
-    hst0 = _primal(st0) > 0
+    hst0 = _primal(st0) > 0 && k > 1
     ua, wa = _gauss_legendre01(hst0 ? k : 1)
     ub, wb = _gauss_legendre01(_primal(sz) > 0 ? k : 1)
     rt = abs(Float64(y))
     lo = tau - st0 / 2
     top = rt - lo
     bot = top - st0
-    kb = _WIENER_EDGE * (bot - _WIENER_T0)
-    low = _WIENER_T0 + _wiener_softplus(kb) / _WIENER_EDGE
-    low_bot = _logistic(kb)
-    logt = hst0 && _primal(top) > _primal(low)
-    xh = logt ? log(top) : zero(T)
-    xl = logt ? log(low) : zero(T)
-    xh_tau = logt ? -inv(top) : zero(T)
-    xh_st0 = logt ? inv(2 * top) : zero(T)
-    xl_tau = logt ? -low_bot / low : zero(T)
-    xl_st0 = logt ? -low_bot / (2 * low) : zero(T)
-    return (ua, wa, ub, wb, logt, rt, lo, xl, xh - xl, xl_tau, xl_st0, xh_tau, xh_st0)
+    low = _WIENER_T0 + _wiener_softplus(_WIENER_EDGE * (bot - _WIENER_T0)) / _WIENER_EDGE
+    return (ua, wa, ub, wb, hst0 && _primal(top) > _primal(low), rt, lo)
 end
 
-"""
-Node `(i, j)` of a row's rules (`_wiener_rule`): `(taui, wj, ta, ts, wsz, lw,
-lw_tau, lw_st0)`, its nondecision time and start and their partials (`taui` in
-`tau` and `st0`, `wj` in `sz`; in `w`, one), and the nondecision node's log
-weight beyond its rule weight -- the change of variable and the uniform's
-density -- with its partials in `tau` and `st0`.
-"""
-@inline function _wiener_node(rule, tau::T, w, st0, sz, i::Int, j::Int) where {T}
-    ua, _, ub, _, logt, rt, lo, xl, D, xl_tau, xl_st0, xh_tau, xh_st0 = rule
-    u = @inbounds ua[i]
+"""Start node `j` of a row's rule (`_wiener_rule`): `(wj, wsz)`, the start and
+its partial in `sz` (in `w`, one)."""
+@inline function _wiener_start(rule, tau::T, w, sz, j::Int) where {T}
+    ub = rule[3]
+    length(ub) > 1 || return (zero(T) + w, zero(T))
     v = @inbounds ub[j]
-    wj = length(ub) > 1 ? w + sz * (v - 0.5) : zero(T) + w
-    wsz = length(ub) > 1 ? T(v - 0.5) : zero(T)
-    if !(length(ua) > 1 || _primal(st0) > 0)
-        return (zero(T) + tau, wj, one(T), zero(T), wsz, zero(T), zero(T), zero(T))
-    end
-    logt || return (lo + st0 * u, wj, one(T), T(u - 0.5), wsz, zero(T), zero(T),
-        zero(T))
-    # t0 = rt - e^x, x uniform in its rule over (xl, xl + D): the weight is
-    # D e^x / st0.
-    x = xl + D * u
-    et = exp(x)
-    x_tau = xl_tau + (xh_tau - xl_tau) * u
-    x_st0 = xl_st0 + (xh_st0 - xl_st0) * u
-    lw = log(D) + x - log(st0)
-    lw_tau = (xh_tau - xl_tau) / D + x_tau
-    lw_st0 = (xh_st0 - xl_st0) / D + x_st0 - inv(st0)
-    return (rt - et, wj, -et * x_tau, -et * x_st0, wsz, lw, lw_tau, lw_st0)
+    return (w + sz * (v - 0.5), T(v - 0.5))
+end
+
+"""Node `i` of a nondecision range wholly past the response, or of none
+(`_wiener_rule`): `(taui, ts)`, the nondecision time and its partial in `st0`
+(in `tau`, one)."""
+@inline function _wiener_past(rule, tau::T, st0, i::Int) where {T}
+    ua = rule[1]
+    length(ua) > 1 || return (zero(T) + tau, zero(T))
+    u = @inbounds ua[i]
+    return (rule[7] + st0 * u, T(u - 0.5))
 end
 
 """
@@ -391,13 +569,24 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
     partials = J !== nothing
     b = s * s
     rule = _wiener_rule(tau, st0, sz, y, k)
-    ua, wa, ub, wb = rule
+    ua, wa, ub, wb, reaches, rt = rule
     sums = (-Inf, zero(T), zero(T), zero(T))
-    @inbounds for i in eachindex(ua), j in eachindex(ub)
-        taui, wj, ta, ts, wsz, lw, lw_tau, lw_st0 = _wiener_node(rule, tau, w, st0, sz, i, j)
+    z0 = zero(T)
+    @inbounds for j in eachindex(ub)
+        wj, wsz = _wiener_start(rule, tau, w, sz, j)
         (0 < _primal(wj) < 1) || return (T(-Inf), zero(T), zero(T), true)
-        sums = _wiener_mix_component!(J, sums, y, a, b, ebar, taui, wj,
-            log(wa[i] * wb[j]) + lw, ta, ts, lw_tau, lw_st0, wsz)
+        lwb = log(wb[j])
+        if reaches
+            sums = _wiener_panel_components!(J, sums, y, a, b, ebar, tau, wj, st0, rt,
+                k, lwb, wsz)
+            continue
+        end
+        for i in eachindex(ua)
+            taui, ts = _wiener_past(rule, tau, st0, i)
+            sums = _wiener_mix_component!(J, sums, y, a, b, ebar,
+                _wiener_pack(J, taui, (z0, z0, z0, one(T), z0, ts)), wj,
+                _wiener_pack(J, z0 + (log(wa[i]) + lwb), (z0, z0, z0, z0, z0, z0)), wsz)
+        end
     end
     ref, S0, M0, Q0 = sums
     isfinite(ref) || return (T(-Inf), zero(T), zero(T), true)
@@ -417,17 +606,20 @@ function _wiener_mixture!(J, ebar::T, s::T, y::Real, extras) where {T}
 end
 
 """
-One Gaussian component of `_wiener_mixture!`, at nondecision time `t0`, start
-`wj` and log weight `lwt` beyond its kernel, added to the running sums
+One Gaussian component of `_wiener_mixture!`, at nondecision time `t0g`, start
+`wj` and log weight `lwg` beyond its kernel, added to the running sums
 `(ref, sum e^A, sum e^A m, sum e^A (v + m^2))`, taken against the running
 maximum `ref` and rescaled as it rises; returns the sums. With a `J`, the
-component's partials go into `J`'s rows as the module's header describes,
-through `t0` and `lwt` in `tau` and `st0` (`t0_*`, `lw_*`), and through the
-start in `w` (one) and `sz` (`wsz`).
+component's partials go into `J`'s rows as the module's header describes: the
+kernel's own, those through its nondecision time and log weight, which carry
+their partials in the row's six inputs (`_WienerG`), and through the start in
+`w` (one) and `sz` (`wsz`).
 """
-function _wiener_mix_component!(J, sums, y::Real, a, b, ebar::T, t0, wj, lwt,
-    t0_tau, t0_st0, lw_tau, lw_st0, wsz) where {T}
+function _wiener_mix_component!(J, sums, y::Real, a, b, ebar::T, t0g, wj, lwg,
+    wsz) where {T}
     ref, S0, M0, Q0 = sums
+    t0 = _wg_value(t0g)
+    lwt = _wg_value(lwg)
     z, q, h, z_a, z_tau, z_w, q_tau, h_a, h_tau, h_w = _wiener_kernel(y, a, t0, wj)
     V = q + b
     dev = z - ebar
@@ -460,14 +652,46 @@ function _wiener_mix_component!(J, sums, y::Real, a, b, ebar::T, t0, wj, lwt,
     vt = r * r * q_tau
     lw = h_w - (dev / V) * z_w
     mw = r * z_w
-    _wiener_mix_add!(J, 1, e, dev / V, -b / V, zero(T), m, vm)
-    _wiener_mix_add!(J, 2, e, L, dev * q / (V * V), (q / V)^2, m, vm)
-    _wiener_mix_add!(J, 4, e, h_a - (dev / V) * z_a, r * z_a, zero(T), m, vm)
-    _wiener_mix_add!(J, 5, e, lt * t0_tau + lw_tau, mt * t0_tau, vt * t0_tau, m, vm)
-    _wiener_mix_add!(J, 6, e, lw, mw, zero(T), m, vm)
-    _wiener_mix_add!(J, 7, e, lt * t0_st0 + lw_st0, mt * t0_st0, vt * t0_st0, m, vm)
-    _wiener_mix_add!(J, 8, e, lw * wsz, mw * wsz, zero(T), m, vm)
+    # The node's and its weight's partials in (ebar, b, a, tau, w, st0).
+    td = t0g.d
+    ld = lwg.d
+    _wiener_mix_add!(J, 1, e, dev / V + lt * td[1] + ld[1], -b / V + mt * td[1],
+        vt * td[1], m, vm)
+    _wiener_mix_add!(J, 2, e, L + lt * td[2] + ld[2], dev * q / (V * V) + mt * td[2],
+        (q / V)^2 + vt * td[2], m, vm)
+    _wiener_mix_add!(J, 4, e, h_a - (dev / V) * z_a + lt * td[3] + ld[3],
+        r * z_a + mt * td[3], vt * td[3], m, vm)
+    _wiener_mix_add!(J, 5, e, lt * td[4] + ld[4], mt * td[4], vt * td[4], m, vm)
+    wA = lw + lt * td[5] + ld[5]
+    wM = mw + mt * td[5]
+    wV = vt * td[5]
+    _wiener_mix_add!(J, 6, e, wA, wM, wV, m, vm)
+    _wiener_mix_add!(J, 7, e, lt * td[6] + ld[6], mt * td[6], vt * td[6], m, vm)
+    _wiener_mix_add!(J, 8, e, wA * wsz, wM * wsz, wV * wsz, m, vm)
     return (ref, S0, M0, Q0)
+end
+
+"""
+The components of one start's nondecision range, at `_wiener_panel`'s nodes,
+added to `_wiener_mixture!`'s sums: each node a decision time `e^x`, at log
+weight its rule's, the change of variable's (`x` and the panel's length) and
+the uniform's (`-log st0`), with `lwb` the start node's.
+"""
+function _wiener_panel_components!(J, sums, y::Real, a, b, ebar::T, tau, wj, st0,
+    rt::Float64, k::Int, lwb::Float64, wsz) where {T}
+    K = _wiener_core(k)
+    st0g = _wiener_seed(J, st0, 6)
+    start, len = _wiener_panel(_wiener_seed(J, ebar, 1), _wiener_seed(J, b, 2),
+        _wiener_seed(J, a, 3), _wiener_seed(J, tau, 4), _wiener_seed(J, wj, 5), st0g,
+        rt, y > 0, K)
+    base = log(len) - log(st0g)
+    u, wt = _gauss_legendre01(K)
+    @inbounds for i in eachindex(u)
+        x = start + len * u[i]
+        sums = _wiener_mix_component!(J, sums, y, a, b, ebar, rt - exp(x), wj,
+            base + x + (log(wt[i]) + lwb), wsz)
+    end
+    return sums
 end
 
 """A component's partials in column `c` into `_wiener_mixture!`'s sums at
@@ -515,13 +739,30 @@ function _wiener_mixture_score(eta::T, y::Real, extras) where {T}
     st0, sz = extras[5], extras[6]
     k = round(Int, Float64(_primal(extras[7])))
     rule = _wiener_rule(tau, st0, sz, y, k)
-    ua, wa, ub, wb = rule
+    ua, wa, ub, wb, reaches, rt = rule
     sums = (-Inf, zero(T), zero(T), zero(T))
-    for i in eachindex(ua), j in eachindex(ub)
-        taui, wj, _, _, _, lw = _wiener_node(rule, tau, w, st0, sz, i, j)
+    for j in eachindex(ub)
+        wj, _ = _wiener_start(rule, tau, w, sz, j)
         (0 < _primal(wj) < 1) || return (zero(T), one(T))
-        sums = _wiener_score_component(sums, y, a, sv, eta, taui, wj,
-            @inbounds(log(wa[i] * wb[j])) + lw)
+        lwb = @inbounds log(wb[j])
+        if reaches
+            # The panel's nodes at this drift, held where they are: the score
+            # of the rule's components, not of their movement with the drift.
+            K = _wiener_core(k)
+            start, len = _wiener_panel(eta, sv * sv, a, tau, wj, st0, rt, y > 0, K)
+            u, wt = _gauss_legendre01(K)
+            for i in eachindex(u)
+                x = start + len * @inbounds(u[i])
+                sums = _wiener_score_component(sums, y, a, sv, eta, rt - exp(x), wj,
+                    log(len) - log(st0) + x + (@inbounds(log(wt[i])) + lwb))
+            end
+            continue
+        end
+        for i in eachindex(ua)
+            taui, _ = _wiener_past(rule, tau, st0, i)
+            sums = _wiener_score_component(sums, y, a, sv, eta, taui, wj,
+                @inbounds(log(wa[i])) + lwb)
+        end
     end
     ref, S0, S1, S2 = sums
     isfinite(ref) || return (zero(T), one(T))
