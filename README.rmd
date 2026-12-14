@@ -117,7 +117,7 @@ Anything not given to `ctModel()` takes a default. Here the two processes can
 affect each other, and each cow has its own average levels and starting values.
 
 ```{r firstsummary}
-summary(fit)$popmeans
+round(summary(fit)$popmeans, 3)
 ```
 
 The `drift` parameters are rates of change per day, the time unit of the data.
@@ -204,8 +204,8 @@ The same models can be written in lavaan, Mplus or brms style syntax with
 [model syntax vignette](https://cdriveraus.github.io/ctsem/articles/model-syntax.html).
 
 ```{r chickestimates}
-summary(f)$popmeans[c('a11', 'cint'), ]
-summary(f)$tipreds
+round(summary(f)$popmeans[c('a11', 'cint'), ], 3)
+round(summary(f)$tipreds, 3)
 ```
 
 The rate at which a chick's weight changes is `a11` times its current weight,
