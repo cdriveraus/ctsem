@@ -110,7 +110,7 @@ test_that("Julia backend rejects unsupported capabilities before session startup
   expect_no_error(unsupported(optimize = FALSE))
 
   # Accepted and ignored until 2026-10-05; each now says what computes it.
-  expect_error(unsupported(savescores = TRUE), "ctKalman")
+  expect_error(unsupported(savescores = TRUE), "ctPredict")
   expect_error(unsupported(savesubjectmatrices = TRUE), "ctSubjectPars")
   expect_error(unsupported(dots = "seed"), "seed, which only backend='stan'")
 })
