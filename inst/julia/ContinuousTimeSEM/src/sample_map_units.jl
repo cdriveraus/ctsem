@@ -1361,8 +1361,11 @@ those coordinates, the least it can save. The sampling still to come is taken
 as the run's time so far without the functions' own, which the kept draws
 outlast. The next batch is made where that share is at least its cost, the
 last batch's time as a share of the same; never where no unit takes the
-functions or the batch lowered their gain. Charles ruled out a rule by model
-size (2026-12-14); this one reads only what the solves bought and cost.
+functions or the batch lowered their gain. At a refit the functions are
+scored on newer draws without new solves; a gain lower than the last one is
+misfit those draws expose, valued in the same way, since solves at the newer
+draws are what can remove it. Charles ruled out a rule by model size
+(2026-12-14); this one reads only what the solves bought and cost.
 """
 function _jmap_fn_pays!(c::_JMapSolveCache, chose, solves::Int, secs::Float64,
     ahead::Int, elapsed::Float64)
@@ -1373,6 +1376,8 @@ function _jmap_fn_pays!(c::_JMapSolveCache, chose, solves::Int, secs::Float64,
         c.value = (chose.taken > 0 && step > 0) ?
             sqrt(step / max(chose.coordinates, 1)) : 0.0
         c.persolve = secs / solves
+    elseif gain < c.gain && chose.taken > 0
+        c.value = max(c.value, sqrt((c.gain - gain) / max(chose.coordinates, 1)))
     end
     c.gain = gain
     cost = ahead * c.persolve / max(elapsed - c.secs, 1e-3)
