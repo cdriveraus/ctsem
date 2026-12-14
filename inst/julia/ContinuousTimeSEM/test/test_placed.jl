@@ -202,16 +202,22 @@ end
     @test P.se[U] < before
     @test P.se[U] <= P.cont.draws_se || P.sets[U][1].count == C._PLACED_LATTICE_MAX
     # The error at the last evaluation: each lattice unit's spread there, or
-    # its count step where that is larger, the spreads in quadrature and the
-    # count steps summed with the systematic errors.
+    # its count step where that is larger; the spreads in quadrature, and the
+    # count steps with the systematic errors, summed with their signs. The
+    # raise's step is the unit's signed error, against its spreads.
+    @test abs(P.cont.centre_bias[U]) ≈ P.cont.centre_error[U]
+    @test P.cont.centre_bias_se[U] > 0
     ctsem_laplace_placed_evaluate(P, theta .+ 0.05; gradient=false)
     e = ctsem_laplace_placed_error(P)
     lat = [V for V in P.placed if P.sets[V][1].family === :lattice]
     cs = [isfinite(P.cont.centre_error[V]) ? P.cont.centre_error[V] : 0.0 for V in lat]
-    spread = cs .<= P.se[lat]
     @test e.centre_error[lat] == max.(P.se[lat], cs)
-    @test isapprox(e.error_draws, sqrt(sum(abs2, P.se[lat][spread]; init=0.0)); rtol=1e-12)
+    @test isapprox(e.error_draws, sqrt(sum(abs2, P.se[lat]; init=0.0)); rtol=1e-12)
     @test isapprox(e.error, e.error_draws + e.error_nodes + e.error_residual; rtol=1e-12)
+    # Opposite signs cancel to the steps' own noise; a shared sign adds.
+    @test C._continuation_systematic([0.01, -0.01, NaN], [0.002, 0.002, 1.0], 1:3) ≈
+        sqrt(2) * 0.002
+    @test C._continuation_systematic([0.01, 0.01], [0.002, 0.002], 1:2) ≈ 0.02
     # The slope check: the lattice units' gradients on two independent sets
     # of shifts, through the curvature, in standard errors. Every unit a
     # bar of zero leaves carrying something, none under an infinite one, and
