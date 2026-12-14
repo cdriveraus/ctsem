@@ -112,6 +112,19 @@
 #' "auto" freely estimates variance parameters,
 #' and fixes covariances between manifests to 0. "free" frees all values, including covariances.
 #'
+#' @param THRESHOLDS Matrix with one row per manifest variable and
+#' \code{max(ncategories) - 1} columns, setting the thresholds of ordinal
+#' indicators (manifesttype 2). Rows for other indicators keep their defaults.
+#' Column 1 is the lowest threshold. It is fixed at 0 by default, because
+#' \code{MANIFESTMEANS} sets the location of the indicator, and it can be
+#' freed when the manifest mean is fixed. Each later column is the distance from
+#' the previous threshold, estimated as a positive parameter by default. A
+#' parameter name estimates a cell, a number fixes it, and a name repeated
+#' across rows estimates one threshold for those indicators. \code{NA} keeps
+#' the default. A vector of length \code{max(ncategories) - 1} fills every
+#' ordinal row, so \code{c(0, paste0('gap', 2:9))} gives indicators with ten
+#' categories one set of thresholds. Julia backend only.
+#'
 #' @param ASYMPTOTES Matrix with one row per binary indicator, in manifest
 #' order, and two columns giving the lower and upper asymptotes of its
 #' response probability. The probability is then lower + (upper - lower)
@@ -453,7 +466,7 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   censormin=NULL, censormax=NULL,
   latentNames='auto', id='id',time='time', silent=FALSE,
   T0VAR="auto", T0MEANS="auto", MANIFESTMEANS="auto", MANIFESTVAR="diag",
-  ASYMPTOTES=NA, RESPONSE=NA, WIENER=NA,
+  THRESHOLDS=NA, ASYMPTOTES=NA, RESPONSE=NA, WIENER=NA,
   DRIFT="auto", CINT=0, DIFFUSION="auto",
   n.TDpred='auto', TDpredNames='auto', TDPREDEFFECT="auto", TDPREDMEANS="auto", TDPREDVAR="auto",
   n.TIpred='auto', TIpredNames='auto', tipredDefault=TRUE,
@@ -769,21 +782,19 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   # as `mu + lambda'x` and passes that to the link, so MANIFESTMEANS does the
   # job directly for binary, count and censored indicators. The one case where
   # the advice was true is ordinal, and `.ctThresholdMatrix()` now settles that
-  # by construction rather than by asking the user to.
+  # by default rather than by asking the user to.
 
   if(any(!manifesttype %in% 0:5)) stop('manifesttype must be 0 (continuous), 1 (binary), 2 (ordinal), 3 (count), 4 (censored) or 5 (choice and response time)')
   censorlimits <- .ctCheckCensorLimits(censormin, censormax, manifesttype,
     manifestNames)
   censormin <- censorlimits$min
   censormax <- censorlimits$max
-  THRESHOLDS <- NULL
   ncategories <- .ctCheckNcategories(ncategories, manifesttype, manifestNames)
-  if(any(manifesttype %in% 2)){
-    # The first threshold is fixed at zero and the location lives in
-    # MANIFESTMEANS -- see `.ctThresholdMatrix()`. Nothing to warn about
-    # afterwards, because the pair can no longer both be free.
-    THRESHOLDS <- .ctThresholdMatrix(ncategories, manifesttype, manifestNames)
-  }
+  # By default the first threshold is fixed at zero and the location lives in
+  # MANIFESTMEANS -- see `.ctThresholdMatrix()`. Cells the user states replace
+  # the defaults, and a model that frees both is refused once it is built.
+  THRESHOLDS <- .ctCheckThresholdMatrix(THRESHOLDS, ncategories, manifesttype,
+    manifestNames)
   ASYMPTOTES <- .ctCheckAsymptoteMatrix(ASYMPTOTES, manifesttype,
     manifestNames)
   RESPONSE <- .ctCheckResponseMatrix(RESPONSE, manifesttype, manifestNames)
@@ -830,7 +841,10 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   
   
   
-  if(type %in% c('ct','dt','stanct','standt')) completemodel<-ctModelConvertOMX(completemodel,type=type,tipredDefault= tipredDefault)
+  if(type %in% c('ct','dt','stanct','standt')) {
+    completemodel<-ctModelConvertOMX(completemodel,type=type,tipredDefault= tipredDefault)
+    .ctCheckThresholdPars(completemodel)
+  }
   if(length(driftScaled)) {
     if(type %in% 'omx') stop("driftScaled needs type = 'ct'.", call. = FALSE)
     completemodel <- .ctModelDriftScaled(completemodel, driftScaled)
