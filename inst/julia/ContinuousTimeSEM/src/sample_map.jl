@@ -3319,21 +3319,31 @@ function _jmap_thin_stages(stages, n::Int)
         n * sum(r -> size(r.draws, 2), sg.results) / total))) for sg in present]
 end
 
+"""The fewest exact solves in a batch of the units' functions: the first
+batch's must fix the members' bases (40 solves not held out, a quarter held)."""
+const _JMAP_FN_BATCH = 64
+
 """
     _jmap_learn_units(m, latest, stages, cfg; logp)
 
 The units' learnt parts on `m` (sample_map_units.jl), from posterior draws,
 each where `cfg` asks for it and none on a placed map: the members' summaries
 as functions of theta, fitted to exact solves at draws of theta from the
-stretch `latest` (`cfg.unit_draws` of them, half as many once the store
+stretch `latest` (up to `cfg.unit_draws` of them, half as many once the store
 `cfg.fncache` holds solves) and to every solve held (`_jmap_fit_unitfns`), and
 taken unit by unit where they describe the draws of `stages` better
 (`_jmap_choose_unitfns`); then the units' scale from at most 800 of those draws
 (`_jmap_learn_scale`). Run once the learning windows end and at each refit
-during the kept draws. Each step reports its progress as the learning windows'
-do, under `logp` (the learning line's last log density), which also lets an
-interrupt through. Returns the map, the solves' cost in full passes, and what
-the functions and the scale learnt (`nothing` for one not learnt).
+during the kept draws.
+
+The solves are made in batches of at least `_JMAP_FN_BATCH`, the functions
+fitted and chosen after each, and the next batch made only where the last one
+paid (`_jmap_fn_pays!`). Where solves are held, the functions are first
+refitted to them and chosen on these draws, which decides whether a run that
+stopped solving starts again. Each step reports its progress as the learning
+windows' do, under `logp` (the learning line's last log density), which also
+lets an interrupt through. Returns the map, the solves' cost in full passes,
+and what the functions and the scale learnt (`nothing` for one not learnt).
 """
 function _jmap_learn_units(m::CTSEMJointMap, latest, stages, cfg; logp::Float64=NaN)
     none = (m=m, extra=0, functions=nothing, scale=nothing)
@@ -3343,27 +3353,67 @@ function _jmap_learn_units(m::CTSEMJointMap, latest, stages, cfg; logp::Float64=
     extra = 0
     functions = nothing
     if cfg.unit_functions
-        n = _jmap_cache_empty(cfg.fncache) ? cfg.unit_draws : cld(cfg.unit_draws, 2)
-        Thf, heldf = _jmap_fn_rows((latest,), n, m.npar)
-        solving = report("solving", "learning the units' functions")
-        fnfit, fitinfo = _jmap_fit_unitfns(m, Thf, heldf; progress=solving,
-            cache=cfg.fncache)
-        _progress_done(solving.reporter, @sprintf("%d solves",
-            fitinfo === nothing ? 0 : fitinfo.solved))
-        fitinfo === nothing || (extra += fitinfo.solves * _jmap_solve_passes(m))
-        functions = fitinfo
-        if fnfit !== nothing
-            choosing = report("choosing", "scoring the units' functions on draws")
-            mfn, chose = _jmap_choose_unitfns(m, fnfit, stages; progress=choosing)
-            _progress_done(choosing.reporter, @sprintf("%d draws",
-                chose === nothing ? 0 : chose.draws))
-            if chose !== nothing
-                functions = merge(fitinfo, chose)
-                # A map the choice leaves without functions, as it was, is kept
-                # as it is.
-                (mfn.fns === nothing && m.fns === nothing) || (m = mfn)
+        store = cfg.fncache
+        n = _jmap_cache_empty(store) ? cfg.unit_draws : cld(cfg.unit_draws, 2)
+        nb = max(1, n ÷ _JMAP_FN_BATCH)
+        Thf, heldf, bf = _jmap_fn_rows((latest,), n, m.npar; batches=nb)
+        mchosen = m
+        solves = 0
+        batches = 0
+        decided = nothing
+        b = _jmap_cache_empty(store) ? 1 : 0
+        while b <= nb
+            cols = findall(==(b), bf)
+            at = time()
+            solving = report("solving", b == 0 ? "refitting the units' functions" :
+                @sprintf("learning the units' functions (batch %d of %d)", b, nb))
+            fnfit, fitinfo = _jmap_fit_unitfns(m, Thf[:, cols], heldf[cols];
+                progress=solving, cache=store)
+            made = fitinfo === nothing ? 0 : fitinfo.solves
+            _progress_done(solving.reporter, @sprintf("%d solves",
+                fitinfo === nothing ? 0 : fitinfo.solved))
+            extra += made * _jmap_solve_passes(m)
+            solves += made
+            batches += made > 0
+            fitinfo === nothing || (functions = fitinfo)
+            chose = nothing
+            if fnfit !== nothing
+                choosing = report("choosing", "scoring the units' functions on draws")
+                mfn, chose = _jmap_choose_unitfns(m, fnfit, stages; progress=choosing)
+                _progress_done(choosing.reporter, @sprintf("%d draws",
+                    chose === nothing ? 0 : chose.draws))
+                if chose !== nothing
+                    functions = merge(fitinfo, chose)
+                    # A map the choice leaves without functions, as it was, is
+                    # kept as it is.
+                    mchosen = (mfn.fns === nothing && m.fns === nothing) ? m : mfn
+                end
             end
+            secs = time() - at
+            store.secs += secs
+            if chose === nothing
+                # Too few solves to fit yet: the next batch, unless the run
+                # has stopped solving.
+                (b == 0 && store.stopped) && break
+                b += 1
+                continue
+            end
+            ahead = count(==(b < nb ? b + 1 : max(b, 1)), bf)
+            decided = _jmap_fn_pays!(store, chose, made, secs, ahead, time() - cfg.t0)
+            cfg.verbose && println(_console(), "  the units' functions after ",
+                length(store.theta), " solves: ", chose.taken, " of ", chose.units,
+                " units take them, log density a draw ", round(decided.gain; sigdigits=3),
+                " above the fixed summaries; the last batch saves ",
+                round(100 * decided.value; sigdigits=2), "% of the sampling, the next costs ",
+                round(100 * decided.cost; sigdigits=2), "%",
+                b < nb ? (decided.pays ? ": solving on" : ": no more solves") : "")
+            decided.pays || break
+            b += 1
         end
+        functions === nothing || (functions = merge(functions, (solves=solves,
+            batches=batches, stopped=store.stopped, saves=store.value,
+            next_cost=decided === nothing ? NaN : decided.cost)))
+        m = mchosen
     end
     scale = nothing
     if cfg.unit_scale
@@ -3929,7 +3979,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         maxdelta=Float64(maxdelta), adapt_metric=adapt_metric, adapt=adapt,
         unitranges=unitranges, maxrows=Int(maxrows), theta_map=learn,
         unit_functions=unit_functions, unit_scale=unit_scale, unit_draws=Int(unit_draws),
-        fncache=_jmap_solve_cache(), verbose=verbose, overwrite=progress_overwrite,
+        fncache=_jmap_solve_cache(), t0=t0 - (resume === nothing ? 0.0 : resume.secs),
+        verbose=verbose, overwrite=progress_overwrite,
         progress_callback=progress_callback, progress_sink=progress_sink,
         drop=coordinate === nothing)
     checking = ncheck > 0 && !isempty(windows)
