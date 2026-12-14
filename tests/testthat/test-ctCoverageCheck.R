@@ -1,24 +1,5 @@
-
-  library(ctsem)
-  library(testthat)
-
-
-test_that("ctCoverageCheck generation cores default to fitCores", {
-  expect_identical(
-    formals(ctCoverageCheck)$generateCores,
-    quote(fitCores)
-  )
-})
-
-# ctCoverageCheck() used to read fit$stanfit$rawest and
-# fit$stanfit$rawposterior directly (truepars, and the quantiles it compares
-# them against), and named parameters via ctFitgetparnamesfromraw(), which
-# reads fit$setup$matsetup -- none of which a julia fit carries, so a
-# backend='julia' entry in fitArgs would have errored partway through the
-# first iteration. It now reads through .ctFitRawEstimate()/
-# .ctFitRawPosterior()/.ctFitRawParNames() (R/ctBackendSummary.R), which
-# branch on class(fit). This had no fitting test before this file (the one
-# above only inspects formals()).
+# ctCoverageCheck() fits the model to the data, takes the estimates as
+# generating values and runs ctPower() with the data as the design.
 
 .coverage_julia_model <- function() {
   suppressWarnings(ctModel(type = "ct", LAMBDA = matrix(1, 1, 1),
@@ -47,29 +28,26 @@ test_that("ctCoverageCheck generation cores default to fitCores", {
   data
 }
 
-test_that("ctCoverageCheck runs end to end for a julia fit", {
+test_that("ctCoverageCheck generates at the fit's estimates and reports coverage", {
   skip_without_julia()
-  skip_if_not_installed("future")
-  skip_if_not_installed("future.apply")
-  skip_if_not_installed("gridExtra")
-  withr::local_pdf(NULL)
 
   dat <- .coverage_julia_data()
   model <- .coverage_julia_model()
 
   res <- suppressWarnings(suppressMessages(ctCoverageCheck(
-    initialData = dat, fittingModel = model, niter = 1,
-    fitArgs = list(hess = list(backend = "julia", verbose = 0)),
-    cores = 1, fitCores = 1, plotEvery = 1)))
+    initialData = dat, fittingModel = model, niter = 2,
+    fitArgs = list(hess = list(verbose = 0)), cores = 1)))
 
-  expect_true(is.list(res))
-  expect_true(nrow(res$results) > 0)
-  expect_identical(res$successful_iterations, 1L)
-  expect_true(all(c("truepars", "X2.5.", "X50.", "X97.5.", "par", "coverage") %in%
-    names(res$results)))
-  # par names come from .ctFitRawParNames(), in the same order as truepars
-  # (.ctFitRawEstimate()) -- five free parameters in this model.
-  expect_setequal(unique(res$results$par), c("drift", "diff", "mvar", "mmean", "t0v"))
-  expect_s3_class(res$bias_plot, "ggplot")
-  expect_s3_class(res$coverage_plot, "ggplot")
+  expect_s3_class(res, "ctPower")
+  s <- summary(res)
+  expect_setequal(s$target, c("drift", "diff", "mvar", "mmean", "t0v"))
+  expect_true(all(s$attempted == 2))
+  expect_true(all(c("truth", "bias", "coverage", "coverage_se") %in% names(s)))
+  # The generating values are the initial fit's estimates, and the truth of
+  # each target is its value there.
+  fit <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1)))
+  pm <- summary(fit, parmatrices = FALSE)$popmeans
+  est <- stats::setNames(pm[["50%"]], rownames(pm))
+  expect_equal(res$settings$values$popmeans[names(est)], est, tolerance = 1e-3)
+  expect_equal(s$truth[match(names(est), s$target)], unname(est), tolerance = 1e-3)
 })

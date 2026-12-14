@@ -7,58 +7,60 @@
 ctCoverageCheck(
   initialData,
   fittingModel,
-  niter,
-  fitArgs,
-  cores = getOption("mc.cores", 2L),
-  fitCores = 1,
-  generateCores = fitCores,
-  plotEvery = max(c(10, cores))
+  niter = 100,
+  fitArgs = list(fit = list()),
+  targets = NULL,
+  seed = 1L,
+  cores = getOption("mc.cores", 2L)
 )
 }
 \arguments{
-\item{initialData}{An initial dataset to fit to determine 'true' parameters for further generation.}
+\item{initialData}{A long format dataset. The model is fitted to it with
+the defaults of \code{\link{ctFit}}, and the estimates are the generating
+values.}
 
-\item{fittingModel}{A ctModel object used for fitting the data}
+\item{fittingModel}{A \code{\link{ctModel}}, used to generate and to fit.}
 
-\item{niter}{Number of iterations to run}
+\item{niter}{Number of datasets to generate.}
 
-\item{fitArgs}{Named list of fit argument sets to test 
-(e.g., list(boot = list(optimcontrol = list(uncertainty = 'bootstrap')), 
-hess = list(optimcontrol = list(uncertainty = 'hessian'))))}
+\item{fitArgs}{A named list of analyses, each a list of \code{\link{ctFit}}
+arguments, as in \code{\link{ctPower}}. Every analysis is fitted to every
+dataset.}
 
-\item{cores}{The most CPU cores the check uses at once. Iterations run
-\code{cores \%/\% fitCores} at a time, each fit on \code{fitCores}.}
+\item{targets}{The quantities to report, as in \code{\link{ctPower}}.
+\code{NULL} reports every population mean and sd, random effect
+correlation and TI predictor effect.}
 
-\item{fitCores}{Number of cores for each inner \code{\link{ctFit}} call,
-at most \code{cores}. It replaces any \code{cores} given in
-\code{fitArgs}.}
+\item{seed}{Random seed, as in \code{\link{ctPower}}.}
 
-\item{generateCores}{Number of cores for \code{\link{ctGenerateFromFit}}
-when generating replicated datasets, at most \code{cores}. Defaults to
-\code{fitCores}; set it explicitly to use more cores for generation.}
-
-\item{plotEvery}{Print plots every n iterations; by default every 10, or
-every \code{cores} iterations when that is more.}
+\item{cores}{The most CPU cores used at once. The fit to
+\code{initialData} uses all of them, and the generated datasets are fitted
+in up to \code{cores} worker sessions, one core each.}
 }
 \value{
-A list containing the results data.table and final plots
+A \code{\link{ctPower}} object. \code{summary()} gives, for each
+  analysis and target, the generating value, bias, root mean squared error
+  and interval coverage, with Monte Carlo standard errors.
+  \code{$settings$values} holds the generating values.
 }
 \description{
-Performs a coverage check analysis by generating data from a model, fitting it multiple times
-with different fit arguments, and plotting the results. Works with \code{fitArgs}/
-\code{fittingModel} combinations that fit with either \code{backend='julia'} (the
-\code{\link{ctFit}} default) or \code{backend='stan'}.
+Fits a model to a dataset, generates datasets from the fit's estimates with
+the same subjects, times, predictor values and missing observations, fits
+each with one or more sets of fit arguments, and reports how often each
+interval covers the generating value. It runs \code{\link{ctPower}} with
+the dataset as the design and the fit's estimates as the generating values.
 }
 \examples{
 \dontrun{
-# Does the Hessian interval cover as often as it says? 100 datasets
-# generated from the fit to ctsemtestdat, each fitted twice.
-model <- ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
-  LAMBDA = matrix(1))
+# Do the Hessian and bootstrap intervals cover as often as they say? 100
+# datasets generated from the fit to ctsemtestdat, each fitted twice.
+model <- ctModel(type = 'ct', manifestNames = c('Y1', 'Y2'),
+  latentNames = c('eta1', 'eta2'), LAMBDA = diag(2))
 check <- ctCoverageCheck(ctsemtestdat, model, niter = 100,
   fitArgs = list(
-    hessian = list(optimcontrol = list(uncertainty = 'hessian')),
+    hessian = list(),
     bootstrap = list(optimcontrol = list(uncertainty = 'bootstrap'))),
   cores = 4)
+summary(check)
 }
 }

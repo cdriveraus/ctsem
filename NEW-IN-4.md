@@ -168,7 +168,8 @@ process, a cycle, or a process specific to one indicator.
 
 ## Plots
 
-`ctNetwork()` and `ctNetworkPlot()` draw temporal and contemporaneous networks,
+`ctNetwork()` computes temporal and contemporaneous networks, with a 95%
+interval for each edge, and `ctNetworkPlot()` draws them,
 `ctPhasePortrait()` a phase portrait, and `ctStateDependencePlot()` how a
 nonlinear model's parameters change with the state. `ctVarianceDecomposition()`
 splits variance into between subject, process and measurement parts and gives
@@ -203,6 +204,8 @@ values, and of persons with chosen values of a time independent predictor, as
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
+  `ctCoverageCheck()` runs it on the design of your own data, at the values
+  fitted to it.
 
 ## Changed defaults
 

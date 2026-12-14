@@ -40,11 +40,11 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - `ctDiscretePars()`'s `observational` is deprecated in favour of `impulseType`. `'unit'` replaces `observational=FALSE` and `'observed'` replaces `observational=TRUE`.
 - For a model whose dynamics depend on the state, `ctDiscretePars()` on a julia fit now uses the drift's Jacobian at the evaluation point, which is the model linearised there. `ctSummaryMatrices(fit, state=)$DRIFT` gives DRIFT's value at that point.
 - `ctFit()`'s `iter`, `chains` and `control` are deprecated in favour of entries of `sampleControl`. They still work, with a warning.
-- `ctModelCoverage_check()` is renamed `ctCoverageCheck()`, with camelCase arguments. The old name is defunct.
+- `ctModelCoverage_check()` is replaced by `ctCoverageCheck()`, which simulates with `ctPower()`. The old name is defunct.
 - `ctCheckFit()` is defunct, replaced by `ctPostPredPlots()` and `ctFitCheckCov()`.
 - `ctFitUpdateModel()` and `ctStanUpdModel()` are defunct. Use `ctFitUpdate()`.
 - The `vb` argument of `ctFit()` (Stan's variational inference) is removed.
-- `ctEmpiricalBayesFit()` is removed. Fit random effects with `ctFit()` and get each subject's estimates with `ctSubjectPars()`.
+- `ctEmpiricalBayesFit()` is defunct. Fit random effects with `ctFit()` and get each subject's estimates with `ctSubjectPars()`.
 - Fixed: in `ctPredict()` and `ctKalmanArray()`, integer `removeObs` now counts observed occasions within each subject. Adding interpolation times or rows with all indicators missing no longer changes which observations enter the filter.
 - Fixed: standard errors for combinations of parameters the data do not identify came from numerical rounding, and could inflate the standard errors of other parameters. Such parameters are now reported as unidentified.
 - Fixed: computing quantities over several posterior draws with `cores > 1` could stop with a Stan exception, or return draws out of order, in `ctGenerateFromPriors()`, `ctKalman()`, `ctPredict()` and `plot()`.

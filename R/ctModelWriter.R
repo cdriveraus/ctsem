@@ -32,14 +32,18 @@ simpleStateCheck <- function(x){   #checks if system matrix elements that refere
 #'     or \code{\link{ctFitCheckCov}} for the lagged covariance check alone.
 #'   \item \code{ctFitUpdateModel} and \code{ctStanUpdModel}: use
 #'     \code{\link{ctFitUpdate}}, which takes new data and new arguments.
-#'   \item \code{ctModelCoverage_check}: renamed \code{\link{ctCoverageCheck}},
-#'     with camelCase arguments (\code{fittingModel}, \code{fitArgs},
-#'     \code{fitCores}, \code{generateCores}, \code{plotEvery}).
+#'   \item \code{ctModelCoverage_check}: use \code{\link{ctCoverageCheck}},
+#'     with arguments \code{initialData}, \code{fittingModel}, \code{niter},
+#'     \code{fitArgs}, \code{targets}, \code{seed} and \code{cores}.
+#'   \item \code{ctEmpiricalBayesFit}: fit random effects with
+#'     \code{\link{ctFit}}, and get each subject's estimates with
+#'     \code{\link{ctSubjectPars}}.
 #' }
 #'
 #' @param ... Ignored.
 #' @name ctsem-defunct
 #' @aliases ctCheckFit ctFitUpdateModel ctStanUpdModel ctModelCoverage_check
+#'   ctEmpiricalBayesFit
 #' @keywords internal
 #' @export
 ctFitUpdateModel <- function(...) .Defunct('ctFitUpdate')
@@ -61,7 +65,13 @@ ctCheckFit <- function(...) .Defunct('ctPostPredPlots', msg = paste0(
 #' @export
 ctModelCoverage_check <- function(...) .Defunct('ctCoverageCheck', msg = paste0(
   "'ctModelCoverage_check' is defunct. Use ctCoverageCheck(), whose arguments ",
-  "are camelCase: fittingModel, fitArgs, fitCores, generateCores, plotEvery."))
+  "are initialData, fittingModel, niter, fitArgs, targets, seed and cores."))
+
+#' @rdname ctsem-defunct
+#' @export
+ctEmpiricalBayesFit <- function(...) .Defunct('ctFit', msg = paste0(
+  "'ctEmpiricalBayesFit' is defunct. Fit random effects with ctFit(), and get ",
+  "each subject's estimates with ctSubjectPars()."))
 
 
 

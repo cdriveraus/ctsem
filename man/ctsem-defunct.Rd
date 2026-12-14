@@ -6,6 +6,7 @@
 \alias{ctCheckFit}
 \alias{ctStanUpdModel}
 \alias{ctModelCoverage_check}
+\alias{ctEmpiricalBayesFit}
 \title{Defunct functions in ctsem}
 \usage{
 ctFitUpdateModel(...)
@@ -15,6 +16,8 @@ ctStanUpdModel(...)
 ctCheckFit(...)
 
 ctModelCoverage_check(...)
+
+ctEmpiricalBayesFit(...)
 }
 \arguments{
 \item{...}{Ignored.}
@@ -28,9 +31,12 @@ Each now stops with a message naming its replacement.
     or \code{\link{ctFitCheckCov}} for the lagged covariance check alone.
   \item \code{ctFitUpdateModel} and \code{ctStanUpdModel}: use
     \code{\link{ctFitUpdate}}, which takes new data and new arguments.
-  \item \code{ctModelCoverage_check}: renamed \code{\link{ctCoverageCheck}},
-    with camelCase arguments (\code{fittingModel}, \code{fitArgs},
-    \code{fitCores}, \code{generateCores}, \code{plotEvery}).
+  \item \code{ctModelCoverage_check}: use \code{\link{ctCoverageCheck}},
+    with arguments \code{initialData}, \code{fittingModel}, \code{niter},
+    \code{fitArgs}, \code{targets}, \code{seed} and \code{cores}.
+  \item \code{ctEmpiricalBayesFit}: fit random effects with
+    \code{\link{ctFit}}, and get each subject's estimates with
+    \code{\link{ctSubjectPars}}.
 }
 }
 \keyword{internal}
