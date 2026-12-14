@@ -148,7 +148,7 @@ test_that("Stan and Julia agree with priors=TRUE, with random effects and a TI p
   suppressMessages(ctModel(type = "ct", n.latent = 2, n.manifest = 2,
     manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
     LAMBDA = diag(2), MANIFESTVAR = diag(.2, 2), MANIFESTMEANS = matrix(0, 2, 1),
-    n.TIpred = 1, TIpredNames = "TI1"))
+    n.TIpred = 1, TIpredNames = "TI1", tipredDefault = TRUE))
 }
 
 .prior_tipred_default_data <- function() {

@@ -515,14 +515,18 @@ test_that('thresholds and the predictor effects of argument matrices are written
     fixed = TRUE)
   roundtrip(shared)
   expect_false(grepl('THRESHOLDS', ctModelSyntax(ord(), 'lavaan')))
-  # Predictor effects on argument cells, at the default or switched off.
-  roundtrip(ord(TIpredNames = 'z'))
-  roundtrip(ord(TIpredNames = 'z', THRESHOLDS = c(0, 'g2', 'g3', 'g4')))
-  roundtrip(ord(TIpredNames = 'z', THRESHOLDS = c(0, 'g2||||', 'g3', 'g4')))
+  # Predictor effects on argument cells: named, or on every cell under
+  # tipredDefault = TRUE, with one switched off.
+  roundtrip(ord(TIpredNames = 'z', THRESHOLDS = c(0, 'g2||||z', 'g3', 'g4')))
+  roundtrip(ord(TIpredNames = 'z', tipredDefault = TRUE))
+  roundtrip(ord(TIpredNames = 'z', tipredDefault = TRUE,
+    THRESHOLDS = c(0, 'g2', 'g3', 'g4')))
+  roundtrip(ord(TIpredNames = 'z', tipredDefault = TRUE,
+    THRESHOLDS = c(0, 'g2||||', 'g3', 'g4')))
   roundtrip(ord(MANIFESTMEANS = 0, THRESHOLDS = c('t1', 'g2', 'g3', 'g4')))
   roundtrip(quiet(ctModel(type = 'ct', n.latent = 1, n.manifest = 1,
     manifestNames = 'b1', latentNames = 'e1', LAMBDA = matrix(1),
-    manifesttype = 1, MANIFESTVAR = 0, TIpredNames = 'z',
+    manifesttype = 1, MANIFESTVAR = 0, TIpredNames = 'z', tipredDefault = TRUE,
     ASYMPTOTES = c('guess', NA), silent = TRUE)))
 })
 
@@ -538,8 +542,14 @@ test_that('a mistyped parameter name is not read as a new variable', {
 test_that('a model with default predictor effects is written out', {
   m <- quiet(ctModel(LAMBDA = diag(2), manifestNames = c('y1', 'y2'),
     latentNames = c('eta1', 'eta2'), TDpredNames = 'td', TIpredNames = 'age',
-    silent = TRUE))
+    tipredDefault = TRUE, silent = TRUE))
   roundtrip(m)
+  # A model whose predictors have no effects is written without a warning:
+  # the model gave it when it was built.
+  none <- suppressWarnings(quiet(ctModel(LAMBDA = diag(2),
+    manifestNames = c('y1', 'y2'), latentNames = c('eta1', 'eta2'),
+    TIpredNames = 'age', silent = TRUE)))
+  expect_no_warning(ctModelSyntax(none, 'lavaan'))
 })
 
 test_that('what the syntax cannot say is refused with a pointer', {

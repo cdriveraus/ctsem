@@ -91,7 +91,8 @@ test_that("the per-subject pieces reproduce the engine's derivatives", {
   # A covariate's score is the gradient, at zero, in the TI effect it would add:
   # the same model with z as a TI predictor, effects on every parameter.
   withz <- suppressMessages(ctModel(type = 'ct', manifestNames = 'Y1',
-    latentNames = 'eta1', LAMBDA = matrix(1), TIpredNames = 'z'))
+    latentNames = 'eta1', LAMBDA = matrix(1), TIpredNames = 'z',
+    tipredDefault = TRUE))
   args <- ctsem:::.ctFitReplayArgs(fit)
   args$model <- withz; args$fit <- FALSE; args$inits <- NULL
   args$datalong <- x$data[, c('id', 'time', 'Y1', 'z')]

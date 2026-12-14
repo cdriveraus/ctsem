@@ -65,7 +65,8 @@ tipredFit <- function() .ctTestFit('tipred', function() {
   datalong$TI1 <- values[match(datalong$id, unique(datalong$id))]
   model <- suppressMessages(ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
     n.TIpred = 1, manifestNames = c('Y1', 'Y2'), latentNames = c('eta1', 'eta2'),
-    TIpredNames = 'TI1', LAMBDA = diag(2), PARS = c('dr11|-log1p_exp(param)'),
+    TIpredNames = 'TI1', tipredDefault = TRUE, LAMBDA = diag(2),
+    PARS = c('dr11|-log1p_exp(param)'),
     DRIFT = matrix(c('dr11 * (1 + 0.2 * eta2)', 'd21', 0, 'd22'), 2, 2),
     CINT = matrix(c('c1', 'c2'), 2, 1), MANIFESTMEANS = matrix(0, 2, 1),
     MANIFESTVAR = diag(.2, 2), DIFFUSION = matrix(c('df1', 0, 0, 'df2'), 2, 2)))

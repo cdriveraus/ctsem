@@ -283,12 +283,14 @@
 #' \code{tipreds} field get the smooth effect if their parameter is free and
 #' varies between subjects.
 #'
-#' @param tipredDefault Logical. TRUE sets any parameters with unspecified time independent
-#' predictor effects to have effects estimated, FALSE fixes the effect to zero unless individually specified.
-#' A cell's effects are unspecified only when its \code{tipreds} field is left
-#' out. An empty field (\code{'mypar||||'}) means no predictor effects, which
-#' excludes a parameter under \code{tipredDefault = TRUE}. The setting is
-#' stored on the model as \code{$tipredDefault}.
+#' @param tipredDefault Logical. FALSE (the default) gives time independent
+#' predictors effects only on the parameters whose cells name them in their
+#' \code{tipreds} field, such as \code{'cint||||age'}. TRUE also estimates
+#' effects of every predictor on each free parameter whose cell leaves the
+#' \code{tipreds} field out, the default before ctsem 4.0. An empty field
+#' (\code{'mypar||||'}) means no predictor effects, which excludes a parameter
+#' under \code{tipredDefault = TRUE}. The setting is stored on the model as
+#' \code{$tipredDefault}.
 #' 
 #' @param n.TDpred Number of time dependent predictor variables in the dataset.  
 #' 
@@ -443,7 +445,7 @@
 #' # affecting its auto effect only.
 #' model <- ctModel(LAMBDA = matrix(c(1, 'lambda2', 'lambda3'), 3, 1),
 #'   manifestNames = c('Y1', 'Y2', 'Y3'), latentNames = 'eta',
-#'   TDpredNames = 'treatment', TIpredNames = 'age', tipredDefault = FALSE,
+#'   TDpredNames = 'treatment', TIpredNames = 'age',
 #'   DRIFT = 'drift_eta, tipreds=c(age)')
 #'
 #' # A random effect: the auto effect varies between subjects.
@@ -469,8 +471,12 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   THRESHOLDS=NA, ASYMPTOTES=NA, RESPONSE=NA, WIENER=NA,
   DRIFT="auto", CINT=0, DIFFUSION="auto",
   n.TDpred='auto', TDpredNames='auto', TDPREDEFFECT="auto", TDPREDMEANS="auto", TDPREDVAR="auto",
-  n.TIpred='auto', TIpredNames='auto', tipredDefault=TRUE,
+  n.TIpred='auto', TIpredNames='auto', tipredDefault=FALSE,
   PARS=NULL, driftScaled=character(), TDrandom=NULL){
+
+  # Whether the caller chose tipredDefault, for the note that its default
+  # changed in 4.0 (`.ctTipredDefaultNote()`).
+  tipredDefaultGiven <- !missing(tipredDefault)
   
   # keep track of whether Tpoints was explicitly provided by user
   TpointsProvided <- !is.null(Tpoints) && !is.na(Tpoints[1])
@@ -842,8 +848,14 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   
   
   if(type %in% c('ct','dt','stanct','standt')) {
-    completemodel<-ctModelConvertOMX(completemodel,type=type,tipredDefault= tipredDefault)
+    # isTRUE() rather than the bare symbol: passed on unevaluated, a missing
+    # tipredDefault here would read as missing in ctModelConvertOMX() too,
+    # which would note the change past `silent`.
+    completemodel<-ctModelConvertOMX(completemodel,type=type,
+      tipredDefault=isTRUE(tipredDefault))
     .ctCheckThresholdPars(completemodel)
+    if(!tipredDefaultGiven && !silent && completemodel$n.TIpred > 0)
+      .ctTipredDefaultNote()
   }
   if(length(driftScaled)) {
     if(type %in% 'omx') stop("driftScaled needs type = 'ct'.", call. = FALSE)

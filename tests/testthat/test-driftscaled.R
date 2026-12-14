@@ -32,7 +32,7 @@
 test_that("driftScaled moves each free parameter into PARS and writes its cell as an expression", {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 2, n.manifest = 2,
     manifestNames = c("y1", "y2"), latentNames = c("a", "b"), LAMBDA = diag(2),
-    CINT = matrix(c("cint_a", "cint_b"), 2), PARS = matrix(c("p1", "p2"), 1, 2),
+    CINT = matrix(c("cint_a||||z", "cint_b"), 2), PARS = matrix(c("p1", "p2"), 1, 2),
     TIpredNames = "z", driftScaled = c("DIFFUSION", "CINT"))))
   p <- m$pars
   cell <- function(mat, r, c) p[p$matrix == mat & p$row == r & p$col == c, , drop = FALSE]

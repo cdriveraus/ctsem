@@ -110,7 +110,7 @@ test_that("smooths are refused where they cannot be estimated", {
   dat <- data.frame(id = rep(1:3, each = 3), time = rep(0:2, 3), Y1 = rnorm(9),
     age = rep(c(20, 30, 40), each = 3))
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
+    LAMBDA = diag(1), CINT = matrix("cint||||age"), MANIFESTMEANS = matrix(0),
     TIpredNames = ~ s(age, k = 4)))
   expect_error(suppressMessages(ctFit(dat, m, backend = "stan", fit = FALSE)),
     "backend='julia'")
@@ -131,7 +131,7 @@ test_that("smooths are refused where they cannot be estimated", {
   long$Y1 <- rnorm(24)
   long$age[3] <- NA
   nested <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
+    LAMBDA = diag(1), CINT = matrix("cint||||age"), MANIFESTMEANS = matrix(0),
     id = c("id", "study"), TIpredNames = ~ s(age, k = 4)))
   out <- suppressWarnings(expect_message(ctsem:::.ctTIsmoothData(nested, long,
     includeOutcome = FALSE), "5 persons"))
@@ -166,7 +166,7 @@ test_that("a smooth covariate is imputed from the person's other data", {
   long$Y1 <- rnorm(3 * n)
   long$TD1 <- rep(td, each = 3)
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
+    LAMBDA = diag(1), CINT = matrix("cint||||age"), MANIFESTMEANS = matrix(0),
     TDpredNames = "TD1", TIpredNames = ~ s(age, k = 5)))
   out <- suppressMessages(ctsem:::.ctTIsmoothData(m, long,
     includeOutcome = FALSE))

@@ -36,9 +36,10 @@ test_that("a fixed effects model says so rather than staying silent", {
 })
 
 test_that("predictors and non-Gaussian indicators are named", {
-  m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 2,
-    manifestNames = c("Y1", "Y2"), latentNames = "eta1",
-    LAMBDA = matrix(1, 2, 1), n.TIpred = 1, TIpredNames = "age", Tpoints = 5))
+  m <- without_tipred_warning(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 2, manifestNames = c("Y1", "Y2"),
+    latentNames = "eta1", LAMBDA = matrix(1, 2, 1), n.TIpred = 1,
+    TIpredNames = "age", Tpoints = 5)))
   m$manifesttype <- c(1L, 0L)
   text <- paste(capture.output(print(m)), collapse = "\n")
   expect_match(text, "time independent predictor: age")

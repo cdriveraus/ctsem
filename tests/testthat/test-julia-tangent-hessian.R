@@ -24,7 +24,7 @@
 .th_model <- function() {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 2, n.manifest = 3,
     manifestNames = c("y1", "y2", "y3"), latentNames = c("eta1", "eta2"),
-    TIpredNames = "ti1", TDpredNames = "td1",
+    TIpredNames = "ti1", tipredDefault = TRUE, TDpredNames = "td1",
     LAMBDA = matrix(c(1, "lam21", 0, 0, 0, 1), 3, 2), silent = TRUE))
   m$pars$indvarying[m$pars$matrix == "TDPREDEFFECT" & m$pars$row == 1] <- TRUE
   m

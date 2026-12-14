@@ -457,14 +457,16 @@ ctModelMatrices <- function(x){
 #' \code{type='omx'}.
 #' @param type Either \code{'ct'} for continuous time, or \code{'dt'} for
 #' discrete time.
-#' @param tipredDefault Logical. TRUE sets any parameters with unspecified time independent 
-#' predictor effects to have effects estimated, FALSE fixes the effect to zero unless individually specified.
+#' @param tipredDefault Logical. FALSE (the default) gives time independent
+#' predictors effects only on the parameters whose cells name them in their
+#' \code{tipreds} field. TRUE also estimates effects of every predictor on each
+#' free parameter whose cell leaves the field out, the default before ctsem 4.0.
 #'
 #' @return List object of class ctStanModel in the modern ctsem model format,
 #' with a \code{pars} data frame used by \code{\link{ctFit}}. Random effects are
 #' specified for any intercept type parameters (T0MEANS, MANIFESTMEANS, and or
-#' CINT), and time independent predictor effects are specified for all
-#' parameters. Adjust these after initial specification by directly editing the
+#' CINT), and time independent predictor effects for the parameters whose cells
+#' name them (every free parameter under \code{tipredDefault = TRUE}). Adjust these after initial specification by directly editing the
 #' \code{pars} subobject, so \code{model$pars}, or by editing the pars-backed
 #' matrix view, so \code{model$matrices}.
 #' @details
@@ -499,8 +501,10 @@ ctModelMatrices <- function(x){
 #' modernmodel=ctModelConvertOMX(model)
 #' 
 #' 
-ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=TRUE){
+ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=FALSE){
   if(FALSE) rstanconfig() #placeholder to use rstantools
+  if(missing(tipredDefault) && isTRUE(ctmodelobj$n.TIpred > 0))
+    .ctTipredDefaultNote()
   if(type=='stanct' | type=='standt'){
     warning('type should now be specified as simply ct or dt, without the stan prefix')
     type <- gsub('stan','',type)
@@ -812,7 +816,12 @@ ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=TRUE){
   # predictor effect (`.ctSpecDropNoParameterFlags()`).
   ctspec <- .ctSpecDropNoParameterFlags(ctspec, latentNames, TDpredNames)
 
-  if(n.TIpred > 0 && !any(.ctTipredEffectActive(ctspec[,paste0(TIpredNames,'_effect')]))) warning('TI predictors included but no effects specified!')
+  # Predictors with no effect anywhere, which no cell reads either: a cell may
+  # read one by name ('dr * age') or as tipreds[i].
+  if(n.TIpred > 0 && !any(.ctTipredEffectActive(ctspec[,paste0(TIpredNames,'_effect')])) &&
+      !any(TIpredNames %in% unlist(lapply(ctspec$param, .ctSpecBareNames))) &&
+      !any(grepl('tipreds[', ctspec$param, fixed = TRUE)))
+    .ctTipredNoEffectsWarning(TIpredNames, TIsmooths)
   
 
   # What each cell is -- a number, a name, a name with fields, or an expression
@@ -1078,4 +1087,33 @@ ctStanModel <- ctModelConvertOMX
     'only T0VAR is flagged, and it cannot vary'))
   choose('laplace', paste0('the julia route: the filter integrates effects ',
     'that shift a mean, a Laplace approximation the rest'))
+}
+
+# ctsem 4.0 changed tipredDefault's default from TRUE to FALSE, so a 3.x
+# script with TI predictors and no tipreds fields now fits no predictor
+# effects. Said once a session, when a model has TI predictors and the call
+# left tipredDefault to its default. Remove once 3.x scripts are rare.
+.ct_tipred_note <- new.env(parent = emptyenv())
+
+.ctTipredDefaultNote <- function() {
+  if (isTRUE(.ct_tipred_note$shown)) return(invisible(NULL))
+  .ct_tipred_note$shown <- TRUE
+  message("Time independent predictors affect only the parameters whose ",
+    "cells name them, such as 'cint||||age'. Before ctsem 4.0 they affected ",
+    "every free parameter; use tipredDefault = TRUE for that.")
+  invisible(NULL)
+}
+
+# A model with TI predictors and no effect of any of them. A smooth is named
+# by its covariate, as a cell names it. The class lets ctModelSyntax()'s check,
+# which rebuilds a model the user has already built, leave it out.
+.ctTipredNoEffectsWarning <- function(TIpredNames, TIsmooths = NULL) {
+  smoothcols <- unlist(lapply(TIsmooths, `[[`, 'columns'))
+  shown <- c(names(TIsmooths), setdiff(TIpredNames, smoothcols))
+  msg <- paste0("No parameter has an effect of the time independent ",
+    "predictors (", paste(shown, collapse = ', '), "). Name them in the ",
+    "tipreds field of the cells they affect, such as 'cint||||", shown[1],
+    "', or use tipredDefault = TRUE for effects on every free parameter.")
+  warning(structure(class = c('ctTipredNoEffects', 'warning', 'condition'),
+    list(message = msg, call = NULL)))
 }
