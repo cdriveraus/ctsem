@@ -910,6 +910,41 @@ test_that("a unit's solve also starts from its known modes", {
   expect_equal(fd, sum(as.numeric(r$gradient) * v), tolerance = 1e-5)
 })
 
+# Where Newton from the origin does not end, the search goes on from the
+# unit's known modes. One person's solve on the sign fixture with one
+# iteration allowed: from the origin it does not end; given the mode the full
+# search finds as a known mode, it starts there and ends at once.
+test_that("a solve the origin does not end goes on from a known mode", {
+  skip_without_julia()
+  spec <- suppressMessages(ctFit(.modes_sign_data(), .modes_sign_model(),
+    backend = "julia", intoverpop = "laplace", fit = FALSE))
+  objective <- ctsem:::.ctJuliaObjective(structure(spec,
+    class = c("ctJuliaModel", "ctFitModel")))
+  solve <- ctsem:::.ctJuliaEval("(o, x) -> begin
+      M = ContinuousTimeSEM
+      theta = M._laplace_extend(o, collect(Float64, x))
+      Ls = M._laplace_popchols(theta, o.spec)
+      full = M._laplace_solve_unit_mode!(o, 1, theta, Ls; retain=false)
+      mode = copy(full.u)
+      cap, held = o.inner_maxiter, o.known[1]
+      o.inner_maxiter = 1
+      try
+        alone = M._laplace_solve_unit_mode!(o, 1, theta, Ls; retain=false)
+        o.known[1] = [mode]
+        given = M._laplace_solve_unit_mode!(o, 1, theta, Ls; retain=false)
+        [Float64(full.converged), Float64(alone.converged), Float64(given.converged),
+          maximum(abs, given.u .- mode), given.value - full.value]
+      finally
+        o.inner_maxiter = cap
+        o.known[1] = held
+      end
+    end")
+  r <- as.numeric(solve(objective, c(0.05, 0.5)))
+  expect_equal(r[1:3], c(1, 0, 1))
+  expect_lt(r[4], 1e-6)
+  expect_lt(abs(r[5]), 1e-8)
+})
+
 # What a jump adds to the known modes (`.ctJuliaKnownModes()`): the columns of
 # the units it named, padded with NaN to the longer matrix, none already held.
 test_that("a jump's modes join the known ones once each", {

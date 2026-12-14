@@ -6560,9 +6560,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # 0.54, where the levels' optima were 1.9 and 0.04 se apart
 # (review/SUBSTEP-levels-read-2026-12-07.md). That distance is the read only
 # where a gradient cannot be evaluated.
-.ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_) {
+.ctJuliaSubstepMove <- function(coarse, fine, from, at, hessian, cores = NA_integer_,
+  modes = NULL) {
   split <- .ctBackendInformationSplit(hessian)
   if (is.null(split) || !any(split$trusted)) return(NA_real_)
+  .ctJuliaHoldModes(coarse, modes)
+  .ctJuliaHoldModes(fine, modes)
   gradient <- function(spec) {
     g <- tryCatch(as.numeric(unlist(.ctJuliaEvaluate(structure(spec,
       class = c("ctJuliaModel", "ctFitModel")), at, gradient = TRUE,
@@ -6589,8 +6592,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # products). It only sets the scale the moves are read on. The exact Hessian
 # of a 7-parameter fit took 0.7 s at its first call; the Krylov model's first
 # call compiled for 23 s.
-.ctJuliaSubstepCurvature <- function(spec, values, cores = NA_integer_) {
+.ctJuliaSubstepCurvature <- function(spec, values, cores = NA_integer_, modes = NULL) {
   npar <- length(values)
+  .ctJuliaHoldModes(spec, modes)
   model <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
   objective <- .ctJuliaObjective(model)
   cost <- try(.ctBackendJuliaValue(.ctJuliaCall(
@@ -8474,13 +8478,25 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         batch = FALSE)), list(newton = FALSE, overshoot = "off", certify = FALSE,
           innergaptol = .ctSubstepRoughGap))
     rough <- NULL
-    runstage <- function(spec, from, first = FALSE) {
+    # A stage starts where the last ended, each unit's modes included: `modes`,
+    # those the stage that ended at `from` ended with (`lastmodes`), are
+    # further starts for this stage's opening search, as a checkpoint's are for
+    # a resume. A search from the origin alone does not find them all again.
+    # On a choice and response time model with contaminant trials, at three
+    # fits' estimates, it put one or two of 20 persons on a maximum 245 to
+    # 1209 below the one the fit held, at either node count; with the fit's
+    # modes as starts it reached the fit's value in five cases of six (CT-SEM
+    # scripts/ddm-eval-cost-2026-12/stage_modes_probe.R). A stage so started
+    # was optimised around those persons' lower maxima.
+    lastmodes <- NULL
+    runstage <- function(spec, from, first = FALSE, modes = NULL) {
       stage <- keepknown(.ctJuliaOptimise(spec, from, optimcontrol = roughcontrol(first),
         gradient = gradient, cores = cores, verbose = verbose,
         callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
-        coldstart = coldstart, resume = if (first) resume,
+        coldstart = coldstart, resume = if (first) resume else modes,
         inverse = if (first) handed, progress_label = "choosing substeps"))
       rough <<- if (is.null(rough)) stage else .ctJuliaAddRunCounts(stage, rough)
+      lastmodes <<- .ctJuliaResultModes(stage)
       forgetcheckpoint()
       as.numeric(stage$minimizer)[seq_len(npar)]
     }
@@ -8511,6 +8527,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     }
     leveltarget <- .ctJuliaOr(model_spec$substeps$target, model_spec$measurement$target)
     point <- runstage(model_spec, start, first = TRUE)
+    pointmodes <- lastmodes
     # Dynamics the filter integrates exactly need no level: the indicator,
     # identically zero there, refines nothing even at the finest tolerance.
     linear <- !nodelevels && isTRUE(.ctJuliaAutoSubsteps(.ctSubstepLevel(model_spec,
@@ -8522,19 +8539,24 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (!is.null(placed)) {
       model_spec <- placed$spec
       substeps <- placed$summary
-      point <- runstage(model_spec, point)
+      point <- runstage(model_spec, point, modes = pointmodes)
+      pointmodes <- lastmodes
     }
     while (!linear && level < .ctSubstepLevels(model_spec)) {
       finer <- remeshat(model_spec, point, level + 1L)
       if (is.null(finer)) break
       # A level whose objective cannot be evaluated from here verifies
       # nothing: the fit stays on the level it has.
-      moved <- tryCatch(runstage(finer$spec, point), error = function(e) NULL)
+      moved <- tryCatch(runstage(finer$spec, point, modes = pointmodes),
+        error = function(e) NULL)
       if (is.null(moved)) break
-      curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores)
-      # The coarser level's error, from the move to the next.
+      movedmodes <- lastmodes
+      # The coarser level's error, from the move to the next: both levels'
+      # gradients and the curvature on the modes the finer stage ended with,
+      # so the move is the levels' and not a unit's change of maximum.
+      curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores, modes = movedmodes)
       shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
-        curvature, cores)
+        curvature, cores, modes = movedmodes)
       substeps$shift <- shift
       if (is.finite(shift) && shift <= leveltarget) {
         nextspec <- finer$spec
@@ -8545,6 +8567,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       substeps$shift <- shift / 2
       level <- level + 1L
       point <- moved
+      pointmodes <- movedmodes
     }
     substeps$level <- level
     substeps$target <- leveltarget
@@ -8555,6 +8578,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       model_spec <- anchored$spec
       point <- anchored$values[seq_len(npar)]
       reanchored <- TRUE
+      pointmodes <- NULL
       .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     }
     result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec, point,
@@ -8562,7 +8586,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
       cores = cores, verbose = verbose, callback = optimcontrol$callback,
       checkpoint = checkpoint, walked = if (walkfirst) "dear" else FALSE,
-      pairs = TRUE, resumed = TRUE, coldstart = coldstart), rough))
+      pairs = TRUE, resumed = TRUE, coldstart = coldstart, resume = pointmodes), rough))
   } else {
     result <- keepknown(.ctJuliaOptimise(model_spec, start,
       optimcontrol = optimcontrol, gradient = gradient, cores = cores,
@@ -8645,9 +8669,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # are other coordinates than the next level's.
   if (!is.null(nextspec) && !reanchored) {
     at <- as.numeric(result$minimizer)[seq_len(npar)]
-    value <- function(spec) tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
-      class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
-      cores = cores)$value)[1L], error = function(e) NA_real_)
+    # Both levels on the modes the fit ended with, as every reader of a fit
+    # holds them (R/ctJuliaFitModes.R): searched afresh, a unit that lands on
+    # another maximum at one level reads as that level's error.
+    endmodes <- .ctJuliaResultModes(result)
+    value <- function(spec) {
+      .ctJuliaHoldModes(spec, endmodes)
+      tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
+        class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
+        cores = cores)$value)[1L], error = function(e) NA_real_)
+    }
     substeps$llshift <- 2 * abs(value(nextspec) - value(model_spec))
   }
   # The widest group of states on the lattice, which the message names.
