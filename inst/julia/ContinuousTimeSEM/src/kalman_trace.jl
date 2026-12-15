@@ -1146,6 +1146,8 @@ function _ctsem_subject_matrices(objective::CTSEMObjective, trace::CTSEMKalmanTr
     nsubjects = length(trace.subject_params)
     out = zeros(Float64, layout.size, nsubjects)
     pars = CTSEMPars(zeros(Float64, length(sp.mutables)), sp.parameter_axis)
+    startws = (sp.stationary || _stationary_elements_on(sp.stationary_elements)) ?
+        _init_continuous_ekf_workspace(Float64, sp) : nothing
     for i in 1:nsubjects
         copyto!(getdata(pars), trace.subject_params[i])
         @inbounds for k in 1:trace.nlatent
@@ -1153,7 +1155,7 @@ function _ctsem_subject_matrices(objective::CTSEMObjective, trace::CTSEMKalmanTr
         end
         start = isempty(trace.subject_start[i]) ? nothing :
             CTSEMPars(trace.subject_start[i], sp.parameter_axis)
-        _ctsem_pack_matrices!(view(out, :, i), pars, sp, layout, nothing, start)
+        _ctsem_pack_matrices!(view(out, :, i), pars, sp, layout, startws, start)
     end
     return out
 end

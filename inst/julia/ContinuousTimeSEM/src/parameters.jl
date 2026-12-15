@@ -280,6 +280,17 @@ is the whole of both, and the two are not combined.
     latents whose start is as written, the first run is already at the start
     mean and this is off. R refuses it beside `given_mean`, whose
     conditioning reads the covariance the noise builds.
+  * `horizon` -- for `stationary = TRUE` as for the elements: the longest
+    time `H` the start's moments are integrated over,
+    `int_0^h e^{A s} Q e^{A' s} ds` and `int_0^h e^{A s} ds c`
+    (`_ctsem_stationary_noise!`, `_ctsem_stationary_solve!`). R sets it to
+    ten times the longest subject span in the fit's data
+    (`.ctStationaryHorizon()`). The start takes the stationary moments,
+    `h = Inf`, while the drift's time scale is under a tenth of `H`, and
+    `h` falls smoothly to `H` as the time scale reaches `H`
+    (`_ctsem_horizon_of_timescale`), so the moments exist for every drift.
+    `Inf`, the default, is the stationary moments always, which a singular or
+    unstable drift does not have.
 
 Empty, and off, unless R sent the marks (`ekf_from_columns`).
 """
@@ -291,9 +302,10 @@ mutable struct CTSEMStationaryElements
     given_mean::Vector{Int}
     given_cov::Vector{Int}
     reevaluate::Bool
+    horizon::Float64
 end
 CTSEMStationaryElements() = CTSEMStationaryElements(Bool[], Int[], Vector{Int}[], Int[],
-    Int[], Int[], false)
+    Int[], Int[], false, Inf)
 _stationary_elements_on(s::CTSEMStationaryElements) = !isempty(s.inclosure)
 # None, for callers that have no model's to pass. Never filled.
 const _CTSEM_NO_STATIONARY_ELEMENTS = CTSEMStationaryElements()

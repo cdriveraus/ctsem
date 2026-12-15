@@ -282,6 +282,13 @@ weights must be constant within each group of the outermost level.}
 from their stationary distribution, with the long run mean
 \code{-DRIFT^-1 CINT} and the asymptotic covariance, and T0MEANS and T0VAR
 are not estimated. This suits processes observed long after they began.
+This distribution, and those of the \code{'stationary'} cells below, is
+the stationary distribution where the slowest process settles within the
+longest time span of a subject in the data. For slower processes, and for
+a DRIFT with no stationary distribution, it is the distribution of the
+process begun at zero some time before the first observation, a time that
+falls smoothly to ten such spans as the slowest time constant grows to ten
+spans.
 Requires \code{backend='julia'}, a continuous time model, DRIFT and CINT
 matrices that do not depend on the latent states, and DRIFT, CINT and
 DIFFUSION matrices that do not depend on time dependent predictors. A

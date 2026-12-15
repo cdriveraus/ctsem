@@ -5170,6 +5170,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     # T0MEANS mark, its T0VAR block and whether its moments are needed
     # (`.ctStationaryElements`). NULL when the model names none.
     t0stationary = model$t0stationary,
+    # The longest time a stationary start's moments are integrated over: the
+    # fit's, kept on its model, or from these data (`.ctStationaryHorizon()`).
+    # NULL without a stationary start, and on a specification saved before
+    # the horizon, whose start is the stationary moments always.
+    t0horizon = if (isTRUE(as.logical(model$stationary)) || !is.null(model$t0stationary)) {
+      if (!is.null(model$t0horizon)) model$t0horizon else .ctStationaryHorizon(dat, model)
+    },
     # Which covariance construction to use, as the integer code both backends
     # share -- 0 for the unconstrained correlation square root, 2 for
     # covmattransform='z'. Carried on the spec so a fit rebuilt from a saved
@@ -5419,6 +5426,8 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # did.
   if (isTRUE(spec$stationary)) arguments$stationary <- TRUE
   if (isTRUE(spec$stationary_reevaluate)) arguments$stationary_reevaluate <- TRUE
+  if (length(spec$t0horizon) && is.finite(spec$t0horizon))
+    arguments$stationary_horizon <- as.numeric(spec$t0horizon)
   if (!is.null(spec$t0stationary)) {
     arguments$stationary_mean <- V(as.integer(spec$t0stationary$means))
     arguments$stationary_block <- V(as.integer(spec$t0stationary$block))
