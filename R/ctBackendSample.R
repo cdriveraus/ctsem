@@ -1093,8 +1093,9 @@
     particles = max(2L, as.integer(.ctJuliaOr(control$particles, 200L))[1L]),
     # Tempered SMC's particles move on a coreset of the units: the
     # full density, evaluated once a particle a stage for the weights anyway,
-    # corrects the moves exactly (sample_smc.jl). NUTS with a fixed metric
-    # runs its trajectories on one after warm-up and tests each draw's end
+    # corrects the moves exactly (sample_smc.jl). NUTS with a fixed metric,
+    # on the state-explicit target, runs its trajectories on one after warm-up
+    # where its objective is a sum over units, and tests each draw's end
     # against the full density (sample_surrogate.jl). Either way this costs
     # accuracy nothing and `FALSE` is the oracle, as for the importance
     # sampler's coreset (`.ctCoresetLpg()`). Inert with fewer than two units.
