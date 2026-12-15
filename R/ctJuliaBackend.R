@@ -8343,7 +8343,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           # fits of a choice and response time model with contaminant trials
           # stopped at that search, a person's inner mode not found from the
           # origin where the warm-up had held it (CT-SEM
-          # review/SUBSTEP-refinement-loop-three-forms-2026-12-14.md).
+          # review/FILTER-mesh-loop-three-forms-2026-12-14.md).
           if (is.null(resume)) resume <- .ctJuliaResultModes(warmed)
         } else warmskip <- "the warm-up returned no usable point"
       }
@@ -8454,8 +8454,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # The level after the one kept, where the levels stopped on a comparison.
   nextspec <- NULL
   if (targeted) {
-    # L-BFGS stages with no finish on meshes a level apart (`.ctSubstepLevel()`:
-    # twice the substeps an interval, a quarter of the indicator's tolerance),
+    # The filter mesh loop: L-BFGS stages with no finish on meshes a level
+    # apart (`.ctSubstepLevel()`: twice the substeps an interval, a quarter of
+    # the indicator's tolerance, and two more nodes in each measurement rule),
     # each from where the last ended, until the move from one level's
     # optimum to the next's says the coarser level is within the target. The
     # fit then finishes on that level, from its own optimum, and forms its
