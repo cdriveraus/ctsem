@@ -960,7 +960,8 @@ through the map's kept draws (`ctsem_sample_map`'s `handover`): `nchains` of
 them, spread over the cloud, run under the last stage's map, learning on as
 the map sampler's kept draws do (`unit_scale`, `unit_functions`,
 `keep_learning`), after `nsettle` warm-up iterations, to `ndraws` a chain and
-then the targets under `rhat_target` and `max_draws` a chain; the record is
+then the targets under `rhat_target` (1.01 when not given; Inf on a
+marginal target) and `max_draws` a chain; the record is
 the map sampler's with the stages' beside it. The joint record adds
 `gradients`, every density evaluation and pass over the subjects outside one,
 in gradients, the tempering's and the kept draws'.
@@ -970,7 +971,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     nparticles::Integer=200, nmoves::Integer=3, maxdepth::Integer=7,
     target_accept::Real=0.8, maxdelta::Real=1000.0, seed::Integer=20260828,
     ndraws::Integer=20, min_ess::Real=0.0, mean_ess::Real=0.0, max_draws::Integer=0,
-    rhat_target::Real=Inf, ess_frac::Real=0.5, maxstages::Integer=500,
+    rhat_target::Union{Nothing,Real}=nothing, ess_frac::Real=0.5, maxstages::Integer=500,
     pilot::Integer=30, gradient_method=:adjoint, coreset::Bool=true,
     transform::Bool=true, parallel::Bool=true, verbose::Bool=false,
     progress_overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing,
@@ -997,7 +998,8 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     return _smc_run(target, t0, forward0, explosive0; widen=Float64(widen), nparticles=np,
         nmoves=Int(nmoves), maxdepth=Int(maxdepth), target_accept=Float64(target_accept),
         maxdelta=Float64(maxdelta), seed=seed, ndraws=Int(ndraws), min_ess=min_ess,
-        mean_ess=mean_ess, max_draws=Int(max_draws), rhat_target=rhat_target,
+        mean_ess=mean_ess, max_draws=Int(max_draws),
+        rhat_target=rhat_target === nothing ? (joint ? 1.01 : Inf) : rhat_target,
         ess_frac=ess_frac, maxstages=Int(maxstages), pilot=Int(pilot), coreset=coreset,
         transform=transform, parallel=parallel, verbose=verbose,
         progress_overwrite=progress_overwrite, progress_callback=progress_callback,

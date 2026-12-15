@@ -96,8 +96,10 @@ end
     H = ContinuousTimeSEM.ctsem_hessian(laplace, x0)
     common = (hessian=H, widen=1.5, nparticles=100, nmoves=2, maxdepth=6, seed=3,
         ndraws=10, max_draws=60, parallel=false)
-    joint = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; joint=true, save_effects=true,
-        min_ess=150.0, common...)
+    # The joint run's particles hand over to four chains through the map,
+    # whose draws a chain are `ndraws` and `max_draws`.
+    joint = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; common..., joint=true,
+        save_effects=true, min_ess=150.0, ndraws=100, max_draws=3000)
     ref = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; coreset=false, min_ess=300.0,
         common...)
     @test joint.sampler == "smc"
@@ -108,8 +110,12 @@ end
     @test size(joint.draws, 1) == npar + 24
     @test joint.joint.coordinates == 24
     @test joint.joint.refit_rows > 0
-    @test joint.joint.gradients == joint.joint.density + joint.joint.build +
-        joint.joint.refit_rows + joint.joint.report_passes
+    @test joint.joint.tempering == joint.joint.density + joint.joint.build +
+        joint.joint.refit_rows
+    @test joint.joint.gradients == joint.joint.tempering + joint.joint.kept
+    @test joint.nchains == 4
+    # NUTS's R-hat target on theta, 1.01, without being given one.
+    @test maximum(joint.rhat[1:npar]) < 1.01
     # Theta against the exact marginal, in Monte Carlo errors of the
     # difference, and its spread.
     Xj = joint.draws[1:npar, :]
@@ -137,8 +143,8 @@ end
     # marginal has not.
     ref = ContinuousTimeSEM.ctsem_sample_marginal(laplace, x0; hessian=H, nchains=4,
         nwarmup=300, ndraws=1500, seed=12, coreset=false)
-    joint = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; joint=true, min_ess=300.0,
-        common...)
+    joint = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; common..., joint=true,
+        min_ess=300.0, ndraws=100, max_draws=1500)
     q = quantile(ref.draws[6, :], [0.01, 0.05])
     below = [mean(joint.draws[6, :] .<= v) for v in q]
     @test below[1] < 0.035
