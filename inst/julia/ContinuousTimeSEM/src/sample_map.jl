@@ -1539,6 +1539,61 @@ function _jmap_umul(F::CTSEMCholesky, b::AbstractVector)
     return y
 end
 
+# `U' b` for a factor's upper triangle: the unit's precision times its
+# coordinates, `Q (u - m) = R' z`, which the start density's gradient reads
+# (`_jmap_start_logdensity!`).
+function _jmap_utmul(F::CTSEMCholesky, b::AbstractVector)
+    U = F.U
+    d = F.d
+    y = Vector{promote_type(eltype(U), eltype(b))}(undef, d)
+    @inbounds for i in 1:d
+        t = zero(eltype(y))
+        for k in 1:i
+            t += U[k, i] * b[k]
+        end
+        y[i] = t
+    end
+    return y
+end
+
+"""`R' b` for either root (`_JMapUnitFactor`): for a unit of nested blocks
+`K b`, the transpose of `_laplace_block_rmul`'s `K' b`."""
+_jmap_utmul(F::_JMapUnitFactor, b::AbstractVector) = _jmap_blocked(F) ?
+    _jmap_block_kmul(F.factors, F.coupling, F.blocks, b) : _jmap_utmul(F.dense, b)
+
+"""
+`K b` for `M = K K'` (`_laplace_block_draw`), the transpose of
+`_laplace_block_rmul`'s `K' x = blockdiag(U_b) Lbar' x`: each block's lower
+factor `U_c'` applied to its own part, which is that block's entry and, through
+its pivot's inverse and its couplings, its ancestors'.
+"""
+function _jmap_block_kmul(factors, coupling, blocks::Vector{CTSEMLaplaceBlock},
+    b::AbstractVector)
+    nb = length(blocks)
+    T = promote_type(eltype(factors[1].U), eltype(b))
+    out = [zeros(T, blocks[c].size) for c in 1:nb]
+    for c in 1:nb
+        o, k = blocks[c].offset, blocks[c].size
+        R = factors[c].U
+        w = zeros(T, k)
+        @inbounds for i in 1:k
+            s = zero(T)
+            for j in 1:i
+                s += R[j, i] * b[o + j]
+            end
+            w[i] = s
+        end
+        out[c] .+= w
+        ancestors = blocks[c].ancestors
+        isempty(ancestors) && continue
+        v = factors[c] \ w
+        for (s, a) in enumerate(ancestors)
+            out[a] .+= transpose(coupling[c][s]) * v
+        end
+    end
+    return _laplace_block_gather(out, blocks, T)
+end
+
 """
     _JMapPlaced
 
@@ -1917,8 +1972,12 @@ CTSEMJointMapDensity(m::CTSEMJointMap, count::Threads.Atomic{Int}) =
 # subject passes. On the race's fixtures nine in ten of the divergent steps
 # were past it themselves, deep past, where trajectories that started near a
 # correlation the posterior reaches, or anywhere, had crossed it.
-function _divergence_at_bound(d::CTSEMJointMapDensity, xt::AbstractVector)
-    m = d.map
+_divergence_at_bound(d::CTSEMJointMapDensity, xt::AbstractVector) = _jmap_past_bound(d.map, xt)
+
+"""Whether latent `xt` maps theta under `m` past the correlation bound
+(`_divergence_at_bound`): the map sampler's density and tempered SMC's moves
+on the joint target (`_SMCThroughMap`) ask it."""
+function _jmap_past_bound(m::CTSEMJointMap, xt::AbstractVector)
     laplace = m.sampler.laplace
     isempty(laplace.objective.corbound) && return false
     return try
@@ -2240,11 +2299,23 @@ end
 
 """Latent coordinates of `(theta, effects x)` under `m`: the forward pass
 (`_jmap_forward`) undone, its parts in reverse order."""
-function _jmap_inverse(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVector)
+_jmap_inverse(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVector) =
+    _jmap_inverse_parts(m, theta, x).xt
+
+"""
+    _jmap_inverse_parts(m, theta, x)
+
+`_jmap_inverse`'s latent coordinates `xt`, and each unit's part of the map's
+log Jacobian there (`lunits`, the forward pass's in pieces: `-log det R_U`, or
+a placed unit's scale), which a tempered sampler reads at each particle
+(sample_smc.jl) without the forward pass's second build of every unit.
+"""
+function _jmap_inverse_parts(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVector)
     mt, _ = _jmap_at(m, theta)
     sampler = m.sampler
     laplace = sampler.laplace
     xt = zeros(sampler.ndim)
+    lunits = zeros(sampler.nunits)
     xt[1:m.npar] .= _jmap_theta_inverse(m, theta)
     th = _laplace_extend(laplace, collect(Float64, theta))
     Ls = _laplace_popchols(th, laplace.spec)
@@ -2259,12 +2330,115 @@ function _jmap_inverse(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVecto
             p === nothing && throw(DomainError(theta,
                 "a unit's mode given theta was not found"))
             xt[r] .= _jmap_placed_latent(p, x[r])
+            lunits[U] = p.logdetscale
         else
             F, mean = _jmap_unit(mt, Ls, mu, shift, th, U)
             xt[r] .= _jmap_umul(F, x[r] .- mean)
+            lunits[U] = -_jmap_halflogdet(F)
         end
     end
-    return _jmap_unscaled!(xt, m, theta)
+    return (xt=_jmap_unscaled!(xt, m, theta), lunits=lunits)
+end
+
+"""`Ct^-T v` for theta's whitening (`_jmap_whitening`): `Ct[order, :]` is lower
+triangular, so a back substitution in coordinate order, put back in parameter
+order."""
+function _jmap_whitening_tsolve(m::_JMapThetaLike, v::AbstractVector)
+    L = m.Ct
+    o = m.order
+    n = m.npar
+    y = zeros(n)
+    @inbounds for i in n:-1:1
+        acc = Float64(v[i])
+        for k in (i + 1):n
+            acc -= L[o[k], i] * y[k]
+        end
+        y[i] = acc / L[o[i], i]
+    end
+    out = zeros(n)
+    @inbounds for i in 1:n
+        out[o[i]] = y[i]
+    end
+    return out
+end
+
+"""Whether `m` is a map whose pushforward of a standard normal has the closed
+form `_jmap_start_logdensity` takes: fixed summaries, no triangular map, scale
+or placement, as `_jmap_build` makes it."""
+_jmap_plain(m::CTSEMJointMap) = m.tri === nothing && m.scale === nothing &&
+    m.fns === nothing && !m.placed
+
+"""
+    _jmap_start_logdensity(m, x)
+
+The log density at the joint point `x` of the pushforward of a standard normal
+through `m` (`_jmap_plain`): theta's normal `N(theta0, Ct Ct')` times each
+unit's Gaussian conditional given theta, `N(m_U(theta), Q_U(theta)^-1)`, the
+map's own (this file's header). It is `log N(xt; 0, I)` less the map's log
+Jacobian at the latent point `xt` that `x` maps from. Tempered SMC starts the
+joint target from it (sample_smc.jl); `-Inf` where `x` cannot be inverted.
+"""
+function _jmap_start_logdensity(m::CTSEMJointMap, x::AbstractVector)
+    parts = try
+        _jmap_inverse_parts(m, x[1:m.npar], x)
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        return -Inf
+    end
+    D = length(x)
+    v = -sum(abs2, parts.xt) / 2 - D / 2 * log(2pi) -
+        (_jmap_whitening_logdet(m) + sum(parts.lunits))
+    return isfinite(v) ? v : -Inf
+end
+
+"""
+    _jmap_start_logdensity!(g, m, x)
+
+`_jmap_start_logdensity` and its gradient in `x`, into `g`. Given theta a
+unit's conditional is Gaussian, so its gradient in the unit's effects is
+`-Q_U (u_U - m_U) = -R_U' z_U`. In theta at fixed effects it is the gradient
+at fixed latent `z` less what the effects' movement with theta at fixed `z`
+carries: the map's reverse pass (`_jmap_reverse!`) handed `-R' z` as the
+effects' cotangent returns `Ct'` times that movement plus the gradient of
+`-sum_U log det R_U`, so theta's gradient is `-Ct^-T (w + g_w)`, `w` theta's
+latent coordinates and `g_w` that pass's result there.
+"""
+function _jmap_start_logdensity!(g::AbstractVector{Float64}, m::CTSEMJointMap,
+    x::AbstractVector)
+    npar = m.npar
+    sampler = m.sampler
+    D = length(x)
+    theta = x[1:npar]
+    f = try
+        _jmap_forward(m, _jmap_inverse(m, theta, x))
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        nothing
+    end
+    if f === nothing
+        fill!(g, 0.0)
+        return -Inf
+    end
+    xt = f.zt
+    v = -sum(abs2, xt) / 2 - D / 2 * log(2pi) -
+        (_jmap_whitening_logdet(m) + f.ltheta + f.lunits + f.lscale)
+    gj = zeros(D)
+    for U in 1:sampler.nunits
+        r = _sample_urange(sampler, U)
+        isempty(r) && continue
+        gj[r] .= .-_jmap_utmul(f.Fs[U], view(xt, r))
+    end
+    gl = zeros(D)
+    if !(isfinite(v) && _jmap_reverse!(gl, m, xt, f, gj))
+        fill!(g, 0.0)
+        return -Inf
+    end
+    g[1:npar] .= .-_jmap_whitening_tsolve(m, view(xt, 1:npar) .+ view(gl, 1:npar))
+    for U in 1:sampler.nunits
+        r = _sample_urange(sampler, U)
+        isempty(r) || (g[r] .= view(gj, r))
+    end
+    return v
 end
 
 """`(theta, x)`: the parameters and the joint sampler's vector at latent `xt`."""
@@ -2653,14 +2827,29 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
     S = shrunk.cov
     order = _jmap_order(thetas, ones(nr))
     Ct = _jmap_whitening(S, order)
+    msum, refit, rows = _jmap_refit_summaries(m, theta0, nr,
+        t -> _jmap_point(m, view(W, :, t))[2]; progress=progress)
+    return _jmap_with(msum; theta0=theta0, Ct=Ct, order=order), refit, shrunk.lambda, rows
+end
+
+"""
+    _jmap_refit_summaries(m, theta0, nr, point; progress)
+
+Each member's fixed summary refitted from the scores at `nr` joint points
+(`point(t)`, the joint sampler's vector of row `t`), its coupled positions'
+centre at `theta0`: `_jmap_refit`'s summaries, and tempered SMC's at each stage
+(sample_smc.jl), whose rows are a stage's particles. Returns the map with the
+new summaries (theta's part as it was), the members refitted and the rows read.
+"""
+function _jmap_refit_summaries(m::CTSEMJointMap, theta0::AbstractVector, nr::Int, point;
+    progress=nothing)
     nP = length(m.P)
     flat = _jmap_flat(m)
     stats = _jmap_stats(m)
     rows = 0
     if nP > 0 && !isempty(flat)
         for t in 1:nr
-            _, x = _jmap_point(m, view(W, :, t))
-            _jmap_scores!(stats, m, flat, x)
+            _jmap_scores!(stats, m, flat, point(t))
             _ctsem_call_hook(progress, t, nr)
         end
         rows = nr
@@ -2686,9 +2875,42 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
         end
         refit += 1
     end
-    return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct, order=order,
-        cells=cells), refit,
-        shrunk.lambda, rows
+    return _jmap_with(m; Lam=Lam, h=h, G=G, cells=cells), refit, rows
+end
+
+"""
+    _jmap_blend(m0, m1, beta)
+
+`m1` with every member's summary `(1 - beta)` times `m0`'s plus `beta` times
+its own: the linear terms, curvatures and couplings, and through its cells
+the coefficients `B` (the cells, their tables and the reference are the
+members' own and the same in both). Under the tempered joint
+`q0^(1 - beta) pi^beta`, with `q0` the pushforward of a standard normal
+through `m0` (`_jmap_start_logdensity`), a unit's conditional given theta is
+the prior's normal times each member's `m0` summary to the power `1 - beta`
+and its likelihood to the power `beta`; `m1`'s summaries describe the
+likelihood, so this is the tempered conditional the map's form can hold.
+Theta's part is `m1`'s.
+"""
+function _jmap_blend(m0::CTSEMJointMap, m1::CTSEMJointMap, beta::Real)
+    b = Float64(beta)
+    b >= 1 && return m1
+    a = 1 - b
+    Lam = [a .* m0.Lam[s] .+ b .* m1.Lam[s] for s in eachindex(m1.Lam)]
+    h = [a .* m0.h[s] .+ b .* m1.h[s] for s in eachindex(m1.h)]
+    G = [a .* m0.G[s] .+ b .* m1.G[s] for s in eachindex(m1.G)]
+    cells = m1.cells
+    if cells !== nothing && m0.cells !== nothing
+        cells = copy(cells)
+        for s in eachindex(cells)
+            c1 = cells[s]
+            c0 = m0.cells[s]
+            (c1 === nothing || c0 === nothing) && continue
+            cells[s] = _JMapCells(c1.subject, c1.cells, c1.moved, c1.want,
+                a .* c0.B .+ b .* c1.B, c1.vref, c1.gref, c1.supports, c1.tx, c1.tu, c1.ts)
+        end
+    end
+    return _jmap_with(m1; Lam=Lam, h=h, G=G, cells=cells)
 end
 
 """

@@ -19,6 +19,10 @@
 #     deep copies of the objective, one a worker, each task running its share
 #     with the chunk ceiling held at one so that the copies together stay
 #     within the ceiling.
+#   * On the joint density, which several tasks may evaluate at once on one
+#     objective (the map sampler's chains do), the points go to the pool on
+#     that objective itself, each worker task with scratch of its own
+#     (`:shared`, tempered SMC's joint target).
 #   * Otherwise, one after another on the shared objective.
 #
 # Each task's copy and scratch are built inside a function of its own
@@ -75,12 +79,17 @@ task). `mode` is `_points_mode`'s or `_ctsem_batch_mode`'s. On the pool a
 worker's copy, of the objective as a sum over units (`_points_units`),
 solves the coreset's units, or all where `coreset` is `nothing`; on the
 marginal route `objective_i` is that view, which evaluates what the objective
-does. `f` writes only into its point's own columns and slots.
+does. Under `:shared` it is `objective` itself, on the pool. `f` writes only
+into its point's own columns and slots.
 """
 function _each_point!(f, objective, n::Int, mode::Symbol; coreset=nothing,
     scratch=_points_no_scratch)
     if mode == :pool
         _each_point_pool!(f, _points_units(objective), n, coreset, scratch)
+        return nothing
+    end
+    if mode == :shared
+        _each_point_shared!(f, objective, n, scratch)
         return nothing
     end
     if mode == :copies
@@ -101,6 +110,35 @@ function _each_point!(f, objective, n::Int, mode::Symbol; coreset=nothing,
 end
 
 const _POINTS_KEY = :ctsem_point_scratch
+
+"""
+`_each_point!`'s `:shared`: the points over the pool on the one objective, no
+copy, each worker task with scratch of its own. For a density several tasks
+may evaluate at once, as the joint density is (the map sampler's chains run
+so); tempered SMC on the joint target (`_smc_mode`).
+"""
+function _each_point_shared!(f, laplace::CTSEMLaplaceObjective, n::Int, scratch)
+    try
+        _laplace_parallel(i -> _points_shared_item(f, laplace, scratch, i), laplace, 1:n)
+    finally
+        delete!(task_local_storage(), _POINTS_KEY)
+    end
+    return nothing
+end
+
+"""Point `i` on the shared objective with this task's scratch, built the first
+time the task runs a point; a function of its own, as `_points_pool_item` is."""
+function _points_shared_item(f, laplace, scratch, i::Int)
+    _ctsem_interrupt_check()
+    st = task_local_storage()
+    mine = get(st, _POINTS_KEY, nothing)
+    if mine === nothing
+        mine = scratch()
+        st[_POINTS_KEY] = mine
+    end
+    f(i, laplace, mine)
+    return true
+end
 
 """`_each_point!`'s pool, on `units`, the objective as a sum over units."""
 function _each_point_pool!(f, units, n::Int, coreset, scratch)
