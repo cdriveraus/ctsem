@@ -1,7 +1,6 @@
 #' ctRawParnames
 #'
 #' Gets internal stan parameter names of a ctStanFit object sampled via stan based on specified substrings.
-#' \code{ctStanParnames} is maintained as a backward-compatible alias.
 #'
 #' @param x ctStanFit object, sampled (\code{ctFit(backend = 'stan', optimize = FALSE)}).
 #' @param substrings vector of character strings, parameter names of the stan model
@@ -35,8 +34,7 @@
 #' ctRawParnames(ssfit,substrings=c('pop_','popsd'))
 #' }
 #'
-#' @aliases ctStanParnames
-#' @export
+#' @noRd
 ctRawParnames <- function(x,substrings=c('pop_','popsd')){
   if(length(x$stanfit$stanfit@sim)==0) stop('Doesnt contain sampled stanfit object')
   out<-c()
@@ -46,8 +44,6 @@ ctRawParnames <- function(x,substrings=c('pop_','popsd')){
   return(out)
 }
 
-#' @export
-ctStanParnames <- ctRawParnames
 
 
 

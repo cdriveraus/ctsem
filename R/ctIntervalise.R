@@ -32,8 +32,9 @@
 #' startoffset to first recorded observation.
 #' @details Time column must be numeric! Columns are read in ctsem's wide
 #'   order, as \code{\link{ctLongToWide}} returns them: the manifest variables
-#'   and then the time dependent predictors, each by occasion as
-#'   \code{\link{ctWideNames}} lists them, then the absolute times \code{T0},
+#'   and then the time dependent predictors, each by occasion, as in
+#'   \code{Y1_T0, Y2_T0, Y1_T1, ..., TD1_T0, TD1_T1, ...}, then the absolute
+#'   times \code{T0},
 #'   \code{T1}, ..., then the time independent predictors. Columns with exactly
 #'   those names in another order are put in that order by name, with a
 #'   message. Columns with other names are read by position. An occasion with
@@ -52,8 +53,8 @@
 #' print(wide)
 #' @return The wide format data as a matrix, with the absolute time columns
 #'   replaced by the intervals preceding each time point, \code{dT1},
-#'   \code{dT2}, ..., and columns named as \code{\link{ctWideNames}} names
-#'   them.
+#'   \code{dT2}, ..., and the other columns named by variable and occasion,
+#'   such as \code{Y1_T0}.
 #' @export
 
 ctIntervalise<-function(datawide,Tpoints,n.manifest,n.TDpred=0,n.TIpred=0,imputedefs=F,

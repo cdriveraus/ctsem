@@ -430,7 +430,7 @@ ctPoly <- function(x,y,ylow,yhigh,steps=20,...){
 #' # With the variables' own names.
 #' ctWideNames(n.manifest = 2, Tpoints = 3,
 #'   manifestNames = c('LeisureTime', 'Happiness'))
-#' @export
+#' @noRd
 
 ctWideNames<-function(n.manifest,Tpoints,n.TDpred=0,n.TIpred=0,manifestNames='auto',TDpredNames='auto',TIpredNames='auto'){
   

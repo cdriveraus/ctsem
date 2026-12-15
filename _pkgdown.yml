@@ -94,7 +94,6 @@ reference:
   contents:
   - ctWideToLong
   - ctLongToWide
-  - ctWideNames
   - ctIntervalise
   - ctDeintervalise
   - ctDiscretiseData
@@ -117,7 +116,6 @@ reference:
   - summary.ctCalcPerDraw
   - ctSubjectPars
   - ctExtract
-  - ctRawParnames
   - ctPlotPosterior
   - ctTIpredEffects
   - ctPredictTIP
@@ -194,7 +192,6 @@ reference:
 - title: Utilities
   contents:
   - ctsem-package
-  - ctDocs
   - ctCollapse
   - inv_logit
   - log1p_exp
@@ -202,9 +199,6 @@ reference:
   desc: Lower level functions of the Stan backend.
   contents:
   - stanoptimis
-  - stan_reinitsf
-  - stan_unconstrainsamples
-  - standatact_specificsubjects
 - title: Deprecated
   contents:
   - ctFitAddSamples

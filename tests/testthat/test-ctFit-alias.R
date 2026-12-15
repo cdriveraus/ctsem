@@ -85,7 +85,6 @@ test_that("ctStan-prefixed helper names remain aliases", {
   expect_identical(ctStanGenerate, ctGenerateFromPriors)
   expect_identical(ctStanGenerateFromFit, ctGenerateFromFit)
   expect_identical(ctStanKalman, ctKalmanArray)
-  expect_identical(ctStanParnames, ctRawParnames)
   expect_identical(ctStanPlotPost, ctPlotPosterior)
   expect_identical(ctStanPostPredict, ctPostPredict)
   expect_identical(ctStanSubjectPars, ctSubjectPars)

@@ -140,7 +140,7 @@ ctAddSamples <- ctFitAddSamples
 #' @param fast Use cut down form for speed
 #'
 #' @return stanfit object
-#' @export
+#' @noRd
 #'
 #' @examples
 #' sf <- stan_reinitsf(ctstantestfit$stanmodel,ctstantestfit$standata)
@@ -447,7 +447,7 @@ flexlapplytext <- function(cl, X, fn,cores=1,...){
 #' @param timestep ignored at present
 #'
 #' @return list of updated structure
-#' @export
+#' @noRd
 #'
 #' @examples
 #' d <- standatact_specificsubjects(ctstantestfit$standata, 1:2)
@@ -574,7 +574,7 @@ stan_constrainsamples<-function(sm,standata, samples,cores=2, cl=NA,
     clusterIDexport(cl, c('sm','standata','samples'))
     clusterIDeval(cl,list(
       'require(data.table)',
-      'smf <- ctsem::stan_reinitsf(sm,standata)',
+      'smf <- utils::getFromNamespace("stan_reinitsf", "ctsem")(sm,standata)',
       'tparfunc <- function(x){ 
          out <- try(data.table::as.data.table(lapply(1:length(x),function(li){
         unlist(rstan::constrain_pars(smf, upars=samples[x[li],]))

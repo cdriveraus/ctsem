@@ -168,7 +168,7 @@ the choice and one for the response time given the choice.
 | `ctLOO(fit, method = 'psis')` | cross validation without refitting |
 | `ctFitProfile(fit)` | profile likelihood |
 | `ctFitFlatRetry(fit)` | fit again from the other end of the range of a parameter the fit left where the data say little about it, and keep the better fit |
-| `anova()`, `coef()`, `vcov()`, `logLik()` | the standard R generics |
+| `anova()`, `coef()`, `vcov()`, `logLik()`, `residuals()` | the standard R generics |
 
 `ctModelHigherOrder()`, `ctModelSlowComponent()`, `ctModelPeriodicComponent()`
 and `ctModelUniqueProcess()` extend a model with second order dynamics, a slow
@@ -253,6 +253,8 @@ A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `ctEmpiricalBayesFit()` | `ctFit()` with random effects, and `ctSubjectPars()` for each subject's estimates |
 | `ctPlotArray()` | `ctTIpredEffects(plot = TRUE)` (deprecated) |
 | `ctPoly()`, `sdpcor2cov()`, `stanWplot()`, `test_isclose()` | deprecated |
+| `ctDocs()` | removed. The manual is linked from https://github.com/cdriveraus/ctsem |
+| `ctRawParnames()`, `ctStanParnames()`, `ctWideNames()`, `stan_reinitsf()`, `stan_unconstrainsamples()`, `standatact_specificsubjects()` | no longer exported |
 
 ## Later 4.x releases
 

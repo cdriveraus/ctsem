@@ -114,7 +114,7 @@ NULL
 .onAttach <- function(libname, pkgname) {
   if(interactive()){
     # to show a startup message
-    packageStartupMessage("ctsem also changes in time. Getting started: vignette('ctsem') or https://cdriveraus.github.io/ctsem/, citation: citation('ctsem'), questions: https://github.com/cdriveraus/ctsem/discussions")
+    packageStartupMessage("ctsem also changes in time. Getting started, news and questions: https://github.com/cdriveraus/ctsem, citation: citation('ctsem')")
     
     try({
       a=sapply(c('rstan','ctsem'),utils::packageVersion)
@@ -127,23 +127,6 @@ NULL
       if(any(apkgs > 0)) warning('The following important packages for ctsem are out of date: ', paste0(names(a)[apkgs > 0],collapse=', '))
       
     })
-  }
-}
-
-#' Get documentation pdf for ctsem
-#'
-#' @return Nothing. Opens a pdf when run interactively.
-#' @export
-#'
-#' @examples
-#' ctDocs()
-ctDocs <- function(){
-  if(interactive()){
-    r=runif(1,0,9999999)
-    pdfpath=file.path(tempdir(),paste0('/ctsemManual_',r,'.pdf'))
-    utils::download.file(url="https://github.com/cdriveraus/ctsem/raw/master/vignettes/hierarchicalmanual.pdf",
-      destfile=pdfpath,mode='wb')
-    try(openPDF(pdfpath))
   }
 }
 

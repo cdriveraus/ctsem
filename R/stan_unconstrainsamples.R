@@ -5,7 +5,7 @@
 #' stanfit object.
 #'
 #' @return Matrix containing columns of unconstrained parameters for each post-warmup iteration.
-#' @export
+#' @noRd
 #'
 #' @examples
 #' \donttest{

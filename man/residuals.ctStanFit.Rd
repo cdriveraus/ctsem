@@ -39,8 +39,8 @@ A data table with a row for each subject and time point:
   named with \code{_rt} added, for its response time given the choice.
 }
 \description{
-The one step ahead prediction errors of a fit: each observation minus its
-prediction from the same subject's earlier observations.
+The one step ahead prediction errors of a fit. Each is an observation minus
+its prediction from the same subject's earlier observations.
 }
 \examples{
 data.table::setDTthreads(1) #ignore this line

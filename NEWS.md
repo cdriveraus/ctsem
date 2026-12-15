@@ -25,7 +25,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - New plots of the dynamics: `ctNetwork()`, `ctPhasePortrait()`, `ctStateDependencePlot()` and `ctVarianceDecomposition()`.
 - Posterior predictive checks are combined in `ctPostPredPlots()`, with panels for the mean trajectory and the lagged covariance. `ctFitCovCheck()` is renamed `ctFitCheckCov()` and can split by group. The old name still works.
 - `ctLOO(method='psis')` cross-validates a Laplace fit without refitting.
-- `coef()`, `vcov()`, `logLik()`, `print()` and `anova()`, a likelihood ratio test table for nested fits, work for fits from either backend, and `summary()`, `plot()` and `ctPlotPosterior()` for julia fits.
+- `coef()`, `vcov()`, `logLik()`, `residuals()`, `print()` and `anova()`, a likelihood ratio test table for nested fits, work for fits from either backend, and `summary()`, `plot()` and `ctPlotPosterior()` for julia fits.
 - For fits made with `priors=TRUE`, `ctChisqTest()` now compares log likelihoods. It compared log posteriors before.
 - `ctGenerate(fromPriors=TRUE)` generates data sets from a model's prior predictive distribution, without a fit or data, and `ctGenerateFromPriors()` is deprecated. `ctGenerate(backend='julia')` generates random effects at every level, nonlinear dynamics and non-Gaussian indicators. It fills in a given design with `datastruct=`, and takes population values with `values=`, on the scales `summary()` reports.
 - `ctGenerate()`'s `n.subjects` is now `n`, one count per id level. `n.subjects` still works, with a warning.
@@ -47,6 +47,8 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - The `vb` argument of `ctFit()` (Stan's variational inference) is removed.
 - `ctEmpiricalBayesFit()` is defunct. Fit random effects with `ctFit()` and get each subject's estimates with `ctSubjectPars()`.
 - `ctPlotArray()`, `ctPoly()`, `sdpcor2cov()`, `stanWplot()` and `test_isclose()` are deprecated. Use `ctTIpredEffects(plot=TRUE)` in place of `ctPlotArray()`.
+- `ctDocs()` is removed. The manual is linked from https://github.com/cdriveraus/ctsem.
+- `ctRawParnames()`, `ctStanParnames()`, `ctWideNames()`, `stan_reinitsf()`, `stan_unconstrainsamples()` and `standatact_specificsubjects()` are no longer exported.
 - Fixed: in `ctPredict()` and `ctKalmanArray()`, integer `removeObs` now counts observed occasions within each subject. Adding interpolation times or rows with all indicators missing no longer changes which observations enter the filter.
 - Fixed: standard errors for combinations of parameters the data do not identify came from numerical rounding, and could inflate the standard errors of other parameters. Such parameters are now reported as unidentified.
 - Fixed: computing quantities over several posterior draws with `cores > 1` could stop with a Stan exception, or return draws out of order, in `ctGenerateFromPriors()`, `ctKalman()`, `ctPredict()` and `plot()`.

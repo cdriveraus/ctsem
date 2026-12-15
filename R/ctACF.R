@@ -441,8 +441,8 @@ ctResiduals <- function(fit, cores = getOption("mc.cores", 2L)){
 
 #' Residuals of a ctsem fit
 #'
-#' The one step ahead prediction errors of a fit: each observation minus its
-#' prediction from the same subject's earlier observations.
+#' The one step ahead prediction errors of a fit. Each is an observation minus
+#' its prediction from the same subject's earlier observations.
 #'
 #' @param object A fit from \code{\link{ctFit}}.
 #' @param type \code{'raw'} for the observation minus its prediction, or

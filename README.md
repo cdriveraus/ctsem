@@ -334,7 +334,6 @@ older code still runs.
 | `ctStanDiscretePars()`     | `ctDiscretePars()`              |
 | `ctStanDiscreteParsPlot()` | `ctDiscreteParsPlot()`          |
 | `ctStanContinuousPars()`   | `ctSummaryMatrices()`           |
-| `ctStanParnames()`         | `ctRawParnames()`               |
 
 Renames in version 4 are listed in [New in version 4](NEW-IN-4.md).
 
