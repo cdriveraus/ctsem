@@ -162,8 +162,8 @@ test_that("a drift-scaled random intercept keeps the Laplace units concave quadr
   set.seed(9)
   for (i in 1:2) {
     x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.5)
-    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
-    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handles[[1]], x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handles[[2]], x, gradient = TRUE, cores = 1L)
     expect_equal(a$value, b$value, tolerance = 1e-12)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-10)
   }
@@ -205,8 +205,8 @@ test_that("a drift-scaled intercept leaves random manifest intercepts to the fil
   set.seed(3)
   for (i in 1:2) {
     x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.3)
-    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
-    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handles[[1]], x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handles[[2]], x, gradient = TRUE, cores = 1L)
     expect_equal(a$value, b$value, tolerance = 1e-8)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-6)
   }

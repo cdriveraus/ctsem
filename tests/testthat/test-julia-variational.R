@@ -472,7 +472,7 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   modes <- ctsem:::.ctJuliaFitModes(vf)
   expect_identical(modes$units, 1:12)
   spec <- structure(vf$model_spec, class = c("ctJuliaModel", "ctFitModel"))
-  value <- function(x) as.numeric(ctJuliaEvaluate(spec, x, gradient = FALSE,
+  value <- function(x) as.numeric(ctFitObjective(spec, x, gradient = FALSE,
     cores = 1L)$value)
   at <- value(e$raw)
   # Outside a run an evaluation keeps nothing, so a line through the estimate
@@ -640,7 +640,7 @@ test_that("a unit's nodes span only the coordinates its data reach", {
     s$laplace$variational$family <- family
     info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(s)))
-    r <- ctJuliaEvaluate(s, x, gradient = TRUE, cores = 1L)
+    r <- ctFitObjective(s, x, gradient = TRUE, cores = 1L)
     list(nodes = as.numeric(info$nodes), parameters = as.numeric(info$parameters),
       value = as.numeric(r$value), gradient = as.numeric(r$gradient))
   }
@@ -698,7 +698,7 @@ test_that("a nested unit holds parameters only for the coordinates its data reac
     cache$objectives <- new.env(parent = emptyenv())
     info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(spec)))
-    r <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)
+    r <- ctFitObjective(spec, x, gradient = TRUE, cores = 1L)
     list(parameters = as.numeric(info$parameters), value = as.numeric(r$value),
       gradient = as.numeric(r$gradient))
   }

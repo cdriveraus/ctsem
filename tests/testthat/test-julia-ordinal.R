@@ -218,7 +218,7 @@ test_that("one ordinal observation has the likelihood it can be shown to have", 
   m$pars$transform[m$pars$matrix %in% "THRESHOLDS"] <- NA
   handle <- .jord_spec(d, m)
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
-  value <- ctJuliaEvaluate(handle, rep(0, npar), gradient = FALSE)$value
+  value <- ctFitObjective(handle, rep(0, npar), gradient = FALSE)$value
   expect_equal(as.numeric(value), log(0.5), tolerance = 1e-7)
 })
 
@@ -231,12 +231,12 @@ test_that("the gradient matches finite differences, thresholds included", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(4)
   at <- stats::rnorm(npar, 0, 0.4)
-  adjoint <- ctJuliaEvaluate(handle, at, gradient = TRUE)$gradient
+  adjoint <- ctFitObjective(handle, at, gradient = TRUE)$gradient
   eps <- 1e-6
   fd <- vapply(seq_len(npar), function(i) {
     up <- at; up[i] <- up[i] + eps
     dn <- at; dn[i] <- dn[i] - eps
-    (ctJuliaEvaluate(handle, up)$value - ctJuliaEvaluate(handle, dn)$value) /
+    (ctFitObjective(handle, up)$value - ctFitObjective(handle, dn)$value) /
       (2 * eps)
   }, numeric(1))
   expect_equal(as.numeric(adjoint), fd, tolerance = 1e-5)
@@ -269,9 +269,9 @@ test_that("the ordinal adjoint is exact with more than one latent state", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(3)
   at <- stats::rnorm(npar, 0, 0.3)
-  adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
 })
@@ -468,7 +468,7 @@ test_that("a degenerate predicted variance costs its likelihood, not nothing", {
   m$pars$transform[sel] <- NA
 
   handle <- .jord_spec(d, m)
-  value <- as.numeric(ctJuliaEvaluate(handle, numeric(0))$value)
+  value <- as.numeric(ctFitObjective(handle, numeric(0))$value)
   # eta is exactly zero, so category 2 has probability
   # plogis(tau2) - plogis(tau1).
   expected <- log(stats::plogis(.jord_thresholds[2]) -
@@ -500,7 +500,7 @@ test_that("the gradient stays finite as a threshold gap closes", {
   for (raw in c(-5, -10, -15)) {
     at <- rep(0.1, npar)
     at[gappar] <- raw          # gaps of roughly 9e-5 down to 2e-13
-    got <- ctJuliaEvaluate(handle, at, gradient = TRUE)
+    got <- ctFitObjective(handle, at, gradient = TRUE)
     expect_true(is.finite(as.numeric(got$value)), info = paste("raw", raw))
     expect_true(all(is.finite(as.numeric(got$gradient))),
       info = paste("raw", raw))
@@ -530,7 +530,7 @@ test_that("an unlikely observation is a large penalty, not an impossible row", {
   for (raw in c(5, 30, 70)) {
     at <- rep(0.1, npar)
     at[first] <- raw
-    got <- ctJuliaEvaluate(handle, at, gradient = TRUE)
+    got <- ctFitObjective(handle, at, gradient = TRUE)
     expect_true(is.finite(as.numeric(got$value)), info = paste("raw", raw))
     expect_true(all(is.finite(as.numeric(got$gradient))),
       info = paste("raw", raw))
@@ -539,8 +539,8 @@ test_that("an unlikely observation is a large penalty, not an impossible row", {
   # than a sane one, or the test is passing on an answer that ignores the data.
   sane <- rep(0.1, npar); sane[first] <- 0
   far <- rep(0.1, npar); far[first] <- 30
-  expect_lt(as.numeric(ctJuliaEvaluate(handle, far)$value),
-    as.numeric(ctJuliaEvaluate(handle, sane)$value) - 100)
+  expect_lt(as.numeric(ctFitObjective(handle, far)$value),
+    as.numeric(ctFitObjective(handle, sane)$value) - 100)
 })
 
 test_that("the adjoint is exact where the predicted variance is degenerate", {
@@ -563,9 +563,9 @@ test_that("the adjoint is exact where the predicted variance is degenerate", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(11)
   at <- stats::rnorm(npar, 0, 0.3)
-  adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_true(all(is.finite(adjoint)))
   expect_equal(adjoint, forward, tolerance = 1e-9)

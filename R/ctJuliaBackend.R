@@ -700,7 +700,7 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
   # The subject-chunk ceiling for a call that sets none, which holds OpenBLAS
   # too. Every fit sets its own `cores`; without this, a session started for a
   # `cores = 8` fit would make an uncapped call -- ctKalman(),
-  # ctJuliaEvaluate() -- that wide too, and OpenBLAS would keep the half of the
+  # ctFitObjective() -- that wide too, and OpenBLAS would keep the half of the
   # machine LinearAlgebra gives it, in every worker process as well. `threads`
   # when asked for, and otherwise what `cores` defaults to.
   cap <- if (!is.null(threads)) threads else .ctJuliaDefaultCores()
@@ -809,7 +809,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #
 # That is the whole of what looked like a per-round-trip latency. A bridge
 # message cost 41 ms when one direction split into several writes and 82 ms when
-# both did, which made `ctJuliaEvaluate` ~370 ms and read as "about nine round
+# both did, which made `ctFitObjective` ~370 ms and read as "about nine round
 # trips of 42 ms". It sends six messages, not nine, and the unit is a TCP stall
 # rather than a round trip. (Six: marshal the parameter vector, release the
 # proxies R collected since the last call, evaluate, then three for `juliaGet`,
@@ -5912,9 +5912,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   out
 }
 
-#' Evaluate a julia model's objective and gradient at given parameters
+#' A fit's objective and gradient at given parameters
 #'
-#' Evaluates the objective that the julia backend optimises, and its
+#' Evaluates the objective that \code{\link{ctFit}} optimises, and its
 #' gradient, at a vector of raw (unconstrained) parameters. The objective is
 #' the log likelihood with the random effects integrated out as
 #' \code{intoverpop} specifies, plus the log prior when the model was
@@ -5953,7 +5953,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #'     LAMBDA = matrix(1))
 #'   model$pars$indvarying <- FALSE
 #'   prepared <- ctFit(ctsemtestdat, model, backend = 'julia', fit = FALSE)
-#'   start <- ctJuliaEvaluate(prepared, pars = rep(0, 6), cores = 1)
+#'   start <- ctFitObjective(prepared, pars = rep(0, 6), cores = 1)
 #'   str(start)
 #'   # Julia keeps running between calls, holding what it has compiled;
 #'   # this ends it.
@@ -5961,18 +5961,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 #' }
 #' }
 #' @export
-ctJuliaEvaluate <- function(object, pars = NULL, gradient = TRUE, contributions = FALSE,
+ctFitObjective <- function(object, pars = NULL, gradient = TRUE, contributions = FALSE,
   gradient_method = c("adjoint", "forward"), cores = getOption("mc.cores", 2L)) {
   .ctJuliaEvaluate(object, pars, gradient = gradient, contributions = contributions,
     gradient_method = match.arg(gradient_method), cores = cores)
 }
 
-# ctJuliaEvaluate() on the fit's objective, or with `layer = TRUE` on the
+# ctFitObjective() on the fit's objective, or with `layer = TRUE` on the
 # layer, every random effect a Laplace coordinate
 # (`.ctLaplaceCoordinatesDiffer()`).
 .ctJuliaEvaluate <- function(object, pars = NULL, gradient = TRUE, contributions = FALSE,
   gradient_method = "adjoint", cores = getOption("mc.cores", 2L), layer = FALSE) {
-  if (!inherits(object, c("ctJuliaModel", "ctJuliaFit"))) stop("object must be a ctJuliaModel or ctJuliaFit", call. = FALSE)
+  if (!inherits(object, c("ctJuliaModel", "ctJuliaFit"))) stop("ctFitObjective() needs a fit or a model prepared by ",
+    "ctFit(backend = 'julia').", call. = FALSE)
   if (is.null(pars)) {
     if (inherits(object, "ctJuliaFit")) pars <- object$estimate$raw else stop("pars must be supplied for a prepared ctJuliaModel", call. = FALSE)
   }
@@ -6055,7 +6056,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 #
 # `_CTSEM_MAX_CHUNKS` is session-global Julia state, and three call sites wrote
 # it and none restored it: after a `cores=8` fit the session read 8, after a
-# `cores=1` fit it read 1, and every later ctKalman(), ctJuliaEvaluate(),
+# `cores=1` fit it read 1, and every later ctKalman(), ctFitObjective(),
 # ctExtract() or ctLOO() in that session inherited whichever fit came last. That
 # is performance-only, but it makes a timing depend on history, which is exactly
 # what makes one impossible to reproduce.

@@ -226,7 +226,7 @@ test_that("a profile separates a determined parameter from one on a flat ray", {
   # Every point is a constrained maximum, so none may exceed the free one.
   expect_true(all(out$profile$drop > -1e-6))
 
-  # The base is evaluated directly at the estimate (ctJuliaEvaluate()), not by
+  # The base is evaluated directly at the estimate (ctFitObjective()), not by
   # an optimisation capped at one iteration -- so it is exactly the fit's own
   # objective value there, `$logposterior` (`$loglik` would be the wrong
   # quantity to drop the profile's points against whenever priors are on; see

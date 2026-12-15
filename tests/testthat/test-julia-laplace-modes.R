@@ -54,7 +54,7 @@ test_that("the inner solve ends at a maximum, scored as the evaluation scores it
     "ContinuousTimeSEM.ctsem_set_mode_sum!", on))
   set_sum(FALSE)
   on.exit(set_sum(TRUE), add = TRUE)
-  evaluate <- function(x) ctJuliaEvaluate(handle, x, gradient = TRUE,
+  evaluate <- function(x) ctFitObjective(handle, x, gradient = TRUE,
     contributions = TRUE, cores = 1L)
   # Each unit's term at the modes the last evaluation left, by the function the
   # probes compare with -- it must be the evaluation's own, the soft-direction quadrature at a
@@ -131,7 +131,7 @@ test_that("a unit with two maxima is scored by the better one's term", {
   set_sum <- function(on) invisible(ctsem:::.ctJuliaCall(
     "ContinuousTimeSEM.ctsem_set_mode_sum!", on))
   on.exit(set_sum(TRUE), add = TRUE)
-  evaluate <- function(x) as.numeric(ctJuliaEvaluate(handle, x, gradient = FALSE,
+  evaluate <- function(x) as.numeric(ctFitObjective(handle, x, gradient = FALSE,
     contributions = TRUE, cores = 1L)$subject_loglik)
   x <- c(0, 0.5)
   set_sum(FALSE)
@@ -219,7 +219,7 @@ test_that("maxima that share a basin add nothing to a unit's term", {
   # gD1's s6 fit's estimate on the bench, the combination off (localcurv-e0aae396).
   x <- c(0.0301148912, 4.5210688928, -1.1069526929, 0.0234851509, -0.0632376482,
     -0.0056830083, 2.0234889501, -1.0443493528, -0.0565364719)
-  evaluate <- function(x, gradient = FALSE) ctJuliaEvaluate(handle, x,
+  evaluate <- function(x, gradient = FALSE) ctFitObjective(handle, x,
     gradient = gradient, contributions = TRUE, cores = 1L)
   set_sum(FALSE)
   one <- as.numeric(evaluate(x)$subject_loglik)
@@ -374,7 +374,7 @@ test_that("a wide unit leaves the stationary origin for a maximum", {
   handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
   objective <- ctsem:::.ctJuliaObjective(handle)
   x <- numeric(ctsem:::.ctBackendNpar(spec))
-  ctJuliaEvaluate(handle, x, gradient = FALSE, cores = 1L)
+  ctFitObjective(handle, x, gradient = FALSE, cores = 1L)
   ctsem:::.ctJuliaEval(paste(
     "function _ctsem_test_wide_origin(o, theta)",
     "  C = ContinuousTimeSEM",
@@ -422,7 +422,7 @@ test_that("a better mode past the origin is found where the found one is pinned"
   # Scored alone, which maximum the search reached (the combination of them
   # is `_laplace_mode_sum`'s, tested below).
   invisible(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_mode_sum!", FALSE))
-  r <- tryCatch(ctJuliaEvaluate(handle, x, gradient = FALSE, contributions = TRUE,
+  r <- tryCatch(ctFitObjective(handle, x, gradient = FALSE, contributions = TRUE,
     cores = 1L), finally = invisible(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_set_mode_sum!", TRUE)))
   # Every maximum of each person's g_U, from a grid refined by Newton, and the
@@ -502,9 +502,9 @@ test_that("a model of concave units goes unprobed and evaluates as when probed",
   npar <- ctsem:::.ctBackendNpar(spec)
   for (i in 1:3) {
     x <- stats::rnorm(npar, 0, 0.5)
-    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handles[[1]], x, gradient = TRUE, cores = 1L)
     ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_reset_opcounts!()")
-    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handles[[2]], x, gradient = TRUE, cores = 1L)
     counts <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_opcounts()"))
     expect_equal(a$value, b$value, tolerance = 1e-12)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-10)
@@ -562,7 +562,7 @@ test_that("the probes search only where a unit can have a second maximum", {
   on.exit(prune(TRUE), add = TRUE)
   run <- function(handle, x) {
     ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_reset_opcounts!()")
-    r <- ctJuliaEvaluate(handle, x, gradient = TRUE, cores = 1L)
+    r <- ctFitObjective(handle, x, gradient = TRUE, cores = 1L)
     list(value = r$value, gradient = r$gradient, starts = ctsem:::.ctJuliaGet(
       ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_opcounts()"))$probe_starts)
   }
@@ -878,7 +878,7 @@ test_that("a unit's solve also starts from its known modes", {
   invisible(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_mode_sum!", FALSE))
   on.exit(invisible(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_mode_sum!",
     TRUE)), add = TRUE)
-  evaluate <- function(h, x) ctJuliaEvaluate(h, x, gradient = TRUE,
+  evaluate <- function(h, x) ctFitObjective(h, x, gradient = TRUE,
     contributions = TRUE, cores = 1L)
   modes <- ctsem:::.ctJuliaEval("o -> reduce(hcat, o.modes)")
   x <- c(0, 0.5)
@@ -1011,11 +1011,11 @@ test_that("anchored solves reach the searched modes, and a fit leaves none", {
   anchor(objective, ctsem:::.ctJuliaNumericVector(x))
   expect_equal(held(objective), length(unique(data$id)))
   near <- x + c(0.01, -0.02)
-  a <- ctJuliaEvaluate(handle, near, gradient = TRUE, contributions = TRUE,
+  a <- ctFitObjective(handle, near, gradient = TRUE, contributions = TRUE,
     cores = 1L)
   clear(objective)
   expect_equal(held(objective), 0)
-  s <- ctJuliaEvaluate(handle, near, gradient = TRUE, contributions = TRUE,
+  s <- ctFitObjective(handle, near, gradient = TRUE, contributions = TRUE,
     cores = 1L)
   expect_equal(as.numeric(a$subject_loglik), as.numeric(s$subject_loglik),
     tolerance = 1e-8)

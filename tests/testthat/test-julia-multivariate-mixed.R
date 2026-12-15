@@ -85,9 +85,9 @@ test_that("the adjoint matches forward mode with mixed indicators on two latents
   set.seed(7)
   for (trial in 1:2) {
     at <- stats::rnorm(npar, 0, 0.3)
-    adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-8)
   }

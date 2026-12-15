@@ -69,7 +69,7 @@ test_that("the bound is the same wall on both routes, and its gradient is right"
     past[block$index] <- scale * direction
     if (.cb_wall(block, unname(past[names$laplace])) < -1) break
   }
-  value <- function(s, x, route) ctJuliaEvaluate(s, unname(x[names[[route]]]),
+  value <- function(s, x, route) ctFitObjective(s, unname(x[names[[route]]]),
     gradient = FALSE, cores = 1)$value
   # And DIFFUSION's correlation past its bound too: its own wall adds.
   pastdiff <- past
@@ -90,7 +90,7 @@ test_that("the bound is the same wall on both routes, and its gradient is right"
     wall <- .cb_wall(block, unname(x[names$laplace])) +
       .cb_wall(diffusion, unname(x[names$laplace]))
     for (r in names(specs)) {
-      without <- sum(ctJuliaEvaluate(specs[[r]], unname(x[names[[r]]]),
+      without <- sum(ctFitObjective(specs[[r]], unname(x[names[[r]]]),
         gradient = FALSE, contributions = TRUE, cores = 1)$subject_loglik)
       expect_equal(with_bound[[r]] - without, wall, tolerance = 1e-8)
     }
@@ -99,8 +99,8 @@ test_that("the bound is the same wall on both routes, and its gradient is right"
   expect_equal(.cb_wall(block, unname(inside[names$laplace])), 0)
   for (r in names(specs)) for (x in list(unname(past[names[[r]]]),
       unname(pastdiff[names[[r]]]))) {
-    a <- ctJuliaEvaluate(specs[[r]], x, gradient = TRUE, cores = 1)$gradient
-    f <- ctJuliaEvaluate(specs[[r]], x, gradient = TRUE, gradient_method = "forward",
+    a <- ctFitObjective(specs[[r]], x, gradient = TRUE, cores = 1)$gradient
+    f <- ctFitObjective(specs[[r]], x, gradient = TRUE, gradient_method = "forward",
       cores = 1)$gradient
     expect_equal(as.numeric(a), as.numeric(f), tolerance = 1e-8)
   }
@@ -122,7 +122,7 @@ test_that("the wall is finite however far out a 'z' correlation is", {
   limit <- -log1p(-ctsem:::.ctCorBoundValue()^2)
   for (z in c(-40, 320)) {
     x[diffusion$index] <- z
-    v <- ctJuliaEvaluate(spec, x, gradient = TRUE, contributions = TRUE, cores = 1)
+    v <- ctFitObjective(spec, x, gradient = TRUE, contributions = TRUE, cores = 1)
     excess <- 2 * logcosh(z) - limit
     expect_true(all(is.finite(v$gradient)))
     expect_equal(v$value - sum(v$subject_loglik), -2 * 100 * excess^3, tolerance = 1e-10)

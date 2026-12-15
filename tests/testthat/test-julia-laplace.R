@@ -238,8 +238,8 @@ test_that("Laplace and augmented agree in discrete time too", {
 
   set.seed(2)
   raw <- stats::rnorm(npar, 0, .25)
-  a <- ctJuliaEvaluate(augmented, raw, gradient = TRUE)
-  l <- ctJuliaEvaluate(laplace, raw, gradient = TRUE)
+  a <- ctFitObjective(augmented, raw, gradient = TRUE)
+  l <- ctFitObjective(laplace, raw, gradient = TRUE)
 
   # Measured at 8e-10 relative on the value and 8e-9 on the gradient, which is
   # the inner optimisation's own convergence tolerance rather than anything

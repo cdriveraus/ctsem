@@ -70,7 +70,7 @@ test_that("a number is the longest step and Inf one step an interval", {
   quarter <- spec(maxtimestep = 0.25)
   expect_null(quarter$substeps)
   expect_equal(quarter$max_timestep, 0.25)
-  value <- function(s) as.numeric(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(s),
+  value <- function(s) as.numeric(ctFitObjective(ctsem:::.ctBackendAsModel(s),
     c(0.1, -0.2), cores = 1)$value)
   expect_equal(value(auto), value(one), tolerance = 1e-12)
   expect_false(isTRUE(all.equal(value(quarter), value(one), tolerance = 1e-6)))
@@ -307,7 +307,7 @@ test_that("a model whose noise reads the state meets the mesh's target", {
   raw <- auto$estimate$raw
   fine <- suppressMessages(ctFit(dat, .substep_noise_model(), backend = "julia",
     fit = FALSE, nlcontrol = list(maxtimestep = 0.05)))
-  gradient <- function(spec) unlist(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(spec),
+  gradient <- function(spec) unlist(ctFitObjective(ctsem:::.ctBackendAsModel(spec),
     raw, gradient = TRUE, cores = 1)$gradient)
   V <- auto$estimate$cov
   move <- as.numeric(V %*% (gradient(fine) - gradient(auto$model_spec)))
@@ -355,7 +355,7 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   raw <- auto$estimate$raw
   fine <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
     fit = FALSE, nlcontrol = list(maxtimestep = 0.01)))
-  gradient <- function(spec) unlist(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(spec),
+  gradient <- function(spec) unlist(ctFitObjective(ctsem:::.ctBackendAsModel(spec),
     raw, gradient = TRUE, cores = 1)$gradient)
   V <- auto$estimate$cov
   move <- as.numeric(V %*% (gradient(fine) - gradient(auto$model_spec)))

@@ -59,7 +59,7 @@ test_that("generated data is a draw from the model the filter conditions on", {
   refit <- data
   refit$Y1 <- as.numeric(drawn$Y)
   respec <- suppressMessages(ctFit(refit, model, backend = "julia", fit = FALSE))
-  regenerated <- ctJuliaEvaluate(ctsem:::.ctBackendAsModel(respec),
+  regenerated <- ctFitObjective(ctsem:::.ctBackendAsModel(respec),
     fit$estimate$raw, gradient = FALSE)$value
   expect_equal(sum(drawn$subject_loglik), regenerated, tolerance = 1e-10)
   expect_equal(sum(drawn$llrow), regenerated, tolerance = 1e-10)

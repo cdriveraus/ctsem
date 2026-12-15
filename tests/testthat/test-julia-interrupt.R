@@ -362,7 +362,7 @@ test_that("a session a call other than ctFit starts is as wide as that call's co
     backend = "julia", cores = 1L, fit = FALSE)))
   pars <- rep(0, ctsem:::.ctBackendNpar(prepared))
   ctsem:::.ctJuliaClearSession()
-  out <- suppressMessages(ctJuliaEvaluate(prepared, pars = pars, cores = 2L))
+  out <- suppressMessages(ctFitObjective(prepared, pars = pars, cores = 2L))
   expect_true(is.finite(out$value))
   expect_equal(as.integer(ctsem:::.ctJuliaEval("Threads.nthreads()")), 2L)
   expect_identical(Sys.getenv("JULIA_NUM_THREADS", unset = NA), NA_character_)

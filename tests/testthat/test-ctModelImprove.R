@@ -216,14 +216,14 @@ test_that("a covariate the model lacks is added, an unrelated one is not, and th
 
   # The search's first step made by hand: the changes its first screen
   # proposes, and the one it kept refitted alone, to the same gain.
-  props <- ctModelProposals(x$fit, score = imp$screens[[1]],
+  props <- ctModelImproveProposals(x$fit, score = imp$screens[[1]],
     relax = c('heterogeneity', 'covariates'))
-  expect_s3_class(props, 'ctModelProposals')
+  expect_s3_class(props, 'ctModelImproveProposals')
   expect_output(print(props), 'z as a predictor of')
   first <- imp$history[imp$history$round %in% 1 & imp$history$kept, ]
   pick <- props[props$change == first$change, ]
   expect_identical(nrow(pick), 1L)
-  expect_s3_class(pick, 'ctModelProposals')
+  expect_s3_class(pick, 'ctModelImproveProposals')
   before <- cached()
   step <- ctModelImprove(x$fit, covariates = unique(x$data[, c('id', 'z', 'w')]),
     changes = pick, maxsteps = 1, prune = FALSE, adequacy = FALSE, cores = 1,
@@ -234,7 +234,7 @@ test_that("a covariate the model lacks is added, an unrelated one is not, and th
   expect_equal(step$history$dloglik, first$dloglik, tolerance = 1e-6)
   expect_length(step$screens, 0L)
   expect_error(ctModelImprove(x$fit, changes = data.frame(change = 'x')),
-    'rows of ctModelProposals')
+    'rows of ctModelImproveProposals')
   if (identical(pick$family, 'covariates'))
     expect_error(ctModelImprove(x$fit, changes = pick), 'pass covariates')
 

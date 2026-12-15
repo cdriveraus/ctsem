@@ -37,8 +37,8 @@
 
 .t0ti_central <- function(spec, x, h = 1e-5) vapply(seq_along(x), function(k) {
   e <- replace(numeric(length(x)), k, h)
-  (ctJuliaEvaluate(spec, x + e, gradient = FALSE, cores = 1)$value -
-    ctJuliaEvaluate(spec, x - e, gradient = FALSE, cores = 1)$value) / (2 * h)
+  (ctFitObjective(spec, x + e, gradient = FALSE, cores = 1)$value -
+    ctFitObjective(spec, x - e, gradient = FALSE, cores = 1)$value) / (2 * h)
 }, numeric(1))
 
 test_that("a T0MEANS cell reads the subject's TI predictor, alone or with PARS", {
@@ -53,7 +53,7 @@ test_that("a T0MEANS cell reads the subject's TI predictor, alone or with PARS",
   expect_true(is.na(t0$parnumber[t0$row == 1]))
   expect_equal(.ctBackendNpar(spec), 2L)
   x <- c(0.4, -0.2)
-  out <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1)
+  out <- ctFitObjective(spec, x, gradient = TRUE, cores = 1)
   # One prompt each: y ~ N(T0MEANS, T0VAR + MANIFESTVAR), the two independent.
   sd <- sqrt(1 + 0.6^2)
   closed <- sum(stats::dnorm(data$y1, data$x0, sd, log = TRUE) +
@@ -74,7 +74,7 @@ test_that("a sampled TI predictor read by a T0MEANS cell gets its derivative", {
   # Two PARS and the two missing values.
   expect_equal(npar, 4L)
   x <- c(0.4, -0.2, 0.5, -0.9)
-  out <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1)
+  out <- ctFitObjective(spec, x, gradient = TRUE, cores = 1)
   expect_true(all(is.finite(out$gradient)))
   expect_equal(as.numeric(out$gradient), .t0ti_central(spec, x), tolerance = 1e-6)
   # The sampled values do read as the predictor: both cells move with them.
@@ -93,7 +93,7 @@ test_that("on the Laplace route the T0MEANS predictor reaches value and gradient
     class = c("ctJuliaModel", "ctFitModel"))
   npar <- .ctBackendNpar(spec)
   x <- c(0.4, -0.2, rep(-0.5, npar - 2L))
-  out <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1)
+  out <- ctFitObjective(spec, x, gradient = TRUE, cores = 1)
   expect_true(is.finite(out$value))
   expect_equal(as.numeric(out$gradient), .t0ti_central(spec, x), tolerance = 1e-5)
   # Not the predictor's absence: moving it moves the objective.
@@ -101,7 +101,7 @@ test_that("on the Laplace route the T0MEANS predictor reaches value and gradient
   spec2 <- structure(suppressMessages(ctFit(shifted, .t0ti_model(indvarying = TRUE),
     backend = "julia", intoverpop = "laplace", priors = FALSE, fit = FALSE, cores = 1)),
     class = c("ctJuliaModel", "ctFitModel"))
-  expect_gt(abs(ctJuliaEvaluate(spec2, x, gradient = FALSE, cores = 1)$value - out$value), 1)
+  expect_gt(abs(ctFitObjective(spec2, x, gradient = FALSE, cores = 1)$value - out$value), 1)
 })
 
 test_that("a model whose T0MEANS reads a TI predictor fits, not only evaluates", {
@@ -114,6 +114,6 @@ test_that("a model whose T0MEANS reads a TI predictor fits, not only evaluates",
     cores = 1, verbose = 0))
   expect_true(is.finite(fit$estimate$loglik))
   spec <- .t0ti_spec(data)
-  expect_equal(fit$estimate$loglik, ctJuliaEvaluate(spec, ctsem:::.ctFitRawEstimate(fit),
+  expect_equal(fit$estimate$loglik, ctFitObjective(spec, ctsem:::.ctFitRawEstimate(fit),
     gradient = FALSE, cores = 1)$value, tolerance = 1e-6)
 })

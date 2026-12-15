@@ -110,8 +110,8 @@ test_that("the loading prior is the same whichever effects lead the triangle", {
   # The likelihood is the same at the same covariance.
   qa <- .lp_prep(data, priors = FALSE)
   qb <- .lp_anchor(qa, c("mm3", "mm2", "dr"))
-  va <- ctJuliaEvaluate(qa, ta, cores = 2)$value
-  vb <- ctJuliaEvaluate(qb, tb, cores = 2)$value
+  va <- ctFitObjective(qa, ta, cores = 2)$value
+  vb <- ctFitObjective(qb, tb, cores = 2)$value
   expect_equal(vb, va, tolerance = 1e-8)
 
   # With the prior, the two densities over the loadings differ by the log
@@ -129,8 +129,8 @@ test_that("the loading prior is the same whichever effects lead the triangle", {
     (map(xp) - map(xm)) / (2 * h)
   }, numeric(length(free)))
   logdet <- as.numeric(determinant(J, logarithm = TRUE)$modulus)
-  wa <- ctJuliaEvaluate(pa, ta, cores = 2)$value
-  wb <- ctJuliaEvaluate(pb, tb, cores = 2)$value
+  wa <- ctFitObjective(pa, ta, cores = 2)$value
+  wb <- ctFitObjective(pb, tb, cores = 2)$value
   expect_equal(abs(wa - wb), abs(logdet), tolerance = 1e-5)
   expect_gt(abs(logdet), 0.01)
 })
@@ -182,8 +182,8 @@ test_that("a weakly led triangle is written again on the effects that vary most"
   S1 <- (L %*% t(L))[order(block$rows), order(block$rows)]
   S2 <- (L2 %*% t(L2))[order(b2$rows), order(b2$rows)]
   expect_equal(S2, S1, tolerance = 1e-10)
-  expect_equal(ctJuliaEvaluate(chosen$spec, chosen$values, cores = 2)$value,
-    ctJuliaEvaluate(p, theta, cores = 2)$value, tolerance = 1e-8)
+  expect_equal(ctFitObjective(chosen$spec, chosen$values, cores = 2)$value,
+    ctFitObjective(p, theta, cores = 2)$value, tolerance = 1e-8)
   # A triangle its pivots already lead stays as it is.
   expect_null(ctsem:::.ctLoadingAnchorsChoose(chosen$spec, chosen$values))
 })

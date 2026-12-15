@@ -202,8 +202,8 @@ test_that("a per-row matrix's expression that reads no state is evaluated once a
   testthat::expect_equal(npar, ctsem:::.ctBackendNpar(spec$per_row))
   for (k in 1:2) {
     x <- stats::rnorm(npar, 0, 0.3)
-    a <- ctJuliaEvaluate(spec$once, x, cores = 1)
-    b <- ctJuliaEvaluate(spec$per_row, x, cores = 1)
+    a <- ctFitObjective(spec$once, x, cores = 1)
+    b <- ctFitObjective(spec$per_row, x, cores = 1)
     testthat::expect_equal(a$value, b$value, tolerance = 1e-10)
     testthat::expect_equal(as.numeric(a$gradient), as.numeric(b$gradient),
       tolerance = 1e-8)

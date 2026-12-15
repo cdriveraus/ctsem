@@ -69,7 +69,7 @@
   ctsem:::.ctBackendRawParameterNames(list(model_spec = spec), npar)
 }
 
-.pu_eval <- function(spec, x, method = "adjoint") ctJuliaEvaluate(
+.pu_eval <- function(spec, x, method = "adjoint") ctFitObjective(
   structure(spec, class = c("ctJuliaModel", "ctFitModel")), x,
   gradient = TRUE, gradient_method = method, cores = 1L)
 
@@ -1310,7 +1310,7 @@ test_that("sequential predictions are the fitted model's own, row by row", {
       o <- ctsem:::.ctJuliaObjective(handle(spec))
       xx <- ctsem:::.ctJuliaNumericVector(x)
       seq <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_sequential(o, xx))
-      value <- ctJuliaEvaluate(handle(spec), x, gradient = FALSE, cores = 1L)$value
+      value <- ctFitObjective(handle(spec), x, gradient = FALSE, cores = 1L)$value
       expect_equal(sum(seq$llrow), value, tolerance = 1e-8)
       kal <- ctsem:::.ctBackendJuliaValue(module$ctsem_kalman(o, xx,
         subject_matrices = FALSE))
@@ -1440,7 +1440,7 @@ test_that("a unit with every effect in the filter predicts its rows from one pas
         o)), h, info = label)
       xx <- ctsem:::.ctJuliaNumericVector(x)
       seq <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_sequential(o, xx))
-      value <- ctJuliaEvaluate(handle(spec), x, gradient = FALSE, cores = 1L)$value
+      value <- ctFitObjective(handle(spec), x, gradient = FALSE, cores = 1L)$value
       expect_equal(sum(seq$llrow), value, tolerance = 1e-8, info = label)
       out[[as.character(h)]] <- seq
     }

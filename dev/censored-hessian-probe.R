@@ -24,7 +24,7 @@ H_of <- function(fn, x) {
   if (inherits(out, "try-error")) return(structure(NA, err = as.character(out)))
   matrix(as.numeric(out), npar, npar)
 }
-grad <- function(x) as.numeric(ctJuliaEvaluate(spec, x, gradient = TRUE)$gradient)
+grad <- function(x) as.numeric(ctFitObjective(spec, x, gradient = TRUE)$gradient)
 fdH <- function(x, h = 1e-5) {
   sapply(seq_len(npar), function(j) {
     up <- x; up[j] <- up[j] + h; dn <- x; dn[j] <- dn[j] - h
@@ -33,7 +33,7 @@ fdH <- function(x, h = 1e-5) {
 }
 report <- function(label, x) {
   cat("====", label, "\n")
-  cat("value", ctJuliaEvaluate(spec, x, gradient = FALSE)$value,
+  cat("value", ctFitObjective(spec, x, gradient = FALSE)$value,
     " gradient finite:", all(is.finite(grad(x))), "\n")
   for (fn in c("ctsem_hessian", "ctsem_hessian_forward")) {
     H <- H_of(fn, x)
