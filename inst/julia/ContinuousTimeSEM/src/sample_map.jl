@@ -4243,7 +4243,10 @@ against central differences (in every population coordinate and `nu` effect
 coordinates), and the map's log Jacobian against the log absolute determinant
 of its Jacobian by differences, each as the largest error over the largest
 entry. Both near zero say the change of variables is exact; for tests. `tri`
-puts a random triangular map on theta. `reflect` is the joint density's
+puts a random triangular map on theta, after a whitening in a random
+coordinate order (`_jmap_order`). `inverse` is the largest error of the latent
+point recovered from the point it maps to (`_jmap_inverse`), relative to its
+largest entry. `reflect` is the joint density's
 change, relative, when every loading column and its units' coordinates are
 negated (`_jmap_reflect!`): zero, or NaN without a reduced-rank level.
 `cells` builds the members' coupling through their cells, as sampling does
@@ -4274,6 +4277,8 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
         m = _jmap_with(m; tri=_JMapTri(n, par, 0.1 .* randn(rng, n), coef(0.2), coef(0.1),
             pairs(0.1), 0.1 .* randn(rng, n), coef(0.2), 0.2 .* randn(rng, n),
             0.2 .* randn(rng, n)))
+        order = randperm(rng, n)
+        m = _jmap_with(m; Ct=_jmap_whitening(m.Ct * transpose(m.Ct), order), order=order)
     end
     (scale || fns) && (m = _jmap_random_learnt(m, rng; scale=scale, fns=fns))
     xt = 0.3 .* randn(rng, D)
@@ -4301,6 +4306,7 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
     expected = _jmap_whitening_logdet(m) + f.ltheta + f.lunits + f.lscale
     numeric = logabsdet(J)[1]
     th0, x0 = _jmap_point(m, xt)
+    inverse = maximum(abs, _jmap_inverse(m, th0, x0) .- xt) / max(maximum(abs, xt), 1e-300)
     gx = zeros(D)
     v0 = ctsem_sample_density!(gx, sampler, x0)
     reflect = if isempty(_jmap_loading_columns(m))
@@ -4310,8 +4316,8 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
         abs(ctsem_sample_density!(gx, sampler, x1) - v0) / max(abs(v0), 1.0)
     end
     return (gradient=gerr / max(maximum(abs, g[idx]), 1e-300),
-        jacobian=abs(numeric - expected) / max(abs(expected), 1.0), ndim=D,
-        coordinates=D - npar, reflect=reflect, cells=ncells)
+        jacobian=abs(numeric - expected) / max(abs(expected), 1.0), inverse=inverse,
+        ndim=D, coordinates=D - npar, reflect=reflect, cells=ncells)
 end
 
 export ctsem_sample_map_check
