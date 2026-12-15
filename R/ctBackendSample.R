@@ -323,40 +323,15 @@
   # `control` here, and handed in by `ctFit(optimize = FALSE)`, whose control
   # carries its own resolved chain count and warmup either way.
   if (is.null(nutsgiven)) nutsgiven <- .ctBackendNutsControls(control)
-  # The joint target from the fit's estimate, where the random-effects check
-  # finds Laplace's error moving it a standard error or more, starts from a
-  # variational fit instead (`.ctSampleStart()`). Before the TI values join the
-  # parameters, as the variational fit optimises with them imputed. SAEM's
-  # kernel places its chains by its own run.
   sampled <- .ctBackendSampleRoute(.ctBackendIntOverPop(fit$model_spec),
     override = control$intoverpop)
-  if (isTRUE(control$randomeffectscheck) && !isTRUE(state_explicit) &&
-      !identical(control$sampler, "saem") && identical(sampled, "none")) {
-    fit <- .ctSampleStart(fit, cores = checkcores, verbose = verbose,
-      refit = variationalfit)
-  }
-  # Missing TI predictor values are sampled with the rest unless the fit or
-  # `control$tipredMissing` says to impute them; a fit that imputed them, the
-  # placement of `ctFit(optimize = FALSE)` among them, gains them here.
-  tisampled <- .ctJuliaTIMissingSamples(fit$model_spec, control[["tipredMissing"]]) &&
-    NROW(fit$model_spec$ti_imputed) > 0L
-  if (tisampled) fit <- .ctJuliaTIMissingSampleFit(fit)
   # A marginal target remains where nothing is left to draw: a model without
   # random effects, or effects the filter carries as states ('augmented').
   marginal <- !identical(sampled, "none")
-  # The check the marginal target's start is built from, where the fit lacks
-  # one: DAIS's normal, which the map starts from and is whitened by
-  # (`.ctBackendSmcStart()`, `.ctBackendSampleMetric()`), as SMC's particles
-  # start from it. From the Hessian alone the map took 15 minutes for its
-  # first window on the 75-parameter time series. Not with sampled TI values,
-  # whose coordinates the fit's objective does not have, nor on the
-  # state-explicit target, whose metric covers the states too. `checkcores`,
-  # because workers may still be warming (`.ctJuliaSampleFit()`). From the
-  # sampler's own seed, as its chains are, so that a sample call draws the
-  # same whatever R's stream holds.
-  if (marginal && !isTRUE(state_explicit) && !tisampled)
-    fit <- .ctBackendSampleCheck(fit, cores = checkcores, verbose = verbose,
-      seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
+  # The sampler, written back into `control`, which is what the engine call and
+  # every worker read it from, and refused where it has no version of the
+  # target before anything runs.
+  control$sampler <- .ctBackendSamplerName(control$sampler)
   if (identical(control$sampler, "saem") && (marginal || isTRUE(state_explicit))) {
     stop("control$sampler = 'saem' samples the joint posterior over population ",
       "parameters and random effects, and this run asks for ",
@@ -370,16 +345,42 @@
       "parameters by tempered SMC, and this run asks for ",
       if (isTRUE(state_explicit)) "the joint posterior over the latent states. "
       else "the joint posterior over parameters and random effects. ",
-      "Sample with intoverpop = 'laplace' or 'augmented', or use the default sampler.",
+      "Sample with intoverpop = 'augmented', or use the default sampler.",
       call. = FALSE)
   }
-  # The sampler, written back into `control`, which is what the engine call and
-  # every worker read it from.
-  control$sampler <- .ctBackendSamplerName(control$sampler)
+  placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
+  # The joint target from the fit's estimate, where the random-effects check
+  # finds Laplace's error moving it a standard error or more, starts from a
+  # variational fit instead (`.ctSampleStart()`). Before the TI values join the
+  # parameters, as the variational fit optimises with them imputed. SAEM's
+  # kernel places its chains by its own run.
+  if (isTRUE(control$randomeffectscheck) && !isTRUE(state_explicit) &&
+      !identical(control$sampler, "saem") && identical(sampled, "none")) {
+    fit <- .ctSampleStart(fit, cores = checkcores, verbose = verbose,
+      refit = variationalfit)
+  }
+  # Missing TI predictor values are sampled with the rest unless the fit or
+  # `control$tipredMissing` says to impute them; a fit that imputed them, the
+  # placement of `ctFit(optimize = FALSE)` among them, gains them here.
+  tisampled <- .ctJuliaTIMissingSamples(fit$model_spec, control[["tipredMissing"]]) &&
+    NROW(fit$model_spec$ti_imputed) > 0L
+  if (tisampled) fit <- .ctJuliaTIMissingSampleFit(fit)
+  # The check the marginal target's start is built from, where the fit lacks
+  # one: DAIS's normal, which the map starts from and is whitened by
+  # (`.ctBackendSmcStart()`, `.ctBackendSampleMetric()`), as SMC's particles
+  # start from it. From the Hessian alone the map took 15 minutes for its
+  # first window on the 75-parameter time series. Not with sampled TI values,
+  # whose coordinates the fit's objective does not have, nor on the
+  # state-explicit target, whose metric covers the states too. `checkcores`,
+  # because workers may still be warming (`.ctJuliaSampleFit()`). From the
+  # sampler's own seed, as its chains are, so that a sample call draws the
+  # same whatever R's stream holds.
+  if (marginal && !isTRUE(state_explicit) && !tisampled)
+    fit <- .ctBackendSampleCheck(fit, cores = checkcores, verbose = verbose,
+      seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
   mapped <- .ctSampleMapped(control$sampler, state_explicit)
   .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
     state_explicit), nutsgiven)
-  placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
   # NUTS's warm-up through the map is the map's learning schedule
   # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
   # never sets it (`.ctBackendSampleEngine()`). The windows carry each chain
@@ -1639,9 +1640,7 @@
     if (mapped && !settings$cell_coupling) arguments$cell_coupling <- FALSE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
-    # explicitly when something asked for the other one. `ctsem_sample` (the
-    # joint entry, the `!isTRUE(marginal)` branch above) has no such keyword
-    # at all, so this is deliberately only reachable on the marginal path.
+    # explicitly when something asked for the other one.
     arguments$gradient_method <- target$gradient
   }
   if (isTRUE(target$marginal) && !mapped) arguments$coreset <- isTRUE(settings$coreset)
@@ -1656,9 +1655,10 @@
   if (isTRUE(target$marginal) && isTRUE(target$state_explicit)) {
     arguments$nparameters <- as.integer(target$npar)
   }
+  # NUTS through the map, SAEM's kernel, or NUTS with a fixed metric on the
+  # state-explicit target, the one target the map does not cover.
   entry <- if (mapped) module$ctsem_sample_map else
-    if (isTRUE(target$marginal)) module$ctsem_sample_marginal else
-    if (saem) module$ctsem_saem_sample else module$ctsem_sample
+    if (saem) module$ctsem_saem_sample else module$ctsem_sample_marginal
   # Tempered SMC takes the start, the metric, the particle count and the final
   # phase's targets; none of NUTS's warmup settings, and no R-hat target -- its
   # final phase is many short chains, whose split R-hat reads their
@@ -1980,7 +1980,7 @@
     effect_cov_cols = as.integer(result$effect_cov_cols),
     marginal = identical(as.integer(result$ndim), as.integer(result$npar)),
     # Which posterior was sampled, 'joint' (`intoverpop = 'none'`) or
-    # 'marginal' (`'laplace'` or `'augmented'`) -- distinct from
+    # 'marginal' (`'augmented'`, or a model without random effects) -- distinct from
     # `marginal` above, which asks a narrower question (whether the sampled
     # space was exactly `npar`-dimensional) that reads FALSE for both the
     # `'none'` route and the state-explicit one alike.

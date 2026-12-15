@@ -590,7 +590,7 @@ test_that("the joint posterior with missing TI predictor values sampled is drawn
   u <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, "sample",
     intoverpop = "none", cores = 2,
     control = list(chains = 2, draws = 150, minESS = 0, seed = 1L))))
-  expect_identical(u$sample$sampler, "map")
+  expect_identical(u$sample$sampler, "nuts")
   draws <- u$estimate$rawposterior
   expect_equal(ncol(draws), npar + 3L)
   ti <- draws[, npar + seq_len(3), drop = FALSE]

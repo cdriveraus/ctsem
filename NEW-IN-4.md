@@ -141,12 +141,16 @@ the choice and one for the response time given the choice.
 - If the approximation for the random effects would move an estimate by a
   standard error or more, sampling first fits the model again with
   `intoverpop = 'variational'` and starts there.
+- The sampler is NUTS, run through a transformation of the parameters that
+  it learns from its own draws. Random effects that the Kalman filter
+  integrates exactly, such as random intercepts in a linear model, are
+  integrated, and the others are sampled with the parameters.
 - The sampler shortens its steps itself where they would lose accuracy,
   splitting a step into shorter ones inside a trajectory where needed (the
   WALNUTS algorithm), so divergent transitions are rare. `summary()` gives
-  their share. Some models without random effects
-  are sampled by sequential Monte Carlo, which runs as many chains as it needs
-  and does not use `chains`.
+  their share.
+- `sampleControl = list(sampler = 'smc')` samples a model without random
+  effects by sequential Monte Carlo.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.

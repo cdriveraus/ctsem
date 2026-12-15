@@ -3780,7 +3780,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
 #' defaults. The settings are entries of \code{control}, and
 #' \code{finishsamples} is not used. The main ones are \code{chains} (4),
-#' \code{warmup} (200, not used by the default sampler, which learns its own),
+#' \code{warmup} (200, used by SAEM's kernel only),
 #' \code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
 #' \code{processes} (\code{FALSE}). \code{saveEffects = TRUE} keeps every draw
 #' of every random effect in \code{fit$sample$effects}. Their means and sds

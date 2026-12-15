@@ -48,7 +48,7 @@ This vignette fits one small model in each of these ways, with both backends
 ## Sampling and optimizing
 
 **Sampling** (`optimize = FALSE`) draws from the posterior by MCMC, with
-Stan's sampler for `backend = 'stan'` and the Julia engine's own samplers for
+Stan's sampler for `backend = 'stan'` and the Julia engine's own sampler for
 `backend = 'julia'`. The uncertainty is the spread of the draws, and no normal
 approximation is involved. This is the most reliable approach and the
 slowest.
@@ -329,7 +329,9 @@ decides what an interval describes.
   few subjects usually has a skewed posterior.
 - **Sampled**: `optimize = FALSE`, or `ctFitUncertainty(fit, 'sample')` after
   an optimized fit. The parameters and each subject's random effects are drawn
-  together from their joint posterior.
+  together from their joint posterior. Random effects that the Kalman filter
+  integrates exactly, such as random intercepts with Gaussian indicators, are
+  integrated.
 
 Sampling can be quick. It stops when targets for the effective sample size
 and R-hat are met, and lower targets give a rougher posterior. For a

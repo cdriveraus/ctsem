@@ -102,9 +102,10 @@ categorical_model <- function(names, type, asymptotes = NULL) {
 # replay runs what was recorded, on one thread, so a step that is slow here is
 # slow in every build: on these 8 subjects the cint sd sits near zero, and a
 # profile of every parameter walked refits to the iteration cap (25 refits,
-# 4.6 min) and the Laplace marginal sampler ran at full tree depth (2.2 min),
-# dev1 2026-10-16. Hence one parameter, few iterations and a shallow tree:
-# values, not types, so the same code is compiled.
+# 4.6 min) and the sampler ran at full tree depth (2.2 min), dev1 2026-10-16.
+# Hence one parameter, few iterations and a shallow tree: values, not types,
+# so the same code is compiled. On the augmented route `sample` is NUTS
+# through the map on the filter's marginal.
 followups <- list(
   kalman = function(fit, dat, model) ctKalman(fit),
   loo = function(fit, dat, model) ctLOO(fit, folds = 2, cores = 1L),
@@ -114,27 +115,21 @@ followups <- list(
   generate = function(fit, dat, model) ctGenerateFromFit(fit, nsamples = 2, cores = 1L),
   particle = function(fit, dat, model) ctParticleLik(fit, particles = 20, cores = 1L),
   sample = function(fit, dat, model) ctFitUncertainty(fit, "sample",
-    control = list(sampler = "nuts", chains = 1L, warmup = 5L, draws = 5L,
-      maxdepth = 3L, processes = FALSE), cores = 1L))
+    control = list(chains = 1L, draws = 5L, maxdepth = 3L, processes = FALSE),
+    cores = 1L))
 # A sampled fit is a route of its own (`intoverpop = 'auto'` resolves to the
 # joint target when `optimize = FALSE`), the same whatever the shape's route,
-# so it follows one shape only. That shape's Laplace term is exact, so the
-# sampled fit and the `sample` follow-up both take its exact marginal; the
-# joint is asked for by name (`intoverpop = 'none'`), where it goes through the
-# map, the filter integrating the intercept (`ctsem_sample_map`). SAEM's
-# kernel, the joint's sampler where TI predictor values are sampled, is asked
-# for by name too, and so is 'checked' (its normal check, DAIS and importance
-# sampler), which a default fit no longer runs. `sample` and the sampled fit
-# name NUTS, the sampler the recorded calls hold: no setting chooses the
-# sampler (`.ctBackendSamplerName()`), and this shape's interval check chooses
-# tempered SMC.
+# so it follows one shape only. There the sampled fit and the `sample`
+# follow-up both take the joint target through the map, the filter
+# integrating the intercept (`ctsem_sample_map`). SAEM's kernel, which samples
+# every effect, is asked for by name, and so is 'checked' (its normal check,
+# DAIS and importance sampler), which a default fit no longer runs. NUTS with
+# a fixed metric runs only on the state-explicit target, which no shape
+# records.
 sampled_fit <- list(sampled = function(fit, dat, model) ctFit(dat, model,
   backend = "julia", optimize = FALSE, priors = TRUE, cores = 1L, verbose = 0,
-  sampleControl = list(sampler = "nuts", iter = 10L, chains = 1L, warmup = 5L,
-    maxdepth = 3L, processes = FALSE)),
-  map = function(fit, dat, model) ctFitUncertainty(fit, "sample",
-    intoverpop = "none", control = list(chains = 1L, warmup = 5L, draws = 5L,
-      maxdepth = 3L, processes = FALSE), cores = 1L),
+  sampleControl = list(chains = 1L, draws = 5L, maxdepth = 3L,
+    processes = FALSE)),
   saem = function(fit, dat, model) ctFitUncertainty(fit, "sample",
     intoverpop = "none", control = list(chains = 1L, warmup = 5L, draws = 5L,
       maxdepth = 3L, processes = FALSE, sampler = "saem"), cores = 1L),
