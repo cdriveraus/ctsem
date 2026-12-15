@@ -938,8 +938,10 @@ integrates, the layer otherwise (a filter objective is taken as a layer with
 no effects), and `npar`, `report` and `save_effects` are `ctsem_sample_map`'s,
 `cross` and `cell_coupling` the start map's (`_jmap_build`). `maxrows` is the
 most particles a stage's refit of the units' summaries reads, `nparticles` at
-0. No coreset applies. The record adds `gradients`, every density evaluation
-and pass over the subjects outside one, in gradients.
+0, and `unit_functions` whether the stages' maps learn the units' functions
+of theta, as NUTS through the map does. No coreset applies. The record adds
+`gradients`, every density evaluation and pass over the subjects outside one,
+in gradients.
 """
 function ctsem_sample_smc(objective, values::AbstractVector;
     hessian::Union{Nothing,AbstractMatrix}=nothing, widen::Real=2.0,
@@ -952,7 +954,8 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     progress_overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing,
     joint::Bool=false, npar::Integer=length(values),
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, save_effects::Bool=false,
-    cross::Bool=true, cell_coupling::Bool=true, maxrows::Integer=0)
+    cross::Bool=true, cell_coupling::Bool=true, maxrows::Integer=0,
+    unit_functions::Bool=true)
 
     t0 = time()
     forward0 = ctsem_forward_gradients()
@@ -966,7 +969,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     target = joint ?
         _smc_joint_target(_smc_joint_objective(objective), values, hessian, widen,
             Int(npar), cross, cell_coupling, maxrows > 0 ? Int(maxrows) : np, report,
-            save_effects) :
+            save_effects, unit_functions) :
         _smc_marginal_target(objective, values, hessian, widen, gradient_method)
     return _smc_run(target, t0, forward0, explosive0; widen=Float64(widen), nparticles=np,
         nmoves=Int(nmoves), maxdepth=Int(maxdepth), target_accept=Float64(target_accept),

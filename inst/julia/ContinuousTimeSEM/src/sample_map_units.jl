@@ -1232,33 +1232,56 @@ Returns the map and a summary (scores a draw, summed over units).
 """
 function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     progress=nothing)
-    sampler = m.sampler
-    laplace = sampler.laplace
-    t0 = time()
     picks = _jmap_picks(stages, maxdraws, m.npar)
     isempty(picks) && return m, nothing
     nchain = maximum(st -> st === nothing ? 0 : length(st.results), stages)
-    units = [U for U in 1:sampler.nunits if sampler.udims[U] > 0 &&
-             any(s -> fit.kof[s] > 0, m.members[U])]
-    m0 = _jmap_with(m; fns=nothing)
-    cands = (m0, _jmap_unitfns_build(m0, fit, fill(2, sampler.nunits)))
-    score = zeros(2, sampler.nunits, nchain)
-    drawn = zeros(Int, nchain)
-    for (i, (k, ch, t)) in enumerate(picks)
-        mp = stages[k].map
-        point = try
-            _jmap_point(mp, view(stages[k].results[ch].draws, :, t))
+    point = function (i)
+        k, ch, t = picks[i]
+        p = try
+            _jmap_point(stages[k].map, view(stages[k].results[ch].draws, :, t))
         catch err
             _ctsem_must_propagate(err) && rethrow()
             nothing
         end
-        point === nothing && continue
-        theta, x = point
+        return p === nothing ? nothing : (p[1], p[2], ch)
+    end
+    mc, info = _jmap_choose_unitfns_at(_jmap_with(m; fns=nothing), fit, length(picks), nchain,
+        point; progress=progress)
+    return mc === nothing ? (m, nothing) : (mc, info)
+end
+
+"""
+    _jmap_choose_unitfns_at(base, fit, n, nchain, point; progress)
+
+`_jmap_choose_unitfns`'s choice against the summaries of `base` (a map with no
+functions), on the `n` joint points `point(i)` gives, each `(theta, x, chain)`
+with `x` the joint vector (or `nothing`, skipped), `chain` one of `nchain`
+groups whose scores the record counts apart. Each point is reflected into the
+loadings' signs at the estimate in place, so `point` hands over copies.
+Returns `nothing` and no summary where no point could be scored.
+NUTS through the map scores its chains' draws against its refitted fixed
+summaries; tempered SMC on the joint target a stage's particles against the
+stage's blended summaries (sample_smc_joint.jl).
+"""
+function _jmap_choose_unitfns_at(m0::CTSEMJointMap, fit, n::Int, nchain::Int, point;
+    progress=nothing)
+    sampler = m0.sampler
+    laplace = sampler.laplace
+    t0 = time()
+    units = [U for U in 1:sampler.nunits if sampler.udims[U] > 0 &&
+             any(s -> fit.kof[s] > 0, m0.members[U])]
+    cands = (m0, _jmap_unitfns_build(m0, fit, fill(2, sampler.nunits)))
+    score = zeros(2, sampler.nunits, nchain)
+    drawn = zeros(Int, nchain)
+    for i in 1:n
+        p = point(i)
+        p === nothing && continue
+        theta, x, ch = p
         _jmap_reflect!(m0, theta, x)
         th = _laplace_extend(laplace, theta)
         Ls = _laplace_popchols(th, laplace.spec)
-        mu = th[m.P]
-        shift = th[m.R] .- m.thref[m.R]
+        mu = th[m0.P]
+        shift = th[m0.R] .- m0.thref[m0.R]
         # Each candidate read at theta: its learnt summaries, or its members'
         # shifts through their cells.
         at = (first(_jmap_at(cands[1], theta)), first(_jmap_at(cands[2], theta)))
@@ -1280,11 +1303,11 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
             return true
         end
         drawn[ch] += 1
-        _ctsem_call_hook(progress, i, length(picks))
+        _ctsem_call_hook(progress, i, n)
     end
     chains = findall(>(0), drawn)
     used = sum(drawn)
-    used == 0 && return m, nothing
+    used == 0 && return nothing, nothing
     form = ones(Int, sampler.nunits)
     for U in units
         g = 0.0
