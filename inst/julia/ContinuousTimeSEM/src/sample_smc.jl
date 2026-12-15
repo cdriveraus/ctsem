@@ -682,7 +682,8 @@ end
 
 A stage's latent coordinates (`_JMapTheta`): centred at the weighted cloud's
 mean, whitened by `cov`, the shrunk weighted covariance the moves' metric
-used to be, and where `learn`, theta's triangular map fitted to the cloud `X`
+used to be, in the coordinate order the cloud gives (`_jmap_order`), and
+where `learn`, theta's triangular map fitted to the cloud `X`
 the last stage's moves left, weighted by `w` to the stage's density
 (`_jmap_learn_tri`, the map sampler's own fit, as large as the cloud supports).
 Without the map, NUTS in these coordinates under the identity is NUTS in
@@ -693,8 +694,8 @@ function _smc_geometry(X::AbstractMatrix{Float64}, w::AbstractVector{Float64},
     n = size(X, 1)
     theta0 = vec(X * (w ./ sum(w)))
     S = (Matrix(cov) .+ transpose(Matrix(cov))) ./ 2
-    Ct = Matrix(cholesky(Symmetric(S + 1e-12 * max(tr(S), 1.0) / n * I)).L)
-    geo = _JMapTheta(n, theta0, Ct, nothing)
+    order = _jmap_order(X, w)
+    geo = _JMapTheta(n, theta0, _jmap_whitening(S, order), order, nothing)
     return learn ? _jmap_learn_tri(geo, X; weights=w) : geo
 end
 
@@ -915,7 +916,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     Cprev = copy(S0)
     # The moves run in latent coordinates (`_smc_geometry`), whose metric is
     # the identity; the start normal's are its own whitening.
-    geo = _JMapTheta(ndim, m0, Matrix(F0.L), nothing)
+    geo = _JMapTheta(ndim, m0, Matrix(F0.L), collect(1:ndim), nothing)
     metric = _metric_from_covariances([1:ndim], [Matrix{Float64}(I, ndim, ndim)])
     stages = NamedTuple[]
     # What the last moves left owing, a log weight per particle

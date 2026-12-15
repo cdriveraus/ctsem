@@ -824,8 +824,9 @@ The map (this file's header), in its parts:
   member whose cells read nothing theta moves), and `G` holds what the cells'
   slopes do not span. Where `fns` is learnt, a member it holds takes its
   summary as a function of theta instead (`_jmap_fns_at!`).
-- Theta's map: its centre `theta0`, whitening factor `Ct` and triangular map
-  `tri`.
+- Theta's map: its centre `theta0`, whitening factor `Ct`, the coordinate
+  order `order` in which `Ct` is triangular (`Ct[order, :]` is lower
+  triangular; `_jmap_order`), and triangular map `tri`, in that order.
 - The units: their common scale (`scale`, where learnt), and whether each unit
   of one block is placed at theta (`placed`, `_jmap_place`) rather than built
   from its members' summaries.
@@ -850,15 +851,17 @@ struct CTSEMJointMap{S}
     fns::Union{Nothing,_JMapUnitFns}
     theta0::Vector{Float64}
     Ct::Matrix{Float64}
+    order::Vector{Int}
     tri::Union{Nothing,_JMapTri}
     scale::Union{Nothing,_JMapScale}
     placed::Bool
 end
 
 _jmap_with(m::CTSEMJointMap; Lam=m.Lam, h=m.h, G=m.G, cells=m.cells, fns=m.fns,
-    theta0=m.theta0, Ct=m.Ct, tri=m.tri, scale=m.scale, placed=m.placed) =
+    theta0=m.theta0, Ct=m.Ct, order=m.order, tri=m.tri, scale=m.scale,
+    placed=m.placed) =
     CTSEMJointMap(m.sampler, m.npar, m.P, m.row, m.R, m.own, m.members, Lam, h, G,
-        m.thref, cells, fns, theta0, Ct, tri, scale, placed)
+        m.thref, cells, fns, theta0, Ct, order, tri, scale, placed)
 
 """Member `s`'s coupled positions, `R` then its own: the columns of `G[s]`."""
 _jmap_coupled(m::CTSEMJointMap, s::Int) = vcat(m.R, m.own[s])
@@ -911,16 +914,88 @@ end
 Theta's part of the map alone, `theta = theta0 + Ct T(w)`, for a sampler that
 moves theta and nothing else through it: tempered SMC's moves and final
 chains (`_smc_geometry`, sample_smc.jl), refitted from the cloud at every
-stage. The functions of theta's part below take either.
+stage. `Ct[order, :]` is lower triangular. The functions of theta's part below
+take either.
 """
 struct _JMapTheta
     npar::Int
     theta0::Vector{Float64}
     Ct::Matrix{Float64}
+    order::Vector{Int}
     tri::Union{Nothing,_JMapTri}
 end
 
-_jmap_with(m::_JMapTheta; tri=m.tri) = _JMapTheta(m.npar, m.theta0, m.Ct, tri)
+_jmap_with(m::_JMapTheta; tri=m.tri) = _JMapTheta(m.npar, m.theta0, m.Ct, m.order, tri)
+
+"""
+Whether theta's whitening and triangular map take its coordinates in the order
+its draws give (`_jmap_order`), or in parameter order.
+"""
+const _JMAP_ORDER = Ref(true)
+
+"""
+    ctsem_set_map_order!(on)
+
+Theta's coordinate order in the map and in SMC's moves: read from the draws
+(`true`, the default) or parameter order (`false`). Returns the previous
+setting.
+"""
+function ctsem_set_map_order!(on::Bool)
+    old = _JMAP_ORDER[]
+    _JMAP_ORDER[] = on
+    return old
+end
+
+"""
+    _jmap_order(X, w)
+
+The order theta's whitening and triangular map take its coordinates in, read
+from draws `X` (a column each, weighted by `w`). A component's log scale is
+linear in its parents (`_jmap_tri_terms`), so the map follows a spread that
+moves with another coordinate only where that coordinate comes first. On the
+laplace fixture T0MEANS's spread grows 35-fold as the drift weakens; with
+T0MEANS first, its latent scale still varied 4.7-fold across the drift, and
+with the drift first it did not (`review/SAMPLING-ess-diffusion-2026-12.md`).
+
+`D[k, j]` is the squared correlation of coordinate `k`'s squared deviation with
+`j`'s saturated value, the spread's dependence `_jmap_tri_scores` reads. A
+coordinate comes earlier the more it sets the others' spreads than they set
+its own (`D`'s column sum less its row sum), ties in parameter order. Parameter
+order where `_JMAP_ORDER` is off or the draws are too few.
+"""
+function _jmap_order(X::AbstractMatrix, w::AbstractVector)
+    n, N = size(X)
+    (_JMAP_ORDER[] && n > 1 && N > 4) || return collect(1:n)
+    p = collect(Float64, w) ./ sum(w)
+    Z = Matrix{Float64}(X)
+    Z .-= Z * p
+    Z ./= sqrt.(max.((Z .^ 2) * p, 1e-300))
+    S = _jmap_tri_sat.(Z)
+    Q = Z .^ 2
+    for A in (S, Q)
+        A .-= A * p
+        A ./= sqrt.(max.((A .^ 2) * p, 1e-300))
+    end
+    D = ((Q .* transpose(p)) * transpose(S)) .^ 2
+    D[diagind(D)] .= 0
+    net = vec(sum(D; dims=1)) .- vec(sum(D; dims=2))
+    return sortperm(net; rev=true)
+end
+
+"""The whitening factor of covariance `S` in coordinate order `order`: the
+Cholesky factor of `S[order, order]` with its rows put back in parameter order,
+so that `theta = theta0 + Ct u` and `Ct[order, :]` is lower triangular."""
+function _jmap_whitening(S::AbstractMatrix, order::Vector{Int})
+    n = size(S, 1)
+    Sp = Matrix{Float64}(S)[order, order]
+    L = cholesky(Symmetric(Sp + 1e-12 * max(tr(Sp), 1.0) / n * I)).L
+    Ct = zeros(n, n)
+    Ct[order, :] .= L
+    return Ct
+end
+
+"""The log determinant of theta's whitening, `log det Ct`."""
+_jmap_whitening_logdet(m) = sum(i -> log(m.Ct[m.order[i], i]), 1:m.npar)
 
 const _JMapThetaLike = Union{CTSEMJointMap,_JMapTheta}
 
@@ -939,7 +1014,8 @@ function _jmap_learn_tri(m::_JMapThetaLike, pooled::AbstractMatrix;
     progress=nothing)
     N = size(pooled, 2)
     pick = N > 4000 ? round.(Int, range(1, N; length=4000)) : collect(1:N)
-    U = LowerTriangular(m.Ct) \ (pooled[:, pick] .- m.theta0)
+    o = m.order
+    U = LowerTriangular(m.Ct[o, :]) \ (pooled[o, pick] .- m.theta0[o])
     tri = _jmap_tri_fit(U; weights=weights === nothing ? nothing : weights[pick],
         parallel=parallel, progress=progress)
     return tri === nothing ? m : _jmap_with(m; tri=tri)
@@ -972,13 +1048,16 @@ end
 """Theta's latent coordinates."""
 function _jmap_theta_inverse(m::_JMapThetaLike, theta::AbstractVector)
     L = m.Ct
-    u = collect(Float64, theta) .- m.theta0
+    o = m.order
+    x = collect(Float64, theta) .- m.theta0
+    u = similar(x)
     @inbounds for i in eachindex(u)
-        acc = u[i]
+        r = o[i]
+        acc = x[r]
         for k in 1:(i - 1)
-            acc -= L[i, k] * u[k]
+            acc -= L[r, k] * u[k]
         end
-        u[i] = acc / L[i, i]
+        u[i] = acc / L[r, i]
     end
     m.tri === nothing && return u
     return _jmap_tri_inverse(m.tri, u)
@@ -2561,9 +2640,9 @@ function _jmap_build(sampler::CTSEMSampler, theta0::Vector{Float64},
     S = Symmetric((Matrix{Float64}(cov) .+ transpose(Matrix{Float64}(cov))) ./ 2)
     coupling = (cross && cells) ?
         _jmap_cells_build!(G, sampler, P, row, R, own, flat, th, Ls, modes, S) : nothing
-    Ct = Matrix(cholesky(Symmetric(Matrix(S) + 1e-12 * max(tr(S), 1.0) / npar * I)).L)
+    Ct = _jmap_whitening(S, collect(1:npar))
     m = CTSEMJointMap(sampler, npar, P, row, R, own, members, Lam, h, G, copy(th),
-        coupling, nothing, copy(theta0), Ct, nothing, nothing, placed)
+        coupling, nothing, copy(theta0), Ct, collect(1:npar), nothing, nothing, placed)
     return m, isempty(flat) ? 0 : _jmap_solve_passes(m)
 end
 
@@ -2589,7 +2668,8 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
     shrunk = _smc_shrunk_cov(Matrix{Float64}(thetas), ones(nr), m.Ct * transpose(m.Ct))
     theta0 = vec(mean(thetas; dims=2))
     S = shrunk.cov
-    Ct = Matrix(cholesky(Symmetric(S + 1e-12 * max(tr(S), 1.0) / npar * I)).L)
+    order = _jmap_order(thetas, ones(nr))
+    Ct = _jmap_whitening(S, order)
     nP = length(m.P)
     flat = _jmap_flat(m)
     stats = _jmap_stats(m)
@@ -2623,7 +2703,8 @@ function _jmap_refit(m::CTSEMJointMap, Wl::AbstractMatrix, rng; maxrows::Int=400
         end
         refit += 1
     end
-    return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct, cells=cells), refit,
+    return _jmap_with(m; Lam=Lam, h=h, G=G, theta0=theta0, Ct=Ct, order=order,
+        cells=cells), refit,
         shrunk.lambda, rows
 end
 
@@ -4217,7 +4298,7 @@ function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::Abstract
     end
     f = _jmap_forward(m, xt)
     ncells = m.cells === nothing ? 0 : count(!isnothing, m.cells)
-    expected = sum(log, diag(m.Ct)) + f.ltheta + f.lunits + f.lscale
+    expected = _jmap_whitening_logdet(m) + f.ltheta + f.lunits + f.lscale
     numeric = logabsdet(J)[1]
     th0, x0 = _jmap_point(m, xt)
     gx = zeros(D)
