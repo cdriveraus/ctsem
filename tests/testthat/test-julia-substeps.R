@@ -191,6 +191,94 @@ test_that("a level's stage is handed the modes of the stage it starts from", {
   }
 })
 
+# A model with both meshes: a cubic drift, which the time mesh's substeps
+# integrate, and a measurement variance that reads a second state, which the
+# node mesh's nodes integrate. Each mesh is raised only on its own error: the
+# move each comparison reads is replaced here, by which mesh it compares.
+.substep_two_mesh_model <- function() {
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "y",
+    latentNames = c("x", "v"), LAMBDA = matrix(c(1, 0), 1),
+    DRIFT = matrix(c("xdrift", 0, 0, "vdrift"), 2, byrow = TRUE),
+    CINT = matrix(c("-0.3 * x^3", 0), 2),
+    DIFFUSION = matrix(c("xdiff", 0, 0, 0.5), 2, byrow = TRUE),
+    T0MEANS = matrix(0, 2), T0VAR = matrix(c(1, 0, 0, 0.6), 2),
+    MANIFESTMEANS = matrix("mm"), MANIFESTVAR = matrix("exp(v)"))))
+  m$pars$transform[m$pars$param %in% c("xdrift", "vdrift", "xdiff", "mm")] <- "param"
+  m$pars$indvarying <- FALSE
+  m
+}
+.substep_two_mesh_data <- function(nsub = 8, nobs = 15, seed = 4) {
+  set.seed(seed)
+  do.call(rbind, lapply(seq_len(nsub), function(i) {
+    x <- stats::rnorm(1)
+    y <- numeric(nobs)
+    times <- cumsum(c(0, stats::rexp(nobs - 1) + 0.2))
+    for (t in seq_len(nobs)) {
+      if (t > 1) for (k in 1:100) {
+        h <- (times[t] - times[t - 1]) / 100
+        x <- x + (-0.5 * x - 0.3 * x^3) * h + sqrt(h) * stats::rnorm(1)
+      }
+      y[t] <- x + stats::rnorm(1, 0, exp(stats::rnorm(1, -1, 0.4) / 2))
+    }
+    data.frame(id = i, time = times, y = y)
+  }))
+}
+.substep_two_mesh_fit <- function(moves) {
+  calls <- list()
+  testthat::local_mocked_bindings(.ctJuliaSubstepMove = function(coarse, fine, ...) {
+    mesh <- c(time = !identical(fine$substeps$uniform, coarse$substeps$uniform),
+      nodes = !identical(fine$measurement$nodes, coarse$measurement$nodes))
+    calls[[length(calls) + 1L]] <<- mesh
+    which <- names(mesh)[mesh]
+    if (length(which) != 1L) return(NA_real_)
+    seen <- sum(vapply(calls, function(m) m[[which]], logical(1)))
+    moves[[which]][min(seen, length(moves[[which]]))]
+  }, .env = parent.frame())
+  fit <- withr::with_seed(1, suppressWarnings(suppressMessages(ctFit(
+    .substep_two_mesh_data(), .substep_two_mesh_model(), backend = "julia",
+    cores = 1, verbose = 0, optimcontrol = list(estonly = TRUE)))))
+  list(fit = fit, calls = calls)
+}
+
+test_that("the time mesh and the node mesh are each raised only on their own error", {
+  # Each read compares one mesh, never both.
+  timeup <- .substep_two_mesh_fit(list(time = c(1, 0), nodes = 0))
+  expect_true(all(vapply(timeup$calls, function(m) sum(m) == 1L, logical(1))))
+  s <- timeup$fit$substeps
+  expect_equal(s$level, 1L)
+  expect_equal(s$uniform, 2L)
+  expect_equal(s$nodelevel, 0L)
+  expect_equal(s$nodes, 3L)
+  expect_equal(s$shift, 0)
+  expect_equal(s$nodeshift, 0)
+  expect_identical(timeup$fit$model_spec$measurement$nodes, 3L)
+  nodesup <- .substep_two_mesh_fit(list(time = 0, nodes = c(1, 1, 0)))
+  s <- nodesup$fit$substeps
+  expect_equal(s$level, 0L)
+  expect_equal(s$uniform, 1L)
+  expect_equal(s$nodelevel, 2L)
+  expect_equal(s$nodes, 7L)
+  expect_identical(nodesup$fit$model_spec$measurement$nodes, 7L)
+  # The message reports each mesh apart.
+  expect_match(ctsem:::.ctJuliaSubstepMessage(s), "^Substeps: .*[.] Measurement integrated at 7 nodes")
+})
+
+test_that("each mesh's tolerance is its own setting", {
+  expect_error(ctsem:::.ctNlcontrolDefaults(list(nodetol = -1), "julia"),
+    "nodetol must be a positive number")
+  expect_error(ctsem:::.ctNlcontrolDefaults(list(substeptol = "a"), "julia"),
+    "substeptol must be a positive number")
+  set <- ctsem:::.ctNlcontrolDefaults(list(substeptol = 0.2), "julia")
+  expect_equal(c(set$substeptol, set$nodetol), c(0.2, 0.5))
+  # The node tolerance alone leaves the nodes at their default.
+  expect_identical(ctsem:::.ctNlcontrolDefaults(list(nodetol = 0.3), "julia")$measurementnodes,
+    "auto")
+  spec <- suppressWarnings(suppressMessages(ctFit(.substep_two_mesh_data(nsub = 2, nobs = 4),
+    .substep_two_mesh_model(), backend = "julia", fit = FALSE,
+    nlcontrol = list(substeptol = 0.2, nodetol = 0.3))))
+  expect_equal(c(spec$substeps$target, spec$measurement$target), c(0.2, 0.3))
+})
+
 test_that("the Laplace mesh is measured with each subject at its random-effect modes", {
   fit <- .substep_laplace_fit()
   spec <- fit$model_spec

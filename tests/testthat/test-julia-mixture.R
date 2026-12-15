@@ -307,7 +307,7 @@ test_that("coupled states take a lattice where the product rule has more points"
   # 'auto' starts the lattice at 16 points a shift, doubling with the levels.
   auto <- .mixture_spec(m, d)
   expect_identical(auto$measurement$points, 16L)
-  expect_identical(ctsem:::.ctSubstepLevel(auto, 2L)$measurement$points, 64L)
+  expect_identical(ctsem:::.ctNodeMeshLevel(auto, 2L)$measurement$points, 64L)
   expect_match(ctsem:::.ctJuliaSubstepMessage(list(nodes = 5L, lattice = c(6L, 288L))),
     "5 nodes a state, and over 6 states together by a lattice of 288 points")
   expect_match(ctsem:::.ctJuliaSubstepMessage(list(nodes = 5L)), "at 5 nodes[.]")
@@ -512,7 +512,7 @@ test_that("the Laplace sequential predictions of a mixture row are the mixture's
     'vint')
 })
 
-test_that("a fit chooses its nodes with the substep levels and reports them", {
+test_that("a fit chooses its nodes by levels of their own and reports them", {
   skip_on_cran()
   skip_without_julia()
   m <- .mixture_noise_model()
@@ -521,8 +521,11 @@ test_that("a fit chooses its nodes with the substep levels and reports them", {
   nodes <- fit$substeps$nodes
   expect_true(is.integer(nodes) && nodes >= 3L && nodes <= 11L)
   expect_identical(fit$model_spec$measurement$nodes, nodes)
-  expect_true(is.finite(fit$substeps$shift))
-  expect_true(is.finite(fit$substeps$llshift) && fit$substeps$llshift >= 0)
+  expect_true(is.finite(fit$substeps$nodeshift))
+  expect_true(is.finite(fit$substeps$nodellshift) && fit$substeps$nodellshift >= 0)
+  # No time mesh at maxtimestep = Inf, so no substep level or error.
+  expect_null(fit$substeps$level)
+  expect_null(fit$substeps$shift)
   expect_match(ctsem:::.ctJuliaSubstepMessage(fit$substeps), "log likelihood by about")
   expect_true(is.finite(fit$estimate$loglik))
 })
