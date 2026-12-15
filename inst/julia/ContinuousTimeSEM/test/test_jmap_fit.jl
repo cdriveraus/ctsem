@@ -1,4 +1,4 @@
-# How well the map sampler's learnt map fits (sample_map.jl,
+# How well NUTS's learnt map fits (sample_map.jl,
 # `_jmap_fit_reading`, `_jmap_curvature_width`): on draws a map that fits
 # would give, and on draws with a known misfit, a funnel in the units and
 # steps that split at one place.

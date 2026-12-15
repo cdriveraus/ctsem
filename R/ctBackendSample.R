@@ -540,7 +540,7 @@
     relearn_dropped = as.integer(.ctJuliaOr(m$relearn_dropped, 0L)))
 }
 
-# One of the map sampler's readings of how well its map fits
+# One of NUTS's readings of how well its learnt map fits
 # (`_jmap_fit_reading`, sample_map.jl), named: the share of transitions that
 # split a step and the parameters whose values where they started differ most
 # from the others' (posterior sds, signed); the units' latent sum of squares'
@@ -570,7 +570,7 @@
 }
 
 # Gradients per effective draw on a standard normal of `dimension`
-# coordinates under the map sampler's own settle and draws: `2^depth - 1`, its
+# coordinates under the map's own settle and draws: `2^depth - 1`, its
 # mean tree depth interpolated on log10 of the dimension between those
 # measured (`scripts/map-fit-2026-12/normalref.R`, three seeds a size), whose
 # draws are as good as independent.
