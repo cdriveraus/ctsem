@@ -332,6 +332,9 @@
 #' moves to a new cell of \code{PARS}, and its original cell becomes an
 #' expression of that cell and the drift diagonal. Not available with
 #' \code{covmattransform = 'cholesky'}.
+#' @param syntax A model in lavaan or Mplus syntax, as a character string, or
+#' in formula syntax, as a list of formulas. The syntax then writes the model
+#' matrices. See \code{\link{ctModelSyntax}}.
 #'
 #' @details A matrix cell can be one of four things:
 #'
@@ -422,7 +425,8 @@
 #' expression, such as \code{'log1p(exp(eta1))'}.
 #'
 #' @seealso \code{\link{ctPar}} for the fields a matrix cell can carry,
-#' \code{\link{ctFit}} for fitting the result.
+#' \code{\link{ctModelSyntax}} for the syntax, \code{\link{ctFit}} for
+#' fitting the result.
 #'
 #' @examples
 #' # Two processes, each measured by one variable. Everything not given
@@ -475,7 +479,12 @@ ctModel<-function(LAMBDA, type='ct',n.manifest = 'auto', n.latent='auto', Tpoint
   # them by position binds as it did there.
   ncategories=NULL, censormin=NULL, censormax=NULL,
   THRESHOLDS=NA, ASYMPTOTES=NA, RESPONSE=NA, WIENER=NA,
-  driftScaled=character(), TDrandom=NULL){
+  driftScaled=character(), TDrandom=NULL, syntax=NULL){
+
+  if (!is.null(syntax)) {
+    given <- setdiff(names(match.call())[-1L], 'syntax')
+    return(.ctSynCtModel(syntax, mget(given, envir = environment())))
+  }
 
   # Whether the caller chose tipredDefault, for the note that its default
   # changed in 4.0 (`.ctTipredDefaultNote()`).

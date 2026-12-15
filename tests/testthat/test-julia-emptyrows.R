@@ -41,7 +41,7 @@
     ctsem:::.ctJuliaForgetObjective(asmodel)
   })
   ctsem:::.ctJuliaForgetObjective(asmodel)
-  out <- ctJuliaEvaluate(asmodel, raw, gradient = TRUE)
+  out <- ctFitObjective(asmodel, raw, gradient = TRUE)
   out$llrow <- ctsem:::.ctBackendKalmanRaw(asmodel, raw)$llrow
   out
 }

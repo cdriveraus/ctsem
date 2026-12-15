@@ -181,7 +181,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   # correlation, a flat 0.5 crossed the bar on point one and reported the limit
   # off one interpolation.
   steps <- .ctFitProfileSteps(step, fit, npar)
-  # The base value is evaluated directly at the estimate (`ctJuliaEvaluate()`),
+  # The base value is evaluated directly at the estimate (`ctFitObjective()`),
   # not by an optimisation capped at one iteration as this used to do: nothing
   # is pinned, so nothing needs optimising, and an evaluate cannot take a step
   # a real fit would not have. `$loglik` is the likelihood and the objective
@@ -515,7 +515,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
 .ctFitProfilePoint <- function(fit, spec, optimcontrol, gradient, cores,
   start, index, value, maxiter) {
   if (!length(index)) {
-    out <- try(ctJuliaEvaluate(fit, pars = as.numeric(start), gradient = FALSE,
+    out <- try(ctFitObjective(fit, pars = as.numeric(start), gradient = FALSE,
       gradient_method = gradient, cores = cores), silent = TRUE)
     if (inherits(out, "try-error") || !length(out$value)) {
       return(list(value = NA_real_, par = start, iterations = NA_integer_))

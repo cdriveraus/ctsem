@@ -115,9 +115,9 @@ test_that("the adjoint matches forward mode on a count model", {
   set.seed(11)
   for (trial in 1:3) {
     at <- est + stats::rnorm(length(est), 0, 0.3)
-    adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-8)
   }
@@ -419,7 +419,7 @@ test_that("a count's likelihood is the Poisson-lognormal one", {
   # large sigma is the other half of it -- the error grew with the predictor's
   # variance and was invisible below 0.5.
   for (at in list(c(1.1, 0.3), c(1.1, 0.7), c(1.1, 1.2), c(6, 0.5), c(6, 2))) {
-    engine <- ctJuliaEvaluate(h, rawfor(list(mu = at[1], v = at[2])))$value
+    engine <- ctFitObjective(h, rawfor(list(mu = at[1], v = at[2])))$value
     expect_equal(engine, .pln_loglik(d$y, at[1], at[2]), tolerance = 1e-5,
       info = paste("mu", at[1], "predictor sd", at[2]))
   }
@@ -449,9 +449,9 @@ test_that("the adjoint is right with a count dispersion present", {
   set.seed(3)
   for (trial in 1:3) {
     at <- stats::rnorm(npar, 0, 0.25)
-    adjoint <- as.numeric(ctJuliaEvaluate(h, at, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(h, at, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(h, at, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(h, at, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-8)
   }

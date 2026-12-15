@@ -62,7 +62,7 @@ prep <- function(dat, model, poprank, label) {
   np <- ctsem:::.ctBackendNpar(sp)
   pt <- as.data.frame(sp$parameter_table)
   at <- rep(0.1, np)
-  invisible(try(ctJuliaEvaluate(h, at, gradient = TRUE), silent = TRUE))
+  invisible(try(ctFitObjective(h, at, gradient = TRUE), silent = TRUE))
   list(label = label, h = h, at = at, np = np,
     augdim = max(pt$row[pt$matrix == 'T0MEANS']))
 }
@@ -81,7 +81,7 @@ for (shape in list(list(nl = 10L, nmean = 10L), list(nl = 10L, nmean = 2L),
   NR <- 25L
   tim <- matrix(NA_real_, NR, length(conds))
   for (round in seq_len(NR)) for (j in seq_along(conds)) {
-    tim[round, j] <- system.time(ctJuliaEvaluate(conds[[j]]$h, conds[[j]]$at,
+    tim[round, j] <- system.time(ctFitObjective(conds[[j]]$h, conds[[j]]$at,
       gradient = TRUE))[['elapsed']]
   }
   for (j in seq_along(conds)) say(sprintf(

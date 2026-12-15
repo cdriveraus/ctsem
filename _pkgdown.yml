@@ -145,7 +145,7 @@ reference:
   - plot.ctFitAdequacy
   - ctModelImprove
   - plot.ctModelImprove
-  - ctModelProposals
+  - ctModelImproveProposals
   - ctPostPredPlots
   - ctPostPredict
   - ctPostPredData
@@ -174,7 +174,7 @@ reference:
   - ctJuliaSetup
   - ctJuliaProcesses
   - ctJuliaKill
-  - ctJuliaEvaluate
+  - ctFitObjective
 - title: Datasets
   contents:
   - ctExample1

@@ -90,11 +90,11 @@ if (requireNamespace('testthat', quietly = TRUE)) {
         model = covmat_model(tf), backend = 'julia', fit = FALSE, cores = 1L)))
       np <- ctsem:::.ctBackendNpar(p)
       set.seed(7); pars <- rnorm(np, 0, 0.05)
-      g <- ctsem:::ctJuliaEvaluate(p, pars = pars, gradient = TRUE)
+      g <- ctsem:::ctFitObjective(p, pars = pars, gradient = TRUE)
       got[[tf]] <- g$value
       # the reverse pass has to honour the same setting the forward did, or the
       # gradient describes a different model than the likelihood
-      ll <- function(q) ctsem:::ctJuliaEvaluate(p, pars = q,
+      ll <- function(q) ctsem:::ctFitObjective(p, pars = q,
         gradient = FALSE)$value
       h <- 1e-5
       idx <- unique(round(seq(1, np, length.out = 4)))
@@ -136,7 +136,7 @@ if (requireNamespace('testthat', quietly = TRUE)) {
       p <- suppressWarnings(suppressMessages(ctFit(datalong = dat, model = m,
         backend = 'julia', fit = FALSE, cores = 1L)))
       set.seed(9); pars <- rnorm(ctsem:::.ctBackendNpar(p), 0, 0.3)
-      got[[tf]] <- ctsem:::ctJuliaEvaluate(p, pars = pars, gradient = TRUE)
+      got[[tf]] <- ctsem:::ctFitObjective(p, pars = pars, gradient = TRUE)
     }
     expect_equal(got$z$value, got$cholesky$value, tolerance = 1e-12)
     expect_equal(as.numeric(got$z$gradient), as.numeric(got$cholesky$gradient),

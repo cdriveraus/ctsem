@@ -101,7 +101,7 @@ test_that("the per-subject pieces reproduce the engine's derivatives", {
   names2 <- ctsem:::.ctBackendRawParameterNames(list(model_spec = spec), ctsem:::.ctBackendNpar(spec))
   at <- setNames(numeric(length(names2)), names2)
   at[ptab$name] <- est
-  gradient <- setNames(ctJuliaEvaluate(spec, at, cores = 1)$gradient, names2)
+  gradient <- setNames(ctFitObjective(spec, at, cores = 1)$gradient, names2)
   z <- unique(x$data[, c('id', 'z')])$z
   score <- setNames(as.numeric(crossprod(z, pieces$S[, model])), ptab$name[model])
   expect_equal(unname(gradient[paste0('rawtipredeffect_', names(score), '_z')]),
@@ -1197,7 +1197,7 @@ test_that("a unit with two maxima does not stop the extended families", {
     verbose = 0, optimcontrol = list(checks = FALSE, laplace_onestep = TRUE))))
   est <- fit$estimate$raw
   apart <- ctsem:::.ctJuliaEvaluate(fit, est, gradient = FALSE, cores = 1,
-    layer = TRUE)$value - ctJuliaEvaluate(fit, est, gradient = FALSE, cores = 1)$value
+    layer = TRUE)$value - ctFitObjective(fit, est, gradient = FALSE, cores = 1)$value
   skip_if(abs(apart) < 1e-3, 'this fit stopped where no unit has two maxima')
   st <- suppressMessages(ctScoreTest(fit, tests = 'statedependence', cores = 1,
     nboot = 99L, verbose = FALSE))

@@ -140,8 +140,8 @@ test_that("ctModelDDM's contaminant is a uniform density under a value", {
   expect_setequal(n2, n1)
   x1 <- stats::rnorm(length(n1), 0, 0.3)
   x2 <- x1[match(n2, n1)]
-  e1 <- ctJuliaEvaluate(p1, pars = x1, cores = 2)
-  e2 <- ctJuliaEvaluate(p2, pars = x2, cores = 2)
+  e1 <- ctFitObjective(p1, pars = x1, cores = 2)
+  e2 <- ctFitObjective(p2, pars = x2, cores = 2)
   expect_equal(e2$value, e1$value, tolerance = 1e-9)
   expect_equal(as.numeric(e2$gradient), as.numeric(e1$gradient)[match(n2, n1)],
     tolerance = 1e-7)
@@ -173,14 +173,14 @@ test_that("the gradient of a model with values mixed inside a manifest matches d
   prep <- suppressMessages(ctFit(dat, m, fit = FALSE))
   np <- ctsem:::.ctBackendNpar(prep)
   x <- stats::rnorm(np, 0, 0.3)
-  g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
+  g <- as.numeric(ctFitObjective(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_len(np), function(k) {
     h <- 1e-5
     xp <- xm <- x
     xp[k] <- xp[k] + h
     xm[k] <- xm[k] - h
-    (ctJuliaEvaluate(prep, pars = xp, gradient = FALSE, cores = 2)$value -
-      ctJuliaEvaluate(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
+    (ctFitObjective(prep, pars = xp, gradient = FALSE, cores = 2)$value -
+      ctFitObjective(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
   }, numeric(1))
   expect_equal(g, fd, tolerance = 1e-5)
 })
@@ -222,14 +222,14 @@ test_that("a value's parameters are shared by name, across items and with the dy
   np <- ctsem:::.ctBackendNpar(prep)
   expect_identical(sum(.mix_names(prep) %in% "rate"), 1L)
   x <- stats::rnorm(np, 0, 0.3)
-  g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
+  g <- as.numeric(ctFitObjective(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_len(np), function(k) {
     h <- 1e-5
     xp <- xm <- x
     xp[k] <- xp[k] + h
     xm[k] <- xm[k] - h
-    (ctJuliaEvaluate(prep, pars = xp, gradient = FALSE, cores = 2)$value -
-      ctJuliaEvaluate(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
+    (ctFitObjective(prep, pars = xp, gradient = FALSE, cores = 2)$value -
+      ctFitObjective(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
   }, numeric(1))
   expect_equal(g, fd, tolerance = 1e-5)
 })
@@ -273,10 +273,10 @@ test_that("a zero inflated count is generated and fitted", {
   m$pars$indvarying <- FALSE
   suppressWarnings(suppressMessages(ctFit(dat, m, fit = FALSE, priors = FALSE, ...)))
 }
-.drawn_value <- function(prep, x) ctJuliaEvaluate(prep, pars = x, gradient = FALSE,
+.drawn_value <- function(prep, x) ctFitObjective(prep, pars = x, gradient = FALSE,
   cores = 2)$value
 .drawn_gradient_error <- function(prep, x, h = 1e-5) {
-  g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
+  g <- as.numeric(ctFitObjective(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_along(x), function(k) {
     xp <- xm <- x
     xp[k] <- xp[k] + h
@@ -307,7 +307,7 @@ test_that("one value for several items is one draw for them all", {
   without <- .drawn_prep(items(), dat)
   expect_identical(.mix_names(with), .mix_names(without))
   x <- stats::rnorm(ctsem:::.ctBackendNpar(with), 0, 0.3)
-  each <- function(p) as.numeric(ctJuliaEvaluate(p, pars = x, gradient = FALSE,
+  each <- function(p) as.numeric(ctFitObjective(p, pars = x, gradient = FALSE,
     contributions = TRUE, cores = 2)$subject_loglik)
   expect_equal(each(with), log(0.7 * exp(each(without)) + 0.3 * (1 / 5)^3),
     tolerance = 1e-12)

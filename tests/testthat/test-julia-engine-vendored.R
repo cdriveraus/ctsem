@@ -79,7 +79,7 @@ test_that("ctJuliaSetup works from the vendored copy, with no project argument",
 
   # A one-element parameter vector also exercises the scalar-marshalling branch
   # of .ctJuliaVector, which is the one length that must go across as a list.
-  julia_value <- ctJuliaEvaluate(julia_spec, -.7, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, -.7, gradient = TRUE)
   expect_true(is.finite(as.numeric(julia_value$value)))
   expect_length(as.numeric(julia_value$gradient), 1L)
 

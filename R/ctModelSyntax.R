@@ -1,7 +1,8 @@
 # Model syntax in lavaan, Mplus and formula (brms) styles.
 #
-# Three readers and one writer around ctModel(). Each reader turns its text or
-# formulas into one short list of statements -- a loading, a regression, a
+# Three readers and one writer around ctModel(). ctModel(syntax = ) chooses
+# the reader (`.ctSynCtModel()`). Each reader turns its text or formulas into
+# one short list of statements -- a loading, a regression, a
 # (co)variance, an intercept, a statement about a named parameter -- and
 # `.ctSynModel()` turns that list into the cell strings ctModel() already
 # reads (R/ctPar.R). Nothing downstream knows which syntax a model came from.
@@ -29,43 +30,34 @@
 #    The writer compares what its code builds with the model it was given
 #    (`.ctSynDifferences()`).
 
-#' Write a model in lavaan, Mplus or formula syntax
+#' Model syntax in lavaan, Mplus and formula styles
 #'
-#' \code{ctModelLavaan}, \code{ctModelMplus} and \code{ctModelFormula} create
-#' the same model object as \code{\link{ctModel}}, from lavaan style syntax,
-#' Mplus style syntax, or R formulas in the style of brms. \code{ctModelSyntax}
-#' writes an existing model in any of the three styles.
+#' \code{ctModel(syntax = )} creates a model from lavaan or Mplus style
+#' syntax, given as a character string, or from R formulas in the style of
+#' brms, given as a list. A string that uses lavaan's \code{~} operators is
+#' read as lavaan syntax, and any other string as Mplus syntax.
+#' \code{ctModelSyntax} writes an existing model in any of the three styles.
 #'
-#' @param syntax Character string containing the model.
-#' @param ... For \code{ctModelFormula}, the formulas, followed by any named
-#'   arguments for \code{\link{ctModel}}. For \code{ctModelLavaan} and
-#'   \code{ctModelMplus}, named arguments for \code{\link{ctModel}}. Useful
-#'   ones are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
-#'   \code{censormax}, \code{TIpredNames}, \code{tipredDefault},
-#'   \code{PARS} and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
-#'   \code{TDpredNames} set the order of the variables. The model matrices
-#'   themselves are written by the syntax.
-#' @param type 'ct' for a continuous time model, 'dt' for discrete time.
-#' @param id Name of the subject id column, or several names for nested
-#'   levels, innermost first, as in \code{\link{ctModel}}.
-#' @param time Name of the time column.
-#' @param manifesttype Types of the indicators that are not Gaussian, as a
-#'   named vector such as \code{c(y3 = 'binary', y4 = 'ordinal')}. Types are
-#'   'continuous', 'binary', 'ordinal', 'count' and 'censored', or the numbers
-#'   0 to 4 that \code{\link{ctModel}} uses. An unnamed vector with one entry
-#'   per indicator is also accepted. Ordinal indicators need
-#'   \code{ncategories}, and censored ones \code{censormin} or
-#'   \code{censormax}, each as a named vector.
-#' @param family For \code{ctModelFormula}, a brms style alternative to
-#'   \code{manifesttype}. Either one family for every indicator or a named
-#'   list, given as a name, a function or a family object.
-#'   \code{gaussian}, \code{bernoulli}, \code{cumulative} and \code{poisson}
-#'   are recognised.
-#' @param model A model from \code{\link{ctModel}} or one of the functions
-#'   here, or a fit.
+#' @param model A model from \code{\link{ctModel}}, or a fit.
 #' @param style 'lavaan', 'mplus' or 'formula'.
 #'
 #' @details
+#' \strong{Other arguments of ctModel.} The syntax writes the model matrices,
+#' so the matrix arguments of \code{\link{ctModel}} are not given with it.
+#' \code{type}, \code{id} and \code{time} are given as usual. Other useful
+#' arguments are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
+#' \code{censormax}, \code{TIpredNames}, \code{tipredDefault}, \code{PARS}
+#' and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
+#' \code{TDpredNames} set the order of the variables. \code{manifesttype}
+#' gives the types of the indicators that are not Gaussian, as a named vector
+#' such as \code{c(y3 = 'binary', y4 = 'ordinal')}, or one type for every
+#' indicator. Types are 'continuous', 'binary', 'ordinal', 'count' and
+#' 'censored', or the numbers 0 to 4. The brms families \code{gaussian},
+#' \code{bernoulli}, \code{cumulative} and \code{poisson} are also
+#' recognised, as names, functions or family objects. Ordinal indicators need
+#' \code{ncategories}, and censored ones \code{censormin} or
+#' \code{censormax}, each as a named vector.
+#'
 #' \strong{What is estimated by default.} Loadings, effects between processes
 #' and predictor effects are in the model only if they are written. The rest
 #' follows \code{\link{ctModel}}:
@@ -143,12 +135,12 @@
 #'
 #' \strong{Formula style.}
 #' \preformatted{
-#' ctModelFormula(
+#' ctModel(syntax = list(
 #'   y1 + y2 + y3 ~ eta1,                 # measurement
 #'   d(eta1) ~ eta1 + eta2 + x,           # dynamics of eta1
 #'   d(eta2) ~ 1 + eta2 + (1 | id),       # with an intercept that varies
 #'   drift_eta1_eta2 ~ age + (1 | id),    # a formula for one parameter
-#'   mm_y1 ~ s(age) + (0 | id))
+#'   mm_y1 ~ s(age) + (0 | id)))
 #' }
 #' A formula with \code{d()} on the left gives the effects on a process. Its
 #' intercept is zero unless \code{1} is written. Other formulas with a
@@ -221,10 +213,7 @@
 #' \code{poprank = 0} with \code{popunique = TRUE} makes them independent.
 #' Higher order lags are added with \code{\link{ctModelHigherOrder}}.
 #'
-#' @return \code{ctModelLavaan}, \code{ctModelMplus} and \code{ctModelFormula}
-#'   return a model of class \code{ctStanModel}, as \code{\link{ctModel}} does.
-#'   \code{ctModelSyntax} returns the code that creates the model, as a
-#'   character string that prints as code. Settings that a model holds beside
+#' @return The code that creates the model, as a character string that prints as code. Settings that a model holds beside
 #'   its matrices, such as \code{covmattransform}, are written as assignments
 #'   after the model is created. A warning says so if the code does not create
 #'   the same model.
@@ -234,25 +223,25 @@
 #' m1 <- ctModel(LAMBDA = diag(2), manifestNames = c('y1', 'y2'),
 #'   latentNames = c('eta1', 'eta2'), silent = TRUE)
 #'
-#' m2 <- ctModelLavaan('
+#' m2 <- ctModel(syntax = '
 #'   eta1 =~ y1
 #'   eta2 =~ y2
 #'   eta1 ~ eta1 + eta2
 #'   eta2 ~ eta1 + eta2')
 #'
-#' m3 <- ctModelMplus('
+#' m3 <- ctModel(syntax = '
 #'   eta1 BY y1;
 #'   eta2 BY y2;
 #'   eta1 eta2 ON eta1 eta2;')
 #'
-#' m4 <- ctModelFormula(
+#' m4 <- ctModel(syntax = list(
 #'   y1 ~ eta1,
 #'   y2 ~ eta2,
 #'   d(eta1) ~ eta1 + eta2,
-#'   d(eta2) ~ eta1 + eta2)
+#'   d(eta2) ~ eta1 + eta2))
 #'
 #' # A cross effect that varies between subjects and depends on age
-#' m5 <- ctModelLavaan('
+#' m5 <- ctModel(syntax = '
 #'   eta1 =~ y1
 #'   eta2 =~ y2
 #'   eta1 ~ eta1 + a*eta2
@@ -374,41 +363,46 @@ print.ctModelSyntax <- function(x, ...) {
   invisible(x)
 }
 
-#' @rdname ctModelSyntax
-#' @export
-ctModelLavaan <- function(syntax, type = 'ct', id = 'id', time = 'time',
-  manifesttype = NULL, ...) {
-  .ctSynModel(.ctSynLavaan(syntax), type = type, id = id, time = time,
-    manifesttype = manifesttype, args = list(...))
-}
-
-#' @rdname ctModelSyntax
-#' @export
-ctModelMplus <- function(syntax, type = 'ct', id = 'id', time = 'time',
-  manifesttype = NULL, ...) {
-  .ctSynModel(.ctSynMplus(syntax), type = type, id = id, time = time,
-    manifesttype = manifesttype, args = list(...))
-}
-
-#' @rdname ctModelSyntax
-#' @export
-ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
-  manifesttype = NULL, family = NULL) {
-  dots <- list(...)
-  # an unnamed formula is part of the model, a named one an argument
-  isformula <- vapply(dots, function(x) inherits(x, 'formula') ||
-      (is.list(x) && length(x) > 0L &&
-          all(vapply(x, inherits, NA, what = 'formula'))), NA) &
-    !nzchar(if (is.null(names(dots))) rep('', length(dots)) else names(dots))
-  formulas <- do.call(c, lapply(dots[isformula], function(x)
-    if (inherits(x, 'formula')) list(x) else unname(x)))
-  args <- dots[!isformula]
-  if (length(args) && (is.null(names(args)) || any(!nzchar(names(args))))) {
-    stop('ctModelFormula() takes formulas and named arguments for ctModel().',
+# ctModel(syntax = ): the syntax read in its style, with the other arguments
+# the call gave. lavaan writes every path with a tilde operator and Mplus with
+# words, so a tilde outside quotes, brackets and comments marks lavaan syntax.
+# An Mplus input file is recognised by its MODEL: section first, since its
+# title can say anything.
+.ctSynCtModel <- function(syntax, args) {
+  given <- function(name, default) if (is.null(args[[name]])) default else args[[name]]
+  type <- given('type', 'ct')
+  id <- given('id', 'id')
+  time <- given('time', 'time')
+  manifesttype <- args$manifesttype
+  args[c('type', 'id', 'time', 'manifesttype')] <- NULL
+  formulas <- .ctSynFormulas(syntax)
+  st <- if (!is.null(formulas)) .ctSynFormula(formulas) else {
+    if (!is.character(syntax) || !length(syntax)) stop('syntax takes a ',
+      'character string in lavaan or Mplus syntax, or a list of formulas.',
       call. = FALSE)
+    if (.ctSynIsLavaan(syntax)) .ctSynLavaan(syntax) else .ctSynMplus(syntax)
   }
-  .ctSynModel(.ctSynFormula(formulas), type = type, id = id, time = time,
-    manifesttype = manifesttype, args = args, family = family)
+  .ctSynModel(st, type = type, id = id, time = time,
+    manifesttype = manifesttype, args = args)
+}
+
+# A formula, or a list of formulas and lists of them, as one list; NULL for
+# anything else.
+.ctSynFormulas <- function(x) {
+  if (inherits(x, 'formula')) return(list(x))
+  if (!is.list(x) || !length(x)) return(NULL)
+  parts <- lapply(x, .ctSynFormulas)
+  if (any(vapply(parts, is.null, NA))) return(NULL)
+  do.call(c, unname(parts))
+}
+
+.ctSynIsLavaan <- function(x) {
+  x <- gsub('\r', '', paste(x, collapse = '\n'))
+  if (grepl('(?im)^[ \t]*MODEL[ A-Z]*:', x, perl = TRUE)) return(FALSE)
+  lines <- strsplit(x, '\n', fixed = TRUE)[[1L]]
+  lines <- vapply(lines, .ctSynUncomment, '', mark = '#', USE.NAMES = FALSE)
+  lines <- vapply(lines, .ctSynUncomment, '', mark = '!', USE.NAMES = FALSE)
+  any(vapply(lines, function(l) !is.null(.ctSynFindOp(l, '~')), NA))
 }
 
 # --- reading text -----------------------------------------------------------
@@ -772,7 +766,7 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
     if (length(other)) message('Only the MODEL: section is read. Ignored: ',
       paste(other, collapse = ', '), '. Give the id and time columns, the ',
       'indicator types and the estimation settings as arguments to ',
-      'ctModelMplus() and ctFit().')
+      'ctModel() and ctFit().')
     x <- paste(substring(x, starts[heads == 'MODEL'], ends[heads == 'MODEL']),
       collapse = ';')
   }
@@ -958,7 +952,7 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
 }
 
 .ctSynFormula <- function(formulas) {
-  if (!length(formulas)) stop('ctModelFormula() needs at least one formula.',
+  if (!length(formulas)) stop('The syntax needs at least one formula.',
     call. = FALSE)
   st <- list()
   add <- function(...) st[[length(st) + 1L]] <<- list(...)
@@ -1304,8 +1298,7 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
   out
 }
 
-.ctSynModel <- function(st, type, id, time, manifesttype, args,
-  family = NULL) {
+.ctSynModel <- function(st, type, id, time, manifesttype, args) {
   if (!length(st)) stop('The model syntax has no statements.', call. = FALSE)
   if (!type %in% c('ct', 'dt')) stop("type must be 'ct' or 'dt'.", call. = FALSE)
   written <- c('LAMBDA', 'DRIFT', 'DIFFUSION', 'T0VAR', 'T0MEANS',
@@ -1313,7 +1306,7 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
     'n.manifest', 'n.TDpred', 'n.TIpred')
   if (length(intersect(names(args), written))) stop(
     paste(intersect(names(args), written), collapse = ', '), ' is written by ',
-    'the syntax. To set a matrix directly, use ctModel(), or edit ',
+    'the syntax. To set a matrix directly, leave out syntax, or edit ',
     'model$pars afterwards.', call. = FALSE)
   if (any(vapply(st, function(s) identical(s$mod$type, 'start'), NA))) message(
     'Start values in the syntax are not used. Give starting values to ',
@@ -1590,8 +1583,8 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
     types[match(v, manifests)] <- if (steps[[v]] > 2L) 2L else 1L
     if (steps[[v]] > 2L) ncat[match(v, manifests)] <- steps[[v]]
   }
-  given <- list(manifesttype, family)
-  for (g in given[!vapply(given, is.null, NA)]) {
+  if (!is.null(manifesttype)) {
+    g <- manifesttype
     if (is.function(g) || inherits(g, c('family', 'brmsfamily')) ||
         (is.list(g) && !is.null(g$family))) g <- list(g)
     codes <- .ctSynByManifest(lapply(as.list(g), .ctSynTypeCode), manifests,
@@ -2034,12 +2027,11 @@ ctModelFormula <- function(..., type = 'ct', id = 'id', time = 'time',
   }
   args <- paste0(names(args), ' = ', args, collapse = ', ')
   if (style == 'formula') {
-    return(paste0('ctModelFormula(\n', paste0('  ', lines, ',', collapse = '\n'),
-      '\n  ', args, ')'))
+    return(paste0('ctModel(syntax = list(\n', paste0('  ', lines,
+      collapse = ',\n'), '),\n  ', args, ')'))
   }
   text <- paste0('  ', lines, collapse = '\n')
-  fn <- if (style == 'lavaan') 'ctModelLavaan' else 'ctModelMplus'
-  if (grepl("'", text, fixed = TRUE)) return(paste0(fn, '(', args, ', syntax = ',
-    paste(deparse(paste0('\n', text, '\n')), collapse = ''), ')'))
-  paste0(fn, '(', args, ", syntax = '\n", text, "\n')")
+  if (grepl("'", text, fixed = TRUE)) return(paste0('ctModel(syntax = ',
+    paste(deparse(paste0('\n', text, '\n')), collapse = ''), ', ', args, ')'))
+  paste0("ctModel(syntax = '\n", text, "\n', ", args, ')')
 }

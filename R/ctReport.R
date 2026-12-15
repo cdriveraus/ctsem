@@ -605,7 +605,7 @@
   adequacy = c("Tests of the prediction errors, latent updates and subjects against what the model implies, by family.",
     "A family under alpha after adjustment is a pattern the model does not reproduce, which can have more than one cause; its page shows which variables and gaps carry it."),
   scoretests = c("Score tests of relaxing the fitted model: random effects, covariates, state dependence, fixed cells.",
-    "A small adjusted p says freeing that part would raise the likelihood; ctModelProposals() lists such changes and ctModelImprove() refits them.")
+    "A small adjusted p says freeing that part would raise the likelihood; ctModelImproveProposals() lists such changes and ctModelImprove() refits them.")
 )
 
 .ctReportIndex <- function(fit, summ, record, folder) {
@@ -1010,7 +1010,7 @@
       verbose = FALSE)))
     .ctReportWrite(paste0(stem, ".txt"), .ctReportCapture(print(st)))
     .ctReportPdf(paste0(stem, ".pdf"), print(plot(st)))
-    ctx$note(paste0(nrow(ctModelProposals(fit, score = st)),
+    ctx$note(paste0(nrow(ctModelImproveProposals(fit, score = st)),
       " relaxation(s) indicated after adjustment within each family."))
     paste0("10-score-tests.", c("txt", "pdf"))
   },
@@ -1125,7 +1125,7 @@
 #'   estimation; \code{\link{ctResiduals}} and \code{\link{ctACFresiduals}}
 #'   show them.}
 #' \item{What would relaxing the model change?}{\code{\link{ctScoreTest}},
-#'   without refitting; \code{\link{ctModelProposals}} lists the changes and
+#'   without refitting; \code{\link{ctModelImproveProposals}} lists the changes and
 #'   \code{\link{ctModelImprove}} refits them.}
 #' \item{Does a richer model fit better, or predict better?}{
 #'   \code{\link[=anova.ctJuliaFit]{anova}} for nested models, \code{\link{ctLOO}} for

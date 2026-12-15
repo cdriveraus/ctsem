@@ -219,7 +219,7 @@ tryCatch({
 # resolution is in it; the seconds are per evaluation.
 ctrl <- tryCatch({
   at <- rep(0, npar)
-  t0 <- .now(); invisible(ctJuliaEvaluate(spec, at, gradient = TRUE)); first <- .now() - t0
+  t0 <- .now(); invisible(ctFitObjective(spec, at, gradient = TRUE)); first <- .now() - t0
   if (!isTRUE(REFJL)) stop("reference.jl did not load: ", REFJL_ERR)
   tg <- jget(jcall("bench_time_gradient", ctsem:::.ctJuliaObjective(spec, layer = TRUE), jvec(at)))
   list(first = first, reps = as.numeric(tg$seconds), batch = .int1(tg$batch))

@@ -166,7 +166,7 @@ test_that("the objective cache distinguishes censoring from its absence", {
   expect_true(any(d$y == 1) && any(d$y == 4))
   npar <- max(specs$censored$parameter_table$parnumber, na.rm = TRUE)
   at <- rep(0.1, npar)
-  values <- vapply(specs, function(s) ctJuliaEvaluate(s, at)$value, numeric(1))
+  values <- vapply(specs, function(s) ctFitObjective(s, at)$value, numeric(1))
   expect_equal(anyDuplicated(values), 0L)
 })
 
@@ -188,9 +188,9 @@ test_that("the adjoint matches forward mode with censoring present", {
   set.seed(2)
   for (trial in 1:3) {
     at <- stats::rnorm(npar, 0, 0.25)
-    adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-8)
   }
@@ -214,13 +214,13 @@ test_that("the gradient is right when most observations are at a limit", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(2)
   at <- stats::rnorm(npar, 0, 0.25)
-  adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE)$gradient)
+  adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE)$gradient)
   eps <- 1e-5
   differenced <- vapply(seq_len(npar), function(i) {
     up <- at; up[i] <- up[i] + eps
     down <- at; down[i] <- down[i] - eps
-    (as.numeric(ctJuliaEvaluate(handle, up)$value) -
-        as.numeric(ctJuliaEvaluate(handle, down)$value)) / (2 * eps)
+    (as.numeric(ctFitObjective(handle, up)$value) -
+        as.numeric(ctFitObjective(handle, down)$value)) / (2 * eps)
   }, numeric(1))
   expect_equal(adjoint, differenced, tolerance = 1e-5)
 })
@@ -243,7 +243,7 @@ test_that("the exact Hessian of a censored model exists and is right", {
   hessian <- .ctBackendHessianAt(handle, at)
   expect_false(is.null(hessian))
   expect_true(all(is.finite(hessian)))
-  gradient <- function(x) as.numeric(ctJuliaEvaluate(handle, x, gradient = TRUE)$gradient)
+  gradient <- function(x) as.numeric(ctFitObjective(handle, x, gradient = TRUE)$gradient)
   eps <- 1e-5
   differenced <- vapply(seq_len(npar), function(j) {
     up <- at; up[j] <- up[j] + eps
@@ -269,14 +269,14 @@ test_that("a censored indicator with no floor differentiates below -1", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(3)
   at <- stats::rnorm(npar, 0, 0.25)
-  gradient <- function(x) as.numeric(ctJuliaEvaluate(handle, x, gradient = TRUE)$gradient)
+  gradient <- function(x) as.numeric(ctFitObjective(handle, x, gradient = TRUE)$gradient)
   adjoint <- gradient(at)
   eps <- 1e-5
   differenced <- vapply(seq_len(npar), function(i) {
     up <- at; up[i] <- up[i] + eps
     down <- at; down[i] <- down[i] - eps
-    (as.numeric(ctJuliaEvaluate(handle, up)$value) -
-        as.numeric(ctJuliaEvaluate(handle, down)$value)) / (2 * eps)
+    (as.numeric(ctFitObjective(handle, up)$value) -
+        as.numeric(ctFitObjective(handle, down)$value)) / (2 * eps)
   }, numeric(1))
   expect_equal(adjoint, differenced, tolerance = 1e-5)
   # The per-subject scores ctIdentify and casewise leave-one-out read.
@@ -401,12 +401,12 @@ test_that("censoring under Laplace: a limit nothing reaches is Gaussian, and the
     expect_identical(npar, .ctBackendNpar(gaussian))
     set.seed(6)
     at <- stats::rnorm(npar, 0, 0.2)
-    g <- ctJuliaEvaluate(gaussian, at, gradient = TRUE)
-    r <- ctJuliaEvaluate(remote, at, gradient = TRUE)
+    g <- ctFitObjective(gaussian, at, gradient = TRUE)
+    r <- ctFitObjective(remote, at, gradient = TRUE)
     expect_equal(r$value, g$value, tolerance = 1e-9)
     expect_equal(as.numeric(r$gradient), as.numeric(g$gradient), tolerance = 1e-6)
-    adjoint <- ctJuliaEvaluate(floor, at, gradient = TRUE, gradient_method = "adjoint")
-    forward <- ctJuliaEvaluate(floor, at, gradient = TRUE, gradient_method = "forward")
+    adjoint <- ctFitObjective(floor, at, gradient = TRUE, gradient_method = "adjoint")
+    forward <- ctFitObjective(floor, at, gradient = TRUE, gradient_method = "forward")
     expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient), tolerance = 1e-8)
     expect_gt(abs(adjoint$value - g$value), 1)
   }
@@ -459,15 +459,15 @@ test_that("a categorical item's measurement is linearised where it reads the sta
   ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_set_relinearise!(false)")
   on.exit(ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_set_relinearise!(true)"),
     add = TRUE)
-  g <- ctJuliaEvaluate(gaussian, at, gradient = TRUE)
-  r <- ctJuliaEvaluate(remote, at, gradient = TRUE)
+  g <- ctFitObjective(gaussian, at, gradient = TRUE)
+  r <- ctFitObjective(remote, at, gradient = TRUE)
   ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_set_relinearise!(true)")
   # The Gaussian update ridges its covariances by 1e-10 and the scalar one
   # does not, so the two agree to that, not to the last bit.
   expect_equal(r$value, g$value, tolerance = 1e-9)
   expect_equal(as.numeric(r$gradient), as.numeric(g$gradient), tolerance = 1e-6)
-  adjoint <- ctJuliaEvaluate(floor, at, gradient = TRUE, gradient_method = "adjoint")
-  forward <- ctJuliaEvaluate(floor, at, gradient = TRUE, gradient_method = "forward")
+  adjoint <- ctFitObjective(floor, at, gradient = TRUE, gradient_method = "adjoint")
+  forward <- ctFitObjective(floor, at, gradient = TRUE, gradient_method = "forward")
   expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient), tolerance = 1e-8)
   # The reverse pass is shared with the quadrature kinds, whose moments'
   # Jacobian is written out by hand; a binary item on the same link.
@@ -476,8 +476,8 @@ test_that("a categorical item's measurement is linearised where it reads the sta
   b$y2 <- as.numeric(b$y2 > 0.4)
   binary <- prep(model(1L), b)
   at <- stats::rnorm(.ctBackendNpar(binary), 0, 0.3)
-  adjoint <- ctJuliaEvaluate(binary, at, gradient = TRUE, gradient_method = "adjoint")
-  forward <- ctJuliaEvaluate(binary, at, gradient = TRUE, gradient_method = "forward")
+  adjoint <- ctFitObjective(binary, at, gradient = TRUE, gradient_method = "adjoint")
+  forward <- ctFitObjective(binary, at, gradient = TRUE, gradient_method = "forward")
   expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient), tolerance = 1e-8)
 })
 
@@ -593,8 +593,8 @@ test_that("a response scale is exact in the filter, through the reverse pass and
   set.seed(9)
   xa <- stats::setNames(stats::rnorm(length(na), 0, 0.3), na)
   xb <- stats::setNames(ifelse(nb %in% na, xa[nb], 0), nb)
-  va <- ctJuliaEvaluate(a, xa, gradient = TRUE)
-  vb <- ctJuliaEvaluate(b, xb, gradient = TRUE)
+  va <- ctFitObjective(a, xa, gradient = TRUE)
+  vb <- ctFitObjective(b, xb, gradient = TRUE)
   expect_equal(vb$value, va$value, tolerance = 1e-12)
   expect_equal(as.numeric(vb$gradient)[match(na, nb)], as.numeric(va$gradient),
     tolerance = 1e-10)
@@ -603,8 +603,8 @@ test_that("a response scale is exact in the filter, through the reverse pass and
   for (route in c("laplace", "augmented")) {
     h <- prep(model(matrix(c("hw * 1", "hw * 1", "pow", "pow"), 2), tipred = TRUE), route)
     at <- stats::rnorm(.ctBackendNpar(h), 0, 0.3)
-    adjoint <- ctJuliaEvaluate(h, at, gradient = TRUE, gradient_method = "adjoint")
-    forward <- ctJuliaEvaluate(h, at, gradient = TRUE, gradient_method = "forward")
+    adjoint <- ctFitObjective(h, at, gradient = TRUE, gradient_method = "adjoint")
+    forward <- ctFitObjective(h, at, gradient = TRUE, gradient_method = "forward")
     expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient),
       tolerance = 1e-8)
   }

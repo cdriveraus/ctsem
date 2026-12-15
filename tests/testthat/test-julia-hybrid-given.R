@@ -67,8 +67,8 @@ test_that("without the product the filter's integral is the layer's exact one", 
   set.seed(2)
   for (i in 1:2) {
     x <- stats::rnorm(ctsem:::.ctBackendNpar(hy), 0, 0.3)
-    a <- ctJuliaEvaluate(hy, x, gradient = TRUE, cores = 1L)
-    b <- ctJuliaEvaluate(la, x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(hy, x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(la, x, gradient = TRUE, cores = 1L)
     expect_equal(a$value, b$value, tolerance = 1e-8)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-6)
   }
@@ -80,14 +80,14 @@ test_that("the slopes' gradient agrees with forward mode and differences", {
   set.seed(3)
   np <- ctsem:::.ctBackendNpar(hy)
   x <- stats::rnorm(np, 0, 0.2)
-  a <- ctJuliaEvaluate(hy, x, gradient = TRUE, cores = 1L)
-  f <- ctJuliaEvaluate(hy, x, gradient = TRUE, gradient_method = "forward", cores = 1L)
+  a <- ctFitObjective(hy, x, gradient = TRUE, cores = 1L)
+  f <- ctFitObjective(hy, x, gradient = TRUE, gradient_method = "forward", cores = 1L)
   expect_equal(a$gradient, f$gradient, tolerance = 1e-6)
   h <- 1e-5
   fd <- vapply(seq_len(np), function(i) {
     e <- numeric(np); e[i] <- h
-    (ctJuliaEvaluate(hy, x + e, gradient = FALSE, cores = 1L)$value -
-      ctJuliaEvaluate(hy, x - e, gradient = FALSE, cores = 1L)$value) / (2 * h)
+    (ctFitObjective(hy, x + e, gradient = FALSE, cores = 1L)$value -
+      ctFitObjective(hy, x - e, gradient = FALSE, cores = 1L)$value) / (2 * h)
   }, numeric(1))
   expect_equal(a$gradient, fd, tolerance = 1e-5)
 })
@@ -105,8 +105,8 @@ test_that("a fit's Hessian with slopes in the coordinate agrees with differences
   h <- 1e-5
   Hfd <- vapply(seq_len(np), function(i) {
     e <- numeric(np); e[i] <- h
-    (ctJuliaEvaluate(fit, est + e, cores = 1L)$gradient -
-      ctJuliaEvaluate(fit, est - e, cores = 1L)$gradient) / (2 * h)
+    (ctFitObjective(fit, est + e, cores = 1L)$gradient -
+      ctFitObjective(fit, est - e, cores = 1L)$gradient) / (2 * h)
   }, numeric(np))
   expect_equal(unname(H), (Hfd + t(Hfd)) / 2, tolerance = 1e-4)
 })

@@ -1749,7 +1749,7 @@ test_that("chains sampled at once in this session keep to their own streams, wha
   # objective, so a chain runner that handed the second chain to an idle
   # worker had two chains writing the same workspaces at once, and the draws
   # came out order-1 different from the same seeds.
-  invisible(ctJuliaEvaluate(fit))
+  invisible(ctFitObjective(fit))
   # placement = 'fit': SAEM's placement draws every chain's start from one
   # stream seeded by the run, so under it chain 2 of seed s is not the chain
   # of seed s + 1 and this identity cannot hold. Around the fit, each chain's

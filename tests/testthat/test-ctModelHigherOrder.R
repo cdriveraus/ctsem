@@ -198,8 +198,8 @@ test_that("a ct model raised with a short inertia time is the first order model"
   # An inertia time of 1e-6 against intervals near one: the derivative follows
   # the level within the step.
   raw2[['inertia_eta1']] <- log(expm1(1e-6)) / 2
-  ll1 <- ctJuliaEvaluate(first, unname(raw1), gradient = FALSE, cores = 1)$value
-  ll2 <- ctJuliaEvaluate(second, unname(raw2), gradient = FALSE, cores = 1)$value
+  ll1 <- ctFitObjective(first, unname(raw1), gradient = FALSE, cores = 1)$value
+  ll2 <- ctFitObjective(second, unname(raw2), gradient = FALSE, cores = 1)$value
   expect_equal(as.numeric(ll2), as.numeric(ll1), tolerance = 1e-4)
 })
 

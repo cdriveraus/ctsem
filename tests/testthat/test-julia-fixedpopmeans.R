@@ -93,8 +93,8 @@ test_that("with the stated value in place, the objective is the free-mean model'
     set.seed(5)
     for (k in 1:2) {
       theta <- stats::rnorm(n1, 0, 0.3)
-      e1 <- ctJuliaEvaluate(p1, theta, cores = 2)
-      e0 <- ctJuliaEvaluate(p0, append(theta, 0.07, after = at - 1L), cores = 2)
+      e1 <- ctFitObjective(p1, theta, cores = 2)
+      e0 <- ctFitObjective(p0, append(theta, 0.07, after = at - 1L), cores = 2)
       expect_equal(e1$value, e0$value, tolerance = 1e-10, info = route)
       expect_equal(e1$gradient, e0$gradient[-at], tolerance = 1e-9, info = route)
     }
@@ -113,7 +113,7 @@ test_that("a fit holds the stated mean, and reports it as stated", {
     backend = "julia", intoverpop = "laplace", fit = FALSE, cores = 2))
   table <- as.data.frame(p0$parameter_table)
   at <- table$parnumber[match("mm1", table$param)]
-  e0 <- ctJuliaEvaluate(p0, append(fit$estimate$raw, 0.07, after = at - 1L),
+  e0 <- ctFitObjective(p0, append(fit$estimate$raw, 0.07, after = at - 1L),
     cores = 2)
   expect_equal(e0$value, fit$estimate$logposterior, tolerance = 1e-6)
   expect_lt(max(abs(e0$gradient[-at])), 0.05)
@@ -164,8 +164,8 @@ test_that("a sampled TI predictor value is a free parameter, before the stated m
   # objective, plus their imputation's density there.
   set.seed(6)
   theta <- stats::rnorm(n, 0, 0.3)
-  e0 <- ctJuliaEvaluate(imputed, theta, cores = 2)
-  e1 <- ctJuliaEvaluate(sampled, c(theta, cells$mu), cores = 2)
+  e0 <- ctFitObjective(imputed, theta, cores = 2)
+  e1 <- ctFitObjective(sampled, c(theta, cells$mu), cores = 2)
   expect_equal(e1$value, e0$value + sum(stats::dnorm(0, 0, cells$sigma, log = TRUE)),
     tolerance = 1e-10)
   expect_equal(e1$gradient[seq_len(n)], e0$gradient, tolerance = 1e-9)
@@ -183,7 +183,7 @@ test_that("a sampled TI predictor value is a free parameter, before the stated m
   expect_equal(back$model_spec$tipred_data, imputed$tipred_data)
   expect_equal(back$model_spec$ti_imputed[, c("subject", "predictor", "mu", "sigma")],
     cells[, c("subject", "predictor", "mu", "sigma")], ignore_attr = TRUE)
-  expect_equal(ctJuliaEvaluate(back$model_spec, theta, cores = 2)$value, e0$value,
+  expect_equal(ctFitObjective(back$model_spec, theta, cores = 2)$value, e0$value,
     tolerance = 1e-12)
   # A rebuild over some of the subjects reads the fit's raw vector: the stated
   # mean follows every value the fit sampled, the dropped subject's included.
@@ -193,8 +193,8 @@ test_that("a sampled TI predictor value is a free parameter, before the stated m
   expect_equal(carried$ti_missing$parameter, n + seven)
   expect_equal(carried$anchors$index, n + 3L)
   held <- ctsem:::.ctJuliaCarryTIMissing(prep(kept), imputed)
-  e2 <- ctJuliaEvaluate(held, theta, cores = 2)
-  e3 <- ctJuliaEvaluate(carried, c(theta, cells$mu), cores = 2)
+  e2 <- ctFitObjective(held, theta, cores = 2)
+  e3 <- ctFitObjective(carried, c(theta, cells$mu), cores = 2)
   expect_equal(e3$value, e2$value + stats::dnorm(0, 0, cells$sigma[seven], log = TRUE),
     tolerance = 1e-10)
   expect_equal(e3$gradient[seq_len(n)], e2$gradient, tolerance = 1e-9)

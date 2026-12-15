@@ -44,8 +44,8 @@ test_that("the engine's natural-scale prior is the terms R writes, on both route
     spec2$naturalprior <- nat
     set.seed(3)
     x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.7)
-    e1 <- ctJuliaEvaluate(handle(spec), x, cores = 1L)
-    e2 <- ctJuliaEvaluate(handle(spec2), x, cores = 1L)
+    e1 <- ctFitObjective(handle(spec), x, cores = 1L)
+    e2 <- ctFitObjective(handle(spec2), x, cores = 1L)
     value <- sum(vapply(nat$value, function(t) eval(str2lang(t), .np_env(x)), numeric(1)))
     g <- numeric(length(x))
     g[nat$index] <- vapply(nat$slope, function(t) eval(str2lang(t), .np_env(x)), numeric(1))

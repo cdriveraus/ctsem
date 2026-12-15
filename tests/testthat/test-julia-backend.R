@@ -486,8 +486,8 @@ test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", 
 
   set.seed(12)
   raw <- stats::rnorm(npar, 0, .3)
-  a <- ctJuliaEvaluate(specA, raw, gradient = FALSE)$value
-  b <- ctJuliaEvaluate(specB, raw, gradient = FALSE)$value
+  a <- ctFitObjective(specA, raw, gradient = FALSE)$value
+  b <- ctFitObjective(specB, raw, gradient = FALSE)$value
 
   expect_true(is.finite(as.numeric(a)))
   expect_equal(as.numeric(a), as.numeric(b), tolerance = 1e-10)
@@ -497,7 +497,7 @@ test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", 
   # where MANIFESTVAR never varied at all.
   specC <- suppressMessages(ctFit(dat, .m(as.character(fixedsd * 3)),
     backend = "julia", fit = FALSE))
-  cc <- ctJuliaEvaluate(specC, raw, gradient = FALSE)$value
+  cc <- ctFitObjective(specC, raw, gradient = FALSE)$value
   expect_false(isTRUE(all.equal(as.numeric(a), as.numeric(cc), tolerance = 1e-6)))
 })
 
@@ -617,8 +617,8 @@ test_that("a PARS cell is transformed before row 1's update group reads it", {
     intoverpop = "augmented"))
   expect_equal(npar, max(specB$parameter_table$parnumber, na.rm = TRUE))
 
-  a <- ctJuliaEvaluate(specA, raw, gradient = FALSE)$value
-  b <- ctJuliaEvaluate(specB, raw, gradient = FALSE)$value
+  a <- ctFitObjective(specA, raw, gradient = FALSE)$value
+  b <- ctFitObjective(specB, raw, gradient = FALSE)$value
 
   expect_true(is.finite(as.numeric(a)))
   expect_equal(as.numeric(a), as.numeric(b), tolerance = 1e-10)
@@ -627,7 +627,7 @@ test_that("a PARS cell is transformed before row 1's update group reads it", {
   # model whose MANIFESTVAR never varied.
   specC <- suppressMessages(ctFit(dat, .m("1.2"), backend = "julia", fit = FALSE,
     intoverpop = "augmented"))
-  cc <- ctJuliaEvaluate(specC, raw, gradient = FALSE)$value
+  cc <- ctFitObjective(specC, raw, gradient = FALSE)$value
   expect_false(isTRUE(all.equal(as.numeric(a), as.numeric(cc), tolerance = 1e-6)))
 })
 
@@ -764,7 +764,7 @@ test_that("a model whose Julia session has ended is rebuilt, not reported as a d
     image_model(), backend = "julia", fit = FALSE))
   raw <- rep(0, ctsem:::.ctBackendNpar(spec))
 
-  value <- suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)
+  value <- suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)$value)
   expect_true(is.finite(as.numeric(value)))
   cache <- ctsem:::.ct_julia_cache
   expect_gt(length(ls(cache$objectives)), 0L)
@@ -781,7 +781,7 @@ test_that("a model whose Julia session has ended is rebuilt, not reported as a d
   # And the model rebuilds from its own spec, to the same likelihood -- which is
   # what the reported failure could not do.
   expect_equal(as.numeric(suppressMessages(
-    ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)), as.numeric(value),
+    ctFitObjective(spec, raw, gradient = FALSE)$value)), as.numeric(value),
     tolerance = 1e-10)
 })
 
@@ -792,7 +792,7 @@ test_that("a call into a Julia process that has died errors by name, and the nex
   spec <- suppressMessages(ctFit(image_data(nsub = 3L, nobs = 4L, seed = 4L),
     image_model(), backend = "julia", fit = FALSE))
   raw <- rep(0, ctsem:::.ctBackendNpar(spec))
-  value <- suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)
+  value <- suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)$value)
 
   # Killed rather than stopped: nothing on R's side closes the socket, so it
   # still reads as open, and the next call used to write into it and then wait
@@ -827,7 +827,7 @@ test_that("a call into a Julia process that has died errors by name, and the nex
   expect_null(bridge$con)
   skip_if(!is.null(bridge$con), "the dead session is still attached")
   expect_equal(as.numeric(suppressMessages(
-    ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)), as.numeric(value),
+    ctFitObjective(spec, raw, gradient = FALSE)$value)), as.numeric(value),
     tolerance = 1e-10)
 })
 
@@ -841,7 +841,7 @@ test_that("a session killed mid-call is not replaced until the call returns", {
   spec <- suppressMessages(ctFit(image_data(nsub = 3L, nobs = 4L, seed = 4L),
     image_model(), backend = "julia", fit = FALSE))
   raw <- rep(0, ctsem:::.ctBackendNpar(spec))
-  value <- suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)
+  value <- suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)$value)
   cache <- ctsem:::.ct_julia_cache
   withr::defer(cache$lost <- NULL)
   bridge <- get("pkgLocal", envir = asNamespace("JuliaConnectoR"))
@@ -857,14 +857,14 @@ test_that("a session killed mid-call is not replaced until the call returns", {
   expect_identical(cache$lost, "mainevalcmd")
 
   # Refused rather than started, at whatever entry the next call comes in by.
-  expect_error(suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)),
+  expect_error(suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)),
     "no new one starts until the call returns")
   expect_null(bridge$con)
 
   # What the task callback does when the call returns.
   cache$lost <- NULL
   expect_equal(as.numeric(suppressMessages(
-    ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)), as.numeric(value),
+    ctFitObjective(spec, raw, gradient = FALSE)$value)), as.numeric(value),
     tolerance = 1e-10)
 })
 

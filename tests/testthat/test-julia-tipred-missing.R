@@ -216,8 +216,8 @@ test_that("the Laplace objective's gradient carries a sampled TI predictor value
   x <- seq(-.2, .2, length.out = npar)
   cell <- spec$ti_missing$parameter
   x[cell] <- spec$ti_missing$mu + .8
-  value <- function(x) ctJuliaEvaluate(spec, x, gradient = FALSE, cores = 1L)$value
-  g <- as.numeric(ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)$gradient)
+  value <- function(x) ctFitObjective(spec, x, gradient = FALSE, cores = 1L)$value
+  g <- as.numeric(ctFitObjective(spec, x, gradient = TRUE, cores = 1L)$gradient)
   h <- 1e-5
   fd <- vapply(seq_len(npar), function(j) {
     e <- replace(numeric(npar), j, h)
@@ -314,12 +314,12 @@ test_that("an integrated missing value is the plug-in term integrated over its i
   held$tipredMissing <- "impute"
   npar <- ctsem:::.ctBackendNpar(spec)
   x <- seq(-.3, .3, length.out = npar)
-  integrated <- ctJuliaEvaluate(spec, x, gradient = FALSE, cores = 1L)$value
+  integrated <- ctFitObjective(spec, x, gradient = FALSE, cores = 1L)$value
   cell <- spec$ti_imputed
   gh <- statmod_free_gh(30)
   values <- vapply(gh$nodes, function(z) {
     held$tipred_data[cell$subject, cell$predictor] <- cell$mu + cell$sigma * z
-    ctJuliaEvaluate(held, x, gradient = FALSE, cores = 1L)$value
+    ctFitObjective(held, x, gradient = FALSE, cores = 1L)$value
   }, numeric(1))
   m <- max(values)
   expect_equal(integrated, m + log(sum(gh$weights * exp(values - m))), tolerance = 1e-8)
@@ -336,8 +336,8 @@ test_that("an integrated fit's gradient, and a fit end to end", {
     fit = FALSE, optimcontrol = list(tipredMissing = "integrate"))))
   npar <- ctsem:::.ctBackendNpar(spec)
   x <- seq(-.2, .2, length.out = npar)
-  value <- function(x) ctJuliaEvaluate(spec, x, gradient = FALSE, cores = 1L)$value
-  g <- as.numeric(ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)$gradient)
+  value <- function(x) ctFitObjective(spec, x, gradient = FALSE, cores = 1L)$value
+  g <- as.numeric(ctFitObjective(spec, x, gradient = TRUE, cores = 1L)$gradient)
   h <- 1e-5
   fd <- vapply(seq_len(npar), function(j) {
     e <- replace(numeric(npar), j, h)
@@ -374,8 +374,8 @@ test_that("the variational bound integrates missing values too", {
   expect_identical(vspec$tipredMissing, "integrate")
   expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(vspec)))
   x <- seq(-.3, .3, length.out = ctsem:::.ctBackendNpar(lspec))
-  expect_equal(ctJuliaEvaluate(vspec, x, gradient = FALSE, cores = 1L)$value,
-    ctJuliaEvaluate(lspec, x, gradient = FALSE, cores = 1L)$value, tolerance = 1e-6)
+  expect_equal(ctFitObjective(vspec, x, gradient = FALSE, cores = 1L)$value,
+    ctFitObjective(lspec, x, gradient = FALSE, cores = 1L)$value, tolerance = 1e-6)
 
   # A fit end to end, the value on the drift.
   model$pars$group_effect[model$pars$param == "drift"] <- TRUE
@@ -442,7 +442,7 @@ test_that("a sample starts missing values at their posterior modes, the Hessian 
   expect_false(isTRUE(all.equal(start, cells$mu)))
   # Each start is its person's mode: the value's gradient is zero there with
   # the parameters held.
-  g <- as.numeric(ctJuliaEvaluate(structure(sf$model_spec, class = c("ctJuliaModel",
+  g <- as.numeric(ctFitObjective(structure(sf$model_spec, class = c("ctJuliaModel",
     "ctFitModel")), sf$estimate$raw, cores = 1L)$gradient)
   expect_lt(max(abs(g[npar + seq_len(nrow(cells))])), 1e-4)
   e <- eigen(sf$uncertainty$hessian, symmetric = TRUE, only.values = TRUE)$values
@@ -722,7 +722,7 @@ test_that("per-subject scores carry a sampled TI predictor value on its own subj
   expect_equal(nrow(cells), 1L)
   est <- as.numeric(fit$estimate$raw)
   scores <- ctsem:::.ctBackendScoreMatrix(fit, est)
-  gradient <- as.numeric(ctJuliaEvaluate(fit, est, gradient = TRUE, cores = 1L)$gradient)
+  gradient <- as.numeric(ctFitObjective(fit, est, gradient = TRUE, cores = 1L)$gradient)
   expect_equal(colSums(scores), gradient, tolerance = 1e-8)
   expect_equal(which(scores[, cells$parameter] != 0), cells$subject)
 })

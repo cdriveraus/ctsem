@@ -130,8 +130,8 @@ test_that("the laplace value, gradient and per-subject quantities do not depend 
   set.seed(11)
   raw <- stats::rnorm(spec_a$laplace$npar, 0, 0.3)
 
-  ev_a <- ctJuliaEvaluate(spec_a, raw, gradient = TRUE, contributions = TRUE)
-  ev_b <- ctJuliaEvaluate(spec_b, raw, gradient = TRUE, contributions = TRUE)
+  ev_a <- ctFitObjective(spec_a, raw, gradient = TRUE, contributions = TRUE)
+  ev_b <- ctFitObjective(spec_b, raw, gradient = TRUE, contributions = TRUE)
 
   expect_equal(as.numeric(ev_b$value), as.numeric(ev_a$value), tolerance = 1e-10)
   expect_equal(as.numeric(ev_b$gradient), as.numeric(ev_a$gradient),
@@ -222,8 +222,8 @@ test_that("a nested hierarchy agrees under two different id labellings of the sa
   set.seed(13)
   raw <- stats::rnorm(spec_c$laplace$npar, 0, 0.3)
 
-  ev_c <- ctJuliaEvaluate(spec_c, raw, gradient = TRUE, contributions = TRUE)
-  ev_i <- ctJuliaEvaluate(spec_i, raw, gradient = TRUE, contributions = TRUE)
+  ev_c <- ctFitObjective(spec_c, raw, gradient = TRUE, contributions = TRUE)
+  ev_i <- ctFitObjective(spec_i, raw, gradient = TRUE, contributions = TRUE)
 
   # The two describe the same eight subjects and studies under different
   # numbering, so the marginal likelihood and its gradient must agree exactly,
@@ -278,8 +278,8 @@ test_that("a nested hierarchy agrees under two different id labellings of the sa
     h <- step * max(1, abs(at[[j]]))
     up <- at; up[j] <- up[j] + h
     lo <- at; lo[j] <- lo[j] - h
-    up_v <- as.numeric(ctJuliaEvaluate(spec, up, gradient = FALSE)$value)
-    lo_v <- as.numeric(ctJuliaEvaluate(spec, lo, gradient = FALSE)$value)
+    up_v <- as.numeric(ctFitObjective(spec, up, gradient = FALSE)$value)
+    lo_v <- as.numeric(ctFitObjective(spec, lo, gradient = FALSE)$value)
     (up_v - lo_v) / (2 * h)
   }, numeric(1))
 }
@@ -302,7 +302,7 @@ test_that("the outer gradient matches finite differences with the correlation cl
   raw[laplace$sd_index] <- c(0.4, -0.3)
   raw[laplace$cor_index] <- 0.55
 
-  analytic <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient)
+  analytic <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE)$gradient)
   expect_true(all(is.finite(analytic)))
   numeric_grad <- .invar_central_difference(spec, raw)
 
@@ -359,7 +359,7 @@ test_that("a reduced level's gradient matches finite differences with its loadin
   # Loadings with mixed signs and magnitude clearly away from zero.
   raw[level$load_index] <- c(0.6, -0.5, 0.4, -0.45, 0.55)
 
-  analytic <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient)
+  analytic <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE)$gradient)
   expect_true(all(is.finite(analytic)))
   numeric_grad <- .invar_central_difference(spec, raw)
 

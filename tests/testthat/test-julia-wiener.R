@@ -441,14 +441,14 @@ test_that("the Wiener objective's gradient matches differences on the Laplace ro
   # gradient.
   set.seed(1)
   x <- stats::rnorm(np, 0, 0.3)
-  g <- as.numeric(ctJuliaEvaluate(prep, pars = x, cores = 2)$gradient)
+  g <- as.numeric(ctFitObjective(prep, pars = x, cores = 2)$gradient)
   fd <- vapply(seq_len(np), function(k) {
     h <- 1e-5
     xp <- xm <- x
     xp[k] <- xp[k] + h
     xm[k] <- xm[k] - h
-    (ctJuliaEvaluate(prep, pars = xp, gradient = FALSE, cores = 2)$value -
-      ctJuliaEvaluate(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
+    (ctFitObjective(prep, pars = xp, gradient = FALSE, cores = 2)$value -
+      ctFitObjective(prep, pars = xm, gradient = FALSE, cores = 2)$value) / (2 * h)
   }, numeric(1))
   expect_equal(g, fd, tolerance = 1e-6)
 })

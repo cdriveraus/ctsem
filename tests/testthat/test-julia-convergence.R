@@ -220,7 +220,7 @@ test_that("a fit that reaches a rising plateau climbs it to the maximum", {
   # objective at drift raw -9, where the plateau is flat to six decimals.
   spec <- suppressMessages(ctFit(dat, model, backend = "julia", fit = FALSE))
   plateau <- max(vapply(seq(-1, 1, by = 0.01), function(s)
-    as.numeric(ctJuliaEvaluate(spec, c(-9, s), gradient = FALSE)$value),
+    as.numeric(ctFitObjective(spec, c(-9, s), gradient = FALSE)$value),
     numeric(1)))
   expect_lt(plateau, -39.8)
   # From the test's start, and from the point on the plateau the fit used to
@@ -519,7 +519,7 @@ test_that("a logistic is differentiated in a form that does not overflow", {
     npar <- ctsem:::.ctBackendNpar(spec)
     at <- rep(0.1, npar)
     hessian <- ctsem:::.ctBackendHessianAt(spec, at)
-    gradient <- function(x) as.numeric(ctJuliaEvaluate(spec, x, gradient = TRUE)$gradient)
+    gradient <- function(x) as.numeric(ctFitObjective(spec, x, gradient = TRUE)$gradient)
     eps <- 1e-5
     differenced <- vapply(seq_len(npar), function(j) {
       (gradient(replace(at, j, at[j] + eps)) - gradient(replace(at, j, at[j] - eps))) /

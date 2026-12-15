@@ -55,7 +55,7 @@ test_that("discrete-time likelihood and gradient match Stan", {
   stan_spec <- suppressMessages(ctFit(data, model, backend = "stan", fit = FALSE))
   stan <- rstan::log_prob(ctsem:::stan_reinitsf(ctsem:::stanmodels$ctsm,
     stan_spec$standata), upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  julia <- ctJuliaEvaluate(spec, raw, gradient = TRUE)
+  julia <- ctFitObjective(spec, raw, gradient = TRUE)
 
   expect_equal(as.numeric(julia$value), as.numeric(stan), tolerance = 1e-8)
   expect_equal(as.numeric(julia$gradient), as.numeric(attributes(stan)$gradient),
@@ -66,8 +66,8 @@ test_that("discrete-time likelihood and gradient match Stan", {
   finite <- vapply(seq_along(raw), function(i) {
     step <- rep(0, length(raw))
     step[i] <- 1e-5
-    (ctJuliaEvaluate(spec, raw + step, gradient = FALSE)$value -
-        ctJuliaEvaluate(spec, raw - step, gradient = FALSE)$value) / 2e-5
+    (ctFitObjective(spec, raw + step, gradient = FALSE)$value -
+        ctFitObjective(spec, raw - step, gradient = FALSE)$value) / 2e-5
   }, numeric(1))
   expect_equal(as.numeric(julia$gradient), finite, tolerance = 1e-6)
 })
@@ -85,10 +85,10 @@ test_that("in discrete time the recorded intervals do not matter", {
     backend = "julia", fit = FALSE))
   raw <- .discrete_raw(even)
 
-  expect_equal(ctJuliaEvaluate(even, raw, gradient = TRUE)$value,
-    ctJuliaEvaluate(uneven, raw, gradient = TRUE)$value, tolerance = 1e-12)
-  expect_equal(ctJuliaEvaluate(even, raw, gradient = TRUE)$gradient,
-    ctJuliaEvaluate(uneven, raw, gradient = TRUE)$gradient, tolerance = 1e-10)
+  expect_equal(ctFitObjective(even, raw, gradient = TRUE)$value,
+    ctFitObjective(uneven, raw, gradient = TRUE)$value, tolerance = 1e-12)
+  expect_equal(ctFitObjective(even, raw, gradient = TRUE)$gradient,
+    ctFitObjective(uneven, raw, gradient = TRUE)$gradient, tolerance = 1e-10)
 
   # And a continuous reading of the same data does depend on them, so the
   # comparison above is not vacuous.
@@ -100,8 +100,8 @@ test_that("in discrete time the recorded intervals do not matter", {
   uneven_ct <- suppressMessages(ctFit(.discrete_data(c(0, 2.5, 7, 9, 20)), continuous,
     backend = "julia", fit = FALSE))
   rawct <- .discrete_raw(even_ct)
-  expect_false(isTRUE(all.equal(ctJuliaEvaluate(even_ct, rawct, gradient = FALSE)$value,
-    ctJuliaEvaluate(uneven_ct, rawct, gradient = FALSE)$value)))
+  expect_false(isTRUE(all.equal(ctFitObjective(even_ct, rawct, gradient = FALSE)$value,
+    ctFitObjective(uneven_ct, rawct, gradient = FALSE)$value)))
 })
 
 test_that("discrete-time prediction matches Stan and the asymptotics are discrete", {

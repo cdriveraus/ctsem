@@ -100,9 +100,9 @@ test_that("the reverse pass differentiates the stationary start", {
   npar <- ctsem:::.ctBackendNpar(spec)
   set.seed(6)
   raw <- stats::rnorm(npar, 0, .3)
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   # Every parameter the start reads has a gradient through it, so a dropped
@@ -228,9 +228,9 @@ test_that("a 'stationary' element is the stationary distribution given its drive
   }
   expect_gt(abs(k$etacov[1, 1, 1, 2]), 1e-6)
 
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
 })
@@ -308,9 +308,9 @@ test_that("a stationary block beside a settling driver and a clock is conditione
     # z's start reaches the block's.
     expect_gt(min(abs(k$etacov[1, first, 1, 3])), 1e-6)
 
-    adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-9)
     over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
@@ -334,12 +334,12 @@ test_that("every element named is stationary = TRUE, and a named block is the st
   set.seed(9)
   raw <- setNames(stats::rnorm(length(nw), 0, .3), nw)
   rs <- unname(raw[ns])
-  expect_equal(ctJuliaEvaluate(spec, rs, gradient = FALSE)$value,
-    ctJuliaEvaluate(whole, unname(raw), gradient = FALSE)$value, tolerance = 1e-9)
+  expect_equal(ctFitObjective(spec, rs, gradient = FALSE)$value,
+    ctFitObjective(whole, unname(raw), gradient = FALSE)$value, tolerance = 1e-9)
 
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, rs, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, rs, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, rs, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, rs, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   objective <- ctsem:::.ctJuliaObjective(spec)
@@ -418,9 +418,9 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
   expect_gt(max(abs(k$etacov[1, first, 1, 3:4])), 1e-4)
   expect_gt(stats::sd(k$eta[1, first, 1]), 1e-4)
 
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
@@ -440,8 +440,8 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
   nw <- .stat_names(whole)
   expect_setequal(nw, .stat_names(marked))
   rw <- setNames(stats::rnorm(length(nw), 0, .3), nw)
-  expect_equal(ctJuliaEvaluate(whole, unname(rw), gradient = FALSE)$value,
-    ctJuliaEvaluate(marked, unname(rw[.stat_names(marked)]), gradient = FALSE)$value,
+  expect_equal(ctFitObjective(whole, unname(rw), gradient = FALSE)$value,
+    ctFitObjective(marked, unname(rw[.stat_names(marked)]), gradient = FALSE)$value,
     tolerance = 1e-9)
 
   # The clock itself has no stationary state.
@@ -562,9 +562,9 @@ test_that("random effects on the dynamics take the route that keeps them fixed p
 # The adjoint gradient against forward mode, and the hand-coded Hessian
 # against forward mode, at `raw`.
 .stat_derivatives <- function(spec, raw) {
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   objective <- ctsem:::.ctJuliaObjective(spec)
@@ -601,15 +601,15 @@ test_that("noise that reads a state, its coefficient at zero, starts as the mode
     expect_equal(as.numeric(.stat_matrices(spec, unname(raw))("PARS"))[2], 0)
     rp <- unname(raw[np])
     raw <- unname(raw)
-    expect_equal(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value,
-      ctJuliaEvaluate(plain, rp, gradient = FALSE)$value, tolerance = 1e-12)
+    expect_equal(ctFitObjective(spec, raw, gradient = FALSE)$value,
+      ctFitObjective(plain, rp, gradient = FALSE)$value, tolerance = 1e-12)
     k <- .stat_kalman(spec, raw)
     kp <- .stat_kalman(plain, rp)
     first <- match(unique(k$subject), k$subject)
     expect_equal(k$eta[1, first, ], kp$eta[1, first, ], tolerance = 1e-12)
     expect_equal(k$etacov[1, first, , ], kp$etacov[1, first, , ], tolerance = 1e-12)
     gradient <- .stat_derivatives(spec, raw)
-    expect_equal(gradient[match(np, ns)], as.numeric(ctJuliaEvaluate(plain, rp,
+    expect_equal(gradient[match(np, ns)], as.numeric(ctFitObjective(plain, rp,
       gradient = TRUE)$gradient), tolerance = 1e-9)
     # The coefficient's own gradient, its score, is the start's and the rows'.
     expect_gt(abs(gradient[ns == "ka"]), 1e-4)
@@ -715,13 +715,13 @@ test_that("random effects beside noise that reads a state, on the Laplace route"
   set.seed(15)
   raw <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, .2)
   raw[.stat_names(spec) == "ka"] <- 0.8
-  analytic <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient)
+  analytic <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE)$gradient)
   numeric <- vapply(seq_along(raw), function(j) {
     h <- 1e-4 * max(1, abs(raw[j]))
     up <- raw; up[j] <- up[j] + h
     lo <- raw; lo[j] <- lo[j] - h
-    (ctJuliaEvaluate(spec, up, gradient = FALSE)$value -
-      ctJuliaEvaluate(spec, lo, gradient = FALSE)$value) / (2 * h)
+    (ctFitObjective(spec, up, gradient = FALSE)$value -
+      ctFitObjective(spec, lo, gradient = FALSE)$value) / (2 * h)
   }, numeric(1))
   expect_equal(analytic, numeric, tolerance = 1e-4)
 })

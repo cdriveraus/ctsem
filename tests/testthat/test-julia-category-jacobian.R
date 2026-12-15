@@ -108,9 +108,9 @@ test_that("a two-state categorical model's gradient and Hessian are forward mode
   npar <- max(spec$parameter_table$parnumber, na.rm = TRUE)
   set.seed(4)
   at <- stats::rnorm(npar, 0, 0.3)
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, at, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, at, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   # Forward over reverse differentiates the hand-written partials once more;

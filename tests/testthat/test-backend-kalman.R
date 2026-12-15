@@ -109,14 +109,14 @@ test_that("tracing does not change the filter", {
   raw <- stats::rnorm(npar, 0, .3)
   asmodel <- ctsem:::.ctBackendAsModel(spec)
 
-  plain <- ctJuliaEvaluate(asmodel, raw, gradient = FALSE)$value
+  plain <- ctFitObjective(asmodel, raw, gradient = FALSE)$value
   traced <- ctsem:::.ctBackendKalmanRaw(asmodel, raw)
   # Same likelihood two ways: summed per subject, and summed per row.
   expect_equal(sum(traced$subject_loglik), plain, tolerance = 1e-12)
   expect_equal(sum(traced$llrow), plain, tolerance = 1e-10)
 
   # And the gradient is untouched by the recording code existing at all.
-  expect_equal(ctJuliaEvaluate(asmodel, raw, gradient = TRUE)$value, plain,
+  expect_equal(ctFitObjective(asmodel, raw, gradient = TRUE)$value, plain,
     tolerance = 1e-14)
 
   # A row with nothing observed cannot update anything, and must contribute
@@ -404,7 +404,7 @@ test_that("the measurement model is re-evaluated at the updated state", {
   data <- .kalman_indvarmeans_data()
   expect_true(all(model$pars$indvarying[model$pars$matrix == "MANIFESTMEANS"]))
 
-  # No priors, so ctJuliaEvaluate() below is the likelihood the trace reports:
+  # No priors, so ctFitObjective() below is the likelihood the trace reports:
   # 'randomCorr' puts a prior on the two intercepts' correlation, and the
   # evaluated objective would then be a posterior.
   # Augmented by name: the trace is checked on carrier states, and 'auto'
@@ -438,7 +438,7 @@ test_that("the measurement model is re-evaluated at the updated state", {
 
   # None of which may touch the likelihood.
   expect_equal(sum(traced$subject_loglik),
-    ctJuliaEvaluate(asmodel, raw, gradient = FALSE)$value, tolerance = 1e-12)
+    ctFitObjective(asmodel, raw, gradient = FALSE)$value, tolerance = 1e-12)
 })
 
 test_that("the interval transition is the Jacobian of the interval", {

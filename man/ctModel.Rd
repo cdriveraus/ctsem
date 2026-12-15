@@ -40,7 +40,8 @@ ctModel(
   RESPONSE = NA,
   WIENER = NA,
   driftScaled = character(),
-  TDrandom = NULL
+  TDrandom = NULL,
+  syntax = NULL
 )
 }
 \arguments{
@@ -358,6 +359,10 @@ acts on the processes makes the update at each row run once for each of
 its values: twice for a binary value, and
 \code{nlcontrol$measurementnodes} times for a normal value that a cell
 reads (see \code{\link{ctFit}}). Julia backend only.}
+
+\item{syntax}{A model in lavaan or Mplus syntax, as a character string, or
+in formula syntax, as a list of formulas. The syntax then writes the model
+matrices. See \code{\link{ctModelSyntax}}.}
 }
 \value{
 For \code{type = 'ct'} or \code{'dt'}, a model of class
@@ -518,5 +523,6 @@ model <- ctModel(type = 'dt', LAMBDA = diag(2),
 }
 \seealso{
 \code{\link{ctPar}} for the fields a matrix cell can carry,
-\code{\link{ctFit}} for fitting the result.
+\code{\link{ctModelSyntax}} for the syntax, \code{\link{ctFit}} for
+fitting the result.
 }

@@ -2,94 +2,45 @@
 % Please edit documentation in R/ctModelSyntax.R
 \name{ctModelSyntax}
 \alias{ctModelSyntax}
-\alias{ctModelLavaan}
-\alias{ctModelMplus}
-\alias{ctModelFormula}
-\title{Write a model in lavaan, Mplus or formula syntax}
+\title{Model syntax in lavaan, Mplus and formula styles}
 \usage{
 ctModelSyntax(model, style = c("lavaan", "mplus", "formula"))
-
-ctModelLavaan(
-  syntax,
-  type = "ct",
-  id = "id",
-  time = "time",
-  manifesttype = NULL,
-  ...
-)
-
-ctModelMplus(
-  syntax,
-  type = "ct",
-  id = "id",
-  time = "time",
-  manifesttype = NULL,
-  ...
-)
-
-ctModelFormula(
-  ...,
-  type = "ct",
-  id = "id",
-  time = "time",
-  manifesttype = NULL,
-  family = NULL
-)
 }
 \arguments{
-\item{model}{A model from \code{\link{ctModel}} or one of the functions
-here, or a fit.}
+\item{model}{A model from \code{\link{ctModel}}, or a fit.}
 
 \item{style}{'lavaan', 'mplus' or 'formula'.}
-
-\item{syntax}{Character string containing the model.}
-
-\item{type}{'ct' for a continuous time model, 'dt' for discrete time.}
-
-\item{id}{Name of the subject id column, or several names for nested
-levels, innermost first, as in \code{\link{ctModel}}.}
-
-\item{time}{Name of the time column.}
-
-\item{manifesttype}{Types of the indicators that are not Gaussian, as a
-named vector such as \code{c(y3 = 'binary', y4 = 'ordinal')}. Types are
-'continuous', 'binary', 'ordinal', 'count' and 'censored', or the numbers
-0 to 4 that \code{\link{ctModel}} uses. An unnamed vector with one entry
-per indicator is also accepted. Ordinal indicators need
-\code{ncategories}, and censored ones \code{censormin} or
-\code{censormax}, each as a named vector.}
-
-\item{...}{For \code{ctModelFormula}, the formulas, followed by any named
-arguments for \code{\link{ctModel}}. For \code{ctModelLavaan} and
-\code{ctModelMplus}, named arguments for \code{\link{ctModel}}. Useful
-ones are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
-\code{censormax}, \code{TIpredNames}, \code{tipredDefault},
-\code{PARS} and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
-\code{TDpredNames} set the order of the variables. The model matrices
-themselves are written by the syntax.}
-
-\item{family}{For \code{ctModelFormula}, a brms style alternative to
-\code{manifesttype}. Either one family for every indicator or a named
-list, given as a name, a function or a family object.
-\code{gaussian}, \code{bernoulli}, \code{cumulative} and \code{poisson}
-are recognised.}
 }
 \value{
-\code{ctModelLavaan}, \code{ctModelMplus} and \code{ctModelFormula}
-  return a model of class \code{ctStanModel}, as \code{\link{ctModel}} does.
-  \code{ctModelSyntax} returns the code that creates the model, as a
-  character string that prints as code. Settings that a model holds beside
+The code that creates the model, as a character string that prints as code. Settings that a model holds beside
   its matrices, such as \code{covmattransform}, are written as assignments
   after the model is created. A warning says so if the code does not create
   the same model.
 }
 \description{
-\code{ctModelLavaan}, \code{ctModelMplus} and \code{ctModelFormula} create
-the same model object as \code{\link{ctModel}}, from lavaan style syntax,
-Mplus style syntax, or R formulas in the style of brms. \code{ctModelSyntax}
-writes an existing model in any of the three styles.
+\code{ctModel(syntax = )} creates a model from lavaan or Mplus style
+syntax, given as a character string, or from R formulas in the style of
+brms, given as a list. A string that uses lavaan's \code{~} operators is
+read as lavaan syntax, and any other string as Mplus syntax.
+\code{ctModelSyntax} writes an existing model in any of the three styles.
 }
 \details{
+\strong{Other arguments of ctModel.} The syntax writes the model matrices,
+so the matrix arguments of \code{\link{ctModel}} are not given with it.
+\code{type}, \code{id} and \code{time} are given as usual. Other useful
+arguments are \code{ncategories}, \code{THRESHOLDS}, \code{censormin},
+\code{censormax}, \code{TIpredNames}, \code{tipredDefault}, \code{PARS}
+and \code{driftScaled}. \code{latentNames}, \code{manifestNames} and
+\code{TDpredNames} set the order of the variables. \code{manifesttype}
+gives the types of the indicators that are not Gaussian, as a named vector
+such as \code{c(y3 = 'binary', y4 = 'ordinal')}, or one type for every
+indicator. Types are 'continuous', 'binary', 'ordinal', 'count' and
+'censored', or the numbers 0 to 4. The brms families \code{gaussian},
+\code{bernoulli}, \code{cumulative} and \code{poisson} are also
+recognised, as names, functions or family objects. Ordinal indicators need
+\code{ncategories}, and censored ones \code{censormin} or
+\code{censormax}, each as a named vector.
+
 \strong{What is estimated by default.} Loadings, effects between processes
 and predictor effects are in the model only if they are written. The rest
 follows \code{\link{ctModel}}:
@@ -167,12 +118,12 @@ lagged effect is on another scale. If the text has sections, only
 
 \strong{Formula style.}
 \preformatted{
-ctModelFormula(
+ctModel(syntax = list(
   y1 + y2 + y3 ~ eta1,                 # measurement
   d(eta1) ~ eta1 + eta2 + x,           # dynamics of eta1
   d(eta2) ~ 1 + eta2 + (1 | id),       # with an intercept that varies
   drift_eta1_eta2 ~ age + (1 | id),    # a formula for one parameter
-  mm_y1 ~ s(age) + (0 | id))
+  mm_y1 ~ s(age) + (0 | id)))
 }
 A formula with \code{d()} on the left gives the effects on a process. Its
 intercept is zero unless \code{1} is written. Other formulas with a
@@ -250,25 +201,25 @@ Higher order lags are added with \code{\link{ctModelHigherOrder}}.
 m1 <- ctModel(LAMBDA = diag(2), manifestNames = c('y1', 'y2'),
   latentNames = c('eta1', 'eta2'), silent = TRUE)
 
-m2 <- ctModelLavaan('
+m2 <- ctModel(syntax = '
   eta1 =~ y1
   eta2 =~ y2
   eta1 ~ eta1 + eta2
   eta2 ~ eta1 + eta2')
 
-m3 <- ctModelMplus('
+m3 <- ctModel(syntax = '
   eta1 BY y1;
   eta2 BY y2;
   eta1 eta2 ON eta1 eta2;')
 
-m4 <- ctModelFormula(
+m4 <- ctModel(syntax = list(
   y1 ~ eta1,
   y2 ~ eta2,
   d(eta1) ~ eta1 + eta2,
-  d(eta2) ~ eta1 + eta2)
+  d(eta2) ~ eta1 + eta2))
 
 # A cross effect that varies between subjects and depends on age
-m5 <- ctModelLavaan('
+m5 <- ctModel(syntax = '
   eta1 =~ y1
   eta2 =~ y2
   eta1 ~ eta1 + a*eta2

@@ -907,7 +907,7 @@ function _run_chains_on(runner, nchains::Int, parallel::Bool)
     # objective, whose workspaces are per chunk -- safe for one caller, a race
     # for several. So it must mean one chain after another. A pool region cannot
     # promise that, since it hands a chain to any worker that happens to be idle,
-    # and whether one is idle depends on what ran before: a `ctJuliaEvaluate()`
+    # and whether one is idle depends on what ran before: a `ctFitObjective()`
     # or anything else outside a `cores` ceiling leaves the pool at full width.
     # 6b8a87b1 dropped this branch, and from then two in-process chains on two
     # threads drew order-1 different draws from the same seeds, and corrupted

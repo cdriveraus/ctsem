@@ -186,7 +186,7 @@
 #' @param covariates Optional subject level covariates the model may add, as
 #'   for \code{\link{ctScoreTest}}.
 #' @param relax Which relaxations may be made.
-#' @param changes Optional rows of \code{\link{ctModelProposals}}. The first
+#' @param changes Optional rows of \code{\link{ctModelImproveProposals}}. The first
 #'   round refits with these, in the order given, instead of screening, and
 #'   keeps the first that improves the fit by \code{criterion}. With
 #'   \code{maxsteps = 1} this is one step of a search made by hand. Later
@@ -295,9 +295,9 @@ ctModelImprove <- function(fit, covariates = NULL,
   criterion <- match.arg(criterion)
   # A row of NAs, as indexing an empty table by row number gives, has no
   # proposal in it.
-  if (!is.null(changes) && (!inherits(changes, 'ctModelProposals') || !nrow(changes) ||
+  if (!is.null(changes) && (!inherits(changes, 'ctModelImproveProposals') || !nrow(changes) ||
       !all(vapply(changes$proposal, is.list, TRUE))))
-    stop("changes takes rows of ctModelProposals().", call. = FALSE)
+    stop("changes takes rows of ctModelImproveProposals().", call. = FALSE)
   if (!is.null(changes) && is.null(covariates) && any(changes$family %in% 'covariates'))
     stop("A covariate's change needs the covariates it was proposed from: pass ",
       "covariates.", call. = FALSE)
@@ -612,7 +612,7 @@ ctModelImprove <- function(fit, covariates = NULL,
 #' @param adequacy Optionally a \code{\link{ctFitAdequacy}} of \code{fit},
 #'   for the structural changes.
 #' @param covariates,relax,alpha,cores As for \code{\link{ctModelImprove}}.
-#' @return A data frame of class \code{ctModelProposals}, one row per change,
+#' @return A data frame of class \code{ctModelImproveProposals}, one row per change,
 #'   strongest first within the relaxations and within the structural
 #'   changes: \code{change} (as a search's \code{history} names it),
 #'   \code{family}, \code{p} (the evidence ranked by), \code{class}, and
@@ -632,7 +632,7 @@ ctModelImprove <- function(fit, covariates = NULL,
 #' # The changes the score tests point to, with the p-value each is ranked
 #' # by. Here the score tests propose freeing that covariance.
 #' score <- ctScoreTest(fit)
-#' proposals <- ctModelProposals(fit, score = score)
+#' proposals <- ctModelImproveProposals(fit, score = score)
 #' print(proposals)
 #'
 #' # Refit with the first change, and keep it if the likelihood ratio test
@@ -642,14 +642,14 @@ ctModelImprove <- function(fit, covariates = NULL,
 #'
 #' # With an adequacy check as well, the structural changes its families
 #' # point to are listed too, such as a slow process or a cycle.
-#' print(ctModelProposals(fit, score = score, adequacy = ctFitAdequacy(fit)))
+#' print(ctModelImproveProposals(fit, score = score, adequacy = ctFitAdequacy(fit)))
 #' }
 #' }
 #' @export
-ctModelProposals <- function(fit, score = NULL, adequacy = NULL, covariates = NULL,
+ctModelImproveProposals <- function(fit, score = NULL, adequacy = NULL, covariates = NULL,
   relax = c('heterogeneity', 'covariates', 'statedependence', 'volatility', 'fixed', 'level',
     'slow', 'unique', 'periodic', 'order'), alpha = 0.05, cores = getOption('mc.cores', 2L)) {
-  if (!.ctFitIsJulia(fit)) stop("ctModelProposals() needs a fit from ",
+  if (!.ctFitIsJulia(fit)) stop("ctModelImproveProposals() needs a fit from ",
     "ctFit(backend = 'julia').", call. = FALSE)
   if (is.null(.ctFitBaseModel(fit))) stop("This fit does not carry the model it ",
     "was built from; refit it with this version of ctsem.", call. = FALSE)
@@ -676,12 +676,12 @@ ctModelProposals <- function(fit, score = NULL, adequacy = NULL, covariates = NU
     p = field('p', NA_real_), class = field('class', NA_character_),
     stringsAsFactors = FALSE)
   out$proposal <- I(props)
-  class(out) <- c('ctModelProposals', 'data.frame')
+  class(out) <- c('ctModelImproveProposals', 'data.frame')
   out
 }
 
 #' @export
-print.ctModelProposals <- function(x, digits = 3, ...) {
+print.ctModelImproveProposals <- function(x, digits = 3, ...) {
   if (!nrow(x)) {
     cat("No change proposed.\n")
     return(invisible(x))
