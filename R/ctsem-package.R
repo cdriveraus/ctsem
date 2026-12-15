@@ -68,9 +68,9 @@ if(1==99){
 #' or Bayesian by optimisation or sampling, with an engine written in Julia
 #' (the default) or with Stan.
 #'
-#' A model is specified with \code{\link{ctModel}}, or in lavaan, Mplus or
-#' formula syntax with \code{\link{ctModelLavaan}}, \code{\link{ctModelMplus}}
-#' and \code{\link{ctModelFormula}}, and fitted with \code{\link{ctFit}}.
+#' A model is specified with \code{\link{ctModel}}, as matrices or in lavaan,
+#' Mplus or formula syntax (\code{\link{ctModelSyntax}}), and fitted with
+#' \code{\link{ctFit}}.
 #' \code{summary()}, \code{\link{ctDiscretePars}}, \code{\link{ctPredict}} and
 #' \code{\link{ctSubjectPars}} describe a fit, and \code{\link{ctScoreTest}},
 #' \code{\link{ctFitAdequacy}} and \code{\link{ctModelImprove}} check and

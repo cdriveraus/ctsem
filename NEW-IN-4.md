@@ -191,8 +191,7 @@ values, and of persons with chosen values of a time independent predictor, as
 ## Model specification
 
 - A model can be written in lavaan, Mplus or brms style syntax with
-  `ctModelLavaan()`, `ctModelMplus()` and `ctModelFormula()`, and
-  `ctModelSyntax()` translates between them
+  `ctModel(syntax = )`, and `ctModelSyntax()` translates between them
   ([vignette](https://cdriveraus.github.io/ctsem/articles/model-syntax.html)).
 - Parameter options can be named, as in
   `'cint, indvarying=TRUE, tipreds=c(age)'`. `ctPar()` writes these, and
