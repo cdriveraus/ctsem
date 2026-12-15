@@ -63,7 +63,7 @@ end
     for (laplace, x0, label) in ((_smcj_linear(10)..., "one level"),
                                  (_fresh_twolevel()..., "two levels"))
         t = P._smc_joint_target(laplace, x0, nothing, 2.0, length(x0), true, true, 50,
-            nothing, false, true)
+            nothing, false)
         D = t.sampler.ndim
         rng = Random.Xoshiro(4)
         for _ in 1:2
