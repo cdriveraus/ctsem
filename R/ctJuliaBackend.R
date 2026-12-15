@@ -8343,7 +8343,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           # fits of a choice and response time model with contaminant trials
           # stopped at that search, a person's inner mode not found from the
           # origin where the warm-up had held it (CT-SEM
-          # review/LEVELS-where-a-level-is-judged-2026-12-14.md).
+          # review/SUBSTEP-refinement-loop-three-forms-2026-12-14.md).
           if (is.null(resume)) resume <- .ctJuliaResultModes(warmed)
         } else warmskip <- "the warm-up returned no usable point"
       }
