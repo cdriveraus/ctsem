@@ -928,25 +928,6 @@ end
 _jmap_with(m::_JMapTheta; tri=m.tri) = _JMapTheta(m.npar, m.theta0, m.Ct, m.order, tri)
 
 """
-Whether theta's whitening and triangular map take its coordinates in the order
-its draws give (`_jmap_order`), or in parameter order.
-"""
-const _JMAP_ORDER = Ref(true)
-
-"""
-    ctsem_set_map_order!(on)
-
-Theta's coordinate order in the map and in SMC's moves: read from the draws
-(`true`, the default) or parameter order (`false`). Returns the previous
-setting.
-"""
-function ctsem_set_map_order!(on::Bool)
-    old = _JMAP_ORDER[]
-    _JMAP_ORDER[] = on
-    return old
-end
-
-"""
     _jmap_order(X, w)
 
 The order theta's whitening and triangular map take its coordinates in, read
@@ -961,11 +942,13 @@ with the drift first it did not (`review/SAMPLING-ess-diffusion-2026-12.md`).
 `j`'s saturated value, the spread's dependence `_jmap_tri_scores` reads. A
 coordinate comes earlier the more it sets the others' spreads than they set
 its own (`D`'s column sum less its row sum), ties in parameter order. Parameter
-order where `_JMAP_ORDER` is off or the draws are too few.
+order where the draws are too few. Raced against parameter order on the
+fixture, a panel model and the sampler race's models in
+`review/SAMPLING-map-order-2026-12-15.md`.
 """
 function _jmap_order(X::AbstractMatrix, w::AbstractVector)
     n, N = size(X)
-    (_JMAP_ORDER[] && n > 1 && N > 4) || return collect(1:n)
+    (n > 1 && N > 4) || return collect(1:n)
     p = collect(Float64, w) ./ sum(w)
     Z = Matrix{Float64}(X)
     Z .-= Z * p
