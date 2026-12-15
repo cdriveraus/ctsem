@@ -20,7 +20,12 @@
 # power `1 - beta` times the posterior's to the power `beta`, which in the
 # map's Gaussian form is the summaries' natural parameters blended. Each refit
 # starts from the last, so a member whose rows say too little keeps what the
-# last refit had.
+# last refit had. With `unit_scale`, the units' common scale as a function of
+# theta is learnt from the same particles in the stage map's own coordinates
+# (`_jmap_learn_scale`), as NUTS through the map learns it from its draws: the
+# effects' spread follows a population sd or a drift that the fixed summaries
+# cannot follow, and without it the moves crawl along that funnel. The start
+# map has no scale, so the start's density keeps its closed form.
 #
 # A reduced-rank level's loadings have no sign (sample_map.jl, "The loadings'
 # signs"). The start holds the particles near the estimate's signs until the
@@ -40,6 +45,7 @@ a stage's cloud, from at most `maxrows` particles. `counter` counts the
 density's evaluations, `build` the passes over the subjects that building
 `m0` took and `rows` the refits' rows, each a pass. `report` and
 `save_effects` are NUTS's through the map (`_sample_report_effects`).
+`unit_scale` learns the units' scale at each stage (this file's header).
 """
 mutable struct _SMCJoint{S,M}
     sampler::S
@@ -51,6 +57,7 @@ mutable struct _SMCJoint{S,M}
     rows::Int
     report::Union{Nothing,CTSEMLaplaceObjective}
     save_effects::Bool
+    unit_scale::Bool
 end
 
 """The joint target's objective: a filter objective is taken as a layer with
@@ -60,7 +67,7 @@ _smc_joint_objective(objective::CTSEMObjective) = ctsem_laplace_objective(object
 
 """
     _smc_joint_target(laplace, values, hessian, widen, npar, cross, cells, maxrows,
-        report, save_effects)
+        report, save_effects, unit_scale)
 
 The joint target from the fit at `values`: the start map built as the map
 sampler builds its first (`ctsem_sample_map`), theta's whitening from the
@@ -69,7 +76,7 @@ none is given), then widened `widen` times.
 """
 function _smc_joint_target(laplace::CTSEMLaplaceObjective, values::AbstractVector,
     hessian, widen::Real, npar::Int, cross::Bool, cells::Bool, maxrows::Int, report,
-    save_effects::Bool)
+    save_effects::Bool, unit_scale::Bool)
     _laplace_refuse_ti(laplace, "Tempered SMC on the joint posterior")
     sampler = ctsem_sampler(laplace, npar)
     np = sampler.npar
@@ -93,7 +100,7 @@ function _smc_joint_target(laplace::CTSEMLaplaceObjective, values::AbstractVecto
     m, build = _jmap_build(sampler, theta0, cov; cross=cross, cells=cells)
     m0 = _jmap_with(m; Ct=m.Ct .* Float64(widen))
     return _SMCJoint(sampler, m0, m0, maxrows, Threads.Atomic{Int}(0), build, 0, report,
-        save_effects)
+        save_effects, unit_scale)
 end
 
 _smc_objective(t::_SMCJoint) = t.sampler.laplace
@@ -193,7 +200,8 @@ end
 The map a stage's moves run through, from the cloud `X` weighted by `w`:
 theta's part a marginal target's (`_smc_geometry`, whitened by `cov`), the
 units' summaries refitted to particles resampled to `w` (at most `maxrows`)
-and blended with the start's by `beta` (this file's header).
+and blended with the start's by `beta`, and with `unit_scale` the units' scale
+learnt from the same particles (this file's header).
 """
 function _smc_stage_geo(t::_SMCJoint, X::AbstractMatrix{Float64}, w::Vector{Float64},
     cov, transform::Bool, beta::Real, rng)
@@ -204,8 +212,14 @@ function _smc_stage_geo(t::_SMCJoint, X::AbstractMatrix{Float64}, w::Vector{Floa
     t.lik = lik
     t.rows += nrows
     th = _smc_geometry(_smc_theta_rows(t, X), w, cov, transform)
-    return _jmap_with(_jmap_blend(t.m0, lik, beta); theta0=th.theta0, Ct=th.Ct,
+    geo = _jmap_with(_jmap_blend(t.m0, lik, beta); theta0=th.theta0, Ct=th.Ct,
         order=th.order, tri=th.tri)
+    t.unit_scale || return geo
+    Xl = Matrix{Float64}(undef, t.sampler.ndim, length(rows))
+    for (k, j) in enumerate(rows)
+        Xl[:, k] .= _smc_latent(geo, view(X, :, j))
+    end
+    return first(_jmap_learn_scale(geo, Xl))
 end
 
 """The identity metric in the latent coordinates, a block for theta and one a
