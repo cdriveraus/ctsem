@@ -122,7 +122,7 @@ directions.
   estimation; \code{\link{ctResiduals}} and \code{\link{ctACFresiduals}}
   show them.}
 \item{What would relaxing the model change?}{\code{\link{ctScoreTest}},
-  without refitting; \code{\link{ctModelProposals}} lists the changes and
+  without refitting; \code{\link{ctModelImproveProposals}} lists the changes and
   \code{\link{ctModelImprove}} refits them.}
 \item{Does a richer model fit better, or predict better?}{
   \code{\link[=anova.ctJuliaFit]{anova}} for nested models, \code{\link{ctLOO}} for

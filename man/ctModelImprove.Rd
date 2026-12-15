@@ -37,7 +37,7 @@ for \code{\link{ctScoreTest}}.}
 
 \item{relax}{Which relaxations may be made.}
 
-\item{changes}{Optional rows of \code{\link{ctModelProposals}}. The first
+\item{changes}{Optional rows of \code{\link{ctModelImproveProposals}}. The first
 round refits with these, in the order given, instead of screening, and
 keeps the first that improves the fit by \code{criterion}. With
 \code{maxsteps = 1} this is one step of a search made by hand. Later
