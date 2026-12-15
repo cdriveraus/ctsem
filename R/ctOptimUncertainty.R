@@ -3809,8 +3809,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' effects, and for an augmented fit, the map starts from the interval
 #' check's estimate of the posterior, which is made first if the fit has
 #' none. \code{'saem'} draws every random effect by Metropolis-within-Gibbs
-#' and the parameters given them by NUTS. \code{'smc'}, for a fit without
-#' random effects or an augmented fit, is tempered sequential Monte Carlo: it
+#' and the parameters given them by NUTS. \code{'smc'}, where no random
+#' effect is sampled (a fit without random effects, an augmented fit, or one
+#' whose random effects the Kalman filter integrates), is tempered sequential
+#' Monte Carlo: it
 #' moves \code{particles} (200) draws from the normal approximation to the
 #' posterior in stages, then runs as many further chains as the effective
 #' sample size target needs. It reports no R-hat, stops on the effective

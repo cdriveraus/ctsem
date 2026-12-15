@@ -16,9 +16,11 @@
 # integrates exactly (the hybrid) integrated and every other effect drawn. A
 # Laplace marginal or a variational bound is never sampled, whatever the fit
 # was optimised by. Where every effect is affine the joint has none left to
-# draw and is the exact marginal, so no case of its own is needed there. A
-# fit made with intoverpop = 'augmented' carries its effects as states and is
-# sampled as the filter's marginal. `ctFit(optimize=FALSE)` reads its own
+# draw and is the exact marginal, so no case of its own is needed there,
+# except for tempered SMC, which samples the parameters alone and takes it as
+# the marginal it is (`.ctSampleDrawsEffects()`). A fit made with
+# intoverpop = 'augmented' carries its effects as states and is sampled as
+# the filter's marginal. `ctFit(optimize=FALSE)` reads its own
 # `intoverpop`; `ctFitUncertainty(fit, 'sample')` reads the fit's, and its
 # `intoverpop` overrides it there. A separate `control$target`
 # ('joint'/'marginal') said the same thing a second way until 2026-10-07, and
@@ -219,6 +221,25 @@
   if (identical(route, "augmented")) "augmented" else "none"
 }
 
+# Whether the joint target of `fit` draws random effects: those the filter
+# does not integrate (`spec$laplace$hybrid`), counted on the objective that is
+# sampled, with missing TI values made parameters where they are sampled
+# (`.ctJuliaTIMissingSampled()`). Where it draws none, the joint posterior is
+# the filter's marginal over the parameters. Asked only for tempered SMC,
+# which samples nothing else.
+#' @keywords internal
+#' @noRd
+.ctSampleDrawsEffects <- function(fit, control = list()) {
+  spec <- fit$model_spec
+  if (is.null(spec$laplace)) return(FALSE)
+  if (NROW(spec$ti_imputed) && .ctJuliaTIMissingSamples(spec, control[["tipredMissing"]]))
+    spec <- .ctJuliaTIMissingSampled(spec)
+  spec$laplace$variational <- NULL
+  fit$model_spec <- spec
+  module <- .ctJuliaModule(spec$project)
+  as.integer(module$ctsem_laplace_coordinate_dimension(.ctJuliaObjective(fit))) > 0L
+}
+
 # Why `intoverpop = 'laplace'` is refused when sampling, for both entry points.
 #' @keywords internal
 .ctSampleLaplaceRefusal <- function() {
@@ -340,13 +361,18 @@
       "Use the default sampler, or sample with intoverpop = 'none'.",
       call. = FALSE)
   }
+  # Tempered SMC samples the parameters alone. It takes the joint target
+  # where the filter integrates every effect, which is then the filter's
+  # marginal and is sampled as one, and is refused where anything else is
+  # drawn. NUTS keeps the joint there, and reports the integrated effects
+  # from their exact conditional.
+  if (identical(control$sampler, "smc") && !marginal && !isTRUE(state_explicit))
+    marginal <- !.ctSampleDrawsEffects(fit, control)
   if (identical(control$sampler, "smc") && (!marginal || isTRUE(state_explicit))) {
-    stop("control$sampler = 'smc' samples the marginal posterior over population ",
-      "parameters by tempered SMC, and this run asks for ",
-      if (isTRUE(state_explicit)) "the joint posterior over the latent states. "
-      else "the joint posterior over parameters and random effects. ",
-      "Sample with intoverpop = 'augmented', or use the default sampler.",
-      call. = FALSE)
+    stop("control$sampler = 'smc' samples the parameters alone, and this run ",
+      "also draws ", if (isTRUE(state_explicit)) "the latent states" else
+      "random effects that the Kalman filter does not integrate", ". Use the ",
+      "default sampler.", call. = FALSE)
   }
   placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
   # The joint target from the fit's estimate, where the random-effects check
@@ -355,7 +381,7 @@
   # parameters, as the variational fit optimises with them imputed. SAEM's
   # kernel places its chains by its own run.
   if (isTRUE(control$randomeffectscheck) && !isTRUE(state_explicit) &&
-      !identical(control$sampler, "saem") && identical(sampled, "none")) {
+      !identical(control$sampler, "saem") && !marginal) {
     fit <- .ctSampleStart(fit, cores = checkcores, verbose = verbose,
       refit = variationalfit)
   }
@@ -878,11 +904,14 @@
 # otherwise; SMC was then found to miss a scale parameter's lower tail while
 # reporting convergence (review/SAMPLING-ess-diffusion-2026-12.md).
 #
-# 'smc' runs tempered sequential Monte Carlo on a marginal target
-# (`ctsem_sample_smc`, sample_smc.jl), its moves NUTS through theta's map:
-# particles carried from the check's normal -- the DAIS normal where the fit
-# has one -- to the posterior, then every particle a chain
-# (review/SAMPLING-smc-2026-10-23.md). The joint target has no version of it.
+# 'smc' runs tempered sequential Monte Carlo wherever the sampled vector is
+# the parameters alone: a marginal target, or the joint target where the
+# filter integrates every effect, which is sampled as the marginal it is
+# (`.ctSampleDrawsEffects()`). `ctsem_sample_smc`, sample_smc.jl, its moves
+# NUTS through theta's map: particles carried from the check's normal -- the
+# DAIS normal where the fit has one -- to the posterior, then every particle a
+# chain (review/SAMPLING-smc-2026-10-23.md). It is refused where effects or
+# states are drawn.
 #
 # 'saem' runs SAEM's kernel (`ctsem_saem_sample`) on the joint target: the
 # effects by SAEM's sweeps, the parameters given them by NUTS, placed by its

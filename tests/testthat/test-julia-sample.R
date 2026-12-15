@@ -3,8 +3,8 @@
 # It samples the joint posterior over parameters and random effects, with the
 # effects the filter integrates exactly integrated, and a marginal target (a
 # model without random effects, or one fitted with intoverpop = 'augmented').
-# 'saem' is SAEM's kernel on the joint target, 'smc' tempered SMC on a
-# marginal one. NUTS with a fixed metric runs only on the state-explicit
+# 'saem' is SAEM's kernel on the joint target, 'smc' tempered SMC wherever
+# no effect is drawn. NUTS with a fixed metric runs only on the state-explicit
 # target (`intoverstates = FALSE`), where the map does not.
 #
 # The statistics of the sampler are tested in the engine suite, against
@@ -1290,10 +1290,24 @@ test_that("tempered SMC samples the marginal posterior through the same assembly
   nuts <- .fixed_nuts_reference(fit, chains = 2L, draws = 400L)$estimate$rawposterior
   expect_lt(max(abs(colMeans(smc$estimate$rawposterior) - colMeans(nuts)) /
     apply(nuts, 2, stats::sd)), 0.5)
-  # Refused by name on the joint target, which has no version of it.
-  expect_error(ctFitUncertainty(.sample_fixture(), method = "sample",
+  # The joint target of a fit whose one effect the filter integrates draws
+  # the parameters alone, and SMC samples it as the marginal it is.
+  joint <- .sample_fixture()
+  expect_false(ctsem:::.ctSampleDrawsEffects(joint))
+  integrated <- suppressWarnings(suppressMessages(
+    ctFitUncertainty(joint, method = "sample", cores = 1,
+      control = list(sampler = "smc", particles = 40, draws = 100,
+        processes = FALSE))))
+  expect_identical(integrated$sample$sampler, "smc")
+  expect_identical(integrated$sample$target, "marginal")
+  expect_equal(ncol(integrated$estimate$rawposterior), length(joint$estimate$raw))
+  expect_true(all(is.finite(integrated$estimate$rawposterior)))
+  # Refused by name where random effects are drawn, before anything runs.
+  drift <- .maximum_fixture()
+  expect_true(ctsem:::.ctSampleDrawsEffects(drift))
+  expect_error(ctFitUncertainty(drift, method = "sample",
     control = list(sampler = "smc")),
-    "control$sampler = 'smc'", fixed = TRUE)
+    "control$sampler = 'smc' samples the parameters alone", fixed = TRUE)
 })
 
 test_that("a sampled fit keeps the exact Hessian it was built from", {
