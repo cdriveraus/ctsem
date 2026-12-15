@@ -6395,9 +6395,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # variability of its nondecision time or start makes its rows a mixture over
 # those (`_wiener_mixture!`): `nodes` quadrature nodes per
 # state or variable, from `nlcontrol$measurementnodes`. 'auto', the default,
-# starts at `.ctMeasurementNodesStart` and refines with the substeps' levels
-# (`.ctSubstepLevel()`), judged by the same `substeptol`, where there is a rule
-# to refine (`auto`). One node is the update at
+# starts at `.ctMeasurementNodesStart` and rises by levels of its own
+# (`.ctNodeMeshLevel()`), judged by `nodetol`, where there is a
+# rule to refine (`auto`). One node is the update at
 # the predicted state, and the nondecision time and start at their centres.
 # Under 'auto' a level also sets `points`: a group of states integrated
 # together whose product rule, nodes to the power of its states, would take
@@ -6428,11 +6428,11 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   list(nodes = if (auto) .ctMeasurementNodesStart else as.integer(given),
     points = if (auto) .ctMeasurementPointsAt(0L) else 0L,
     auto = auto && (reads || ranges || drawn), max = .ctMeasurementNodesMax,
-    target = as.numeric(.ctJuliaOr(model$nlcontrol$substeptol, 0.5))[1L],
+    target = as.numeric(.ctJuliaOr(model$nlcontrol$nodetol, 0.5))[1L],
     reads = reads, hidden = hidden)
 }
 
-# The node count at refinement level `level` (`.ctSubstepLevel()`).
+# The node count at level `level` of the node mesh (`.ctNodeMeshLevel()`).
 .ctMeasurementNodesAt <- function(level) {
   as.integer(min(.ctMeasurementNodesStart + 2L * as.integer(level),
     .ctMeasurementNodesMax))
@@ -6473,8 +6473,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     tol = as.numeric(spec$substeps$tol), refit = FALSE,
     stopped = as.integer(.ctJuliaOr(chosen$stopped, 0L)),
     subjects = as.integer(.ctJuliaOr(chosen$subjects, NA_integer_)))
-  # The refinement level's floor of substeps on every interval
-  # (`.ctSubstepLevel()`); a subject's first row has no interval.
+  # The time mesh level's floor of substeps on every interval
+  # (`.ctTimeMeshLevel()`); a subject's first row has no interval.
   floor <- as.integer(.ctJuliaOr(spec$substeps$uniform, 1L))
   summary$uniform <- floor
   if (summary$finite) {
@@ -6498,7 +6498,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # linearisation error over its state's predicted sd) adds steps where an
 # interval needs them; the fit doubles a floor of substeps on every interval
 # until a level's fit moves the estimates by less than the target
-# (`.ctSubstepLevel()`, `.ctJuliaOptimiseFit()`). The indicator alone cannot
+# (`.ctTimeMeshLevel()`, `.ctJuliaOptimiseFit()`). The indicator alone cannot
 # hold the estimates to any accuracy: the bias a systematic per-row error
 # puts on an estimate, in standard errors, grows with the square root of the
 # rows. On a cubic drift with 150 subjects x 30 rows, 0.01 (the default until
@@ -6507,27 +6507,30 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctSubstepStartTol <- 0.01
 .ctSubstepMinTol <- 1e-4
 
-# `spec` at refinement level `level` (`.ctJuliaOptimiseFit()`): a floor of
-# 2^level substeps on every interval (`uniform`, at most `maxsubsteps`),
-# beside the indicator's mesh at `tol`, by default `.ctSubstepStartTol`, which
-# adds steps where an interval's linearisation alone needs them. The floor
-# carries the refinement because the error that moves the estimates is the
-# step's error in the moments, accumulated over every interval, which falls
-# fourfold with each doubling once the substeps are fine (the midpoint step,
-# `_ekf_midpoint_substep!`; twofold for the single step it replaced,
-# `ctsem_set_midpoint!(false)`); tightened a quarter a level as well, the
-# indicator quadrupled the substeps a level on a cubic drift (1.6, 8.3, 34
-# a row). Kept on the spec, so that prediction and new data under a fit
-# choose their meshes as the fit's was chosen.
-#
-# A level also sets the measurement's quadrature nodes where they are chosen
-# (`.ctJuliaMeasurementRule()`): 3 at level 0 and two more a level, to
-# `.ctMeasurementNodesMax`.
-.ctSubstepLevel <- function(spec, level, tol = .ctSubstepStartTol) {
+# `spec` with its time mesh at level `level` (the filter mesh loop in
+# `.ctJuliaOptimiseFit()`): a floor of 2^level substeps on every interval
+# (`uniform`, at most `maxsubsteps`), beside the indicator's mesh at `tol`, by
+# default `.ctSubstepStartTol`, which adds steps where an interval's
+# linearisation alone needs them. The floor carries the refinement because the
+# error that moves the estimates is the step's error in the moments,
+# accumulated over every interval, which falls fourfold with each doubling once
+# the substeps are fine (the midpoint step, `_ekf_midpoint_substep!`; twofold
+# for the single step it replaced, `ctsem_set_midpoint!(false)`); tightened a
+# quarter a level as well, the indicator quadrupled the substeps a level on a
+# cubic drift (1.6, 8.3, 34 a row). Kept on the spec, so that prediction and
+# new data under a fit choose their meshes as the fit's was chosen.
+.ctTimeMeshLevel <- function(spec, level, tol = .ctSubstepStartTol) {
   if (!is.null(spec$substeps)) {
     spec$substeps$tol <- max(tol, .ctSubstepMinTol)
     spec$substeps$uniform <- as.integer(min(2^as.integer(level), spec$substeps$max))
   }
+  spec
+}
+
+# `spec` with its measurement rules' nodes at level `level`, where they are
+# chosen (`.ctJuliaMeasurementRule()`): 3 at level 0 and two more a level, to
+# `.ctMeasurementNodesMax`, and a lattice's points doubling with them.
+.ctNodeMeshLevel <- function(spec, level) {
   if (isTRUE(spec$measurement$auto)) {
     spec$measurement$nodes <- .ctMeasurementNodesAt(level)
     spec$measurement$points <- .ctMeasurementPointsAt(level)
@@ -6535,14 +6538,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   spec
 }
 
-# How many levels above 0 there are: until the floor reaches `maxsubsteps`,
-# or the nodes `.ctMeasurementNodesMax`, whichever is later.
-.ctSubstepLevels <- function(spec) {
-  mesh <- if (is.null(spec$substeps)) 0L else
+# How many levels above 0 each mesh has, 0 where the spec has no such mesh:
+# the time mesh until its floor reaches `maxsubsteps`, the nodes until
+# `.ctMeasurementNodesMax`.
+.ctTimeMeshLevels <- function(spec) {
+  if (is.null(spec$substeps)) 0L else
     as.integer(ceiling(log2(max(as.integer(spec$substeps$max), 1L))))
-  nodes <- if (isTRUE(spec$measurement$auto)) as.integer(ceiling(
+}
+.ctNodeMeshLevels <- function(spec) {
+  if (isTRUE(spec$measurement$auto)) as.integer(ceiling(
     (.ctMeasurementNodesMax - .ctMeasurementNodesStart) / 2)) else 0L
-  max(mesh, nodes)
 }
 # Each stage stops where L-BFGS predicts less than this to gain, as a stage
 # whose caller changes the objective next is held to: a stage only places the
@@ -6682,7 +6687,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     return(spec)
   }
   if (is.null(spec$substeps)) return(spec)
-  # At the level the fit's mesh met its target at (`.ctSubstepLevel()`), not
+  # At the level the fit's mesh met its target at (`.ctTimeMeshLevel()`), not
   # the one a fit starts from, whether the mesh is copied or chosen again:
   # a later carry from this spec reads its level.
   if (!is.null(fitted$substeps$tol)) spec$substeps$tol <- fitted$substeps$tol
@@ -6717,25 +6722,33 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 }
 
 .ctJuliaSubstepMessage <- function(s) {
-  shift <- as.numeric(.ctJuliaOr(s$shift, NA_real_))[1L]
-  target <- as.numeric(.ctJuliaOr(s$target, NA_real_))[1L]
-  llshift <- as.numeric(.ctJuliaOr(s$llshift, NA_real_))[1L]
-  bias <- if (is.finite(shift)) paste0("; their error moves the estimates by about ",
-    signif(shift, 2), " standard errors",
-    if (is.finite(llshift)) paste0(" and the log likelihood by about ",
-      signif(llshift, 2)),
-    if (is.finite(target) && shift > target) paste0(", more than substeptol = ",
-      target, if (is.null(s$intervals)) "" else " (raise maxsubsteps)"))
-  nodes <- if (!is.null(s$nodes)) paste0("measurement integrated at ", s$nodes,
-    " nodes", if (isTRUE(s$lattice[1L] > 0L)) paste0(" a state, and over ", s$lattice[1L],
-      " states together by a lattice of ", s$lattice[2L], " points"))
-  if (is.null(s$intervals)) return(paste0("Integration: ", nodes, bias, "."))
+  # How far a mesh's error moves the estimates and the log likelihood, and
+  # whether that is over the mesh's own target.
+  error <- function(shift, llshift, target, setting, raise) {
+    shift <- as.numeric(.ctJuliaOr(shift, NA_real_))[1L]
+    if (!is.finite(shift)) return(NULL)
+    target <- as.numeric(.ctJuliaOr(target, NA_real_))[1L]
+    llshift <- as.numeric(.ctJuliaOr(llshift, NA_real_))[1L]
+    paste0("; their error moves the estimates by about ", signif(shift, 2),
+      " standard errors",
+      if (is.finite(llshift)) paste0(" and the log likelihood by about ",
+        signif(llshift, 2)),
+      if (is.finite(target) && shift > target) paste0(", more than ", setting,
+        " = ", target, raise))
+  }
+  nodes <- if (!is.null(s$nodes)) paste0("integrated at ", s$nodes, " nodes",
+    if (isTRUE(s$lattice[1L] > 0L)) paste0(" a state, and over ", s$lattice[1L],
+      " states together by a lattice of ", s$lattice[2L], " points"),
+    error(s$nodeshift, s$nodellshift, s$nodetarget, "nodetol", ""))
+  if (is.null(s$intervals)) return(paste0("Integration: measurement ", nodes, "."))
   if (!isTRUE(s$finite)) return("Substeps: likelihood not finite at the starting values; maxtimestep rule kept.")
   each <- if (isTRUE(s$uniform > 1L)) paste0(s$uniform, " to ", s$max_substeps,
     " an interval, ", signif(s$total / s$intervals, 2), " on average") else
     paste0(s$refined, " of ", s$intervals, " intervals refined, max ", s$max_substeps)
-  paste0("Substeps: ", each, if (!is.null(nodes)) paste0("; ", nodes), bias,
-    if (isTRUE(s$refit)) "; refit after the mesh moved at the optimum." else ".")
+  paste0("Substeps: ", each,
+    error(s$shift, s$llshift, s$target, "substeptol", " (raise maxsubsteps)"),
+    if (isTRUE(s$refit)) "; refit after the mesh moved at the optimum", ".",
+    if (!is.null(nodes)) paste0(" Measurement ", nodes, "."))
 }
 
 # Whether the L-BFGS stage runs coreset stages (`optimcontrol$coreset`):
@@ -8429,7 +8442,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       checkpoint$settled <<- NULL
     }
   }
-  # The measurement's nodes take the same levels (`.ctSubstepLevel()`).
+  # The measurement's nodes have levels of their own (`.ctNodeMeshLevel()`).
   nodelevels <- isTRUE(model_spec$measurement$auto)
   if (nodelevels && is.null(substeps)) substeps <- list(finite = TRUE)
   if (!is.null(model_spec$measurement)) {
@@ -8440,16 +8453,26 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     (!is.null(model_spec$substeps) || nodelevels) &&
     is.null(jointobjective) && is.null(checkpoint$hessian)
   reanchored <- FALSE
-  # The level after the one kept, where the levels stopped on a comparison.
-  nextspec <- NULL
+  # Each mesh's spec a level finer than the one kept, at given values, where
+  # the mesh stopped on a comparison (`finerat`, set below), for its error in
+  # the log likelihood once the fit has ended; and which meshes did.
+  finerat <- NULL
+  metat <- c(time = FALSE, nodes = FALSE)
   if (targeted) {
-    # The filter mesh loop: L-BFGS stages with no finish on meshes a level
-    # apart (`.ctSubstepLevel()`: twice the substeps an interval, a quarter of
-    # the indicator's tolerance, and two more nodes in each measurement rule),
-    # each from where the last ended, until the move from one level's
-    # optimum to the next's says the coarser level is within the target. The
-    # fit then finishes on that level, from its own optimum, and forms its
-    # Hessian there once. Each stage's L-BFGS pairs go to the next
+    # The filter mesh loop. The filter has two meshes, each with levels of its
+    # own: the time mesh, the substeps the prediction takes within each
+    # observation interval (`.ctTimeMeshLevel()`: a level doubles the floor of
+    # substeps on every interval), and the node mesh, the nodes of the
+    # measurement update's quadrature rules (`.ctNodeMeshLevel()`: two more
+    # nodes a level). A model has either, both or neither. L-BFGS stages with
+    # no finish, each from where the last ended, judge each mesh apart: a
+    # stage with that mesh one level finer and the other as it is, from the
+    # same point, and the move from the coarser level's optimum to the finer
+    # one's. A mesh whose move is within its target (`substeptol`,
+    # `nodetol`) stays where it is; one whose move is over goes a
+    # level up, and the other does not go with it. The fit then finishes on
+    # the levels kept, from where the last stage ended, and forms its Hessian
+    # there once. Each stage's L-BFGS pairs go to the next
     # (`ctsem_curvature_move!`): a finer mesh's objective is the same one
     # integrated more closely.
     #
@@ -8500,13 +8523,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       forgetcheckpoint()
       as.numeric(stage$minimizer)[seq_len(npar)]
     }
-    # Level `level`'s mesh where the fit is, and the measurement update's plan
-    # with it, its curvature carried from `spec`'s objective; NULL where the
-    # mesh would not change.
-    remeshat <- function(spec, at, level) {
-      out <- .ctSubstepLevel(spec, level)
+    # `spec` with its meshes at `levels` (`c(time = , nodes = )`), and the
+    # measurement update's plan with it, where the fit is at `at`; NULL where
+    # neither mesh would change. The time mesh is chosen again at `at` only
+    # where its level changes from `from` (or `from` is NULL), so a node
+    # level's comparison changes the nodes alone.
+    meshat <- function(spec, at, levels, from) {
+      out <- .ctNodeMeshLevel(.ctTimeMeshLevel(spec, levels[["time"]]), levels[["nodes"]])
       summary <- substeps
-      if (!is.null(spec$substeps)) {
+      if (!is.null(spec$substeps) && (is.null(from) ||
+          levels[["time"]] != from[["time"]])) {
         chosen <- .ctJuliaAutoSubsteps(out, at, cores = cores)
         if (!isTRUE(chosen$summary$finite)) return(NULL)
         out <- chosen$spec
@@ -8521,56 +8547,104 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       }
       if (replan && length(out$relinsteps))
         out <- .ctJuliaRelinPlan(out, at, cores = cores)
-      .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
-        heldobjective(out), heldobjective(spec))
       list(spec = out, summary = summary)
     }
-    leveltarget <- .ctJuliaOr(model_spec$substeps$target, model_spec$measurement$target)
+    # And with the curvature `spec`'s objective holds carried to it.
+    remeshat <- function(spec, at, levels, from) {
+      out <- meshat(spec, at, levels, from)
+      if (!is.null(out)) .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
+        heldobjective(out$spec), heldobjective(spec))
+      out
+    }
+    targets <- c(time = as.numeric(.ctJuliaOr(model_spec$substeps$target, NA_real_)),
+      nodes = as.numeric(.ctJuliaOr(model_spec$measurement$target, NA_real_)))
+    levels <- c(time = 0L, nodes = 0L)
+    top <- c(time = .ctTimeMeshLevels(model_spec), nodes = .ctNodeMeshLevels(model_spec))
     point <- runstage(model_spec, start, first = TRUE)
     pointmodes <- lastmodes
-    # Dynamics the filter integrates exactly need no level: the indicator,
-    # identically zero there, refines nothing even at the finest tolerance.
-    linear <- !nodelevels && isTRUE(.ctJuliaAutoSubsteps(.ctSubstepLevel(model_spec,
-      0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L)
+    # Dynamics the filter integrates exactly need no time mesh levels: the
+    # indicator, identically zero there, refines nothing even at the finest
+    # tolerance.
+    if (top[["time"]] > 0L && isTRUE(.ctJuliaAutoSubsteps(.ctTimeMeshLevel(model_spec,
+        0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L))
+      top[["time"]] <- 0L
     # The start's mesh was chosen for dynamics the fit has left: level 0
     # chosen again where the fit is, before any is judged.
-    level <- 0L
-    placed <- remeshat(model_spec, point, level)
+    placed <- remeshat(model_spec, point, levels, NULL)
     if (!is.null(placed)) {
       model_spec <- placed$spec
       substeps <- placed$summary
       point <- runstage(model_spec, point, modes = pointmodes)
       pointmodes <- lastmodes
     }
-    while (!linear && level < .ctSubstepLevels(model_spec)) {
-      finer <- remeshat(model_spec, point, level + 1L)
-      if (is.null(finer)) break
-      # A level whose objective cannot be evaluated from here verifies
-      # nothing: the fit stays on the level it has.
-      moved <- tryCatch(runstage(finer$spec, point, modes = pointmodes),
-        error = function(e) NULL)
-      if (is.null(moved)) break
-      movedmodes <- lastmodes
-      # The coarser level's error, from the move to the next: both levels'
-      # gradients and the curvature on the modes the finer stage ended with,
-      # so the move is the levels' and not a unit's change of maximum.
-      curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores, modes = movedmodes)
-      shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
-        curvature, cores, modes = movedmodes)
-      substeps$shift <- shift
-      if (is.finite(shift) && shift <= leveltarget) {
-        nextspec <- finer$spec
+    shifts <- c(time = NA_real_, nodes = NA_real_)
+    compared <- c(time = FALSE, nodes = FALSE)
+    repeat {
+      raised <- list()
+      for (mesh in names(levels)) {
+        if (metat[[mesh]] || levels[[mesh]] >= top[[mesh]]) next
+        up <- levels
+        up[[mesh]] <- up[[mesh]] + 1L
+        finer <- remeshat(model_spec, point, up, levels)
+        # A level whose objective cannot be evaluated from here verifies
+        # nothing: the mesh stays on the level it has.
+        moved <- if (!is.null(finer)) tryCatch(runstage(finer$spec, point,
+          modes = pointmodes), error = function(e) NULL)
+        if (is.null(moved)) {
+          top[[mesh]] <- levels[[mesh]]
+          next
+        }
+        movedmodes <- lastmodes
+        # The coarser level's error, from the move to the next: both levels'
+        # gradients and the curvature on the modes the finer stage ended
+        # with, so the move is the levels' and not a unit's change of maximum.
+        curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores, modes = movedmodes)
+        shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+          curvature, cores, modes = movedmodes)
+        shifts[[mesh]] <- shift
+        compared[[mesh]] <- TRUE
+        if (is.finite(shift) && shift <= targets[[mesh]]) {
+          metat[[mesh]] <- TRUE
+          next
+        }
+        raised[[mesh]] <- list(finer = finer, moved = moved, modes = movedmodes)
+      }
+      if (!length(raised)) break
+      # The meshes over their targets go a level up; where both do, the next
+      # round starts on both from where the last of their stages ended.
+      before <- levels
+      for (mesh in names(raised)) {
+        levels[[mesh]] <- levels[[mesh]] + 1L
+        shifts[[mesh]] <- shifts[[mesh]] / 2
+      }
+      last <- raised[[length(raised)]]
+      now <- if (length(raised) == 1L) last$finer else
+        remeshat(model_spec, last$moved, levels, before)
+      if (is.null(now)) {
+        levels <- before
         break
       }
-      model_spec <- finer$spec
-      substeps <- finer$summary
-      substeps$shift <- shift / 2
-      level <- level + 1L
-      point <- moved
-      pointmodes <- movedmodes
+      model_spec <- now$spec
+      substeps <- now$summary
+      point <- last$moved
+      pointmodes <- last$modes
     }
-    substeps$level <- level
-    substeps$target <- leveltarget
+    if (!is.null(model_spec$substeps)) {
+      substeps$level <- levels[["time"]]
+      substeps$target <- targets[["time"]]
+      if (compared[["time"]]) substeps$shift <- shifts[["time"]]
+    }
+    if (nodelevels) {
+      substeps$nodelevel <- levels[["nodes"]]
+      substeps$nodetarget <- targets[["nodes"]]
+      if (compared[["nodes"]]) substeps$nodeshift <- shifts[["nodes"]]
+    }
+    keptlevels <- levels
+    finerat <- function(at, mesh) {
+      up <- keptlevels
+      up[[mesh]] <- up[[mesh]] + 1L
+      meshat(model_spec, at, up, keptlevels)
+    }
     # Rewritten loadings (below) are other coordinates, so no curvature goes
     # with them.
     anchored <- .ctLoadingAnchorsChoose(model_spec, point)
@@ -8661,13 +8735,13 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     correction <- correct(result)
     result <- correction$result
   }
-  # The kept level's error in the log likelihood: twice the next level's
+  # Each kept level's error in the log likelihood: twice the next level's
   # value at the estimate less its own, as the move in the estimates is twice
-  # the move to the next. Read at a rough stage's end it was 2 nats on a DDM
-  # where at the estimate it was 0.013
-  # (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten loadings
-  # are other coordinates than the next level's.
-  if (!is.null(nextspec) && !reanchored) {
+  # the move to the next, for each mesh that stopped on a comparison. Read at
+  # a rough stage's end it was 2 nats on a DDM where at the estimate it was
+  # 0.013 (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten
+  # loadings are other coordinates than the next level's.
+  if (!is.null(finerat) && any(metat) && !reanchored) {
     at <- as.numeric(result$minimizer)[seq_len(npar)]
     # Both levels on the modes the fit ended with, as every reader of a fit
     # holds them (R/ctJuliaFitModes.R): searched afresh, a unit that lands on
@@ -8679,7 +8753,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
         cores = cores)$value)[1L], error = function(e) NA_real_)
     }
-    substeps$llshift <- 2 * abs(value(nextspec) - value(model_spec))
+    here <- value(model_spec)
+    for (mesh in names(metat)[metat]) {
+      finer <- finerat(at, mesh)
+      shift <- if (is.null(finer)) NA_real_ else 2 * abs(value(finer$spec) - here)
+      if (mesh == "time") substeps$llshift <- shift else substeps$nodellshift <- shift
+    }
   }
   # The widest group of states on the lattice, which the message names.
   if (isTRUE(substeps$points > 0L))

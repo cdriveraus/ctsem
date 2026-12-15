@@ -1012,12 +1012,16 @@ T0VARredundancies <- function(ctm) {
 #' used where a measurement variance, threshold, asymptote or \code{WIENER}
 #' cell depends on a latent state, per state, and for a choice and response
 #' time indicator with \code{ndtrange} or \code{biasrange}. The default,
-#' \code{'auto'}, starts at 3 and adds nodes in the same refinement as the
-#' substeps, until more no longer move the estimates by more than
-#' \code{substeptol} standard errors. Where several such states covary, so
-#' that nodes per state would multiply into many points, \code{'auto'} uses a
-#' lattice rule instead, starting at 144 points and doubling in the same
-#' refinement. The numbers used are reported in \code{fit$substeps}. A number
+#' \code{'auto'}, starts at 3 and adds two nodes at a time near the optimum,
+#' until more no longer move the estimates by more than
+#' \code{nodetol} standard errors (default 0.5). The nodes and
+#' the steps between observations are refined separately, each only when its
+#' own error is over its own tolerance. Where several such states
+#' covary, so that nodes per state would multiply into many points,
+#' \code{'auto'} uses a lattice rule instead, starting at 144 points and
+#' doubling with the nodes. The nodes used, and how far their last refinement
+#' moved the estimates (\code{nodeshift}) and the log likelihood
+#' (\code{nodellshift}), are reported in \code{fit$substeps}. A number
 #' fixes the nodes per state, and 1 evaluates such cells at the predicted
 #' state, as in earlier versions. An \code{ndtrange} is integrated with four
 #' more nodes than the number.
