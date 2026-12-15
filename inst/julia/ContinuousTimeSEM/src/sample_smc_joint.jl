@@ -22,19 +22,6 @@
 # starts from the last, so a member whose rows say too little keeps what the
 # last refit had.
 #
-# A unit whose conditional moves with theta in a way its summary and cells do
-# not follow (sample_map_units.jl) takes the map's learnt functions of theta
-# where they describe the stage's particles better, as NUTS through the map
-# takes them on its draws (`_smc_stage_unitfns`). They are fitted to exact
-# solves of the posterior's conditionals, which hold at every stage, so the
-# solves are kept across the stages and each stage adds a batch at its own
-# particles while the batches pay (`_jmap_fn_pays!`). A unit taking them moves
-# on the posterior's conditional unblended; the choice against the blended
-# summaries leaves them out where the start still weighs. Without them, on the
-# race's mvmix model, joint SMC's draws and NUTS's through the map alike lacked
-# most of a drift's lower tail while every run reported converged
-# (review/SAMPLING-smc-joint-target-2026-12.md).
-#
 # A reduced-rank level's loadings have no sign (sample_map.jl, "The loadings'
 # signs"). The start holds the particles near the estimate's signs until the
 # posterior; at `beta = 1` every particle is reflected into them, which leaves
@@ -52,11 +39,7 @@ the members' summaries of the posterior's conditionals as last refitted from
 a stage's cloud, from at most `maxrows` particles. `counter` counts the
 density's evaluations, `build` the passes over the subjects that building
 `m0` took and `rows` the refits' rows, each a pass. `report` and
-`save_effects` are NUTS's through the map (`_sample_report_effects`). Where
-`unit_functions`, `fncache` holds the exact solves the units' functions are
-fitted to, `solves` the passes they took, `functions` what the last stage's
-fit and choice made of them (`nothing` before any) and `started` when the run
-began, which the solves' pay rule reads.
+`save_effects` are NUTS's through the map (`_sample_report_effects`).
 """
 mutable struct _SMCJoint{S,M}
     sampler::S
@@ -68,11 +51,6 @@ mutable struct _SMCJoint{S,M}
     rows::Int
     report::Union{Nothing,CTSEMLaplaceObjective}
     save_effects::Bool
-    unit_functions::Bool
-    fncache::_JMapSolveCache
-    solves::Int
-    functions::Union{Nothing,NamedTuple}
-    started::Float64
 end
 
 """The joint target's objective: a filter objective is taken as a layer with
@@ -82,7 +60,7 @@ _smc_joint_objective(objective::CTSEMObjective) = ctsem_laplace_objective(object
 
 """
     _smc_joint_target(laplace, values, hessian, widen, npar, cross, cells, maxrows,
-        report, save_effects, unit_functions)
+        report, save_effects)
 
 The joint target from the fit at `values`: the start map built as the map
 sampler builds its first (`ctsem_sample_map`), theta's whitening from the
@@ -91,7 +69,7 @@ none is given), then widened `widen` times.
 """
 function _smc_joint_target(laplace::CTSEMLaplaceObjective, values::AbstractVector,
     hessian, widen::Real, npar::Int, cross::Bool, cells::Bool, maxrows::Int, report,
-    save_effects::Bool, unit_functions::Bool)
+    save_effects::Bool)
     _laplace_refuse_ti(laplace, "Tempered SMC on the joint posterior")
     sampler = ctsem_sampler(laplace, npar)
     np = sampler.npar
@@ -115,7 +93,7 @@ function _smc_joint_target(laplace::CTSEMLaplaceObjective, values::AbstractVecto
     m, build = _jmap_build(sampler, theta0, cov; cross=cross, cells=cells)
     m0 = _jmap_with(m; Ct=m.Ct .* Float64(widen))
     return _SMCJoint(sampler, m0, m0, maxrows, Threads.Atomic{Int}(0), build, 0, report,
-        save_effects, unit_functions, _jmap_solve_cache(), 0, nothing, time())
+        save_effects)
 end
 
 _smc_objective(t::_SMCJoint) = t.sampler.laplace
@@ -215,8 +193,7 @@ end
 The map a stage's moves run through, from the cloud `X` weighted by `w`:
 theta's part a marginal target's (`_smc_geometry`, whitened by `cov`), the
 units' summaries refitted to particles resampled to `w` (at most `maxrows`)
-and blended with the start's by `beta`, and where the target learns them the
-units' functions of theta (`_smc_stage_unitfns`; this file's header).
+and blended with the start's by `beta` (this file's header).
 """
 function _smc_stage_geo(t::_SMCJoint, X::AbstractMatrix{Float64}, w::Vector{Float64},
     cov, transform::Bool, beta::Real, rng)
@@ -227,49 +204,8 @@ function _smc_stage_geo(t::_SMCJoint, X::AbstractMatrix{Float64}, w::Vector{Floa
     t.lik = lik
     t.rows += nrows
     th = _smc_geometry(_smc_theta_rows(t, X), w, cov, transform)
-    geo = _jmap_with(_jmap_blend(t.m0, lik, beta); theta0=th.theta0, Ct=th.Ct,
+    return _jmap_with(_jmap_blend(t.m0, lik, beta); theta0=th.theta0, Ct=th.Ct,
         order=th.order, tri=th.tri)
-    t.unit_functions || return geo
-    return _smc_stage_unitfns(t, geo, X, unique(rows))
-end
-
-"""
-    _smc_stage_unitfns(t, geo, X, rows)
-
-The stage's map `geo` with the units' learnt functions of theta
-(sample_map_units.jl) for the units they describe better: the functions
-fitted to every exact solve the run holds (`t.fncache`), after a batch of
-`_JMAP_FN_BATCH` new ones at the theta of particles spread over `rows` (the
-stage's resampled particles, each once), a quarter held out, unless the last
-batch did not pay; and chosen unit by unit by the particles' log density
-under each unit's conditional normal, the blended summaries' against the
-functions' (`_jmap_choose_unitfns_at`). The pay rule (`_jmap_fn_pays!`) is
-read once some unit takes the functions: before that the stages are nearer
-the start than the posterior, which the functions describe.
-"""
-function _smc_stage_unitfns(t::_SMCJoint, geo::CTSEMJointMap, X::AbstractMatrix{Float64},
-    rows::Vector{Int})
-    store = t.fncache
-    at = time()
-    n = length(rows)
-    pick = store.stopped ? Int[] :
-        rows[unique(round.(Int, range(1, n; length=min(n, _JMAP_FN_BATCH))))]
-    Theta = _smc_theta_rows(t, X[:, pick])
-    held = [k % 4 == 0 for k in eachindex(pick)]
-    fnfit, fitinfo = _jmap_fit_unitfns(t.lik, Theta, held; cache=store)
-    made = fitinfo === nothing ? 0 : fitinfo.solves
-    t.solves += made * _jmap_solve_passes(t.lik)
-    npar = t.sampler.npar
-    point = i -> (X[1:npar, rows[i]], X[:, rows[i]], 1)
-    m, chose = fnfit === nothing ? (nothing, nothing) :
-        _jmap_choose_unitfns_at(geo, fnfit, n, 1, point)
-    if chose !== nothing && chose.taken > 0
-        _jmap_fn_pays!(store, chose, made, time() - at, _JMAP_FN_BATCH, time() - t.started)
-    end
-    store.secs += time() - at
-    t.functions = (solves=length(store.theta), taken=chose === nothing ? 0 : chose.taken,
-        units=chose === nothing ? 0 : chose.units, stopped=store.stopped)
-    return m === nothing ? geo : m
 end
 
 """The identity metric in the latent coordinates, a block for theta and one a
@@ -299,17 +235,12 @@ function _smc_pool(t::_SMCJoint, geo, chains::Vector{_ChainResult}, nchains::Int
 end
 
 """The joint target's record: every evaluation of the density and pass over
-the subjects outside one, in gradients (`gradients`), and its parts; the
-exact solves the units' functions were fitted to, and how many of the units
-that could take them did at the last stage."""
+the subjects outside one, in gradients (`gradients`), and its parts."""
 _smc_record(t::_SMCJoint, reported) = (smc_target="joint",
-    joint=(gradients=t.counter[] + t.build + t.rows + t.solves + reported.report_passes,
-        density=t.counter[], build=t.build, refit_rows=t.rows, solve_passes=t.solves,
+    joint=(gradients=t.counter[] + t.build + t.rows + reported.report_passes,
+        density=t.counter[], build=t.build, refit_rows=t.rows,
         report_passes=reported.report_passes,
-        coordinates=t.sampler.ndim - t.sampler.npar, integrated=reported.hybrid,
-        unit_solves=t.functions === nothing ? 0 : t.functions.solves,
-        unit_functions=t.functions === nothing ? 0 : t.functions.taken,
-        unit_functions_of=t.functions === nothing ? 0 : t.functions.units))
+        coordinates=t.sampler.ndim - t.sampler.npar, integrated=reported.hybrid))
 
 _smc_latent(geo::CTSEMJointMap, x) = _jmap_inverse(geo, x[1:geo.npar], x)
 _smc_point(geo::CTSEMJointMap, w) = _jmap_point(geo, w)[2]
