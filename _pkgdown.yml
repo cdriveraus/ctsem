@@ -135,6 +135,7 @@ reference:
   - ctPredict
   - plot.ctKalmanDF
   - ctKalmanArray
+  - residuals.ctStanFit
   - ctResiduals
 - title: Check, compare and improve
   contents:

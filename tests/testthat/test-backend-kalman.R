@@ -375,6 +375,19 @@ test_that("standardised residuals feed ctResiduals and ctACFresiduals", {
   expect_true(all(c("Subject", "Time", "Y1") %in% names(residuals)))
   expect_equal(stats::sd(as.numeric(residuals[["Y1"]])), 1, tolerance = .1)
   expect_equal(mean(as.numeric(residuals[["Y1"]])), 0, tolerance = .1)
+
+  # residuals() gives the same standardised errors, and by default the raw
+  # ones: each observation minus its prediction from the earlier rows.
+  expect_equal(suppressMessages(residuals(fit, type = "standardised")), residuals)
+  raw <- suppressMessages(residuals(fit))
+  k <- data.table::as.data.table(meltkalman(suppressMessages(ctKalmanArray(fit))))
+  pred <- k[Element %in% "yprior" & Row %in% "Y1",
+    list(Subject = as.character(Subject), Time, yprior = value)]
+  both <- merge(merge(data.frame(Subject = as.character(raw$Subject), Time = raw$Time,
+    res = raw$Y1), pred), data.frame(Subject = as.character(data$id),
+      Time = data$time, Y1 = data$Y1))
+  expect_equal(nrow(both), nrow(data))
+  expect_equal(both$res, both$Y1 - both$yprior)
 })
 
 # Three things the engines now do exactly where Stan is knowingly approximate.

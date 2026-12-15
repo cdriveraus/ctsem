@@ -425,7 +425,9 @@ ctACFresiduals <- function(fit,cores=getOption("mc.cores", 2L),...){
 #' column and the residual of its response time given the choice in a column named with \code{_rt} added:
 #' the normal quantile of the predicted distribution function at the observed time.
 #'
-#' @seealso \code{\link{ctKalmanArray}}
+#' @seealso \code{\link{ctKalmanArray}}, and
+#' \code{\link[=residuals.ctStanFit]{residuals}}, which also gives the
+#' unstandardised residuals.
 #'
 #' @examples
 #' data.table::setDTthreads(1) #ignore this line
@@ -434,10 +436,51 @@ ctACFresiduals <- function(fit,cores=getOption("mc.cores", 2L),...){
 #'
 #' @export
 ctResiduals <- function(fit, cores = getOption("mc.cores", 2L)){
+  .ctResiduals(fit, standardised = TRUE, cores = cores)
+}
+
+#' Residuals of a ctsem fit
+#'
+#' The one step ahead prediction errors of a fit: each observation minus its
+#' prediction from the same subject's earlier observations.
+#'
+#' @param object A fit from \code{\link{ctFit}}.
+#' @param type \code{'raw'} for the observation minus its prediction, or
+#'   \code{'standardised'} for that error standardised by the covariance of
+#'   the prediction at its time point, as \code{\link{ctResiduals}} returns.
+#' @param cores Number of cpu cores to use. For a julia fit, the engine's
+#'   threads.
+#' @param ... Not used.
+#'
+#' @return A data table with a row for each subject and time point:
+#'   \code{Subject}, labelled by the ids in the data, \code{Time}, and a
+#'   column for each manifest variable. With \code{type = 'standardised'}, a
+#'   choice and response time item (\code{\link{ctModelDDM}}) also has a column
+#'   named with \code{_rt} added, for its response time given the choice.
+#'
+#' @examples
+#' data.table::setDTthreads(1) #ignore this line
+#' head(residuals(ctstantestfit))
+#' head(residuals(ctstantestfit, type = 'standardised'))
+#'
+#' @export
+residuals.ctStanFit <- function(object, type = c('raw', 'standardised'),
+  cores = getOption("mc.cores", 2L), ...){
+  .ctResiduals(object, standardised = identical(match.arg(type), 'standardised'),
+    cores = cores)
+}
+
+#' @rdname residuals.ctStanFit
+#' @export
+residuals.ctJuliaFit <- residuals.ctStanFit
+
+# The prediction errors of every subject's rows, wide by manifest variable.
+.ctResiduals <- function(fit, standardised, cores){
   if(F) Element=NULL
-  k = data.table(meltkalman(suppressMessages(ctKalmanArray(fit, standardisederrors = TRUE,
-    cores = cores))))
-  k = k[Element %in% 'errstdprior' & !is.na(value), ]
+  element <- if (standardised) 'errstdprior' else 'errprior'
+  k = data.table(meltkalman(suppressMessages(ctKalmanArray(fit,
+    standardisederrors = standardised, cores = cores))))
+  k = k[Element %in% element & !is.na(value), ]
   k = dcast(k, formula = formula(Subject + Time ~ Row))
   # ctKalmanArray numbers subjects by position; report them by their ids.
   map <- try(.ctFitIdMap(fit), silent = TRUE)
@@ -451,7 +494,7 @@ ctResiduals <- function(fit, cores = getOption("mc.cores", 2L)){
   # ctFitAdequacy tests (.ctAdequacyErrors).
   model <- .ctFitModelObject(fit)
   wiener <- model$manifestNames[as.integer(model$manifesttype) %in% 5L]
-  if (length(wiener) && .ctFitIsJulia(fit)) {
+  if (standardised && length(wiener) && .ctFitIsJulia(fit)) {
     err <- .ctAdequacyErrors(fit, cores = cores)
     at <- match(paste(k$Subject, k$Time), paste(err$labels[err$unit], err$time))
     for (v in paste0(wiener, '_rt')) data.table::set(k, j = v, value = err$E[at, v])
