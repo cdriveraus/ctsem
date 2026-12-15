@@ -371,17 +371,18 @@ takes its own warmup and does not use \code{warmup}. Without random
 effects, and for an augmented fit, the map starts from the interval
 check's estimate of the posterior, which is made first if the fit has
 none. \code{'saem'} draws every random effect by Metropolis-within-Gibbs
-and the parameters given them by NUTS. \code{'smc'}, where no random
-effect is sampled (a fit without random effects, an augmented fit, or one
-whose random effects the Kalman filter integrates), is tempered sequential
-Monte Carlo: it
-moves \code{particles} (200) draws from the normal approximation to the
-posterior in stages, then runs as many further chains as the effective
+and the parameters given them by NUTS. \code{'smc'} is tempered
+sequential Monte Carlo: it moves \code{particles} (200) draws from an
+approximation to the posterior in stages. For a fit with no sampled random
+effects (no random effects, an augmented fit, or random effects the Kalman
+filter integrates), it then runs as many further chains as the effective
 sample size target needs. It reports no R-hat, stops on the effective
 sample size alone, and does not use \code{chains}. Its particles evaluate
 a weighted subset of the subjects for most steps and correct with the full
 density, so the draws are exact. \code{coreset = FALSE} evaluates every
-subject throughout. A setting that the sampler does not use gives a
+subject throughout. When random effects are sampled, \code{chains} chains
+of NUTS through the learnt map start from the particles and stop by the
+same rules as NUTS. A setting that the sampler does not use gives a
 warning.
 
 With \code{placeUnits = TRUE} the map finds each subject's most likely
