@@ -115,7 +115,9 @@ end
     Xj = joint.draws[1:npar, :]
     mj = vec(mean(Xj; dims=2)); mr = vec(mean(ref.draws; dims=2))
     sr = vec(std(ref.draws; dims=2))
-    z = abs.(mj .- mr) ./ (sr .* sqrt.(1 ./ max.(joint.ess, 1) .+ 1 ./ max.(ref.ess, 1)))
+    # The joint run's sizes cover the saved effects too.
+    ej = joint.ess[1:npar]
+    z = abs.(mj .- mr) ./ (sr .* sqrt.(1 ./ max.(ej, 1) .+ 1 ./ max.(ref.ess, 1)))
     @test maximum(z) < 4
     @test all(0.8 .< vec(std(Xj; dims=2)) ./ sr .< 1.25)
     # Each unit's effects given theta: standard normal residuals.
