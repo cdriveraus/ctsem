@@ -309,7 +309,12 @@ recorder <- function(name, ..., .defer = FALSE) {
   nm <- names(args); if (is.null(nm)) nm <- rep("", length(args))
   sig <- signature(fn, args)
   pos <- lapply(args[!nzchar(nm)], encode, fn = fn)
-  kw <- lapply(args[nzchar(nm)], encode, fn = fn)
+  # An R callback cannot be replayed at build time. One passed by keyword (the
+  # map's `notice`, which every sample through the map is handed, or a
+  # progress sink) is left out, so the replay runs the call with the engine's
+  # default for it, `nothing`.
+  callback <- nzchar(nm) & vapply(args, is.function, logical(1))
+  kw <- lapply(args[nzchar(nm) & !callback], encode, fn = fn)
   out <- raw_call(name, ..., .defer = .defer)
   seen <- if (is.null(rec$seen[[sig]])) 0L else rec$seen[[sig]]
   rec$seen[[sig]] <- seen + 1L
