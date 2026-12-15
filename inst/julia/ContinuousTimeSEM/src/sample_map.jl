@@ -4141,6 +4141,15 @@ evaluated parameters (`_jmap_place`), at 9 to 20 times a gradient's cost; by
 name alone, since a switch on the units' spread fired where placing cost 18
 times the run (review/SAMPLING-map-corrections-race-2026-12-07.md). A placed
 map learns neither functions nor a scale.
+
+`handover` starts the kept draws from another sampler's map and states, with
+no learning windows (`windows = Int[]`, `ncheck = 0`): `map` (a map of this
+objective's sampler), `starts` (a latent point under it a chain), `stepsize`
+and `pooled` (draws of theta in the loadings' signs at the estimate, which
+theta's map is learnt from with those of the kept draws). Tempered SMC on the
+joint target hands over its last stage's map and particles
+(sample_smc_joint.jl). `nwarmup` is then the re-tuning warm-up before the
+kept draws.
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -4155,7 +4164,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     ncheck::Integer=25, maxrows::Integer=400, cross::Bool=true,
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, theta_map::Bool=true,
     first_only::Bool=false, centre_bar::Real=0.0,
-    resume::Union{Nothing,CTSEMMapStart}=nothing,
+    resume::Union{Nothing,CTSEMMapStart}=nothing, handover::Union{Nothing,NamedTuple}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
     keep_learning::Bool=true, cell_coupling::Bool=true)
@@ -4177,8 +4186,16 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # Names of their own here: `th` and `Ls` again would make the draw loop's
     # below, which a closure there captures, function locals assigned twice,
     # each a `Core.Box`.
-    # A call going on from its first window (`resume`) takes that window's map.
-    built = if resume !== nothing
+    (handover !== nothing && (windows === nothing || !isempty(windows) || ncheck > 0 ||
+        resume !== nothing || first_only)) && throw(ArgumentError(
+        "a handover's chains go straight to the kept draws: windows = Int[] and ncheck = 0"))
+    # A call going on from its first window (`resume`) takes that window's map,
+    # and one handed another sampler's (`handover`) that map.
+    built = if handover !== nothing
+        handover.map.sampler.laplace === laplace ||
+            throw(ArgumentError("handover is another objective's map"))
+        (handover.map::CTSEMJointMap{typeof(sampler)}, 0)
+    elseif resume !== nothing
         resume.map.sampler.laplace === laplace ||
             throw(ArgumentError("resume is another objective's first window"))
         (resume.map::CTSEMJointMap{typeof(sampler)}, resume.extra)
@@ -4214,15 +4231,16 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     unitranges = ranges[2:end]
     parnames = length(parameter_names) == npar ? String.(parameter_names) :
         [string("theta", j) for j in 1:npar]
-    (verbose && resume === nothing) && println(_console(), "Sampling through a learnt map: ",
+    (verbose && resume === nothing && handover === nothing) &&
+        println(_console(), "Sampling through a learnt map: ",
         nchains, " chain(s), ",
         D, " dimensions (", npar, " population + ", D - npar, " effects), ",
         width, " worker(s) shared")
 
     rng = Random.Xoshiro(UInt64(seed) + 0x6a6d6170)
     centre = zeros(D)
-    starts = nothing
-    eps = Float64(stepsize)
+    starts = handover === nothing ? nothing : handover.starts
+    eps = handover === nothing ? Float64(stepsize) : Float64(handover.stepsize)
     windowlog = NamedTuple[]
     # Theta's triangular map is learnt from the windows' pooled draws, over a
     # third window.
@@ -4253,7 +4271,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         CTSEMCallback(progress_callback; every=0.0), nlearn, nchains)
     watch = (verbose || progress_callback !== nothing) ?
         (c -> _JMapChainWatch(learning, c)) : nothing
-    pooled = zeros(npar, 0)
+    pooled = handover === nothing ? zeros(npar, 0) : Matrix{Float64}(handover.pooled)
     # The first window, where the call is asked for that alone or goes on from
     # one (`CTSEMMapStart`).
     (first_only && isempty(windows)) && throw(ArgumentError(
@@ -4345,7 +4363,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             m = units.m
         end
     end
-    _progress_done(learning.reporter, @sprintf("%d iterations a chain", learning.total))
+    isempty(windows) ||
+        _progress_done(learning.reporter, @sprintf("%d iterations a chain", learning.total))
     # Where the last full window says the map fits poorly: the direction it
     # fits worst along, and a word to the caller (`notice`) before the kept
     # draws, which will be slow. Read off the last full window, since the

@@ -1,8 +1,8 @@
 # Tempered SMC on the joint target (`ctsem_sample_smc` with `joint = true`,
 # sample_smc.jl): the joint posterior over theta and the effects the filter
 # does not integrate, NUTS's target through the map (`ctsem_sample_density!`,
-# sample_map.jl). The stages, the final phase and the stopping rule are
-# sample_smc.jl's; this file is what the joint target hands them.
+# sample_map.jl). The stages are sample_smc.jl's, and this file is what the
+# joint target hands them; the kept draws are the map sampler's (below).
 #
 # The start is the Gaussian NUTS through the map starts from: the pushforward
 # of a standard normal through the map built at the fit (`_jmap_build`), theta's
@@ -27,6 +27,19 @@
 # posterior; at `beta = 1` every particle is reflected into them, which leaves
 # its density as it was, and the draws are read reflected, as the map
 # sampler's are. Theta's rows of the cloud are read so at every stage.
+#
+# At the posterior the particles hand over to NUTS through the map's kept
+# draws (`_smc_finish`): a few chains from particles spread over the cloud,
+# under the last stage's map, which learns on from their draws (the units'
+# functions and scale, theta's map) as the map sampler's kept draws do, and
+# stops by its rule, R-hat included. The final phase of many short chains
+# that the marginal target runs (sample_smc.jl) did not sample the joint: its
+# chains start from the particles, which on four of the race's 12 models lacked
+# part of a lower tail the stages' short moves had not reached, and agree
+# with each other whether or not they mix, so every run reported converged.
+# On mvmix, 0.0% of its draws fell below the reference's 1% point; chains of
+# 600 draws from the same particles reached it, at two to eight times the
+# gradients of NUTS through the map (review/SAMPLING-smc-joint-target-2026-12.md).
 #
 # The coreset does not apply (`_smc_capable`).
 
@@ -223,28 +236,53 @@ function _smc_metric(t::_SMCJoint)
     return _metric_from_covariances(ranges, covs)
 end
 
-function _smc_pool(t::_SMCJoint, geo, chains::Vector{_ChainResult}, nchains::Int,
-    ndraws::Int, seed, verbose::Bool, overwrite::Bool, sink)
-    point = (c, k) -> _jmap_reflect!(geo, _jmap_point(geo, view(chains[c].draws, :, k))...)
-    r = _sample_report_effects(t.sampler.laplace, t.report, t.sampler, chains, nchains,
-        ndraws, t.sampler.npar, t.save_effects, seed, verbose, point;
-        overwrite=overwrite, sink=sink)
-    return (pooled=r.pooled, effects=r.effects, saved=t.save_effects,
-        ndev=length(r.effects.mean), hybrid=r.hybrid,
-        report_passes=r.hybrid ? nchains * ndraws : 0)
+_smc_hands_over(t::_SMCJoint) = true
+
+"""
+    _smc_finish(t, X, geo, step, span, kept; kwargs...)
+
+NUTS through the map's kept draws from the cloud `X` at the posterior
+(`ctsem_sample_map`'s `handover`; this file's header): `kept.nchains` chains
+from the last stage's chain ends (every `span`-th particle) taken in an order
+spread over the cloud (`_smc_spread_order`), under the last stage's map `geo`
+at its step, with the cloud's theta as the draws theta's map is learnt from;
+the map sampler's `kept` settings and the keywords are its own. Returns its
+record.
+"""
+function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64}, geo::CTSEMJointMap,
+    step::Float64, span::Int, kept::NamedTuple; seed::Integer, ndraws::Int, min_ess::Real,
+    mean_ess::Real, max_draws::Int, rhat_target::Real, maxdepth::Int,
+    target_accept::Float64, maxdelta::Float64, verbose::Bool, progress_overwrite::Bool,
+    progress_callback, progress_sink)
+    ends = collect(span:span:size(X, 2))
+    order = ends[_smc_spread_order(length(ends))]
+    picks = order[1:min(kept.nchains, length(order))]
+    starts = [_smc_latent(geo, X[:, k]) for k in picks]
+    handover = (map=geo, starts=starts, stepsize=step, pooled=_smc_theta_rows(t, X))
+    verbose && println(_console(), "  NUTS through the map from ", length(picks),
+        " particles, learning on from their draws")
+    return ctsem_sample_map(t.sampler.laplace, t.m0.theta0; npar=t.sampler.npar,
+        nchains=length(picks), nwarmup=kept.nsettle, nsettle=kept.nsettle,
+        ndraws=ndraws, maxdepth=maxdepth, target_accept=target_accept, maxdelta=maxdelta,
+        seed=seed, save_effects=t.save_effects, verbose=verbose, min_ess=min_ess,
+        mean_ess=mean_ess, max_draws=max_draws, rhat_target=rhat_target,
+        progress_overwrite=progress_overwrite, progress_callback=progress_callback,
+        progress_sink=progress_sink, windows=Int[], ncheck=0, report=t.report,
+        handover=handover, unit_scale=kept.unit_scale, unit_functions=kept.unit_functions,
+        keep_learning=kept.keep_learning)
 end
 
 """The joint target's record: every evaluation of the density and pass over
-the subjects outside one, in gradients (`gradients`), and its parts."""
-_smc_record(t::_SMCJoint, reported) = (smc_target="joint",
-    joint=(gradients=t.counter[] + t.build + t.rows + reported.report_passes,
+the subjects outside one, in gradients (`gradients`), the tempering's and the
+kept draws' (`r`, the map sampler's record), and the tempering's parts."""
+_smc_record(t::_SMCJoint, r) = (smc_target="joint",
+    joint=(gradients=t.counter[] + t.build + t.rows + r.map.gradients,
+        tempering=t.counter[] + t.build + t.rows, kept=r.map.gradients,
         density=t.counter[], build=t.build, refit_rows=t.rows,
-        report_passes=reported.report_passes,
-        coordinates=t.sampler.ndim - t.sampler.npar, integrated=reported.hybrid))
+        coordinates=t.sampler.ndim - t.sampler.npar, integrated=r.map.integrated))
 
 _smc_latent(geo::CTSEMJointMap, x) = _jmap_inverse(geo, x[1:geo.npar], x)
 _smc_point(geo::CTSEMJointMap, w) = _jmap_point(geo, w)[2]
-_smc_thetas(geo::CTSEMJointMap, W) = _jmap_align!(geo, _jmap_thetas(geo, W[1:geo.npar, :]))
 
 """
     _SMCThroughMap(map, ld, x, gj)

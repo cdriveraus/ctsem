@@ -726,7 +726,8 @@ end
 A particle's latent coordinates under a stage's map `geo`, the particle at
 latent `w`, and theta at each column of latent draws `W`: theta's own map on a
 marginal target, where a particle is theta; the joint map on the joint target
-(sample_smc_joint.jl), where a particle is the joint sampler's vector.
+(sample_smc_joint.jl), where a particle is the joint sampler's vector and the
+kept draws read theta themselves.
 """
 _smc_latent(geo, x) = _jmap_theta_inverse(geo, x)
 _smc_point(geo, w) = _jmap_theta(geo, w)[1]
@@ -868,6 +869,23 @@ _smc_density(t::_SMCMarginal, obj, cs) = _smc_logdensity(obj, cs, t.gradient_met
 _smc_stage_geo(t::_SMCMarginal, X, w, cov, transform::Bool, beta::Real, rng) =
     _smc_geometry(X, w, cov, transform)
 _smc_record(t::_SMCMarginal, reported) = (smc_target="marginal",)
+_smc_hands_over(t::_SMCMarginal) = false
+
+"""Each stage's record (`_smc_run`'s `stages`) as a vector a field, under the
+names a run's record gives them."""
+_smc_stages_record(stages) = (nstages=length(stages),
+    stage_mapped=[s.mapped for s in stages],
+    stage_map_parents=[s.map_parents for s in stages],
+    stage_beta=[s.beta for s in stages], stage_step=[s.step for s in stages],
+    stage_accept=[s.accept for s in stages], stage_depth=[s.depth for s in stages],
+    stage_moved=[s.moved for s in stages], stage_divergent=[s.divergent for s in stages],
+    stage_shrink=[s.shrink for s in stages], stage_logz=[s.logz for s in stages],
+    stage_secs=[s.secs for s in stages], stage_pilot_secs=[s.pilot_secs for s in stages],
+    stage_coreset_size=[s.coreset_size for s in stages],
+    stage_coreset_share=[s.coreset_share for s in stages],
+    stage_coreset_error=[s.coreset_error for s in stages],
+    stage_correction_ess=[s.correction_ess for s in stages],
+    stage_corrected=[s.corrected for s in stages])
 
 function _smc_metric(t::_SMCMarginal)
     n = length(t.m0)
@@ -904,10 +922,9 @@ end
 """
     _smc_pool(t, geo, chains, nchains, ndraws, seed, verbose, overwrite, sink)
 
-The final chains' draws of theta pooled (`_sample_pool`), with the effects'
-summary where the target has effects: `pooled`, `effects`, whether they were
-saved (`saved`), their count (`ndev`) and whether the hybrid integrated some
-(`hybrid`).
+The final chains' draws of theta pooled (`_sample_pool`), in the record's
+fields for the effects (`effects`, `saved`, `ndev`, `hybrid`), which a
+marginal target has none of.
 """
 function _smc_pool(t::_SMCMarginal, geo, chains::Vector{_ChainResult}, nchains::Int,
     ndraws::Int, seed, verbose::Bool, overwrite::Bool, sink)
@@ -923,7 +940,7 @@ Sample the marginal posterior of `objective` by tempered SMC from the normal
 the marginal sampler would use; the exact Hessian at `values` when none is
 given). See the file comment for the method, the coreset (`coreset`), the
 moves' learnt coordinates (`transform`) and the particles' parallelism
-(`parallel`). Returns what
+(`parallel`). On a marginal target, returns what
 `ctsem_sample_marginal` returns, the final phase's chains of `ndraws`
 (extended to the targets) as the draws, with `sampler = "smc"`, the stage
 record, the coreset record and the tempering's seconds beside. The final
@@ -938,8 +955,15 @@ integrates, the layer otherwise (a filter objective is taken as a layer with
 no effects), and `npar`, `report` and `save_effects` are `ctsem_sample_map`'s,
 `cross` and `cell_coupling` the start map's (`_jmap_build`). `maxrows` is the
 most particles a stage's refit of the units' summaries reads, `nparticles` at
-0. No coreset applies. The record adds `gradients`, every density evaluation
-and pass over the subjects outside one, in gradients.
+0. No coreset applies. At the posterior the particles hand over to NUTS
+through the map's kept draws (`ctsem_sample_map`'s `handover`): `nchains` of
+them, spread over the cloud, run under the last stage's map, learning on as
+the map sampler's kept draws do (`unit_scale`, `unit_functions`,
+`keep_learning`), after `nsettle` warm-up iterations, to `ndraws` a chain and
+then the targets under `rhat_target` and `max_draws` a chain; the record is
+the map sampler's with the stages' beside it. The joint record adds
+`gradients`, every density evaluation and pass over the subjects outside one,
+in gradients, the tempering's and the kept draws'.
 """
 function ctsem_sample_smc(objective, values::AbstractVector;
     hessian::Union{Nothing,AbstractMatrix}=nothing, widen::Real=2.0,
@@ -952,7 +976,9 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     progress_overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing,
     joint::Bool=false, npar::Integer=length(values),
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, save_effects::Bool=false,
-    cross::Bool=true, cell_coupling::Bool=true, maxrows::Integer=0)
+    cross::Bool=true, cell_coupling::Bool=true, maxrows::Integer=0, nchains::Integer=4,
+    nsettle::Integer=25, unit_scale::Bool=true, unit_functions::Bool=true,
+    keep_learning::Bool=true)
 
     t0 = time()
     forward0 = ctsem_forward_gradients()
@@ -975,7 +1001,9 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         ess_frac=ess_frac, maxstages=Int(maxstages), pilot=Int(pilot), coreset=coreset,
         transform=transform, parallel=parallel, verbose=verbose,
         progress_overwrite=progress_overwrite, progress_callback=progress_callback,
-        progress_sink=progress_sink)
+        progress_sink=progress_sink, kept=(nchains=Int(nchains), nsettle=Int(nsettle),
+            unit_scale=unit_scale, unit_functions=unit_functions,
+            keep_learning=keep_learning))
 end
 
 """
@@ -989,7 +1017,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     maxdelta::Float64, seed::Integer, ndraws::Int, min_ess::Real, mean_ess::Real,
     max_draws::Int, rhat_target::Real, ess_frac::Real, maxstages::Int, pilot::Int,
     coreset::Bool, transform::Bool, parallel::Bool, verbose::Bool,
-    progress_overwrite::Bool, progress_callback, progress_sink)
+    progress_overwrite::Bool, progress_callback, progress_sink, kept::NamedTuple)
 
     # Converted once into names of their own: a closure that captures a
     # variable assigned twice boxes it (CLAUDE.md, "No Core.Box").
@@ -1245,6 +1273,21 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     # The final chains start in the loadings' signs at the estimate, as the
     # last stage's moves began.
     beta >= 1.0 && _smc_reflect!(tgt, X)
+    stagerec = _smc_stages_record(stages)
+    # Where the target hands over (`_smc_hands_over`), NUTS through the map's
+    # kept draws take the particles from here, in place of the final phase
+    # below (`_smc_finish`, sample_smc_joint.jl).
+    if _smc_hands_over(tgt)
+        r = _smc_finish(tgt, X, geo, step, span, kept; seed=seed, ndraws=nfirst,
+            min_ess=min_ess, mean_ess=mean_ess, max_draws=max_draws,
+            rhat_target=rhat_target, maxdepth=mdepth, target_accept=tacc, maxdelta=mdelta,
+            verbose=verbose, progress_overwrite=progress_overwrite,
+            progress_callback=progress_callback, progress_sink=progress_sink)
+        return merge(r, (forward_gradients=ctsem_forward_gradients() - forward0,
+            explosive_passes=ctsem_explosive_passes() - explosive0,
+            sampler="smc", nparticles=np, nmoves=nmv, widen=widen, transform=transform,
+            stagerec..., smc_secs=smc_secs, parallel=String(mode)), _smc_record(tgt, r))
+    end
 
     # The final phase: particles run on as chains at the posterior, with the
     # step and metric the last stage left, until the one stopping rule is met;
@@ -1393,8 +1436,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
             final_correction = _smc_kept(lw)
         end
     end
-    # Theta at every draw, and on the joint target the effects' summary
-    # (`_smc_pool`).
+    # Theta at every draw (`_smc_pool`).
     reported = _smc_pool(tgt, final_geo, held[], nch, nper, seed, verbose,
         progress_overwrite, progress_sink)
     pooled = reported.pooled
@@ -1433,22 +1475,9 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         forward_gradients=ctsem_forward_gradients() - forward0,
         explosive_passes=ctsem_explosive_passes() - explosive0,
         sampler="smc", nparticles=np, nmoves=nmv, widen=widen,
-        transform=transform, stage_mapped=[s.mapped for s in stages],
-        stage_map_parents=[s.map_parents for s in stages],
-        nstages=length(stages),
-        stage_beta=[s.beta for s in stages], stage_step=[s.step for s in stages],
-        stage_accept=[s.accept for s in stages], stage_depth=[s.depth for s in stages],
-        stage_moved=[s.moved for s in stages], stage_divergent=[s.divergent for s in stages],
-        stage_shrink=[s.shrink for s in stages], stage_logz=[s.logz for s in stages],
-        stage_secs=[s.secs for s in stages], stage_pilot_secs=[s.pilot_secs for s in stages],
-        smc_secs=smc_secs,
+        transform=transform, stagerec..., smc_secs=smc_secs,
         coreset=use_coreset || any(s.coreset_size > 0 for s in stages),
         nunits=nunits,
-        stage_coreset_size=[s.coreset_size for s in stages],
-        stage_coreset_share=[s.coreset_share for s in stages],
-        stage_coreset_error=[s.coreset_error for s in stages],
-        stage_correction_ess=[s.correction_ess for s in stages],
-        stage_corrected=[s.corrected for s in stages],
         final_tau=tau,
         final_coreset_size=cs_final === nothing ? 0 : length(cs_final.units),
         final_coreset_error=final_fit === nothing ? NaN : final_fit.error,
