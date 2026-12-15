@@ -20,7 +20,7 @@
 #     with the chunk ceiling held at one so that the copies together stay
 #     within the ceiling.
 #   * On the joint density, which several tasks may evaluate at once on one
-#     objective (the map sampler's chains do), the points go to the pool on
+#     objective (NUTS's chains through the map do), the points go to the pool on
 #     that objective itself, each worker task with scratch of its own
 #     (`:shared`, tempered SMC's joint target).
 #   * Otherwise, one after another on the shared objective.
@@ -114,7 +114,7 @@ const _POINTS_KEY = :ctsem_point_scratch
 """
 `_each_point!`'s `:shared`: the points over the pool on the one objective, no
 copy, each worker task with scratch of its own. For a density several tasks
-may evaluate at once, as the joint density is (the map sampler's chains run
+may evaluate at once, as the joint density is (NUTS's chains through the map run
 so); tempered SMC on the joint target (`_smc_mode`).
 """
 function _each_point_shared!(f, laplace::CTSEMLaplaceObjective, n::Int, scratch)

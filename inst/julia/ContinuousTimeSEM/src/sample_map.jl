@@ -1975,7 +1975,7 @@ CTSEMJointMapDensity(m::CTSEMJointMap, count::Threads.Atomic{Int}) =
 _divergence_at_bound(d::CTSEMJointMapDensity, xt::AbstractVector) = _jmap_past_bound(d.map, xt)
 
 """Whether latent `xt` maps theta under `m` past the correlation bound
-(`_divergence_at_bound`): the map sampler's density and tempered SMC's moves
+(`_divergence_at_bound`): NUTS's density through the map and tempered SMC's moves
 on the joint target (`_SMCThroughMap`) ask it."""
 function _jmap_past_bound(m::CTSEMJointMap, xt::AbstractVector)
     laplace = m.sampler.laplace

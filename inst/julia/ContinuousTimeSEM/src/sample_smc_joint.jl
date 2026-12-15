@@ -1,11 +1,11 @@
 # Tempered SMC on the joint target (`ctsem_sample_smc` with `joint = true`,
 # sample_smc.jl): the joint posterior over theta and the effects the filter
-# does not integrate, the map sampler's target (`ctsem_sample_density!`,
+# does not integrate, NUTS's target through the map (`ctsem_sample_density!`,
 # sample_map.jl). The stages, the final phase and the stopping rule are
 # sample_smc.jl's; this file is what the joint target hands them.
 #
-# The start is the Gaussian the map sampler starts from: the pushforward of a
-# standard normal through the map built at the fit (`_jmap_build`), theta's
+# The start is the Gaussian NUTS through the map starts from: the pushforward
+# of a standard normal through the map built at the fit (`_jmap_build`), theta's
 # whitening from the fit's covariance widened `widen` times, each unit's
 # conditional given theta from its Laplace summaries. Its density has a closed
 # form (`_jmap_start_logdensity`), and it is held fixed across the stages,
@@ -14,7 +14,7 @@
 # A stage moves through a joint map refitted to its cloud. Theta's part is a
 # marginal target's (`_smc_geometry`, from the cloud's theta rows). The units'
 # summaries of the posterior's conditionals are refitted from the scores at
-# particles resampled to the stage's weights, by the map sampler's own refit
+# particles resampled to the stage's weights, by the map's own refit
 # (`_jmap_refit_summaries`), and blended with the start's by `beta`
 # (`_jmap_blend`): the tempered conditional of a unit is the start's to the
 # power `1 - beta` times the posterior's to the power `beta`, which in the
@@ -39,7 +39,7 @@ the members' summaries of the posterior's conditionals as last refitted from
 a stage's cloud, from at most `maxrows` particles. `counter` counts the
 density's evaluations, `build` the passes over the subjects that building
 `m0` took and `rows` the refits' rows, each a pass. `report` and
-`save_effects` are the map sampler's (`_sample_report_effects`).
+`save_effects` are NUTS's through the map (`_sample_report_effects`).
 """
 mutable struct _SMCJoint{S,M}
     sampler::S
@@ -54,7 +54,7 @@ mutable struct _SMCJoint{S,M}
 end
 
 """The joint target's objective: a filter objective is taken as a layer with
-no effects, as the map sampler takes it."""
+no effects, as NUTS through the map takes it."""
 _smc_joint_objective(objective::CTSEMLaplaceObjective) = objective
 _smc_joint_objective(objective::CTSEMObjective) = ctsem_laplace_objective(objective)
 
@@ -109,7 +109,7 @@ _smc_start_text(t::_SMCJoint, widen::Real) =
     string("the map at the fit, theta's normal at ", widen, "x")
 
 """The particles in parallel on the shared objective, whose joint density
-several tasks evaluate at once as the map sampler's chains do (`_each_point!`'s
+several tasks evaluate at once as NUTS's chains through the map do (`_each_point!`'s
 `:shared`); one after another without the threads for it."""
 _smc_mode(t::_SMCJoint, parallel::Bool) =
     (parallel && Threads.nthreads() > 1 && _laplace_pool_width() > 1) ? :shared : :serial
@@ -209,7 +209,7 @@ function _smc_stage_geo(t::_SMCJoint, X::AbstractMatrix{Float64}, w::Vector{Floa
 end
 
 """The identity metric in the latent coordinates, a block for theta and one a
-unit, as the map sampler's (`ctsem_sample_map`)."""
+unit, as NUTS's through the map (`ctsem_sample_map`)."""
 function _smc_metric(t::_SMCJoint)
     sampler = t.sampler
     ranges = UnitRange{Int}[1:sampler.npar]
