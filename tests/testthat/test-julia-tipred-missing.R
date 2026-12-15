@@ -144,10 +144,11 @@ test_that("optimcontrol$tipredMissing chooses integrating or imputing, on every 
   prep <- function(...) suppressWarnings(suppressMessages(ctFit(dat, model,
     backend = "julia", fit = FALSE, ...)))
 
-  # Sampling needs no particular route: this model's exact marginal (a random
-  # initial mean, a Gaussian indicator) is sampled, the values with it.
+  # Sampling needs no particular route: the joint posterior is sampled (here
+  # with the random initial mean integrated exactly by the Kalman filter), the
+  # values with it.
   defaulted <- prep(optimize = FALSE)
-  expect_identical(defaulted$args$resolved$intoverpop, "laplace")
+  expect_identical(defaulted$args$resolved$intoverpop, "none")
   expect_identical(defaulted$tipredMissing, "integrate")
   expect_true(ctsem:::.ctJuliaTIMissingSamples(defaulted))
   expect_false(ctsem:::.ctJuliaTIMissingSamples(defaulted, "impute"))
