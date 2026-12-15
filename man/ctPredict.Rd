@@ -161,3 +161,7 @@ ctPredict(ctstantestfit, newdata = newsubjects, timerange = c(0, 4),
   timestep = .1, plot = TRUE, kalmanvec = 'yprior', errorvec = 'ypriorcov')
  }
 }
+\seealso{
+\code{\link{ctPredictVarying}} for the expected trajectories of
+  persons who differ in one time independent predictor or random effect.
+}

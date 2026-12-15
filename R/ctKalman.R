@@ -419,6 +419,8 @@ ctStanKalman <- ctKalmanArray
 #'   \code{\link{ctPredictTIP}} is this function for time independent
 #'   predictors.
 #'
+#' @seealso \code{\link{ctPredict}} for the predictions of persons with
+#'   observations, those in the data or in new data.
 #' @examples
 #' \donttest{
 #' if (isTRUE(ctJuliaStatus()$available)) {
@@ -798,6 +800,8 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 #'   \code{yprobupd} and \code{yprobsmooth} the probability of each category
 #'   of a binary or ordinal variable, with the category value in \code{Col}.
 #'   With \code{plot=TRUE}, a plot instead (see \code{\link{plot.ctKalmanDF}}).
+#' @seealso \code{\link{ctPredictVarying}} for the expected trajectories of
+#'   persons who differ in one time independent predictor or random effect.
 #' @examples
 #' \donttest{
 #' 
