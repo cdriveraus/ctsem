@@ -4005,8 +4005,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' optimises from there, and gives a warning if this reaches a higher log
 #' posterior than the estimate's. The point is kept in
 #' \code{$sample$maximumcheck$raw}. It costs nothing unless the draws are far
-#' from the estimate. Other samplers do not make it, and printing
-#' \code{$sample} gives the reason, also in \code{$sample$nomaximumcheck}.
+#' from the estimate. If the check was not made, printing \code{$sample} says
+#' why, and \code{$sample$nomaximumcheck} holds the reason.
 #' @param uncertainty,draws \code{ctOptimUncertainty()} only, with the
 #' argument names of ctsem 3.11.1. \code{uncertainty} is \code{method}, and
 #' \code{draws} (\code{'auto'}, \code{'normal'}, \code{'empirical'} or
