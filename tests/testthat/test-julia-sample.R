@@ -218,9 +218,9 @@ test_that("the effects come back summarised, or in full when asked for", {
 # NUTS through the learnt map on one fit, and what it is checked against. Its change of
 # variables first, deterministically (`ctsem_sample_map_check`: the latent
 # density's gradient and the map's log Jacobian against differences), then its
-# draws: the parameters' means against `against`'s, as z on both runs'
-# effective sizes, and the reported effects' means against NUTS on the layer
-# (`.fixed_nuts_reference(layer = TRUE)`), which draws every effect. Widths are not
+# draws against NUTS on the layer (`.fixed_nuts_reference(layer = TRUE)`), which draws
+# every effect: the parameters' means as z on both runs' effective sizes, and
+# the reported effects' means in the reference's sds. Widths are not
 # compared: a reference that mixes slowly along this fixture's ridge between
 # the initial and manifest means reads narrow there (SAEM's kernel, the
 # reference until 2026-12-16, had sds 0.065 against the exact marginal's
@@ -267,21 +267,29 @@ test_that("the effects come back summarised, or in full when asked for", {
 
 # NUTS through the map as built from the fit with nothing learnt (`fixed`),
 # called in the engine. On the fit's own objective it draws the density the
-# default sampler draws. On the layer, where every random effect is a
-# coordinate and the filter integrates none, it is the reference for the
-# effects, which the default sampler reports from their exact conditional
-# where the filter integrates them, and for the parameters where the fit's
-# objective is no exact marginal. Shaped as a sampled fit for `.map_z()`.
+# default sampler draws where there are no random effects. On the layer, where
+# every random effect is a coordinate and the filter integrates none, it is
+# the reference for the effects, which the default sampler reports from their
+# exact conditional where the filter integrates them, and for the parameters
+# where the fit's objective is no exact marginal. Shaped as a sampled fit for
+# `.map_z()`.
 #
-# On the layer its length is the fixture's (dev2, 2026-12-16, five seeds of it against the
-# default sampler). Where the filter integrates the one effect, four chains
-# of 600 had a smallest effective size of 111 to 154, z up to 2.3 and the
-# effects within 0.16 sd. With a random drift four of 600 had 91 to 132, and
+# It mixes slowly, so its length is measured. On the fixture without random
+# effects (dev4, 2026-12-16, three seeds of it against three runs each of the
+# default and of `map = FALSE`) two chains of 300 had a smallest effective
+# size of 63 to 71, four of 1,000 had 131 to 263 and z up to 2.6, in 14 s, and
+# four of 4,000 had 880 to 1,087 and z up to 2.5, in 49 s.
+#
+# On the layer its length is the fixture's (dev2, 2026-12-16, five seeds of it
+# against the default sampler). Where the filter integrates the one effect, four chains
+# of 600 had a smallest effective size of 111 to 154, z up to 3.2 (three
+# seeds of it against six runs of the default) and the effects within 0.16
+# sd. With a random drift four of 600 had 91 to 132, and
 # at one seed z was 5.0 and an effect 0.42 sd off; four of 1,500 had 150 to
 # 202, z up to 2.0 and the effects within 0.25 sd, against three runs of the
 # default. Adapting its metric over a warm-up of 400 made it worse (R-hat
 # 1.07 to 1.14).
-.fixed_nuts_reference <- function(fit, chains = 4L, draws = 600L, seed = 1L,
+.fixed_nuts_reference <- function(fit, chains = 4L, draws = 1000L, seed = 1L,
   layer = FALSE) {
   npar <- length(fit$estimate$raw)
   module <- ctsem:::.ctJuliaModule(fit$model_spec$project)
@@ -289,7 +297,7 @@ test_that("the effects come back summarised, or in full when asked for", {
     module$ctsem_sample_map(ctsem:::.ctJuliaObjective(fit, layer = layer),
       as.numeric(fit$estimate$raw), npar = as.integer(npar),
       nchains = as.integer(chains), nwarmup = 200L, ndraws = as.integer(draws),
-      seed = as.integer(seed), fixed = TRUE,
+      seed = as.integer(seed), fixed = TRUE, coreset = FALSE,
       hessian = ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)))))
   posterior <- t(matrix(as.numeric(result$draws), nrow = npar))
   colnames(posterior) <- ctsem:::.ctBackendRawParameterNames(fit, npar)
@@ -299,16 +307,14 @@ test_that("the effects come back summarised, or in full when asked for", {
       effect_sd = as.numeric(result$effect_sd)))
 }
 
-# `against`, where given, makes the reference for the parameters' means;
 # `reference` is the draws a chain of NUTS on the layer.
-.map_checked <- function(fit, against = NULL, draws = 300L, reference = 600L) {
+.map_checked <- function(fit, draws = 300L, reference = 600L) {
   ask <- function(intoverpop = NULL, chains = 2, size = draws, ...)
     suppressWarnings(suppressMessages(
       ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
         control = list(chains = chains, draws = size, processes = FALSE, ...))))
   map <- ask(intoverpop = "none", saveEffects = TRUE)
   layer <- .fixed_nuts_reference(fit, draws = reference, layer = TRUE)
-  ref <- if (is.null(against)) layer else against()
   # And with a random triangular map on theta (`_JMapTri`), whose log
   # Jacobian and pullback the learnt one uses.
   checks <- lapply(c(FALSE, TRUE), function(tri)
@@ -319,7 +325,7 @@ test_that("the effects come back summarised, or in full when asked for", {
   check <- checks[[1]]
   check$gradient <- max(checks[[1]]$gradient, checks[[2]]$gradient)
   check$jacobian <- max(checks[[1]]$jacobian, checks[[2]]$jacobian)
-  list(map = map, ref = ref, layer = layer, check = check, z = .map_z(map, ref),
+  list(map = map, layer = layer, check = check, z = .map_z(map, layer),
     effects = max(abs(map$sample$effect_mean - layer$sample$effect_mean) /
       layer$sample$effect_sd))
 }
@@ -334,14 +340,12 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
   # hybrid objective. The fixture's one effect is on a manifest mean, which
   # the filter integrates exactly, so no unit keeps a coordinate: the chains
   # move the parameters alone, and every effect is reported from its exact
-  # conditional given each draw. That density is the exact marginal, and NUTS
-  # with a fixed metric on it is the reference for the parameters. It runs four
-  # chains to 600: z rests on both runs' reported effective sizes, and NUTS's
-  # here overstate its means' precision (their spread over seeds was up to 1.5
-  # times what the sizes say at two chains to 300). At two to 300 z passed 4
-  # at 2 of 150 seeds with a correct map, and at the default seed on CI's
-  # runners; at four to 600 its largest over 150 seeds was 3.4.
-  r <- .map_checked(fit, function() .fixed_nuts_reference(fit))
+  # conditional given each draw. That density is the exact marginal of the
+  # layer's joint, so NUTS on the layer is the reference for the parameters
+  # as it is for the effects. NUTS with a fixed metric on the marginal itself
+  # was the parameters' reference until 2026-12-16 and does not mix there
+  # (`.fixed_nuts_reference()`).
+  r <- .map_checked(fit)
   expect_equal(r$check$coordinates, 0L)
   expect_lt(r$check$gradient, 1e-5)
   expect_lt(r$check$jacobian, 1e-6)
@@ -498,7 +502,7 @@ test_that("NUTS through the learnt map maps the effects the filter cannot integr
   expect_null(pl$functions)
   expect_null(pl$scale)
   expect_equal(NROW(pl$relearned), 0L)
-  expect_lt(.map_z(plain, r$ref), 4)
+  expect_lt(.map_z(plain, r$layer), 4)
   expect_error(ctsem:::.ctBackendSampleControl(list(unitFunctions = "no")),
     "control$unitFunctions must be TRUE or FALSE", fixed = TRUE)
   # `map` is NUTS's, and refused with another sampler.
@@ -525,7 +529,7 @@ test_that("NUTS through the learnt map maps the effects the filter cannot integr
   expect_identical(fx$warmup, 150L)
   expect_null(fx$maximumcheck)
   expect_length(fx$effect_mean, length(r$map$sample$effect_mean))
-  expect_lt(.map_z(fixed, r$ref), 4)
+  expect_lt(.map_z(fixed, r$layer), 4)
   expect_lt(max(abs(fx$effect_mean - r$layer$sample$effect_mean) /
     r$layer$sample$effect_sd), 0.5)
   expect_true(any(grepl("no map learnt", capture.output(print(fx)), fixed = TRUE)))
@@ -612,7 +616,8 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   skip_without_julia()
   # No random effects: the marginal posterior is the joint's with no effect
   # to draw, and the map takes the filter objective through its Laplace view
-  # of none. Read against NUTS with a fixed metric on the same target.
+  # of none. Read against NUTS with nothing learnt on the same target, at the
+  # length it needs there (`.fixed_nuts_reference()`).
   fit <- .no_effects_fixture()
   ask <- function(...) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", cores = 1,
@@ -621,7 +626,7 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   expect_identical(map$sample$sampler, "nuts")
   expect_identical(map$sample$target, "marginal")
   expect_equal(ncol(map$estimate$rawposterior), length(fit$estimate$raw))
-  reference <- .fixed_nuts_reference(fit, chains = 2L, draws = 300L)
+  reference <- .fixed_nuts_reference(fit)
   expect_lt(.map_z(map, reference), 4)
   # The parameters are all it samples, so its chains may move on a coreset of
   # the subjects (sample_map_coreset.jl, checked on closed forms in the engine

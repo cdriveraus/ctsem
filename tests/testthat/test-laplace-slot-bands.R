@@ -245,15 +245,15 @@ test_that("a nested unit's leaves integrate their own soft directions", {
 # A nested unit whose curvature does not factor at its mode floors the pivots
 # of its block elimination (`_laplace_pivot_floor_term`) rather than taking the
 # whole unit's rule densely, which on the affect pilot's study units took hours
-# an evaluation. Here each person's drift varies freely and the gaps are 10 to
-# 30 time units, so at a positive mean drift the study's members explode over
-# them and, from a mean of 1.8, no search finds the study's mode: its curvature
-# is indefinite where the search stops. Checked: the route is taken there and
-# its value and gradient are finite; the elimination's adjoint against its own
-# dual on the unit's block pattern, and against the Cholesky logdet and
-# selected inverse where no pivot is floored; the term's gradient against
-# differences at a converged mode, and at fixed coordinates where the
-# curvature is indefinite.
+# an evaluation. Here each person's drift varies freely, the gaps are 10 to 30
+# time units and the mean drift is positive, and the search is stopped after one
+# step, where the study's curvature is indefinite. Left to finish, a search
+# finds the mode on one machine and fails on another, by rounding. Checked:
+# the route is taken there and its value and gradient are finite; the
+# elimination's adjoint against its own dual on the unit's block pattern, and
+# against the Cholesky logdet and selected inverse where no pivot is floored;
+# the term's gradient against differences at a converged mode, and at fixed
+# coordinates where the curvature is indefinite.
 test_that("a nested unit whose curvature does not factor floors its pivots", {
   skip_without_julia()
   m <- .nested_panel_model("drift")
@@ -271,7 +271,7 @@ test_that("a nested unit whose curvature does not factor floors its pivots", {
   good <- bad <- rep(0, np)
   good[sdi] <- bad[sdi] <- 1
   good[diagp] <- 0.3
-  bad[diagp] <- 1.8
+  bad[diagp] <- 0.6
   r <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval(paste(
     "(o, good, bad) -> begin",
     "  C = ContinuousTimeSEM",
@@ -281,7 +281,10 @@ test_that("a nested unit whose curvature does not factor floors its pivots", {
     "  dif(f, v, h) = [(f(setindex!(copy(v), v[i] + h, i)) - f(setindex!(copy(v), v[i] - h, i))) /",
     "    (2h) for i in eachindex(v)]",
     "  # The route, where the curvature does not factor.",
+    "  budget = o.inner_maxiter; o.inner_maxiter = 1",
+    "  foreach(u -> fill!(u, 0.0), o.modes)",
     "  ev = C.ctsem_laplace_evaluate(o, bad; gradient = true)",
+    "  o.inner_maxiter = budget",
     "  repaired = count(o.mode_repaired)",
     "  theta = C._laplace_extend(o, bad); Ls = C._laplace_popchols(theta, o.spec)",
     "  inner = C._laplace_unit_objective_gradient(o, U, theta, Ls, o.modes[U], aws)",
