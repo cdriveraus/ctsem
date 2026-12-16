@@ -15,8 +15,8 @@
 #   spec$tipred_data                   stan's fit$data$tipredsdata
 #   .ctBackendParMatricesFlat(tipreds=) stan_constrainsamples(), for one grid
 #                                       point across the whole sample at once
-#   .ctSummaryMatricesFromArrays()     the same matrix-family collapse
-#                                       summary() and ctSummaryMatrices() use
+#   .ctReportCells()                   the same table of the model's matrices
+#                                       summary() makes
 #
 # One engine call per grid point (not per grid point per sample, and not per
 # grid point per quantile) carries the whole sample matrix in one transfer, so
@@ -43,10 +43,9 @@
 # Every model matrix, quantile-collapsed, at one TI-predictor grid point.
 #
 # `.ctBackendPopArrays(tipreds=)` materialises the pop_* arrays for the whole
-# sample at this one covariate vector -- the engine call -- and
-# `.ctSummaryMatricesFromArrays()` is then called once per requested quantile,
-# which is cheap (an R-side collapse of an already-materialised array).
-.ctBackendTIpredEffectsMatrices <- function(fit, samples, fullpreds, probs,
+# sample at this one covariate vector, an engine call for each part of `points`
+# (`.ctReportPoints()`), and `.ctReportCells()` summarises them.
+.ctBackendTIpredEffectsMatrices <- function(fit, points, fullpreds, probs,
   whichpars, timeinterval) {
 
   model <- .ctBackendModel(fit)
@@ -59,41 +58,38 @@
   # Off-diagonal cells of a symmetric covariance are the same value twice; the
   # stan path drops the redundant (lower-triangle) half unless a caller asked
   # for a specific bracketed cell, and the corresponding julia-side matrix
-  # family (.ctSummaryMatricesFromArrays) already omits MANIFESTVAR entirely,
-  # so that half of the stan rule has nothing left to apply to.
+  # family (.ctSummaryArrays) already omits MANIFESTVAR entirely, so that half
+  # of the stan rule has nothing left to apply to.
   symmetric <- c("MANIFESTcov", "T0cov", "DIFFUSIONcov", "dtDIFFUSIONcov",
     "asymDIFFUSIONcov")
   bracketed <- !identical(whichpars, "all") && any(grepl("[", whichpars, fixed = TRUE))
 
   for (i in seq_len(nsub)) {
-    arrays_i <- .ctBackendPopArrays(fit, samples = samples, tipreds = fullpreds[i, ])
-    for (j in seq_len(nprobs)) {
-      matlist <- .ctSummaryMatricesFromArrays(arrays_i,
+    flat <- .ctReportCells(lapply(points$raw, function(raw)
+      .ctSummaryArrays(.ctBackendPopArrays(fit, samples = raw, tipreds = fullpreds[i, ]),
         continuoustime = model$continuoustime, latentNames = model$latentNames,
         manifestNames = model$manifestNames, TDpredNames = model$TDpredNames,
-        calcfunc = stats::quantile, calcfuncargs = list(probs = probs[j]),
-        timeinterval = timeinterval)
-      flat <- ctModelUnlist(matlist, matnames = names(matlist))
-
-      if (is.null(selection)) {
-        keep <- rep(TRUE, nrow(flat))
-        if (!bracketed) keep <- keep & !(flat$matrix %in% symmetric & flat$row < flat$col)
-        if (!identical(whichpars, "all")) {
-          cellname <- paste0(flat$matrix, "[", flat$row, ",", flat$col, "]")
-          matched <- lapply(whichpars, function(x) which(flat$matrix %in% x | cellname %in% x))
-          keep <- keep & seq_len(nrow(flat)) %in% unlist(matched)
-        }
-        selection <- which(keep)
-        if (!length(selection)) {
-          stop("whichpars did not match any reported parameter matrix or cell.",
-            call. = FALSE)
-        }
-        parnames <- paste0(flat$matrix[selection], "[", flat$row[selection], ",",
-          flat$col[selection], "]")
-        out <- array(NA_real_, dim = c(nprobs, length(parnames), nsub))
+        timeinterval = timeinterval)), points, probs)
+    if (is.null(selection)) {
+      keep <- rep(TRUE, nrow(flat))
+      if (!bracketed) keep <- keep & !(flat$matrix %in% symmetric & flat$row < flat$col)
+      if (!identical(whichpars, "all")) {
+        cellname <- paste0(flat$matrix, "[", flat$row, ",", flat$col, "]")
+        matched <- lapply(whichpars, function(x) which(flat$matrix %in% x | cellname %in% x))
+        keep <- keep & seq_len(nrow(flat)) %in% unlist(matched)
       }
-      out[j, , i] <- flat$value[selection]
+      selection <- which(keep)
+      if (!length(selection)) {
+        stop("whichpars did not match any reported parameter matrix or cell.",
+          call. = FALSE)
+      }
+      parnames <- paste0(flat$matrix[selection], "[", flat$row[selection], ",",
+        flat$col[selection], "]")
+      out <- array(NA_real_, dim = c(nprobs, length(parnames), nsub))
     }
+    # A fit with no draws has the estimate alone, which every quantile is.
+    out[, , i] <- t(as.matrix(flat[selection, if (nrow(points$raw$draws) > 1L)
+      ncol(flat) - nprobs + seq_len(nprobs) else rep(4L, nprobs), drop = FALSE]))
   }
   dimnames(out) <- list(Quantile = paste0("Quantile", probs), param = parnames,
     subject = NULL)
@@ -113,7 +109,7 @@
 # already resolves such a parameter's carrier row to the matrix cell that
 # actually reads it, so its population-mean transform is reported correctly
 # either way.
-.ctBackendTIpredEffectsPars <- function(fit, samples, fullpreds, effects,
+.ctBackendTIpredEffectsPars <- function(fit, points, fullpreds, effects,
   whichTIpreds, whichpars, probs, returndifference) {
 
   cells <- .ctBackendFreeParameterCells(fit)
@@ -133,17 +129,14 @@
   # The stan path's "noeffect" baseline: the same parameter, transformed with
   # no TI-predictor contribution added, so the difference isolates the
   # covariate's effect from the population value it is added to.
-  baseline <- if (isTRUE(returndifference)) {
-    .ctBackendPopCellValues(fit, samples, wantedcells, layout)
-  } else NULL
+  baseline <- if (isTRUE(returndifference)) lapply(points$raw, function(raw)
+    .ctBackendPopCellValues(fit, raw, wantedcells, layout))
 
   for (i in seq_len(nsub)) {
-    values <- .ctBackendPopCellValues(fit, samples, wantedcells, layout,
-      tipreds = fullpreds[i, ])
-    if (!is.null(baseline)) values <- values - baseline
-    for (j in seq_len(nprobs)) {
-      out[j, , i] <- apply(values, 2, stats::quantile, probs = probs[j], na.rm = TRUE)
-    }
+    values <- lapply(points$raw, .ctBackendPopCellValues, fit = fit,
+      cells = wantedcells, layout = layout, tipreds = fullpreds[i, ])
+    if (!is.null(baseline)) values <- Map(`-`, values, baseline)
+    out[, , i] <- t(as.matrix(.ctReportSummary(values, points, probs)[-(1:2)]))
   }
   dimnames(out) <- list(Quantile = paste0("Quantile", probs), param = parnames,
     subject = NULL)
@@ -204,13 +197,20 @@
   samplerows <- sample.int(niter, nsamples)
 
   samples <- samples[samplerows, , drop = FALSE]
+  points <- .ctReportPoints(fit, samples)
   # Without the mean parameters' uncertainty, they are held at their median
   # and the TI-predictor effects keep theirs, as documented. Holding every
   # coordinate at the median, coefficients included, left no uncertainty at all.
+  # Held at every report point, so that an effect's gradient is along the
+  # coordinates its interval is over.
   if (!isTRUE(includeMeanUncertainty)) {
     held <- setdiff(seq_len(ncol(samples)), as.integer(effects$coefficient))
-    samples[, held] <- matrix(apply(samples[, held, drop = FALSE], 2, stats::median),
-      nrow = nsamples, ncol = length(held), byrow = TRUE)
+    middle <- apply(samples[, held, drop = FALSE], 2, stats::median)
+    points$raw <- lapply(points$raw, function(raw) {
+      raw[, held] <- rep(middle, each = nrow(raw))
+      raw
+    })
+    if (!is.null(points$centred)) points$centred <- points$raw$draws
   }
 
   tipreds <- spec$tipred_data
@@ -252,7 +252,7 @@
   message("Calculating time independent predictor effects...")
 
   if (isTRUE(parmatrices)) {
-    out <- .ctBackendTIpredEffectsMatrices(fit, samples = samples,
+    out <- .ctBackendTIpredEffectsMatrices(fit, points = points,
       fullpreds = fullpreds, probs = probs, whichpars = whichpars,
       timeinterval = timeinterval)
     # Population matrices are evaluated at the T0MEANS state with TD
@@ -260,11 +260,14 @@
     # once here, as the stan path does for this same function.
     .ctContextMessage(fit, .ctContextPopLabel)
   } else {
-    out <- .ctBackendTIpredEffectsPars(fit, samples = samples,
+    out <- .ctBackendTIpredEffectsPars(fit, points = points,
       fullpreds = fullpreds, effects = effects, whichTIpreds = whichTIpreds,
       whichpars = whichpars, probs = probs, returndifference = returndifference)
   }
   dimnames(out)$subject <- tiorder
+  nowidth <- .ctNoWidthNote(any(is.na(out[abs(probs - .5) > 1e-12, , ])),
+    "Quantiles other than the median are")
+  if (length(nowidth)) message(nowidth)
 
   colnames(tipreds) <- colnames(spec$tipred_data)[whichTIpreds]
   xname <- if (is.null(smooth)) paste(colnames(tipreds), collapse = "") else
@@ -284,6 +287,7 @@
 
   if (!isTRUE(plot)) return(out)
   g <- ctPlotArrayGG(out)
+  if (length(nowidth)) g <- g + ggplot2::labs(caption = .ctNoWidthNote(TRUE, "No band:"))
   if (!is.null(out$persons) && nrow(out$persons)) {
     x <- value <- variable <- NULL
     g <- g + ggplot2::geom_point(data = out$persons,

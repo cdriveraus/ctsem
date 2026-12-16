@@ -35,6 +35,9 @@ A data frame with one row per subject, pair of processes (\code{row}
       computed. For a unit impulse over long enough intervals, this is the
       cumulative effect.}
   }
+  The sd and quantiles other than the median are \code{NA} for a quantity
+  that depends on parameters the data do not identify.
+
   The intervals are the \code{times} given to \code{ctDiscretePars}, so
   their spacing limits the precision of \code{peaktime} and
   \code{halftime}, and their range limits what \code{halftime} and

@@ -49,7 +49,8 @@
 #' @param tolerance A cell is treated as varying when its range across the grid
 #'   exceeds this fraction of its own magnitude.
 #' @param plot If FALSE, return the values as a data frame rather than a plot.
-#' @return A ggplot, or a data frame when \code{plot=FALSE}.
+#' @return A ggplot, or a data frame when \code{plot=FALSE}. A cell that depends
+#'   on parameters the data do not identify has a line and no ribbon.
 #' @examples
 #' \donttest{
 #' # Needs a working julia backend, so the example is inert where Julia is
@@ -117,20 +118,23 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
   # The other processes are held at each draw's own fixed point under
   # 'asymptotic' (a column a draw), as every report evaluates it, and at `base`
   # otherwise. The point is built here: a resolved 'asymptotic' carries a mark
-  # that would have the draws' fixed points replace the grid's value too.
-  held <- if (identical(attr(base, "perdraw"), "asymptotic")) {
-    t(.ctContextAsymptoticStates(fit, draws, start = as.numeric(base),
-      tipreds = tipreds))
-  } else as.numeric(base)
+  # that would have the draws' fixed points replace the grid's value too. One
+  # of these for each part of the report points (R/ctReportedIntervals.R).
+  points <- .ctReportPoints(fit, draws)
+  held <- lapply(points$raw, function(raw)
+    if (identical(attr(base, "perdraw"), "asymptotic")) {
+      t(.ctContextAsymptoticStates(fit, raw, start = as.numeric(base),
+        tipreds = tipreds))
+    } else as.numeric(base))
 
   # One engine call per grid point covers the whole posterior at that point:
   # `state` is a keyword of the materialisation, the draws are its columns.
   collected <- vector("list", length(grid))
   for (i in seq_along(grid)) {
-    point <- held
-    if (is.matrix(point)) point[along, ] <- grid[i] else point[along] <- grid[i]
-    arrays <- try(.ctBackendPopArrays(fit, samples = draws, state = point,
-      tipreds = tipreds), silent = TRUE)
+    arrays <- try(Map(function(raw, point) {
+      if (is.matrix(point)) point[along, ] <- grid[i] else point[along] <- grid[i]
+      .ctBackendPopArrays(fit, samples = raw, state = point, tipreds = tipreds)
+    }, points$raw, held), silent = TRUE)
     if (inherits(arrays, "try-error")) next
     collected[[i]] <- arrays
   }
@@ -143,15 +147,14 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
   values <- do.call(rbind, lapply(seq_along(grid), function(i) {
     arrays <- collected[[i]]
     do.call(rbind, lapply(.ctStateDependenceMatrices, function(name) {
-      block <- arrays[[paste0("pop_", name)]]
-      if (is.null(block) || length(dim(block)) != 3L) return(NULL)
-      q <- apply(block, c(2L, 3L), stats::quantile, probs = quantiles,
-        na.rm = TRUE)
-      expand <- expand.grid(row = seq_len(dim(block)[2L]), col = seq_len(dim(block)[3L]))
+      block <- lapply(arrays, `[[`, paste0("pop_", name))
+      d <- dim(block$draws)
+      if (length(d) != 3L) return(NULL)
+      q <- .ctReportSummary(block, points, quantiles)[-(1:2)]
+      expand <- expand.grid(row = seq_len(d[2L]), col = seq_len(d[3L]))
       data.frame(matrix = name, row = expand$row, col = expand$col,
-        along = grid[i],
-        lower = as.numeric(q[1L, , ]), middle = as.numeric(q[2L, , ]),
-        upper = as.numeric(q[3L, , ]), stringsAsFactors = FALSE)
+        along = grid[i], lower = q[[1L]], middle = q[[2L]], upper = q[[3L]],
+        stringsAsFactors = FALSE)
     }))
   }))
 
@@ -182,6 +185,8 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
   # data here, and a band far wider than its median is exactly the case where
   # the median is what the reader needs. See R/ctPlotView.R.
   vplot <- data.table::as.data.table(values)
+  nowidth <- .ctNoWidthNote(any(is.na(values$lower) & is.finite(values$middle)),
+    "No ribbon:")
   views <- .ctPlotViews(vplot, c('lower', 'upper'), 'middle', by = 'cell')
   vsub <- NULL
   if(!is.null(views)){
@@ -189,6 +194,7 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
       by = 'cell')
     vsub <- .ctPlotViewNote(views)
   }
+  vsub <- c(vsub, nowidth)
 
   ggplot2::ggplot(vplot, ggplot2::aes(x = along)) +
     ggplot2::geom_ribbon(ggplot2::aes(ymin = lower, ymax = upper), alpha = 0.2) +
@@ -199,7 +205,7 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
       subtitle = paste0("Other processes held at ", resolved$label,
         ". Ribbon: ", quantiles[1L] * 100, "-", quantiles[3L] * 100, "% of draws."),
       caption = if(is.null(vsub)) NULL else
-        paste(strwrap(vsub, width = 105), collapse = "\n")) +
+        paste(strwrap(paste(vsub, collapse = " "), width = 105), collapse = "\n")) +
     ggplot2::theme_minimal() +
     ggplot2::theme(plot.caption = ggplot2::element_text(hjust = 0,
       size = ggplot2::rel(.75), colour = "grey25"))
