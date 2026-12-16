@@ -831,11 +831,7 @@ T0VARredundancies <- function(ctm) {
 #'
 #' \code{'auto'}, the default, integrates them out when optimizing, as
 #' \code{TRUE} does, and samples them (\code{'none'}) when
-#' \code{optimize=FALSE}. The exception is a julia fit in which every
-#' subject's likelihood is Gaussian in its random effects (a linear model with
-#' Gaussian indicators, and random effects only on means, with linear
-#' transforms). There the random effects are integrated exactly and the
-#' population parameters sampled (\code{'laplace'}).
+#' \code{optimize=FALSE}.
 #'
 #' \code{TRUE} integrates them out, by \code{'laplace'} on
 #' \code{backend='julia'} and by \code{'augmented'} on \code{backend='stan'}
@@ -888,10 +884,14 @@ T0VARredundancies <- function(ctm) {
 #' \code{FALSE}, or \code{'none'}, samples the random effects with the other
 #' parameters and needs \code{optimize=FALSE}, because maximising over every
 #' subject's random effects would drive the population variance to zero. With
-#' \code{optimize=FALSE} on julia, \code{'none'} samples the joint posterior
-#' of parameters and random effects, while \code{'laplace'} and
-#' \code{'augmented'} sample the population parameters with the random
-#' effects integrated out.
+#' \code{optimize=FALSE} on julia, \code{'none'}, \code{'auto'} and
+#' \code{TRUE} sample the joint posterior of parameters and random effects.
+#' Random effects that the Kalman filter integrates exactly (on intercepts,
+#' initial means, manifest means and time dependent predictor effects, in a
+#' linear Gaussian model) are integrated, and the others sampled.
+#' \code{'augmented'} samples the population parameters with the random
+#' effects integrated by the Kalman filter. \code{'laplace'} is for
+#' optimizing only.
 #' @param sameInitialTimes if TRUE, include an empty observation for every subject that has no observation
 #' at the earliest observation time of the dataset. This ensures that the T0MEANS occurs for every subject at the same time,
 #' rather than just at the earliest observation for that subject. Important when modelling trends over time, age, etc.
@@ -902,7 +902,7 @@ T0VARredundancies <- function(ctm) {
 #' @param optimize if TRUE, estimate by optimisation (maximum likelihood, or
 #' maximum a posteriori with \code{priors=TRUE}), with standard errors from
 #' the curvature at the estimate. If FALSE, sample the posterior, with Stan's
-#' HMC sampler for \code{backend='stan'} and with NUTS or tempered SMC for
+#' HMC sampler for \code{backend='stan'} and with NUTS for
 #' \code{backend='julia'} (see \code{sampleControl}). Sampling is slower, but
 #' does not rely on a normal approximation at the estimate. Other uncertainty
 #' methods for an optimised fit, including importance sampling, are in
@@ -964,35 +964,32 @@ T0VARredundancies <- function(ctm) {
 #' (see also \code{\link{ctJuliaSetup}}). The stan backend needs no other
 #' software, and will be deprecated.
 #' @param sampleControl Used when \code{optimize=FALSE}: a list of sampler
-#' settings. \code{chains} is the number of chains (4 on julia, 2 on stan);
-#' tempered SMC, which samples some models without random effects, runs as
-#' many as it needs and does not use it.
+#' settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 #' \code{iter} is the number of iterations including warmup (1000).
 #' \code{warmup} is the number of warmup iterations (200, or half of
-#' \code{iter} if that is less), and is not used by the map sampler, which
-#' has its own warmup. \code{draws} is the number of draws after warmup, and
-#' overrides \code{iter} when given. \code{seed} sets the random seed.
-#' \code{saveEffects} keeps every random-effect draw. \code{processes} (FALSE)
-#' runs the chains in separate worker processes, at most \code{cores} at
-#' once, instead of together in this session.
+#' \code{iter} if that is less). On julia the default sampler learns its own
+#' warmup and does not use it. \code{draws} is the number of draws after
+#' warmup, and overrides \code{iter} when given. \code{seed} sets the random
+#' seed. \code{saveEffects} keeps every random-effect draw.
+#' \code{processes} (FALSE) runs the chains in separate worker processes, at
+#' most \code{cores} at once, instead of together in this session.
 #'
 #' For \code{backend='julia'} the list also takes \code{sampler}:
-#' \code{'map'} (NUTS through a learnt map, the default for the joint
-#' posterior), \code{'saem'}, \code{'nuts'} or \code{'smc'} (see
-#' \code{\link{ctFitUncertainty}} for which is used by default). \code{placement} sets where the
-#' chains start: \code{'fit'} around an optimised fit, the default for
-#' \code{'map'} and \code{'nuts'}, or \code{'saem'} from an SAEM run, with no
-#' optimisation needed, the default for \code{'saem'}. Sampling stops when
-#' the effective sample size of the worst parameter reaches \code{minESS}
-#' (200) and R-hat is below \code{rhatTarget} (1.01), and may run to four
-#' times the requested number of draws to get there. \code{meanESS},
-#' \code{maxDraws}, \code{settleTol}, and the NUTS settings \code{maxdepth},
-#' \code{target_accept}, \code{maxdelta}, \code{init_scale},
-#' \code{adapt_metric} and \code{adapt_effects} are described under
+#' \code{'nuts'} (the default), \code{'smc'} or \code{'saem'}, described in
+#' \code{\link{ctFitUncertainty}}. \code{placement} sets where the chains
+#' start: \code{'fit'} around an optimised fit, the default for
+#' \code{'nuts'}, or \code{'saem'} from an SAEM run, with no optimisation
+#' needed, the default for \code{'saem'}. Sampling stops when the effective
+#' sample size of the worst parameter reaches \code{minESS} (200) and R-hat
+#' is below \code{rhatTarget} (1.01), and may run to four times the requested
+#' number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
+#' NUTS settings \code{maxdepth}, \code{target_accept}, \code{maxdelta},
+#' \code{init_scale} and \code{adapt_metric} are described under
 #' \code{uncertainty = 'sample'} in \code{\link{ctFitUncertainty}}, along
-#' with lower targets for a quicker approximate posterior. A setting the
-#' sampler does not use is an error. For \code{backend='stan'} the settings
-#' are passed to the \code{control} argument of \code{\link[rstan]{stan}}.
+#' with lower targets for a quicker approximate posterior. An unknown setting
+#' is an error, and a setting the sampler does not use gives a warning. For
+#' \code{backend='stan'} the settings are passed to the \code{control}
+#' argument of \code{\link[rstan]{stan}}.
 #' @param nlcontrol List of non-linear control parameters.
 #' \code{maxtimestep} sets the integration steps between observations. A
 #' positive number splits each observation interval into equal steps no
@@ -1424,6 +1421,12 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   args$datalong <- NULL
   args$model <- NULL
   args$ctstanmodel <- NULL
+  # Sampling targets the joint posterior with the effects the filter
+  # integrates exactly integrated, never a Laplace marginal
+  # (`.ctBackendSampleRoute()`), so 'laplace' named for it is refused. TRUE,
+  # which names no method, samples as 'none'.
+  if(identical(intoverpop, 'laplace') && !isTRUE(optimize) &&
+      identical(backend, 'julia')) stop(.ctSampleLaplaceRefusal(), call.=FALSE)
   # 'quadrature' is the Laplace route, refined at the end with the units
   # its random-effects check names integrated (`.ctLaplaceContinue()`): set
   # up and fitted as 'laplace', the refinement asked of the correction stage, and
@@ -1603,18 +1606,18 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     #   optimize  route          what runs                 sampled dimension
     #   TRUE      'laplace'      Laplace ML                --
     #   TRUE      'augmented'    augmented ML              --
-    #   FALSE     'laplace'      NUTS/SMC, Laplace marginal npar
-    #   FALSE     'augmented'    NUTS/SMC, filter marginal  npar
-    #   FALSE     'none'         sampled, joint            npar + effects
+    #   FALSE     'augmented'    sampled, filter marginal  npar
+    #   FALSE     'none'         sampled, joint            npar + effects the
+    #                                                      filter does not integrate
     #
     # The route is what `intoverpop` resolved to: TRUE takes 'laplace' or
     # 'augmented' as the model suits, and 'auto' under optimize=FALSE takes
-    # 'none'. The joint row is drawn through a learnt map from an optimised
-    # placement unless `sampleControl` says otherwise (`sampler`, `placement`).
-    # Under optimize=FALSE the route is what is sampled, and nothing else
-    # says it (`.ctBackendSampleRoute()`): 'auto' resolves to 'laplace' there
-    # only where the Laplace term is exact, which the prepared specification
-    # says (`exactmarginal`, `.ctFitJuliaBackend()`), and the fit records.
+    # 'none'. A Laplace route under optimize=FALSE (TRUE's, or the TI
+    # predictors' Laplace term) is prepared as one and sampled as 'none'
+    # (`.ctBackendSampleRoute()`), and 'laplace' by name is refused above.
+    # Both sampled rows are drawn by NUTS through a learnt map from an
+    # optimised placement unless `sampleControl` says otherwise (`sampler`,
+    # `placement`).
     #
     # Only 'laplace' is julia-only; the guard for that is above. `'none'` is
     # the third route the engine needs, and it prepares the Laplace structure
@@ -1637,13 +1640,13 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
       verbose=verbose, fit=fit, priors=priors, priorscope=priorscope,
       optimize=optimize,
       chains=if(chainsgiven) chains else NULL, iter=iter, control=control,
-      intoverpop=juliaintoverpop, intoverstates=intoverstates, weights=weights,
-      exactmarginal=!isTRUE(optimize) && identical(juliaintoverpop, 'none') &&
-        !is.na(intoverpopreason) && isTRUE(intoverstates))
-    if(!identical(juliaintoverpop, .ctBackendIntOverPop(.ctBackendSpec(juliafit)))){
-      argsresolved$intoverpop <- .ctBackendIntOverPop(.ctBackendSpec(juliafit))
+      intoverpop=juliaintoverpop, intoverstates=intoverstates, weights=weights)
+    # What a sampled fit sampled, where its route says otherwise: a Laplace
+    # route is sampled as the joint posterior.
+    if(!isTRUE(optimize) && identical(argsresolved$intoverpop, 'laplace')){
+      argsresolved$intoverpop <- 'none'
       argsresolved$intoverpopreason <- paste0("optimize=FALSE samples the ",
-        "exact marginal: every subject's likelihood is Gaussian in its effects")
+        "random effects, and the Kalman filter integrates those it can exactly")
     }
     # Replaces whatever narrower `$args` the julia backend built internally
     # (it only ever had the resolved settings, and not all of them) with the

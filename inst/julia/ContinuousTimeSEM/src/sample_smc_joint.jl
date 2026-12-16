@@ -2,7 +2,7 @@
 # sample_smc.jl): the joint posterior over theta and the effects the filter
 # does not integrate, NUTS's target through the map (`ctsem_sample_density!`,
 # sample_map.jl). The stages are sample_smc.jl's, and this file is what the
-# joint target hands them; the kept draws are the map sampler's (below).
+# joint target hands them; the kept draws are NUTS's through the map (below).
 #
 # The start is the Gaussian NUTS through the map starts from: the pushforward
 # of a standard normal through the map built at the fit (`_jmap_build`), theta's
@@ -31,7 +31,7 @@
 # At the posterior the particles hand over to NUTS through the map's kept
 # draws (`_smc_finish`): a few chains from particles spread over the cloud,
 # under the last stage's map, which learns on from their draws (the units'
-# functions and scale, theta's map) as the map sampler's kept draws do, and
+# functions and scale, theta's map) as NUTS's kept draws through it do, and
 # stops by its rule, R-hat included. The final phase of many short chains
 # that the marginal target runs (sample_smc.jl) did not sample the joint: its
 # chains start from the particles, which on four of the race's 12 models lacked
@@ -246,7 +246,7 @@ NUTS through the map's kept draws from the cloud `X` at the posterior
 from the last stage's chain ends (every `span`-th particle) taken in an order
 spread over the cloud (`_smc_spread_order`), under the last stage's map `geo`
 at its step, with the cloud's theta as the draws theta's map is learnt from;
-the map sampler's `kept` settings and the keywords are its own. Returns its
+`ctsem_sample_map`'s `kept` settings and the keywords are its own. Returns its
 record.
 """
 function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64}, geo::CTSEMJointMap,
@@ -274,7 +274,7 @@ end
 
 """The joint target's record: every evaluation of the density and pass over
 the subjects outside one, in gradients (`gradients`), the tempering's and the
-kept draws' (`r`, the map sampler's record), and the tempering's parts."""
+kept draws' (`r`, `ctsem_sample_map`'s record), and the tempering's parts."""
 _smc_record(t::_SMCJoint, r) = (smc_target="joint",
     joint=(gradients=t.counter[] + t.build + t.rows + r.map.gradients,
         tempering=t.counter[] + t.build + t.rows, kept=r.map.gradients,

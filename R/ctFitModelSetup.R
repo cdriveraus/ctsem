@@ -76,8 +76,7 @@
       "Maximum a posteriori estimation requested")
     # Naming stan here was wrong for half the fits it described: with
     # backend='julia' the engine runs its own sampler -- NUTS through a learnt
-    # map on the joint posterior by default, NUTS or tempered SMC on a marginal
-    # one -- and a user reading
+    # map by default -- and a user reading
     # "Stan's NUTS sampler" on a julia fit has no reason to believe the julia
     # sampler ran at all. Which kernel is said when sampling starts.
     if(!optimize) message("Bayesian estimation via ",

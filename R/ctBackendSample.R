@@ -1,5 +1,6 @@
-# Sampling a julia backend fit: on the joint posterior NUTS through a learnt
-# map, or SAEM's kernel; on a marginal one NUTS or tempered SMC.
+# Sampling a julia backend fit: NUTS adapting through a learnt map by default,
+# on every target the map covers; tempered SMC or SAEM's kernel by name; NUTS
+# with a fixed metric on the state-explicit target, where the map cannot run.
 #
 # `intoverpop='laplace'` approximates each unit's integral by a Gaussian at its
 # mode. That is exact when the integrand is Gaussian in the random effects and
@@ -7,21 +8,21 @@
 # the profile and shrinks the scale estimate -- `ctLaplaceCheck()` measures that
 # error and corrects it to first order. Sampling removes it: the joint
 # posterior over population parameters *and* random effects makes no Gaussian
-# assumption anywhere, and the fit is then used only to place the chains --
-# by default the map's, which starts from its estimate and Hessian.
+# assumption anywhere, and the fit is then used only to place the chains,
+# from its estimate and Hessian.
 #
-# What is sampled is said by `intoverpop`, in its own words, and by nothing
-# else (`.ctBackendSampleRoute()`): 'none' samples the joint posterior over
-# parameters and random effects, 'laplace' the Laplace marginal -- `npar`
-# dimensions whatever the subject count -- and 'augmented' the filter's
-# marginal. 'auto' integrates when optimising and samples when sampling, so a
-# Laplace route it chose to optimise is sampled as 'none', and the
-# approximation only places the sampler -- unless there is no approximation:
-# where every unit's integrand is Gaussian in its effects
-# (`spec$laplace$quadratic`), the Laplace marginal is the exact marginal, and
-# that is sampled. `ctFit(optimize=FALSE)` reads its
-# own `intoverpop`; `ctFitUncertainty(fit, 'sample')` reads the fit's, and
-# its `intoverpop` overrides it there. A separate `control$target`
+# What is sampled is one rule (`.ctBackendSampleRoute()`, Charles,
+# 2026-12-15): the joint posterior, with the random effects the filter
+# integrates exactly (the hybrid) integrated and every other effect drawn. A
+# Laplace marginal or a variational bound is never sampled, whatever the fit
+# was optimised by. Where every effect is affine the joint has none left to
+# draw and is the exact marginal, so no case of its own is needed there,
+# except for tempered SMC, which samples the parameters alone and takes it as
+# the marginal it is (`.ctSampleDrawsEffects()`). A fit made with
+# intoverpop = 'augmented' carries its effects as states and is sampled as
+# the filter's marginal. `ctFit(optimize=FALSE)` reads its own
+# `intoverpop`; `ctFitUncertainty(fit, 'sample')` reads the fit's, and its
+# `intoverpop` overrides it there. A separate `control$target`
 # ('joint'/'marginal') said the same thing a second way until 2026-10-07, and
 # could contradict `intoverpop`; it is refused by name now.
 #
@@ -170,81 +171,82 @@
   NULL
 }
 
-# What a sampled run integrates, in `intoverpop`'s words: 'none' samples the
-# joint posterior over parameters and every random effect, 'laplace' the
-# Laplace marginal over the parameters, 'augmented' the filter's marginal.
-# Both entry points resolve it here and nowhere else.
+# What a sampled run integrates, in `intoverpop`'s words: 'none', the joint
+# posterior over parameters and the random effects, those the filter
+# integrates exactly integrated; 'augmented', the filter's marginal of a fit
+# that carries its effects as states. Both entry points resolve it here and
+# nowhere else.
 #
-# `route` is what the fit's specification carries; `requested` the
-# `intoverpop` its caller wrote, NULL for a fit stored without it, which
-# reads as 'auto'. A route named by the caller -- 'laplace', or TRUE
-# resolving to it -- is sampled as named. A Laplace route 'auto' chose to
-# optimise is sampled as 'none': 'auto' integrates when optimising and
-# samples when sampling, which is `ctFit(optimize = FALSE)`'s own rule. But
-# where the Laplace term is `exact` -- every unit's integrand Gaussian in its
-# effects (`spec$laplace$quadratic`: Gaussian indicators, effects only in
-# mean vectors through the affine transform) -- its marginal is the exact
-# posterior's, of `npar` dimensions and sampled from the filter's adjoint
-# where the effects are integrated there, so that is sampled. Before 'auto'
-# took the Laplace route when optimising (juliaFit 6fcaf91a) it took the
-# augmented one for these models, and the filter's marginal was sampled; the
-# race found it the fastest accurate route for effects on means
-# (review/POSTERIOR-race-2026-10-02.md). A backend caller passing only a
-# route has named it.
+# `route` is what the fit's specification carries. A Laplace route, however it
+# was chosen -- 'auto', TRUE, 'laplace', 'quadrature' or 'variational' -- is
+# sampled as 'none': the Laplace marginal carries Laplace's error wherever a
+# unit's integrand is not Gaussian in its effects (0.25-1.97 posterior sds on
+# the race fixtures where the random-effects check would correct the fit,
+# review/SAMPLING-marginal-default-2026-10-25.md), and where it is Gaussian the
+# joint has no effect left to draw and is the same density. Until 2026-12-15 a
+# Laplace route the caller named, or one whose term was exact, was sampled as
+# the Laplace marginal.
 #
-# `override`, `ctFitUncertainty()`'s `intoverpop`, picks another
-# route the fit's specification can carry: 'none' and 'laplace' share one
-# (the Laplace structure says which parameters vary, integrated or not), the
-# augmented one is a different model.
+# `override`, `ctFitUncertainty()`'s `intoverpop`, picks the other target
+# where the fit's specification can carry it: 'none' on a Laplace route, which
+# is the default there, and 'augmented' on an augmented one. 'laplace' is
+# refused by name (`.ctSampleLaplaceRefusal()`).
 #' @keywords internal
-.ctBackendSampleRoute <- function(route, requested = route, override = NULL,
-  exact = FALSE) {
+.ctBackendSampleRoute <- function(route, override = NULL) {
   route <- as.character(route)[1L]
   if (!is.null(override)) {
     override <- as.character(override)
     if (length(override) != 1L ||
         !override %in% c("auto", "none", "laplace", "augmented")) {
-      stop("intoverpop must be 'auto', 'none', 'laplace' or ",
-        "'augmented', not '", paste(override, collapse = " "), "'.",
-        call. = FALSE)
+      stop("intoverpop must be 'auto', 'none' or 'augmented', not '",
+        paste(override, collapse = " "), "'.", call. = FALSE)
     }
+    if (identical(override, "laplace")) stop(.ctSampleLaplaceRefusal(), call. = FALSE)
     if (!identical(override, "auto")) {
       if (identical(route, "augmented") && !identical(override, "augmented")) {
         stop("This fit was made with intoverpop = 'augmented', which carries ",
           "the random effects in the state: there is no separate posterior ",
-          "over them, and no Laplace marginal. Refit with intoverpop = '",
-          override, "' to sample that.", call. = FALSE)
+          "over them. Refit with intoverpop = '", override, "' to sample that.",
+          call. = FALSE)
       }
       if (!identical(route, "augmented") && identical(override, "augmented")) {
         stop("Sampling the filter's marginal (intoverpop = 'augmented') needs ",
           "a fit made with intoverpop = 'augmented'; this one integrates by ",
-          "'laplace'. Refit, or sample with intoverpop = 'none' or 'laplace'.",
+          "'laplace'. Refit, or sample with intoverpop = 'none'.",
           call. = FALSE)
       }
       return(override)
     }
   }
-  # A fit made with intoverpop = 'quadrature' named the Laplace route only
-  # to refine it: its Laplace marginal is what the refinement found wanting, so
-  # sampling takes the joint, as for 'auto'. A variational fit's bound is no
-  # density to sample, so it takes the joint too.
-  requested <- as.character(requested)[1L]
-  named <- length(requested) && !is.na(requested) &&
-    !requested %in% c("auto", "quadrature", "variational")
-  switch(route, augmented = "augmented",
-    laplace = if (named || isTRUE(exact)) "laplace" else "none", "none")
+  if (identical(route, "augmented")) "augmented" else "none"
 }
 
-# What a sample of the Laplace marginal says, where Laplace is not exact: the
-# marginal carries Laplace's error, and on the race fixtures it was off by
-# 0.25-1.97 posterior sds wherever the random-effects check would correct the
-# fit, while the joint was right and no slower per effective draw there
-# (review/SAMPLING-marginal-default-2026-10-25.md). Only a message: the user
-# named the route, and where the check passes the marginal can be faster.
-.ctBackendSampleRouteNote <- function(sampled, exact = FALSE) {
-  if (!identical(sampled, "laplace") || isTRUE(exact)) return(NULL)
-  paste0("Sampling the Laplace marginal. intoverpop = 'none' samples the ",
-    "random effects too, which is more accurate here and may be faster.")
+# Whether the joint target of `fit` draws random effects: those the filter
+# does not integrate (`spec$laplace$hybrid`), counted on the objective that is
+# sampled, with missing TI values made parameters where they are sampled
+# (`.ctJuliaTIMissingSampled()`). Where it draws none, the joint posterior is
+# the filter's marginal over the parameters. Asked only for tempered SMC,
+# which samples nothing else.
+#' @keywords internal
+#' @noRd
+.ctSampleDrawsEffects <- function(fit, control = list()) {
+  spec <- fit$model_spec
+  if (is.null(spec$laplace)) return(FALSE)
+  if (NROW(spec$ti_imputed) && .ctJuliaTIMissingSamples(spec, control[["tipredMissing"]]))
+    spec <- .ctJuliaTIMissingSampled(spec)
+  spec$laplace$variational <- NULL
+  fit$model_spec <- spec
+  module <- .ctJuliaModule(spec$project)
+  as.integer(module$ctsem_laplace_coordinate_dimension(.ctJuliaObjective(fit))) > 0L
+}
+
+# Why `intoverpop = 'laplace'` is refused when sampling, for both entry points.
+#' @keywords internal
+.ctSampleLaplaceRefusal <- function() {
+  paste0("Sampling does not use the Laplace approximation: intoverpop = ",
+    "'laplace' is for optimising. intoverpop = 'none' samples the parameters ",
+    "and the random effects, those the Kalman filter integrates exactly ",
+    "integrated, and is the default.")
 }
 
 # A joint sample of a Laplace fit starts from a variational fit wherever the
@@ -342,16 +344,44 @@
   # `control` here, and handed in by `ctFit(optimize = FALSE)`, whose control
   # carries its own resolved chain count and warmup either way.
   if (is.null(nutsgiven)) nutsgiven <- .ctBackendNutsControls(control)
+  sampled <- .ctBackendSampleRoute(.ctBackendIntOverPop(fit$model_spec),
+    override = control$intoverpop)
+  # A marginal target remains where nothing is left to draw: a model without
+  # random effects, or effects the filter carries as states ('augmented').
+  marginal <- !identical(sampled, "none")
+  # The sampler, written back into `control`, which is what the engine call and
+  # every worker read it from, and refused where it has no version of the
+  # target before anything runs.
+  control$sampler <- .ctBackendSamplerName(control$sampler)
+  if (identical(control$sampler, "saem") && (marginal || isTRUE(state_explicit))) {
+    stop("control$sampler = 'saem' samples the joint posterior over population ",
+      "parameters and random effects, and this run asks for ",
+      if (isTRUE(state_explicit)) "the joint posterior over the latent states. "
+      else "the marginal posterior. ",
+      "Use the default sampler, or sample with intoverpop = 'none'.",
+      call. = FALSE)
+  }
+  # Tempered SMC samples the parameters alone. It takes the joint target
+  # where the filter integrates every effect, which is then the filter's
+  # marginal and is sampled as one, and is refused where anything else is
+  # drawn. NUTS keeps the joint there, and reports the integrated effects
+  # from their exact conditional.
+  if (identical(control$sampler, "smc") && !marginal && !isTRUE(state_explicit))
+    marginal <- !.ctSampleDrawsEffects(fit, control)
+  if (identical(control$sampler, "smc") && (!marginal || isTRUE(state_explicit))) {
+    stop("control$sampler = 'smc' samples the parameters alone, and this run ",
+      "also draws ", if (isTRUE(state_explicit)) "the latent states" else
+      "random effects that the Kalman filter does not integrate", ". Use the ",
+      "default sampler.", call. = FALSE)
+  }
+  placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
   # The joint target from the fit's estimate, where the random-effects check
   # finds Laplace's error moving it a standard error or more, starts from a
   # variational fit instead (`.ctSampleStart()`). Before the TI values join the
   # parameters, as the variational fit optimises with them imputed. SAEM's
   # kernel places its chains by its own run.
   if (isTRUE(control$randomeffectscheck) && !isTRUE(state_explicit) &&
-      !identical(control$sampler, "saem") &&
-      identical(.ctBackendSampleRoute(.ctBackendIntOverPop(fit$model_spec),
-        requested = fit$args$input[["intoverpop"]], override = control$intoverpop,
-        exact = isTRUE(.ctBackendSpec(fit)$laplace$quadratic)), "none")) {
+      !identical(control$sampler, "saem") && !marginal) {
     fit <- .ctSampleStart(fit, cores = checkcores, verbose = verbose,
       refit = variationalfit)
   }
@@ -361,80 +391,35 @@
   tisampled <- .ctJuliaTIMissingSamples(fit$model_spec, control[["tipredMissing"]]) &&
     NROW(fit$model_spec$ti_imputed) > 0L
   if (tisampled) fit <- .ctJuliaTIMissingSampleFit(fit)
-  exact <- isTRUE(.ctBackendSpec(fit)$laplace$quadratic)
-  sampled <- .ctBackendSampleRoute(.ctBackendIntOverPop(fit$model_spec),
-    requested = fit$args$input[["intoverpop"]], override = control$intoverpop,
-    exact = exact)
-  note <- .ctBackendSampleRouteNote(sampled, exact)
-  if (!is.null(note)) message(note)
-  marginal <- !identical(sampled, "none")
-  # The map samples the joint posterior with the effects the filter integrates
-  # integrated exactly, so a marginal target is its own wherever nothing is
-  # left to draw but by Laplace's approximation: a model without random
-  # effects, effects the filter carries as states ('augmented'), or a Laplace
-  # term that is exact. A Laplace marginal named where it is not exact is
-  # another density, and the map would sample the joint in its place.
-  if (identical(control$sampler, "map") && (isTRUE(state_explicit) ||
-      (identical(sampled, "laplace") && !exact))) {
-    stop("control$sampler = 'map' samples the joint posterior, and this run asks for ",
-      if (isTRUE(state_explicit)) "the joint posterior over the latent states. "
-      else "the Laplace marginal, which is not exact here. ",
-      "Use the default sampler, or sample with intoverpop = 'none'.",
-      call. = FALSE)
-  }
-  # The check the marginal metric is built from, where the fit lacks one. Not
-  # with sampled TI values, whose coordinates the fit's objective does not
-  # have, nor on the state-explicit target, whose metric covers the states too.
-  # `checkcores`, because workers may still be warming (`.ctJuliaSampleFit()`).
-  # From the sampler's own seed, as its chains are, so that a sample call
-  # draws the same whatever R's stream holds.
+  # The check the marginal target's start is built from, where the fit lacks
+  # one: DAIS's normal, which the map starts from and is whitened by
+  # (`.ctBackendSmcStart()`, `.ctBackendSampleMetric()`), as SMC's particles
+  # start from it. From the Hessian alone the map took 15 minutes for its
+  # first window on the 75-parameter time series. Not with sampled TI values,
+  # whose coordinates the fit's objective does not have, nor on the
+  # state-explicit target, whose metric covers the states too. `checkcores`,
+  # because workers may still be warming (`.ctJuliaSampleFit()`). From the
+  # sampler's own seed, as its chains are, so that a sample call draws the
+  # same whatever R's stream holds.
   if (marginal && !isTRUE(state_explicit) && !tisampled)
     fit <- .ctBackendSampleCheck(fit, cores = checkcores, verbose = verbose,
       seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
-  if (identical(control$sampler, "saem") && (marginal || isTRUE(state_explicit))) {
-    stop("control$sampler = 'saem' samples the joint posterior over population ",
-      "parameters and random effects, and this run asks for ",
-      if (isTRUE(state_explicit)) "the joint posterior over the latent states. "
-      else "the marginal posterior. ",
-      "Use the default sampler, or sample with intoverpop = 'none'.",
-      call. = FALSE)
-  }
-  if (identical(control$sampler, "smc") && (!marginal || isTRUE(state_explicit))) {
-    stop("control$sampler = 'smc' samples the marginal posterior over population ",
-      "parameters by tempered SMC, and this run asks for ",
-      if (isTRUE(state_explicit)) "the joint posterior over the latent states. "
-      else "the joint posterior over parameters and random effects. ",
-      "Sample with intoverpop = 'laplace' or 'augmented', or use the default sampler.",
-      call. = FALSE)
-  }
-  # The sampler, resolved against the target and written back into `control`,
-  # which is what the engine call and every worker read it from: the default
-  # differs by target, and a worker sees only `control`.
-  # On a marginal target, by what the check named (see there); not with
-  # sampled TI values, whose coordinates the check's normal does not have.
-  directions <- fit$uncertainty$details$normalcheck$directions
-  control$sampler <- .ctBackendSamplerName(control$sampler,
-    joint = !marginal && !isTRUE(state_explicit),
-    named = if (marginal && !isTRUE(state_explicit) && !tisampled &&
-      !is.null(directions)) NCOL(directions) else 0L)
-  .ctSampleSettingsUnused(control, control$sampler, nutsgiven,
-    effects = !marginal)
-  # After the sampler: the map's default placement is the fit's estimate.
-  placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
-  # The map sampler's warm-up is its learning schedule's (`ctsem_sample_map`'s
-  # `nwarmup`, then its windows), and the engine call never sets it
-  # (`.ctBackendSampleEngine()`). The windows carry each chain from one to the
-  # next and restart a stopped one from the others' draws, so a chain has run
-  # the whole schedule in the posterior before its first kept draw. A longer
-  # first warm-up would only tune the starting map's step size for longer,
-  # which settles no chain further, so a warmup the caller wrote is unused and
-  # said to be (`.ctSampleSettingsUnused()`).
-  if (identical(control$sampler, "map")) control$warmup <- NULL
+  mapped <- .ctSampleMapped(control$sampler, state_explicit)
+  .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
+    state_explicit), nutsgiven)
+  # NUTS's warm-up through the map is the map's learning schedule
+  # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
+  # never sets it (`.ctBackendSampleEngine()`). The windows carry each chain
+  # from one to the next and restart a stopped one from the others' draws, so
+  # a chain has run the whole schedule in the posterior before its first kept
+  # draw. A longer first warm-up would only tune the starting map's step size
+  # for longer, which settles no chain further, so a warmup the caller wrote
+  # is unused and said to be (`.ctSampleSettingsUnused()`).
+  if (mapped) control$warmup <- NULL
   # The maximum check reads the map's first window against the fit's Hessian
   # and climbs the fit's objective, which has no coordinate for a sampled TI
   # value.
-  control$maximumcheck <- !isFALSE(control$maximumcheck) &&
-    identical(control$sampler, "map") && !tisampled && !isTRUE(state_explicit)
+  control$maximumcheck <- !isFALSE(control$maximumcheck) && mapped && !tisampled
   # Resolved once here for its refusals, before any worker is started or the
   # engine reached: a setting refused deep in a worker process would surface
   # as a failed chain and a fallback rather than as the error it is.
@@ -581,7 +566,7 @@
     relearn_dropped = as.integer(.ctJuliaOr(m$relearn_dropped, 0L)))
 }
 
-# One of the map sampler's readings of how well its map fits
+# One of NUTS's readings of how well its learnt map fits
 # (`_jmap_fit_reading`, sample_map.jl), named: the share of transitions that
 # split a step and the parameters whose values where they started differ most
 # from the others' (posterior sds, signed); the units' latent sum of squares'
@@ -611,7 +596,7 @@
 }
 
 # Gradients per effective draw on a standard normal of `dimension`
-# coordinates under the map sampler's own settle and draws: `2^depth - 1`, its
+# coordinates under the map's own settle and draws: `2^depth - 1`, its
 # mean tree depth interpolated on log10 of the dimension between those
 # measured (`scripts/map-fit-2026-12/normalref.R`, three seeds a size), whose
 # draws are as good as independent.
@@ -700,15 +685,13 @@
 #
 # Kept beside `.ctBackendSampleControl()` because that is what reads most of
 # them: a knob added there and not added here is refused as a typo, which is a
-# loud failure and the right way round. The five it does not read are read by
-# `.ctBackendUncertaintySample()`/`.ctJuliaSampleFit()` (`warmup`, `seed`,
-# `processes`, `target`) and `.ctBackendSampleEngine()` (`callback`).
-# Whether the deprecation has already been said this session.
-.ct_sample_deprecation <- new.env(parent = emptyenv())
-
+# loud failure and the right way round. The rest are read by
+# `.ctBackendUncertaintySample()`/`.ctJuliaSampleFit()` (`chains`, `warmup`,
+# `draws`, `seed`, `processes` and the others noted below) and
+# `.ctBackendSampleEngine()` (`callback`).
 .CT_SAMPLE_CONTROL_NAMES <- c(
   "maxdepth", "max_treedepth", "target_accept", "adapt_delta", "maxdelta",
-  "init_scale", "adapt_metric", "adapt_effects",
+  "init_scale", "adapt_metric",
   "minESS", "meanESS", "maxDraws", "rhatTarget", "settleTol",
   # How much to draw and how, which `ctFit()` used to take as arguments of its
   # own. `iter` is kept because it is what `chains` and `warmup` were always
@@ -723,11 +706,12 @@
   # means, overriding the fit's `optimcontrol$tipredMissing`, as `intoverpop`
   # overrides its route; read by `.ctBackendUncertaintySample()`.
   "tipredMissing",
-  # Which kernel draws the joint posterior: 'saem' (SAEM's sweeps for the
-  # effects, NUTS for the parameters given them; the default there), 'nuts'
-  # (NUTS on the whole joint vector) or 'map' (NUTS through a learnt map, the
-  # affine effects integrated exactly); resolved against the target by
-  # `.ctBackendUncertaintySample()` and read by `.ctBackendSampleControl()`.
+  # Which kernel draws the posterior: 'nuts' (NUTS adapting through a learnt
+  # map, the default; with a fixed metric on the state-explicit target),
+  # 'smc' (tempered SMC, on a marginal target) or 'saem' (SAEM's sweeps for
+  # the effects, NUTS for the parameters given them, on the joint target);
+  # resolved by `.ctBackendSamplerName()` and read by
+  # `.ctBackendSampleControl()`.
   "sampler",
   # How many chains a stage of tempered SMC (`sampler = 'smc'`) runs, 200 by
   # default, its cloud every state they visit; read by
@@ -737,12 +721,12 @@
   # (sample_smc.jl), TRUE by default; FALSE is the oracle, as for 'checked''s
   # importance sampler.
   "coreset",
-  # Where the chains start on the joint target: 'saem' (SAEM's own run and
-  # state, the default there) or 'fit' (the fit's estimate); read by
-  # `.ctBackendUncertaintySample()`.
+  # Where the chains start on the joint target: 'fit' (the fit's estimate, the
+  # default) or 'saem' (SAEM's own run and state, the default for SAEM's
+  # kernel); read by `.ctBackendUncertaintySample()`.
   "placement",
-  # The maximum check (R/ctBackendMaximumCheck.R): whether the map sampler's
-  # first window is read for it, which `checks` says (`ctFitUncertainty()`,
+  # The maximum check (R/ctBackendMaximumCheck.R): whether the map's first
+  # learning window is read for it, which `checks` says (`ctFitUncertainty()`,
   # `optimcontrol$checks`), and whether a higher point is signalled to the
   # caller rather than warned about, which `ctFit(optimize = FALSE)` sets.
   "maximumcheck", "maximumstop",
@@ -751,13 +735,12 @@
   # it flags a standard error or more (`.ctSampleStart()`): `checks` says
   # (`ctFitUncertainty()`, `optimcontrol$checks`).
   "randomeffectscheck",
-  # Whether the map sampler places each unit of one block at its mode and
-  # curvature given the parameters at every evaluation (`placed` in
-  # `ctsem_sample_map`, sample_map.jl) rather than through its members'
-  # learnt summaries: TRUE, or FALSE (the default). Read by
-  # `.ctBackendSampleControl()`.
+  # Whether the map places each unit of one block at its mode and curvature
+  # given the parameters at every evaluation (`placed` in `ctsem_sample_map`,
+  # sample_map.jl) rather than through its members' learnt summaries: TRUE, or
+  # FALSE (the default). Read by `.ctBackendSampleControl()`.
   "placeUnits",
-  # The map sampler's three learnt corrections, each TRUE by default: a common
+  # The map's three learnt corrections, each TRUE by default: a common
   # scale on the units' latent coordinates (`unit_scale`), each member's
   # summary as a function of the parameters fitted to exact solves
   # (`unit_functions`, sample_map_units.jl), and refits during the kept draws
@@ -771,6 +754,9 @@
   # sample_map_cells.jl): TRUE by default, FALSE the oracle.
   "cellCoupling",
   "callback")
+
+# Whether the deprecation has already been said this session.
+.ct_sample_deprecation <- new.env(parent = emptyenv())
 
 #' Fold the deprecated sampling arguments into \code{sampleControl}
 #'
@@ -861,8 +847,8 @@
   # sampler settings could only contradict it.
   if (identical(listname, "sampleControl") && "intoverpop" %in% names(control)) {
     stop("sampleControl$intoverpop: ctFit()'s own intoverpop argument says ",
-      "what is sampled ('none' the joint posterior, 'laplace' the Laplace ",
-      "marginal, 'augmented' the filter's marginal).", call. = FALSE)
+      "what is sampled ('none' the joint posterior, 'augmented' the filter's ",
+      "marginal).", call. = FALSE)
   }
   if (identical(listname, "sampleControl") && "tipredMissing" %in% names(control)) {
     stop("sampleControl$tipredMissing: ctFit() takes it as ",
@@ -871,7 +857,7 @@
   unknown <- setdiff(names(control), .CT_SAMPLE_CONTROL_NAMES)
   if (!length(unknown)) return(invisible(NULL))
   retired <- c(target = paste0("intoverpop says what is sampled: 'none' for ",
-    "the joint posterior, 'laplace' for the Laplace marginal"))
+    "the joint posterior, 'augmented' for the filter's marginal"))
   hint <- vapply(unknown, function(name) {
     if (name %in% names(retired)) return(paste0(" (", retired[[name]], ")"))
     near <- .CT_SAMPLE_CONTROL_NAMES[tolower(.CT_SAMPLE_CONTROL_NAMES) ==
@@ -885,100 +871,98 @@
       collapse = ", "), ".", call. = FALSE)
 }
 
-# The kernel `control$sampler` names. 'saem' runs SAEM's kernel
-# (`ctsem_saem_sample`): the effects by SAEM's sweeps, the parameters given
-# them by NUTS, placed and stopped exactly as NUTS is. 'nuts' runs NUTS on the
-# whole vector. Both draw the same posterior.
+# The kernel `control$sampler` names: one default on every target (Charles,
+# 2026-12-15), and the others by name.
 #
-# 'smc' runs tempered sequential Monte Carlo with NUTS moves on a marginal
-# target (`ctsem_sample_smc`, sample_smc.jl): particles carried from the
-# check's normal -- the DAIS normal where the fit has one -- to the posterior,
-# then every particle a chain. It is for the posteriors NUTS does not
-# converge on from that normal: a time series whose mass sits far from the
-# mode (R-hat 1.07-1.10 at budget) and a loading shell (1.27), both
-# recovered (review/SAMPLING-smc-2026-10-23.md). The joint target has no
-# version of it.
+# 'nuts', the default, runs NUTS adapting through a learnt map
+# (`ctsem_sample_map`, sample_map.jl) wherever the target is a density of the
+# parameters and the random effects the filter does not integrate: on the
+# joint target, on the hybrid objective, where any effects the filter
+# integrates exactly are integrated and each unit's remaining effects are
+# partially non-centred from Gaussian summaries of its members' likelihoods,
+# learnt from their scores in warm-up windows; and on a marginal target (a
+# model without random effects, or an augmented fit), which is the joint's
+# with no effect left to draw, from DAIS's normal where the call made one. It
+# starts from the fit's estimate, not SAEM's placement. On the state-explicit
+# target, which the map cannot run on, 'nuts' runs NUTS with the fit's metric
+# (`ctsem_sample_marginal` over `[theta; z]`).
 #
-# On a marginal target the default is chosen by the fit's own check
-# (`$normalcheck`, which the sampler makes where the fit has none): tempered
-# SMC where it named directions in which the posterior departs from the
-# Hessian's normal, and NUTS where it named none. Over nine fits -- the six small models of
-# scripts/gsm-uncertainty-2026-10/smc_broad_local.R, the time series and two
-# shells -- SMC reached the effective-size target first wherever the check
-# named a direction, by 1.2 to 7 times (NUTS did not converge on the time
-# series or the 250-unit shell), and NUTS did where it named none, by 1.3-1.4
-# times; on the nonlinear model, two named, they tied.
+# Until 2026-12-15 'nuts' named NUTS with a fixed metric on every target and
+# 'map' named it through the map. On the joint target the map was the
+# default: through `ctFitUncertainty()` on the posterior race's 20 fixtures,
+# two seeds each (dev2, review/SAMPLING-general-joint-map-2026-10-25.md), it
+# reached the target in 39 runs of 40 and SAEM's kernel in 23, and took 2.3
+# times less time an effective draw. With missing TI predictor values
+# sampled, on 60 subjects with a random drift, intercept and initial mean and
+# 8 subjects' predictor missing, it reached the target at all three seeds, at
+# 1.9-4.3 effective draws a second, and SAEM's kernel at none (dev3, 6 cores;
+# scripts/uncert-items-2026-10/map_ti.R). NUTS with a fixed metric on the
+# joint vector never reached ESS 200 on three variance and nested models
+# (review/POSTERIOR-race-2026-10-02.md). On a marginal target the interval
+# check chose between tempered SMC, where it named directions in which the
+# posterior departs from the Hessian's normal, and fixed-metric NUTS
+# otherwise; SMC was then found to miss a scale parameter's lower tail while
+# reporting convergence (review/SAMPLING-ess-diffusion-2026-12.md).
 #
-# 'map' runs NUTS on the joint target through a learnt map
-# (`ctsem_sample_map`, sample_map.jl), on the hybrid objective: any effects the
-# filter integrates exactly are integrated, and each unit's remaining effects
-# are partially non-centred from Gaussian summaries of its members'
-# likelihoods, learnt from their scores in warm-up windows. It starts from the
-# fit's estimate, not SAEM's placement. A marginal target is the joint's with
-# no effect left to draw wherever the Laplace term is exact or absent, and the
-# map samples it too, by name, from where SMC would start (DAIS's normal where
-# the call made one); a Laplace marginal that is not exact is refused.
+# 'smc' runs tempered sequential Monte Carlo wherever the sampled vector is
+# the parameters alone: a marginal target, or the joint target where the
+# filter integrates every effect, which is sampled as the marginal it is
+# (`.ctSampleDrawsEffects()`). `ctsem_sample_smc`, sample_smc.jl, its moves
+# NUTS through theta's map: particles carried from the check's normal -- the
+# DAIS normal where the fit has one -- to the posterior, then every particle a
+# chain (review/SAMPLING-smc-2026-10-23.md). It is refused where effects or
+# states are drawn.
 #
-# On the joint target the default is 'map'. Through
-# `ctFitUncertainty()` on the posterior race's 20 fixtures, two seeds each, at
-# the default target (dev2, review/SAMPLING-general-joint-map-2026-10-25.md),
-# the map reached the target in 39 runs of 40 and SAEM's kernel in 23, and
-# the map took 2.3 times less time an effective draw: 1.4 times on the twelve
-# where the filter integrates nothing, though slower on three of them (5.5
-# times on a binary item). Before the map was triangular (in the engine) SAEM
-# was the faster on eight of those twelve, and the default there. With
-# missing TI predictor values sampled, SAEM's kernel stayed the default until
-# the map was checked there: on 60 subjects with a random drift, intercept and
-# initial mean and 8 subjects' predictor missing, the map reached the target
-# at all three seeds, at 1.9-4.3 effective draws a second, and SAEM's kernel
-# at none, running out of draws at min ESS 88-134 (0.25-0.32 a second); its
-# draws agreed with a long run of the map within 2.6 standard errors over the
-# 24 coordinates, the sampled values' sds 0.96-1.02 of the map's (dev3, 6
-# cores; scripts/uncert-items-2026-10/map_ti.R).
+# 'saem' runs SAEM's kernel (`ctsem_saem_sample`) on the joint target: the
+# effects by SAEM's sweeps, the parameters given them by NUTS, placed by its
+# own SAEM run. A marginal or state-explicit target has no effects for its
+# sweeps.
 #
-# 'saem' had been the joint default because it is more reliable than NUTS on
-# the joint vector, not only faster: through `ctFitUncertainty()` on 13
-# models (dev2, review/POSTERIOR-race-2026-10-02.md) its mean worst error
-# against a long reference was 0.34 posterior sds to NUTS's 0.50, at 0.6x the
-# time, and NUTS on the joint vector never reached ESS 200 on three variance
-# and nested models where it reached it everywhere. A marginal or
-# state-explicit target has no effects for its sweeps, so NUTS or SMC is the
-# sampler there; the state-explicit one has no check, so NUTS.
+# 'map', the old name of the default, is refused with the new one.
 #' @keywords internal
-.ctBackendSamplerName <- function(sampler, joint = TRUE, named = 0L) {
-  if (is.null(sampler)) {
-    if (isTRUE(joint)) return("map")
-    return(if (isTRUE(named > 0L)) "smc" else "nuts")
+.ctBackendSamplerName <- function(sampler) {
+  if (is.null(sampler)) return("nuts")
+  if (identical(sampler, "map")) {
+    stop("control$sampler = 'map' is now 'nuts', the default: NUTS adapting ",
+      "through a learnt map.", call. = FALSE)
   }
   if (!is.character(sampler) || length(sampler) != 1L ||
-      !sampler %in% c("nuts", "saem", "map", "smc")) {
-    stop("control$sampler must be 'nuts', 'saem', 'map' or 'smc'.", call. = FALSE)
+      !sampler %in% c("nuts", "smc", "saem")) {
+    stop("control$sampler must be 'nuts', 'smc' or 'saem'.", call. = FALSE)
   }
   sampler
 }
 
-# No setting chooses the sampler: the target and the fit's check do
-# (`.ctBackendSamplerName()`), and a setting the sampler that runs does not
-# read is said to be unused. Charles decided it for the chain count on
-# 2026-11-27 and for the rest on 2026-12-14. `ctFit(chains = 4)` is how 3.x
-# asked for four chains, and read as a request for NUTS it gave the ctsem
-# book's N = 1 wearable model NUTS where its check had chosen SMC; NUTS ended
-# there with R-hat up to 1.06 and up to 133 divergent transitions, SMC with
-# neither. The warmup, the starting step size and the warmup metric's settings
-# had chosen NUTS the same way since 2026-10-24.
+# Whether a run's NUTS adapts through the map: wherever it is asked for, but
+# on the state-explicit target.
+.ctSampleMapped <- function(sampler, state_explicit = FALSE) {
+  identical(sampler, "nuts") && !isTRUE(state_explicit)
+}
+
+# The engine kernel a run takes, for what its settings mean: 'nuts' through
+# the map, 'fixed' (NUTS with the fit's metric, on the state-explicit
+# target), 'smc' or 'saem'.
+.ctSampleKernel <- function(sampler, state_explicit = FALSE) {
+  if (identical(sampler, "nuts") && isTRUE(state_explicit)) "fixed" else sampler
+}
+
+# No setting chooses the sampler: the default runs unless `control$sampler`
+# names another (`.ctBackendSamplerName()`), and a setting the kernel that
+# runs does not read is said to be unused. Charles decided it for the chain
+# count on 2026-11-27 and for the rest on 2026-12-14. `ctFit(chains = 4)` is
+# how 3.x asked for four chains.
 #
-# The samplers that read each setting (`.ctBackendSampleEngine()`): tempered
+# The kernels that read each setting (`.ctBackendSampleEngine()`): tempered
 # SMC reads none of them, since its chains start from its particles and it
-# has no warmup; the map learns over windows of its own and replaces the
-# joint metric; SAEM's kernel keeps the parameters' metric it was placed
-# with; and NUTS reads the effects' metric only where there are effects.
+# has no warmup; NUTS through the map learns over windows of its own;
+# SAEM's kernel keeps the parameters' metric it was placed with; and NUTS
+# with a fixed metric reads them all.
 .CT_SAMPLE_SETTING_READERS <- list(
-  chains = c("nuts", "map", "saem"),
-  warmup = c("nuts", "saem"),
-  stepsize = c("nuts", "map", "saem"),
-  adapt_metric = c("nuts", "map"),
-  adapt_effects = "nuts",
-  settleTol = "nuts")
+  chains = c("nuts", "fixed", "saem"),
+  warmup = c("fixed", "saem"),
+  stepsize = c("nuts", "fixed", "saem"),
+  adapt_metric = c("nuts", "fixed"),
+  settleTol = "fixed")
 
 # The controls that `ctFit(optimize = FALSE)` resolves whether set or not, so
 # that it says which of them its caller wrote (`.ctJuliaSampleFit()`).
@@ -989,35 +973,26 @@
   .CT_NUTS_CONTROL_NAMES[.CT_NUTS_CONTROL_NAMES %in% given]
 }
 
-# A warning naming the settings the caller wrote that `sampler` does not read.
-# `given` names the chain controls the caller wrote; the metric's settings are
-# read off `control`. `effects`: whether the target has random effects to
-# draw, which NUTS's effects metric needs.
-.ctSampleSettingsUnused <- function(control, sampler, given, effects = TRUE) {
+# A warning naming the settings the caller wrote that `kernel`
+# (`.ctSampleKernel()`) does not read. `given` names the chain controls the
+# caller wrote; the metric's settings are read off `control`.
+.ctSampleSettingsUnused <- function(control, kernel, given) {
   set <- c(given, names(which(c(adapt_metric = isTRUE(control$adapt_metric),
-    adapt_effects = isTRUE(control$adapt_effects),
     settleTol = !is.null(control$settleTol)))))
-  unused <- set[vapply(set, function(name) {
-    !sampler %in% .CT_SAMPLE_SETTING_READERS[[name]] ||
-      (identical(name, "adapt_effects") && !isTRUE(effects))
-  }, logical(1))]
+  unused <- set[!vapply(set, function(name)
+    kernel %in% .CT_SAMPLE_SETTING_READERS[[name]], logical(1))]
   if (!length(unused)) return(invisible(character()))
-  label <- c(nuts = "NUTS", map = "the map sampler", saem = "SAEM's kernel",
-    smc = "tempered SMC")[[sampler]]
-  nutsreads <- vapply(unused, function(name) "nuts" %in%
-    .CT_SAMPLE_SETTING_READERS[[name]], logical(1))
+  label <- c(nuts = "NUTS through the learnt map", fixed = "NUTS",
+    saem = "SAEM's kernel", smc = "tempered SMC")[[kernel]]
   warning(paste(unused, collapse = ", "), if (length(unused) > 1L) " are" else
-    " is", " not used by ", label, ", the sampler for this fit.",
-    if (!identical(sampler, "nuts") && all(nutsreads))
-      " Add sampler = 'nuts' to sampleControl (control in ctFitUncertainty) to sample with NUTS.",
-    call. = FALSE)
+    " is", " not used by ", label, ", the sampler for this fit.", call. = FALSE)
   invisible(unused)
 }
 
 # Where the chains start, `control$placement` resolved against the sampler
 # (`control$sampler`, already resolved) and the target. 'fit' starts them
-# around the fit's estimate, with its Hessian as the metric: the NUTS samplers'
-# start, plain and through the map, which learns its map from there. 'saem'
+# around the fit's estimate, with its Hessian as the metric: NUTS's start,
+# from which it learns its map. 'saem'
 # runs SAEM from the fit's estimate (or, under `ctFit(optimize = FALSE)`, from
 # the start and prior warm-up alone) and starts the chains from its state --
 # its estimate, which targets the exact marginal posterior where the fit's
@@ -1042,7 +1017,7 @@
   if (!identical(control$sampler, "saem")) {
     if (identical(placement, "saem")) {
       stop("control$placement = 'saem' does not apply to control$sampler = '",
-        .ctJuliaOr(control$sampler, "map"), "', which starts from the fit's ",
+        .ctJuliaOr(control$sampler, "nuts"), "', which starts from the fit's ",
         "estimate. SAEM's placement is for control$sampler = 'saem'.", call. = FALSE)
     }
     return("fit")
@@ -1050,7 +1025,7 @@
   .ctJuliaOr(placement, "saem")
 }
 
-# One of the map sampler's corrections (`unitScale`, `unitFunctions`,
+# One of the map's learnt corrections (`unitScale`, `unitFunctions`,
 # `keepLearning`, `cellCoupling`): TRUE unless the control says FALSE.
 #' @keywords internal
 #' @noRd
@@ -1143,13 +1118,13 @@
     # sound wherever the starting metric is *not* exact, which is any route
     # whose curvature had to be repaired or floored.
     adapt_metric = isTRUE(.ctJuliaOr(control$adapt_metric, FALSE)),
-    adapt_effects = isTRUE(.ctJuliaOr(control$adapt_effects, FALSE)),
     sampler = .ctBackendSamplerName(control$sampler),
     particles = max(2L, as.integer(.ctJuliaOr(control$particles, 200L))[1L]),
     # Tempered SMC's particles move on a coreset of the units: the
     # full density, evaluated once a particle a stage for the weights anyway,
-    # corrects the moves exactly (sample_smc.jl). NUTS on a marginal target
-    # runs its trajectories on one after warm-up and tests each draw's end
+    # corrects the moves exactly (sample_smc.jl). NUTS with a fixed metric,
+    # on the state-explicit target, runs its trajectories on one after warm-up
+    # where its objective is a sum over units, and tests each draw's end
     # against the full density (sample_surrogate.jl). Either way this costs
     # accuracy nothing and `FALSE` is the oracle, as for the importance
     # sampler's coreset (`.ctCoresetLpg()`). Inert with fewer than two units.
@@ -1461,15 +1436,9 @@
   if (isTRUE(target$state_explicit)) .ctJuliaJointObjective(fit, target$npar) else {
     # A variational fit's joint target is the Laplace objective's of the same
     # specification: the joint posterior holds no approximation of the
-    # effects, and the chains start at the variational estimate. Its
-    # marginal is the bound's, which no sampler takes, except where the
-    # Laplace term is exact and the marginal is the exact posterior's.
-    if (.ctBackendVariational(fit$model_spec)) {
-      if (isTRUE(target$marginal) && !isTRUE(fit$model_spec$laplace$quadratic))
-        stop("A variational fit's marginal cannot be sampled; intoverpop = 'none' ",
-          "samples the joint posterior.", call. = FALSE)
-      fit$model_spec$laplace$variational <- NULL
-    }
+    # effects, and the chains start at the variational estimate. Its bound is
+    # never sampled (`.ctBackendSampleRoute()`).
+    if (.ctBackendVariational(fit$model_spec)) fit$model_spec$laplace$variational <- NULL
     .ctJuliaObjective(fit, layer = identical(sampler, "saem") && !isTRUE(target$marginal))
   }
 }
@@ -1576,21 +1545,23 @@
   draws <- budget$first
   settings$max_draws <- budget$max_draws
   module <- .ctJuliaModule(fit$model_spec$project)
-  mapped <- identical(settings$sampler, "map")
+  mapped <- .ctSampleMapped(settings$sampler, target$state_explicit)
   saem <- identical(settings$sampler, "saem")
+  # Where this run has no map: SMC, SAEM's kernel, or the state-explicit
+  # target.
+  nomap <- if (isTRUE(target$state_explicit) && identical(settings$sampler, "nuts"))
+    "this run samples the latent states, where NUTS has no map" else
+    paste0("this run samples with control$sampler = '", settings$sampler, "'")
   if (isTRUE(settings$placed) && !mapped) {
-    stop("control$placeUnits places the random effects in the map sampler, and this ",
-      "run samples with control$sampler = '", settings$sampler, "'. Drop it, or use ",
-      "sampler = 'map'.", call. = FALSE)
+    stop("control$placeUnits places the random effects in NUTS's learnt map, and ",
+      nomap, ". Drop it.", call. = FALSE)
   }
   switches <- c("unitScale", "unitFunctions", "keepLearning", "cellCoupling")
   switches <- switches[switches %in% names(control)]
   if (length(switches) && !mapped) {
     stop("control$", paste(switches, collapse = " and control$"), " set",
-      if (length(switches) > 1L) "" else "s", " the map sampler, and this run samples ",
-      "with control$sampler = '", settings$sampler, "'. Drop ",
-      if (length(switches) > 1L) "them" else "it", ", or use sampler = 'map'.",
-      call. = FALSE)
+      if (length(switches) > 1L) "" else "s", " NUTS's learnt map, and ", nomap,
+      ". Drop ", if (length(switches) > 1L) "them" else "it", ".", call. = FALSE)
   }
   objective <- .ctBackendSampleObjective(fit, target, settings$sampler)
   # A marginal target is the fit's objective, read at the fit's modes held:
@@ -1599,7 +1570,7 @@
   if (isTRUE(target$marginal) && !isTRUE(target$state_explicit)) {
     .ctJuliaHoldModes(fit$model_spec, .ctJuliaFitModes(fit))
   }
-  # The joint NUTS samplers report the effects in the layer's layout, which
+  # NUTS reports the effects in the layer's layout, which
   # labels them (`.ctBackendEffectIndex()`): on the hybrid objective a unit
   # whose effects are all integrated keeps no block. Where nothing is
   # integrated the layer is the same cached objective. SAEM's kernel samples
@@ -1636,8 +1607,8 @@
     progress_overwrite = .ctProgressOverwrite(verbose),
     progress_sink = if (isTRUE(progress)) .ctProgressSink(
       .ctProgressOverwrite(verbose)) else NULL)
-  # The joint metric's adaptation belongs to NUTS on the joint vector; the
-  # SAEM kernel has none (`.ctSampleSettingsUnused()` says so).
+  # The metric's adaptation belongs to NUTS; the SAEM kernel has none
+  # (`.ctSampleSettingsUnused()` says so).
   if (!saem) arguments$adapt_metric <- settings$adapt_metric
   for (name in c("min_ess", "mean_ess", "max_draws", "rhat_target",
     if (!saem && !mapped) "settle_tol")) {
@@ -1676,13 +1647,11 @@
       NULL
     }
   }
-  # `npar`, `save_effects` and `adapt_effects` all describe an effect block the
-  # marginal entry does not have, which is the whole structural difference
-  # between the two calls.
+  # `npar` and `save_effects` describe an effect block the marginal entry
+  # does not have, which is the whole structural difference between the calls.
   if (!isTRUE(target$marginal) || mapped) {
     arguments$npar <- as.integer(target$npar)
     arguments$save_effects <- isTRUE(saveEffects) && !isTRUE(target$marginal)
-    if (!saem && !mapped) arguments$adapt_effects <- settings$adapt_effects
     if (saem && identical(target$placement, "saem")) arguments$saem <- TRUE
     if (!is.null(report)) arguments$report <- report
     if (mapped) {
@@ -1701,9 +1670,7 @@
     if (mapped && !settings$cell_coupling) arguments$cell_coupling <- FALSE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
-    # explicitly when something asked for the other one. `ctsem_sample` (the
-    # joint entry, the `!isTRUE(marginal)` branch above) has no such keyword
-    # at all, so this is deliberately only reachable on the marginal path.
+    # explicitly when something asked for the other one.
     arguments$gradient_method <- target$gradient
   }
   if (isTRUE(target$marginal) && !mapped) arguments$coreset <- isTRUE(settings$coreset)
@@ -1718,9 +1685,10 @@
   if (isTRUE(target$marginal) && isTRUE(target$state_explicit)) {
     arguments$nparameters <- as.integer(target$npar)
   }
+  # NUTS through the map, SAEM's kernel, or NUTS with a fixed metric on the
+  # state-explicit target, the one target the map does not cover.
   entry <- if (mapped) module$ctsem_sample_map else
-    if (isTRUE(target$marginal)) module$ctsem_sample_marginal else
-    if (saem) module$ctsem_saem_sample else module$ctsem_sample
+    if (saem) module$ctsem_saem_sample else module$ctsem_sample_marginal
   # Tempered SMC takes the start, the metric, the particle count and the final
   # phase's targets; none of NUTS's warmup settings, and no R-hat target -- its
   # final phase is many short chains, whose split R-hat reads their
@@ -1840,9 +1808,8 @@
     target_ess <- max(.ctJuliaOr(settings$min_ess, 0),
       .ctJuliaOr(settings$mean_ess, 0))
     # Which posterior this run draws from, said once here rather than left to
-    # be inferred from `$sample$target` after the fact: on a Laplace fit it
-    # depends on whether `intoverpop` named the route, which is not always
-    # what a reader remembers from the call that made the fit.
+    # be inferred from `$sample$target` after the fact.
+    mapped <- .ctSampleMapped(settings$sampler, target$state_explicit)
     targetlabel <- if (isTRUE(target$state_explicit))
         "the joint posterior over parameters and the latent states"
       else if (isTRUE(target$marginal))
@@ -1859,12 +1826,12 @@
       ".") else
     message("Sampling ", targetlabel,
       if (identical(settings$sampler, "saem")) " with the SAEM kernel" else
-      if (identical(settings$sampler, "map")) " through a learnt map" else "",
+      if (mapped) " by NUTS through a learnt map" else " by NUTS",
       ": ", chains, " chain",
       if (chains == 1L) "" else "s",
       # The map is learnt over windows of its own before any draw is kept,
       # and takes no warmup (`.ctBackendUncertaintySample()`).
-      if (identical(settings$sampler, "map")) ", learning the map first, then "
+      if (mapped) ", learning the map first, then "
       else paste0(", ", warmup, " warmup + "),
       if (target_ess > 0) paste0("up to ", .ctJuliaOr(budget$max_draws, draws))
         else draws,
@@ -2011,8 +1978,8 @@
     divergent = as.integer(result$ndivergent),
     # Of those, the ones on a stretch of trajectory that had crossed the
     # random-effect correlation bound (the engine's `_divergence_at_bound`):
-    # the parameter space's own edge, past which there is no mass. Only the
-    # joint map's sampler places them; any other counts none here.
+    # the parameter space's own edge, past which there is no mass. Only NUTS
+    # through the map places them; any other kernel counts none here.
     divergent_bound = as.integer(.ctJuliaOr(result$ndivergent_bound, 0L))[1L],
     warmup_divergent = as.integer(result$warmup_divergent),
     # Subject filter passes over the run, warmup included, whose predictions
@@ -2043,7 +2010,7 @@
     effect_cov_cols = as.integer(result$effect_cov_cols),
     marginal = identical(as.integer(result$ndim), as.integer(result$npar)),
     # Which posterior was sampled, 'joint' (`intoverpop = 'none'`) or
-    # 'marginal' (`'laplace'` or `'augmented'`) -- distinct from
+    # 'marginal' (`'augmented'`, or a model without random effects) -- distinct from
     # `marginal` above, which asks a narrower question (whether the sampled
     # space was exactly `npar`-dimensional) that reads FALSE for both the
     # `'none'` route and the state-explicit one alike.
@@ -2486,7 +2453,7 @@
       "parameter. See fit$estimate$rawposterior.", call. = FALSE)
   }
   worst <- suppressWarnings(max(diagnostics$rhat, na.rm = TRUE))
-  # Where the map sampler's map fits poorly, what its kept draws say replaces
+  # Where NUTS's learnt map fits poorly, what its kept draws say replaces
   # the advice to raise the draws, said once over the two warnings below.
   mapped <- if (length(flat)) NULL else .ctMapFitShortText(diagnostics)
   if (is.finite(worst) && worst > .ctSampleRhatCeiling(diagnostics) &&
@@ -2652,25 +2619,16 @@ print.ctSampleDiagnostics <- function(x, ...) {
 # `ctFit(backend='julia', optimize=FALSE)`: fit by sampling rather than by
 # maximising.
 #
-# Which sampler depends on `intoverpop`, and the three are genuinely different
-# targets rather than three settings of one:
+# What is sampled depends on `intoverpop` (`.ctBackendSampleRoute()`):
 #
-#   'none'       the joint posterior over population parameters *and* every
-#                subject's random effects. Exact whatever the model, and
-#                `npar + sum_U dim(u_U)` dimensions, so the dimension grows
-#                with the subject count.
-#   'laplace'    the population parameters, with the effects integrated by the
-#                Laplace approximation. `npar` dimensions.
+#   'none'       the joint posterior over population parameters and the
+#                random effects, those the filter integrates exactly
+#                integrated (the hybrid). Exact whatever the model. A Laplace
+#                route, TRUE's among them, is sampled so.
 #   'augmented'  the population parameters, with the effects integrated by the
-#                filter itself. `npar` dimensions, and the cheapest gradient of
-#                the three.
+#                filter itself as states. `npar` dimensions.
 #
-# Measured on a model where all three are exact, 4 chains of 1000 warmup and
-# 1000 draws: at 40 subjects the joint sampler is the more efficient (0.28
-# effective draws per second against the Laplace marginal's 0.23), and at 200
-# subjects the marginal is (1.19 against 0.59). Dimension is why -- the joint
-# target grows from 47 coordinates to 207 while the marginal stays at 7 -- so
-# the crossover moves with the subject count and neither is right everywhere.
+# 'laplace' is refused by ctFit() before anything is prepared.
 #
 # An optimisation runs first regardless, and is not merely a convenience: the
 # sampler reads its metric from the fit's curvature, which is the difference
@@ -2720,7 +2678,8 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # `chains` is NULL where ctFit()'s caller did not set it. The chain count and
   # warmup are resolved below whether set or not and folded into the control
   # the sampler reads, so which of NUTS's own settings the caller wrote is
-  # said here, and the sampler chooses by that (`.ctBackendNutsControls()`).
+  # said here, for the warning on those the sampler does not read
+  # (`.ctBackendNutsControls()`, `.ctSampleSettingsUnused()`).
   nutsgiven <- c(if (!is.null(chains)) "chains",
     intersect(c("warmup", "stepsize"), .ctBackendNutsControls(control)))
   chains <- as.integer(.ctJuliaOr(chains, 4L))[1L]
@@ -2813,20 +2772,18 @@ print.ctSampleDiagnostics <- function(x, ...) {
     spec0 <- .ctJuliaTIMissingSampled(spec0)
   }
   workers <- .ctBackendSampleWorkers(chains, cores)
-  # Only where the chains will be NUTS's or SAEM's in worker processes. On a
-  # marginal target with no sampler said, the check made after the placement
-  # chooses between NUTS and tempered SMC, which runs in this session
-  # (`.ctBackendSamplerName()`), so workers warmed now might serve nothing;
-  # if NUTS is chosen they start after the check instead.
-  maybesmc <- !identical(intoverpop, "none") && isTRUE(intoverstates) &&
-    !identical(control$sampler, "nuts")
-  overlap <- processes && !maybesmc && workers > 1L &&
+  # What is sampled (`.ctBackendSampleRoute()`): a Laplace route, TRUE's
+  # among them, as 'none'.
+  sampled <- .ctBackendSampleRoute(intoverpop)
+  # Only where the chains will run in worker processes: tempered SMC runs its
+  # particles in this session.
+  overlap <- processes && !identical(control$sampler, "smc") && workers > 1L &&
     as.integer(cores) > workers && .ctBackendCanWarm()
   placementcores <- if (overlap) as.integer(cores) - workers else cores
   handles <- if (overlap) {
     .ctBackendWarmWorkers(spec0, workers = workers, values = start0,
       threads = .ctBackendWorkerThreads(cores, workers),
-      layer = isTRUE(intoverstates) && identical(intoverpop, "none") &&
+      layer = isTRUE(intoverstates) && identical(sampled, "none") &&
         identical(control$sampler, "saem"))
   } else NULL
 
@@ -2857,17 +2814,15 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # Hessian, so no identifiability report from a placement optimum either; the
   # sampler's own flat-region check stands in.
   #
-  # `intoverpop` here is the route ctFit() resolved for sampling: 'auto'
-  # already made 'none'. Handed on by name below, so the placement and the
-  # sampler cannot disagree about it -- the placement fit carries no record
-  # of how its route was chosen.
-  marginal <- !identical(intoverpop, "none")
+  # `intoverpop` here is the route ctFit() resolved, and `sampled` what is
+  # sampled on it. Handed on by name below, so the placement and the sampler
+  # cannot disagree about it -- the placement fit carries no record of how
+  # its route was chosen.
+  marginal <- !identical(sampled, "none")
   jointtarget <- isTRUE(intoverstates) && !marginal
-  # The joint target's default sampler, settled before the placement: the map
-  # starts from an optimised fit and its Hessian, SAEM from the start alone.
-  if (jointtarget && is.null(control$sampler)) {
-    control$sampler <- .ctBackendSamplerName(NULL)
-  }
+  # The joint target's sampler, settled before the placement: NUTS starts
+  # from an optimised fit and its Hessian, SAEM from the start alone.
+  if (jointtarget) control$sampler <- .ctBackendSamplerName(control$sampler)
   if (jointtarget && identical(.ctBackendPlacementFor(control, FALSE), "saem")) {
     placementcontrol <- utils::modifyList(placementcontrol,
       list(estonly = TRUE, maxiter = 0L))
@@ -2917,7 +2872,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   samplecontrol <- utils::modifyList(control,
     list(chains = chains, warmup = warmup, draws = draws, seed = seed,
       saveEffects = saveEffects, processes = processes,
-      intoverpop = intoverpop, maximumcheck = "maximum" %in% checks,
+      intoverpop = sampled, maximumcheck = "maximum" %in% checks,
       randomeffectscheck = "randomeffects" %in% checks))
   # The maximum check (R/ctBackendMaximumCheck.R) may find, from the sampler's
   # first draws, a point above the placement's estimate. The fit is then made

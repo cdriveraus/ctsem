@@ -62,7 +62,7 @@ Sampling with \code{FALSE} or \code{'randomCorr'} gives a warning.
 \item{optimize}{if TRUE, estimate by optimisation (maximum likelihood, or
 maximum a posteriori with \code{priors=TRUE}), with standard errors from
 the curvature at the estimate. If FALSE, sample the posterior, with Stan's
-HMC sampler for \code{backend='stan'} and with NUTS or tempered SMC for
+HMC sampler for \code{backend='stan'} and with NUTS for
 \code{backend='julia'} (see \code{sampleControl}). Sampling is slower, but
 does not rely on a normal approximation at the estimate. Other uncertainty
 methods for an optimised fit, including importance sampling, are in
@@ -75,11 +75,7 @@ integrated out of the likelihood, or sampled with the other parameters.
 
 \code{'auto'}, the default, integrates them out when optimizing, as
 \code{TRUE} does, and samples them (\code{'none'}) when
-\code{optimize=FALSE}. The exception is a julia fit in which every
-subject's likelihood is Gaussian in its random effects (a linear model with
-Gaussian indicators, and random effects only on means, with linear
-transforms). There the random effects are integrated exactly and the
-population parameters sampled (\code{'laplace'}).
+\code{optimize=FALSE}.
 
 \code{TRUE} integrates them out, by \code{'laplace'} on
 \code{backend='julia'} and by \code{'augmented'} on \code{backend='stan'}
@@ -132,10 +128,14 @@ of random effects per subject.
 \code{FALSE}, or \code{'none'}, samples the random effects with the other
 parameters and needs \code{optimize=FALSE}, because maximising over every
 subject's random effects would drive the population variance to zero. With
-\code{optimize=FALSE} on julia, \code{'none'} samples the joint posterior
-of parameters and random effects, while \code{'laplace'} and
-\code{'augmented'} sample the population parameters with the random
-effects integrated out.}
+\code{optimize=FALSE} on julia, \code{'none'}, \code{'auto'} and
+\code{TRUE} sample the joint posterior of parameters and random effects.
+Random effects that the Kalman filter integrates exactly (on intercepts,
+initial means, manifest means and time dependent predictor effects, in a
+linear Gaussian model) are integrated, and the others sampled.
+\code{'augmented'} samples the population parameters with the random
+effects integrated by the Kalman filter. \code{'laplace'} is for
+optimizing only.}
 
 \item{cores}{number of CPU cores to use, either a positive whole number or
 \code{'maxneeded'} for all but one (at most the number of chains on stan).
@@ -177,35 +177,32 @@ setting with its backend and default. A misspelled name, or one the backend
 does not support, is an error.}
 
 \item{sampleControl}{Used when \code{optimize=FALSE}: a list of sampler
-settings. \code{chains} is the number of chains (4 on julia, 2 on stan);
-tempered SMC, which samples some models without random effects, runs as
-many as it needs and does not use it.
+settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 \code{iter} is the number of iterations including warmup (1000).
 \code{warmup} is the number of warmup iterations (200, or half of
-\code{iter} if that is less), and is not used by the map sampler, which
-has its own warmup. \code{draws} is the number of draws after warmup, and
-overrides \code{iter} when given. \code{seed} sets the random seed.
-\code{saveEffects} keeps every random-effect draw. \code{processes} (FALSE)
-runs the chains in separate worker processes, at most \code{cores} at
-once, instead of together in this session.
+\code{iter} if that is less). On julia the default sampler learns its own
+warmup and does not use it. \code{draws} is the number of draws after
+warmup, and overrides \code{iter} when given. \code{seed} sets the random
+seed. \code{saveEffects} keeps every random-effect draw.
+\code{processes} (FALSE) runs the chains in separate worker processes, at
+most \code{cores} at once, instead of together in this session.
 
 For \code{backend='julia'} the list also takes \code{sampler}:
-\code{'map'} (NUTS through a learnt map, the default for the joint
-posterior), \code{'saem'}, \code{'nuts'} or \code{'smc'} (see
-\code{\link{ctFitUncertainty}} for which is used by default). \code{placement} sets where the
-chains start: \code{'fit'} around an optimised fit, the default for
-\code{'map'} and \code{'nuts'}, or \code{'saem'} from an SAEM run, with no
-optimisation needed, the default for \code{'saem'}. Sampling stops when
-the effective sample size of the worst parameter reaches \code{minESS}
-(200) and R-hat is below \code{rhatTarget} (1.01), and may run to four
-times the requested number of draws to get there. \code{meanESS},
-\code{maxDraws}, \code{settleTol}, and the NUTS settings \code{maxdepth},
-\code{target_accept}, \code{maxdelta}, \code{init_scale},
-\code{adapt_metric} and \code{adapt_effects} are described under
+\code{'nuts'} (the default), \code{'smc'} or \code{'saem'}, described in
+\code{\link{ctFitUncertainty}}. \code{placement} sets where the chains
+start: \code{'fit'} around an optimised fit, the default for
+\code{'nuts'}, or \code{'saem'} from an SAEM run, with no optimisation
+needed, the default for \code{'saem'}. Sampling stops when the effective
+sample size of the worst parameter reaches \code{minESS} (200) and R-hat
+is below \code{rhatTarget} (1.01), and may run to four times the requested
+number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
+NUTS settings \code{maxdepth}, \code{target_accept}, \code{maxdelta},
+\code{init_scale} and \code{adapt_metric} are described under
 \code{uncertainty = 'sample'} in \code{\link{ctFitUncertainty}}, along
-with lower targets for a quicker approximate posterior. A setting the
-sampler does not use is an error. For \code{backend='stan'} the settings
-are passed to the \code{control} argument of \code{\link[rstan]{stan}}.}
+with lower targets for a quicker approximate posterior. An unknown setting
+is an error, and a setting the sampler does not use gives a warning. For
+\code{backend='stan'} the settings are passed to the \code{control}
+argument of \code{\link[rstan]{stan}}.}
 
 \item{poprank}{Rank of the population covariance of the individually
 varying parameters. \code{NA} leaves the covariance unrestricted. A whole

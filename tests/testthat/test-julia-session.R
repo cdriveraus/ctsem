@@ -488,7 +488,7 @@ test_that("a control name the sampler does not read is refused, not ignored", {
   expect_null(.ctBackendSampleCheckControl(list(minESS = 100, warmup = 0L,
     target_accept = 0.9, maxdepth = 12L, max_treedepth = 12L, maxdelta = 900,
     adapt_delta = 0.9, init_scale = 1, adapt_metric = TRUE,
-    adapt_effects = FALSE, meanESS = 200, maxDraws = 4000L,
+    meanESS = 200, maxDraws = 4000L,
     rhatTarget = 1.01, settleTol = 0, seed = 1L, processes = FALSE,
     callback = function(...) NULL)))
   expect_null(.ctBackendSampleCheckControl(list()))

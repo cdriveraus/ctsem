@@ -66,15 +66,13 @@ suppressWarnings(suppressPackageStartupMessages(library(ctsem)))
       backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
       optimcontrol = list(finishsamples = 20))))
     # `placement = 'fit'`: the route through the whole placement pipeline,
-    # whose fields this file checks against the optimised route's. Under the
-    # default SAEM placement the placement fit stops after the prior warm-up,
-    # so it has no optimum to report identifiability at (test-julia-sample.R
-    # covers that route).
+    # whose fields this file checks against the optimised route's. Under
+    # SAEM's placement the placement fit stops after the prior warm-up, so it
+    # has no optimum to report identifiability at (test-julia-sample.R covers
+    # that route).
     sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
-      backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
-      optimize = FALSE,
-      sampleControl = list(sampler = "nuts", chains = 1, warmup = 25, draws = 25,
-        placement = "fit"))))
+      backend = "julia", cores = 1, priors = TRUE, optimize = FALSE,
+      sampleControl = list(chains = 1, draws = 25, placement = "fit"))))
     cached <<- list(optimised = optimised, sampled = sampled)
     cached
   }
@@ -288,8 +286,7 @@ test_that("a sample keeps its draws where its stored reports fail", {
   warnings <- character()
   sampled <- withCallingHandlers(suppressMessages(with_mocked_bindings(
     ctFitUncertainty(fits$optimised, "sample", cores = 1L, control = list(
-      chains = 1L, warmup = 10L, draws = 20L, minESS = 0, sampler = "nuts",
-      processes = FALSE)),
+      chains = 1L, draws = 20L, minESS = 0, processes = FALSE)),
     .ctBackendConstrainCache = function(...) stop("out of memory"),
     .ctBackendPriorErrors = function(...) stop("Julia exited"))),
     warning = function(w) {
@@ -313,7 +310,8 @@ test_that("a sample keeps its draws where its stored reports fail", {
 test_that("the laplace block is the same shape whichever route built it", {
   skip_without_julia()
   fits <- .shape_fits()
-  # Both fixtures are intoverpop='laplace', so both must carry it.
+  # The optimised fixture is intoverpop='laplace' and the sampled one 'none',
+  # which prepares the same structure, so both must carry it.
   for (route in names(fits)) {
     expect_false(is.null(fits[[route]]$laplace), info = route)
   }

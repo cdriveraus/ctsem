@@ -8981,7 +8981,7 @@ less what its ancestors' draws carry down through its couplings.
 `K = Lbar D^1/2`, `Lbar` the elimination's unit block lower triangle (`B_b' D_b^-1`
 below block `b`'s diagonal, `B_b` its couplings to its ancestors after its
 descendants' elimination, `D_b = U_b'U_b` its pivot) and `D^1/2` the pivots'
-lower factors `U_b'`, so `K' = blockdiag(U_b) Lbar'`. The map sampler takes
+lower factors `U_b'`, so `K' = blockdiag(U_b) Lbar'`. NUTS's map takes
 `K'` as a unit's root (`_jmap_unit`), with `_laplace_block_lsolve` and
 `_laplace_block_rmul` the rest of its algebra.
 """
