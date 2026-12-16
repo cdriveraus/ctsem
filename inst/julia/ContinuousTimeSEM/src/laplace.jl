@@ -3784,6 +3784,12 @@ and reached 1.1e-12 three iterations later.
 const _LAPLACE_INNER_MAXITER = Ref(200)
 
 """
+The longest step, in prior sds, of each retry of a unit's inner solve that did
+not end (`_laplace_solve_unit_mode!`).
+"""
+const _LAPLACE_RETRY_REACH = (1.0, 0.25)
+
+"""
     ctsem_set_warm_start!(warm)
 
 Start each unit's inner Newton from the retained mode (`true`) or from the
@@ -4535,6 +4541,24 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
             break
         end
     end
+    # Then from the origin again in limited steps (`_LAPLACE_RETRY_REACH`).
+    # Where the curvature is indefinite, the repaired one's step can be many
+    # prior sds long and end where a person's dynamics explode. The value there
+    # is rounding error: on an ordinal model of couples, -2465 or -8.9e24 at
+    # points 1e-14 apart. Accepted by chance, such a point has a curvature of
+    # 1e40, no step from it gains, and one couple of 116 refused the fit's
+    # start (CT-SEM scripts/ordinal-wide-categories-2026-12/).
+    if !best.converged
+        for reach in _LAPLACE_RETRY_REACH
+            r = _laplace_newton_unit_mode(laplace, U, values, Ls, aws,
+                fill!(origin, 0.0); reach=reach)
+            (r.converged && isfinite(r.value)) || continue
+            _CTSEM_OPCOUNT.inner_limited[] += 1
+            best = r
+            fromwarm = false
+            break
+        end
+    end
     # Not where every unit's inner problem is a concave quadratic: there is no
     # second maximum to find, and screening for one cost 25-50% of an
     # evaluation on random-intercept models, values unchanged
@@ -4981,11 +5005,12 @@ Newton on `g_U` from one given starting point, reporting what happened rather
 than writing anything back.
 
 Split out of `_laplace_solve_unit_mode!` so that the same iteration can be run
-twice from different starts -- see the cold retry there.
+twice from different starts -- see the cold retry there. `reach` is the longest
+step it tries, in prior sds, for the retry there with limited steps.
 """
 function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}}, aws,
-    start::AbstractVector{Float64}; warm::Bool=false)
+    start::AbstractVector{Float64}; warm::Bool=false, reach::Float64=Inf)
     d = laplace.units.dims[U]
     blocks = laplace.units.blocks[U]
     # The current point and the trial, with their gradients, swapped when a step
@@ -5222,6 +5247,8 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
             end
             # Not evaluable at its full length: the line search halves it.
         end
+        longest = maximum(abs, step)
+        longest > reach && (step .*= reach / longest)
         # A step too short to move the point moves it at no scale, and the next
         # iteration forms the same curvature and takes the same step: the
         # solve is stuck, at a mode only where the bound says so. The line
