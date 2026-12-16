@@ -1246,6 +1246,8 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   unused <- ctsem:::.ctSampleSettingsUnused
   expect_warning(unused(list(), "smc", c("chains", "warmup")),
     "chains, warmup are not used by tempered SMC", fixed = TRUE)
+  expect_warning(unused(list(), "smc_joint", c("chains", "warmup")),
+    "warmup is not used by tempered SMC", fixed = TRUE)
   expect_warning(unused(list(), "nuts", "warmup"),
     "warmup is not used by NUTS through the learnt map", fixed = TRUE)
   expect_warning(unused(list(settleTol = 0.1), "nuts", character(0)),
@@ -1341,6 +1343,13 @@ test_that("tempered SMC samples the joint posterior through the same assembly", 
   expect_lt(.map_z(smc, nuts), 4)
   expect_lt(max(abs(d$effect_mean - nuts$sample$effect_mean) /
     nuts$sample$effect_sd), 0.5)
+  # A setting it does not read is said to be unused, before anything runs: the
+  # call stops at the warning here.
+  said <- tryCatch(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    intoverpop = "none", cores = 1, control = list(sampler = "smc",
+      warmup = 100))), warning = conditionMessage)
+  expect_identical(said, paste("warmup is not used by tempered SMC, the sampler",
+    "for this fit."))
 })
 
 test_that("a sampled fit keeps the exact Hessian it was built from", {
