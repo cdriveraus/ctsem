@@ -919,8 +919,8 @@ function _run_chains_on(runner, nchains::Int, parallel::Bool)
         return nothing
     end
     # No objective here -- see the two-argument method. The store is sized by
-    # `ctsem_sample`, the caller that passes `parallel = true`, before any
-    # chain starts.
+    # the callers that pass `parallel = true` (`ctsem_sample`,
+    # `ctsem_sample_map`), before any chain starts.
     _laplace_parallel(1:nchains) do c
         runner(c)
         return true
@@ -1263,16 +1263,23 @@ joint sampler takes 1114s at two hundred subjects -- and the two agree on every
 posterior mean and standard deviation to three decimals, which is what says the
 difference is dimension rather than correctness.
 
-# Chains run one after another here
+# How the chains run
 
-The joint sampler gives each chain its own adjoint workspace, because every
-chain filters every subject and they would otherwise share buffers. `ctsem_
-evaluate` has no such per-chain slot: its workspaces are per *chunk*, and chunks
-partition subjects, which is safe for one caller and a race for several. So
-chains are sequential and each gradient uses the subject-loop parallelism
-instead. That is the smaller of the two axes -- about twofold against linear --
-and it is a real cost, but the dimension collapse is worth far more than the
-axis is.
+`ctsem_evaluate`'s workspaces are per chunk, and chunks partition subjects,
+which is safe for one caller and a race for several, so the chains never share
+one objective. They run at once where the objective can be split between them
+(`_points_mode`, `_marginal_chains_points`): a copy for each worker of the
+objective as a sum over units, or deep copies of a filter objective with fewer
+subjects than the pool. They run one after another otherwise, and wherever a
+resume, another process's coordination or `settle_tol` asks for
+`_sample_to_target`'s own loop.
+
+# Who calls this
+
+R reaches it on the state-explicit target only (`nparameters` set, the vector
+`[theta; innovations]`), where the learnt map does not run and no coreset
+applies. On a parameter-only objective it is the fixed-metric reference the
+tests compare `ctsem_sample_map` with.
 
 # The Laplace objective is stateful, and that matters more here
 

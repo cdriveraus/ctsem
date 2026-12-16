@@ -4150,6 +4150,16 @@ theta's map is learnt from with those of the kept draws). Tempered SMC on the
 joint target hands over its last stage's map and particles
 (sample_smc_joint.jl). `nwarmup` is then the re-tuning warm-up before the
 kept draws.
+
+`fixed` keeps the map built from the fit and learns nothing: no learning
+windows, no check window, and no refit during the kept draws, whatever
+`windows`, `unit_scale`, `unit_functions` and `keep_learning` say. That is
+NUTS with a fixed metric: theta whitened by the Hessian handed in, each
+unit's effects centred and scaled by its summary at the estimate (or placed,
+with `placed`). `nwarmup` is then the chains' whole warm-up, and
+`adapt_metric` re-estimates theta's metric over it where it is 150 iterations
+or more (`_adapt_windows`); with the map learnt, no warm-up is that long and
+`adapt_metric` does nothing.
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -4167,7 +4177,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     resume::Union{Nothing,CTSEMMapStart}=nothing, handover::Union{Nothing,NamedTuple}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
-    keep_learning::Bool=true, cell_coupling::Bool=true)
+    keep_learning::Bool=true, cell_coupling::Bool=true, fixed::Bool=false)
     _laplace_refuse_ti(laplace, "NUTS through the learnt map")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -4232,7 +4242,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     parnames = length(parameter_names) == npar ? String.(parameter_names) :
         [string("theta", j) for j in 1:npar]
     (verbose && resume === nothing && handover === nothing) &&
-        println(_console(), "Sampling through a learnt map: ",
+        println(_console(), fixed ? "Sampling through the map built from the fit: " :
+            "Sampling through a learnt map: ",
         nchains, " chain(s), ",
         D, " dimensions (", npar, " population + ", D - npar, " effects), ",
         width, " worker(s) shared")
@@ -4245,7 +4256,11 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # Theta's triangular map is learnt from the windows' pooled draws, over a
     # third window.
     learn = theta_map
-    windows = windows === nothing ? (learn ? [40, 80, 160] : [40, 80]) : windows
+    (fixed && (first_only || resume !== nothing || handover !== nothing)) &&
+        throw(ArgumentError("fixed keeps the map built from the fit: it has no " *
+            "first window to return or go on from, and takes no handover"))
+    windows = fixed ? Int[] :
+        windows === nothing ? (learn ? [40, 80, 160] : [40, 80]) : windows
     # What learning reads once the windows end and during the kept draws: how
     # the chains run, what is learnt, the store of exact solves the units'
     # functions are fitted to, and where progress is reported.
@@ -4403,7 +4418,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         isempty(windows) ? nwarmup : Int(nsettle), ndraws, Float64(init_scale), eps,
         starts, Float64(min_ess), Float64(mean_ess), max(Int(max_draws), ndraws),
         Float64(rhat_target), t0, coordinate, rng, pooled, cfg;
-        keep_learning=keep_learning)
+        keep_learning=keep_learning && !fixed)
     extra += final.extra
     mf = final.final
     results = final.results
@@ -4435,6 +4450,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               # Iterations a chain before its kept draws: the learning
               # schedule and the final phase's warm-up.
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
+              # Whether the map built from the fit was kept, nothing learnt.
+              fixed=fixed,
               windows=windowlog, coordinates=D - npar, integrated=hybrid,
               kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
               placed=mf.placed, scale=scaleinfo, functions=fninfo, relearned=final.log,
