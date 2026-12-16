@@ -180,20 +180,12 @@ fixedfit <- ctFit(datalong, fixedmodel, backend = 'julia', cores = 1, verbose = 
 # posterior that makes them plausible values: deterministic, so two routes
 # that should build the same persons can be compared exactly.
 .vd_modes_only <- function(expr) {
+  drawn <- ctsem:::.ctVarDecompCoordinateDraws
   testthat::local_mocked_bindings(
     .ctVarDecompCarrierNoise = function(fit, donors, carrier)
       matrix(0, length(donors), length(carrier)),
-    .ctVarDecompCoordinateDraws = function(fit, objective, at, nlevels,
-      effects = NULL) {
-      module <- ctsem:::.ctJuliaModule(ctsem:::.ctBackendSpec(fit)$project)
-      raw <- ctsem:::.ctJuliaNumericVector(as.numeric(fit$estimate$raw))
-      lapply(seq_len(nlevels), function(l) {
-        modes <- as.matrix(ctsem:::.ctBackendJuliaValue(
-          module$ctsem_laplace_subject_values(objective, raw,
-            from_level = as.integer(l), ti_effects = FALSE)))
-        aperm(array(modes, c(dim(modes), nrow(at))), c(3L, 1L, 2L))
-      })
-    }, .package = 'ctsem')
+    .ctVarDecompCoordinateDraws = function(..., modes) drawn(..., modes = TRUE),
+    .package = 'ctsem')
   expr
 }
 

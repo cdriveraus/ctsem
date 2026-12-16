@@ -65,7 +65,8 @@ effects at the fit's estimate when \code{x} carries them
 (\code{attr(x, 'estimate')}, for an optimised fit), and otherwise the
 middle of \code{quantiles}. At the estimate the line has no simulation
 noise, and for an optimised fit it is close to the median of the draws. \code{'median'} draws the middle of
-\code{quantiles}. The band shows the quantiles of the draws.}
+\code{quantiles}. The band shows the quantiles of the draws, and is left out
+for a curve that depends on parameters the data do not identify.}
 }
 \value{
 A ggplot2 object. This can be modified by the various ggplot2 functions, or displayed using print(x).

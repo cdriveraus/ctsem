@@ -737,9 +737,11 @@
     # `discretepars` because its evaluation point is in the plot subtitle. A
     # file outlives the session that wrote it, so it needs this more than the
     # console does.
-    note <- .ctContextNote(.ctFitConditionalCells(fit), .ctContextPopLabel,
-      .ctContextRemedy(fit))
-    L <- if (is.null(note)) character(0) else c(strwrap(note, width = 78), "")
+    note <- c(.ctContextNote(.ctFitConditionalCells(fit), .ctContextPopLabel,
+      .ctContextRemedy(fit)), .ctNoWidthNote(!is.null(.ctReportPoints(fit)$raw$displaced),
+      "Quantiles other than the median are NA"))
+    L <- if (is.null(note)) character(0) else
+      c(strwrap(paste(note, collapse = " "), width = 78), "")
     for (p in probs) {
       mats <- suppressMessages(ctSummaryMatrices(fit, calcfuncargs = list(probs = p),
         timeinterval = ctx$timeinterval))

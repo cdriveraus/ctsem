@@ -6054,7 +6054,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # here rather than passed on raw so that the message below can name the point
   # in the same words whichever form the caller used.
   resolved <- .ctResolveState(fit, state)
-  out <- .ctBackendSummaryMatrices(fit, calcfunc = calcfunc, calcfuncargs = calcfuncargs,
+  out <- .ctSummaryMatricesReport(fit, calcfunc = calcfunc, calcfuncargs = calcfuncargs,
     timeinterval = timeinterval, state = resolved$state, ...)
   .ctContextMessage(fit, resolved$label)
   .ctContextAttach(out, fit)
