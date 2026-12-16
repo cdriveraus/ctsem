@@ -816,6 +816,37 @@ test_that("the map follows a product of parameters inside a cell", {
   }
 })
 
+test_that("cellCoupling = FALSE reaches the engine, and the default says nothing", {
+  skip_without_julia()
+  # What the engine is asked for, read at its entry points; what the switch
+  # does there is test_sample_map.jl's.
+  fit <- .map_drift_fixture()
+  invisible(ctsem:::.ctJuliaObjective(fit, layer = TRUE))
+  invisible(ctsem:::.ctJuliaObjective(fit))
+  target <- ctsem:::.ctBackendSampleTarget(fit$estimate$raw, length(fit$estimate$raw),
+    hessian = fit$uncertainty$hessian)
+  asked <- NULL
+  entry <- function(...) {
+    asked <<- list(...)
+    base::stop("asked")
+  }
+  testthat::local_mocked_bindings(.package = "ctsem", .ctJuliaModule =
+    function(project = NULL) list(ctsem_sample_map = entry, ctsem_sample_smc = entry))
+  ask <- function(...) {
+    asked <<- NULL
+    expect_error(ctsem:::.ctBackendSampleEngine(fit, target, chains = 1L,
+      warmup = 10L, draws = 10L, cores = 1L, saveEffects = FALSE, seed = 1L,
+      control = list(...), verbose = 0), "asked", fixed = TRUE)
+    asked$cell_coupling
+  }
+  expect_false(ask(cellCoupling = FALSE))
+  expect_false(ask(cellCoupling = FALSE, map = FALSE))
+  expect_false(ask(cellCoupling = FALSE, sampler = "smc"))
+  # The engine's default is on (`ctsem_sample_map`).
+  expect_null(ask())
+  expect_null(ask(cellCoupling = TRUE))
+})
+
 # A nested unit's conditional precision in the learnt map is built and factored
 # on the unit's blocks (`_jmap_unit_blocked`), its root the block elimination's
 # `K'`; dense, it was the unit's width squared in storage and cubed a leapfrog
