@@ -74,13 +74,23 @@ expmGetSubsets <- function(m){
   if(!(ctm$subjectIDname %in% colnames(datalong))) stop(paste('id column', (ctm$subjectIDname), "not found in data"))
   
   
+  # The predictors with an effect somewhere, or that a cell reads: only their
+  # centring matters. A smooth's columns are built here from its covariate, and
+  # are not the user's to centre.
+  acting <- ctm$TIpredNames[.ctTipredActs(ctm$pars, ctm$TIpredNames)]
+  if(ctm$n.TIpred > 0 && !length(acting)) message(
+    .ctTipredNoEffectsText(ctm$TIpredNames, ctm$TIsmooths))
+
   if(ctm$priors){
-    timeans <- if (ctm$n.TIpred > 1)
-      abs(colMeans(datalong[,c(ctm$TIpredNames),drop=FALSE],na.rm=TRUE)) else numeric(0)
-    if(any(timeans > .3)){
-      message('TI predictors ', paste(ctm$TIpredNames[timeans > .3], collapse = ', '),
-        ' are not centred. Centring them at zero makes their effects easier to ',
-        'interpret and suits the default priors.')
+    linear <- setdiff(acting, .ctTIsmoothColumns(ctm))
+    timeans <- abs(colMeans(datalong[, linear, drop = FALSE], na.rm = TRUE))
+    uncentred <- linear[which(timeans > .3)]
+    if(length(uncentred)){
+      many <- length(uncentred) > 1L
+      message('TI predictor', if(many) 's', ' ', paste(uncentred, collapse = ', '),
+        if(many) ' are' else ' is', ' not centred. Centring at zero makes ',
+        if(many) 'their' else 'its', ' effects easier to interpret and suits ',
+        'the default priors.')
     }
     
     # #scale check

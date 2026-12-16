@@ -2138,6 +2138,8 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
     .ctDuration(proc.time()[["elapsed"]] - started)), "update")
   if (!is.null(progress)) on.exit(progress("", "break"), add = TRUE)
   bars <- .ctNormalResidualBars(coverage)
+  # Whole batches are drawn until `maxdraws` is reached, so this many at most.
+  most <- batch * max(1L, ceiling(maxdraws / batch))
   Z <- R <- matrix(0, 0L, ncol(A))
   drawn <- unusable <- 0L
   repeat {
@@ -2146,7 +2148,7 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
     Rb <- as.matrix(out$gradient) %*% A + Zb
     usable <- is.finite(out$value) & out$value > -1e99 & rowSums(!is.finite(Rb)) == 0
     drawn <- drawn + batch
-    say(sprintf("%d of up to %d draws", drawn, maxdraws))
+    say(sprintf("%d of up to %d draws", drawn, as.integer(most)))
     unusable <- unusable + sum(!usable)
     Z <- rbind(Z, Zb[usable, , drop = FALSE])
     R <- rbind(R, Rb[usable, , drop = FALSE])
