@@ -1867,9 +1867,11 @@ test_that("ctFitUncertainty(fit, 'sample') refuses what it cannot sample", {
     data.frame(id = i, time = 0:4, Y1 = cumsum(stats::rnorm(5)) * 0.5)))
   model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
     manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1))))
+  # With priors: without them this posterior is improper, and its sample of
+  # 20 draws ran most trees to the depth limit (37 s against 2 s on dev2).
   augmented <- suppressWarnings(suppressMessages(ctFit(data, model,
     backend = "julia", cores = 1, optimcontrol = list(estonly = TRUE),
-    intoverpop = "augmented")))
+    intoverpop = "augmented", priors = TRUE)))
   expect_error(ctFitUncertainty(augmented, method = "sample", intoverpop = "none"), "made with intoverpop = 'augmented'",
     fixed = TRUE)
 
