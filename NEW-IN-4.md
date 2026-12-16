@@ -152,6 +152,8 @@ the choice and one for the response time given the choice.
 - `sampleControl = list(sampler = 'smc')` samples by sequential Monte Carlo,
   and `sampleControl = list(map = FALSE)` by NUTS without the learnt
   transformation.
+- Where no random effects are sampled, most steps use a weighted subset of
+  the subjects, which is faster with many subjects. The draws are exact.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.
