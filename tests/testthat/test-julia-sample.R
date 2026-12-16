@@ -272,6 +272,15 @@ test_that("the effects come back summarised, or in full when asked for", {
 # effects, which the default sampler reports from their exact conditional
 # where the filter integrates them, and for the parameters where the fit's
 # objective is no exact marginal. Shaped as a sampled fit for `.map_z()`.
+#
+# On the layer its length is the fixture's (dev2, 2026-12-16, five seeds of it against the
+# default sampler). Where the filter integrates the one effect, four chains
+# of 600 had a smallest effective size of 111 to 154, z up to 2.3 and the
+# effects within 0.16 sd. With a random drift four of 600 had 91 to 132, and
+# at one seed z was 5.0 and an effect 0.42 sd off; four of 1,500 had 150 to
+# 202, z up to 2.0 and the effects within 0.25 sd, against three runs of the
+# default. Adapting its metric over a warm-up of 400 made it worse (R-hat
+# 1.07 to 1.14).
 .fixed_nuts_reference <- function(fit, chains = 4L, draws = 600L, seed = 1L,
   layer = FALSE) {
   npar <- length(fit$estimate$raw)
@@ -290,14 +299,15 @@ test_that("the effects come back summarised, or in full when asked for", {
       effect_sd = as.numeric(result$effect_sd)))
 }
 
-# `against`, where given, makes the reference for the parameters' means.
-.map_checked <- function(fit, against = NULL, draws = 300L) {
+# `against`, where given, makes the reference for the parameters' means;
+# `reference` is the draws a chain of NUTS on the layer.
+.map_checked <- function(fit, against = NULL, draws = 300L, reference = 600L) {
   ask <- function(intoverpop = NULL, chains = 2, size = draws, ...)
     suppressWarnings(suppressMessages(
       ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
         control = list(chains = chains, draws = size, processes = FALSE, ...))))
   map <- ask(intoverpop = "none", saveEffects = TRUE)
-  layer <- .fixed_nuts_reference(fit, layer = TRUE)
+  layer <- .fixed_nuts_reference(fit, draws = reference, layer = TRUE)
   ref <- if (is.null(against)) layer else against()
   # And with a random triangular map on theta (`_JMapTri`), whose log
   # Jacobian and pullback the learnt one uses.
@@ -432,9 +442,11 @@ test_that("NUTS through the learnt map maps the effects the filter cannot integr
   # A random drift beside the manifest mean: the drift is not affine in the
   # filter, so it stays a coordinate, partially non-centred through the
   # subjects' summaries, while the filter integrates the manifest mean beside
-  # it. The parameters' means are read against NUTS's on the layer.
+  # it. The parameters' means are read against NUTS's on the layer, which
+  # mixes slowly here with nothing learnt and takes four chains of 1,500
+  # (`.fixed_nuts_reference(layer = TRUE)`).
   fit <- .map_drift_fixture()
-  r <- .map_checked(fit)
+  r <- .map_checked(fit, reference = 1500L)
   expect_gte(r$check$coordinates, length(fit$model_spec$subject_starts))
   expect_lt(r$check$gradient, 1e-5)
   expect_lt(r$check$jacobian, 1e-6)
@@ -1417,7 +1429,11 @@ test_that("tempered SMC of the parameters alone hands over to NUTS's chains, and
   expect_output(print(d), "2 chains x [0-9]+ draws of NUTS through the map")
   # No random effect, so no coordinate beside the parameters.
   expect_equal(d$smc_joint$coordinates, 0)
-  nuts <- .fixed_nuts_reference(fit, chains = 2L, draws = 400L)$estimate$rawposterior
+  # Against NUTS through the map from the fit's estimate. Fixed-metric NUTS at
+  # two chains of 400 was no reference here: over six seeds its smallest
+  # effective size was 4 to 72, and its means stood 0.14 to 0.28 sd from four
+  # chains of 4,000, where SMC's stood 0.12 to 0.27 (dev2, 2026-12-16).
+  nuts <- ask(fit, chains = 2, draws = 300)$estimate$rawposterior
   expect_lt(max(abs(colMeans(smc$estimate$rawposterior) - colMeans(nuts)) /
     apply(nuts, 2, stats::sd)), 0.5)
   # A fit whose one effect the filter integrates: the joint posterior, its
@@ -1863,9 +1879,11 @@ test_that("ctFitUncertainty(fit, 'sample') refuses what it cannot sample", {
     data.frame(id = i, time = 0:4, Y1 = cumsum(stats::rnorm(5)) * 0.5)))
   model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
     manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1))))
+  # With priors: without them this posterior is improper, and its sample of
+  # 20 draws ran most trees to the depth limit (37 s against 2 s on dev2).
   augmented <- suppressWarnings(suppressMessages(ctFit(data, model,
     backend = "julia", cores = 1, optimcontrol = list(estonly = TRUE),
-    intoverpop = "augmented")))
+    intoverpop = "augmented", priors = TRUE)))
   expect_error(ctFitUncertainty(augmented, method = "sample", intoverpop = "none"), "made with intoverpop = 'augmented'",
     fixed = TRUE)
 
