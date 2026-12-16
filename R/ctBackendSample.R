@@ -406,8 +406,8 @@
     fit <- .ctBackendSampleCheck(fit, cores = checkcores, verbose = verbose,
       seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
   learns <- .ctSampleLearns(control$sampler, state_explicit, control$map)
-  .ctSampleSettingsUnused(.ctSampleKernel(control$sampler, state_explicit,
-    marginal, control$map), given)
+  .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
+    state_explicit, marginal, control$map), given)
   # Where NUTS learns its map, its warm-up is the map's learning schedule
   # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
   # never sets it (`.ctBackendSampleEngine()`). The windows carry each chain

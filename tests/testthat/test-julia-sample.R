@@ -621,7 +621,20 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   expect_identical(map$sample$sampler, "nuts")
   expect_identical(map$sample$target, "marginal")
   expect_equal(ncol(map$estimate$rawposterior), length(fit$estimate$raw))
-  expect_lt(.map_z(map, .fixed_nuts_reference(fit, chains = 2L, draws = 300L)), 4)
+  reference <- .fixed_nuts_reference(fit, chains = 2L, draws = 300L)
+  expect_lt(.map_z(map, reference), 4)
+  # `map = FALSE` on the same target: nothing learnt, no maximum check, and
+  # the warm-up the caller's.
+  fixed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
+    method = "sample", cores = 1, control = list(chains = 2, draws = 300L,
+      warmup = 150L, map = FALSE, processes = FALSE))))
+  expect_identical(fixed$sample$sampler, "nuts")
+  expect_identical(fixed$sample$target, "marginal")
+  expect_true(fixed$sample$map$fixed)
+  expect_false(map$sample$map$fixed)
+  expect_identical(fixed$sample$warmup, 150L)
+  expect_null(fixed$sample$maximumcheck)
+  expect_lt(.map_z(fixed, reference), 4)
 })
 
 test_that("the map couples each member to what its subject reads, its own TI values alone", {
