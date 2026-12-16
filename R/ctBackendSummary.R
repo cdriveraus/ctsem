@@ -2448,11 +2448,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   if (!length(lengths) || anyNA(lengths) || any(lengths < 1L)) return(NULL)
   if (!identical(nrow(samples), sum(lengths))) return(NULL)
   out <- if (length(unique(lengths)) > 1L) lengths else length(lengths)
-  # Tempered SMC's chains start from particles already drawn from the
-  # posterior, so their agreement says nothing about mixing, and over their
-  # few draws R-hat reads autocorrelation: no R-hat for them, here as in
-  # `fit$sample` (sample_smc.jl). Their effective size stands.
-  if (identical(diagnostics$sampler, "smc")) attr(out, "rhat") <- FALSE
+  # Tempered SMC's chains on a marginal target start from particles already
+  # drawn from the posterior, so their agreement says nothing about mixing,
+  # and over their few draws R-hat reads autocorrelation: no R-hat for them,
+  # here as in `fit$sample` (`.ctSampleNoRhat()`). Their effective size
+  # stands.
+  if (.ctSampleNoRhat(diagnostics)) attr(out, "rhat") <- FALSE
   out
 }
 
@@ -2505,7 +2506,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     note <- paste0(note, if (worst > rhatmax) " The chains have not converged: "
       else " The chains converged: ", "worst R-hat ", signif(worst, 4), " (",
       worstname, ")", if (nzchar(essnote)) paste0(", ", essnote) else "", ".")
-  } else if (identical(fit$sample$sampler, "smc")) {
+  } else if (.ctSampleNoRhat(fit$sample)) {
     note <- paste0(note, " Tempered SMC, which reports no R-hat",
       if (nzchar(essnote)) paste0("; ", essnote) else "", ".")
   } else if (nzchar(essnote)) {
