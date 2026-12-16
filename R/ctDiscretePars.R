@@ -358,23 +358,35 @@ ctDiscretePars<-function(fit, subjects='popmean',
     `Time interval`=times, row=latentNames, col=latentNames)
 
   # The same effects at the fit's estimate, where it has one, from the
-  # matrices ctSummaryMatrices(fit, state = )$estimate reports. The
-  # population's only: a subject's matrices come from its own filter pass over
-  # the draws.
-  estimate <- NULL
-  if('popmean' %in% subjects){
-    atEstimate <- .ctFitEstimateArrays(fit, state = stateArgs$state)
-    if(!is.null(atEstimate)){
-      estpars <- list()
-      for(matname in c('DRIFT','DIFFUSIONcov','asymDIFFUSIONcov')){
-        from <- if(matname %in% 'DRIFT' && jacobian) 'JAx' else matname
-        estpars[[matname]] <- atEstimate[[paste0('pop_',from)]][1,,,drop=FALSE]
-      }
-      estimate <- ctDiscreteParsDrift(estpars, times, impulseType, standardise, cov=cov,
-        discreteInput = ctm$continuoustime==FALSE, quiet=TRUE)
-      estimate <- array(estimate, dim = dim(estimate)[-1],
-        dimnames = dimnames(out)[-1])
+  # matrices ctSummaryMatrices(fit, state = )$estimate reports, and at the
+  # estimate displaced along each parameter, for which of them have an
+  # interval (R/ctReportedIntervals.R). A subject's matrices at the estimate
+  # are not reported: they come from its own filter pass over the draws.
+  curves <- function(e, level, of = NULL){
+    pars <- list()
+    for(matname in c('DRIFT','DIFFUSIONcov','asymDIFFUSIONcov')){
+      from <- if(matname %in% 'DRIFT' && jacobian) 'JAx' else matname
+      a <- e[[paste0(level, from)]]
+      if(is.null(a)) a <- e[[paste0('pop_', from)]]
+      pars[[matname]] <- if(length(dim(a)) == 4L && !is.null(of)) a[,of,,,drop=FALSE] else a
     }
+    ctDiscreteParsDrift(pars, times, impulseType, standardise, cov=cov,
+      discreteInput = ctm$continuoustime==FALSE, quiet=TRUE)
+  }
+  points <- .ctReportPoints(fit)
+  estimate <- displaced <- NULL
+  if('popmean' %in% subjects){
+    at <- lapply(points$raw[names(points$raw) %in% c('estimate','displaced')],
+      function(raw) curves(.ctFitArraysAt(fit, raw, state = stateArgs$state), 'pop_'))
+    displaced <- at$displaced
+    if(!is.null(at$estimate)) estimate <- array(at$estimate, dim = dim(out)[-1],
+      dimnames = dimnames(out)[-1])
+  } else if(!is.null(points$raw$displaced)){
+    moved <- .ctBackendWithMaxChunks(cores, .ctBackendExtract(fit,
+      subjectMatrices = TRUE, subjects = extractSubjects, at = points$raw$displaced))
+    # A vector the filter failed at is left out, and then no gradient is whole.
+    if(nrow(moved$rawpars) == nrow(points$raw$displaced))
+      displaced <- curves(moved, 'subj_', parsubjects)
   }
 
   attributes(out)$impulseType <- impulseType
@@ -383,6 +395,8 @@ ctDiscretePars<-function(fit, subjects='popmean',
   attributes(out)$method <- 'linearise'
   attributes(out)$jacobian <- jacobian
   attributes(out)$estimate <- estimate
+  attributes(out)$report <- list(displaced = displaced,
+    directions = points$directions)
   class(out) <- c('ctDiscretePars', 'array')
   attributes(out)$stateLabel <- stateLabel
   out <- .ctContextAttach(out, fit)
@@ -431,6 +445,9 @@ ctStanDiscretePars <- ctDiscretePars
 #'       computed. For a unit impulse over long enough intervals, this is the
 #'       cumulative effect.}
 #'   }
+#'   The sd and quantiles other than the median are \code{NA} for a quantity
+#'   that depends on parameters the data do not identify.
+#'
 #'   The intervals are the \code{times} given to \code{ctDiscretePars}, so
 #'   their spacing limits the precision of \code{peaktime} and
 #'   \code{halftime}, and their range limits what \code{halftime} and
@@ -444,21 +461,25 @@ summary.ctDiscretePars <- function(object, probs = c(.025, .5, .975), ...) {
   dims <- dim(object)
   names <- dimnames(object)
   estimate <- attr(object, "estimate")
+  report <- attr(object, "report")
   rows <- list()
   for (i in seq_len(dims[2L])) for (r in seq_len(dims[4L])) for (c in seq_len(dims[5L])) {
     V <- matrix(unclass(object)[, i, , r, c], nrow = dims[1L])
     quantities <- .ctCurveQuantities(V, times)
+    displaced <- if (!is.null(report$displaced)) .ctCurveQuantities(
+      matrix(report$displaced[, i, , r, c], ncol = dims[3L]), times)
     atEstimate <- if (!is.null(estimate)) .ctCurveQuantities(
       matrix(estimate[i, , r, c], nrow = 1L), times)
     for (q in names(quantities)) {
       v <- quantities[[q]]
       ok <- is.finite(v)
-      summarised <- if (any(ok)) c(mean(v[ok]), if (sum(ok) > 1L) stats::sd(v[ok]) else
-        NA_real_, stats::quantile(v[ok], probs, names = FALSE)) else
-        rep(NA_real_, 2L + length(probs))
+      v[!ok] <- NA_real_
+      summarised <- .ctReportSummary(list(draws = cbind(v),
+        displaced = if (!is.null(displaced)) cbind(displaced[[q]])), report, probs)
+      if (!any(ok)) summarised$mean <- NA_real_
       one <- data.frame(Subject = names[[2L]][i],
         row = names[[4L]][r], col = names[[5L]][c], quantity = q,
-        t(summarised), stringsAsFactors = FALSE)
+        summarised, stringsAsFactors = FALSE, row.names = NULL)
       if (!is.null(atEstimate)) one$estimate <- atEstimate[[q]]
       one$beyond <- if (q == "halftime") mean(!ok) else NA_real_
       rows[[length(rows) + 1L]] <- one
@@ -710,7 +731,8 @@ ctDiscreteParsDrift<-function(ctpars,times, impulseType,  standardise,cov=FALSE,
 #'(\code{attr(x, 'estimate')}, for an optimised fit), and otherwise the
 #'middle of \code{quantiles}. At the estimate the line has no simulation
 #'noise, and for an optimised fit it is close to the median of the draws. \code{'median'} draws the middle of
-#'\code{quantiles}. The band shows the quantiles of the draws.
+#'\code{quantiles}. The band shows the quantiles of the draws, and is left out
+#'for a curve that depends on parameters the data do not identify.
 #'@param latentNames Vector of character strings denoting names for the latent variables.
 #''auto' just uses eta1 eta2 etc.
 #'@param polygonalpha Numeric between 0 and 1 to multiply the alpha of
@@ -825,6 +847,9 @@ ctDiscreteParsPlot<- function(x,indices='all',
   times <- as.numeric(dimnames(x)$`Time interval`)
   subjects <- if(splitSubjects) as.character(dimnames(x)$Subject) else '1'
   pairs <- unique(matrix(indices[, 1:2], ncol = 2))
+  # The band is left out where a curve depends on parameters the data do not
+  # identify.
+  report <- attr(x, 'report')
   ym <- rbindlist(lapply(seq_len(nrow(pairs)), function(k) {
     v <- x[, , , pairs[k, 1], pairs[k, 2], drop = FALSE]
     dim(v) <- dim(v)[1:3] # sample, subject, time
@@ -833,6 +858,13 @@ ctDiscreteParsPlot<- function(x,indices='all',
       z <- z[is.finite(z)]
       if(length(z)) stats::quantile(z, quantiles[1:3], names = FALSE) else rep(NA_real_, 3)
     })
+    nowidth <- matrix(rep_len(.ctBackendNoWidthValues(if(!is.null(report$displaced))
+      matrix(report$displaced[, , , pairs[k, 1], pairs[k, 2]],
+        nrow = dim(report$displaced)[1]), report$directions),
+      dim(x)[2] * dim(x)[3]), dim(x)[2])
+    if(!splitSubjects) nowidth <- matrix(apply(nowidth, 2, any), 1)
+    q[1, , ][nowidth] <- NA
+    q[3, , ][nowidth] <- NA
     value <- if(!is.null(estimate) && dim(estimate)[1] == length(subjects))
       c(estimate[, , pairs[k, 1], pairs[k, 2]]) else c(q[2, , ])
     data.table(Subject = rep(subjects, times = length(times)),
@@ -856,7 +888,7 @@ ctDiscreteParsPlot<- function(x,indices='all',
     ggplot2::labs(title = "',title,'")+
     geom_ribbon(aes(ymin = ymin, ymax = ymax),
       alpha= ',polygonalpha,',
-      linetype=3)+
+      linetype=3, na.rm = TRUE)+
     geom_line(aes(y = value))')
 
   #needs data input as well...
@@ -874,6 +906,9 @@ ctDiscreteParsPlot<- function(x,indices='all',
   subtitle <- c(impulseLabel, subtitle)
   if(length(subtitle) && !is.null(title)) g <- paste0(g,
     '+ ggplot2::labs(subtitle = "', paste(subtitle, collapse = '\\n'), '")')
+
+  nowidth <- .ctNoWidthNote(any(is.na(ym$ymin) & is.finite(ym$value)), 'No band')
+  if(length(nowidth)) g <- paste0(g, '+ ggplot2::labs(caption = "', nowidth, '")')
 
   if(!ggcode) g <- eval(parse(text=g)) else g <- list(dt=ym,ggcode=g)
 

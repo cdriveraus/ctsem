@@ -1,9 +1,9 @@
 ctPlotArrayGG <- function(input,
   ggeval = paste0("ggplot(dt[as.numeric(dt$Quantile) < mean(qu),],aes(x=x,y=value,colour=variable)) +
     ylab(names(dimnames(input$y)[3])) +xlab(names(dimnames(input$y)[1])) +
-    geom_ribbon(aes(ymin=value,ymax=max,fill=variable),alpha=.1,linetype=0) +
-    geom_line(lwd=.2,linetype='dotted')+
-    geom_line(data=dt[as.numeric(dt$Quantile) > mean(qu),],lwd=.2,linetype='dotted')+
+    geom_ribbon(aes(ymin=value,ymax=max,fill=variable),alpha=.1,linetype=0,na.rm=TRUE) +
+    geom_line(lwd=.2,linetype='dotted',na.rm=TRUE)+
+    geom_line(data=dt[as.numeric(dt$Quantile) > mean(qu),],lwd=.2,linetype='dotted',na.rm=TRUE)+
     geom_line(data=dt[as.numeric(dt$Quantile) == mean(qu),],lwd=1)+
     theme_minimal() + 
     theme(legend.title = element_blank())")){

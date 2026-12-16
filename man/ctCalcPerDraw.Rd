@@ -44,7 +44,9 @@ The 50\% column is the point value. A quantity built from
   build it here instead. For an optimised fit whose draws come from the
   normal approximation at its estimate, an element that is a monotone
   function of a single parameter has its median at the estimate, and the
-  50\% column holds that value.
+  50\% column holds that value. An element that depends on parameters the
+  data do not identify has no sd or interval: those columns are \code{NA},
+  as in \code{summary()} of the fit.
 }
 \examples{
 # The share of each process's stationary variance accounted for by the
