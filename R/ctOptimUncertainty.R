@@ -3820,17 +3820,13 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' none. \code{'saem'} draws every random effect by Metropolis-within-Gibbs
 #' and the parameters given them by NUTS. \code{'smc'} is tempered
 #' sequential Monte Carlo: it moves \code{particles} (200) draws from an
-#' approximation to the posterior in stages. For a fit with no sampled random
-#' effects (no random effects, an augmented fit, or random effects the Kalman
-#' filter integrates), it then runs as many further chains as the effective
-#' sample size target needs. It reports no R-hat, stops on the effective
-#' sample size alone, and does not use \code{chains}. When random effects are
-#' sampled, \code{chains} chains of NUTS through the learnt map start from the
-#' particles and stop by the same rules as NUTS. A setting that the sampler
-#' does not use gives a warning.
+#' approximation to the posterior in stages, then starts \code{chains} chains
+#' of NUTS through the learnt map from them, which stop by the same rules as
+#' NUTS. A setting that the sampler does not use gives a warning.
 #'
-#' With no sampled random effects and at least two subjects, \code{'nuts'}
-#' and \code{'smc'} evaluate a weighted subset of the subjects for most steps
+#' With no sampled random effects (no random effects, an augmented fit, or
+#' random effects that the Kalman filter integrates) and at least two
+#' subjects, \code{'nuts'} and \code{'smc'} evaluate a weighted subset of the subjects for most steps
 #' and correct with the full density, so the draws are exact. This is faster
 #' with many subjects. \code{coreset = FALSE} evaluates every subject
 #' throughout.
