@@ -1,5 +1,6 @@
 # NUTS through the map on a coreset of the units (sample_map_coreset.jl),
-# where the parameters are all that is sampled.
+# where the parameters are all that is sampled, and tempered SMC there, which
+# hands its particles and their coreset over to it (sample_smc_joint.jl).
 #
 # Two posteriors are known without a sampler. With only means free, the log
 # likelihood of a linear model is quadratic in them and the prior is normal, so
@@ -127,13 +128,11 @@ end
     end
 end
 
-@testset "NUTS through the map on a coreset draws a skewed posterior, tails and all" begin
-    P = ContinuousTimeSEM
-    laplace = _CORESET_MAP_SKEWED
-    x, H = _coreset_map_mode(laplace, [-0.7, 0.3])
+# The skewed posterior's first parameter on a grid: its mean, sd and the point
+# below which a share `q` of it lies. A smooth density's sums over an even grid
+# that reaches past its tails are exact to far below the draws' error.
+function _coreset_map_grid(laplace, x, H)
     sd = sqrt.(diag(inv(Symmetric(-H))))
-    # The posterior on a grid: a smooth density's sums over an even grid that
-    # reaches past its tails are exact to far below the draws' error.
     a = range(x[1] - 9sd[1], x[1] + 6sd[1]; length=121)
     b = range(x[2] - 6sd[2], x[2] + 6sd[2]; length=61)
     v = [ctsem_evaluate(laplace, [p, q]).value for p in a, q in b]
@@ -142,24 +141,79 @@ end
     pa = vec(sum(w; dims=2))
     ma = sum(pa .* a)
     sa = sqrt(sum(pa .* (a .- ma) .^ 2))
-    @test sum(pa .* ((a .- ma) ./ sa) .^ 3) < -0.1
     # A point's lower probability: the grid's density summed below it, the cell
     # it falls in by halves.
     lower = cumsum(pa) .- pa ./ 2
     point(q) = (i = searchsortedlast(lower, q);
         a[i] + (q - lower[i]) / (lower[i + 1] - lower[i]) * step(a))
+    return (mean=ma, sd=sa, skew=sum(pa .* ((a .- ma) ./ sa) .^ 3), point=point)
+end
+
+# The draws' first parameter against it.
+function _coreset_map_against(run, grid)
+    y = run.draws[1, :]
+    @test abs(mean(y) - grid.mean) / (grid.sd / sqrt(run.ess[1])) < 4
+    @test 0.94 < std(y) / grid.sd < 1.06
+    # Monte Carlo errors at an effective 3000 draws: 0.002 and 0.004.
+    for (q, error) in ((0.01, 0.002), (0.05, 0.004), (0.95, 0.004), (0.99, 0.002))
+        @test abs(mean(y .<= grid.point(q)) - q) < 4error
+    end
+end
+
+@testset "NUTS through the map on a coreset draws a skewed posterior, tails and all" begin
+    P = ContinuousTimeSEM
+    laplace = _CORESET_MAP_SKEWED
+    x, H = _coreset_map_mode(laplace, [-0.7, 0.3])
+    grid = _coreset_map_grid(laplace, x, H)
+    @test grid.skew < -0.1
     for (name, settings) in pairs(_CORESET_MAP_RUNS)
         run = P.ctsem_sample_map(laplace, x; hessian=H, nchains=4, ndraws=2000,
             min_ess=3000.0, max_draws=6000, seed=9, settings...)
         @test run.coreset && all(run.coreset_size .> 0)
-        y = run.draws[1, :]
-        @test abs(mean(y) - ma) / (sa / sqrt(run.ess[1])) < 4
-        @test 0.94 < std(y) / sa < 1.06
-        # Monte Carlo errors at an effective 3000 draws: 0.002 and 0.004.
-        for (q, error) in ((0.01, 0.002), (0.05, 0.004), (0.95, 0.004), (0.99, 0.002))
-            @test abs(mean(y .<= point(q)) - q) < 4error
-        end
+        _coreset_map_against(run, grid)
     end
+end
+
+@testset "tempered SMC of the parameters alone hands its cloud and its coreset over" begin
+    P = ContinuousTimeSEM
+    laplace = _CORESET_MAP_SKEWED
+    x, H = _coreset_map_mode(laplace, [-0.7, 0.3])
+    sd = sqrt.(diag(inv(Symmetric(-H))))
+    grid = _coreset_map_grid(laplace, x, H)
+    # From a start a posterior sd off in each parameter and half as wide, so
+    # that the stages have something to do.
+    run = P.ctsem_sample_smc(laplace, x .+ sd; hessian=H, widen=0.5, nparticles=100,
+        nmoves=2, joint=true, nchains=4, ndraws=2000, min_ess=3000.0, max_draws=6000, seed=9)
+    @test run.sampler == "smc" && run.smc_target == "joint"
+    @test run.stage_beta[end] == 1.0
+    @test run.joint.coordinates == 0
+    # The stages moved on coresets, and so did the chains.
+    @test any(run.stage_coreset_size .> 0)
+    @test run.coreset && all(run.coreset_size .> 0) && run.nunits == 60
+    @test run.nchains == 4
+    @test maximum(run.rhat) < 1.01
+    @test run.joint.gradients ≈ run.joint.tempering + run.map.full_gradients
+    @test run.map.full_gradients < run.map.gradients
+    _coreset_map_against(run, grid)
+    # The states a coreset's moves leave owe a weight, and those the chains
+    # start from and the map learns from are resampled by it: where all of it
+    # is on one state, that is the state every chain starts from.
+    s = P.ctsem_sampler(laplace, 2)
+    t = P._smc_joint_target(laplace, x, H, 1.0, 2, true, true, 100, nothing, false)
+    X = P._smc_draw_start(t, Random.Xoshiro(4), 12)
+    owed = fill(-1e3, 12); owed[6] = 0.0
+    kept = (nchains=3, nsettle=0, unit_scale=false, unit_functions=false, keep_learning=false)
+    r = P._smc_finish(t, X, owed, P._smc_values(t, X, true, :serial), t.m0, 1e-12, 3, kept;
+        coreset=true, seed=1, ndraws=1, min_ess=0.0, mean_ess=0.0, max_draws=1,
+        rhat_target=Inf, maxdepth=1, target_accept=0.8, maxdelta=1000.0, verbose=false,
+        progress_overwrite=false, progress_callback=nothing, progress_sink=nothing)
+    @test all(maximum(abs.(r.draws .- X[:, 6]); dims=1) .< 1e-6)
+    # Without coresets nothing is owed, every evaluation is a full one, and the
+    # same posterior is drawn.
+    full = P.ctsem_sample_smc(laplace, x .+ sd; hessian=H, widen=0.5, nparticles=100,
+        nmoves=2, joint=true, nchains=2, ndraws=20, min_ess=0.0, seed=9, coreset=false)
+    @test !full.coreset && all(iszero, full.stage_coreset_size)
+    @test full.map.full_gradients == full.map.gradients
 end
 
 @testset "a run on a coreset goes on from its first window as one call would, and again" begin
