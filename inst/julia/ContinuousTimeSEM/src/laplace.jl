@@ -3785,9 +3785,19 @@ const _LAPLACE_INNER_MAXITER = Ref(200)
 
 """
 The longest step, in prior sds, of each retry of a unit's inner solve that did
-not end (`_laplace_solve_unit_mode!`).
+not end (`_laplace_solve_unit_mode!`). Of 386 solves that failed on persons with
+a random drift and an ordinal item, limits of 0.125, 0.25, 0.5, 1 and 2 found
+386, 359, 160, 51 and 28 modes, the same one wherever two did. Where every
+person of a large unit explodes at the origin (the nested panel of
+test-laplace-slot-bands.R) the short steps stopped and 0.5 or 1 found the mode.
 """
-const _LAPLACE_RETRY_REACH = (1.0, 0.25)
+const _LAPLACE_RETRY_REACH = (0.125, 0.5, 1.0)
+
+"""
+A retry's iterations. Those that found a mode took at most 37; at a point no
+step improves, a retry can stand still until it is stopped.
+"""
+const _LAPLACE_RETRY_MAXITER = 50
 
 """
     ctsem_set_warm_start!(warm)
@@ -4551,7 +4561,8 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
     if !best.converged
         for reach in _LAPLACE_RETRY_REACH
             r = _laplace_newton_unit_mode(laplace, U, values, Ls, aws,
-                fill!(origin, 0.0); reach=reach)
+                fill!(origin, 0.0); reach=reach,
+                maxiter=min(laplace.inner_maxiter, _LAPLACE_RETRY_MAXITER))
             (r.converged && isfinite(r.value)) || continue
             _CTSEM_OPCOUNT.inner_limited[] += 1
             best = r
@@ -5006,11 +5017,13 @@ than writing anything back.
 
 Split out of `_laplace_solve_unit_mode!` so that the same iteration can be run
 twice from different starts -- see the cold retry there. `reach` is the longest
-step it tries, in prior sds, for the retry there with limited steps.
+step it tries, in prior sds, and `maxiter` its iterations, for the retry there
+with limited steps.
 """
 function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}}, aws,
-    start::AbstractVector{Float64}; warm::Bool=false, reach::Float64=Inf)
+    start::AbstractVector{Float64}; warm::Bool=false, reach::Float64=Inf,
+    maxiter::Int=laplace.inner_maxiter)
     d = laplace.units.dims[U]
     blocks = laplace.units.blocks[U]
     # The current point and the trial, with their gradients, swapped when a step
@@ -5134,7 +5147,7 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         current = _laplace_unit_objective_gradient(laplace, U, values, Ls, u, aws,
             gcur; chains=psr1 ? pcur : nothing, chain_start=psr1 ? cstart : nothing)
     end
-    for iteration in 1:laplace.inner_maxiter
+    for iteration in 1:maxiter
         iterations = iteration
         small = d == 0 || maximum(abs, current.gradient) <
             _laplace_inner_tolerance(laplace, current.value)
