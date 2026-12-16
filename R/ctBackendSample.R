@@ -1573,7 +1573,7 @@
   # learning window says it fits poorly the sampler says so before the
   # kept draws start (`.ctMapFitNotice()`).
   parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
-  arguments$parameter_names <- parnames
+  arguments$parameter_names <- .ctJuliaVector(parnames)
   arguments$notice <- .ctMapFitNotice(parnames)
   if (isTRUE(settings$placed)) arguments$placed <- TRUE
   if (learns && !settings$unit_scale) arguments$unit_scale <- FALSE
@@ -2539,13 +2539,12 @@ print.ctSampleDiagnostics <- function(x, ...) {
   inits, cores, optimcontrol, chains, iter, control, priors, priorscope,
   intoverpop, gradient, verbose, intoverstates = TRUE) {
 
-  # `chains` is NULL where ctFit()'s caller did not set it. The chain count and
-  # warmup are resolved below whether set or not and folded into the control
-  # the sampler reads, so which settings the caller wrote is said here, for
-  # the warning on those the sampler does not read
-  # (`.ctSampleSettingsGiven()`, `.ctSampleSettingsUnused()`).
-  given <- c(if (!is.null(chains)) "chains",
-    setdiff(.ctSampleSettingsGiven(control), "chains"))
+  # The warmup is resolved below whether set or not and folded into the
+  # control the sampler reads, so which settings the caller wrote is said
+  # here, for the warning on those the sampler does not read
+  # (`.ctSampleSettingsUnused()`). `chains`, NULL where the caller did not set
+  # it, is read by every sampler.
+  given <- .ctSampleSettingsGiven(control)
   chains <- as.integer(.ctJuliaOr(chains, 4L))[1L]
 
   # First, because everything after it takes minutes and this takes none.

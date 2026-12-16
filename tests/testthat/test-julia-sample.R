@@ -2193,14 +2193,24 @@ test_that("an effective-size target turns the draw count into a budget", {
 
 test_that("a fixed stepsize is what every chain of NUTS with a fixed metric starts from", {
   skip_without_julia()
-  # NUTS with nothing learnt (`map = FALSE`), on a small model without random
-  # effects.
+  # NUTS with nothing learnt (`map = FALSE`), on a model without random
+  # effects and with one parameter, whose names and start cross to the engine
+  # as vectors of one.
   data <- laplace_fixture_data(4L, 6L, 31L)
   model <- laplace_fixture_model()
   model$pars$indvarying <- FALSE
-  run <- function(...) suppressWarnings(suppressMessages(ctFit(data, model,
+  free <- which(!is.na(model$pars$param) & model$pars$matrix != "DRIFT")
+  model$pars$value[free] <- c(T0MEANS = 0, MANIFESTMEANS = 0, CINT = 0,
+    DIFFUSION = .5, MANIFESTVAR = .5, T0VAR = 1)[model$pars$matrix[free]]
+  model$pars$param[free] <- NA
+  warned <- character()
+  run <- function(...) withCallingHandlers(suppressMessages(ctFit(data, model,
     backend = "julia", cores = 1, optimize = FALSE, priors = TRUE,
-    sampleControl = list(map = FALSE, minESS = 0, ...))))
+    sampleControl = list(map = FALSE, minESS = 0, ...))),
+    warning = function(w) {
+      warned <<- c(warned, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
 
   # With no warmup there is nothing to move the step size from where it began,
   # so this is the one setting where the initial value *is* the value -- and
@@ -2209,6 +2219,9 @@ test_that("a fixed stepsize is what every chain of NUTS with a fixed metric star
   fixed <- run(chains = 3, warmup = 0, draws = 20, stepsize = 0.05)
   expect_identical(fixed$sample$sampler, "nuts")
   expect_equal(fixed$sample$stepsize, rep(0.05, 3L))
+  expect_length(fixed$estimate$raw, 1L)
+  # Every setting written here is read, `chains` by every sampler.
+  expect_false(any(grepl("not used by", warned, fixed = TRUE)))
 
   # Left unset, the chains estimate their own and need not agree; what is
   # asserted is only that the setting is not silently ignored.
