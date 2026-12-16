@@ -7005,7 +7005,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   callback = NULL, objective = NULL, progress_label = NULL,
   progress_budget = FALSE, pin = NULL, resumed = FALSE, inverse = NULL,
   hessian = NULL, hessian_at = NULL, walked = FALSE, checkpoint = NULL,
-  probed = FALSE, pairs = FALSE, coldstart = NULL, resume = NULL) {
+  probed = FALSE, pairs = FALSE, coldstart = NULL, resume = NULL,
+  fallback = FALSE) {
   # Missing TI predictor values are never optimised: a fit whose sample made
   # them parameters comes here through `.ctJuliaTIMissingHeld()`.
   if (NROW(model_spec$ti_missing)) {
@@ -7582,7 +7583,23 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     }
     out
   }
-  result <- optimise_once(start)
+  # `fallback`: the start is ctsem's own, so where the engine refuses it the run
+  # starts from it with its state dependent terms and random effect sds changed
+  # (`.ctStartFallback()`), which the result carries as `start_fallback`. Any
+  # other error stops as it was.
+  changed <- NULL
+  result <- if (!isTRUE(fallback)) optimise_once(start) else
+    tryCatch(optimise_once(start), error = function(e) {
+      changed <<- .ctStartFallback(model_spec, start, gradient, cores, objective,
+        warmed = !identical(coldstart, start))
+      if (is.null(changed)) stop(e)
+      NULL
+    })
+  if (!is.null(changed)) {
+    if (identical(coldstart, start)) coldstart <- changed
+    start <- changed
+    result <- optimise_once(start)
+  }
   # The two early phases belong to the first stage, which is the one that
   # starts away from the optimum. An escape below resumes from a pulled-back
   # point beside it, so neither runs again there -- and SAEM's record is the
@@ -7779,6 +7796,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # built from it afterwards (certification, curvature, uncertainty, a stored
   # fit in a later session) is then the one this run optimised.
   result$laplace_known <- model_spec$laplace$known
+  result$start_fallback <- changed
   if (!is.null(failure)) {
     warning("The progress callback failed and was disabled after the first ",
       "error; the fit itself is unaffected. The error was: ", failure,
@@ -8152,9 +8170,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `inits` are never overridden -- a starting value the caller chose is the
   # one thing here that is not a guess.
   datastart <- .ctJuliaOr(optimcontrol$datastart, TRUE)
-  # `base` with the values read off the data where the optimiser can start
-  # from them; `say` for the fit's own start, not for the run-off escape's
-  # (below).
+  # `base` with the values read off the data; `say` for the fit's own start, not
+  # for the run-off escape's (below).
   withdata <- function(base, say = TRUE) {
     if (!isTRUE(datastart) || is.null(datalong)) return(base)
     derived <- try(.ctDataStart(datalong, model, model_spec, npar), silent = TRUE)
@@ -8162,23 +8179,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     use <- is.finite(derived)
     # Exactly, not jittered: where the data decided the value, two runs of
     # the same fit should start in the same place.
-    candidate <- base
-    candidate[use] <- derived[use]
-    # And only where the optimiser can start from it, which the default
-    # start may allow where a derived one does not (`.ctDataStartUsable()`).
-    # On the state-explicit target the objective is another, built below,
-    # and the start is taken as derived.
-    if (!isTRUE(intoverstates) ||
-        .ctDataStartUsable(model_spec, candidate, gradient, cores)) {
-      if (say && verbose > 0) message("Starting values derived from the data for ",
-        sum(use), " of ", npar, " parameters.")
-      return(candidate)
-    }
-    if (say) message("The starting values derived from the data could not be ",
-      "evaluated, so the fit starts from the default values.")
+    base[use] <- derived[use]
+    if (say && verbose > 0) message("Starting values derived from the data for ",
+      sum(use), " of ", npar, " parameters.")
     base
   }
   if (is.null(inits)) start <- withdata(start)
+  # A start of ctsem's own may be moved where the engine refuses it
+  # (`.ctStartFallback()`), one the caller supplied never is.
+  ownstart <- is.null(inits) || identical(inits, "random")
   # The state-explicit target, when asked for: the same optimiser over a longer
   # vector. The innovations start at zero, which is both their prior mode and
   # the trajectory the parameters alone imply -- there is nothing better to
@@ -8345,7 +8354,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
               list(innergaptol = .ctBackendConvergeTol(optimcontrol)))),
         maxiter = as.integer(warmiter),
         gradient = gradient, cores = cores, verbose = verbose,
-        callback = NULL, progress_label = "prior warm-up",
+        callback = NULL, progress_label = "prior warm-up", fallback = ownstart,
         # A stage with a budget: its counter keeps the cap as denominator, and
         # no sgd or SAEM phase runs in it.
         progress_budget = TRUE), silent = TRUE)
@@ -8355,6 +8364,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         warmskip <- "the warm-up failed"
       } else {
         warmran <- as.integer(.ctJuliaOr(warmed$iterations, 0L))[1L]
+        if (!is.null(warmed$start_fallback)) coldstart <- warmed$start_fallback
         values <- as.numeric(warmed$minimizer)
         if (length(values) == npar && all(is.finite(values))) {
           start <- values
@@ -8395,6 +8405,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   }
   if (!is.null(model_spec$substeps)) {
     substeps <- remesh(start[seq_len(npar)])
+    # A mesh that could not be chosen at a start of ctsem's own is one sign
+    # that the engine refuses it, and a mesh chosen there would serve nothing.
+    if (ownstart && is.null(jointobjective) &&
+        (!isTRUE(substeps$finite) || isTRUE(substeps$stopped > 0L))) {
+      changed <- .ctStartFallback(model_spec, start[seq_len(npar)], gradient,
+        cores, warmed = !identical(coldstart, start))
+      if (!is.null(changed)) {
+        start <- coldstart <- changed
+        substeps <- remesh(start)
+      }
+    }
     if (!is.null(jointobjective)) start <- c(start[seq_len(npar)], numeric(nstate))
     # Subjects whose finer substeps the filter could not evaluate here: the
     # moments blow up within an interval near the starting values, which a
@@ -8537,6 +8558,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         gradient = gradient, cores = cores, verbose = verbose,
         callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
         coldstart = coldstart, resume = if (first) resume else modes,
+        fallback = first && ownstart,
         inverse = if (first) handed, progress_label = "choosing substeps"))
       rough <<- if (is.null(rough)) stage else .ctJuliaAddRunCounts(stage, rough)
       lastmodes <<- .ctJuliaResultModes(stage)
@@ -8688,7 +8710,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       objective = jointobjective, checkpoint = checkpoint,
       hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
       walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
-      coldstart = coldstart, resume = resume, inverse = handed))
+      coldstart = coldstart, resume = resume, inverse = handed,
+      fallback = ownstart))
     optimum <- as.numeric(result$minimizer)[seq_len(npar)]
     forgetcheckpoint()
     moved <- FALSE
