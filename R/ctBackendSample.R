@@ -1038,7 +1038,7 @@
 .CT_SAMPLE_KERNEL_LABELS <- c(nuts = "NUTS through the learnt map",
   fitmap = "NUTS without a learnt map (map = FALSE)",
   fixed = "NUTS on the latent states", saem = "SAEM's kernel",
-  smc = "tempered SMC", smc_joint = "tempered SMC")
+  smc = "tempered SMC")
 
 # The settings of the table above that `control` holds: those its caller
 # wrote, where nothing has been added to it since.
