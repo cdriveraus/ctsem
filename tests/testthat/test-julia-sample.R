@@ -1854,7 +1854,8 @@ test_that("the summary's opening line says whether the chains agreed", {
   note <- function(values, divergent = 0L) {
     fit <- list(estimate = list(rawposterior = values),
       sample = list(chains = 2L, draws = 400L, divergent = divergent))
-    sections <- list(popmeans = ctsem:::.ctBackendSampleSummary(values, chains = 2L))
+    sections <- list(popmeans = ctsem:::.ctBackendSampleSummary(
+      list(draws = values), chains = 2L))
     ctsem:::.ctBackendSampleNote(fit, sections, 2L)
   }
 

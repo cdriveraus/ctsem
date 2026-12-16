@@ -580,13 +580,9 @@ NULL
 #' glance, which is unbounded as the process slows, absent for a
 #' non-stationary system, and a linearisation wherever DRIFT depends on the
 #' state. Neither version is a diagnostic, so there is none.
+#'
+#' Returns draws x thresholds, NULL for a model with none.
 #' @noRd
-.ctThresholdSummary <- function(object, flat, layout, chains = NULL) {
-  values <- .ctThresholdValues(object, flat, layout)
-  if (is.null(values)) NULL else .ctBackendSampleSummary(values, chains = chains)
-}
-
-# The thresholds themselves, draws x thresholds, NULL for a model with none.
 .ctThresholdValues <- function(object, flat, layout) {
   model <- .ctFitModelObject(object)
   ordinal <- which(model$manifesttype %in% 2L)

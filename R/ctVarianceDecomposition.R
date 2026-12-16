@@ -827,8 +827,10 @@
 # Plausible values of every subject at each row of `at`, one array per level
 # (draws x subjects x parameters, all levels from the same joint draws): from
 # `effects`, a joint sample's saved effect draws, where given.
+# `modes` takes the effects' modes at each row in place of plausible values,
+# which draw anew at each.
 .ctVarDecompCoordinateDraws <- function(fit, objective, at, nlevels,
-  effects = NULL) {
+  effects = NULL, modes = FALSE) {
   module <- .ctJuliaModule(.ctBackendSpec(fit)$project)
   seed <- sample.int(.Machine$integer.max, 1L)
   nsubjects <- length(.ctBackendSpec(fit)$subject_starts)
@@ -839,7 +841,7 @@
       module$ctsem_laplace_subject_values(objective, draws, .ctJuliaPut(effects),
         ti_effects = FALSE, from_level = as.integer(l))
     } else module$ctsem_laplace_subject_values(objective, draws,
-      .ctJuliaNumericVector(as.numeric(fit$estimate$raw)), conditional = TRUE,
+      .ctJuliaNumericVector(as.numeric(fit$estimate$raw)), conditional = !modes,
       seed = as.integer(seed), from_level = as.integer(l), ti_effects = FALSE)
     array(as.numeric(.ctBackendJuliaValue(value)), c(nrow(at), nsubjects, width))
   })
@@ -884,7 +886,8 @@
     replicates <- plan$replicates
     at <- raw[rep(seq_len(ndraws), replicates), , drop = FALSE]
     plausible <- .ctVarDecompCoordinateDraws(fit, objective, at, nlevels,
-      if (isTRUE(plan$saved)) fit$sample$effects[drawrows, , drop = FALSE])
+      if (isTRUE(plan$saved)) fit$sample$effects[drawrows, , drop = FALSE],
+      modes = isTRUE(plan$modes))
     pick <- draw + ndraws * (plan$copy[person] - 1L) +
       ndraws * replicates * (plan$subjects[person] - 1L)
     values <- lapply(plausible, function(p)
@@ -1747,8 +1750,9 @@
 #'   intraclass correlations \code{icc}, \code{icc.process} and
 #'   \code{icc.<level>}. With \code{nsamples} above 0 each value is a median
 #'   over parameter draws, \code{attr(x, 'intervals')} is a data frame with
-#'   the 2.5\%, 50\% and 97.5\% quantiles of every column for every variable,
-#'   and \code{attr(x, 'draws')} holds the values at each draw, an array of
+#'   the 2.5\%, 50\% and 97.5\% quantiles of every column for every variable
+#'   (the outer two \code{NA} for a value that depends on parameters the data do
+#'   not identify), and \code{attr(x, 'draws')} holds the values at each draw, an array of
 #'   draws by rows by columns. The population the between column refers to,
 #'   the scale, and the number of persons and draws are recorded as attributes
 #'   and shown by \code{print}.
@@ -1899,15 +1903,17 @@ ctVarianceDecomposition <- function(fit, method = c('auto', 'moment', 'simulatio
     width <- max(nlatent, nmanifest, length(plan$carrier) + nlatent)
     per <- max(1L, floor(2e6 / (length(plan$rows) * width^2 *
       (length(levels) + 1L))))
-    ndraws <- nrow(draws$raw)
-    chunks <- split(seq_len(ndraws), ceiling(seq_len(ndraws) / per))
     sources <- .ctVarDecompSources(fit, sources, nlatent)
-    .ctVarDecompBindDraws(lapply(chunks, function(index) {
-      batch <- .ctVarDecompMaterialise(plan, fit, draws$raw[index, , drop = FALSE],
-        draws$rows[index])
-      .ctVarDecompMomentComponents(batch, design, levels, nlatent, latents, type,
-        scale, gh, continuoustime, nmanifest, times = times, sources = sources)
-    }))
+    componentsat <- function(plan, raw, rows = NULL) {
+      chunks <- split(seq_len(nrow(raw)), ceiling(seq_len(nrow(raw)) / per))
+      .ctVarDecompBindDraws(lapply(chunks, function(index) {
+        batch <- .ctVarDecompMaterialise(plan, fit, raw[index, , drop = FALSE],
+          rows[index])
+        .ctVarDecompMomentComponents(batch, design, levels, nlatent, latents, type,
+          scale, gh, continuoustime, nmanifest, times = times, sources = sources)
+      }))
+    }
+    componentsat(plan, draws$raw, draws$rows)
   }
 
   variables <- c(manifestNames, if (latents) latentNames)
@@ -1917,6 +1923,13 @@ ctVarianceDecomposition <- function(fit, method = c('auto', 'moment', 'simulatio
     else c('between', 'within.deterministic', 'within.stochastic',
       'within.measurement')
   columns <- .ctVarDecompColumns(components, parts)
+  # The same persons at the estimate displaced along each parameter, for which
+  # of the quantities have an interval (R/ctReportedIntervals.R).
+  points <- if (isTRUE(draws$intervals)) .ctReportPoints(fit, draws$raw)
+  displaced <- if (!is.null(points$raw$displaced)) {
+    plan$modes <- TRUE
+    .ctVarDecompColumns(componentsat(plan, points$raw$displaced), parts)
+  }
 
   # A draw the model cannot be evaluated at -- an explosive drift far in a
   # normal approximation's tail, say -- is left out of the draws, and said.
@@ -1954,11 +1967,9 @@ ctVarianceDecomposition <- function(fit, method = c('auto', 'moment', 'simulatio
   if (isTRUE(draws$intervals)) {
     probs <- c(0.025, 0.5, 0.975)
     intervals <- do.call(rbind, lapply(names(columns), function(name) {
-      quantiles <- matrix(t(apply(columns[[name]], 2L, stats::quantile,
-        probs = probs, na.rm = TRUE, names = FALSE)), ncol = length(probs))
-      colnames(quantiles) <- paste0(100 * probs, '%')
-      cbind(keys, quantity = name, as.data.frame(quantiles, check.names = FALSE),
-        stringsAsFactors = FALSE)
+      cbind(keys, quantity = name, .ctReportSummary(list(draws = columns[[name]],
+        displaced = displaced[[name]]), list(directions = points$directions),
+        probs)[-(1:2)], stringsAsFactors = FALSE)
     }))
     rownames(intervals) <- NULL
     attr(out, 'intervals') <- intervals

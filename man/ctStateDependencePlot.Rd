@@ -44,7 +44,8 @@ exceeds this fraction of its own magnitude.}
 \item{plot}{If FALSE, return the values as a data frame rather than a plot.}
 }
 \value{
-A ggplot, or a data frame when \code{plot=FALSE}.
+A ggplot, or a data frame when \code{plot=FALSE}. A cell that depends
+  on parameters the data do not identify has a line and no ribbon.
 }
 \description{
 Plots every context-dependent matrix cell against one latent process, over

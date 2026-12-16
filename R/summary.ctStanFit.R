@@ -119,7 +119,9 @@ ctStanRawSamples<-function(fit){
 #'and \code{dtDRIFT} at \code{timeinterval}. Each covariance has a matching
 #'correlation matrix, \code{DIFFUSIONcor}, \code{MANIFESTcor}, \code{T0cor} and
 #'\code{asymDIFFUSIONcor}, computed for each draw before \code{calcfunc} is
-#'applied. A variable with zero variance has \code{NA} correlations. These
+#'applied. A variable with zero variance has \code{NA} correlations. An element
+#'that depends on parameters the data do not identify has no interval, so it is
+#'\code{NA} under any \code{calcfunc} other than the mean or median. These
 #'matrices give the size of a covariance or correlation. The off-diagonal
 #'parameters of \code{T0VAR}, \code{DIFFUSION} and \code{MANIFESTVAR} do not
 #'(see \code{\link{summary.ctStanFit}}).
@@ -172,33 +174,9 @@ ctSummaryMatrices.ctStanFit <- function(fit,
   if(!'ctStanFit' %in% class(fit)) stop(paste0('Not an object of class ctStanFit! Instead is ',paste0(class(fit),collapse=', ')))
   .ctContextRequireStateSupport(fit, state)
 
-  # The collapse itself lives in .ctSummaryMatricesFromArrays (ctBackendSummary.R)
-  # so that the stan and julia backends summarise identical pop_* arrays with
-  # identical code rather than with two copies that can drift; the population
-  # covariance and correlations likewise (.ctSummaryPopulationMatrices), named
-  # by parameter as the julia method names them.
-  ms <- ctMatsetupFreePars(fit$setup$matsetup)
-  ms <- ms[ms$indvarying > 0, , drop = FALSE]
-  popnames <- ms$parname[order(ms$indvarying)]
-  at <- function(e, calcfunc, calcfuncargs) {
-    for (name in c('popcov', 'rawpopcorr')) {
-      if (length(dim(e[[name]])) == 3L && dim(e[[name]])[2L] == length(popnames))
-        dimnames(e[[name]]) <- list(NULL, popnames, popnames)
-    }
-    c(.ctSummaryMatricesFromArrays(e,
-      continuoustime = fit$ctstanmodel$continuoustime,
-      latentNames = fit$ctstanmodel$latentNames,
-      manifestNames = fit$ctstanmodel$manifestNames,
-      TDpredNames = fit$ctstanmodel$TDpredNames,
-      calcfunc = calcfunc, calcfuncargs = calcfuncargs, timeinterval = timeinterval,
-      jacobians = TRUE),
-      .ctSummaryPopulationMatrices(e, calcfunc, calcfuncargs))
-  }
-  out <- at(ctExtract(fit,cores=1), calcfunc, calcfuncargs)
-  # The matrices at an optimised fit's estimate, unrounded, as the julia method
-  # gives them (.ctFitEstimateArrays(), which leaves out popcov).
-  estimate <- .ctFitEstimateArrays(fit)
-  if (!is.null(estimate)) out$estimate <- at(estimate, mean, list())
+  # Shared with the julia method (R/ctReportedIntervals.R).
+  out <- .ctSummaryMatricesReport(fit, calcfunc = calcfunc,
+    calcfuncargs = calcfuncargs, timeinterval = timeinterval)
   .ctContextMessage(fit, .ctContextPopLabel)
   .ctContextAttach(out, fit)
 }
@@ -581,31 +559,15 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   
   
   if(parmatrices){
-    # Five collapses of the draws already extracted, as the julia summary
-    # does: the model's matrices only (ctSummaryMatrices() adds the population
-    # and the estimate, which summary() reports in sections of their own), and
-    # the context note is emitted once here as a summary section.
-    collapse <- function(calcfunc, calcfuncargs) {
-      .ctSummaryMatricesFromArrays(e,
-        continuoustime = object$ctstanmodel$continuoustime,
-        latentNames = object$ctstanmodel$latentNames,
-        manifestNames = object$ctstanmodel$manifestNames,
-        TDpredNames = object$ctstanmodel$TDpredNames,
-        calcfunc = calcfunc, calcfuncargs = calcfuncargs, timeinterval = timeinterval)
-    }
-    Mean=collapse(mean, list())
-    sd=collapse(stats::sd, list(na.rm=TRUE))
-    `2.5%` = collapse(quantile, list(probs=.025))
-    `50%` = collapse(quantile, list(probs=.5))
-    `97.5%` = collapse(quantile, list(probs=.975))
-    
-    d <- data.frame(ctModelUnlist(Mean,matnames = names(Mean)))
-    colnames(d)[colnames(d) %in% 'value'] <- 'Mean'
-    lapply(c('sd','2.5%','50%','97.5%'),function(x){
-      d[[x]] <<-ctModelUnlist(get(x),names(Mean))$value
-      })
-    d$param <- NULL
-    rm(sd)
+    # The draws already extracted, summarised as the julia summary's are: the
+    # model's matrices only (ctSummaryMatrices() adds the population and the
+    # estimate, which summary() reports in sections of their own).
+    d <- .ctReportCells(list(draws = .ctSummaryArrays(e,
+      continuoustime = object$ctstanmodel$continuoustime,
+      latentNames = object$ctstanmodel$latentNames,
+      manifestNames = object$ctstanmodel$manifestNames,
+      TDpredNames = object$ctstanmodel$TDpredNames,
+      timeinterval = timeinterval)), NULL)
     d <- .ctSummaryParmatricesRows(d)
 
     out$parmatrices=d
