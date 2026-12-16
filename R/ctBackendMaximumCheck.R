@@ -59,12 +59,12 @@
 # objective, which has no coordinate for the values. The distance is in the
 # parameters' own covariance, the values integrated out of the Hessian's
 # normal (`_jmap_parameters`, sample_map.jl), against the bar for that many
-# parameters. Read over the values too, its bar grows with their number (45 to
-# 291 from 20 parameters to 20 and 200 values) and a chain whose parameters
-# are far from the estimate passes; a value whose posterior its data make
-# skew flags one whose parameters are not. The climb is of the fit's
-# objective as the fit took the values: integrated with its units, or held at
-# their imputed means where its route cannot integrate them
+# parameters. Over the values too, the bar would grow with their number (45
+# for 20 parameters, 291 with 200 values beside them), so a shift of the
+# parameters alone could stay under it, and values with skewed posteriors
+# could flag a chain whose parameters are near the estimate. The climb is of
+# the fit's objective as the fit took the values: integrated with its units,
+# or held at their imputed means where its route cannot integrate them
 # (`.ctJuliaTIMissingHeld()`).
 
 # The bar on a chain mean's squared distance from the estimate: the 0.999
