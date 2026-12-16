@@ -28,13 +28,14 @@ The chains' starts are not in the next cloud, where Dau and Chopin keep them.
 A start is a copy of a state of the last cloud, and with three moves a chain
 the starts were a quarter of the cloud. A state whose weight is more than
 `nmoves + 1` times the mean then gains copies at each stage without moving.
-On test_smc.jl's normal in 100 dimensions one outlying state came to hold a
-quarter of the weight in four stages. The map's fit and the covariance's
-shrinkage count copies as draws, so the map took parents that copies alone
-supported, the moves' acceptance fell from 0.8 to 0.3, and the stages' log
-constant came out up to 29 nats off, at 5 seeds of 40 by more than 2. Without
-the starts every seed was within 1.5. Merging the copies before the fits did
-not help: their weight stays (CT-SEM review/SAMPLING-smc-chain-starts-2026-12.md).
+On test_smc.jl's normal in 100 dimensions, with 150 particles, the chains
+descended from one outlying state held a quarter of the weight three stages
+later. The map's fit and the covariance's shrinkage count copies as draws, so
+the map took parents that copies alone supported, the moves' acceptance fell
+from 0.7 to 0.3 and the cloud lagged the stages: at 5 seeds of 40 the log
+constant was more than 2 nats off, at one 29. Without the starts every seed
+was within 1.5. Merging the copies before the fits did not cure it, since
+their weight stays (CT-SEM review/SAMPLING-smc-chain-starts-2026-12.md).
 
 At `beta = 1` the particles hand over to NUTS's kept draws through the map
 (`joint = true`, `_smc_finish`, sample_smc_joint.jl), which every sample asked

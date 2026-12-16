@@ -730,7 +730,7 @@
   # map is compared with. Read by `.ctSampleLearns()`.
   "map",
   # How many chains a stage of tempered SMC (`sampler = 'smc'`) runs, 200 by
-  # default, its cloud every state they visit; read by
+  # default, its cloud the state after each of their moves; read by
   # `.ctBackendSampleControl()`.
   "particles",
   # Whether NUTS through the map (sample_map_coreset.jl) and tempered SMC
