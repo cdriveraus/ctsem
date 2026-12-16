@@ -47,7 +47,8 @@
       'Marginal distribution of each variable. Blue: values generated from the ',
       'fitted model (', ndraws, ' draws). Black: the observed data. A shift in ',
       'location or width means the model does not reproduce the marginal, ',
-      'before any question of dynamics arises.'),
+      'before any question of dynamics arises. A binary, ordinal or count ',
+      'variable is shown as the proportion at each value.'),
     MeanTrajectory = paste0(
       'Mean over subjects at each time, in equal-count bins of time. Dark ',
       'band: where the model puts ', pc, ' of the bin MEAN, across ', ndraws,
@@ -1250,8 +1251,22 @@ ctPostPredPlots <- function(fit, panels = 'all', variables = NULL,
     # it is drawn over, and clamping the tail onto the boundary would put a
     # spike there that the model does not have.
     dd <- .ctPlotViewFilter(dd, views, 'value')
-    g <- ggplot(dd[is.finite(value)], aes(x = value, colour = DataType, fill = DataType)) +
-      geom_density(alpha = .25, linewidth = .8) +
+    dd <- dd[is.finite(value)]
+    # Proportions for a variable of separate values. A density's bandwidth falls
+    # with the number of values, so the generated ones, many times the observed,
+    # drew taller and narrower peaks at the same proportions.
+    ctm <- .ctFitModelObject(fit)
+    types <- rep_len(if(is.null(ctm$manifesttype)) 0L else ctm$manifesttype,
+      length(mans))
+    discrete <- mans[types %in% 1:3]
+    props <- dd[as.character(variable) %in% discrete, .(m = as.numeric(.N)),
+      by = .(variable, Group, DataType, value)]
+    props[, m := m / sum(m), by = .(variable, Group, DataType)]
+    curves <- dd[!as.character(variable) %in% discrete]
+    g <- ggplot(dd, aes(x = value, colour = DataType, fill = DataType)) +
+      (if(nrow(curves)) geom_density(data = curves, alpha = .25, linewidth = .8)) +
+      (if(nrow(props)) geom_col(data = props, aes(y = m), alpha = .25,
+        linewidth = .8, width = .9, position = 'identity')) +
       scale_colour_manual(name = '', values = .ctPostPredCols) +
       scale_fill_manual(name = '', values = .ctPostPredCols) +
       facet('free') +
