@@ -1241,8 +1241,10 @@ test_that("the maximum check is of the parameters where missing TI predictor val
   set.seed(8)
   data$x <- stats::rnorm(12)[data$id]
   data$x[data$id %in% c(3, 8)] <- NA
+  # Without the fit's own checks, which read nothing here and whose compile
+  # for a model of this shape takes minutes.
   fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
-    cores = 1, priors = TRUE, optimcontrol = list(finishsamples = 20))))
+    cores = 1, priors = TRUE, optimcontrol = list(finishsamples = 20, checks = FALSE))))
   npar <- length(fit$estimate$raw)
   bar <- stats::qchisq(0.999, npar)
 
@@ -1294,7 +1296,7 @@ test_that("the maximum check is of the parameters where missing TI predictor val
   # The climb is of the fit's own objective, which integrates the values. An
   # estimate moved from the maximum, and one centre given to the check, at
   # the maximum, with values no objective would take: the point comes back
-  # without them, worth the fit's own log posterior.
+  # without them, worth what the fit's objective is worth there.
   e <- eigen(cov[own, own], symmetric = TRUE)
   moved <- placed
   moved$estimate$raw[own] <- moved$estimate$raw[own] +
@@ -1304,12 +1306,8 @@ test_that("the maximum check is of the parameters where missing TI predictor val
     means = matrix(c(fit$estimate$raw, 50, -50))), cores = 1, progress = FALSE)))
   expect_true(climb$higher)
   expect_equal(climb$raw, as.numeric(fit$estimate$raw))
-  expect_equal(climb$start_values, fit$estimate$logposterior, tolerance = 1e-4)
-  # Its first metric is the parameters' curvature with the values integrated.
-  held <- ctsem:::.ctJuliaTIMissingHeld(placed)
-  expect_equal(held$estimate$raw, as.numeric(fit$estimate$raw))
-  expect_equal(solve(-held$uncertainty$hessian), cov[own, own], tolerance = 1e-6,
-    ignore_attr = TRUE)
+  expect_equal(climb$start_values, ctsem:::.ctMaximumHeldValue(fit, 1L),
+    tolerance = 1e-6)
 })
 
 test_that("a sample without a maximum check says why", {

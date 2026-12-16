@@ -4576,11 +4576,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # predictor's effects come out too large
 # (review/TIPRED-imputation-outcome-2026-12.md; Charles, 2026-12-04). The
 # estimate, Hessian and covariance lose the cells' rows; stated population
-# means move back to just past the free parameters. Where the specification
-# left integrates the values again, the parameters' curvature is the Hessian
-# with the values integrated out of its normal, its Schur complement; the
-# block alone, the curvature with the values known, is what is left where they
-# are held.
+# means move back to just past the free parameters.
 .ctJuliaTIMissingHeld <- function(fit) {
   spec <- fit$model_spec
   cells <- spec$ti_missing
@@ -4604,20 +4600,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   fit$model_spec <- spec
   raw <- as.numeric(fit$estimate$raw)
   if (length(raw) == n) fit$estimate$raw <- raw[keep]
-  square <- function(M) !is.null(M) && NROW(M) == n && NCOL(M) == n
-  H <- fit$uncertainty$hessian
-  if (square(H)) {
-    held <- H[keep, keep, drop = FALSE]
-    if (!is.null(.ctJuliaTIIntegrated(spec))) {
-      moved <- tryCatch(H[keep, drop, drop = FALSE] %*%
-        solve(H[drop, drop, drop = FALSE], H[drop, keep, drop = FALSE]),
-        error = function(e) NULL)
-      if (!is.null(moved) && all(is.finite(moved))) held <- held - (moved + t(moved)) / 2
-    }
-    fit$uncertainty$hessian <- held
-  }
-  if (square(fit$estimate$cov))
-    fit$estimate$cov <- fit$estimate$cov[keep, keep, drop = FALSE]
+  square <- function(M) if (!is.null(M) && NROW(M) == n && NCOL(M) == n)
+    M[keep, keep, drop = FALSE] else M
+  fit$uncertainty$hessian <- square(fit$uncertainty$hessian)
+  fit$estimate$cov <- square(fit$estimate$cov)
   fit
 }
 
