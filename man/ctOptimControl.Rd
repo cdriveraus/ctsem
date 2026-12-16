@@ -242,8 +242,8 @@ is a misspelled name. Settings left unset take the backend's default.
  0.2 and 0.7. \code{'logdet_floor'} floors the log determinant at zero.
  Recorded in \code{fit$laplace$soft_directions} and used by every function
  that rebuilds the objective, and \code{fit$laplace$conditioning} counts
- such subjects. Also applies when sampling with \code{intoverpop = FALSE}
- and \code{sampleControl$placement = 'fit'}.}
+ such subjects. Also applies to the optimisation that a sampled fit
+ (\code{optimize = FALSE}) starts its chains from.}
 }
 }
 

@@ -49,7 +49,7 @@ metric in `sample_nuts.jl` is worth building carefully.
 
 using LinearAlgebra
 
-export CTSEMSampler, ctsem_sampler, ctsem_sample_dimension
+export CTSEMSampler, ctsem_sampler
 
 """
     CTSEMSampler(laplace, npar)
@@ -63,9 +63,9 @@ its per-chunk adjoint workspaces are exactly what the subject sweeps need.
 The joint density itself does not touch `modes`: the effects are coordinates of
 `x` here, so a chain moves through them rather than solving for them, and a fit
 can be sampled and then summarised without the sample having moved anything
-underneath. Placing the chain's *starting* effects and metering their metric
-blocks does read them, in `ctsem_sample_start` and `ctsem_sample_metric`, which
-is why the latter solves them at the parameter vector it was given first.
+underneath. Placing the chain's *starting* effects does read them, in
+`ctsem_sample_start`, which is why its callers solve them at the parameter
+vector first.
 
 `x` is laid out as `[theta; u_1; u_2; ...]`, population parameters first and
 then each unit's latent vector in unit order.
@@ -131,9 +131,6 @@ function ctsem_sampler(laplace::CTSEMLaplaceObjective, npar::Integer)
     return CTSEMSampler(laplace, npar, nunits, udims, uoffsets, at, positions,
         flat_unit, flat_member)
 end
-
-"""Total dimension sampled: population parameters plus every unit's effects."""
-ctsem_sample_dimension(sampler::CTSEMSampler) = sampler.ndim
 
 """Where unit `U`'s latent block sits in `x`, as a unit range."""
 @inline _sample_urange(sampler::CTSEMSampler, U::Integer) =
@@ -420,8 +417,8 @@ function ctsem_sample_start(sampler::CTSEMSampler, values::AbstractVector;
     # a solved mode from an unsolved one. A `CTSEMLaplaceObjective` allocates
     # `modes` at full length and zero-filled, so an objective that has never
     # been evaluated reaches here with the guard satisfied and every effect at
-    # zero. `ctsem_sample_metric` solves them at the parameter vector being
-    # sampled from before this is called for exactly that reason; on a fit with
+    # zero. The callers solve them at the parameter vector being sampled from
+    # before this is called for exactly that reason; on a fit with
     # informative per-subject records, zero effects are not a neutral start but
     # a catastrophic one, measured at a joint density of -411899 where the fit's
     # own modes give -5297.

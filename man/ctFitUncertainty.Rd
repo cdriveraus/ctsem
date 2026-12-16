@@ -120,7 +120,7 @@ Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 \code{sampler}, \code{map}, \code{placeUnits}, \code{unitScale},
 \code{unitFunctions}, \code{keepLearning}, \code{cellCoupling},
 \code{particles},
-\code{coreset}, \code{placement},
+\code{coreset},
 \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
 \code{target_accept} and \code{adapt_metric}. The entries below do not
@@ -343,7 +343,6 @@ Draws from the posterior by Markov chain Monte Carlo, as
 \code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
 defaults. The settings are entries of \code{control}, and
 \code{finishsamples} is not used. The main ones are \code{chains} (4),
-\code{warmup} (200, used by SAEM's kernel only),
 \code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
 \code{processes} (\code{FALSE}). \code{saveEffects = TRUE} keeps every draw
 of every random effect in \code{fit$sample$effects}. Their means and sds
@@ -375,8 +374,7 @@ none. \code{map = FALSE} runs NUTS without learning a map. Its metric
 then stays as it starts, \code{warmup} (200) iterations tune the step
 size, and the maximum check is not made. Use it to compare the default
 sampler's draws with a sampler that learns nothing.
-\code{'saem'} draws every random effect by Metropolis-within-Gibbs
-and the parameters given them by NUTS. \code{'smc'} is tempered
+\code{'smc'} is tempered
 sequential Monte Carlo: it moves \code{particles} (200) draws from an
 approximation to the posterior in stages, then starts \code{chains} chains
 of NUTS through the learnt map from them, which stop by the same rules as
@@ -415,18 +413,15 @@ size than sampling with the latent states integrated.
 \code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
 150 iterations or more. It applies with \code{map = FALSE} and with
 \code{intoverstates = FALSE}.
-\code{control$placement} sets where
-the chains start. \code{'fit'} starts them around the fit's estimate, and
-is the default. If the random-effects check finds that the Laplace
+The chains start around the fit's estimate. If the random-effects check
+finds that the Laplace
 approximation moves an estimate by a standard error or more, the joint
 posterior can lie far from that estimate, so the model is first fitted
 again with \code{intoverpop = 'variational'}, from the Laplace estimate,
 and the chains start at the variational estimate. A fit with no check on
 record is checked first. Leaving
 \code{'randomeffects'} out of \code{checks} starts the chains at the
-Laplace estimate. \code{'saem'} is for \code{sampler = 'saem'}, and its
-default there: it runs SAEM from the fit's estimate and starts each chain
-from its estimate and its draws of the random effects.
+Laplace estimate.
 
 \emph{When it stops.} A run stops once every parameter's effective sample
 size reaches \code{minESS} (200) and R-hat is below \code{rhatTarget}
@@ -447,8 +442,9 @@ the run stops.
 
 \emph{Processes.} By default the chains run together in this session and
 share its \code{cores}. With \code{processes = TRUE} they run in up to
-\code{cores} worker processes, each starting its own Julia session, which
-takes longer than a short run saves. Each worker runs its share of the
+\code{cores} worker processes, each starting its own Julia session. This is
+typically slower than the default, because starting the sessions takes
+longer than the run saves. Each worker runs its share of the
 chains in turn, so four chains on two cores run two at a time. The worker
 processes stay open for the next call, and
 \code{\link{ctJuliaKill}('workers')} ends them.

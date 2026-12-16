@@ -185,14 +185,13 @@ warmup and does not use it. \code{draws} is the number of draws after
 warmup, and overrides \code{iter} when given. \code{seed} sets the random
 seed. \code{saveEffects} keeps every random-effect draw.
 \code{processes} (FALSE) runs the chains in separate worker processes, at
-most \code{cores} at once, instead of together in this session.
+most \code{cores} at once, instead of together in this session. This is
+typically slower.
 
 For \code{backend='julia'} the list also takes \code{sampler}:
-\code{'nuts'} (the default), \code{'smc'} or \code{'saem'}, described in
-\code{\link{ctFitUncertainty}}. \code{placement} sets where the chains
-start: \code{'fit'} around an optimised fit, the default for
-\code{'nuts'}, or \code{'saem'} from an SAEM run, with no optimisation
-needed, the default for \code{'saem'}. Sampling stops when the effective
+\code{'nuts'} (the default) or \code{'smc'}, described in
+\code{\link{ctFitUncertainty}}. The chains start around an optimised
+fit. Sampling stops when the effective
 sample size of the worst parameter reaches \code{minESS} (200) and R-hat
 is below \code{rhatTarget} (1.01), and may run to four times the requested
 number of draws to get there. \code{meanESS}, \code{maxDraws}, and the

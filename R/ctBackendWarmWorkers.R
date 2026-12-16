@@ -75,13 +75,9 @@
 #'   all or one per worker (`.ctBackendWorkerThreads()`). Fixed when the
 #'   session starts, so a pool warmed at other widths is replaced rather than
 #'   reused.
-#' @param layer Whether the work the workers will do evaluates the layer
-#'   (`.ctJuliaObjective(layer = TRUE)`, SAEM's kernel) rather than the fit's
-#'   objective, so each builds and compiles the objective its chains use.
 #' @return A list of future handles, or `NULL` when warming is unavailable.
 #' @keywords internal
-.ctBackendWarmWorkers <- function(object, workers, values = NULL, threads = 1L,
-  layer = FALSE) {
+.ctBackendWarmWorkers <- function(object, workers, values = NULL, threads = 1L) {
   workers <- suppressWarnings(as.integer(workers))
   if (!.ctBackendCanWarm() || !isTRUE(workers >= 1L)) return(NULL)
   threads <- suppressWarnings(as.integer(threads))
@@ -173,7 +169,7 @@
       # in a worker process, where only the installed ctsem exists. `ctsem:::`
       # would do the same job but draws a CRAN NOTE for ::: on our own objects.
       future::future(utils::getFromNamespace(".ctBackendWarmSession",
-        "ctsem")(object, values, threads[k], isTRUE(layer)), seed = TRUE),
+        "ctsem")(object, values, threads[k]), seed = TRUE),
       error = function(e) NULL)
   })
   if (!length(handles) || all(vapply(handles, is.null, logical(1)))) return(NULL)
@@ -222,7 +218,7 @@
 # Runs inside a worker. Wrapped, because a worker that cannot warm should leave
 # the parent to sample with threads rather than take the fit down with it.
 #' @keywords internal
-.ctBackendWarmSession <- function(object, values, threads = 1L, layer = FALSE) {
+.ctBackendWarmSession <- function(object, values, threads = 1L) {
   tryCatch({
     # Only when this process has no Julia yet. Asking again warns that the
     # thread count cannot be changed on a running session, which is true and
@@ -243,8 +239,7 @@
       # evaluate, which marshals the data, and evaluating it forces the
       # specialisation. The objective cache is per process and keyed on
       # content, so a chain on the same objective finds it built.
-      invisible(.ctJuliaEvaluate(object, values, gradient = TRUE, cores = 1L,
-        layer = layer))
+      invisible(.ctJuliaEvaluate(object, values, gradient = TRUE, cores = 1L))
     })
     # A list rather than a bare TRUE, so the parent can check that this worker
     # is running the same build it is. `.ctBackendWarmWait()` accepts both

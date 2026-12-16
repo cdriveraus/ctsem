@@ -121,18 +121,14 @@ followups <- list(
 # joint target when `optimize = FALSE`), the same whatever the shape's route,
 # so it follows one shape only. There the sampled fit and the `sample`
 # follow-up both take the joint target through the map, the filter
-# integrating the intercept (`ctsem_sample_map`). SAEM's kernel, which samples
-# every effect, is asked for by name, and so is 'checked' (its normal check,
-# DAIS and importance sampler), which a default fit no longer runs. NUTS with
-# a fixed metric runs only on the state-explicit target, which no shape
-# records.
+# integrating the intercept (`ctsem_sample_map`). 'checked' (its normal check,
+# DAIS and importance sampler), which a default fit no longer runs, is asked
+# for by name. NUTS with a fixed metric runs only on the state-explicit
+# target, which no shape records.
 sampled_fit <- list(sampled = function(fit, dat, model) ctFit(dat, model,
   backend = "julia", optimize = FALSE, priors = TRUE, cores = 1L, verbose = 0,
   sampleControl = list(chains = 1L, draws = 5L, maxdepth = 3L,
     processes = FALSE)),
-  saem = function(fit, dat, model) ctFitUncertainty(fit, "sample",
-    intoverpop = "none", control = list(chains = 1L, warmup = 5L, draws = 5L,
-      maxdepth = 3L, processes = FALSE, sampler = "saem"), cores = 1L),
   checked = function(fit, dat, model) ctFitUncertainty(fit, "checked", cores = 1L))
 
 # What the refined fit runs once the shift check flags units: the

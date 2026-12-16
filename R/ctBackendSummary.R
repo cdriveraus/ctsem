@@ -2575,9 +2575,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$units <- paste(paste(counts, levels), collapse = " within ")
   }
   # A sampled fit's point is the posterior median, and the log likelihood and
-  # posterior it carries are the placement optimisation's, at another point --
-  # under SAEM placement, the start. Neither they nor an AIC describe a
-  # posterior sample; ctLOO() compares those.
+  # posterior it carries are the placement optimisation's, at another point.
+  # Neither they nor an AIC describe a posterior sample; ctLOO() compares
+  # those.
   sampled <- !is.null(object$sample)
   logposterior <- object$estimate$logposterior
   if (is.null(logposterior)) logposterior <- object$estimate$loglik
@@ -2671,7 +2671,6 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     # note read "intervals from ctOptimUncertainty(uncertainty='')" -- a normal
     # approximation named on the one fit that does not use one.
     paste0("Julia backend; intervals from posterior draws (",
-      if (identical(object$sample$sampler, "saem")) "SAEM kernel" else
       if (identical(object$sample$sampler, "smc")) "tempered SMC" else "NUTS",
       ") pushed through the transforms.")
   } else if (has_posterior) {

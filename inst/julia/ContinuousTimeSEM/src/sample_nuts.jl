@@ -21,15 +21,16 @@ The right structure is block diagonal, one block per population vector and one
 per random-effect block, which is exactly the sparsity `laplace.jl` already
 factorizes. Both packages express diagonal and dense; neither expresses this.
 
-# The metric comes from the Laplace fit
+# The metric comes from the fit
 
-`ctsem_sample_metric` reads the initial metric straight off a Laplace fit: the
-outer Hessian gives the population block, and each unit's curvature at its mode
--- through the selected inverse the Laplace path already computes -- gives that
-unit's blocks. So the chain starts with a metric that is correct to the accuracy
-of the Gaussian approximation, and warmup refines it rather than discovering it.
-That is the whole performance argument for sampling *after* optimising rather
-than instead of it, and it is why `ctsem_sample` takes a fitted object.
+NUTS through the map (sample_map.jl) runs with an identity metric in
+coordinates the map has standardised from the fit: theta by the fit's Hessian,
+or by the joint density's curvature at the units' modes
+(`_conditional_population_covariance`), and each unit's effects by its
+summaries. NUTS with a fixed metric (`ctsem_sample_marginal`) builds its
+metric from the Hessian it is handed. So a chain starts with a metric that is
+correct to the accuracy of the Gaussian approximation, and warmup refines it.
+That is the performance argument for sampling after optimising.
 
 # What is implemented
 
@@ -44,7 +45,7 @@ non-centred funnel) and a user needs to see them.
 using LinearAlgebra
 using Random
 
-export CTSEMMetric, ctsem_sample_metric
+export CTSEMMetric
 
 ################################################################################
 # Metric
@@ -306,189 +307,6 @@ function _prior_bounded_covariance(P::Symmetric{Float64}, prec::AbstractVector{F
     V = decomposition.vectors
     clipped = V * Diagonal(max.(decomposition.values, 0.0)) * transpose(V)
     return _bounded_inverse(Symmetric((clipped .+ transpose(clipped)) ./ 2 .+ Diagonal(prec)))
-end
-
-"""
-    _prior_capped_covariance(C, prior = 1)
-
-`C` with no variance, in any direction, above `prior`: the eigenvalues above it
-set to it, and `C` returned as it stands when there are none. For a
-random-effect block, whose effects are standardised to a prior variance of 1,
-this is `_prior_bounded_covariance`'s bound stated on the covariance: where
-the unit's likelihood curves down, its conditional covariance is already
-inside the prior's; where the curvature has turned upward, the inverse of a
-near-singular curvature measures nothing, and the prior is the bound.
-"""
-function _prior_capped_covariance(C::AbstractMatrix{Float64}, prior::Real=1.0)
-    n = size(C, 1)
-    S = Symmetric((C .+ transpose(C)) ./ 2)
-    decomposition = try
-        eigen(S)
-    catch err
-        err isa InterruptException && rethrow()
-        return Matrix(Float64(prior) * I, n, n)
-    end
-    maximum(decomposition.values; init=-Inf) <= prior && return Matrix(C)
-    V = decomposition.vectors
-    out = V * Diagonal(min.(decomposition.values, Float64(prior))) * transpose(V)
-    return (out .+ transpose(out)) ./ 2
-end
-
-"""
-    ctsem_sample_metric(sampler, values; regularize)
-
-The initial metric, read off the Laplace approximation at `values`.
-
-The population block is `inv(-H)` for the outer Hessian `H`; each random-effect
-block is the corresponding diagonal block of the inverse unit curvature, which
-is that block's conditional covariance under the Gaussian approximation and is
-already computed by the Laplace factorization.
-
-This is the difference between a chain that starts well conditioned and one that
-spends its warmup finding out what the model could have told it.
-
-The per-unit modes are re-solved at `values` first, so that what comes back
-describes `values` and not wherever the objective was last evaluated. The body
-records what reading them instead was measured to cost.
-"""
-function ctsem_sample_metric(sampler::CTSEMSampler, values::AbstractVector;
-    hessian::Union{Nothing,AbstractMatrix}=nothing, regularize::Real=1e-8)
-    laplace = sampler.laplace
-    # An entry point, and on an objective this session may never have evaluated
-    # -- see `ctsem_sample_start`.
-    _laplace_ensure_pool!(laplace)
-    theta = _laplace_extend(laplace, collect(Float64, values)[1:sampler.npar])
-    ranges = UnitRange{Int}[]
-    covariances = Matrix{Float64}[]
-
-    # Population block, from the *conditional* curvature and not the marginal.
-    #
-    # This distinction is the whole difference between a metric that works here
-    # and one that does not. `ctsem_laplace_hessian` gives the curvature of the
-    # marginal posterior, with the effects integrated out; a block-diagonal
-    # metric has no term coupling `theta` to `u`, so what each block needs is
-    # the curvature *conditional* on the others. The two differ by exactly the
-    # coupling the block form drops -- the marginal is the conditional minus
-    # `H_tu H_uu^-1 H_ut`, so it is always the flatter of the two and using it
-    # over-scales every population direction. Measured on a 30-subject model,
-    # the marginal metric gave R-hat 1.11 and 21 effective draws from 1200.
-    #
-    # It is the same mistake, in the same place, that the nested quadrature made
-    # by scaling its outer blocks with the marginal covariance rather than the
-    # eliminated diagonal.
-    Ls = _laplace_popchols(theta, laplace.spec)
-
-    # The per-unit modes are solved here, at `theta`, rather than read as they
-    # stand -- and this is the whole difference between a chain that starts at
-    # the fit and one that does not come back.
-    #
-    # `laplace.modes` is retained *state*: a warm start for the next inner
-    # Newton solve, holding whatever the objective's last call left there (see
-    # `CTSEMLaplaceObjective`). Three functions downstream of here read it as
-    # though it described `theta` -- this metric's effect blocks, the
-    # conditional population block below, which evaluates the joint curvature
-    # at those effects, and `ctsem_sample_start`, which places the chain's
-    # starting effects at them. A freshly constructed objective has them all at
-    # zero, and one last evaluated elsewhere has that elsewhere's modes.
-    #
-    # Both states are reached by ordinary use, because the objective a chain
-    # samples need not be the one that was optimised.
-    # `ctFitUncertainty(fit, uncertainty = 'sample')` on a fit reloaded into a
-    # new session builds a fresh one. Worse, every chain of
-    # `ctFit(optimize = FALSE)` run as a process does: the worker pool is warmed
-    # with one gradient at the *pre-optimisation start values*, deliberately, so
-    # that the engine compiles while the optimisation it overlaps is still
-    # running -- and the chain then samples with `theta` at the estimate and
-    # every subject's effects at whatever was modal for the start.
-    #
-    # Measured on a 100-subject, 50-occasion, 311-dimension fit whose joint
-    # density at the mode is -5297, reading the modes rather than solving them:
-    #
-    #     objective state                      centre     chain 1 start
-    #     last evaluated at the estimate      -5296.99         -5471.27
-    #     freshly built (all modes zero)    -411899.24        -4.70e+09
-    #     last evaluated at the start values -114649.76        -4.00e+14
-    #
-    # Nothing announced any of it. The metric was plausible, the density finite,
-    # the gradient finite, and the chain went nowhere: reported from a real run
-    # as two chains that between them had made twelve transitions in forty
-    # minutes, one sitting at logp -2.3e6 and the other at -3e4, while the
-    # optimisation they started from had reported -5834.
-    #
-    # The solve costs one inner Newton pass per unit, once per sample run,
-    # against the thousands of joint gradients that follow. It warm-starts from
-    # whatever is there and retries from the origin when that fails, so a bad
-    # warm start costs a few iterations rather than the answer.
-    for U in 1:sampler.nunits
-        _laplace_solve_unit_mode!(laplace, U, theta, Ls)
-    end
-
-    popcov = _conditional_population_covariance(sampler, theta, Ls, hessian)
-    push!(ranges, 1:sampler.npar)
-    push!(covariances, popcov)
-
-    # One block per random-effect block, from the unit curvature at the mode --
-    # already conditional, being the inverse of that block's own curvature with
-    # everything else held.
-    for U in 1:sampler.nunits
-        blocks = laplace.units.blocks[U]
-        isempty(blocks) && continue
-        u = laplace.modes[U]
-        Cdiag = try
-            M = isempty(u) ? CTSEMBlockMatrix(Float64, blocks) :
-                _laplace_unit_curvature(laplace, U, theta, Ls, u)
-            fac = _laplace_factor_repaired!(M, blocks)
-            fac.ok ? first(_laplace_selected_inverse(fac.factors, fac.coupling, blocks)) :
-                nothing
-        catch err
-            # A curvature that cannot be formed or factorized is a fact about
-            # this parameter vector, and falling back to an identity metric for
-            # the block is the right response. A `MethodError` is not that: it
-            # means this code is wrong, and it arrived here once -- when the
-            # worker pool removed the `slot` argument this call kept passing,
-            # every unit's metric silently became the identity. The sampler
-            # still produced a valid posterior, just a far worse-mixing one,
-            # which is the kind of failure no assertion on the draws would
-            # find.
-            _ctsem_must_propagate(err) && rethrow()
-            nothing
-        end
-        for (b, block) in enumerate(blocks)
-            block.size == 0 && continue
-            start = sampler.uoffsets[U] + block.offset + 1
-            push!(ranges, start:(start + block.size - 1))
-            proposed = Cdiag === nothing ? Matrix(1.0I, block.size, block.size) :
-                Matrix(Cdiag[b])
-            # Same guard as the population block: a repaired curvature can give
-            # a conditional covariance that is not usable as a metric.
-            usable = all(isfinite, proposed) && all(proposed[i, i] > 0 for i in 1:block.size)
-            candidate = usable ? proposed : Matrix(1.0I, block.size, block.size)
-            # And the same bound: no wider than the effects' prior. A unit whose
-            # curvature is near singular at `theta` gives a variance with no
-            # limit -- gB2 at SAEM's estimate, 0.2 standard errors from the
-            # Laplace optimum where every block was below 0.9, had one at
-            # 1.6e7, and NUTS's step size fell from 0.5 to 2.5e-4 with every
-            # chain frozen where it started. Capped at 1, the step was 0.5.
-            push!(covariances, _prior_capped_covariance(candidate))
-        end
-    end
-
-    # Any coordinate the blocks above did not cover -- there should be none, but
-    # a metric that silently omits a dimension would give it zero momentum and
-    # freeze it, which is a far worse failure than an identity block.
-    covered = falses(sampler.ndim)
-    for r in ranges, i in r
-        covered[i] = true
-    end
-    for i in 1:sampler.ndim
-        covered[i] && continue
-        push!(ranges, i:i)
-        push!(covariances, ones(1, 1))
-    end
-
-    order = sortperm(first.(ranges))
-    return _metric_from_covariances(ranges[order], covariances[order];
-        jitter=regularize)
 end
 
 ################################################################################
