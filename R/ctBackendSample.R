@@ -2830,6 +2830,9 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # First, because everything after it takes minutes and this takes none.
   # Named as the caller wrote it: ctFit takes these as sampleControl.
   .ctBackendSampleCheckControl(control, listname = "sampleControl")
+  # A sampler's name, and a `map` written for a sampler other than NUTS, are
+  # refused here too, before the placement is fitted.
+  .ctSampleMapSetting(control, .ctBackendSamplerName(control$sampler))
   npar <- .ctBackendNpar(model_spec)
   # As in the optimising path: the zero keeps `max` from warning and returning
   # -Inf on a fully fixed model, and the refusal replaces the "invalid
