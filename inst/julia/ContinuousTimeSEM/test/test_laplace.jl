@@ -1023,6 +1023,55 @@ end
     @test tested > 0
 end
 
+@testset "a unit whose search from the origin fails is found in limited steps" begin
+    # A random autoregression and mean under an ordinal item of wide categories:
+    # one long step on a repaired curvature can end where a person's dynamics
+    # explode, whose value is rounding error, and the search stops there. Which
+    # points do so is rounding too, so a set of them: some units need the retry
+    # (`_LAPLACE_RETRY_REACH`), half of them on the machine this was written on,
+    # and every unit ends at a mode.
+    C = ContinuousTimeSEM
+    df = _laplace_test_dataframe(
+        drift=[-0.5;;], jax=[-0.5;;], cint=[0.0;;], diffusion=[0.2;;],
+        lambda=[1.0;;], jy=[1.0;;], manifestmeans=[0.0;;], manifestvar=[0.0;;],
+        t0var=[0.4;;], t0means=[0.0;;],
+        free=Dict(
+            (:DRIFT, 1, 1) => (1, "param[1]"),
+            (:JAx, 1, 1) => (1, "param[1]"),
+            (:DIFFUSION, 1, 1) => (2, "log1p_exp(param[2])"),
+            (:MANIFESTMEANS, 1, 1) => (3, "param[3]"),
+        ),
+    )
+    gaps = DataFrame(matrix=fill(:THRESHOLDS, 9), row=fill(1, 9), col=collect(1:9),
+        parnumber=fill(missing, 9), value=[0.0; fill(6.0, 8)],
+        transform=fill(missing, 9), predicttransform=fill(missing, 9),
+        updatetransform=fill(missing, 9))
+    sp = ekf_from_data_frame(vcat(df, gaps); manifesttype=[2], ncategories=[10])
+    rng = Xoshiro(6)
+    nrows = 120
+    starts = Int[]; times = Float64[]; y = Float64[]
+    for person in 1:4
+        push!(starts, length(y) + 1)
+        x = randn(rng)
+        m = 3 * randn(rng)
+        for t in 1:nrows
+            push!(times, t - 1.0)
+            push!(y, 1.0 + sum(6m + 12x .> 6 .* (0:8)))
+            x = 0.9x + 0.3 * randn(rng)
+        end
+    end
+    laplace = ctsem_laplace_objective(ctsem_objective(sp, starts, times,
+        reshape(y, 1, :)), [1, 3], [4, 5], [6], [1.0, 1.0])
+    before = C._CTSEM_OPCOUNT.inner_limited[]
+    for scales in ([1.2, 3.0], [3.0, 6.0]), k in 0:9
+        v = [-0.4 + 0.004k, 2.0, 0.0, scales[1], scales[2], 0.0]
+        r = ctsem_laplace_evaluate(laplace, v; gradient=true)
+        @test all(laplace.inner_converged)
+        @test isfinite(r.value) && all(isfinite, r.gradient)
+    end
+    @test C._CTSEM_OPCOUNT.inner_limited[] > before
+end
+
 @testset "the seeded gradient is exercised away from the optimum" begin
     # A single test point can hide a term that happens to vanish there. These
     # perturb the population scales and correlations, which are the parameters
