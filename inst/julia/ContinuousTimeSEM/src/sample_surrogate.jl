@@ -50,6 +50,13 @@
 # 334 on coresets of 8-12 units accepting 0.86-0.95. A chain gives its coreset
 # up where even the acceptance's upper bound over a batch makes it dearer than
 # a transition in full (`_surrogate_poor`), not on a batch's noise.
+#
+# The full density is whatever answers `_marginal_density!`, `_marginal_value`
+# and `_coreset_density!` in the chain's coordinates: an objective of the
+# parameters (`ctsem_sample_marginal`), or that objective seen through NUTS's
+# learnt map (sample_map_coreset.jl), where the log Jacobian is in both
+# densities and cancels in the test. Under the map the sampler fits one coreset
+# for every chain, between its stages, and the chains fit none of their own.
 
 """Warm-up states a chain's coreset is fitted from: its last this many."""
 const _SURROGATE_TRAIN = 64
@@ -106,11 +113,12 @@ end
 
 The leapfrog steps a transition of chain `d` takes on its coreset, each a
 gradient in full values (`_ctsem_gradient_values`), on average over the
-transitions so far; before any, a tree of depth three's.
+transitions since the coreset was fitted; before any, a tree of depth three's.
 """
-function _surrogate_work(d)
-    leap = d.transitions >= 10 ? d.leapfrogs / d.transitions : _smc_leapfrogs(Int[])
-    return _ctsem_gradient_values(d.objective) * leap
+_surrogate_work(d) = _surrogate_work(d.objective, d.leapfrogs, d.transitions)
+function _surrogate_work(objective, leapfrogs::Integer, transitions::Integer)
+    leap = transitions >= 10 ? leapfrogs / transitions : _smc_leapfrogs(Int[])
+    return _ctsem_gradient_values(objective) * leap
 end
 
 """
@@ -127,21 +135,23 @@ Read as less -- an acceptance near one, where `erfcinv` is steep, gave 0.04
 -- it shrank the second fit's errors, and half the seeds of test_smc.jl's
 fixture took a one- or two-unit coreset accepting 0.26-0.8.
 """
-function _surrogate_inflation(d)
-    (d.coreset === nothing || d.proposed < _SURROGATE_MIN_PROPOSED ||
-        !(d.error > 0)) && return 1.0
-    a = d.accepted / d.proposed
+_surrogate_inflation(d) = d.coreset === nothing ? 1.0 :
+    _surrogate_inflation(d.error, d.accepted, d.proposed)
+function _surrogate_inflation(error::Real, accepted::Integer, proposed::Integer)
+    (proposed < _SURROGATE_MIN_PROPOSED || !(error > 0)) && return 1.0
+    a = accepted / proposed
     0 < a < 1 || return a <= 0 ? 100.0 : 1.0
     implied = 2 * sqrt(2.0) * erfcinv(a)
-    return max(implied^2 / (2 * d.error^2), 1.0)
+    return max(implied^2 / (2 * error^2), 1.0)
 end
 
 """
     _SurrogateDensity(objective, gradient_method, ndim, seed)
 
-One chain's log density on the marginal route: the full objective until it
-has a coreset (`_surrogate_fit!`), the coreset after, with the state the
-endpoint test needs. Called as the chain's `logdensity!(g, x)`.
+One chain's log density: the full density until it has a coreset
+(`_surrogate_fit!`, `_surrogate_take!`), the coreset after, with the state the
+endpoint test needs. Called as the chain's `logdensity!(g, x)`. `fits` is the
+fits the chain has made of its own: given as `_SURROGATE_FITS`, it makes none.
 """
 mutable struct _SurrogateDensity{O}
     objective::O
@@ -152,13 +162,19 @@ mutable struct _SurrogateDensity{O}
     lc::Float64
     xold::Vector{Float64}
     gold::Vector{Float64}
+    # Moved endpoints tested and accepted since the coreset in use was fitted,
+    # and since the last batch of draws.
     proposed::Int
     accepted::Int
     batch_proposed::Int
     batch_accepted::Int
-    # Coreset gradients taken, and transitions run on the coreset.
+    # Coreset gradients taken, and transitions run, since it was fitted.
     leapfrogs::Int
     transitions::Int
+    # Over the whole run: the coreset gradients taken, and what they, the
+    # endpoints' values and the chain's own fits cost in full gradients.
+    calls::Int
+    spent::Float64
     size::Int
     share::Float64
     error::Float64
@@ -171,10 +187,10 @@ mutable struct _SurrogateDensity{O}
 end
 
 _SurrogateDensity(objective, gradient_method, ndim::Integer, seed::Integer;
-    floor::Real=0.8) =
+    floor::Real=0.8, fits::Integer=0) =
     _SurrogateDensity(objective, Symbol(gradient_method), nothing, NaN, NaN,
-        zeros(Int(ndim)), zeros(Int(ndim)), 0, 0, 0, 0, 0, 0, 0, 0.0, NaN, 0, false,
-        UInt64(seed), Float64(floor))
+        zeros(Int(ndim)), zeros(Int(ndim)), 0, 0, 0, 0, 0, 0, 0, 0.0, 0, 0.0, NaN,
+        Int(fits), false, UInt64(seed), Float64(floor))
 
 """The marginal samplers' full log density and gradient at `x`, into `g`;
 `-Inf` and a zero gradient where the point cannot be used. NUTS
@@ -226,7 +242,15 @@ function (d::_SurrogateDensity)(g::AbstractVector{Float64}, x::AbstractVector)
     cs = d.coreset
     cs === nothing && return _marginal_density!(d.objective, d.gradient_method, g, x)
     d.leapfrogs += 1
+    d.calls += 1
+    d.spent += d.share
     return _coreset_density!(d.objective, cs, g, x)
+end
+
+"""The full log density at `x`, its cost counted."""
+function _surrogate_value!(d::_SurrogateDensity, x::AbstractVector)
+    d.spent += 1 / _ctsem_gradient_values(d.objective)
+    return _marginal_value(d.objective, d.gradient_method, x)
 end
 
 # The hooks `_run_chain` and `_sample_draws!` call. Any other density answers
@@ -311,33 +335,79 @@ function _surrogate_fit!(d::_SurrogateDensity, states::Vector{Vector{Float64}},
         _ctsem_must_propagate(err) && rethrow()
         nothing
     end
+    d.spent += length(states) / _ctsem_gradient_values(d.objective)
     full === nothing && return logp
-    price = _SurrogatePrice(_surrogate_work(d), _surrogate_inflation(d), d.floor)
-    fit = _smc_coreset_fit(full.terms, full.total, _smc_unit_cost(d.objective), price,
-        price.work, Random.Xoshiro(d.seed + UInt64(d.fits)))
+    fit = _surrogate_select(d.objective, full.terms, full.total, _surrogate_work(d),
+        _surrogate_inflation(d), d.floor, Random.Xoshiro(d.seed + UInt64(d.fits)))
     if fit === nothing
         return d.coreset !== nothing && _surrogate_poor(d) ?
             _surrogate_abandon!(d, x, g) : logp
     end
-    previous = d.coreset
-    d.coreset = CTSEMCoreset(fit.units, fit.weights)
     gold = copy(g)
-    lc = d(g, x)
+    coreset = CTSEMCoreset(fit.units, fit.weights)
+    lc = _coreset_density!(d.objective, coreset, g, x)
     if !isfinite(lc)
-        d.coreset = previous
         copyto!(g, gold)
         return logp
     end
-    previous === nothing && (d.lp = logp)
+    lp = d.coreset === nothing ? logp : d.lp
+    _surrogate_take!(d, coreset, fit)
+    d.lp = lp
     d.lc = lc
-    d.size = length(fit.units)
+    return lc
+end
+
+"""
+    _surrogate_select(objective, terms, total, work, inflate, floor, rng)
+
+The coreset of least cost per effective transition for states whose units'
+terms are the columns of `terms` and whose sums are `total`
+(`_smc_coreset_fit`), a transition's work being `work` full values and the
+error's spread scaled by `inflate` (`_SurrogatePrice`); `nothing` where none is
+cheaper than a transition in full.
+"""
+function _surrogate_select(objective, terms::AbstractMatrix{Float64},
+    total::AbstractVector{Float64}, work::Float64, inflate::Float64, floor::Float64,
+    rng::AbstractRNG)
+    return _smc_coreset_fit(terms, total, _smc_unit_cost(objective),
+        _SurrogatePrice(work, inflate, floor), work, rng)
+end
+
+"""Chain `d` on the coreset `coreset` that `fit` (`_surrogate_select`)
+describes, from its next evaluation. Its tallies restart: acceptance and work
+are read for the coreset in use. The densities at the chain's point are the
+caller's to set, or the chain's next start's (`_surrogate_start!`)."""
+function _surrogate_take!(d::_SurrogateDensity, coreset::CTSEMCoreset, fit)
+    d.coreset = coreset
+    d.size = length(coreset.units)
     d.share = fit.share
     d.error = fit.error
-    # Acceptance is read for the coreset in use: warm-up's end gives up only
-    # one whose own moves were refused too often.
+    d.abandoned = false
+    d.proposed = 0
+    d.accepted = 0
     d.batch_proposed = 0
     d.batch_accepted = 0
-    return lc
+    d.leapfrogs = 0
+    d.transitions = 0
+    d.lp = NaN
+    d.lc = NaN
+    return d
+end
+
+"""
+    _surrogate_start!(logdensity!, x, logp)
+
+Where a chain starts or goes on, at `x`, with `logp` the density in use there:
+on a coreset, the full density there too, which its first transition's
+endpoint test reads. The coreset or the map may have changed since the chain
+last moved.
+"""
+_surrogate_start!(logdensity!, x, logp) = nothing
+function _surrogate_start!(d::_SurrogateDensity, x::Vector{Float64}, logp::Float64)
+    d.coreset === nothing && return nothing
+    d.lp = _surrogate_value!(d, x)
+    d.lc = logp
+    return nothing
 end
 
 """Before a transition: remember where it starts."""
@@ -365,7 +435,7 @@ function _surrogate_correct!(d::_SurrogateDensity, x::Vector{Float64},
     x == d.xold && return logp
     d.proposed += 1
     d.batch_proposed += 1
-    lp = _marginal_value(d.objective, d.gradient_method, x)
+    lp = _surrogate_value!(d, x)
     logratio = (lp - logp) - (d.lp - d.lc)
     if isfinite(lp) && log(rand(rng)) < logratio
         d.accepted += 1

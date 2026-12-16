@@ -1966,6 +1966,26 @@ end
 CTSEMJointMapDensity(m::CTSEMJointMap, count::Threads.Atomic{Int}) =
     CTSEMJointMapDensity(m, zeros(m.sampler.ndim), zeros(m.sampler.ndim), count)
 
+"""
+    _JMapChains
+
+What the chains of one run carry from stage to stage, whatever map they are
+under: the count of gradients taken on either density (`count`), each chain's
+density on its coreset (`surrogates`, `nothing` where there are no coresets),
+and the units' terms the coreset is fitted to (`terms`, a column a draw, and
+their sums, `totals`). `fits` counts the fits, `cost` is what they cost in full
+gradients, and `seed` gives each its random folds.
+"""
+mutable struct _JMapChains{S}
+    count::Threads.Atomic{Int}
+    surrogates::Union{Nothing,Vector{S}}
+    terms::Matrix{Float64}
+    totals::Vector{Float64}
+    fits::Int
+    cost::Float64
+    seed::UInt64
+end
+
 # Whether latent `xt` maps theta past the random-effect correlation bound
 # (sample_nuts.jl): there the wall (`_ctsem_corbound`) is negative. Asked at
 # every leapfrog step, so it is a few small factorizations beside the density's
@@ -1990,20 +2010,34 @@ function _jmap_past_bound(m::CTSEMJointMap, xt::AbstractVector)
     end
 end
 
-function (d::CTSEMJointMapDensity)(g::AbstractVector{Float64}, xt::AbstractVector)
-    Threads.atomic_add!(d.count, 1)
-    m = d.map
-    f = try
+(d::CTSEMJointMapDensity)(g::AbstractVector{Float64}, xt::AbstractVector) =
+    _jmap_density!(g, d, xt, nothing)
+
+"""`_jmap_forward`, `nothing` where the map cannot place the point."""
+function _jmap_try_forward(m::CTSEMJointMap, xt::AbstractVector)
+    return try
         _jmap_forward(m, xt)
     catch err
         _ctsem_must_propagate(err) && rethrow()
         nothing
     end
+end
+
+"""The latent density at `xt` and its gradient, into `g`: over every unit, or
+over a `coreset` of them where the parameters are the whole vector
+(sample_map_coreset.jl)."""
+function _jmap_density!(g::AbstractVector{Float64}, d::CTSEMJointMapDensity,
+    xt::AbstractVector, coreset::Union{Nothing,CTSEMCoreset})
+    Threads.atomic_add!(d.count, 1)
+    m = d.map
+    f = _jmap_try_forward(m, xt)
     if f === nothing
         fill!(g, 0.0)
         return -Inf
     end
-    v = ctsem_sample_density!(d.gj, m.sampler, _jmap_joint!(d.x, m.sampler, f.theta, f.us))
+    x = _jmap_joint!(d.x, m.sampler, f.theta, f.us)
+    v = coreset === nothing ? ctsem_sample_density!(d.gj, m.sampler, x) :
+        _sample_filter_density!(d.gj, m.sampler, x, coreset)
     if !(isfinite(v) && _jmap_reverse!(g, m, xt, f, d.gj))
         fill!(g, 0.0)
         return -Inf
@@ -3810,11 +3844,6 @@ function _jmap_kept_pool(st::_JMapKept)
     return reduce(hcat, cols)
 end
 
-"""A chain's density under map `m`, in a function of its own so that a caller
-reassigning its map captures none of its locals."""
-_jmap_density_for(m::CTSEMJointMap, counter::Threads.Atomic{Int}) =
-    c -> CTSEMJointMapDensity(m, counter)
-
 """A refit's learning during the kept draws, from every kept draw so far
 (`stages`, each segment's map and chains): the members' fixed summaries and
 theta's map (`_jmap_relearn`), then the units' learnt parts
@@ -3831,16 +3860,17 @@ function _jmap_kept_learn(m::CTSEMJointMap, st::_JMapKept, stages, results, rng,
 end
 
 """
-    _jmap_kept_refit!(st, counter, rng, seed, cfg)
+    _jmap_kept_refit!(st, chains, rng, seed, cfg)
 
 The map refitted from every kept draw so far, dropped segments included, as
 the learning windows and the end of learning fit it, and the chains carried to
 it and re-tuned (`cfg.nsettle` warm-up iterations, kept by no one): the
 finished segment joins `st.segments`, dropped where it leads and the units'
 spread in it is at the bar or past it (`cfg.drop`), and the next refit is due
-at twice the draws a chain has kept.
+at twice the draws a chain has kept. The chains' coreset, where they have one,
+is refitted with it (`_jmap_learn_coreset!`).
 """
-function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
+function _jmap_kept_refit!(st::_JMapKept, chains::_JMapChains, rng,
     seed::Integer, cfg)
     at = time()
     m = st.m
@@ -3859,6 +3889,8 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     stages = [(map=st.maps[k], results=st.segments[k]) for k in eachindex(st.segments)]
     moved = _jmap_moved(results, npar)
     st.pooled = hcat(st.pooled, reduce(hcat, th[moved]))
+    onto = _jmap_coreset_columns(chains)
+    _jmap_learn_coreset!(chains, m, _jmap_carried(m, (last(stages),), _JMAP_CORESET_DRAWS))
     # A refit that fails keeps the map the chains are on, so the draws kept so
     # far are not lost with it.
     learnt = try
@@ -3880,14 +3912,14 @@ function _jmap_kept_refit!(st::_JMapKept, counter::Threads.Atomic{Int}, rng,
     eps = median([r.stepsize for r in results])
     st.held = _sample_chains(length(results), cfg.parallel, seed, cfg.centre, cfg.metric,
         cfg.nsettle, 0, cfg.maxdepth, cfg.target_accept, cfg.maxdelta, 0.0,
-        cfg.adapt_metric, cfg.adapt, _jmap_density_for(m2, counter); init_eps=eps,
+        cfg.adapt_metric, cfg.adapt, _jmap_density_for(m2, chains); init_eps=eps,
         starts=starts)
     st.m = m2
     st.next = 2 * st.done
     secs = time() - at
     push!(st.log, (draws=st.done, secs=secs, refit=refit, rows=rows,
         units_spread=reading.spread, split=reading.split, dropped=drop,
-        function_units=ntaken, scale_sd=scale_sd, stepsize=eps))
+        function_units=ntaken, scale_sd=scale_sd, stepsize=eps, onto...))
     cfg.verbose && println(_console(), "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
         ntaken >= 0 ? string(", units' functions in ", ntaken, " units") : "",
@@ -3902,21 +3934,21 @@ end
 
 """Every chain extended by `wanted` draws, in pieces that stop at each refit
 that falls due (`_jmap_kept_refit!`)."""
-function _jmap_kept_grow!(st::_JMapKept, counter::Threads.Atomic{Int}, rng, wanted::Int,
+function _jmap_kept_grow!(st::_JMapKept, chains::_JMapChains, rng, wanted::Int,
     seed::Integer, cfg)
     left = wanted
     piece = 0
     while left > 0
         have = st.done + size(st.held[1].draws, 2)
         if have >= st.next
-            _jmap_kept_refit!(st, counter, rng, seed + 7919 * (length(st.maps) + 1), cfg)
+            _jmap_kept_refit!(st, chains, rng, seed + 7919 * (length(st.maps) + 1), cfg)
             have = st.done
         end
         k = min(left, st.next - have)
         piece += 1
         st.held = _merge_chains(st.held,
             _continue_chains(length(st.held), cfg.parallel, seed + 17 * piece, k,
-                cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.m, counter), st.held;
+                cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.m, chains), st.held;
                 progress=cfg.verbose, overwrite=cfg.overwrite,
                 progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink))
         left -= k
@@ -3925,7 +3957,7 @@ function _jmap_kept_grow!(st::_JMapKept, counter::Threads.Atomic{Int}, rng, want
 end
 
 """
-    _jmap_final(m, counter, ...; keep_learning)
+    _jmap_final(m, chains, ...; keep_learning)
 
 The kept draws, from map `m`: a re-tuning warm-up and `ndraws` a chain from
 `starts`, then extended by the one stopping rule (`_sample_until_target`)
@@ -3937,7 +3969,7 @@ by chain in order (draw `t` drawn under `maps[segment[t]]`) and their number
 a chain, the draws a chain the dropped segments held, the rule's trace, the
 refits' cost in full passes and their record, and the last map.
 """
-function _jmap_final(m::CTSEMJointMap, counter::Threads.Atomic{Int},
+function _jmap_final(m::CTSEMJointMap, chains::_JMapChains,
     nchains::Int, seed::Integer, nwarmup::Int, ndraws::Int, init_scale::Float64,
     eps::Float64, starts, min_ess::Float64, mean_ess::Float64, max_draws::Int,
     rhat_target::Float64, t0::Float64, coordinate, rng, pooled::Matrix{Float64}, cfg;
@@ -3946,14 +3978,14 @@ function _jmap_final(m::CTSEMJointMap, counter::Threads.Atomic{Int},
     first = min(ndraws, next)
     held = _sample_chains(nchains, cfg.parallel, seed, cfg.centre, cfg.metric, nwarmup,
         first, cfg.maxdepth, cfg.target_accept, cfg.maxdelta, init_scale, cfg.adapt_metric,
-        cfg.adapt, _jmap_density_for(m, counter); init_eps=eps, starts=starts,
+        cfg.adapt, _jmap_density_for(m, chains); init_eps=eps, starts=starts,
         progress=cfg.verbose, overwrite=cfg.overwrite,
         progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink)
     st = _JMapKept(m, typeof(m)[], Vector{_ChainResult}[], Bool[],
         Vector{Matrix{Float64}}[], held, 0, next, pooled, 0, NamedTuple[])
-    _jmap_kept_grow!(st, counter, rng, ndraws - first, seed + 500, cfg)
+    _jmap_kept_grow!(st, chains, rng, ndraws - first, seed + 500, cfg)
     run = _sample_until_target(() -> _jmap_kept_pool(st),
-        (wanted, attempt) -> _jmap_kept_grow!(st, counter, rng, wanted,
+        (wanted, attempt) -> _jmap_kept_grow!(st, chains, rng, wanted,
             seed + 1000 * attempt, cfg),
         nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, cfg.verbose; t0=t0,
         coordinate=coordinate)
@@ -3993,11 +4025,13 @@ maximum, `.ctBackendMaximumCheck()`, climbs the fit's objective from
 `means`).
 `map` is the starting map and `extra` its cost (`_jmap_build`), kept so that
 going on neither builds it again nor differs by what a second build's mode
-solves would.
+solves would; `chains` is what the chains carry between stages, their
+gradients counted so far and their coreset (`_JMapChains`).
 """
-struct CTSEMMapStart{M}
+struct CTSEMMapStart{M,C}
     map::M
     extra::Int
+    chains::C
     results::Vector{_ChainResult}
     gradients::Int
     secs::Float64
@@ -4007,8 +4041,8 @@ struct CTSEMMapStart{M}
     flagged::Vector{Bool}
 end
 
-function _jmap_start(m::CTSEMJointMap, extra::Int, results::Vector{_ChainResult}, moved,
-    gradients::Int, secs::Float64, bar::Float64, metric::Bool)
+function _jmap_start(m::CTSEMJointMap, extra::Int, chains::_JMapChains,
+    results::Vector{_ChainResult}, moved, secs::Float64, bar::Float64, metric::Bool)
     npar = m.npar
     means = zeros(npar, length(results))
     distance = fill(NaN, length(results))
@@ -4028,7 +4062,8 @@ function _jmap_start(m::CTSEMJointMap, extra::Int, results::Vector{_ChainResult}
         end
     end
     flagged = [bar > 0 && isfinite(d) && d > bar for d in distance]
-    return CTSEMMapStart(m, extra, results, gradients, secs, bar, distance, means, flagged)
+    return CTSEMMapStart(m, extra, chains, results, chains.count[] + extra, secs, bar,
+        distance, means, flagged)
 end
 
 """
@@ -4150,6 +4185,14 @@ theta's map is learnt from with those of the kept draws). Tempered SMC on the
 joint target hands over its last stage's map and particles
 (sample_smc_joint.jl). `nwarmup` is then the re-tuning warm-up before the
 kept draws.
+
+`coreset` lets the chains move on a coreset of the units, each draw's endpoint
+tested against the full density, where the parameters are the whole vector
+sampled (sample_map_coreset.jl); false takes every unit at every step, for the
+same posterior, and is what that is checked against. Ignored where effects are
+drawn. The record says what the chains ended on (`coreset_size` and its
+fellows, `_surrogate_record`) and what the run cost in full gradients (`cost`,
+beside the count of gradients taken on either density, `gradients`).
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -4167,7 +4210,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     resume::Union{Nothing,CTSEMMapStart}=nothing, handover::Union{Nothing,NamedTuple}=nothing,
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
-    keep_learning::Bool=true, cell_coupling::Bool=true)
+    keep_learning::Bool=true, cell_coupling::Bool=true, coreset::Bool=true)
     _laplace_refuse_ti(laplace, "NUTS through the learnt map")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
@@ -4216,7 +4259,6 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             placed=placed, cells=cell_coupling)
     end
     m, extra = built
-    counter = Threads.Atomic{Int}(0)
 
     ranges = UnitRange{Int}[1:npar]
     covs = Matrix{Float64}[Matrix{Float64}(I, npar, npar)]
@@ -4276,12 +4318,20 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # one (`CTSEMMapStart`).
     (first_only && isempty(windows)) && throw(ArgumentError(
         "first_only returns after the first learning window, and windows is empty"))
-    if resume !== nothing
-        (!isempty(windows) && length(resume.results) == nchains &&
-            size(resume.results[1].draws) == (D, Int(windows[1]))) ||
-            throw(ArgumentError("resume is not this call's first window"))
-        Threads.atomic_add!(counter, resume.gradients - extra)
-    end
+    (resume === nothing || (!isempty(windows) && length(resume.results) == nchains &&
+        size(resume.results[1].draws) == (D, Int(windows[1])))) ||
+        throw(ArgumentError("resume is not this call's first window"))
+    # What the chains carry between stages: their gradients' count and, where
+    # the parameters are all that is sampled, the coreset they move on
+    # (sample_map_coreset.jl), first fitted at draws of the normal they start
+    # in, or by each chain in its warm-up where no window follows to fit one
+    # after.
+    chains = resume !== nothing ? _jmap_chains_copy(resume.chains) :
+        _jmap_chains(m, Threads.Atomic{Int}(0), nchains, seed, Float64(target_accept),
+            coreset, isempty(windows) && handover === nothing)
+    counter = chains.count
+    (resume === nothing && !isempty(windows)) && _jmap_learn_coreset!(chains, m,
+        randn(Random.Xoshiro(chains.seed), D, _JMAP_CORESET_DRAWS); keep=false)
     fitstage = nothing
     for (w, nw) in enumerate(windows)
         mw = m
@@ -4293,13 +4343,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             _jmap_window_chains(nchains, parallel, seed + 101 * w, centre, metric,
             w == 1 ? nwarmup : Int(nsettle), Int(nw), Int(maxdepth), Float64(target_accept),
             Float64(maxdelta), Float64(init_scale), adapt_metric, adapt,
-            c -> CTSEMJointMapDensity(mw, counter); init_eps=eps, starts=starts,
+            _jmap_density_for(mw, chains); init_eps=eps, starts=starts,
             chain_callback=watch)
         learning.offset += learning.nwarmup + Int(nw)
         moved = _jmap_moved(results, npar)
         if w == 1 && first_only
             _progress_break(learning.reporter)
-            return _jmap_start(m, extra, results, moved, counter[] + extra, time() - t0,
+            return _jmap_start(m, extra, chains, results, moved, time() - t0,
                 Float64(centre_bar), hessian !== nothing)
         end
         _progress_break(learning.reporter)
@@ -4309,6 +4359,9 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         reading = _jmap_fit_reading(results, Th, npar, unitranges)
         fitstage = (map=mw, results=results, theta=Th, reading=reading)
         Wl = _pool_draws(results[moved], D)
+        onto = _jmap_coreset_columns(chains)
+        _jmap_learn_coreset!(chains, mw,
+            _jmap_carried(mw, ((map=mw, results=results),), _JMAP_CORESET_DRAWS))
         learn && (pooled = hcat(pooled, _jmap_align!(m, _jmap_thetas(m, Wl[1:npar, :]))))
         re = _jmap_relearn(m, Wl, pooled, rng, cfg, learning.logp)
         m2 = re.m
@@ -4319,7 +4372,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         push!(windowlog, (window=Int(nw), stopped=count(!, moved), refit=re.refit,
             shrink=re.lambda, stepsize=eps, refit_secs=re.refit_secs,
             map_secs=re.map_secs, placed=mw.placed, spread...,
-            _jmap_fit_columns(reading)...))
+            _jmap_fit_columns(reading)..., onto...))
         verbose && println(_console(), "  map window ", w, " of ", length(windows), ": ",
             nw, " draws a chain, ", count(!, moved), " chain(s) restarted, ", re.refit,
             " summaries refitted, step ", round(eps; sigdigits=3), " (settled ",
@@ -4335,7 +4388,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         results, settled = _jmap_window_chains(nchains, parallel, seed + 997, centre,
             metric, Int(nsettle), Int(ncheck), Int(maxdepth), Float64(target_accept),
             Float64(maxdelta), 0.0, adapt_metric, adapt,
-            c -> CTSEMJointMapDensity(mc, counter); init_eps=eps, starts=starts,
+            _jmap_density_for(mc, chains); init_eps=eps, starts=starts,
             chain_callback=watch)
         moved = _jmap_moved(results, npar)
         Wl = _pool_draws(results[moved], D)
@@ -4345,7 +4398,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         eps = median([r.stepsize for r in results[moved]])
         push!(windowlog, (window=0, stopped=count(!, moved), refit=0, shrink=NaN,
             stepsize=eps, refit_secs=0.0, map_secs=0.0, placed=mc.placed,
-            _jmap_chain_spread(results, settled)..., _jmap_fit_columns(creading)...))
+            _jmap_chain_spread(results, settled)..., _jmap_fit_columns(creading)...,
+            _jmap_coreset_columns(chains)...))
     end
     # The units' learnt parts, from the last full window's draws and the check
     # window's (`_jmap_learn_units`).
@@ -4394,12 +4448,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     resumed_secs = resume === nothing ? 0.0 : resume.secs
     learned = time() - t0 + resumed_secs
     learn_gradients = counter[] + extra
+    learn_cost = _jmap_full_gradients(chains) + extra
 
     # The kept draws, to the targets, judged on theta: under a map learnt on
     # while they are drawn (`keep_learning`), or under the map learning ended
     # with.
     kept_before = counter[]
-    final = _jmap_final(m, counter, nchains, seed,
+    final = _jmap_final(m, chains, nchains, seed,
         isempty(windows) ? nwarmup : Int(nsettle), ndraws, Float64(init_scale), eps,
         starts, Float64(min_ess), Float64(mean_ess), max(Int(max_draws), ndraws),
         Float64(rhat_target), t0, coordinate, rng, pooled, cfg;
@@ -4429,8 +4484,13 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             target_accept=[r.target for r in results],
             warmup_divergent=[r.warmup_divergent for r in results], trace=final.trace,
             saved_effects=save_effects, effects=reported.effects),
+        _surrogate_record(chains.surrogates),
         (sampler="nuts", placement=_saem_placement_summary(nothing),
          map=(gradients=counter[] + extra + (hybrid ? total : 0),
+              # What those cost in full gradients, with the full values at the
+              # endpoints of draws on a coreset and at its fits' points.
+              cost=_jmap_full_gradients(chains) + extra + (hybrid ? total : 0),
+              learn_cost=learn_cost,
               learn_gradients=learn_gradients, learn_secs=learned,
               # Iterations a chain before its kept draws: the learning
               # schedule and the final phase's warm-up.
