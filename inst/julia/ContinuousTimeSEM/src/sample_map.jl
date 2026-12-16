@@ -4492,6 +4492,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             saved_effects=save_effects, effects=reported.effects),
         _surrogate_record(chains.surrogates),
         (sampler="nuts", placement=_saem_placement_summary(nothing),
+         # The units a coreset is chosen from, 0 where none applies.
+         nunits=_jmap_coreset_capable(laplace) ? length(laplace.units.members) : 0,
          map=(gradients=counter[] + extra + (hybrid ? total : 0),
               # What those cost in full gradients, with the full values at the
               # endpoints of draws on a coreset and at its fits' points.

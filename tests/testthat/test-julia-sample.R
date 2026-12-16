@@ -589,13 +589,23 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   # to draw, and the map takes the filter objective through its Laplace view
   # of none. Read against NUTS with a fixed metric on the same target.
   fit <- .no_effects_fixture()
-  map <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
+  ask <- function(...) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", cores = 1,
-    control = list(chains = 2, draws = 300L, processes = FALSE))))
+    control = list(chains = 2, draws = 300L, processes = FALSE, ...))))
+  map <- ask()
   expect_identical(map$sample$sampler, "nuts")
   expect_identical(map$sample$target, "marginal")
   expect_equal(ncol(map$estimate$rawposterior), length(fit$estimate$raw))
   expect_lt(.map_z(map, .fixed_nuts_reference(fit, chains = 2L, draws = 300L)), 4)
+  # The parameters are all it samples, so its chains may move on a coreset of
+  # the subjects (sample_map_coreset.jl, checked on closed forms in the engine
+  # suite), and `coreset = FALSE` reaches the engine.
+  expect_length(map$sample$chain_coreset_size, 2L)
+  expect_equal(map$sample$nunits, length(fit$model_spec$subject_starts))
+  expect_lte(map$sample$map$learn_full_gradients, map$sample$map$full_gradients)
+  full <- ask(coreset = FALSE)
+  expect_false(full$sample$coreset)
+  expect_equal(full$sample$map$full_gradients, full$sample$map$gradients)
 })
 
 test_that("the map couples each member to what its subject reads, its own TI values alone", {
