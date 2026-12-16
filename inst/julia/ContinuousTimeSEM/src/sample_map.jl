@@ -4588,9 +4588,9 @@ of their standard normal, and the parameters are whitened by the marginal
 Hessian (`hessian`), as on every target. The map learnt is of the parameters,
 so how the innovations depend on them stays in the target: where a Gaussian
 indicator's measurement variance nears zero the innovations' posterior narrows
-with it, and the chains reach that tail slowly. With the map kept as built
-from the fit (`fixed`) they missed it at an R-hat near 1.01 (CT-SEM's
-review/SAMPLING-state-explicit-target-2026-12.md).
+with it, and the chains seldom enter that tail, the map learnt or kept as built
+from the fit (`fixed`). A run that missed it can report an R-hat near 1
+(CT-SEM's review/SAMPLING-state-explicit-target-2026-12.md).
 """
 function ctsem_sample_map(objective::CTSEMJointObjective, values::AbstractVector;
     resume=nothing, kwargs...)

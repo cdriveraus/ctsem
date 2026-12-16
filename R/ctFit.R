@@ -755,9 +755,10 @@ T0VARredundancies <- function(ctm) {
 #' reports the posterior mean of each latent process at each row of the data
 #' in \code{fit$estimate$states}, and its standard deviation in
 #' \code{fit$sample$states_sd}. It samples more slowly than
-#' \code{intoverstates=TRUE}. With Gaussian indicators, small values of the
-#' measurement error standard deviation are sampled slowest, so its lower
-#' interval limit can be too high unless R-hat is close to 1.
+#' \code{intoverstates=TRUE}. With Gaussian indicators, small values of an
+#' estimated measurement error standard deviation are rarely reached, so its
+#' lower interval limit can be too high even where R-hat is close to 1. Use
+#' \code{intoverstates=TRUE} for such models.
 #' \code{optimize=TRUE} is refused, because the joint mode of states and
 #' parameters is not a useful estimate. With
 #' \code{optimcontrol$estonly=TRUE} the mode is returned anyway, without

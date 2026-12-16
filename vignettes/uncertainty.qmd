@@ -301,8 +301,7 @@ the parameters and makes no Gaussian assumption about them:
 ```{r state-explicit-sample}
 state_explicit_samp <- ctFit(
   count_dat, count_fit_model, backend = "julia",
-  intoverstates = FALSE, optimize = FALSE, priors = TRUE,
-  sampleControl = list(chains = 1, iter = 120), verbose = 0
+  intoverstates = FALSE, optimize = FALSE, priors = TRUE, verbose = 0
 )
 state_explicit_samp$estimate$se
 dim(state_explicit_samp$estimate$states)
