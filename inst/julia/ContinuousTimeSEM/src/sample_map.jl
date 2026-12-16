@@ -4450,6 +4450,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               # Iterations a chain before its kept draws: the learning
               # schedule and the final phase's warm-up.
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
+              # Whether the map built from the fit was kept, nothing learnt.
+              fixed=fixed,
               windows=windowlog, coordinates=D - npar, integrated=hybrid,
               kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
               placed=mf.placed, scale=scaleinfo, functions=fninfo, relearned=final.log,
