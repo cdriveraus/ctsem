@@ -571,8 +571,7 @@ function _tan_cat_lane_pass!(o::TanCatObs{W}, taud::Vector{D}, Jd::Matrix{D},
     nodes, weights = _binary_rule()
     logZ, m, v, handled = _binary_moment_partials!(Jd, D(a.v, lanes(a.d)),
         D(b.v, lanes(b.d)), o.y, nodes, weights, view(taud, 1:e), o.kind)
-    handled || return _TAN_REFUSED
-    isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
+    handled && isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
     put(s::TanS{W}, x) = TanS{W}(ForwardDiff.value(x), ntuple(w -> w0 <= w < w0 + K ?
         ForwardDiff.partials(x, w - w0 + 1) : first ? 0.0 : s.d[w], Val(W)), 0.0)
     o.logZ = put(o.logZ, logZ)
@@ -608,9 +607,11 @@ move), seeded one of two ways, whichever takes fewer passes:
   in those inputs, contracted with their tangents. An input with no tangent
   adds nothing to a contraction, so a Hessian's twelve lanes take one pass
   where a row reads few moving inputs.
-A status code: `_TAN_REFUSED` where the partials are not the rule's own
-(`_binary_moment_partials!`), `_TAN_INVALID` where the observation has no
-support.
+A status code: `_TAN_INVALID` where the observation has no support, or where
+the partials are not the rule's own (`_binary_moment_partials!`). The second is
+a mode search that used its budget, at a prediction some 1e12 units wide that a
+trial point with explosive dynamics makes, so the point is invalid. Refused
+there, it stopped the fit.
 """
 function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W},
     e::Int, live::Int) where {W}
@@ -662,8 +663,7 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
         bd = rb > 0 ? D(b.v, seed(rb)) : D(b.v)
         logZ, m, v, handled = _binary_moment_partials!(Jd, ad, bd, o.y, nodes, weights,
             view(taud, 1:e), o.kind)
-        handled || return _TAN_REFUSED
-        isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
+        handled && isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
         dlogZ = _tan_cat_contract(dlogZ, logZ, du, sel, ns)
         dm = _tan_cat_contract(dm, m, du, sel, ns)
         dv = _tan_cat_contract(dv, v, du, sel, ns)
@@ -743,8 +743,7 @@ function _tan_cat_moments_jet!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVe
     a, b = o.a, o.b
     logZ, m, v, handled = _binary_moment_partials!(Jm, jet(a.v, a.d, a.s),
         jet(b.v, b.d, b.s), o.y, nodes, weights, view(tauj, 1:e), o.kind)
-    handled || return _TAN_REFUSED
-    isfinite(logZ.v) || return _TAN_INVALID
+    handled && isfinite(logZ.v) || return _TAN_INVALID
     lanes(x) = ntuple(w -> w <= JW ? x.d[w] : 0.0, Val(W))
     o.logZ = TanS{W}(logZ.v, lanes(logZ), logZ.s)
     o.m = TanS{W}(m.v, lanes(m), m.s)

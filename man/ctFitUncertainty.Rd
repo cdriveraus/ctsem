@@ -116,7 +116,7 @@ about 350 and 1.025. The method finally used is the one reported, and
 For \code{method = 'sample'} the entries are the sampler settings in the
 Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 \code{saveEffects}, \code{processes}, \code{tipredMissing},
-\code{sampler}, \code{placeUnits}, \code{unitScale},
+\code{sampler}, \code{map}, \code{placeUnits}, \code{unitScale},
 \code{unitFunctions}, \code{keepLearning}, \code{cellCoupling},
 \code{particles},
 \code{coreset}, \code{placement},
@@ -370,7 +370,11 @@ in windows before any draws are kept and refined while it samples. It
 takes its own warmup and does not use \code{warmup}. Without random
 effects, and for an augmented fit, the map starts from the interval
 check's estimate of the posterior, which is made first if the fit has
-none. \code{'saem'} draws every random effect by Metropolis-within-Gibbs
+none. \code{map = FALSE} runs NUTS without learning a map. Its metric
+then stays as it starts, \code{warmup} (200) iterations tune the step
+size, and the maximum check is not made. Use it to compare the default
+sampler's draws with a sampler that learns nothing.
+\code{'saem'} draws every random effect by Metropolis-within-Gibbs
 and the parameters given them by NUTS. \code{'smc'} is tempered
 sequential Monte Carlo: it moves \code{particles} (200) draws from an
 approximation to the posterior in stages, then starts \code{chains} chains
@@ -379,10 +383,10 @@ NUTS. A setting that the sampler does not use gives a warning.
 
 With no sampled random effects (no random effects, an augmented fit, or
 random effects that the Kalman filter integrates) and at least two
-subjects, \code{'nuts'} and \code{'smc'} evaluate a weighted subset of the subjects for most steps
-and correct with the full density, so the draws are exact. This is faster
-with many subjects. \code{coreset = FALSE} evaluates every subject
-throughout.
+subjects, \code{'nuts'} and \code{'smc'} evaluate a weighted subset of
+the subjects for most steps and correct with the full density, so the
+draws are exact. This is faster with many subjects. \code{coreset =
+FALSE} evaluates every subject throughout.
 
 With \code{placeUnits = TRUE} the map finds each subject's most likely
 random effects at every step. A step then costs about 10 to 20 times as
@@ -404,9 +408,12 @@ it to \code{FALSE} to follow them by a linear approximation only.
 With \code{intoverstates = FALSE} the map is not used: NUTS samples the
 parameters and the latent states with the fit's curvature as its metric,
 and \code{settleTol} ends its warmup early once the metric stops changing
-(off by default).
+(off by default). It needs many more draws for the same effective sample
+size than sampling with the latent states integrated.
 
-\code{adapt_metric} re-estimates NUTS's metric during warmup.
+\code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
+150 iterations or more. It applies with \code{map = FALSE} and with
+\code{intoverstates = FALSE}.
 \code{control$placement} sets where
 the chains start. \code{'fit'} starts them around the fit's estimate, and
 is the default. If the random-effects check finds that the Laplace

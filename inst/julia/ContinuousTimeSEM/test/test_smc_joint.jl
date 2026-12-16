@@ -13,54 +13,11 @@
 
 using LinearAlgebra, Random, Statistics
 
-isdefined(@__MODULE__, :_fresh_linear) || include("laplace_fixtures.jl")
-
-function _smcj_linear(nsubjects::Int; seed::Int=3)
-    starts, times, data = _laplace_test_data(nsubjects, 1; seed=seed)
-    prior = ctsem_objective(_LAPLACE_LINEAR_OBJECTIVE.params, starts, times, data;
-        prior_index=collect(1:8), prior_scale=ones(8))
-    return ctsem_laplace_objective(prior, [1, 2], [6, 7], [8], [1.0, 1.0]),
-        copy(_LAPLACE_LINEAR_VALUES)
-end
-
-# The gradient and negative Hessian in `u` of unit `U`'s log integrand
-# `ll_U(theta, u) - |u|^2 / 2`, by differences, which are exact for a quadratic
-# at any step.
-function _smcj_unit_quadratic(laplace, U, theta, u)
-    f = v -> _unit_loglik(laplace, U, theta, v) - sum(abs2, v) / 2
-    k = length(u)
-    h = 0.5
-    e = j -> (z = zeros(k); z[j] = h; z)
-    g = [(f(u .+ e(a)) - f(u .- e(a))) / (2h) for a in 1:k]
-    Q = [-(f(u .+ e(a) .+ e(b)) - f(u .+ e(a) .- e(b)) - f(u .- e(a) .+ e(b)) +
-        f(u .- e(a) .- e(b))) / (4h^2) for a in 1:k, b in 1:k]
-    return g, Q
-end
-
-# Each unit's effects at every draw, standardised by the unit's exact
-# conditional given the draw's theta: `R (u - m)`, `R' R` the conditional
-# precision, `m` its mean, both read off the unit's quadratic log integrand at
-# `u` itself. Standard normal, independently, if the draws are the joint's.
-function _smcj_residuals(laplace, draws::AbstractMatrix, npar::Int; every::Int=1)
-    P = ContinuousTimeSEM
-    starts, _ = P._laplace_deviation_offsets(laplace)
-    out = Float64[]
-    for t in 1:every:size(draws, 2)
-        theta = draws[1:npar, t]
-        L = P._laplace_popchols(theta, laplace.spec)[1]
-        for U in eachindex(laplace.units.members)
-            d = draws[npar .+ starts[U][1] .+ (1:2), t]
-            u = L \ d
-            g, Q = _smcj_unit_quadratic(laplace, U, theta, u)
-            append!(out, cholesky(Symmetric(Q)).U * (-(Q \ g)))
-        end
-    end
-    return out
-end
+isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
 
 @testset "the joint target's start density is the start map's pushforward" begin
     P = ContinuousTimeSEM
-    for (laplace, x0, label) in ((_smcj_linear(10)..., "one level"),
+    for (laplace, x0, label) in ((_joint_linear(10)..., "one level"),
                                  (_fresh_twolevel()..., "two levels"))
         t = P._smc_joint_target(laplace, x0, nothing, 2.0, length(x0), true, true, 50,
             nothing, false)
@@ -91,7 +48,7 @@ end
 end
 
 @testset "tempered SMC on the joint target draws each unit's exact conditional and theta's exact marginal" begin
-    laplace, x0 = _smcj_linear(12)
+    laplace, x0 = _joint_linear(12)
     npar = length(x0)
     H = ContinuousTimeSEM.ctsem_hessian(laplace, x0)
     common = (hessian=H, widen=1.5, nparticles=100, nmoves=2, maxdepth=6, seed=3,
@@ -127,7 +84,7 @@ end
     @test maximum(z) < 4
     @test all(0.8 .< vec(std(Xj; dims=2)) ./ sr .< 1.25)
     # Each unit's effects given theta: standard normal residuals.
-    r = _smcj_residuals(laplace, joint.draws, npar; every=3)
+    r = _joint_residuals(laplace, joint.draws, npar; every=3)
     @test abs(mean(r)) < 0.1
     @test 0.85 < var(r) < 1.15
 end
@@ -135,7 +92,7 @@ end
 @testset "tempered SMC on the joint target reaches a population sd's lower tail" begin
     # Four subjects: the first effect's population sd (raw position 6) is
     # weakly identified, and its effects shrink with it.
-    laplace, x0 = _smcj_linear(4; seed=5)
+    laplace, x0 = _joint_linear(4; seed=5)
     H = ContinuousTimeSEM.ctsem_hessian(laplace, x0)
     common = (hessian=H, widen=2.0, nparticles=100, nmoves=2, maxdepth=6, seed=11,
         ndraws=10, max_draws=80, parallel=false)

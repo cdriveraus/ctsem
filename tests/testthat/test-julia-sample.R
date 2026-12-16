@@ -4,12 +4,15 @@
 # effects the filter integrates exactly integrated, and a marginal target (a
 # model without random effects, or one fitted with intoverpop = 'augmented').
 # 'saem' is SAEM's kernel on the joint target, 'smc' tempered SMC, whose
-# particles hand over to NUTS's chains.
-# NUTS with a fixed metric runs only on the state-explicit target
-# (`intoverstates = FALSE`), where the map does not.
+# particles hand over to NUTS's chains, on either.
+# `control$map = FALSE` is NUTS with the fit's metric and nothing learnt, on
+# the same targets. On the state-explicit target (`intoverstates = FALSE`),
+# where the map does not run, NUTS has a fixed metric either way.
 #
-# The statistics of the sampler are tested in the engine suite, against
-# posteriors known in closed form. What is tested here is the R side of it: that
+# The statistics of the samplers are tested in the engine suite, against
+# posteriors known in closed form (test_sample_map.jl for the default sampler
+# and for `map = FALSE`, test_smc.jl, test_smc_joint.jl, test_saem.jl,
+# test_sampler.jl). What is tested here is the R side of it: that
 # a sampled fit is a `ctJuliaFit` the existing summary machinery can read, that
 # the diagnostics arrive intact, and that the failure modes are refused rather
 # than half-performed.
@@ -392,9 +395,8 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
     control = list(placement = "saem")),
     "does not apply to control$sampler = 'nuts'", fixed = TRUE)
   # A setting the map does not read is said to be unused.
-  expect_warning(ctsem:::.ctSampleSettingsUnused(list(settleTol = 0.1),
-    "nuts", character(0)), "settleTol is not used by NUTS through the learnt map",
-    fixed = TRUE)
+  expect_warning(ctsem:::.ctSampleSettingsUnused(list(settleTol = 0.1), "nuts"),
+    "settleTol is not used by NUTS through the learnt map", fixed = TRUE)
 
   # The map's learning windows report, as one phase counted over the whole
   # schedule, before the kept draws' warm-up and draws. They reported nothing
@@ -507,10 +509,34 @@ test_that("NUTS through the learnt map maps the effects the filter cannot integr
   expect_lt(.map_z(plain, r$ref), 4)
   expect_error(ctsem:::.ctBackendSampleControl(list(unitFunctions = "no")),
     "control$unitFunctions must be TRUE or FALSE", fixed = TRUE)
+  # `map` is NUTS's, and refused with another sampler.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(sampler = "saem", placement = "fit", keepLearning = FALSE)),
-    "control$keepLearning sets NUTS's learnt map, and this run samples with control$sampler = 'saem'",
+    control = list(sampler = "saem", placement = "fit", map = FALSE)),
+    "control$map says whether NUTS learns its map, and this run samples with control$sampler = 'saem'",
     fixed = TRUE)
+  # With `map = FALSE` nothing is learnt at all: NUTS with the metric the fit
+  # gives, here the parameters whitened by the Hessian and each subject's
+  # drift non-centred by its summary at the estimate. `warmup` is then the
+  # chains' own, and the maximum check, which reads the first learning
+  # window, is not made.
+  fixed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
+      warmup = 150L, processes = FALSE, map = FALSE, saveEffects = TRUE))))
+  fx <- fixed$sample
+  expect_identical(fx$sampler, "nuts")
+  expect_identical(fx$target, "joint")
+  expect_true(fx$map$fixed)
+  expect_false(r$map$sample$map$fixed)
+  expect_null(fx$map$windows)
+  expect_null(fx$map$functions)
+  expect_equal(NROW(fx$map$relearned), 0L)
+  expect_identical(fx$warmup, 150L)
+  expect_null(fx$maximumcheck)
+  expect_length(fx$effect_mean, length(r$map$sample$effect_mean))
+  expect_lt(.map_z(fixed, r$ref), 4)
+  expect_lt(max(abs(fx$effect_mean - r$saem$sample$effect_mean) /
+    r$saem$sample$effect_sd), 0.5)
+  expect_true(any(grepl("no map learnt", capture.output(print(fx)), fixed = TRUE)))
   # Sampling never uses the Laplace approximation, and 'laplace' is refused by
   # name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace"),
@@ -568,6 +594,12 @@ test_that("a map that fits poorly says so after learning and at the end, naming 
   expect_match(text, "cost 40 times", fixed = TRUE)
   expect_match(text, "changes with cint1 and drift_eta1", fixed = TRUE)
   expect_match(text, "where drift_eta1 is low and cint1 is high", fixed = TRUE)
+  expect_match(text, "the map the sampler learnt fits this one poorly", fixed = TRUE)
+  # With map = FALSE no map was learnt, and the reason given is that.
+  text <- ctsem:::.ctMapFitShortText(list(map = list(cost_normal = 40, kept = kept,
+    fixed = TRUE)))
+  expect_match(text, "with map = FALSE the sampler does not learn", fixed = TRUE)
+  expect_false(grepl("the map the sampler learnt", text, fixed = TRUE))
   expect_null(ctsem:::.ctMapFitShortText(list(map = list(cost_normal = 5, kept = kept))))
   expect_null(ctsem:::.ctMapFitShortText(list(map = NULL)))
   # A normal target's cost: 2^depth - 1 at the depth measured for its size.
@@ -597,7 +629,8 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   expect_identical(map$sample$sampler, "nuts")
   expect_identical(map$sample$target, "marginal")
   expect_equal(ncol(map$estimate$rawposterior), length(fit$estimate$raw))
-  expect_lt(.map_z(map, .fixed_nuts_reference(fit, chains = 2L, draws = 300L)), 4)
+  reference <- .fixed_nuts_reference(fit, chains = 2L, draws = 300L)
+  expect_lt(.map_z(map, reference), 4)
   # The parameters are all it samples, so its chains may move on a coreset of
   # the subjects (sample_map_coreset.jl, checked on closed forms in the engine
   # suite), and `coreset = FALSE` reaches the engine.
@@ -609,6 +642,20 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   full <- ask(coreset = FALSE)
   expect_false(full$sample$coreset)
   expect_equal(full$sample$map$full_gradients, full$sample$map$gradients)
+  # `map = FALSE` on the same target: nothing learnt, no maximum check, the
+  # warm-up the caller's, and the chains on a coreset too.
+  fixed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
+    method = "sample", cores = 1, control = list(chains = 2, draws = 300L,
+      warmup = 150L, map = FALSE, processes = FALSE))))
+  expect_identical(fixed$sample$sampler, "nuts")
+  expect_identical(fixed$sample$target, "marginal")
+  expect_true(fixed$sample$map$fixed)
+  expect_false(map$sample$map$fixed)
+  expect_identical(fixed$sample$warmup, 150L)
+  expect_null(fixed$sample$maximumcheck)
+  expect_true(fixed$sample$coreset)
+  expect_lt(fixed$sample$map$full_gradients, fixed$sample$map$gradients)
+  expect_lt(.map_z(fixed, reference), 4)
 })
 
 test_that("the map couples each member to what its subject reads, its own TI values alone", {
@@ -1081,48 +1128,76 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   fit <- .maximum_fixture()
   npar <- length(fit$estimate$raw)
   # An estimate that is not the maximum, with the maximum's Hessian: moved
-  # along the widest direction to four times the bar, so the chains, which go
-  # to where the posterior is, are centred about that far from it in the
-  # Hessian's metric, and past the bar still against their own spread (the
-  # nearest of 40 chains, seeds 1-20 on Julia 1.13.3, at 35 of 27.9).
+  # along the widest direction to four times the bar, about twice the bar in
+  # log posterior below the maximum.
+  margin <- ctsem:::.ctMaximumMargin
+  bar <- ctsem:::.ctMaximumBar(npar)
   moved <- fit
   e <- eigen(as.matrix(fit$estimate$cov), symmetric = TRUE)
-  moved$estimate$raw <- fit$estimate$raw +
-    sqrt(4 * ctsem:::.ctMaximumBar(npar) * e$values[1]) * e$vectors[, 1]
-  warned <- character()
-  far <- suppressMessages(withCallingHandlers(
-    ctFitUncertainty(moved, method = "sample", intoverpop = "none", cores = 1,
-      control = list(chains = 2, draws = 40L, minESS = 0, processes = FALSE)),
-    warning = function(w) {
+  step <- sqrt(4 * bar * e$values[1]) * e$vectors[, 1]
+  moved$estimate$raw <- fit$estimate$raw + step
+  muffled <- function(expr) {
+    warned <- character()
+    value <- suppressMessages(withCallingHandlers(expr, warning = function(w) {
       warned <<- c(warned, conditionMessage(w))
       invokeRestart("muffleWarning")
     }))
-  mc <- far$sample$maximumcheck
-  expect_true(all(mc$flagged))
-  expect_true(all(mc$distance > mc$bar))
-  expect_true(mc$climbed)
-  expect_true(mc$higher)
-  expect_gt(mc$gain, ctsem:::.ctMaximumMargin)
-  expect_length(mc$raw, npar)
-  expect_true(any(grepl("not the highest maximum", warned, fixed = TRUE)))
-  # The climb's end is far nearer the maximum than the moved estimate is,
-  # along the direction it was moved (0 at the maximum, 1 at the moved
-  # estimate, in the Hessian's metric). Here the end is a chain's mean, and
-  # across the other directions it lies wherever the chain's first window
-  # left it: the posterior is up to 4.6 times wider than the Hessian's normal,
-  # most along the ridge between the initial and manifest means, and where
-  # the window ends there moves with the fit's last bits. Read as the largest
-  # coordinate in Hessian standard errors, one run of 13 put it 9.1 se out on
-  # that ridge (T0m_eta1 +0.20, mm_Y1 -0.21, their sum unmoved), and moving
-  # the estimate by 1e-11 changed which; along the move every run came back
-  # to within 0.19 (the default seed, seeds 1-8 and four such shifts, Julia
-  # 1.13.3, local).
-  S <- as.matrix(fit$estimate$cov)
-  step <- moved$estimate$raw - fit$estimate$raw
-  along <- sum((mc$raw - fit$estimate$raw) * solve(S, step)) / sum(step * solve(S, step))
-  expect_lt(abs(along), 0.5)
+    list(value = value, warned = warned)
+  }
+  # A sample from it: the chains go to where the posterior is, so their first
+  # window's means are far from the moved estimate. Whether a mean is past
+  # the bar against the window's own spread is that run's: a chain still on
+  # its way spreads along its path. Both of two chains passed in 20 seeds on
+  # Windows (the nearer at 35 of 27.9, Julia 1.13.3) and not on AVX2 Linux at
+  # juliaFit 584554d9, where asserting that they pass failed. So this run is
+  # read for the rule, and the climb below from centres given to it.
+  run <- muffled(ctFitUncertainty(moved, method = "sample", intoverpop = "none",
+    cores = 1, control = list(chains = 2, draws = 40L, minESS = 0, processes = FALSE)))
+  far <- run$value
+  seen <- far$sample$maximumcheck
+  expect_length(seen$distance, 2L)
+  expect_equal(seen$bar, bar)
+  expect_identical(seen$flagged, seen$distance > seen$bar)
+  expect_identical(seen$climbed, any(seen$flagged))
+  if (seen$climbed) expect_identical(seen$higher, seen$gain > margin)
+  expect_identical(any(grepl("not the highest maximum", run$warned, fixed = TRUE)),
+    seen$higher)
   # The sample itself does not depend on where the estimate was.
   expect_true(all(is.finite(far$estimate$rawposterior)))
+
+  # The climb, from centres given to it, past the bar in the moved estimate's
+  # metric: a point further from the maximum than the moved estimate is, on
+  # the maximum's other side, which starts below the moved estimate and has
+  # to climb; and the maximum itself, which is above it before any step.
+  S <- as.matrix(fit$estimate$cov)
+  centres <- cbind(fit$estimate$raw - 1.25 * step, fit$estimate$raw)
+  distance <- apply(centres - moved$estimate$raw, 2, function(d) sum(d * solve(S, d)))
+  expect_true(all(distance > bar))
+  centre <- function(at) list(bar = bar, distance = distance[at],
+    flagged = distance[at] > bar, means = centres[, at, drop = FALSE],
+    draws = 40L, secs = 0, gradients = 0)
+  along <- function(point) sum((point - fit$estimate$raw) * solve(S, step)) /
+    sum(step * solve(S, step))
+  climb <- muffled(ctsem:::.ctBackendMaximumCheck(moved, centre(1L), cores = 1,
+    progress = FALSE))
+  mc <- climb$value
+  expect_true(mc$climbed)
+  expect_lt(mc$start_values, mc$reference)
+  expect_gt(mc$iterations, 0L)
+  expect_true(mc$higher)
+  expect_gt(mc$gain, margin)
+  expect_length(mc$raw, npar)
+  expect_true(any(grepl("not the highest maximum", climb$warned, fixed = TRUE)))
+  # It stops once past the margin, nearer the maximum than it started.
+  expect_lt(abs(along(mc$raw)), 1.25)
+  # A start already past the margin is the point, with no climb, and ends the
+  # search: the other start is not climbed.
+  both <- muffled(ctsem:::.ctBackendMaximumCheck(moved, centre(1:2), cores = 1,
+    progress = FALSE))$value
+  expect_true(both$higher)
+  expect_equal(both$raw, centres[, 2L])
+  expect_identical(both$iterations, c(0L, 0L))
+  expect_gt(both$start_values[2L], both$reference + margin)
   # The climb started on the estimate's covariance, and says when it passed.
   expect_true(mc$metric)
   expect_true(all(mc$passed[mc$iterations > 0] >= 1L))
@@ -1145,18 +1220,22 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   # Asked to finish, it climbs every start to its own end and keeps each end:
   # what a sampled fit's check does before the fit is made again from the
   # highest.
-  centre <- list(bar = mc$bar, distance = mc$distance, flagged = mc$flagged,
-    means = cbind((fit$estimate$raw + moved$estimate$raw) / 2, mc$raw),
-    draws = 40L, secs = 0, gradients = 0)
-  ended <- suppressWarnings(ctsem:::.ctBackendMaximumCheck(moved, centre,
+  ended <- suppressWarnings(ctsem:::.ctBackendMaximumCheck(moved, centre(1:2),
     cores = 1, progress = FALSE, finish = TRUE))
   expect_true(ended$higher)
   expect_equal(dim(ended$ends), c(npar, 2L))
   expect_true(all(is.finite(ended$ends)))
   expect_true(all(ended$passed >= 1L))
-  expect_true(all(ended$end_values > ended$reference + ctsem:::.ctMaximumMargin))
+  expect_true(all(ended$end_values > ended$reference + margin))
   expect_equal(ended$value, max(ended$end_values))
   expect_gte(ended$value, mc$value - 1e-6)
+  # Each end is far nearer the maximum than the moved estimate is, along the
+  # direction it was moved (0 at the maximum, 1 at the moved estimate, in the
+  # Hessian's metric). Across the other directions an end lies where the
+  # climb's own rule stopped it: the posterior is up to 4.6 times wider than
+  # the Hessian's normal, most along the ridge between the initial and
+  # manifest means.
+  expect_lt(max(abs(apply(ended$ends, 2, along))), 0.5)
 })
 
 test_that("ctFit(optimize = FALSE) fits again from a higher point before it samples", {
@@ -1220,8 +1299,8 @@ test_that("the SAEM kernel is refused by name where it cannot apply", {
   expect_error(ctFitUncertainty(.no_effects_fixture(), method = "sample",
     control = list(sampler = "saem")),
     "control$sampler = 'saem'", fixed = TRUE)
-  expect_warning(ctsem:::.ctSampleSettingsUnused(list(adapt_metric = TRUE),
-    "saem", character(0)), "adapt_metric is not used by SAEM's kernel", fixed = TRUE)
+  expect_warning(ctsem:::.ctSampleSettingsUnused(list(adapt_metric = TRUE), "saem"),
+    "adapt_metric is not used by SAEM's kernel", fixed = TRUE)
   # One default on every target, and the name it replaced refused with it.
   fit <- .sample_fixture()
   expect_identical(ctsem:::.ctBackendSamplerName(NULL), "nuts")
@@ -1241,27 +1320,92 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_true(ctsem:::.ctSampleMapped("nuts"))
   expect_false(ctsem:::.ctSampleMapped("nuts", state_explicit = TRUE))
   expect_false(ctsem:::.ctSampleMapped("saem"))
-  # The chain controls a caller wrote, as ctFit(optimize = FALSE) reads them
-  # before it folds its own resolved ones into the control.
-  nutsctl <- ctsem:::.ctBackendNutsControls
-  expect_identical(nutsctl(list()), character(0))
-  expect_identical(nutsctl(list(draws = 10, chains = 2, seed = 1)), "chains")
-  expect_identical(nutsctl(list(stepsize = 0.1, warmup = 50, chains = NULL)),
-    c("warmup", "stepsize"))
+  # `map = FALSE` keeps NUTS on the map's runner and learns nothing; the
+  # state-explicit target has no map either way.
+  kernel <- ctsem:::.ctSampleKernel
+  expect_identical(kernel("nuts", map = FALSE), "fitmap")
+  expect_identical(kernel("nuts", map = TRUE), "nuts")
+  expect_identical(kernel("nuts", state_explicit = TRUE, map = FALSE), "fixed")
+  learns <- ctsem:::.ctSampleLearns
+  expect_true(learns("nuts"))
+  expect_false(learns("nuts", map = FALSE))
+  expect_false(learns("nuts", state_explicit = TRUE))
+  expect_false(learns("smc"))
+  # It is NUTS's, refused with another sampler whichever way it is set.
+  mapsetting <- ctsem:::.ctSampleMapSetting
+  expect_true(mapsetting(list(), "smc"))
+  expect_false(mapsetting(list(map = FALSE), "nuts"))
+  expect_error(mapsetting(list(map = TRUE), "smc"),
+    "control$map says whether NUTS learns its map", fixed = TRUE)
+  expect_error(mapsetting(list(map = "no"), "nuts"),
+    "control$map must be TRUE or FALSE", fixed = TRUE)
+  # The settings a caller wrote, as ctFit(optimize = FALSE) reads them before
+  # it folds its own resolved ones into the control.
+  given <- ctsem:::.ctSampleSettingsGiven
+  expect_identical(given(list()), character(0))
+  # Those every sampler reads are never reported.
+  expect_identical(given(list(draws = 10, chains = 2, seed = 1)), character(0))
+  expect_setequal(given(list(stepsize = 0.1, warmup = 50, chains = NULL,
+    coreset = FALSE, minESS = 100)), c("warmup", "stepsize", "coreset"))
+  # Every kernel has a label, and every reader named is a kernel.
+  readers <- ctsem:::.CT_SAMPLE_SETTING_READERS
+  labels <- ctsem:::.CT_SAMPLE_KERNEL_LABELS
+  expect_true(all(unlist(readers) %in% names(labels)))
+  expect_true(all(ctsem:::.CT_SAMPLE_SWITCHES %in% names(readers)))
+  expect_true(all(names(readers) %in% ctsem:::.CT_SAMPLE_CONTROL_NAMES))
   # A setting the sampler that runs does not read is said to be unused, and
   # one it reads is not: the warmup under SMC, the warmup and settleTol under
   # the map.
   unused <- ctsem:::.ctSampleSettingsUnused
-  expect_warning(unused(list(), "smc", c("chains", "warmup", "stepsize")),
+  expect_warning(unused(list(), "smc", c("warmup", "stepsize")),
     "warmup, stepsize are not used by tempered SMC", fixed = TRUE)
-  expect_warning(unused(list(), "nuts", "warmup"),
+  expect_warning(unused(list(warmup = 100), "nuts"),
     "warmup is not used by NUTS through the learnt map", fixed = TRUE)
-  expect_warning(unused(list(settleTol = 0.1), "nuts", character(0)),
+  expect_warning(unused(list(settleTol = 0.1), "nuts"),
     "settleTol is not used by NUTS through the learnt map", fixed = TRUE)
-  expect_no_warning(unused(list(adapt_metric = TRUE, settleTol = 0.1), "fixed",
-    c("chains", "warmup", "stepsize")))
-  expect_no_warning(unused(list(adapt_metric = TRUE), "nuts", c("chains", "stepsize")))
-  expect_no_warning(unused(list(draws = 400, particles = 40), "smc", "chains"))
+  expect_no_warning(unused(list(adapt_metric = TRUE, settleTol = 0.1,
+    chains = 2, warmup = 100, stepsize = 0.1), "fixed"))
+  expect_no_warning(unused(list(chains = 2, stepsize = 0.1, unitScale = FALSE,
+    placeUnits = TRUE, map = TRUE), "nuts"))
+  # SMC's kept draws are NUTS's, so the chain count and R-hat target are its
+  # settings too, as they are every sampler's.
+  expect_no_warning(unused(list(draws = 400, particles = 40, chains = 2,
+    rhatTarget = 1.05, unitScale = TRUE), "smc"))
+  # A coreset where the parameters are all that is sampled, and the settings
+  # that were ignored without a word: a coreset where random effects are drawn,
+  # a particle count under NUTS, and the metric's adaptation under the learnt
+  # map, whose warm-ups are too short for it.
+  for (k in c("nuts", "fitmap", "smc")) {
+    expect_no_warning(unused(list(coreset = TRUE), k))
+    expect_warning(unused(list(coreset = TRUE), k, drawseffects = TRUE),
+      "coreset is not used by", fixed = TRUE)
+    expect_no_warning(unused(list(coreset = FALSE), k, drawseffects = TRUE))
+  }
+  expect_warning(unused(list(particles = 100), "nuts"),
+    "particles is not used by NUTS through the learnt map", fixed = TRUE)
+  expect_warning(unused(list(adapt_metric = TRUE), "nuts"),
+    "adapt_metric is not used by NUTS through the learnt map", fixed = TRUE)
+  expect_warning(unused(list(processes = TRUE), "smc"),
+    "processes is not used by tempered SMC", fixed = TRUE)
+  # With nothing learnt the warm-up and the metric's adaptation are read, and
+  # the parts that are learnt are not there to turn on.
+  expect_no_warning(unused(list(warmup = 300, adapt_metric = TRUE,
+    placeUnits = TRUE, map = FALSE), "fitmap"))
+  expect_warning(unused(list(keepLearning = TRUE, unitScale = TRUE), "fitmap"),
+    "unitScale, keepLearning are not used by NUTS without a learnt map (map = FALSE)",
+    fixed = TRUE)
+  expect_warning(unused(list(map = TRUE), "fixed"),
+    "map is not used by NUTS on the latent states", fixed = TRUE)
+  # A switch written FALSE where the sampler has nothing for it to turn on
+  # asks for what happens anyway. These were errors for the map's switches.
+  expect_no_warning(unused(list(coreset = FALSE, adapt_metric = FALSE,
+    processes = FALSE, keepLearning = FALSE, unitFunctions = FALSE,
+    cellCoupling = FALSE, placeUnits = FALSE), "saem"))
+  expect_no_warning(unused(list(map = FALSE), "fixed"))
+  expect_warning(unused(list(keepLearning = TRUE), "saem"),
+    "keepLearning is not used by SAEM's kernel", fixed = TRUE)
+  # A setting added by a caller of the sampler is not one its user wrote.
+  expect_no_warning(unused(list(warmup = 100), "smc", given = character(0)))
 })
 
 test_that("tempered SMC of the parameters alone hands over to NUTS's chains, and reports as they do", {
@@ -1299,6 +1443,7 @@ test_that("tempered SMC of the parameters alone hands over to NUTS's chains, and
   # A fit whose one effect the filter integrates: the joint posterior, its
   # parameters drawn and its effects reported, as NUTS reports them.
   joint <- .sample_fixture()
+  expect_false(ctsem:::.ctSampleDrawsEffects(joint))
   integrated <- ask(joint, sampler = "smc", particles = 40, chains = 2, draws = 100)
   reference <- ask(joint, chains = 2, draws = 100)
   expect_identical(integrated$sample$target, "joint")
@@ -1322,6 +1467,7 @@ test_that("tempered SMC samples the joint posterior through the same assembly", 
   # What is left for here is the call, the record and agreement with NUTS
   # through the map on the same joint posterior.
   fit <- .map_drift_fixture()
+  expect_true(ctsem:::.ctSampleDrawsEffects(fit))
   npar <- length(fit$estimate$raw)
   ask <- function(...) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", intoverpop = "none", cores = 1,

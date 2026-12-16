@@ -59,8 +59,7 @@ end
 # learnt, where each chain fits its own coreset as it warms up.
 const _CORESET_MAP_RUNS = (
     learnt=(;),
-    nothing_learnt=(windows=Int[], nwarmup=200, theta_map=false, unit_scale=false,
-        unit_functions=false, keep_learning=false))
+    nothing_learnt=(fixed=true, nwarmup=200))
 
 const _CORESET_MAP_NORMAL = _coreset_map_objective(Dict(
     (:T0MEANS, 1, 1) => (1, "param[1]"), (:CINT, 1, 1) => (2, "param[2]"),
