@@ -216,6 +216,41 @@ test_that("the default panel set includes both, and each is skippable (stan)", {
   expect_false(any(grepl("MeanTrajectory|LaggedCovariance", names(cal))))
 })
 
+# A density's bandwidth falls with the number of values, so the generated ones
+# drew taller peaks than the observed at the same proportions.
+test_that("Density shows a categorical variable as proportions (stan)", {
+  skip_on_cran()
+  withr::local_pdf(NULL)
+  set.seed(6)
+  f <- suppressMessages(ctGenerateFromFit(ctstantestfit, nsamples = 6, cores = 1))
+  model <- .ctFitModelObject
+  table_ <- .ctPostPredTable
+  local_mocked_bindings(
+    .ctFitModelObject = function(...) {
+      m <- model(...)
+      m$manifesttype <- c(2L, rep(0L, length(m$manifestNames) - 1L))
+      m
+    },
+    .ctPostPredTable = function(...) {
+      d <- table_(...)
+      d[as.character(variable) == "Y1",
+        `:=`(value = round(value), obsValue = round(obsValue))]
+      d
+    })
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f, panels = "Density")))$Density
+  geoms <- vapply(p$layers, function(l) class(l$geom)[1], "")
+  expect_setequal(geoms, c("GeomDensity", "GeomCol"))
+  bars <- p$layers[[which(geoms == "GeomCol")]]$data
+  expect_equal(unique(as.character(bars$variable)), "Y1")
+  expect_false("Y1" %in% p$layers[[which(geoms == "GeomDensity")]]$data$variable)
+  expect_equal(bars[, sum(m), by = DataType]$V1, c(1, 1))
+  y <- round(as.numeric(f$data$Y[, "Y1"]))
+  y <- y[y < 90]  # 99999 marks a missing value
+  want <- prop.table(table(y))
+  got <- bars[DataType == "Observed"][order(value)]
+  expect_equal(got$m, as.numeric(want))
+})
+
 
 # The extreme-predictive guard (R/ctPlotView.R). A posterior predictive can be
 # orders of magnitude wider than the data, and one draw in that tail otherwise
