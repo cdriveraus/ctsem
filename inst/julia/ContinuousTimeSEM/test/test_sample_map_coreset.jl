@@ -202,18 +202,40 @@ end
     t = P._smc_joint_target(laplace, x, H, 1.0, 2, true, true, 100, nothing, false)
     X = P._smc_draw_start(t, Random.Xoshiro(4), 12)
     owed = fill(-1e3, 12); owed[6] = 0.0
-    kept = (nchains=3, nsettle=0, unit_scale=false, unit_functions=false, keep_learning=false)
-    r = P._smc_finish(t, X, owed, P._smc_values(t, X, true, :serial), t.m0, 1e-12, 3, kept;
-        coreset=true, seed=1, ndraws=1, min_ess=0.0, mean_ess=0.0, max_draws=1,
-        rhat_target=Inf, maxdepth=1, target_accept=0.8, maxdelta=1000.0, verbose=false,
-        progress_overwrite=false, progress_callback=nothing, progress_sink=nothing)
-    @test all(maximum(abs.(r.draws .- X[:, 6]); dims=1) .< 1e-6)
+    full = P._smc_values(t, X, true, :serial)
+    one = P._smc_handover(t, X, owed, full, t.m0, 0.5, 3, 3, true, 1)
+    @test length(one.starts) == 3 && all(w -> P._smc_point(t.m0, w) ≈ X[:, 6], one.starts)
+    @test one.pooled ≈ repeat(X[:, 6], 1, 12)
+    # The coreset's fit reads each state once, however often it was drawn.
+    @test one.terms == full.terms[:, [6]] && one.totals == full.total[[6]]
+    # Nothing owed: every state as it is, and no terms without coresets.
+    all12 = P._smc_handover(t, X, zeros(12), full, t.m0, 0.5, 3, 3, true, 1)
+    @test all12.pooled ≈ X && all12.terms == full.terms && all12.totals == full.total
+    @test !haskey(P._smc_handover(t, X, zeros(12), full, t.m0, 0.5, 3, 3, false, 1), :terms)
+    # The chains move on the coreset fitted to those terms: nothing else fits
+    # one where nothing is learnt from the kept draws.
+    short = P.ctsem_sample_smc(laplace, x .+ sd; hessian=H, widen=0.5, nparticles=100,
+        nmoves=2, joint=true, nchains=2, ndraws=20, min_ess=0.0, seed=9,
+        unit_scale=false, unit_functions=false, keep_learning=false)
+    @test all(short.coreset_size .> 0)
     # Without coresets nothing is owed, every evaluation is a full one, and the
     # same posterior is drawn.
     full = P.ctsem_sample_smc(laplace, x .+ sd; hessian=H, widen=0.5, nparticles=100,
         nmoves=2, joint=true, nchains=2, ndraws=20, min_ess=0.0, seed=9, coreset=false)
     @test !full.coreset && all(iszero, full.stage_coreset_size)
     @test full.map.full_gradients == full.map.gradients
+end
+
+# A divergence at the correlation bound is read off the density the chain runs
+# on (`_divergence_at_bound`), so one on a coreset passes the question on.
+struct _CoresetMapEdge end
+ContinuousTimeSEM._divergence_at_bound(::_CoresetMapEdge, x::AbstractVector) = x[1] > 1
+
+@testset "a chain that may use a coreset still places its divergences" begin
+    P = ContinuousTimeSEM
+    d = P._SurrogateDensity(_CoresetMapEdge(), :adjoint, 1, 1)
+    @test P._divergence_at_bound(d, [2.0])
+    @test !P._divergence_at_bound(d, [0.0])
 end
 
 @testset "a run on a coreset goes on from its first window as one call would, and again" begin

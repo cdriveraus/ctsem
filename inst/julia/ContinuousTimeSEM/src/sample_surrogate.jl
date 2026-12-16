@@ -32,9 +32,10 @@
 # draws are discarded, so the test there only keeps the chain where the
 # posterior is, and a normal that fits the posterior poorly costs acceptance
 # until the second fit. Warm-up's end and each batch of draws whose endpoints
-# were accepted too rarely to pay for the coreset give it up for the rest of
-# the run: one change, after which the kernel is fixed again. A chain resumed
-# in a new call has no warm-up to fit from and samples in full.
+# were accepted too rarely to pay for the coreset give it up, for the rest of
+# the run where the chain fits its own, and until the sampler next fits one for
+# every chain otherwise. A chain of its own resumed in a new call has no
+# warm-up to fit from and samples in full.
 #
 # What one draw costs: the trajectory's leapfrog steps at the coreset's share
 # of a gradient, and one full value, no gradient, at a moved endpoint; a
@@ -253,6 +254,10 @@ function _surrogate_value!(d::_SurrogateDensity, x::AbstractVector)
     return _marginal_value(d.objective, d.gradient_method, x)
 end
 
+# Where a divergence lies is the full objective's to say.
+_divergence_at_bound(d::_SurrogateDensity, x::AbstractVector) =
+    _divergence_at_bound(d.objective, x)
+
 # The hooks `_run_chain` and `_sample_draws!` call. Any other density answers
 # with nothing to do, so a plain closure samples exactly as before.
 
@@ -346,6 +351,8 @@ function _surrogate_fit!(d::_SurrogateDensity, states::Vector{Vector{Float64}},
     gold = copy(g)
     coreset = CTSEMCoreset(fit.units, fit.weights)
     lc = _coreset_density!(d.objective, coreset, g, x)
+    d.calls += 1
+    d.spent += fit.share
     if !isfinite(lc)
         copyto!(g, gold)
         return logp
@@ -485,8 +492,8 @@ function _surrogate_poor(d::_SurrogateDensity)
     return (work * d.share + 1) * _surrogate_tau(upper) > work
 end
 
-"""Chain `d` gives its coreset up for the rest of the run: the full log
-density at `x`, its gradient in `g`."""
+"""Chain `d` gives its coreset up, until it is given another
+(`_surrogate_take!`): the full log density at `x`, its gradient in `g`."""
 function _surrogate_abandon!(d::_SurrogateDensity, x::Vector{Float64}, g::Vector{Float64})
     d.coreset = nothing
     d.abandoned = true

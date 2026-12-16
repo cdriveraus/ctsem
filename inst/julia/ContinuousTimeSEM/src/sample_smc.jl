@@ -23,10 +23,14 @@ five closed-form targets, level on a mixture, and 1.03-2.1 times on the
 race's models (review/SAMPLING-dais-in-sample-2026-11-01.md). As many chains
 as particles: 50 chains of three moves, a cloud of 200, collapsed NUTS's step
 on a 100-dimensional normal, whose covariance 50 starts cannot carry. At
-`beta = 1` the final phase runs chains from the last stage's chain ends, as
-many as its effective-size target needs, draws `ndraws` from each and extends
-them under the one stopping rule every sampler here stops by
-(`_sample_until_target`).
+`beta = 1` the particles hand over to NUTS's kept draws through the map
+(`joint = true`, `_smc_finish`, sample_smc_joint.jl), which every sample asked
+for from R is. With `joint = false` a final phase of this file's own runs
+chains from the last stage's chain ends, as many as its effective-size target
+needs, draws `ndraws` from each and extends them under the one stopping rule
+every sampler here stops by (`_sample_until_target`); only the engine tests
+call it, on densities that are no Laplace objective. What is said of the final
+phase below is said of that one.
 
 What it reuses, which is the point: the transition (`_nuts_transition!`
 through `_continue_chain`), the pilot that sets a step size (`_run_chain`
@@ -174,7 +178,7 @@ R-hat over them measures their autocorrelation rather than any disagreement:
 for converged chains of `n` draws it reads about `sqrt(1 + (tau - 1) / n)`,
 1.12-1.27 at ten draws on the time series where four long chains read 1.008.
 The particles' independence after resampling and moves is the between-chain
-guarantee here, so the caller passes `rhat_target = Inf` and the effective
+guarantee here, so that phase is run with `rhat_target = Inf` and the effective
 size decides. R-hat is returned as NaN: chains that start from particles
 already drawn from the posterior agree whether or not they mixed, so the
 number measures nothing else, and beside other samplers' R-hat in a summary
@@ -1295,7 +1299,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
             stagerec..., smc_secs=smc_secs, parallel=String(mode),
             # On a coreset in the stages or in the kept draws, whose own record
             # (`coreset_size` and its fellows) is `r`'s.
-            coreset=r.coreset || any(s.coreset_size > 0 for s in stages), nunits=nunits),
+            coreset=r.coreset || any(s.coreset_size > 0 for s in stages)),
             _smc_record(tgt, r))
     end
 

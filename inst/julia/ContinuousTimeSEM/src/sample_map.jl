@@ -3890,10 +3890,11 @@ function _jmap_kept_refit!(st::_JMapKept, chains::_JMapChains, rng,
     moved = _jmap_moved(results, npar)
     st.pooled = hcat(st.pooled, reduce(hcat, th[moved]))
     onto = _jmap_coreset_columns(chains)
-    _jmap_learn_coreset!(chains, m, _jmap_carried(m, (last(stages),), _JMAP_CORESET_DRAWS))
     # A refit that fails keeps the map the chains are on, so the draws kept so
     # far are not lost with it.
     learnt = try
+        _jmap_learn_coreset!(chains, m,
+            _jmap_carried(m, (last(stages),), _JMAP_CORESET_DRAWS))
         _jmap_kept_learn(m, st, stages, results, rng, cfg)
     catch err
         _ctsem_must_propagate(err) && rethrow()
@@ -4181,10 +4182,11 @@ map learns neither functions nor a scale.
 no learning windows (`windows = Int[]`, `ncheck = 0`): `map` (a map of this
 objective's sampler), `starts` (a latent point under it a chain), `stepsize`
 and `pooled` (draws of theta in the loadings' signs at the estimate, which
-theta's map is learnt from with those of the kept draws). Tempered SMC on the
-joint target hands over its last stage's map and particles
-(sample_smc_joint.jl). `nwarmup` is then the re-tuning warm-up before the
-kept draws.
+theta's map is learnt from with those of the kept draws). With `terms` and
+`totals`, the units' terms at some of those draws (a column a draw) and their
+sums, the chains' first coreset is fitted to them. Tempered SMC hands over its
+last stage's map and particles (sample_smc_joint.jl). `nwarmup` is then the
+re-tuning warm-up before the kept draws.
 
 `coreset` lets the chains move on a coreset of the units, each draw's endpoint
 tested against the full density, where the parameters are the whole vector

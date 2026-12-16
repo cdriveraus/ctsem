@@ -601,9 +601,11 @@ test_that("NUTS through the learnt map draws a fit without random effects", {
   # The parameters are all it samples, so its chains may move on a coreset of
   # the subjects (sample_map_coreset.jl, checked on closed forms in the engine
   # suite), and `coreset = FALSE` reaches the engine.
-  expect_length(map$sample$chain_coreset_size, 2L)
+  expect_true(map$sample$coreset)
+  expect_true(all(map$sample$chain_coreset_size > 0L))
   expect_equal(map$sample$nunits, length(fit$model_spec$subject_starts))
-  expect_lte(map$sample$map$learn_full_gradients, map$sample$map$full_gradients)
+  expect_lt(map$sample$map$full_gradients, map$sample$map$gradients)
+  expect_lt(map$sample$map$learn_full_gradients, map$sample$map$full_gradients)
   full <- ask(coreset = FALSE)
   expect_false(full$sample$coreset)
   expect_equal(full$sample$map$full_gradients, full$sample$map$gradients)

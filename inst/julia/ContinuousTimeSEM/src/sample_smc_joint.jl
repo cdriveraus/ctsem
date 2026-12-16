@@ -1,4 +1,4 @@
-# Tempered SMC on the joint target (`ctsem_sample_smc` with `joint = true`,
+# Tempered SMC on the sampler's one target (`ctsem_sample_smc` with `joint = true`,
 # sample_smc.jl): the joint posterior over theta and the effects the filter
 # does not integrate, NUTS's target through the map (`ctsem_sample_density!`,
 # sample_map.jl). The stages are sample_smc.jl's, and this file is what the
@@ -170,7 +170,7 @@ being the shared objective's."""
 function _smc_density(t::_SMCJoint, obj, cs)
     sampler = t.sampler
     spent = t.cost
-    share = cs === nothing ? 1.0 : sum(view(t.unit_cost, cs.units))
+    share = cs === nothing ? 1.0 : _ctsem_coreset_share(t.unit_cost, cs.units)
     return function (g, x)
         Threads.atomic_add!(spent, share)
         v = try
@@ -208,7 +208,7 @@ end
 
 function _smc_coreset_values(t::_SMCJoint, X::AbstractMatrix{Float64}, coreset)
     laplace = t.sampler.laplace
-    Threads.atomic_add!(t.cost, size(X, 2) * sum(view(t.unit_cost, coreset.units)) /
+    Threads.atomic_add!(t.cost, size(X, 2) * _ctsem_coreset_share(t.unit_cost, coreset.units) /
         _ctsem_gradient_values(laplace))
     return _smc_coreset_values(laplace, X, coreset)
 end
@@ -267,28 +267,23 @@ end
 _smc_hands_over(t::_SMCJoint) = true
 
 """
-    _smc_finish(t, X, owed, full, geo, step, span, kept; kwargs...)
+    _smc_handover(t, X, owed, full, geo, step, span, nchains, coreset, seed)
 
-NUTS through the map's kept draws from the cloud `X` at the posterior
-(`ctsem_sample_map`'s `handover`; this file's header): `kept.nchains` chains
-from the last stage's chain ends (every `span`-th particle) taken in an order
-spread over the cloud (`_smc_spread_order`), under the last stage's map `geo`
-at its step, with the cloud's theta as the draws theta's map is learnt from
-and, where the stages moved on coresets (`coreset`), the units' terms there
-(`full`, `_smc_values`) as those the chains' coreset is fitted to. After moves
-on a coreset the cloud is resampled by the log weights they left owing
-(`owed`) before any of that. `ctsem_sample_map`'s `kept` settings and the
-keywords are its own. Returns its record.
+What the kept draws start from (`ctsem_sample_map`'s `handover`), given the
+cloud `X` at the posterior: `nchains` of the last stage's chain ends (every
+`span`-th particle) taken in an order spread over the cloud
+(`_smc_spread_order`), the last stage's map `geo` and its step, the cloud's
+theta as the draws theta's map is learnt from and, where the stages moved on
+coresets (`coreset`), the units' terms there (`full`, `_smc_values`) as those
+the chains' coreset is fitted to. After moves on a coreset the cloud is
+resampled by the log weights they left owing (`owed`) before any of that.
 """
-function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64},
+function _smc_handover(t::_SMCJoint, X::AbstractMatrix{Float64},
     owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, span::Int,
-    kept::NamedTuple; coreset::Bool, seed::Integer, ndraws::Int, min_ess::Real,
-    mean_ess::Real, max_draws::Int, rhat_target::Real, maxdepth::Int,
-    target_accept::Float64, maxdelta::Float64, verbose::Bool, progress_overwrite::Bool,
-    progress_callback, progress_sink)
+    nchains::Int, coreset::Bool, seed::Integer)
     ends = collect(span:span:size(X, 2))
     order = ends[_smc_spread_order(length(ends))]
-    nkept = min(kept.nchains, length(order))
+    nkept = min(nchains, length(order))
     picks = order[1:nkept]
     cloud = collect(axes(X, 2))
     if any(!iszero, owed)
@@ -297,18 +292,36 @@ function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64},
         picks = order[_smc_systematic(w[order], rng, nkept)]
         cloud = _smc_systematic(w, rng)
     end
-    starts = [_smc_latent(geo, X[:, k]) for k in picks]
-    handover = (map=geo, starts=starts, stepsize=step, pooled=_smc_theta_rows(t, X[:, cloud]))
-    if coreset && full.terms !== nothing
-        # As many states as a fit reads, spread over the cloud.
-        read = cloud[unique(round.(Int, range(1, length(cloud);
-            length=min(_JMAP_CORESET_HELD, length(cloud)))))]
-        handover = (; handover..., terms=full.terms[:, read], totals=full.total[read])
-    end
-    verbose && println(_console(), "  NUTS through the map from ", length(picks),
+    handover = (map=geo, starts=[_smc_latent(geo, X[:, k]) for k in picks], stepsize=step,
+        pooled=_smc_theta_rows(t, X[:, cloud]))
+    (coreset && full.terms !== nothing) || return handover
+    # As many states as a fit reads, spread over the cloud, each once: a state
+    # in two folds of the fit would be held out from itself.
+    read = unique(cloud)
+    read = read[unique(round.(Int, range(1, length(read);
+        length=min(_JMAP_CORESET_HELD, length(read)))))]
+    return (; handover..., terms=full.terms[:, read], totals=full.total[read])
+end
+
+"""
+    _smc_finish(t, X, owed, full, geo, step, span, kept; kwargs...)
+
+NUTS through the map's kept draws from the cloud `X` at the posterior (this
+file's header), `kept.nchains` chains of them, from what `_smc_handover` makes
+of the last stage. `ctsem_sample_map`'s `kept` settings and the keywords are
+its own. Returns its record.
+"""
+function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64},
+    owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, span::Int,
+    kept::NamedTuple; coreset::Bool, seed::Integer, ndraws::Int, min_ess::Real,
+    mean_ess::Real, max_draws::Int, rhat_target::Real, maxdepth::Int,
+    target_accept::Float64, maxdelta::Float64, verbose::Bool, progress_overwrite::Bool,
+    progress_callback, progress_sink)
+    handover = _smc_handover(t, X, owed, full, geo, step, span, kept.nchains, coreset, seed)
+    verbose && println(_console(), "  NUTS through the map from ", length(handover.starts),
         " particles, learning on from their draws")
     return ctsem_sample_map(t.sampler.laplace, t.m0.theta0; npar=t.sampler.npar,
-        nchains=length(picks), nwarmup=kept.nsettle, nsettle=kept.nsettle,
+        nchains=length(handover.starts), nwarmup=kept.nsettle, nsettle=kept.nsettle,
         ndraws=ndraws, maxdepth=maxdepth, target_accept=target_accept, maxdelta=maxdelta,
         seed=seed, save_effects=t.save_effects, verbose=verbose, min_ess=min_ess,
         mean_ess=mean_ess, max_draws=max_draws, rhat_target=rhat_target,
@@ -355,12 +368,7 @@ _divergence_at_bound(d::_SMCThroughMap, xt::AbstractVector) = _jmap_past_bound(d
 
 function (d::_SMCThroughMap)(g::AbstractVector{Float64}, xt::AbstractVector)
     m = d.map
-    f = try
-        _jmap_forward(m, xt)
-    catch err
-        _ctsem_must_propagate(err) && rethrow()
-        nothing
-    end
+    f = _jmap_try_forward(m, xt)
     if f === nothing
         fill!(g, 0.0)
         return -Inf

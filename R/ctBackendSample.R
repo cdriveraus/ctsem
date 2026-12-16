@@ -380,7 +380,7 @@
       seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
   mapped <- .ctSampleMapped(control$sampler, state_explicit)
   .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
-    state_explicit, marginal), nutsgiven)
+    state_explicit), nutsgiven)
   # NUTS's warm-up through the map is the map's learning schedule
   # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
   # never sets it (`.ctBackendSampleEngine()`). The windows carry each chain
@@ -2020,8 +2020,9 @@
     # and the effect coordinates it moved (sample_smc_joint.jl).
     smc_joint = if (is.null(result[["joint"]])) NULL else result[["joint"]],
     # NUTS's chains on a coreset, per chain: its units (0 where the chain
-    # sampled in full), the moved endpoints the full density tested and the
-    # ones it accepted, and whether the chain gave its coreset up.
+    # sampled in full), the moved endpoints the full density tested since that
+    # coreset was fitted and the ones it accepted, and whether the chain gave
+    # its coreset up.
     chain_coreset_size = if (is.null(result$coreset_size)) NULL else
       as.integer(result$coreset_size),
     chain_coreset_proposed = if (is.null(result$coreset_proposed)) NULL else
@@ -2495,7 +2496,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
     cat("  chains moved on a coreset of ", paste(unique(range(sizes)), collapse = "-"),
       " of ", x$nunits, " units; the full density accepted ",
       round(100 * sum(x$chain_coreset_accepted) / max(1L, sum(x$chain_coreset_proposed))),
-      "% of their moves", if (any(x$chain_coreset_abandoned))
+      "% of their moves on it", if (any(x$chain_coreset_abandoned))
         paste0(" (", sum(x$chain_coreset_abandoned), " chain(s) gave it up)") else "",
       "\n", sep = "")
   }
