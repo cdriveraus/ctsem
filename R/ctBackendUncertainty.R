@@ -1268,10 +1268,13 @@
     message("Uncertainty by '", read$method, "' is short of the accuracy asked (",
       read$reason, "); sampling to it.")
   }
+  # `given`: the R-hat target added here is `accuracy`'s, not a setting the
+  # caller wrote, and a sampler that reports no R-hat says nothing about it.
   sampled <- .ctBackendUncertaintySample(fit,
     control = utils::modifyList(control, list(minESS = targets$minESS,
       rhatTarget = targets$rhatTarget)),
-    cores = cores, verbose = verbose)
+    cores = cores, verbose = verbose,
+    given = .ctSampleSettingsGiven(control))
   record$sampled <- TRUE
   sampled$uncertainty$escalation <- record
   sampled
