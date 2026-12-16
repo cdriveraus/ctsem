@@ -593,6 +593,12 @@ test_that("a map that fits poorly says so after learning and at the end, naming 
   expect_match(text, "cost 40 times", fixed = TRUE)
   expect_match(text, "changes with cint1 and drift_eta1", fixed = TRUE)
   expect_match(text, "where drift_eta1 is low and cint1 is high", fixed = TRUE)
+  expect_match(text, "the map the sampler learnt fits this one poorly", fixed = TRUE)
+  # With map = FALSE no map was learnt, and the reason given is that.
+  text <- ctsem:::.ctMapFitShortText(list(map = list(cost_normal = 40, kept = kept,
+    fixed = TRUE)))
+  expect_match(text, "with map = FALSE the sampler does not learn", fixed = TRUE)
+  expect_false(grepl("the map the sampler learnt", text, fixed = TRUE))
   expect_null(ctsem:::.ctMapFitShortText(list(map = list(cost_normal = 5, kept = kept))))
   expect_null(ctsem:::.ctMapFitShortText(list(map = NULL)))
   # A normal target's cost: 2^depth - 1 at the depth measured for its size.

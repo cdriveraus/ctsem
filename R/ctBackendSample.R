@@ -672,14 +672,16 @@
 
 # For a sample that ended short of its targets where an effective draw cost
 # ten times a normal target's or more: what the map's kept draws say, in place
-# of the advice to raise the draws. NULL otherwise.
+# of the advice to raise the draws. NULL otherwise. With `map = FALSE` no map
+# was learnt, and the reason given is that.
 .ctMapFitShortText <- function(diagnostics) {
   map <- diagnostics$map
   if (is.null(map) || !isTRUE(map$cost_normal >= 10)) return(NULL)
   named <- .ctMapFitNamed(map$kept)
   paste0("An effective draw cost ", signif(map$cost_normal, 2), " times what it ",
-    "would on a normal posterior of this size, because the map the sampler ",
-    "learnt fits this one poorly.",
+    "would on a normal posterior of this size, because ",
+    if (isTRUE(map$fixed)) "with map = FALSE the sampler does not learn this posterior's shape." else
+      "the map the sampler learnt fits this one poorly.",
     if (length(named$link)) paste0(" The spread of the random effects changes ",
       "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
       "spread does not change with them usually makes sampling faster."),
