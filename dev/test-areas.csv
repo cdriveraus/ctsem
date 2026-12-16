@@ -101,6 +101,7 @@
 "test-ctModelReduce.R","reporting","core"
 "test-ctsemtestfit.R","reporting","core"
 "test-ctCalcPerDraw.R","reporting","core"
+"test-ctReportedIntervals.R","reporting","core"
 "test-print-model.R","reporting","core"
 "test-ctACF.R","reporting","extended"
 "test-ctModelLatex.R","reporting","extended"

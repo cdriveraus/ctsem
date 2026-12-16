@@ -110,8 +110,9 @@ A data frame of class \code{ctVarianceDecomposition}, one row per
   intraclass correlations \code{icc}, \code{icc.process} and
   \code{icc.<level>}. With \code{nsamples} above 0 each value is a median
   over parameter draws, \code{attr(x, 'intervals')} is a data frame with
-  the 2.5\%, 50\% and 97.5\% quantiles of every column for every variable,
-  and \code{attr(x, 'draws')} holds the values at each draw, an array of
+  the 2.5\%, 50\% and 97.5\% quantiles of every column for every variable
+  (the outer two \code{NA} for a value that depends on parameters the data do
+  not identify), and \code{attr(x, 'draws')} holds the values at each draw, an array of
   draws by rows by columns. The population the between column refers to,
   the scale, and the number of persons and draws are recorded as attributes
   and shown by \code{print}.

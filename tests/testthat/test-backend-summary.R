@@ -184,7 +184,7 @@ test_that("every covmattransform means the same thing on both backends", {
 #
 # An estimate of positive infinity is worse than a blank, because a blank with
 # a sentence beside it sends the reader to fit$identifiability and an Inf sends
-# them nowhere. `.ctBackendMarkNoWidth` already makes the same judgement one
+# them nowhere. `.ctReportSummary()` makes the same judgement one
 # column over, for a parameter whose width the curvature cannot supply.
 #
 # Unit and julia-free: arranging a fit that lands somewhere degenerate is
@@ -972,55 +972,6 @@ test_that("engine-side cell selection returns exactly what full transfer did", {
   expect_lt(nrow(narrow), nrow(full))
 })
 
-# A coordinate with no curvature reaches the reader through the summary tables,
-# not through the diagnostics object, so the mapping from raw coordinate names
-# to table row names is the part that has to be right. The two vocabularies
-# differ by a prefix and, on a multilevel Laplace fit, by the level: the raw
-# vector says `popsd_a.study` where the section is `popsd.study` and the row is
-# `a`.
-test_that("no-width coordinates are matched to the rows that report them", {
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("popsd_diff_eta1",
-      c("drift_eta1", "diff_eta1"), "popsd_"),
-    c(FALSE, TRUE))
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("rawcor_diff_eta1__drift_eta1",
-      c("diff_eta1__drift_eta1"), "rawcor_"),
-    TRUE)
-  # The level travels on the raw name and in the section heading, so it has to
-  # be put back before the comparison or a multilevel fit would match nothing.
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("popsd_a.study", "a", "popsd_", "study"),
-    TRUE)
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("popsd_a.subject", "a", "popsd_", "study"),
-    FALSE)
-  # A model parameter is spelled the same way in both, so no prefix.
-  expect_equal(ctsem:::.ctBackendNoWidthRows("lambda", c("lambda", "drift"), ""),
-    c(TRUE, FALSE))
-  expect_equal(ctsem:::.ctBackendNoWidthRows(character(), c("a", "b"), "popsd_"),
-    c(FALSE, FALSE))
-})
-
-test_that("marking a row blanks its width and keeps its estimate", {
-  table <- data.frame(mean = c(0.6, -0.4), sd = c(0.009, 0.02),
-    `2.5%` = c(0.579, -0.44), `50%` = c(0.597, -0.4),
-    `97.5%` = c(0.614, -0.36), z = c(65.3, -20),
-    row.names = c("diff_eta1__drift_eta1", "drift_eta1"), check.names = FALSE)
-  marked <- ctsem:::.ctBackendMarkNoWidth(table, c(TRUE, FALSE))
-  # The point value stays (mean and median): an arbitrary point on the ridge,
-  # but what the optimiser returned, and there is nothing else to print. The
-  # sd, the interval and the z are the ones claiming something the data does
-  # not say.
-  expect_equal(marked$mean, c(0.6, -0.4))
-  expect_equal(marked[["50%"]], c(0.597, -0.4))
-  expect_true(all(is.na(unlist(marked[1, c("sd", "2.5%", "97.5%", "z")]))))
-  # And the identified row is untouched, column for column.
-  expect_equal(marked[2, ], table[2, ])
-  # Nothing flagged, nothing changed.
-  expect_equal(ctsem:::.ctBackendMarkNoWidth(table, c(FALSE, FALSE)), table)
-})
-
 test_that("a fit's note says where the check found the normal wrong, or the fit jumped", {
   note <- ctsem:::.ctUncertaintyCheckNote
   fit <- list(uncertainty = list(settings = list(method = "hessian"),
@@ -1359,72 +1310,4 @@ test_that("the summaries give each covariance's correlations over the draws", {
     tolerance = 1e-8)
   expect_match(s$popNote, "parameters (d21, t21) are not correlations", fixed = TRUE)
   expect_match(s$popNote, "T0cor, DIFFUSIONcor under System Matrices", fixed = TRUE)
-})
-
-# The same rule for a quantity computed from several coordinates: its
-# gradient's share of the directions left out, `.ctBackendNoWidthValues()`.
-test_that("a computed quantity has no width where it moves along a flat direction", {
-  at <- c(0.4, -0.3, 1.1)
-  step <- 1e-3
-  raw <- matrix(at, 6, 3, byrow = TRUE) + step * rbind(diag(3), -diag(3))
-  values <- cbind(own = exp(raw[, 1]), product = exp(raw[, 1] + raw[, 2]),
-    ratio = exp(raw[, 1] - raw[, 2]), other = raw[, 3]^2, fixed = 1,
-    # What a covariance's zero cell does under rounding, along each coordinate.
-    rounding = c(1, -1, 1, -1, 1, 1) * 1e-17, missing = NaN)
-  # Coordinates one and two are identified by their sum alone.
-  flat <- cbind(c(1, -1, 0) / sqrt(2))
-  expect_equal(ctsem:::.ctBackendNoWidthValues(values, flat),
-    c(TRUE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE))
-  # A coordinate's own transform has the coordinate's share.
-  tilted <- cbind(c(sqrt(2e-3), 0, sqrt(1 - 2e-3)))
-  expect_equal(ctsem:::.ctBackendNoWidthValues(values, tilted, bar = 1.9e-3)[1], TRUE)
-  expect_equal(ctsem:::.ctBackendNoWidthValues(values, tilted, bar = 2.1e-3)[1], FALSE)
-  expect_equal(ctsem:::.ctBackendNoWidthValues(values, matrix(0, 3, 0)),
-    rep(FALSE, 7))
-  expect_false(ctsem:::.ctBackendNoWidthValues(NULL, flat))
-})
-
-# System Matrices printed an interval for a parameter whose own row in the
-# population means said it had none. With the loading, the process sd and the
-# initial sd all free, multiplying the loading by c and dividing both sds by c
-# leaves the likelihood as it is, so exactly the cells that change under that
-# have no width, and the others keep theirs.
-test_that("System Matrices give no interval for what the data do not identify", {
-  skip_without_julia()
-  set.seed(2)
-  data <- do.call(rbind, lapply(1:40, function(i) {
-    x <- stats::rnorm(1)
-    for (t in 2:8) x[t] <- .6 * x[t - 1] + stats::rnorm(1, 0, .8)
-    data.frame(id = i, time = 0:7, Y1 = .5 + x + stats::rnorm(8, 0, .4))
-  }))
-  model <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
-    n.manifest = 1, LAMBDA = matrix("lambda"), DRIFT = matrix("auto"),
-    MANIFESTMEANS = matrix("mm||FALSE"), CINT = matrix(0), T0MEANS = matrix(0))))
-  fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
-    inits = c(1, 0, 0, 0, 0, 0), optimcontrol = list(finishsamples = 100))))
-  named <- fit$uncertainty$intervalcheck$unidentified
-  expect_setequal(named, c("lambda", "diff_eta1", "T0var_eta1"))
-
-  out <- summary(fit)
-  expect_setequal(rownames(out$popmeans)[is.na(out$popmeans$sd)], named)
-  cells <- out$parmatrices
-  scaled <- c("LAMBDA", "DIFFUSIONcov", "T0cov", "asymDIFFUSIONcov")
-  expect_setequal(cells$matrix[is.na(cells$sd)], scaled)
-  expect_true(all(is.na(cells[cells$matrix %in% scaled, c("2.5%", "97.5%")])))
-  # The point values stay, and so do the widths of what the scale leaves alone.
-  expect_true(all(is.finite(cells$Mean)))
-  for (matrix in c("DRIFT", "dtDRIFT", "MANIFESTcov", "MANIFESTMEANS"))
-    expect_gt(cells$sd[cells$matrix == matrix], 0)
-  expect_match(out$parmatNote, "parameters the data do not identify")
-
-  # The stored fit reports the same with no engine.
-  local_mocked_bindings(.ctJuliaCall = function(...) stop("engine called"),
-    .ctJuliaModule = function(...) stop("engine called"), .package = "ctsem")
-  expect_equal(summary(fit)$parmatrices, cells)
-  # One made before the directions were kept still blanks the parameters' own
-  # cells.
-  fit$transformedpars$displaced <- NULL
-  fit$uncertainty$intervalcheck$directions <- NULL
-  older <- summary(fit)$parmatrices
-  expect_setequal(older$matrix[is.na(older$sd)], "LAMBDA")
 })

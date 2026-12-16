@@ -640,9 +640,11 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # the effects drawn with the parameters where a sampled fit saved them, and
 # otherwise each subject's values within a tenth of a posterior sd of its
 # modes at each draw plus a draw from its conditional posterior
-# (`ctsem_laplace_subject_values(conditional = TRUE)`).
+# (`ctsem_laplace_subject_values(conditional = TRUE)`), which `conditional =
+# FALSE` leaves out.
 # NULL for one draw, or a fit whose effects are filter states.
-.ctBackendPlausibleValues <- function(fit, spec, samples, rows = NULL) {
+.ctBackendPlausibleValues <- function(fit, spec, samples, rows = NULL,
+  conditional = TRUE) {
   fitspec <- .ctBackendSpec(fit)
   if (is.null(fitspec$laplace) || nrow(samples) < 2L) return(NULL)
   module <- .ctJuliaModule(fitspec$project)
@@ -662,7 +664,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       "the draws.")
     raw <- module$ctsem_laplace_subject_values(objective,
       .ctJuliaPut(as.matrix(samples)), .ctJuliaNumericVector(fit$estimate$raw),
-      conditional = TRUE, seed = sample.int(.Machine$integer.max, 1L),
+      conditional = conditional, seed = sample.int(.Machine$integer.max, 1L),
       ti_effects = FALSE)
   }
   # A subject's vector holds the stated means and integrated missing TI
@@ -694,9 +696,15 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   .ctBackendJuliaValue(do.call(module$ctsem_kalman_subject_matrices, arguments))
 }
 
+# ctExtract() of a julia fit.
+#
+# `at`, raw parameter vectors a row each, takes the place of the draws: those
+# displaced from the estimate (`.ctReportPoints()`), from which a gradient is
+# taken, so each subject's effects are then at their modes there. Plausible
+# values draw anew at each vector.
 .ctBackendExtract <- function(object, subjectMatrices = FALSE, nsamples = "all",
-  subjects = "all", ...) {
-  samples <- .ctBackendRawSamples(object)
+  subjects = "all", at = NULL, ...) {
+  samples <- if (is.null(at)) .ctBackendRawSamples(object) else at
   rows <- seq_len(nrow(samples))
   if (!identical(nsamples, "all")) {
     wanted <- min(nrow(samples), as.integer(nsamples)[1L])
@@ -720,7 +728,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     # are at that draw's plausible values: the population draw with the
     # subject's own uncertainty, as ctSubjectPars() reports. At the modes alone
     # a subject with little data would look as certain as the population.
-    plausible <- .ctBackendPlausibleValues(object, spec, samples, rows)
+    plausible <- .ctBackendPlausibleValues(object, spec, samples, rows,
+      conditional = is.null(at))
     # Every draw in one engine call where it applies; a call a draw cost a
     # bridge round trip each, most of the time for 10,000 draws.
     batch <- .ctBackendSubjectMatricesAll(spec, samples, plausible)
@@ -847,6 +856,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   out
 }
 
+# The model's matrices for each draw, draws x rows x cols, trimmed to the
+# processes and labelled as ctSummaryMatrices() reports them, with dtDRIFT and
+# each covariance's correlations computed draw by draw. `.ctReportCells()` and
+# `.ctCollapseArrays()` summarise them, and ctCalcPerDraw() hands a user's
+# function one draw of them.
+#
 # `jacobians` adds the drift's and the measurement's Jacobians at the
 # evaluation point, `JAx` and `Jy`, where the draws carry them (julia):
 # ctSummaryMatrices() reports them, summary()'s table does not, since for a
@@ -855,27 +870,6 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # model linearised at the evaluation point, which is expm(DRIFT * t) for a
 # linear model and not, for a cell nonlinear in the state, expm of DRIFT's
 # value there.
-#
-# `exact`, `list(at =, raw =)`, puts the median where it is known in place of
-# the draws' (`.ctExactMedians()`): `at` the arrays at the estimate, one draw
-# deep, `raw` the draws' raw parameters where they are symmetric about it
-# (`.ctFitCentredDraws()`). Callers pass it only when `calcfunc` takes the
-# median.
-.ctSummaryMatricesFromArrays <- function(e, continuoustime, latentNames, manifestNames,
-  TDpredNames, calcfunc = quantile, calcfuncargs = list(probs = 0.5), timeinterval = 1,
-  binaryNames = NULL, jacobians = FALSE, exact = NULL) {
-  build <- function(x) .ctSummaryArrays(x, continuoustime = continuoustime,
-    latentNames = latentNames, manifestNames = manifestNames,
-    TDpredNames = TDpredNames, timeinterval = timeinterval,
-    binaryNames = binaryNames, jacobians = jacobians)
-  if (!is.null(exact)) exact$at <- build(exact$at)
-  .ctCollapseArrays(build(e), calcfunc, calcfuncargs, exact)
-}
-
-# The model's matrices for each draw, draws x rows x cols, trimmed to the
-# processes and labelled as ctSummaryMatrices() reports them, with dtDRIFT and
-# each covariance's correlations computed draw by draw. `.ctCollapseArrays()`
-# summarises them, and ctCalcPerDraw() hands a user's function one draw of them.
 .ctSummaryArrays <- function(e, continuoustime, latentNames, manifestNames,
   TDpredNames, timeinterval = 1, binaryNames = NULL, jacobians = FALSE) {
 
@@ -959,42 +953,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   out
 }
 
-# Each array of draws (draws x ...) collapsed over its draws by `calcfunc`,
-# keeping its labels; `exact` as for `.ctSummaryMatricesFromArrays()`, its
-# `at` arrays matching these by name.
-.ctCollapseArrays <- function(arrays, calcfunc, calcfuncargs, exact = NULL) {
-  out <- list()
-  for (name in names(arrays)) {
-    draws <- arrays[[name]]
-    if (length(dim(draws)) < 2L || !prod(dim(draws)[-1L])) next
-    args <- calcfuncargs
-    args$collapsemargin <- 1
-    args$collapsefunc <- calcfunc
-    args$na.rm <- TRUE
-    args$inarray <- draws
-    value <- try(array(do.call(ctCollapse, args), dim = dim(draws)[-1L],
-      dimnames = dimnames(draws)[-1L]), silent = TRUE)
-    if (inherits(value, "try-error")) next
-    at <- exact$at[[name]]
-    if (!is.null(at) && length(at) == length(value)) {
-      known <- .ctExactMedians(matrix(draws, nrow = dim(draws)[1L]), exact$raw,
-        as.numeric(at))
-      value[!is.na(known)] <- known[!is.na(known)]
-    }
-    out[[name]] <- value
-  }
-  out
-}
-
 # The population covariance (`popcov`, natural scale) and correlation
 # (`rawpopcorr`) matrices among the draws' arrays `e`, each level's
-# (`<name>.<level>`), collapsed as the model matrices are and named by
-# parameter. Shared by both backends: a stan fit's ctExtract() carries both under
-# these names. `exact` as for `.ctSummaryMatricesFromArrays()`.
-.ctSummaryPopulationMatrices <- function(e, calcfunc, calcfuncargs, exact = NULL) {
-  .ctCollapseArrays(.ctPopulationArrays(e), calcfunc, calcfuncargs, exact)
-}
-
+# (`<name>.<level>`), named by parameter. Shared by both backends: a stan fit's
+# ctExtract() carries both under these names.
 .ctPopulationArrays <- function(e) {
   out <- list()
   for (name in grep("^(popcov|rawpopcorr)(\\..+)?$", names(e), value = TRUE)) {
@@ -1004,93 +966,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   out
 }
 
-# Where a median is known without the draws' noise. An optimised fit's draws
-# from the normal at its estimate are symmetric about it in every raw
-# coordinate, so a quantity that is a monotone function of one coordinate --
-# a single parameter on its own scale, its exponential, its square where the
-# parameter keeps one sign -- has its median exactly at the estimate's value. `values` are draws x quantities
-# (rows the draws of `raw`), `at` the quantities at the estimate; returned is
-# `at` where so and NA elsewhere. Monotone is read off the draws: ordered by
-# the coordinate, the quantity never turns. One that also moves with any other
-# coordinate turns somewhere among a few hundred draws. With `raw` NULL, all NA.
-.ctExactMedians <- function(values, raw, at) {
-  values <- as.matrix(values)
-  out <- rep(NA_real_, ncol(values))
-  if (is.null(raw) || nrow(values) != nrow(raw) || length(at) != ncol(values) ||
-      nrow(values) < 3L) return(out)
-  n <- nrow(raw)
-  sub <- seq_len(min(n, 500L))
-  ranked <- apply(raw[sub, , drop = FALSE], 2L, rank)
-  moving <- which(apply(ranked, 2L, function(r) length(unique(r)) > 1L))
-  if (!length(moving)) return(out)
-  orders <- list()
-  for (k in seq_len(ncol(values))) {
-    v <- values[, k]
-    if (!is.finite(at[k]) || !all(is.finite(v)) || length(unique(v[sub])) < 2L) next
-    rho <- suppressWarnings(abs(stats::cor(rank(v[sub]), ranked[, moving, drop = FALSE])))
-    if (!isTRUE(max(rho, na.rm = TRUE) > 0.999)) next
-    best <- as.character(moving[which.max(rho)])
-    if (is.null(orders[[best]])) orders[[best]] <- order(raw[, as.integer(best)])
-    step <- diff(v[orders[[best]]])
-    if (all(step >= 0) || all(step <= 0)) out[k] <- at[k]
-  }
-  out
-}
-
-# The fit's raw draws where every coordinate is symmetric about its estimate:
-# an optimised julia fit whose draws are the normal there (`draws = 'normal'`:
-# uncertainty 'hessian', 'opg' or 'sandwich'). NULL for a sampled fit, for
-# draws reweighted or resampled ('checked', 'is', 'bootstrap'), and on stan.
-.ctFitCentredDraws <- function(fit, samples) {
-  if (!.ctFitIsJulia(fit) || !is.null(fit$sample)) return(NULL)
-  if (!identical(fit$uncertainty$settings$draws, "normal")) return(NULL)
-  raw <- .ctFitEstimateRaw(fit)
-  if (is.null(raw) || !is.matrix(samples) || nrow(samples) < 3L ||
-      ncol(samples) != ncol(raw)) return(NULL)
-  samples
-}
-
-# Whether a ctSummaryMatrices() collapse takes the median, where
-# `.ctExactMedians()` applies.
-.ctIsMedian <- function(calcfunc, calcfuncargs) {
-  identical(calcfunc, stats::median) || (identical(calcfunc, stats::quantile) &&
-    length(calcfuncargs$probs) == 1L &&
-    isTRUE(all.equal(as.numeric(calcfuncargs$probs), 0.5)))
-}
-
-# The model's arrays and population arrays at `samples` (NULL: the fit's
-# draws), with the raw draws they come from.
-.ctBackendDrawArrays <- function(fit, samples = NULL, ...) {
+# The model's arrays and population arrays at the raw parameter vectors
+# `samples`, one a row.
+.ctBackendDrawArrays <- function(fit, samples, ...) {
   constrained <- .ctBackendConstrained(fit, samples)
   list(e = .ctBackendPopArrays(fit, samples = samples, constrained = constrained, ...),
-    population = .ctBackendPopulationArrays(constrained),
-    raw = constrained$samples)
-}
-
-.ctBackendSummaryMatrices <- function(fit, calcfunc = quantile,
-  calcfuncargs = list(probs = 0.5), timeinterval = 1, ...) {
-  model <- .ctBackendModel(fit)
-  collapse <- function(arrays, calcfunc, calcfuncargs, point = NULL, raw = NULL) {
-    exact <- function(at) if (!is.null(raw)) list(at = at, raw = raw)
-    c(.ctSummaryMatricesFromArrays(arrays$e, continuoustime = model$continuoustime,
-      latentNames = model$latentNames, manifestNames = model$manifestNames,
-      TDpredNames = model$TDpredNames, calcfunc = calcfunc,
-      calcfuncargs = calcfuncargs, timeinterval = timeinterval,
-      binaryNames = model$manifestNames[model$manifesttype %in% 1], jacobians = TRUE,
-      exact = exact(point$e)),
-      .ctSummaryPopulationMatrices(arrays$population, calcfunc, calcfuncargs,
-        exact = exact(point$population)))
-  }
-  draws <- .ctBackendDrawArrays(fit, NULL, ...)
-  # The matrices at the estimate, unrounded, where the fit has one, beside the
-  # summary of its draws; and the median taken from them where it is exact.
-  raw <- .ctFitEstimateRaw(fit)
-  point <- if (!is.null(raw)) .ctBackendDrawArrays(fit, raw, ...)
-  centred <- if (!is.null(point) && .ctIsMedian(calcfunc, calcfuncargs))
-    .ctFitCentredDraws(fit, draws$raw)
-  out <- collapse(draws, calcfunc, calcfuncargs, point, centred)
-  if (!is.null(point)) out$estimate <- collapse(point, mean, list())
-  out
+    population = .ctBackendPopulationArrays(constrained))
 }
 
 # A fit's estimate as a one-row matrix of raw parameters, or NULL where it has
@@ -1110,13 +991,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   NULL
 }
 
-# The population arrays at that estimate, one draw deep, as ctExtract() gives
-# them over the draws; NULL where the fit has no estimate. `state` as
-# ctExtract()'s, resolved. A stan fit's leave out `popcov`, which stan
-# simulates at each point: two calls gave covariances 0.35 apart, which is no
-# estimate.
-.ctFitEstimateArrays <- function(fit, state = NULL) {
-  raw <- .ctFitEstimateRaw(fit)
+# The population arrays at the raw parameter vectors `raw`, one a row, as
+# ctExtract() gives them over the draws: the estimate's, or those displaced
+# from it (`.ctReportPoints()`). NULL for `raw` NULL, a fit with no estimate.
+# `state` as ctExtract()'s, resolved. A stan fit's leave out `popcov`, which
+# stan simulates at each point: two calls gave covariances 0.35 apart, which
+# is no estimate.
+.ctFitArraysAt <- function(fit, raw, state = NULL) {
   if (is.null(raw)) return(NULL)
   if (inherits(fit, "ctStanFit")) {
     e <- stan_constrainsamples(sm = fit$stanmodel, standata = fit$standata,
@@ -1357,146 +1238,38 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     row.names = colnames(values), check.names = FALSE)
 }
 
-# Mean / sd / quantiles of a sample matrix, in Stan's summary column order, with
-# `n_eff` and `Rhat` in Stan's place when the draws are a Hamiltonian sample and
-# `chains` says how they are grouped. Base R for the moments: with one
-# point-estimate "sample" there is nothing to monitor. `at`, the same
-# quantities at the optimiser's estimate (one row), is the `50%` of each that
-# `.ctExactMedians()` finds exact, given `raw`, the draws' raw parameters
-# where they are symmetric about the estimate (`.ctFitCentredDraws()`).
-.ctBackendSampleSummary <- function(values, z = FALSE, chains = NULL,
-  at = NULL, raw = NULL) {
-  if (nrow(values) < 2L) {
-    return(data.frame(mean = as.numeric(values[1L, ]), row.names = colnames(values)))
+# A table of summary(): the mean, sd and quantiles of each column of a
+# quantity computed at `points` (`.ctReportSummary()`), in Stan's summary
+# column order, with `n_eff` and `Rhat` in Stan's place when the draws are a
+# Hamiltonian sample and `chains` says how they are grouped. With one
+# point-estimate "sample" there is nothing to summarise but its value.
+.ctBackendSampleSummary <- function(values, points = NULL, z = FALSE,
+  chains = NULL, coordinates = NULL) {
+  draws <- values$draws
+  if (nrow(draws) < 2L) {
+    return(data.frame(mean = as.numeric(draws[1L, ]), row.names = colnames(draws)))
   }
-  probs <- c(.025, .5, .975)
-  quantiles <- t(apply(values, 2L, stats::quantile, probs = probs, na.rm = TRUE))
-  out <- data.frame(mean = colMeans(values, na.rm = TRUE),
-    sd = apply(values, 2L, stats::sd, na.rm = TRUE),
-    quantiles, check.names = FALSE, row.names = colnames(values))
-  colnames(out) <- c("mean", "sd", "2.5%", "50%", "97.5%")
+  out <- .ctReportSummary(values, points, coordinates = coordinates)
   # Before `z`, so the column order is Stan's: the moments, the interval, the
   # diagnostics, then the derived z.
   diagnostics <- if (is.null(chains)) NULL else
-    .ctBackendDrawDiagnostics(values, chains)
+    .ctBackendDrawDiagnostics(draws, chains)
   if (!is.null(diagnostics)) {
     out$n_eff <- diagnostics$n_eff
     out$Rhat <- if (isFALSE(attr(chains, "rhat"))) NA_real_ else diagnostics$Rhat
   }
-  if (!is.null(raw) && !is.null(at) && length(at) &&
-      ncol(as.matrix(at)) == ncol(values)) {
-    at <- as.matrix(at)
-    at <- if (!is.null(colnames(at)) && !is.null(colnames(values)) &&
-        all(colnames(values) %in% colnames(at))) at[1L, colnames(values)] else at[1L, ]
-    known <- .ctExactMedians(values, raw, as.numeric(at))
-    out[["50%"]][!is.na(known)] <- known[!is.na(known)]
-  }
-  # A quantity with no posterior spread has no z, rather than an enormous one.
-  # Two things land here with an exactly zero sd and both want this: a
-  # structurally determined report (in a `poprank` fit the correlation between
-  # a regressed effect and its only basis effect is 1 by construction), and a
-  # parameter whose direction carried no curvature and was projected out of the
-  # Hessian before inversion. Dividing by zero gave `z` = 2.7e16 for the first
-  # and a confident-looking number for the second.
+  # A quantity with no posterior spread has no z, rather than an enormous one:
+  # in a `poprank` fit the correlation between a regressed effect and its only
+  # basis effect is 1 by construction, and gave `z` = 2.7e16. One with no
+  # interval has an sd of NA and no z either.
   if (isTRUE(z)) out$z <- ifelse(out$sd > 0, out$mean / out$sd, NA_real_)
   out
 }
 
-# Reported quantities the covariance has no width for at all.
-#
-# `.ctBackendIntervalCheck()` measures which raw coordinates lie in the
-# directions `ctOptimCovFromHessian()` projected out before inverting, and
-# those get almost none of the variance that is left -- a tight interval and a
-# large z on a coordinate the likelihood does not distinguish. The numbers are
-# not merely uncertain, they are an artefact of the projection, so they are
-# reported as NA rather than printed.
-#
-# Only for a fit whose draws come from that inverse. A Hamiltonian sample's
-# spread is its chains' and owes nothing to a projection; there the same
-# geometry shows up as R-hat, which is already reported, and blanking those
-# columns would throw a real diagnostic away. `chains` is what tells the two
-# apart, and it is the same test the rest of this file uses.
-.ctBackendNoWidthCoordinates <- function(fit, chains) {
-  if (!is.null(chains)) return(character())
-  named <- fit$uncertainty$intervalcheck$unidentified
-  if (is.null(named)) return(character())
-  as.character(named)
-}
-
-# Whether each row of a reported table is one of those coordinates.
-#
-# The two vocabularies again (see `.ctIdentifyPartition`): the raw vector calls
-# it `popsd_diff_eta1` and `rawcor_a__b`, a summary table calls the same thing
-# `diff_eta1` and `a__b`, and a multilevel Laplace fit puts the level on the
-# end of the raw name and in the section heading instead. So the prefix and the
-# level are supplied by the caller and the row name is what is matched.
-.ctBackendNoWidthRows <- function(nowidth, rows, prefix = "", level = NULL) {
-  if (!length(nowidth) || !length(rows)) return(logical(length(rows)))
-  suffix <- if (is.null(level)) "" else paste0(".", as.character(level))
-  paste0(prefix, rows, suffix) %in% nowidth
-}
-
-# Which of a set of reported quantities have no width, by the same rule asked
-# of the quantity rather than of a coordinate. `values` holds them at the
-# estimate displaced along each raw coordinate in turn (`.ctBackendDisplaced()`),
-# 2p x m: up along each of the p coordinates, then down. A quantity's share of
-# the directions left out of the covariance (`directions`, p x k) is the
-# squared length of its gradient there over its whole squared length. For one
-# coordinate's own transform that is the coordinate's share, so a DRIFT cell
-# and the parameter it holds get one answer. A quantity that reads several
-# coordinates and does not change along those directions, such as the variance
-# a loading and a process sd make together, has a width and keeps it.
-#
-# A change below 1e-9 of the largest value is rounding: a covariance's zero
-# cells have one. `values` NULL (no such table) is no quantity.
-.ctBackendNoWidthValues <- function(values, directions, bar = .ctNullMassBar()) {
-  if (is.null(values) || is.null(directions)) return(FALSE)
-  p <- nrow(directions)
-  up <- values[seq_len(p), , drop = FALSE]
-  down <- values[p + seq_len(p), , drop = FALSE]
-  change <- up - down
-  size <- abs(values[is.finite(values)])
-  change[is.finite(change) & abs(change) <= 1e-9 * max(size, 0)] <- 0
-  whole <- colSums(change^2)
-  held <- colSums(crossprod(directions, change)^2)
-  (whole > 0 & held >= bar * whole) %in% TRUE
-}
-
-# The constrain step at the estimate displaced by `step` raw units, up along
-# each raw coordinate and then down, for `.ctBackendNoWidthValues()`: NULL
-# for a fit whose reported intervals all have a width. Kept with the fit's
-# constrain cache, so that a stored fit's summary needs no engine.
-.ctBackendDisplaced <- function(fit, step = 1e-3) {
-  if (!length(.ctBackendNoWidthCoordinates(fit, fit$sample)) ||
-      is.null(fit$uncertainty$intervalcheck$directions)) return(NULL)
-  raw <- .ctFitEstimateRaw(fit)
-  p <- length(raw)
-  samples <- matrix(raw, 2L * p, p, byrow = TRUE) + step * rbind(diag(p), -diag(p))
-  .ctBackendConstrain(fit, samples)[c("flat", "popsd", "rawpopcorr",
-    "randomeffectlevels", "tipreds", "t0population")]
-}
-
-# The sentence beside a table with such a quantity.
-.ctBackendNoWidthNote <- function(flagged) if (any(flagged)) paste0(
-  "sd and interval are NA where a value depends on parameters the data do not ",
-  "identify.")
-
-# Blank the width columns, keeping the point value (`mean`, `50%`). The point
-# is an arbitrary one on the ridge and the warning says so, but it is what the
-# optimiser returned and there is nothing else to put there; the sd, the
-# interval and the z are the ones that claim something false.
-.ctBackendMarkNoWidth <- function(table, flagged) {
-  if (!is.data.frame(table) || !length(flagged) || !any(flagged)) return(table)
-  for (column in intersect(names(table), c("sd", "2.5%", "97.5%", "z"))) {
-    table[[column]][flagged] <- NA_real_
-  }
-  table
-}
-
 # Blank the rows whose reported value is not a number, and say how many.
 #
-# `.ctBackendMarkNoWidth` above blanks the *width* of an estimate that has
-# none. This is the same judgement one column over: an estimate that came back
+# `.ctReportSummary()` gives no *width* for an estimate that has none. This is
+# the same judgement one column over: an estimate that came back
 # `Inf` or `NaN` is not an estimate, and printing it as one reads as a
 # population correlation of positive infinity.
 #
@@ -2299,9 +2072,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 #   t0population the initial covariance random T0MEANS carry, per draw, where
 #               the engine's T0cov leaves it out (`.ctBackendT0MeansPopulation()`)
 #
-# and, on the cache a fit keeps, the same at its estimate (`atestimate`) and,
-# where some reported interval has no width, at the estimate displaced along
-# each raw coordinate (`displaced`, `.ctBackendDisplaced()`).
+# and, on the cache a fit keeps, the same at the other points its reports are
+# computed at (`.ctReportPoints()`): its estimate (`atestimate`) and, where
+# the covariance leaves a direction out, the estimate displaced along each raw
+# coordinate (`displaced`).
 #
 # The random-effect and TI quantities are here rather than derived on demand
 # because they are read at *displaced* parameter values -- the quadrature nodes,
@@ -2337,10 +2111,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 }
 
 # The cached constrain step if it describes these draws, otherwise a fresh one.
-# The cache holds the fit's draws and, beside them, its estimate
-# (`atestimate`, `.ctBackendConstrainCache()`); draws that are some of the
-# cached ones are read from it too, as ctExtract(nsamples = ) takes them. So a
-# stored fit summarises, extracts and reports its matrices with no engine.
+# The cache holds the fit's draws and, beside them, its other report points
+# (`.ctBackendConstrainCache()`); draws that are some of the cached ones are
+# read from it too, as ctExtract(nsamples = ) takes them. So a stored fit
+# summarises, extracts and reports its matrices with no engine.
 .ctBackendConstrained <- function(fit, samples = NULL) {
   if (is.null(samples)) samples <- .ctBackendRawSamples(fit)
   out <- .ctBackendCachedConstrain(fit$transformedpars, samples)
@@ -2349,13 +2123,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 }
 
 # The constrain step for `samples` from a fit's cache, or NULL where the cache
-# does not hold them: its draws, its estimate, or some of its draws.
+# does not hold them: its draws, its other report points, or some of its draws.
 .ctBackendCachedConstrain <- function(cached, samples) {
   if (is.null(cached) || !"populations" %in% names(cached)) return(NULL)
-  for (stored in list(cached, cached$atestimate)) {
+  for (stored in list(cached, cached$atestimate, cached$displaced)) {
     if (!is.null(stored) && identical(dim(stored$samples), dim(samples)) &&
         isTRUE(all.equal(stored$samples, samples, check.attributes = FALSE))) {
-      stored$atestimate <- NULL
+      stored$atestimate <- stored$displaced <- NULL
       return(stored)
     }
   }
@@ -2363,17 +2137,17 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   if (is.null(rows)) NULL else .ctBackendConstrainRows(cached, rows)
 }
 
-# The constrain step a fit keeps: its draws, and its estimate where the draws
-# are not the estimate, which summary()'s exact medians and
-# ctSummaryMatrices()'s `estimate` read. `fresh` recomputes where the draws are
+# The constrain step a fit keeps: its draws, and its other report points where
+# the draws are not the estimate. `fresh` recomputes where the draws are
 # unchanged but what they are pushed through may not be.
 .ctBackendConstrainCache <- function(fit, fresh = FALSE) {
   if (isTRUE(fresh)) fit$transformedpars <- NULL
-  out <- .ctBackendConstrained(fit)
-  raw <- .ctFitEstimateRaw(fit)
-  out["atestimate"] <- list(if (!is.null(raw) && nrow(out$samples) > 1L &&
+  points <- .ctReportPoints(fit)$raw
+  out <- .ctBackendConstrained(fit, points$draws)
+  at <- function(raw) list(if (!is.null(raw) && nrow(out$samples) > 1L &&
       ncol(raw) == ncol(out$samples)) .ctBackendConstrained(fit, raw))
-  if (!"displaced" %in% names(out)) out["displaced"] <- list(.ctBackendDisplaced(fit))
+  out["atestimate"] <- at(points$estimate)
+  out["displaced"] <- at(points$displaced)
   out
 }
 
@@ -2576,41 +2350,33 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 .ctBackendSummary <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
   residualcov = TRUE, ...) {
   has_posterior <- !is.null(object$estimate$rawposterior)
-
   out <- list()
 
-  constrained <- .ctBackendConstrained(object)
+  # Every table below is a quantity read off the constrain step at the fit's
+  # report points, and summarised over them (R/ctReportedIntervals.R).
+  points <- .ctReportPoints(object)
+  parts <- lapply(points$raw, function(raw) .ctBackendConstrained(object, raw))
+  constrained <- parts$draws
   samples <- constrained$samples
   cells <- constrained$cells
   layout <- constrained$layout
-  flat <- constrained$flat
-  # The estimate through the same transforms, as the `50%` of each quantity
-  # whose median it is exactly (`.ctExactMedians()`), which removes the draws'
-  # noise from those rows. Only where the draws are the normal at the
-  # estimate (`.ctFitCentredDraws()`); elsewhere every median is the draws'.
-  centred <- .ctFitCentredDraws(object, samples)
-  atest <- if (!is.null(centred))
-    .ctBackendConstrained(object, matrix(as.numeric(object$estimate$raw), nrow = 1L))
-  atlevel <- function(level, field, from = atest) {
-    for (m in from$randomeffectlevels) if (identical(m$level, level)) return(m[[field]])
-    NULL
-  }
 
   # Non-NULL only for a Hamiltonian sample, and only while the draws still are
   # the ones the sampler produced: draws with no chains would make `n_eff` and
   # `Rhat` arithmetic rather than a diagnostic.
   chains <- .ctBackendSummaryChains(object, samples)
-  # Which raw coordinates the reported covariance has no width for, so every
-  # table below can mark its own rows as it builds them.
-  nowidth <- .ctBackendNoWidthCoordinates(object, chains)
-  # And which quantities computed from them have none, from the model at the
-  # displaced estimate: the tables of a quantity per row take both answers.
-  displaced <- if (length(nowidth)) {
-    cached <- object$transformedpars
-    if (is.null(cached)) .ctBackendDisplaced(object) else cached[["displaced"]]
+  # `read` takes a table's values from one part's constrain step, and `spelled`
+  # its rows' names in the raw vector, where the rows are raw coordinates
+  # (`.ctBackendRawParameterNames()`).
+  table <- function(read, spelled = NULL, at = points, ...) {
+    values <- lapply(parts, read)
+    .ctBackendSampleSummary(values, at, chains = chains, coordinates =
+      if (!is.null(spelled)) spelled(colnames(values$draws)), ...)
   }
-  lacking <- function(values) .ctBackendNoWidthValues(values,
-    object$uncertainty$intervalcheck$directions)
+  atlevel <- function(level, field) function(part) {
+    for (m in part$randomeffectlevels) if (identical(m$level, level)) return(m[[field]])
+    NULL
+  }
 
   if (isTRUE(residualcov)) {
     residCovStd <- .ctBackendResidCovStd(object)
@@ -2636,25 +2402,16 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$randomEffects <- constrained$randomeffectlevels
     for (lv in constrained$randomeffectlevels) {
       if (!is.null(lv$rawpopcorr)) {
-        section <- .ctBackendSampleSummary(lv$rawpopcorr,
-          chains = chains, at = atlevel(lv$level, "rawpopcorr"), raw = centred)
-        section <- .ctBackendMarkNoWidth(section,
-          .ctBackendNoWidthRows(nowidth, rownames(section), "rawcor_", lv$level) |
-            lacking(atlevel(lv$level, "rawpopcorr", displaced)))
-        section <- .ctBackendMarkNotFinite(section)
+        section <- .ctBackendMarkNotFinite(table(atlevel(lv$level, "rawpopcorr"),
+          function(x) paste0("rawcor_", x, ".", lv$level)))
         out[[paste0("rawpopcorr.", lv$level)]] <- section
         note <- .ctBackendNotFiniteNote(section, "correlation")
         if (!is.null(note)) out[[paste0("rawpopcorr.", lv$level, "Note")]] <- note
       }
     }
   } else if (!is.null(constrained$rawpopcorr)) {
-    out$rawpopcorr <- .ctBackendSampleSummary(constrained$rawpopcorr,
-      z = nrow(samples) > 1L, chains = chains,
-      at = atest$rawpopcorr, raw = centred)
-    out$rawpopcorr <- .ctBackendMarkNoWidth(out$rawpopcorr,
-      .ctBackendNoWidthRows(nowidth, rownames(out$rawpopcorr), "rawcor_") |
-        lacking(displaced$rawpopcorr))
-    out$rawpopcorr <- .ctBackendMarkNotFinite(out$rawpopcorr)
+    out$rawpopcorr <- .ctBackendMarkNotFinite(table(function(part)
+      part$rawpopcorr, function(x) paste0("rawcor_", x), z = TRUE))
     out$rawpopcorrNote <- paste(c(
       "These reflect correlations between the raw / unconstrained parameters.",
       .ctBackendNotFiniteNote(out$rawpopcorr, "correlation")),
@@ -2672,14 +2429,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # not in the way.
 
   if (!is.null(constrained$tipreds)) {
-    out$tipreds <- .ctBackendSampleSummary(constrained$tipreds,
-      z = nrow(samples) > 1L, chains = chains, at = atest$tipreds, raw = centred)
-    flagged <- .ctBackendNoWidthRows(nowidth, rownames(out$tipreds)) |
-      lacking(displaced$tipreds)
-    out$tipreds <- .ctBackendMarkNoWidth(out$tipreds, flagged)
+    out$tipreds <- table(function(part) part$tipreds, z = TRUE)
     out$tipredsNote <- paste(c(
       "Approximate (linearised) effects on the transformed parameters.",
-      .ctBackendNoWidthNote(flagged)), collapse = " ")
+      .ctNoWidthNote(out$tipreds)), collapse = " ")
   }
   # A smooth term's columns are one effect, and a coefficient of its basis says
   # nothing alone: the term is reported whole (R/ctTIpredSmooth.R), and
@@ -2704,55 +2457,14 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   }
 
   if (isTRUE(parmatrices)) {
-    # One materialization, five collapses -- not five calls to
-    # .ctBackendSummaryMatrices(), each of which would ask the engine for the
-    # same arrays again.
     model <- .ctBackendModel(object)
-    build <- function(from) .ctSummaryArrays(from,
+    arrays <- lapply(parts, function(part) .ctSummaryArrays(
+      .ctBackendPopArraysFromFlat(part$flat, layout, .ctBackendSpec(object),
+        .ctBackendT0MeansCached(object, part)),
       continuoustime = model$continuoustime, latentNames = model$latentNames,
       manifestNames = model$manifestNames, TDpredNames = model$TDpredNames,
-      timeinterval = timeinterval)
-    arrays <- build(.ctBackendPopArraysFromFlat(flat, layout, .ctBackendSpec(object),
-      .ctBackendT0MeansCached(object, constrained)))
-    # The matrices at the estimate give the `50%` where it is exact, as in the
-    # other tables.
-    exact <- if (!is.null(atest)) list(raw = centred, at = build(
-      .ctBackendPopArraysFromFlat(atest$flat, layout, .ctBackendSpec(object),
-        atest$t0population)))
-    collapse <- function(calcfunc, calcfuncargs, exact = NULL)
-      .ctCollapseArrays(arrays, calcfunc, calcfuncargs, exact)
-    collapsed <- list(Mean = collapse(mean, list()))
-    if (has_posterior) {
-      collapsed$sd <- collapse(stats::sd, list(na.rm = TRUE))
-      for (probability in c(.025, .5, .975)) {
-        collapsed[[paste0(probability * 100, "%")]] <- collapse(stats::quantile,
-          list(probs = probability), if (probability == .5) exact)
-      }
-      names(collapsed) <- c("Mean", "sd", "2.5%", "50%", "97.5%")
-    }
-    d <- data.frame(ctModelUnlist(collapsed$Mean, matnames = names(collapsed$Mean)))
-    colnames(d)[colnames(d) %in% "value"] <- "Mean"
-    for (name in setdiff(names(collapsed), "Mean")) {
-      d[[name]] <- ctModelUnlist(collapsed[[name]], names(collapsed$Mean))$value
-    }
-    d$param <- NULL
-    # The cells without a width: each parameter's own, and any whose value
-    # moves along the directions left out of the covariance.
-    if (length(nowidth)) {
-      held <- cells[!cells$randomeffect & .ctBackendNoWidthRows(nowidth,
-        .ctBackendParameterNames(cells)), , drop = FALSE]
-      place <- function(x) paste(x$matrix, x$row, x$col)
-      flagged <- place(d) %in% place(held)
-      if (!is.null(displaced)) {
-        moved <- build(.ctBackendPopArraysFromFlat(displaced$flat, layout,
-          .ctBackendSpec(object), displaced$t0population))
-        moved <- lapply(moved[names(collapsed$Mean)], function(a)
-          array(as.numeric(lacking(matrix(a, nrow = dim(a)[1L]))), dim(a)[-1L]))
-        flagged <- flagged | ctModelUnlist(moved, names(collapsed$Mean))$value > 0
-      }
-      d <- .ctBackendMarkNoWidth(d, flagged)
-      d$nowidth <- flagged
-    }
+      timeinterval = timeinterval))
+    d <- .ctReportCells(arrays, points)
     d <- .ctSummaryParmatricesRows(d)
     # A model with no PARS still carries a 1x1 PARS matrix, which printed as a
     # row of zeros among the estimates -- a matrix the user never mentioned,
@@ -2763,8 +2475,6 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
         c("Mean", "sd", "2.5%", "50%", "97.5%")), drop = FALSE])
       if (all(!is.finite(values) | values == 0)) d <- d[!parsrows, , drop = FALSE]
     }
-    flagged <- d$nowidth
-    d$nowidth <- NULL
     out$parmatrices <- d
 
     # The note comes from the shared classifier (R/ctContextDependence.R)
@@ -2773,7 +2483,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     # is reported exactly and needs no caveat -- from a genuinely dynamic
     # reference, which does.
     note <- c(.ctContextNote(.ctFitConditionalCells(object),
-      .ctContextPopLabel, .ctContextRemedy(object)), .ctBackendNoWidthNote(flagged))
+      .ctContextPopLabel, .ctContextRemedy(object)), .ctNoWidthNote(d))
     if (length(note)) out$parmatNote <- paste(note, collapse = " ")
   }
 
@@ -2783,29 +2493,23 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # direction is flat, and where it is not it still claims a precision the
   # data do not give: on AnomAuth the exact likelihood is flat to 0.03 nats
   # from a drift sd of zero to 0.31. Only where the draws come from that
-  # Hessian, as `.ctBackendNoWidthCoordinates()` has it; a sampled fit's
-  # spread is its chains'. `[[`: a fit made before the check has no `effects`.
+  # Hessian, as for `.ctReportPoints()`' directions; a sampled fit's spread is
+  # its chains'. `[[`: a fit made before the check has no `effects`.
   identifiability <- object[["identifiability"]]
   effects <- if (is.list(identifiability)) identifiability[["effects"]] else NULL
   weakrows <- if (is.null(chains)) .ctEffectRows(effects, "weak") else NULL
-  undetermined <- union(nowidth, weakrows$coordinate)
+  weakened <- points
+  weakened$unidentified <- union(points$unidentified, weakrows$coordinate)
   if (length(constrained$randomeffectlevels) > 1L) {
     for (lv in constrained$randomeffectlevels) {
       if (!is.null(lv$popsd)) {
-        section <- .ctBackendSampleSummary(lv$popsd,
-          chains = chains, at = atlevel(lv$level, "popsd"), raw = centred)
-        out[[paste0("popsd.", lv$level)]] <- .ctBackendMarkNoWidth(section,
-          .ctBackendNoWidthRows(undetermined, rownames(section), "popsd_",
-            lv$level) | lacking(atlevel(lv$level, "popsd", displaced)))
+        out[[paste0("popsd.", lv$level)]] <- table(atlevel(lv$level, "popsd"),
+          function(x) paste0("popsd_", x, ".", lv$level), at = weakened)
       }
     }
   } else if (!is.null(constrained$popsd)) {
-    out$popsd <- .ctBackendSampleSummary(constrained$popsd,
-      chains = chains, at = atest$popsd, raw = centred)
-    out$popsd <- .ctBackendMarkNoWidth(out$popsd,
-      .ctBackendNoWidthRows(undetermined, rownames(out$popsd), "popsd_") |
-        lacking(displaced$popsd))
-    out$popsd <- .ctBackendMarkNotFinite(out$popsd)
+    out$popsd <- .ctBackendMarkNotFinite(table(function(part) part$popsd,
+      function(x) paste0("popsd_", x), at = weakened))
   }
   # Said here because this is the table it qualifies: some of these spreads
   # were estimated and some follow from the dimension structure, and a reader
@@ -2845,17 +2549,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   if (length(internal)) {
     fixed <- fixed[!(.ctBackendParameterNames(fixed) %in% internal), , drop = FALSE]
   }
-  out$popmeans <- .ctBackendSampleSummary(
-    .ctBackendPopCellsFromFlat(flat, fixed, layout),
-    chains = chains, raw = centred, at = if (!is.null(atest))
-      .ctBackendPopCellsFromFlat(atest$flat, fixed, layout))
   # A model parameter's raw coordinate is spelled the same way here as in the
-  # raw vector, so no prefix -- see `.ctBackendRawParameterNames()`. Marked
-  # too, because a flat direction is not confined to random-effect
-  # coordinates: a free loading against a diffusion is the textbook case and
-  # both of those are population means.
-  out$popmeans <- .ctBackendMarkNoWidth(out$popmeans,
-    .ctBackendNoWidthRows(nowidth, rownames(out$popmeans)))
+  # raw vector, so no prefix.
+  out$popmeans <- table(function(part)
+    .ctBackendPopCellsFromFlat(part$flat, fixed, layout), identity)
   offdiagonal <- fixed[fixed$matrix %in% .ctCovSystemMatrices &
     fixed$row != fixed$col, , drop = FALSE]
   out$popNote <- paste0("Population values on the transformed scale.",
@@ -2868,16 +2565,14 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # Immediately after the parameters it re-expresses, because the `threshold_`
   # rows above are gaps and are not readable on their own -- which is the whole
   # reason this section exists.
-  thresholds <- .ctThresholdSummary(object, flat, layout, chains = chains)
-  if (!is.null(thresholds)) {
-    flagged <- if (is.null(displaced)) FALSE else
-      lacking(.ctThresholdValues(object, displaced$flat, layout))
-    out$thresholds <- .ctBackendMarkNoWidth(thresholds, flagged)
+  thresholds <- function(part) .ctThresholdValues(object, part$flat, layout)
+  if (!is.null(thresholds(constrained))) {
+    out$thresholds <- table(thresholds)
     out$thresholdsNote <- paste(c(paste0("Where each category boundary sits on the ",
       "latent process: 'y1 2|3' is the point above which y1 is answered 3 ",
       "rather than 2. The threshold_ rows in the population means are the ",
       "estimated gaps between these, which is what keeps them ordered."),
-      .ctBackendNoWidthNote(flagged)), collapse = " ")
+      .ctNoWidthNote(out$thresholds)), collapse = " ")
   }
 
   # How many units each level of a nested id has: the random-effect tables
@@ -3013,14 +2708,15 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # on some fits and not others, which is a summary shape this codebase does
   # not vary. The NAs in the tables above are the marker; this says what they
   # are and where to read the detail.
-  if (length(nowidth)) {
-    named <- utils::head(nowidth, 6)
+  flat <- points$unidentified
+  if (length(flat)) {
     out$uncertaintyNote <- paste0(out$uncertaintyNote,
-      " No curvature at the estimate along ", paste(named, collapse = ", "),
-      if (length(nowidth) > 6) ", ..." else "",
+      " No curvature at the estimate along ",
+      paste(utils::head(flat, 6), collapse = ", "),
+      if (length(flat) > 6) ", ..." else "",
       ", so sd, interval and z are NA for ",
-      if (length(nowidth) > 1L) "those coordinates" else "that coordinate",
-      " and for what depends on ", if (length(nowidth) > 1L) "them" else "it",
+      if (length(flat) > 1L) "those coordinates" else "that coordinate",
+      " and for what depends on ", if (length(flat) > 1L) "them" else "it",
       ". See fit$uncertainty$intervalcheck and fit$identifiability.")
   }
 
