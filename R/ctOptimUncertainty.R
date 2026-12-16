@@ -3894,8 +3894,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' \emph{Processes.} By default the chains run together in this session and
 #' share its \code{cores}. With \code{processes = TRUE} they run in up to
-#' \code{cores} worker processes, each starting its own Julia session, which
-#' takes longer than a short run saves. Each worker runs its share of the
+#' \code{cores} worker processes, each starting its own Julia session. This is
+#' typically slower than the default, because starting the sessions takes
+#' longer than the run saves. Each worker runs its share of the
 #' chains in turn, so four chains on two cores run two at a time. The worker
 #' processes stay open for the next call, and
 #' \code{\link{ctJuliaKill}('workers')} ends them.

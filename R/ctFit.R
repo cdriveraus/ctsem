@@ -972,7 +972,8 @@ T0VARredundancies <- function(ctm) {
 #' warmup, and overrides \code{iter} when given. \code{seed} sets the random
 #' seed. \code{saveEffects} keeps every random-effect draw.
 #' \code{processes} (FALSE) runs the chains in separate worker processes, at
-#' most \code{cores} at once, instead of together in this session.
+#' most \code{cores} at once, instead of together in this session. This is
+#' typically slower.
 #'
 #' For \code{backend='julia'} the list also takes \code{sampler}:
 #' \code{'nuts'} (the default), \code{'smc'} or \code{'saem'}, described in
