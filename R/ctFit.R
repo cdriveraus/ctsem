@@ -1040,13 +1040,15 @@ T0VARredundancies <- function(ctm) {
 #' from their stationary distribution, with the long run mean
 #' \code{-DRIFT^-1 CINT} and the asymptotic covariance, and T0MEANS and T0VAR
 #' are not estimated. This suits processes observed long after they began.
-#' This distribution, and those of the \code{'stationary'} cells below, is
-#' the stationary distribution where the slowest process settles within the
-#' longest time span of a subject in the data. For slower processes, and for
-#' a DRIFT with no stationary distribution, it is the distribution of the
-#' process begun at zero some time before the first observation, a time that
-#' falls smoothly to ten such spans as the slowest time constant grows to ten
-#' spans.
+#' If the processes take longer to settle than the longest time span of a
+#' subject in the data, or DRIFT has no stationary distribution, each subject
+#' instead starts from the distribution of the processes begun at zero some
+#' time before the first observation. That time is infinite, which gives the
+#' stationary distribution, while the settling time (the time constant
+#' \code{-1/DRIFT} for a single process) is under the span. It falls smoothly
+#' to ten spans as the settling time grows to ten spans, and stays at ten
+#' spans for slower processes. The same applies to the \code{'stationary'}
+#' cells below.
 #' Requires \code{backend='julia'}, a continuous time model, DRIFT and CINT
 #' matrices that do not depend on the latent states, and DRIFT, CINT and
 #' DIFFUSION matrices that do not depend on time dependent predictors. A
