@@ -8032,16 +8032,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       gradient = gradient, correctlaplace = correctlaplace)
   }
   # Where the processes at the estimate are too slow for a stationary start,
-  # said once, after either path.
-  if (inherits(out, "ctJuliaFit")) {
-    note <- tryCatch(.ctStationaryHorizonNote(out, out$estimate$raw),
-      error = function(e) {
-        warning("Checking the stationary start at the estimate failed (",
-          conditionMessage(e), ").", call. = FALSE)
-        NULL
-      })
-    if (!is.null(note)) message(note)
-  }
+  # said once, after either path. A result without a horizon, or without an
+  # estimate, says nothing (`.ctStationaryHorizonNote()`).
+  note <- tryCatch(.ctStationaryHorizonNote(out, out$estimate$raw),
+    error = function(e) {
+      warning("Checking the stationary start at the estimate failed (",
+        conditionMessage(e), ").", call. = FALSE)
+      NULL
+    })
+  if (!is.null(note)) message(note)
   out
 }
 
