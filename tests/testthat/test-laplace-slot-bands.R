@@ -247,7 +247,8 @@ test_that("a nested unit's leaves integrate their own soft directions", {
 # whole unit's rule densely, which on the affect pilot's study units took hours
 # an evaluation. Here each person's drift varies freely and the gaps are 10 to
 # 30 time units, so at a positive mean drift the study's members explode over
-# them and its curvature is indefinite. Checked: the route is taken there and
+# them and, from a mean of 1.8, no search finds the study's mode: its curvature
+# is indefinite where the search stops. Checked: the route is taken there and
 # its value and gradient are finite; the elimination's adjoint against its own
 # dual on the unit's block pattern, and against the Cholesky logdet and
 # selected inverse where no pivot is floored; the term's gradient against
@@ -270,7 +271,7 @@ test_that("a nested unit whose curvature does not factor floors its pivots", {
   good <- bad <- rep(0, np)
   good[sdi] <- bad[sdi] <- 1
   good[diagp] <- 0.3
-  bad[diagp] <- 1.5
+  bad[diagp] <- 1.8
   r <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval(paste(
     "(o, good, bad) -> begin",
     "  C = ContinuousTimeSEM",
@@ -385,7 +386,8 @@ test_that("a nested unit whose curvature does not factor floors its pivots", {
   # -3e37. A mode is called found only where it was measured, and a solve
   # that cannot move stops, so no probe starts from a point that is no mode
   # and no solve runs to its cap (a value took 114 s and every probe ran to
-  # the cap before).
+  # the cap before). A solve that fails is tried again with each limit on its
+  # steps, a few iterations each.
   worse <- bad
   worse[diagp] <- 2
   s <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval(paste(
@@ -395,10 +397,12 @@ test_that("a nested unit whose curvature does not factor floors its pivots", {
     "  C.ctsem_laplace_evaluate(o, collect(Float64, x); gradient = false)",
     "  oc = C.ctsem_opcounts()",
     "  (newtons = oc.probe_newtons, iterations = oc.inner_iterations,",
-    "   solves = oc.inner_solves, cap = o.inner_maxiter, converged = o.inner_converged[1],",
+    "   solves = oc.inner_solves, retries = length(C._LAPLACE_RETRY_REACH),",
+    "   retrycap = C._LAPLACE_RETRY_MAXITER, cap = o.inner_maxiter, converged = o.inner_converged[1],",
     "   reach = maximum(abs, o.modes[1]))",
     "end", sep = "\n"))(obj, ctsem:::.ctJuliaNumericVector(worse)))
   expect_equal(s$newtons, 0)
-  expect_lt(s$iterations, s$cap)
+  expect_lte(s$solves, 1 + s$retries)
+  expect_lt(s$iterations, s$cap + s$retries * s$retrycap)
   expect_true(!s$converged || s$reach < 1e3)
 })
