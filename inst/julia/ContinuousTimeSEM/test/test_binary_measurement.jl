@@ -233,14 +233,14 @@ end
     @test ForwardDiff.partials.(J, 1) ≈ ForwardDiff.partials.(oracle, 1) rtol = 1e-7 atol = 1e-10
 end
 
-# A binary observation or an ordinal end category at a predicted sd above
+# A binary or ordinal observation at a predicted sd above
 # `_CTSEM_BINARY_VBAND`'s lower end is integrated in the logistic variable,
 # blended with the rule in eta across the band (`_binary_quadrature`). The
 # rule in eta alone put P(1) + P(0) at 1.06 for s = 500, with an error that
 # changed sign as s grew, and fits stopped on the spurious maxima it made.
 # Inside the band the rule in eta keeps part of the weight, and with it its own
 # error there, about 3e-5 at s = 3; above it the rule in V is good to 1e-6.
-@testset "one-sided observations at large predicted sd" begin
+@testset "binary and ordinal observations at large predicted sd" begin
     CT = ContinuousTimeSEM
     nodes, weights = CT._binary_rule()
     tau = [-1.0, 0.4, 1.9]
@@ -258,7 +258,7 @@ end
     # Against the dense reference, in the band and above it.
     for s in (2.8, 3.2, 5.0, 40.0), z in (-2.0, 0.0, 1.5),
         (y, th, kind) in ((1.0, (), _BINARY), (0.0, (), _BINARY), (1, tau, _ORDINAL),
-            (4, tau, _ORDINAL))
+            (2, tau, _ORDINAL), (3, tau, _ORDINAL), (4, tau, _ORDINAL))
         etabar = z * s
         dense = _dense_categorical_moments(etabar, s, y, th, kind)
         logZ, offset, variance = CT._binary_moments(etabar, s, y, nodes, weights, th,
@@ -273,7 +273,8 @@ end
     # the Laplace curvature and the hand second order.
     for b in (2.7^2, 3.0^2, 3.3^2, 4.0^2, 20.0^2, 300.0^2), z in (-2.0, 0.3),
         (y, th, kind) in ((1.0, Float64[], _BINARY), (0.0, Float64[], _BINARY),
-            (1, tau, _ORDINAL), (4, tau, _ORDINAL), (1.0, [0.2, 0.95], _BINARY))
+            (1, tau, _ORDINAL), (2, tau, _ORDINAL), (3, tau, _ORDINAL),
+            (4, tau, _ORDINAL), (1.0, [0.2, 0.95], _BINARY))
         a = z * sqrt(b)
         oracle = zeros(3, 2 + length(th))
         lz, m, v, ok = CT._binary_moment_dual!(oracle, a, b, y, nodes, weights, th,
@@ -289,6 +290,7 @@ end
     for (a, b) in ((outer(-0.6, 1.0), outer(3.1^2, 0.3)),
         (outer(-0.6, 1.0), outer(12.0^2, 5.0)))
         for (y, th, kind) in ((1.0, D[], _BINARY),
+            (2, D[outer(-1.0, 0.2), outer(0.4), outer(1.9, -0.1)], _ORDINAL),
             (4, D[outer(-1.0, 0.2), outer(0.4), outer(1.9, -0.1)], _ORDINAL))
             oracle = zeros(D, 3, 2 + length(th))
             CT._binary_moment_dual!(oracle, a, b, y, nodes, weights, th, kind)
@@ -303,10 +305,12 @@ end
     # the threshold and at any width.
     for s in (3.6, 50.0, 1e4), z in (-40.0, -5.0, 0.0, 5.0, 40.0)
         m = z * s
-        v, C, ok = CT._binary_vmode(m, s)
-        g, _ = CT._binary_vslope(v, m, s)
-        @test ok
-        @test abs(g / C) <= 1e-10 * (1 + abs(v))
+        for window in ((-m, nothing), (nothing, -m), (-m, 0.3 - m), (-m, 13.0 - m))
+            v, C, ok = CT._binary_vmode(window..., s)
+            g, _ = CT._binary_vslope(v, window..., s)
+            @test ok
+            @test abs(g / C) <= 1e-10 * (1 + abs(v))
+        end
         J = zeros(3, 2)
         _, _, _, handled = CT._binary_moment_partials!(J, m, s^2, 1.0, nodes,
             weights, Float64[], _BINARY)
@@ -321,7 +325,8 @@ end
     for (s, single) in ((lo + 0.02 * (hi - lo),
             s -> CT._binary_quadrature_eta(promote(0.4, s)..., 1.0, nodes, weights, (),
                 _BINARY)[1]),
-        (hi - 0.02 * (hi - lo), s -> CT._binary_vquadrature(promote(0.4, s)..., false)[1]))
+        (hi - 0.02 * (hi - lo), s -> (p = promote(-0.4, s);
+            CT._binary_vquadrature(p[1], nothing, p[2], false)[1])))
         blend(s) = CT._binary_moments(promote(0.4, s)..., 1.0, nodes, weights, (),
             _BINARY)[1]
         for f in (identity, d1, d1 ∘ d1, d1 ∘ d1 ∘ d1)
@@ -356,6 +361,101 @@ end
         @test all(x -> isfinite(x.v) && isfinite(x.d[1]) && isfinite(x.s), Jm)
         @test [x.d[1] for x in Jm] ≈ dJ rtol = 1e-6 atol = 1e-8
         @test [x.s for x in Jm] ≈ d2J rtol = 1e-5 atol = 1e-7
+    end
+end
+
+# An interior category several units wide at a large predicted sd: a plateau with
+# a step at each end, which the rule in eta resolved no better than it does a
+# one-sided step. Ten categories with the gaps of a fitted scale (5 to 13 units)
+# put their probabilities' sum at 0.996 for s = 34, and over a sample gave the
+# likelihood along the latent scale about twice its curvature.
+@testset "interior ordinal categories at large predicted sd" begin
+    CT = ContinuousTimeSEM
+    nodes, weights = CT._binary_rule()
+    wide = cumsum([0.0, 5.158, 5.215, 5.353, 5.628, 6.178, 7.163, 8.927, 13.02])
+    narrow = collect(range(-3, 3; length=8))
+    for tau in (wide, narrow), s in (4.0, 14.0, 34.0, 200.0), etabar in (-20.0, 0.0, 12.0, 60.0)
+        p = [exp(CT._binary_moments(etabar, s, k, nodes, weights, tau, _ORDINAL)[1])
+            for k in 1:length(tau)+1]
+        @test sum(p) ≈ 1 atol = 2e-5
+    end
+    for tau in (wide, narrow, [0.0, 0.02]), s in (4.0, 14.0, 34.0), z in (-2.0, 0.0, 1.5),
+        k in 2:length(tau)
+        etabar = (tau[k-1] + tau[k]) / 2 + z * s
+        dense = _dense_categorical_moments(etabar, s, k, tau, _ORDINAL)
+        logZ, offset, variance = CT._binary_moments(etabar, s, k, nodes, weights, tau,
+            _ORDINAL)
+        psd = sqrt(dense.variance)
+        @test logZ ≈ dense.logZ atol = 2e-5
+        @test (etabar + offset - dense.mean) / psd ≈ 0 atol = 1e-4
+        @test variance / dense.variance ≈ 1 atol = 3e-4
+    end
+    # The partials by hand against forward mode through the same function, in
+    # the band and above it, with both thresholds read.
+    for b in (3.0^2, 14.0^2, 300.0^2), (k, z) in ((2, 0.3), (6, -1.5), (9, 2.0))
+        a = wide[k] + z * sqrt(b)
+        oracle = zeros(3, 2 + length(wide))
+        lz, m, v, ok = CT._binary_moment_dual!(oracle, a, b, k, nodes, weights, wide, _ORDINAL)
+        hlz, hm, hv, J = CT._binary_moment_jacobian(a, b, k, nodes, weights, wide, _ORDINAL)
+        @test ok
+        @test isapprox([hlz, hm, hv], [lz, m, v]; rtol=1e-12, atol=1e-12)
+        @test J ≈ oracle rtol = 1e-8 atol = 1e-10
+    end
+    # At a trace jet, against nested forward mode: the moments and their Jacobian.
+    J1 = CT.CTSEMTraceJet{1}
+    for (a0, b0, k) in ((9.0, 3.1^2, 3), (40.0, 15.0^2, 6))
+        da, db, dt = 0.7, -0.4 * b0, 0.3
+        Jm = zeros(J1, 3, 2 + length(wide))
+        th = [J1(t, (i * dt,), 0.0) for (i, t) in enumerate(wide)]
+        logZ, m, v, ok = CT._binary_moment_partials!(Jm, J1(a0, (da,), 0.0),
+            J1(b0, (db,), 0.0), k, nodes, weights, th, _ORDINAL)
+        @test ok
+        function at(t)
+            T = typeof(t)
+            lz, o, w, J = CT._binary_moment_jacobian(a0 + t * da, b0 + t * db, k, nodes,
+                weights, T[wide[i] + i * dt * t for i in eachindex(wide)], _ORDINAL)
+            return vcat(lz, o, w, vec(J))
+        end
+        first = ForwardDiff.derivative(at, 0.0)
+        second = ForwardDiff.derivative(t -> ForwardDiff.derivative(at, t), 0.0)
+        got = vcat(logZ, m, v, vec(Jm))
+        @test [x.d[1] for x in got] ≈ first rtol = 1e-6 atol = 1e-8
+        @test [x.s for x in got] ≈ second rtol = 1e-5 atol = 1e-7
+    end
+end
+
+# A normal restricted to a closed window, against BigFloat: narrow and wide
+# windows, near the mean and in either tail, and both sides of the change
+# between `_window_terms`' two forms.
+@testset "a closed window's moments and their partials" begin
+    CT = ContinuousTimeSEM
+    setprecision(BigFloat, 400) do
+        Phi(x) = CT.SpecialFunctions.erfc(-x / sqrt(big(2))) / 2
+        dens(x) = exp(-x^2 / 2) / sqrt(2 * big(pi))
+        function exact(lo, hi)
+            l, h = big(lo), big(hi)
+            flip = l + h > 0
+            a, b = flip ? (-h, -l) : (l, h)
+            Z = Phi(b) - Phi(a)
+            ra, rb = dens(a) / Z, dens(b) / Z
+            m = ra - rb
+            W = 1 + a * ra - b * rb - m^2
+            out = (log(Z), m, 1 - W, W, ra, rb, ra * (m - a), rb * (b - m),
+                -ra * ((a - m)^2 - W), rb * ((b - m)^2 - W))
+            flip || return out
+            return (out[1], -m, out[3], W, rb, ra, out[8], out[7], -out[10], -out[9])
+        end
+        for width in (1e-6, 1e-3, 0.0999, 0.1001, 1.0, 8.0, 60.0),
+            centre in (-30.0, -9.9, -0.4, 0.0, 0.3, 5.0, 30.0)
+            lo, hi = centre - width / 2, centre + width / 2
+            want = Float64.(exact(lo, hi))
+            got = CT._window_terms(lo, hi)
+            # The ends carry the rounding of `hi - lo` at narrow widths.
+            tol = 1e-11 + 1e-15 * (1 + abs(centre)) / width
+            @test all(i -> isapprox(got[i], want[i]; rtol=tol, atol=tol), 1:8)
+            scale = 1 + abs(want[9]) + abs(want[10])
+            @test all(i -> isapprox(got[i], want[i]; atol=100 * tol * scale), 9:10)
+        end
     end
 end
 
@@ -406,8 +506,8 @@ end
     end
     nodes, weights = CT._binary_rule()
     for (s, m) in ((1e4, -1.2e8), (1.3e4, -2e8), (1e5, -2e10), (1e6, -3e12))
-        lz, off, var, ok, parts = CT._binary_vquadrature(m, s, true)
-        @test ok && isfinite(lz) && all(isfinite, parts)
+        lz, off, var, ok, parts = CT._binary_vquadrature(-m, nothing, s, true)
+        @test ok && isfinite(lz) && all(p -> all(isfinite, p), parts)
         # The filter's entry point, where the error stopped a fit.
         J = zeros(3, 2)
         logZ, _, _, handled = CT._binary_moment_partials!(J, m, s^2, 1.0, nodes,
@@ -416,9 +516,9 @@ end
         # At s = 1e6 the variance holds 1e-5 of roundoff and its slope 1e-4.
         s > 1e5 && continue
         # Dense trapezoid in V over 30 posterior sds either side of the mode.
-        vm, C, _ = CT._binary_vmode(m, s)
+        vm, C, _ = CT._binary_vmode(-m, nothing, s)
         @test C > 0
-        grid = vm .+ range(-30, 30; length=6001) ./ sqrt(C)
+        grid = -vm .+ range(-30, 30; length=6001) ./ sqrt(C)
         f = [CT._logistic_logpdf(v) + CT._norm_logcdf((m - v) / s) for v in grid]
         fmax = maximum(f)
         w = exp.(f .- fmax)
@@ -432,10 +532,12 @@ end
         # The partials by hand against forward mode through the same function.
         # The variance's slope in `b` is a difference of node sums, so its
         # roundoff grows with `s`: 1e-6 of it at s = 1e5.
-        fm(x) = collect(CT._binary_vquadrature(promote(x, s)..., false)[1:3])
-        fb(x) = collect(CT._binary_vquadrature(promote(m, sqrt(x))..., false)[1:3])
-        @test [parts[1], parts[3], parts[5]] ≈ ForwardDiff.derivative(fm, m) rtol = 1e-6
-        @test [parts[2], parts[4], parts[6]] ≈ ForwardDiff.derivative(fb, s^2) rtol = 1e-5
+        fl(x) = (p = promote(x, s);
+            collect(CT._binary_vquadrature(p[1], nothing, p[2], false)[1:3]))
+        fb(x) = (p = promote(-m, sqrt(x));
+            collect(CT._binary_vquadrature(p[1], nothing, p[2], false)[1:3]))
+        @test collect(parts[2]) ≈ ForwardDiff.derivative(fl, -m) rtol = 1e-6
+        @test collect(parts[1]) ≈ ForwardDiff.derivative(fb, s^2) rtol = 1e-5
     end
 end
 
