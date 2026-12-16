@@ -324,10 +324,10 @@
 # `state_explicit`, whether the latent states are drawn too, is the fit's own
 # `intoverstates` and no `control` entry: a fit that sampled its states is
 # sampled that way again. `.ctJuliaSampleFit()` passes it, since its placement
-# fit integrates them, and `handles` when it has already warmed worker processes alongside the
-# placement optimisation that produced `fit`, and `variationalfit`, how it
-# makes the variational fit a flagged placement is sampled from
-# (`.ctSampleStart()`).
+# fit integrates them, and `handles` when it has already warmed worker
+# processes alongside the placement optimisation that produced `fit`, and
+# `variationalfit`, how it makes the variational fit a flagged placement is
+# sampled from (`.ctSampleStart()`).
 #' @keywords internal
 .ctBackendUncertaintySample <- function(fit, control = list(), cores = 1L,
   verbose = 0, state_explicit = isFALSE(fit$args$resolved$intoverstates),
@@ -1662,8 +1662,8 @@
 # -- a slower answer beats none.
 #
 # `processes` is off by default: the chains run at once in this session, in
-# one pool region on every target (`_run_chains_on`). Measured
-# on 2026-10-25 (scripts/gsm-uncertainty-2026-10/chains_layout.R; dev1 at 8
+# one pool region on every target (`_run_chains_on`). Measured on 2026-10-25
+# (scripts/gsm-uncertainty-2026-10/chains_layout.R; dev1 at 8
 # cores, dev3 at 4), the session was faster on every kind of run: marginal NUTS
 # on a coreset 2.5 s against 5.3, on a one-subject time series 0.010 s an
 # effective draw against 0.019.

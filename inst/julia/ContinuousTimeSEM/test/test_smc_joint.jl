@@ -29,7 +29,7 @@ isdefined(@__MODULE__, :_marginal_nuts_reference) || include("marginal_nuts_refe
             # standard normal's less the map's log Jacobian.
             z = randn(rng, D)
             f = P._jmap_forward(t.m0, z)
-            x = P._jmap_joint!(zeros(D), t.sampler, f.theta, f.us)
+            x = P._jmap_joint!(zeros(D), t.sampler, f.theta, f.us, z)
             expected = -sum(abs2, z) / 2 - D / 2 * log(2pi) -
                 (P._jmap_whitening_logdet(t.m0) + f.ltheta + f.lunits + f.lscale)
             @test P._jmap_start_logdensity(t.m0, x) ≈ expected rtol = 1e-10
