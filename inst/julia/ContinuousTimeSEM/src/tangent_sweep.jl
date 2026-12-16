@@ -1011,7 +1011,7 @@ end
 
 const _TAN_OK = 0
 const _TAN_INVALID = 1     # the filter's invalid point: S did not factor, or worse
-const _TAN_REFUSED = 2     # an interval the filter takes as a series
+const _TAN_REFUSED = 2     # a layer the sweep does not take (`_TAN_NOT_JACOBIAN`)
 
 """A worker's sweep: its records, the walk's state, its scratch."""
 struct TanSweep{W}
