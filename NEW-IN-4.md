@@ -149,7 +149,9 @@ the choice and one for the response time given the choice.
   splitting a step into shorter ones inside a trajectory where needed (the
   WALNUTS algorithm), so divergent transitions are rare. `summary()` gives
   their share.
-- `sampleControl = list(sampler = 'smc')` samples by sequential Monte Carlo.
+- `sampleControl = list(sampler = 'smc')` samples by sequential Monte Carlo,
+  and `sampleControl = list(map = FALSE)` by NUTS without the learnt
+  transformation.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.
