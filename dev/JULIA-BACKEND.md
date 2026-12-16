@@ -108,9 +108,9 @@ accessor (`.ctFitModelObject`, `.ctFitLongData`, `.ctFitIdMap`,
   TI predictors, TD predictors, state-dependent (nonlinear) model matrices,
   binary, ordinal, count and censored indicators, `priors`.
 - **Sampling**: `ctFit(optimize=FALSE)`, or `ctFitUncertainty(fit, 'sample')`
-  after an optimised fit -- the exact posterior, by NUTS through a learnt map
-  on the joint posterior of parameters and random effects, and by NUTS or
-  tempered SMC on a marginal one.
+  after an optimised fit -- the exact posterior of the parameters and whatever
+  random effects the filter does not integrate, by NUTS through a learnt map,
+  or by tempered SMC, whose particles that NUTS goes on from.
 - **Threading**: the subject loop splits into contiguous chunks over
   `Threads.@spawn`, each owning its adjoint workspace — never indexed by
   `threadid()`, because a task can migrate between threads at any yield point.
