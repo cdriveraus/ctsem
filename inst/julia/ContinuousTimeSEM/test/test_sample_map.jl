@@ -55,6 +55,16 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
     # `fixed` has no first window to return or to go on from.
     @test_throws ArgumentError P.ctsem_sample_map(laplace, x0; npar=npar, hessian=H,
         nchains=2, ndraws=10, fixed=true, first_only=true)
+    # A filter objective is sampled through a view of it without effects, built
+    # by each call; a call going on from a first window takes that window's.
+    filter = laplace.objective
+    from(; kwargs...) = P.ctsem_sample_map(filter, x0; npar=npar,
+        hessian=P.ctsem_hessian(filter, x0), nchains=2, ndraws=20, seed=3, kwargs...)
+    begun = from(first_only=true)
+    @test length(P.ctsem_map_centre(begun).distance) == 2
+    @test from(resume=begun).draws == from().draws
+    @test_throws ArgumentError P.ctsem_sample_map(_joint_linear(12)[1].objective, x0;
+        npar=npar, nchains=2, ndraws=20, resume=begun)
 end
 
 # The linear fixture with a product of two parameters in a cell its effects

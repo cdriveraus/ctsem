@@ -4557,10 +4557,18 @@ The map on a filter objective: a model without random effects, or one whose
 effects the filter carries as states (`intoverpop = 'augmented'`). Its
 Laplace view has no effects (`ctsem_laplace_objective` with none: each subject
 a unit of none), so the joint posterior is the marginal one and the map is
-theta's alone, through the same code as every other target.
+theta's alone, through the same code as every other target. The view is built
+by the call, and one going on from a first window (`resume`) takes that
+window's.
 """
-ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector; kwargs...) =
-    ctsem_sample_map(ctsem_laplace_objective(objective), values; kwargs...)
+function ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector;
+    resume=nothing, kwargs...)
+    laplace = resume === nothing ? ctsem_laplace_objective(objective) :
+        resume.map.sampler.laplace
+    laplace.objective === objective ||
+        throw(ArgumentError("resume is another objective's first window"))
+    return ctsem_sample_map(laplace, values; resume=resume, kwargs...)
+end
 
 """
     ctsem_sample_map_check(laplace, values; hessian, cross, seed, nu, h, tri)
