@@ -17,8 +17,8 @@
 # Laplace marginal or a variational bound is never sampled, whatever the fit
 # was optimised by. Where every effect is affine the joint has none left to
 # draw and is the exact marginal, so no case of its own is needed there,
-# except for tempered SMC, which samples the parameters alone and takes it as
-# the marginal it is (`.ctSampleDrawsEffects()`). A fit made with
+# except for tempered SMC, which takes it as the marginal it is
+# (`.ctSampleDrawsEffects()`). A fit made with
 # intoverpop = 'augmented' carries its effects as states and is sampled as
 # the filter's marginal. `ctFit(optimize=FALSE)` reads its own
 # `intoverpop`; `ctFitUncertainty(fit, 'sample')` reads the fit's, and its
@@ -361,18 +361,16 @@
       "Use the default sampler, or sample with intoverpop = 'none'.",
       call. = FALSE)
   }
-  # Tempered SMC samples the parameters alone. It takes the joint target
-  # where the filter integrates every effect, which is then the filter's
-  # marginal and is sampled as one, and is refused where anything else is
-  # drawn. NUTS keeps the joint there, and reports the integrated effects
-  # from their exact conditional.
+  # Tempered SMC takes the joint target where the filter integrates every
+  # effect as the filter's marginal, which it is, and samples it as one. Where
+  # random effects are drawn it samples the joint (sample_smc_joint.jl). It is
+  # refused where the latent states are drawn.
   if (identical(control$sampler, "smc") && !marginal && !isTRUE(state_explicit))
     marginal <- !.ctSampleDrawsEffects(fit, control)
-  if (identical(control$sampler, "smc") && (!marginal || isTRUE(state_explicit))) {
-    stop("control$sampler = 'smc' samples the parameters alone, and this run ",
-      "also draws ", if (isTRUE(state_explicit)) "the latent states" else
-      "random effects that the Kalman filter does not integrate", ". Use the ",
-      "default sampler.", call. = FALSE)
+  if (identical(control$sampler, "smc") && isTRUE(state_explicit)) {
+    stop("control$sampler = 'smc' samples the parameters and random effects, ",
+      "and this run also draws the latent states. Use the default sampler.",
+      call. = FALSE)
   }
   placement <- .ctBackendPlacementFor(control, marginal || isTRUE(state_explicit))
   # The joint target from the fit's estimate, where the random-effects check
@@ -406,7 +404,7 @@
       seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
   mapped <- .ctSampleMapped(control$sampler, state_explicit)
   .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
-    state_explicit), nutsgiven)
+    state_explicit, marginal), nutsgiven)
   # NUTS's warm-up through the map is the map's learning schedule
   # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
   # never sets it (`.ctBackendSampleEngine()`). The windows carry each chain
@@ -904,14 +902,18 @@
 # otherwise; SMC was then found to miss a scale parameter's lower tail while
 # reporting convergence (review/SAMPLING-ess-diffusion-2026-12.md).
 #
-# 'smc' runs tempered sequential Monte Carlo wherever the sampled vector is
-# the parameters alone: a marginal target, or the joint target where the
-# filter integrates every effect, which is sampled as the marginal it is
-# (`.ctSampleDrawsEffects()`). `ctsem_sample_smc`, sample_smc.jl, its moves
-# NUTS through theta's map: particles carried from the check's normal -- the
-# DAIS normal where the fit has one -- to the posterior, then every particle a
-# chain (review/SAMPLING-smc-2026-10-23.md). It is refused where effects or
-# states are drawn.
+# 'smc' runs tempered sequential Monte Carlo (`ctsem_sample_smc`,
+# sample_smc.jl), its moves NUTS through the learnt map. Where the sampled
+# vector is the parameters alone (a marginal target, or the joint target where
+# the filter integrates every effect, sampled as the marginal it is,
+# `.ctSampleDrawsEffects()`), particles are carried from the check's normal --
+# the DAIS normal where the fit has one -- to the posterior, then every
+# particle a chain (review/SAMPLING-smc-2026-10-23.md). Where random effects
+# are drawn they start from the map built at the estimate, move through the
+# map refitted at each stage, and at the posterior hand over to NUTS's kept
+# draws through the map (sample_smc_joint.jl,
+# review/SAMPLING-smc-joint-target-2026-12.md). It is refused where the
+# latent states are drawn.
 #
 # 'saem' runs SAEM's kernel (`ctsem_saem_sample`) on the joint target: the
 # effects by SAEM's sweeps, the parameters given them by NUTS, placed by its
@@ -939,11 +941,30 @@
   identical(sampler, "nuts") && !isTRUE(state_explicit)
 }
 
+# Whether a run is tempered SMC on the joint target, whose particles hand over
+# at the posterior to NUTS through the map's kept draws (sample_smc_joint.jl):
+# its chains, budget, R-hat target and map settings are NUTS's. On a marginal
+# target SMC's final phase is many short chains with no R-hat.
+.ctSampleSmcJoint <- function(sampler, target) {
+  identical(sampler, "smc") && !isTRUE(target$marginal) &&
+    !isTRUE(target$state_explicit)
+}
+
 # The engine kernel a run takes, for what its settings mean: 'nuts' through
 # the map, 'fixed' (NUTS with the fit's metric, on the state-explicit
-# target), 'smc' or 'saem'.
-.ctSampleKernel <- function(sampler, state_explicit = FALSE) {
-  if (identical(sampler, "nuts") && isTRUE(state_explicit)) "fixed" else sampler
+# target), 'smc' (on a marginal target), 'smc_joint' or 'saem'.
+.ctSampleKernel <- function(sampler, state_explicit = FALSE, marginal = FALSE) {
+  if (identical(sampler, "nuts") && isTRUE(state_explicit)) "fixed" else
+  if (.ctSampleSmcJoint(sampler, list(marginal = marginal,
+    state_explicit = state_explicit))) "smc_joint" else sampler
+}
+
+# Whether a sample's record has no R-hat to read: tempered SMC's final phase
+# on a marginal target, whose many short chains start from particles already
+# drawn from the posterior (sample_smc.jl). On the joint target its particles
+# hand over to NUTS's chains through the map, which carry a map record.
+.ctSampleNoRhat <- function(diagnostics) {
+  identical(diagnostics$sampler, "smc") && is.null(diagnostics$map)
 }
 
 # No setting chooses the sampler: the default runs unless `control$sampler`
@@ -954,11 +975,13 @@
 #
 # The kernels that read each setting (`.ctBackendSampleEngine()`): tempered
 # SMC reads none of them, since its chains start from its particles and it
-# has no warmup; NUTS through the map learns over windows of its own;
+# has no warmup, except the chain count on the joint target, where its
+# particles hand over to NUTS's chains; NUTS through the map learns over
+# windows of its own;
 # SAEM's kernel keeps the parameters' metric it was placed with; and NUTS
 # with a fixed metric reads them all.
 .CT_SAMPLE_SETTING_READERS <- list(
-  chains = c("nuts", "fixed", "saem"),
+  chains = c("nuts", "fixed", "saem", "smc_joint"),
   warmup = c("fixed", "saem"),
   stepsize = c("nuts", "fixed", "saem"),
   adapt_metric = c("nuts", "fixed"),
@@ -983,7 +1006,8 @@
     kernel %in% .CT_SAMPLE_SETTING_READERS[[name]], logical(1))]
   if (!length(unused)) return(invisible(character()))
   label <- c(nuts = "NUTS through the learnt map", fixed = "NUTS",
-    saem = "SAEM's kernel", smc = "tempered SMC")[[kernel]]
+    saem = "SAEM's kernel", smc = "tempered SMC",
+    smc_joint = "tempered SMC")[[kernel]]
   warning(paste(unused, collapse = ", "), if (length(unused) > 1L) " are" else
     " is", " not used by ", label, ", the sampler for this fit.", call. = FALSE)
   invisible(unused)
@@ -1509,13 +1533,15 @@
 # The R-hat a run stopped at, as recorded on the fit (`$sample$rhat_target`);
 # 1.01 unless `rhatTarget` said otherwise, as in the engine's stopping rule.
 #' @keywords internal
-.ctBackendSampleTargetRhat <- function(control) {
+.ctBackendSampleTargetRhat <- function(control, target = NULL) {
   settings <- .ctBackendSampleControl(control)
-  # Tempered SMC reports no R-hat (sample_smc.jl): its many short chains
-  # start from particles already drawn from the posterior, so their agreement
-  # says nothing, and their split R-hat reads autocorrelation. The effective
-  # size is what it stops on.
-  if (identical(settings$sampler, "smc")) return(Inf)
+  # Tempered SMC on a marginal target reports no R-hat (sample_smc.jl): its
+  # many short chains start from particles already drawn from the posterior,
+  # so their agreement says nothing, and their split R-hat reads
+  # autocorrelation. The effective size is what it stops on. On the joint
+  # target its particles hand over to NUTS's chains, which stop by R-hat.
+  if (identical(settings$sampler, "smc") &&
+      !.ctSampleSmcJoint(settings$sampler, target)) return(Inf)
   as.numeric(.ctJuliaOr(settings$rhat_target, 1.01))
 }
 
@@ -1540,8 +1566,9 @@
 
   settings <- .ctBackendSampleControl(control)
   smc <- identical(settings$sampler, "smc")
-  budget <- if (smc) .ctBackendSmcBudget(draws, settings$particles, settings) else
-    .ctBackendSampleBudget(draws, chains, settings)
+  smcjoint <- .ctSampleSmcJoint(settings$sampler, target)
+  budget <- if (smc && !smcjoint) .ctBackendSmcBudget(draws, settings$particles,
+    settings) else .ctBackendSampleBudget(draws, chains, settings)
   draws <- budget$first
   settings$max_draws <- budget$max_draws
   module <- .ctJuliaModule(fit$model_spec$project)
@@ -1556,9 +1583,12 @@
     stop("control$placeUnits places the random effects in NUTS's learnt map, and ",
       nomap, ". Drop it.", call. = FALSE)
   }
+  # Tempered SMC on the joint target moves through maps of its own, which
+  # couple the units through their cells, and its kept draws are NUTS's
+  # through the map (sample_smc_joint.jl).
   switches <- c("unitScale", "unitFunctions", "keepLearning", "cellCoupling")
   switches <- switches[switches %in% names(control)]
-  if (length(switches) && !mapped) {
+  if (length(switches) && !mapped && !smcjoint) {
     stop("control$", paste(switches, collapse = " and control$"), " set",
       if (length(switches) > 1L) "" else "s", " NUTS's learnt map, and ", nomap,
       ". Drop ", if (length(switches) > 1L) "them" else "it", ".", call. = FALSE)
@@ -1696,7 +1726,12 @@
   # independent by construction; the effective size decides.
   if (smc) {
     callback_fn <- arguments$progress_callback
-    arguments <- list(objective, .ctJuliaNumericVector(target$smcstart),
+    # On the joint target the particles start from the map built at the
+    # estimate, and the effects are reported in the layer's layout as NUTS
+    # reports them (sample_smc_joint.jl).
+    joint <- !isTRUE(target$marginal)
+    arguments <- list(objective, .ctJuliaNumericVector(
+      if (joint) target$estimate else target$smcstart),
       nparticles = as.integer(settings$particles), maxdepth = settings$maxdepth,
       target_accept = settings$target_accept, maxdelta = settings$maxdelta,
       seed = as.integer(seed)[1L], ndraws = as.integer(draws),
@@ -1705,12 +1740,24 @@
       progress_overwrite = .ctProgressOverwrite(verbose),
       progress_sink = if (isTRUE(progress)) .ctProgressSink(
         .ctProgressOverwrite(verbose)) else NULL)
-    for (name in c("min_ess", "mean_ess", "max_draws")) {
+    for (name in c("min_ess", "mean_ess", "max_draws", if (joint) "rhat_target")) {
       if (!is.null(settings[[name]])) arguments[[name]] <- settings[[name]]
     }
     if (!identical(target$gradient, "adjoint")) arguments$gradient_method <- target$gradient
     if (!is.null(metric)) arguments$hessian <- .ctJuliaPut(as.matrix(metric))
     if (!is.null(callback_fn)) arguments$progress_callback <- callback_fn
+    if (joint) {
+      arguments$joint <- TRUE
+      arguments$nchains <- as.integer(chains)
+      if (is.null(arguments$rhat_target)) arguments$rhat_target <- 1.01
+      if (!settings$unit_scale) arguments$unit_scale <- FALSE
+      if (!settings$unit_functions) arguments$unit_functions <- FALSE
+      if (!settings$keep_learning) arguments$keep_learning <- FALSE
+      if (!settings$cell_coupling) arguments$cell_coupling <- FALSE
+      arguments$npar <- as.integer(target$npar)
+      arguments$save_effects <- isTRUE(saveEffects)
+      if (!is.null(report)) arguments$report <- report
+    }
     entry <- module$ctsem_sample_smc
   }
 
@@ -1815,8 +1862,19 @@
       else if (isTRUE(target$marginal))
         "the marginal posterior over population parameters"
       else "the joint posterior over population parameters and random effects"
-    budget <- if (smc) .ctBackendSmcBudget(draws, settings$particles, settings) else
-      .ctBackendSampleBudget(draws, chains, settings)
+    smcjoint <- .ctSampleSmcJoint(settings$sampler, target)
+    budget <- if (smc && !smcjoint) .ctBackendSmcBudget(draws, settings$particles,
+      settings) else .ctBackendSampleBudget(draws, chains, settings)
+    if (smcjoint) message("Sampling ", targetlabel, " by tempered SMC: ",
+      settings$particles, " particles carried from the normal to the posterior, ",
+      "then ", chains, " chain", if (chains == 1L) "" else "s",
+      " of NUTS through the map from them, ",
+      if (target_ess > 0) paste0("up to ", .ctJuliaOr(budget$max_draws, draws))
+        else draws,
+      " draws each",
+      if (target_ess > 0) paste0(", stopping once min ESS ",
+        .ctJuliaOr(settings$min_ess, target_ess), " and R-hat ",
+        .ctJuliaOr(settings$rhat_target, 1.01), " are reached") else "", ".") else
     if (smc) message("Sampling ", targetlabel, " by tempered SMC: ",
       settings$particles, " particles carried from the normal to the posterior, ",
       "then ", budget$first, " draws from ",
@@ -1866,7 +1924,7 @@
     as.integer(result$ndraws), target$hessian,
     target$estimate[seq_len(target$npar)], marginal = isTRUE(target$marginal),
     ess_target = .ctBackendSampleTargetESS(control),
-    rhat_target = .ctBackendSampleTargetRhat(control))
+    rhat_target = .ctBackendSampleTargetRhat(control, target))
   if (!is.null(result[["maximumcheck"]])) {
     out$sample$maximumcheck <- result[["maximumcheck"]]
   }
@@ -2059,6 +2117,11 @@
     final_correction_ess = if (is.null(result$final_correction_ess)) NULL else
       as.numeric(result$final_correction_ess),
     particles_parallel = if (is.null(result$parallel)) NULL else as.character(result$parallel),
+    # On the joint target, tempered SMC's passes over the subjects: every
+    # evaluation of the joint density, the map's build, the stages' refits and
+    # the integrated effects' report, and the effect coordinates it moved
+    # (sample_smc_joint.jl).
+    smc_joint = if (is.null(result[["joint"]])) NULL else result[["joint"]],
     # NUTS's chains on a coreset, per chain: its units (0 where the chain
     # sampled in full), the moved endpoints the full density tested and the
     # ones it accepted, and whether the chain gave its coreset up.
@@ -2532,7 +2595,14 @@ print.ctSampleDiagnostics <- function(x, ...) {
     else if (smc) "ctsem sample, tempered SMC (particles carried to the posterior by NUTS moves)\n"
     else "ctsem Hamiltonian sample\n")
   if (!is.null(x$target)) cat("  target: ", x$target, " posterior\n", sep = "")
-  if (smc) cat("  ", x$chains,
+  # On the joint target SMC's particles hand over to NUTS's chains through the
+  # map, which report as NUTS's do (`.ctSampleNoRhat()`).
+  smcchains <- smc && !.ctSampleNoRhat(x)
+  smc <- smc && !smcchains
+  if (smcchains) cat("  ", x$chains, " chains x ", x$draws, " draws of NUTS ",
+    "through the map, from ", x$nparticles, " particles after ", x$nstages,
+    " tempering stages\n", sep = "")
+  else if (smc) cat("  ", x$chains,
     if (isTRUE(x$nparticles > x$chains)) paste0(" of ", x$nparticles) else "",
     " particles x ", x$draws, " draws each, after ",
     x$nstages, " tempering stages (no warmup; no R-hat: the chains start from ",
