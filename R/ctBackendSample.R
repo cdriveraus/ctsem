@@ -1006,7 +1006,8 @@
     kernel %in% .CT_SAMPLE_SETTING_READERS[[name]], logical(1))]
   if (!length(unused)) return(invisible(character()))
   label <- c(nuts = "NUTS through the learnt map", fixed = "NUTS",
-    saem = "SAEM's kernel", smc = "tempered SMC")[[kernel]]
+    saem = "SAEM's kernel", smc = "tempered SMC",
+    smc_joint = "tempered SMC")[[kernel]]
   warning(paste(unused, collapse = ", "), if (length(unused) > 1L) " are" else
     " is", " not used by ", label, ", the sampler for this fit.", call. = FALSE)
   invisible(unused)
