@@ -41,7 +41,14 @@
 # 600 draws from the same particles reached it, at two to eight times the
 # gradients of NUTS through the map (review/SAMPLING-smc-joint-target-2026-12.md).
 #
-# The coreset does not apply (`_smc_capable`).
+# Where the filter integrates every effect, or the model has none, theta is the
+# whole vector and the joint posterior is the filter's marginal over it. The
+# stages' moves then run on a coreset of the units as sample_smc.jl describes,
+# and the last cloud hands over the units' terms the kept draws' first coreset
+# is fitted to (sample_map_coreset.jl), with what the last moves left owing:
+# the chains' starts and the cloud the map learns from are resampled by it.
+# Where effects are drawn no coreset applies (`_smc_capable`): a subset of the
+# units leaves the others' effects with nothing but their prior.
 
 """
     _SMCJoint
@@ -49,8 +56,9 @@
 The joint target: the joint posterior on `sampler` (`ctsem_sample_density!`),
 started from the pushforward of a standard normal through `m0`. `lik` holds
 the members' summaries of the posterior's conditionals as last refitted from
-a stage's cloud, from at most `maxrows` particles. `counter` counts the
-density's evaluations, `build` the passes over the subjects that building
+a stage's cloud, from at most `maxrows` particles. `cost` counts the
+density's evaluations, in gradients over every unit (one on a coreset at its
+units' share, `unit_cost`), `build` the passes over the subjects that building
 `m0` took and `rows` the refits' rows, each a pass. `report` and
 `save_effects` are NUTS's through the map (`_sample_report_effects`).
 """
@@ -59,7 +67,8 @@ mutable struct _SMCJoint{S,M}
     m0::M
     lik::M
     maxrows::Int
-    counter::Threads.Atomic{Int}
+    cost::Threads.Atomic{Float64}
+    unit_cost::Vector{Float64}
     build::Int
     rows::Int
     report::Union{Nothing,CTSEMLaplaceObjective}
@@ -105,19 +114,22 @@ function _smc_joint_target(laplace::CTSEMLaplaceObjective, values::AbstractVecto
     # and widened after.
     m, build = _jmap_build(sampler, theta0, cov; cross=cross, cells=cells)
     m0 = _jmap_with(m; Ct=m.Ct .* Float64(widen))
-    return _SMCJoint(sampler, m0, m0, maxrows, Threads.Atomic{Int}(0), build, 0, report,
-        save_effects)
+    unit_cost = _jmap_coreset_capable(laplace) ? _ctsem_unit_shares(laplace) : Float64[]
+    return _SMCJoint(sampler, m0, m0, maxrows, Threads.Atomic{Float64}(0.0), unit_cost,
+        build, 0, report, save_effects)
 end
 
 _smc_objective(t::_SMCJoint) = t.sampler.laplace
 _smc_npar(t::_SMCJoint) = t.sampler.npar
 _smc_ndim(t::_SMCJoint) = t.sampler.ndim
-_smc_capable(t::_SMCJoint) = false
+_smc_capable(t::_SMCJoint) = _jmap_coreset_capable(t.sampler.laplace)
 _smc_start_cov(t::_SMCJoint) = t.m0.Ct * transpose(t.m0.Ct)
 _smc_start_geo(t::_SMCJoint) = t.m0
 _smc_logq(t::_SMCJoint, x) = _jmap_start_logdensity(t.m0, x)
-_smc_dimensions_text(t::_SMCJoint) = string(t.sampler.ndim, " dimensions (", t.sampler.npar,
-    " population + ", t.sampler.ndim - t.sampler.npar, " effects)")
+_smc_dimensions_text(t::_SMCJoint) = t.sampler.ndim == t.sampler.npar ?
+    string(t.sampler.npar, " dimensions") :
+    string(t.sampler.ndim, " dimensions (", t.sampler.npar, " population + ",
+        t.sampler.ndim - t.sampler.npar, " effects)")
 _smc_start_text(t::_SMCJoint, widen::Real) =
     string("the map at the fit, theta's normal at ", widen, "x")
 
@@ -152,16 +164,18 @@ function _smc_reflect!(t::_SMCJoint, X::AbstractMatrix)
     return X
 end
 
-"""The joint density as a `(g, x)` closure, counted, `-Inf` where it cannot be
-evaluated; `obj` and `cs` are unused, the density being the shared
-objective's and no coreset applying."""
+"""The joint density as a `(g, x)` closure, or the coreset `cs`'s, its cost
+counted, `-Inf` where it cannot be evaluated; `obj` is unused, the density
+being the shared objective's."""
 function _smc_density(t::_SMCJoint, obj, cs)
     sampler = t.sampler
-    counter = t.counter
+    spent = t.cost
+    share = cs === nothing ? 1.0 : sum(view(t.unit_cost, cs.units))
     return function (g, x)
-        Threads.atomic_add!(counter, 1)
+        Threads.atomic_add!(spent, share)
         v = try
-            ctsem_sample_density!(g, sampler, x)
+            cs === nothing ? ctsem_sample_density!(g, sampler, x) :
+                _sample_filter_density!(g, sampler, x, cs)
         catch err
             _ctsem_must_propagate(err) && rethrow()
             -Inf
@@ -171,10 +185,17 @@ function _smc_density(t::_SMCJoint, obj, cs)
 end
 
 """The joint density at every column of `X` (`value`), the particles laid out
-by `mode`. Each is a gradient's cost: the density has no value-only pass."""
+by `mode`, and where theta is the whole vector the units' terms too
+(`_smc_terms`). A value is a gradient's cost where effects are drawn, whose
+density has no value-only pass."""
 function _smc_values(t::_SMCJoint, X::AbstractMatrix{Float64}, want_terms::Bool,
     mode::Symbol)
     n = size(X, 2)
+    laplace = t.sampler.laplace
+    if _laplace_filter_only(laplace)
+        Threads.atomic_add!(t.cost, n / _ctsem_gradient_values(laplace))
+        return _smc_terms(laplace, X, want_terms)
+    end
     value = fill(-Inf, n)
     ld = _smc_density(t, nothing, nothing)
     ndim = t.sampler.ndim
@@ -183,6 +204,13 @@ function _smc_values(t::_SMCJoint, X::AbstractMatrix{Float64}, want_terms::Bool,
         return nothing
     end
     return (value=value, total=nothing, terms=nothing)
+end
+
+function _smc_coreset_values(t::_SMCJoint, X::AbstractMatrix{Float64}, coreset)
+    laplace = t.sampler.laplace
+    Threads.atomic_add!(t.cost, size(X, 2) * sum(view(t.unit_cost, coreset.units)) /
+        _ctsem_gradient_values(laplace))
+    return _smc_coreset_values(laplace, X, coreset)
 end
 
 function _smc_tempered(t::_SMCJoint, obj, cs, b)
@@ -239,26 +267,44 @@ end
 _smc_hands_over(t::_SMCJoint) = true
 
 """
-    _smc_finish(t, X, geo, step, span, kept; kwargs...)
+    _smc_finish(t, X, owed, full, geo, step, span, kept; kwargs...)
 
 NUTS through the map's kept draws from the cloud `X` at the posterior
 (`ctsem_sample_map`'s `handover`; this file's header): `kept.nchains` chains
 from the last stage's chain ends (every `span`-th particle) taken in an order
 spread over the cloud (`_smc_spread_order`), under the last stage's map `geo`
-at its step, with the cloud's theta as the draws theta's map is learnt from;
-`ctsem_sample_map`'s `kept` settings and the keywords are its own. Returns its
-record.
+at its step, with the cloud's theta as the draws theta's map is learnt from
+and, where the stages moved on coresets (`coreset`), the units' terms there
+(`full`, `_smc_values`) as those the chains' coreset is fitted to. After moves
+on a coreset the cloud is resampled by the log weights they left owing
+(`owed`) before any of that. `ctsem_sample_map`'s `kept` settings and the
+keywords are its own. Returns its record.
 """
-function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64}, geo::CTSEMJointMap,
-    step::Float64, span::Int, kept::NamedTuple; seed::Integer, ndraws::Int, min_ess::Real,
+function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64},
+    owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, span::Int,
+    kept::NamedTuple; coreset::Bool, seed::Integer, ndraws::Int, min_ess::Real,
     mean_ess::Real, max_draws::Int, rhat_target::Real, maxdepth::Int,
     target_accept::Float64, maxdelta::Float64, verbose::Bool, progress_overwrite::Bool,
     progress_callback, progress_sink)
     ends = collect(span:span:size(X, 2))
     order = ends[_smc_spread_order(length(ends))]
-    picks = order[1:min(kept.nchains, length(order))]
+    nkept = min(kept.nchains, length(order))
+    picks = order[1:nkept]
+    cloud = collect(axes(X, 2))
+    if any(!iszero, owed)
+        rng = Random.Xoshiro(hash((UInt64(seed), :handover)))
+        w = exp.(owed .- maximum(owed))
+        picks = order[_smc_systematic(w[order], rng, nkept)]
+        cloud = _smc_systematic(w, rng)
+    end
     starts = [_smc_latent(geo, X[:, k]) for k in picks]
-    handover = (map=geo, starts=starts, stepsize=step, pooled=_smc_theta_rows(t, X))
+    handover = (map=geo, starts=starts, stepsize=step, pooled=_smc_theta_rows(t, X[:, cloud]))
+    if coreset && full.terms !== nothing
+        # As many states as a fit reads, spread over the cloud.
+        read = cloud[unique(round.(Int, range(1, length(cloud);
+            length=min(_JMAP_CORESET_HELD, length(cloud)))))]
+        handover = (; handover..., terms=full.terms[:, read], totals=full.total[read])
+    end
     verbose && println(_console(), "  NUTS through the map from ", length(picks),
         " particles, learning on from their draws")
     return ctsem_sample_map(t.sampler.laplace, t.m0.theta0; npar=t.sampler.npar,
@@ -269,16 +315,17 @@ function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64}, geo::CTSEMJointMa
         progress_overwrite=progress_overwrite, progress_callback=progress_callback,
         progress_sink=progress_sink, windows=Int[], ncheck=0, report=t.report,
         handover=handover, unit_scale=kept.unit_scale, unit_functions=kept.unit_functions,
-        keep_learning=kept.keep_learning)
+        keep_learning=kept.keep_learning, coreset=coreset)
 end
 
 """The joint target's record: every evaluation of the density and pass over
-the subjects outside one, in gradients (`gradients`), the tempering's and the
-kept draws' (`r`, `ctsem_sample_map`'s record), and the tempering's parts."""
+the subjects outside one, in gradients over every unit (`gradients`), the
+tempering's and the kept draws' (`r`, `ctsem_sample_map`'s record), and the
+tempering's parts."""
 _smc_record(t::_SMCJoint, r) = (smc_target="joint",
-    joint=(gradients=t.counter[] + t.build + t.rows + r.map.gradients,
-        tempering=t.counter[] + t.build + t.rows, kept=r.map.gradients,
-        density=t.counter[], build=t.build, refit_rows=t.rows,
+    joint=(gradients=t.cost[] + t.build + t.rows + r.map.full_gradients,
+        tempering=t.cost[] + t.build + t.rows, kept=r.map.full_gradients,
+        density=t.cost[], build=t.build, refit_rows=t.rows,
         coordinates=t.sampler.ndim - t.sampler.npar, integrated=r.map.integrated))
 
 _smc_latent(geo::CTSEMJointMap, x) = _jmap_inverse(geo, x[1:geo.npar], x)

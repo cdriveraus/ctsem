@@ -135,8 +135,19 @@ function _jmap_learn_coreset!(ch::_JMapChains, m::CTSEMJointMap, X::AbstractMatr
     d = CTSEMJointMapDensity(m, ch.count)
     full = _smc_unit_terms(d, X)
     ch.cost += size(X, 2) / _ctsem_gradient_values(d)
-    terms = isempty(ch.totals) ? full.terms : hcat(ch.terms, full.terms)
-    totals = vcat(ch.totals, full.total)
+    return _jmap_fit_coreset!(ch, d, full.terms, full.total, keep)
+end
+
+"""`_jmap_learn_coreset!`'s fit, the new points' terms given: from the points
+just evaluated, or from tempered SMC's last cloud, which hands them over."""
+function _jmap_fit_coreset!(ch::_JMapChains, d::CTSEMJointMapDensity,
+    terms::Matrix{Float64}, totals::Vector{Float64}, keep::Bool)
+    ds = ch.surrogates
+    ds === nothing && return nothing
+    if !isempty(ch.totals)
+        terms = hcat(ch.terms, terms)
+        totals = vcat(ch.totals, totals)
+    end
     if length(totals) > _JMAP_CORESET_HELD
         held = (length(totals) - _JMAP_CORESET_HELD + 1):length(totals)
         terms = terms[:, held]

@@ -4325,14 +4325,19 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # What the chains carry between stages: their gradients' count and, where
     # the parameters are all that is sampled, the coreset they move on
     # (sample_map_coreset.jl), first fitted at draws of the normal they start
-    # in, or by each chain in its warm-up where no window follows to fit one
-    # after.
+    # in, to the terms a handover brings, or by each chain in its warm-up
+    # where no window follows to fit one after.
     chains = resume !== nothing ? _jmap_chains_copy(resume.chains) :
         _jmap_chains(m, Threads.Atomic{Int}(0), nchains, seed, Float64(target_accept),
             coreset, isempty(windows) && handover === nothing)
     counter = chains.count
-    (resume === nothing && !isempty(windows)) && _jmap_learn_coreset!(chains, m,
-        randn(Random.Xoshiro(chains.seed), D, _JMAP_CORESET_DRAWS); keep=false)
+    if resume === nothing && !isempty(windows)
+        _jmap_learn_coreset!(chains, m,
+            randn(Random.Xoshiro(chains.seed), D, _JMAP_CORESET_DRAWS); keep=false)
+    elseif handover !== nothing && haskey(handover, :terms)
+        _jmap_fit_coreset!(chains, CTSEMJointMapDensity(m, counter), handover.terms,
+            handover.totals, true)
+    end
     fitstage = nothing
     for (w, nw) in enumerate(windows)
         mw = m

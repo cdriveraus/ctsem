@@ -866,6 +866,8 @@ _smc_reflect!(t::_SMCMarginal, X::AbstractMatrix) = X
 _smc_values(t::_SMCMarginal, X::AbstractMatrix{Float64}, want_terms::Bool, mode::Symbol) =
     _smc_terms(t.objective, X, want_terms)
 _smc_density(t::_SMCMarginal, obj, cs) = _smc_logdensity(obj, cs, t.gradient_method)
+_smc_coreset_values(t::_SMCMarginal, X::AbstractMatrix{Float64}, coreset) =
+    _smc_coreset_values(t.objective, X, coreset)
 _smc_stage_geo(t::_SMCMarginal, X, w, cov, transform::Bool, beta::Real, rng) =
     _smc_geometry(X, w, cov, transform)
 _smc_record(t::_SMCMarginal, reported) = (smc_target="marginal",)
@@ -955,7 +957,8 @@ integrates, the layer otherwise (a filter objective is taken as a layer with
 no effects), and `npar`, `report` and `save_effects` are `ctsem_sample_map`'s,
 `cross` and `cell_coupling` the start map's (`_jmap_build`). `maxrows` is the
 most particles a stage's refit of the units' summaries reads, `nparticles` at
-0. No coreset applies. At the posterior the particles hand over to NUTS
+0. `coreset` applies where the filter integrates every effect, or there are
+none, and the parameters are all that is sampled. At the posterior the particles hand over to NUTS
 through the map's kept draws (`ctsem_sample_map`'s `handover`): `nchains` of
 them, spread over the cloud, run under the last stage's map, learning on as
 NUTS's kept draws through the map do (`unit_scale`, `unit_functions`,
@@ -1163,7 +1166,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         # Where each chain begins, pilot included, and the coreset's value
         # there: the backward kernel's weight reads the coreset's error at a
         # state and at its chain's start.
-        lc_pre = cs_stage === nothing ? lp_pre : _smc_coreset_values(objective, Xpre, cs_stage)
+        lc_pre = cs_stage === nothing ? lp_pre : _smc_coreset_values(tgt, Xpre, cs_stage)
         td! = _smc_through(_smc_tempered(tgt, objective, cs_stage, beta), geo)
         # The step: on the first stage, which has none, one particle's dual
         # averaging; after it, what the last stage's moves set
@@ -1230,7 +1233,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         lp = full.value
         owed = zeros(ncloud)
         if cs_stage !== nothing
-            lc = _smc_coreset_values(objective, X, cs_stage)
+            lc = _smc_coreset_values(tgt, X, cs_stage)
             @inbounds for i in 1:ncloud
                 owed[i] = _smc_move_correction(beta, lp[i], lc[i], lp_pre[i], lc_pre[i],
                     view(X, :, i) != view(Xpre, :, i))
@@ -1280,7 +1283,8 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     # kept draws take the particles from here, in place of the final phase
     # below (`_smc_finish`, sample_smc_joint.jl).
     if _smc_hands_over(tgt)
-        r = _smc_finish(tgt, X, geo, step, span, kept; seed=seed, ndraws=nfirst,
+        r = _smc_finish(tgt, X, owed, full, geo, step, span, kept; coreset=use_coreset,
+            seed=seed, ndraws=nfirst,
             min_ess=min_ess, mean_ess=mean_ess, max_draws=max_draws,
             rhat_target=rhat_target, maxdepth=mdepth, target_accept=tacc, maxdelta=mdelta,
             verbose=verbose, progress_overwrite=progress_overwrite,
@@ -1288,7 +1292,11 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         return merge(r, (forward_gradients=ctsem_forward_gradients() - forward0,
             explosive_passes=ctsem_explosive_passes() - explosive0,
             sampler="smc", nparticles=np, nmoves=nmv, widen=widen, transform=transform,
-            stagerec..., smc_secs=smc_secs, parallel=String(mode)), _smc_record(tgt, r))
+            stagerec..., smc_secs=smc_secs, parallel=String(mode),
+            # On a coreset in the stages or in the kept draws, whose own record
+            # (`coreset_size` and its fellows) is `r`'s.
+            coreset=r.coreset || any(s.coreset_size > 0 for s in stages), nunits=nunits),
+            _smc_record(tgt, r))
     end
 
     # The final phase: particles run on as chains at the posterior, with the
