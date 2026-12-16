@@ -49,9 +49,9 @@ learn (review/SAMPLING-smc-2026-10-23.md):
     there by the Schaefer-Strimmer intensity, it keeps what was learned and
     costs what the first version cost.
   * **The moves run through a map learnt from each stage's cloud**
-    (`transform`, `_smc_geometry`): the map sampler's theta part
+    (`transform`, `_smc_geometry`): the learnt map's theta part
     (`_JMapTheta`, sample_map.jl), whitened by that covariance, with its
-    triangular map refitted by the map sampler's own fit to the cloud the
+    triangular map refitted by the map's own fit to the cloud the
     last moves left, so that NUTS's metric is the identity there. A Gaussian
     metric stops fitting as `beta` nears 1 and the posterior's shape shows:
     under the whitening alone the step fell from 0.43 to 0.10 on the time
@@ -685,7 +685,7 @@ mean, whitened by `cov`, the shrunk weighted covariance the moves' metric
 used to be, in the coordinate order the cloud gives (`_jmap_order`), and
 where `learn`, theta's triangular map fitted to the cloud `X`
 the last stage's moves left, weighted by `w` to the stage's density
-(`_jmap_learn_tri`, the map sampler's own fit, as large as the cloud supports).
+(`_jmap_learn_tri`, the map's own fit, as large as the cloud supports).
 Without the map, NUTS in these coordinates under the identity is NUTS in
 theta under `cov`.
 """
@@ -958,11 +958,11 @@ most particles a stage's refit of the units' summaries reads, `nparticles` at
 0. No coreset applies. At the posterior the particles hand over to NUTS
 through the map's kept draws (`ctsem_sample_map`'s `handover`): `nchains` of
 them, spread over the cloud, run under the last stage's map, learning on as
-the map sampler's kept draws do (`unit_scale`, `unit_functions`,
+NUTS's kept draws through the map do (`unit_scale`, `unit_functions`,
 `keep_learning`), after `nsettle` warm-up iterations, to `ndraws` a chain and
 then the targets under `rhat_target` (1.01 when not given; Inf on a
 marginal target) and `max_draws` a chain; the record is
-the map sampler's with the stages' beside it. The joint record adds
+`ctsem_sample_map`'s with the stages' beside it. The joint record adds
 `gradients`, every density evaluation and pass over the subjects outside one,
 in gradients, the tempering's and the kept draws'.
 """

@@ -1,6 +1,11 @@
-# ctFitUncertainty(fit, uncertainty = 'sample'): sampling a julia backend fit,
-# through a learnt map (or SAEM's kernel) on the joint posterior and by NUTS or
-# tempered SMC on the marginal.
+# ctFitUncertainty(fit, uncertainty = 'sample'): sampling a julia backend fit.
+# The default sampler, control$sampler = 'nuts', is NUTS through a learnt map.
+# It samples the joint posterior over parameters and random effects, with the
+# effects the filter integrates exactly integrated, and a marginal target (a
+# model without random effects, or one fitted with intoverpop = 'augmented').
+# 'saem' is SAEM's kernel on the joint target, 'smc' tempered SMC wherever
+# no effect is drawn. NUTS with a fixed metric runs only on the state-explicit
+# target (`intoverstates = FALSE`), where the map does not.
 #
 # The statistics of the sampler are tested in the engine suite, against
 # posteriors known in closed form. What is tested here is the R side of it: that
@@ -12,14 +17,11 @@
 # R-hat on takes minutes, which does not belong in a unit suite; the engine
 # tests carry the correctness argument.
 #
-# `ctFitUncertainty(fit, 'sample')` on the `.sample_fixture()` below -- an
-# maximum-likelihood fit that named `intoverpop='laplace'` -- defaults to
-# the Laplace marginal; had 'auto' chosen the route it would be the joint
-# posterior over parameters and random effects (`.ctBackendSampleRoute()`).
-# Tests that are about the random effects or SAEM ask for
-# `intoverpop = 'none'` explicitly, so they say what they need whatever the
-# default; everything else here is generic sampler mechanics that holds under
-# either posterior.
+# `ctFitUncertainty(fit, 'sample')` on the `.sample_fixture()` below, a
+# maximum-likelihood fit that named `intoverpop='laplace'`, samples the joint
+# posterior (`.ctBackendSampleRoute()`). Its one effect, on a manifest mean,
+# is integrated by the filter, so the chains move the parameters alone and the
+# effects are reported from their exact conditional.
 #
 # The separate exported sampling function this file used to call was removed
 # (it was julia-only and never released); every call below that used to reach
@@ -38,11 +40,8 @@ test_that("a sampled fit carries draws the summary machinery can read", {
   skip_without_julia()
   fit <- .sample_fixture()
   npar <- length(fit$estimate$raw)
-  # intoverpop='none': the placement asserted below is SAEM's, which SAEM's
-  # kernel takes on the joint target; the fixture names 'laplace', whose own
-  # target is marginal. Named, because on this fixture, whose effect the filter
-  # integrates, the joint default is the map sampler, placed at the fit's
-  # estimate (tested below).
+  # SAEM's kernel by name: the placement asserted below is SAEM's own run. The
+  # default sampler is placed at the fit's estimate (tested below).
   sampled <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", intoverpop = "none", cores = 1,
       control = list(chains = 2, warmup = 80, draws = 80,
@@ -89,10 +88,8 @@ test_that("the diagnostics come back per parameter and per chain", {
   skip_without_julia()
   fit <- .sample_fixture()
   npar <- length(fit$estimate$raw)
-  # intoverpop='none': this test asserts on the per-subject effect summaries
-  # below, which the marginal target -- the default -- does not carry at all.
   # SAEM's kernel by name: its diagnostics (the scale moves' acceptance) are
-  # among what is asserted, and on this fixture the joint default is the map.
+  # among what is asserted.
   sampled <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", intoverpop = "none", cores = 1,
       control = list(chains = 2, warmup = 80, draws = 80,
@@ -151,12 +148,8 @@ test_that("sampled effects are each parameter's natural deviation, at reduced ra
   model <- laplace_fixture_model()
   model$pars$indvarying[model$pars$matrix == "T0MEANS" & is.na(model$pars$value)] <- TRUE
   warned <- character()
-  # The joint route by name: 'auto' samples this model's exact marginal (its
-  # effects shift means, with a Gaussian indicator), which has no effects to
-  # save.
   run <- function(m, ..., sampler = NULL) withCallingHandlers(suppressMessages(ctFit(data, m,
-    backend = "julia", cores = 1, priors = TRUE, optimize = FALSE,
-    intoverpop = "none", ...,
+    backend = "julia", cores = 1, priors = TRUE, optimize = FALSE, ...,
     sampleControl = c(list(chains = 1L, warmup = 20L, draws = 20L, minESS = 0,
       saveEffects = TRUE, processes = FALSE),
       if (!is.null(sampler)) list(sampler = sampler)))),
@@ -167,10 +160,10 @@ test_that("sampled effects are each parameter's natural deviation, at reduced ra
 
   # Rank one, a loading matrix over both effects -- on the joint route
   # ('none'), which builds it as laplace does: one coordinate per subject, two
-  # parameters, so two deviations each. Through the map, the default, and
-  # SAEM's kernel by name.
+  # parameters, so two deviations each. By NUTS through the map, the default,
+  # and by SAEM's kernel by name.
   reduced <- run(model, poprank = 1)
-  expect_identical(reduced$sample$sampler, "map")
+  expect_identical(reduced$sample$sampler, "nuts")
   saem <- run(model, poprank = 1, sampler = "saem")
   for (r in list(reduced, saem)) {
     expect_length(r$sample$effect_mean, 12L * 2L)
@@ -182,8 +175,8 @@ test_that("sampled effects are each parameter's natural deviation, at reduced ra
   # SAEM places its chains, and the optimisation before it runs no
   # iterations, so its verdict ("no progress ... Treat this fit as failed") is
   # kept on the fit rather than raised, and neither it nor that optimisation's
-  # log likelihood is reported as the sampled fit's. The map's placement is
-  # optimised, and the same holds of it.
+  # log likelihood is reported as the sampled fit's. The default sampler's
+  # placement is optimised, and the same holds of it.
   expect_false(any(grepl("Treat this fit as failed", warned)))
   expect_true(any(grepl("no progress", saem$optim$placement_warnings)))
   for (r in list(reduced, saem)) {
@@ -214,16 +207,12 @@ test_that("the effects come back summarised, or in full when asked for", {
   neffects <- length(fit$model_spec$subject_starts) *
     length(fit$model_spec$laplace$re_index)
 
-  # intoverpop='none': there is no random effect in the sampled vector at all
-  # under the marginal default, so `saveEffects` has nothing to save -- this
-  # test is specifically about that vector.
-  #
   # By default only the summary crosses the bridge: the draws themselves are
   # nsubjects x neffects x chains x draws numbers, and the bridge moves about
   # 1 MB/s.
   lean <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", intoverpop = "none", cores = 1,
-      control = list(chains = 1, warmup = 60, draws = 60))))
+      control = list(chains = 1, draws = 60))))
   expect_null(lean$sample$effects)
   expect_length(lean$sample$effect_mean, neffects)
   expect_length(lean$sample$effect_sd, neffects)
@@ -231,49 +220,12 @@ test_that("the effects come back summarised, or in full when asked for", {
 
   full <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", intoverpop = "none", cores = 1,
-      control = list(chains = 1, warmup = 60, draws = 60, saveEffects = TRUE))))
+      control = list(chains = 1, draws = 60, saveEffects = TRUE))))
   expect_equal(dim(full$sample$effects), c(full$sample$draws, neffects))
   expect_true(all(is.finite(full$sample$effects)))
 })
 
-test_that("NUTS samples the joint posterior through the same runner", {
-  skip_without_julia()
-  fit <- .sample_fixture()
-  npar <- length(fit$estimate$raw)
-  neffects <- length(fit$model_spec$subject_starts) *
-    length(fit$model_spec$laplace$re_index)
-  # control$sampler = 'nuts': NUTS on the parameters and the effects together,
-  # on the map's target -- the effects the filter integrates integrated, and
-  # reported as the map reports them, from their exact conditional -- started
-  # and stopped as the map is (`ctsem_sample`, checked against SAEM's kernel
-  # in the engine suite). What is left for here is that it reaches the same
-  # assembly with the same shape, every effect reported.
-  nuts <- suppressWarnings(suppressMessages(
-    ctFitUncertainty(fit, method = "sample", intoverpop = "none", cores = 1,
-      control = list(chains = 2, warmup = 80, draws = 80,
-        sampler = "nuts", processes = FALSE))))
-  d <- nuts$sample
-  expect_identical(d$sampler, "nuts")
-  expect_identical(d$target, "joint")
-  expect_equal(dim(nuts$estimate$rawposterior), c(2L * d$draws, npar))
-  expect_true(all(is.finite(nuts$estimate$rawposterior)))
-  expect_length(d$rhat, npar)
-  expect_length(d$stepsize, 2L)
-  expect_true(all(is.finite(d$ebfmi)))
-  expect_length(d$accept, 2L * d$draws)
-  expect_length(d$effect_mean, neffects)
-  expect_true(all(d$effect_sd > 0))
-  expect_output(print(d), "ctsem Hamiltonian sample")
-  # Started from the fit's estimate, as the map is; SAEM's placement is for
-  # SAEM's kernel, and refused here by name.
-  expect_identical(d$placement$method, "fit")
-  expect_equal(d$start, nuts$estimate$placed_raw)
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(sampler = "nuts", placement = "saem")),
-    "does not apply to control$sampler = 'nuts'", fixed = TRUE)
-})
-
-# The map sampler on one fit, and what it is checked against. Its change of
+# NUTS through the learnt map on one fit, and what it is checked against. Its change of
 # variables first, deterministically (`ctsem_sample_map_check`: the latent
 # density's gradient and the map's log Jacobian against differences), then its
 # draws: the parameters' means against `against`'s, as z on both runs'
@@ -323,19 +275,38 @@ test_that("NUTS samples the joint posterior through the same runner", {
     optimcontrol = list(finishsamples = 20))))
 })
 
+# NUTS with a fixed metric on a fit's own objective, called in the engine:
+# where the filter integrates every effect, or there are none, the density the
+# default sampler draws, reached without the map. Shaped as a sampled fit for
+# `.map_z()`.
+.fixed_nuts_reference <- function(fit, chains = 4L, draws = 600L, seed = 1L) {
+  npar <- length(fit$estimate$raw)
+  module <- ctsem:::.ctJuliaModule(fit$model_spec$project)
+  result <- ctsem:::.ctJuliaGet(ctsem:::.ctBackendWithMaxChunks(1L,
+    module$ctsem_sample_marginal(ctsem:::.ctJuliaObjective(fit),
+      as.numeric(fit$estimate$raw), nchains = as.integer(chains),
+      nwarmup = 200L, ndraws = as.integer(draws), seed = as.integer(seed),
+      hessian = ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)))))
+  posterior <- t(matrix(as.numeric(result$draws), nrow = npar))
+  colnames(posterior) <- ctsem:::.ctBackendRawParameterNames(fit, npar)
+  list(estimate = list(rawposterior = posterior),
+    sample = list(ess = as.numeric(result$ess)[seq_len(npar)]))
+}
+
+# `against`, where given, makes the reference for the parameters' means.
 .map_checked <- function(fit, against = NULL, draws = 300L) {
   ask <- function(intoverpop = NULL, chains = 2, size = draws, ...)
     suppressWarnings(suppressMessages(
       ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
         control = list(chains = chains, draws = size, processes = FALSE, ...))))
-  map <- ask(intoverpop = "none", sampler = "map", saveEffects = TRUE)
+  map <- ask(intoverpop = "none", saveEffects = TRUE)
   # SAEM's kernel by name, since the joint default is the map itself: unnamed,
   # from 2026-10-31 this compared the map with another run of the map. At two
   # chains of 300 its effective sizes were 22-66 on these fixtures; at four of
   # 1,000 they were 81-381, and over five seeds of each fixture its means stood
   # within z 2.7 of the map's and its effects within 0.15 sd.
   saem <- ask(intoverpop = "none", sampler = "saem", chains = 4, size = 1000L)
-  ref <- if (is.null(against)) saem else do.call(ask, against)
+  ref <- if (is.null(against)) saem else against()
   # And with a random triangular map on theta (`_JMapTri`), whose log
   # Jacobian and pullback the learnt one uses.
   checks <- lapply(c(FALSE, TRUE), function(tri)
@@ -351,33 +322,32 @@ test_that("NUTS samples the joint posterior through the same runner", {
       saem$sample$effect_sd))
 }
 
-test_that("the map sampler draws the joint posterior with the filter's effects integrated", {
+test_that("NUTS through the learnt map draws the joint posterior with the filter's effects integrated", {
   skip_without_julia()
   fit <- .sample_fixture()
   npar <- length(fit$estimate$raw)
   neffects <- length(fit$model_spec$subject_starts) *
     length(fit$model_spec$laplace$re_index)
-  # control$sampler = 'map' (`ctsem_sample_map`): NUTS through a learnt map on
-  # the hybrid objective. The fixture's one effect is on a manifest mean, which
+  # The default sampler (`ctsem_sample_map`): NUTS through a learnt map on the
+  # hybrid objective. The fixture's one effect is on a manifest mean, which
   # the filter integrates exactly, so no unit keeps a coordinate: the chains
   # move the parameters alone, and every effect is reported from its exact
-  # conditional given each draw. Every unit being quadratic, the Laplace
-  # marginal is exact, and NUTS on it is the reference for the parameters.
-  # It runs four chains to 600: z rests on both runs' reported effective
-  # sizes, and NUTS's here overstate its means' precision (their spread over
-  # seeds was up to 1.5 times what the sizes say at two chains to 300). At two
-  # to 300 z passed 4 at 2 of 150 seeds with a correct map, and at the default
-  # seed on CI's runners; at four to 600 its largest over 150 seeds was 3.4.
-  r <- .map_checked(fit, list(intoverpop = "laplace", sampler = "nuts",
-    chains = 4, size = 600L))
+  # conditional given each draw. That density is the exact marginal, and NUTS
+  # with a fixed metric on it is the reference for the parameters. It runs four
+  # chains to 600: z rests on both runs' reported effective sizes, and NUTS's
+  # here overstate its means' precision (their spread over seeds was up to 1.5
+  # times what the sizes say at two chains to 300). At two to 300 z passed 4
+  # at 2 of 150 seeds with a correct map, and at the default seed on CI's
+  # runners; at four to 600 its largest over 150 seeds was 3.4.
+  r <- .map_checked(fit, function() .fixed_nuts_reference(fit))
   expect_equal(r$check$coordinates, 0L)
   expect_lt(r$check$gradient, 1e-5)
   expect_lt(r$check$jacobian, 1e-6)
   d <- r$map$sample
-  expect_identical(d$sampler, "map")
+  expect_identical(d$sampler, "nuts")
   expect_identical(d$target, "joint")
   expect_identical(d$placement$method, "fit")
-  # The divergences the map sampler placed past the correlation bound, a part
+  # The divergences the sampler placed past the correlation bound, a part
   # of them; this fixture has no correlation to bound.
   expect_type(d$divergent_bound, "integer")
   expect_lte(d$divergent_bound, d$divergent)
@@ -392,7 +362,7 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   # and an effect's mean by a good part of its sd; these see that.
   expect_lt(r$z, 4)
   expect_lt(r$effects, 0.5)
-  expect_match(summary(r$map)$uncertaintyNote, "NUTS through a learnt map", fixed = TRUE)
+  expect_match(summary(r$map)$uncertaintyNote, "posterior draws (NUTS)", fixed = TRUE)
   # How well the map fits (`_jmap_fit_reading`): every effect integrated, so
   # no unit keeps a coordinate and there is no random effects' spread to read.
   # Learning ends with a word, and a direction, only where its last full
@@ -416,28 +386,14 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_true(any(grepl("gradients per effective draw", printed, fixed = TRUE)))
   expect_false(any(grepl("E-BFMI", printed, fixed = TRUE)))
 
-  # The exact Laplace marginal is the joint's with nothing left to draw, so the
-  # map samples it too: the parameters alone, against the same reference.
-  marg <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
-    intoverpop = "laplace", cores = 1,
-    control = list(chains = 2, draws = 300L, processes = FALSE, sampler = "map"))))
-  expect_identical(marg$sample$sampler, "map")
-  expect_identical(marg$sample$target, "marginal")
-  expect_null(marg$sample$effects)
-  # Its bar is 5. On the diffusion both samplers' means vary over seeds more
-  # than their effective sizes say, bulk, tail or mean alike: by 1.2 (the map)
-  # to 1.5 (NUTS) times in sd, over 150 seeds against a 32,500-draw run, at
-  # any warmup or length tried. So with both correct this z passed 4 at 2 of
-  # 110 seeds (largest 4.41); z's spread there puts 5 near 1 in 1,000.
-  expect_lt(.map_z(marg, r$ref), 5)
-
   # Refused where it cannot apply, by name.
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(sampler = "map", placement = "saem")),
-    "does not apply to control$sampler = 'map'", fixed = TRUE)
+    control = list(placement = "saem")),
+    "does not apply to control$sampler = 'nuts'", fixed = TRUE)
   # A setting the map does not read is said to be unused.
-  expect_warning(ctsem:::.ctSampleSettingsUnused(list(adapt_effects = TRUE),
-    "map", character(0)), "adapt_effects is not used by the map sampler", fixed = TRUE)
+  expect_warning(ctsem:::.ctSampleSettingsUnused(list(settleTol = 0.1),
+    "nuts", character(0)), "settleTol is not used by NUTS through the learnt map",
+    fixed = TRUE)
 
   # The map's learning windows report, as one phase counted over the whole
   # schedule, before the kept draws' warm-up and draws. They reported nothing
@@ -448,7 +404,7 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   said <- testthat::capture_messages(out <- withCallingHandlers(ctFitUncertainty(fit,
     method = "sample", intoverpop = "none", cores = 1, verbose = 1,
     control = list(chains = 2, warmup = 2000L, draws = 20L, minESS = 0,
-      processes = FALSE, sampler = "map",
+      processes = FALSE,
       callback = function(phase, iteration, total, logp, divergent)
         seen[[length(seen) + 1L]] <<- list(phase = phase, iteration = iteration,
           total = total))), warning = function(w) {
@@ -483,23 +439,23 @@ test_that("the map sampler draws the joint posterior with the filter's effects i
   expect_gt(out$sample$warmup, max(at))
   # A warmup written is unused, and said to be: it would only lengthen the
   # first window's step-size tuning, which settles no chain further.
-  expect_true(any(grepl("warmup is not used by the map sampler", warned, fixed = TRUE)))
+  expect_true(any(grepl("warmup is not used by NUTS through the learnt map", warned,
+    fixed = TRUE)))
   expect_lt(max(at), 2000)
 })
 
-test_that("the map sampler maps the effects the filter cannot integrate", {
+test_that("NUTS through the learnt map maps the effects the filter cannot integrate", {
   skip_without_julia()
   # A random drift beside the manifest mean: the drift is not affine in the
   # filter, so it stays a coordinate, partially non-centred through the
   # subjects' summaries, while the filter integrates the manifest mean beside
-  # it. No exact marginal here, so the parameters' means are read against
-  # SAEM's.
+  # it. The parameters' means are read against SAEM's.
   fit <- .map_drift_fixture()
   r <- .map_checked(fit)
   expect_gte(r$check$coordinates, length(fit$model_spec$subject_starts))
   expect_lt(r$check$gradient, 1e-5)
   expect_lt(r$check$jacobian, 1e-6)
-  expect_identical(r$map$sample$sampler, "map")
+  expect_identical(r$map$sample$sampler, "nuts")
   expect_length(r$map$sample$effect_mean, length(r$saem$sample$effect_mean))
   expect_lt(r$z, 4)
   expect_lt(r$effects, 0.5)
@@ -541,7 +497,7 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   # learns none of them and samples the same posterior.
   plain <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
     intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
-      processes = FALSE, sampler = "map", unitScale = FALSE, unitFunctions = FALSE,
+      processes = FALSE, unitScale = FALSE, unitFunctions = FALSE,
       keepLearning = FALSE))))
   pl <- plain$sample$map
   expect_null(pl$functions)
@@ -551,13 +507,13 @@ test_that("the map sampler maps the effects the filter cannot integrate", {
   expect_error(ctsem:::.ctBackendSampleControl(list(unitFunctions = "no")),
     "control$unitFunctions must be TRUE or FALSE", fixed = TRUE)
   expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
-    control = list(sampler = "nuts", keepLearning = FALSE)),
-    "control$keepLearning sets the map sampler", fixed = TRUE)
-  # Its Laplace marginal is not exact, so the map, which would sample the
-  # joint in its place, is refused there by name.
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
-    control = list(sampler = "map")),
-    "the Laplace marginal, which is not exact here", fixed = TRUE)
+    control = list(sampler = "saem", placement = "fit", keepLearning = FALSE)),
+    "control$keepLearning sets NUTS's learnt map, and this run samples with control$sampler = 'saem'",
+    fixed = TRUE)
+  # Sampling never uses the Laplace approximation, and 'laplace' is refused by
+  # name.
+  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace"),
+    "Sampling does not use the Laplace approximation", fixed = TRUE)
 })
 
 test_that("units placed at their modes by name sample the same posterior", {
@@ -570,12 +526,12 @@ test_that("units placed at their modes by name sample the same posterior", {
   ask <- function(...) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", intoverpop = "none", cores = 1,
     control = list(chains = 2, draws = 300L, processes = FALSE, ...))))
-  placed <- ask(sampler = "map", placeUnits = TRUE, seed = 3L)
+  placed <- ask(placeUnits = TRUE, seed = 3L)
   pm <- placed$sample$map
   expect_true(pm$placed)
   expect_true(all(as.logical(pm$windows$placed)))
   expect_null(pm$functions)
-  expect_lt(.map_z(placed, ask(sampler = "map", seed = 4L)), 4)
+  expect_lt(.map_z(placed, ask(seed = 4L)), 4)
 })
 
 test_that("a map that fits poorly says so after learning and at the end, naming parameters", {
@@ -618,27 +574,28 @@ test_that("a map that fits poorly says so after learning and at the end, naming 
   expect_equal(ctsem:::.ctMapNormalCost(1e5), 2^5 - 1)
 })
 
-test_that("the map sampler draws a fit without random effects", {
+# The laplace fixture's model without random effects: a marginal target.
+.no_effects_fixture <- function() fit_cached("map fixture: no random effects", {
+  model <- laplace_fixture_model()
+  model$pars$indvarying <- FALSE
+  suppressWarnings(suppressMessages(ctsem::ctFit(laplace_fixture_data(), model,
+    backend = "julia", cores = 1, priors = TRUE,
+    optimcontrol = list(finishsamples = 20))))
+})
+
+test_that("NUTS through the learnt map draws a fit without random effects", {
   skip_without_julia()
   # No random effects: the marginal posterior is the joint's with no effect
   # to draw, and the map takes the filter objective through its Laplace view
-  # of none. Read against NUTS on the same target.
-  fit <- fit_cached("map fixture: no random effects", {
-    model <- laplace_fixture_model()
-    model$pars$indvarying <- FALSE
-    suppressWarnings(suppressMessages(ctsem::ctFit(laplace_fixture_data(), model,
-      backend = "julia", cores = 1, priors = TRUE,
-      optimcontrol = list(finishsamples = 20))))
-  })
-  ask <- function(sampler) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
+  # of none. Read against NUTS with a fixed metric on the same target.
+  fit <- .no_effects_fixture()
+  map <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", cores = 1,
-    control = list(chains = 2, draws = 300L, processes = FALSE, sampler = sampler))))
-  map <- ask("map")
-  ref <- ask("nuts")
-  expect_identical(map$sample$sampler, "map")
+    control = list(chains = 2, draws = 300L, processes = FALSE))))
+  expect_identical(map$sample$sampler, "nuts")
   expect_identical(map$sample$target, "marginal")
   expect_equal(ncol(map$estimate$rawposterior), length(fit$estimate$raw))
-  expect_lt(.map_z(map, ref), 4)
+  expect_lt(.map_z(map, .fixed_nuts_reference(fit, chains = 2L, draws = 300L)), 4)
 })
 
 test_that("the map couples each member to what its subject reads, its own TI values alone", {
@@ -1040,7 +997,7 @@ test_that("the maximum check reads the map's first window, climbs only past its 
   # Which chains pass depends on the seed and the platform's last bits, so
   # the test reads the check's rule, never whether this run's chains passed.
   mc <- on$sample$maximumcheck
-  expect_identical(on$sample$sampler, "map")
+  expect_identical(on$sample$sampler, "nuts")
   expect_length(mc$distance, 2L)
   expect_true(all(is.finite(mc$distance)))
   expect_equal(mc$bar, stats::qchisq(0.999, length(fit$estimate$raw)))
@@ -1229,17 +1186,16 @@ test_that("ctFit(optimize = FALSE) fits again from a higher point before it samp
 test_that("placement = 'fit' starts the chains around the fit's own estimate", {
   skip_without_julia()
   fit <- .sample_fixture()
-  # The old placement, kept as a choice: no SAEM run, the chains drawn around
-  # the fit's estimate.
+  # By name, as NUTS takes it by default: no SAEM run, the chains drawn
+  # around the fit's estimate.
   sampled <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(chains = 1, warmup = 30, draws = 30, placement = "fit"))))
+      control = list(chains = 1, draws = 30, placement = "fit"))))
   expect_identical(sampled$sample$placement$method, "fit")
   expect_equal(sampled$estimate$placed_raw, as.numeric(fit$estimate$raw))
   # A marginal target has no effects for SAEM to start, so the default there
   # is 'fit', and asking for 'saem' is refused by name.
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
-    control = list(placement = "saem")),
+  expect_error(ctsem:::.ctBackendPlacementFor(list(placement = "saem"), TRUE),
     "control$placement = 'saem'", fixed = TRUE)
   expect_error(ctFitUncertainty(fit, method = "sample",
     control = list(placement = "laplace")), "'saem' or 'fit'", fixed = TRUE)
@@ -1247,40 +1203,31 @@ test_that("placement = 'fit' starts the chains around the fit's own estimate", {
 
 test_that("the SAEM kernel is refused by name where it cannot apply", {
   skip_without_julia()
-  fit <- .sample_fixture()
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "laplace",
+  # A marginal target, which has no effects for its kernel to draw.
+  expect_error(ctFitUncertainty(.no_effects_fixture(), method = "sample",
     control = list(sampler = "saem")),
     "control$sampler = 'saem'", fixed = TRUE)
   expect_warning(ctsem:::.ctSampleSettingsUnused(list(adapt_metric = TRUE),
     "saem", character(0)), "adapt_metric is not used by SAEM's kernel", fixed = TRUE)
-  # Said to be unused under the default too, the map, whose coordinates
-  # replace NUTS's joint metric, and the message says how to get NUTS.
-  expect_warning(ctsem:::.ctSampleSettingsUnused(list(settleTol = 0.1),
-    "map", character(0)), "Add sampler = 'nuts'", fixed = TRUE)
-  # The default follows the target: the map on the joint one, sampled TI
-  # predictor values or not, and neither it nor SAEM's kernel on the marginal
-  # one, which has no effects.
-  expect_identical(.ctBackendSamplerName(NULL, joint = TRUE), "map")
-  expect_identical(.ctBackendSamplerName(NULL, joint = FALSE), "nuts")
-  expect_identical(.ctBackendSamplerName("nuts", joint = TRUE), "nuts")
+  # One default on every target, and the name it replaced refused with it.
+  fit <- .sample_fixture()
+  expect_identical(ctsem:::.ctBackendSamplerName(NULL), "nuts")
   expect_error(ctFitUncertainty(fit, method = "sample",
-    control = list(sampler = "hmc")), "'nuts', 'saem', 'map' or 'smc'", fixed = TRUE)
+    control = list(sampler = "map")), "control$sampler = 'map' is now 'nuts'",
+    fixed = TRUE)
+  expect_error(ctFitUncertainty(fit, method = "sample",
+    control = list(sampler = "hmc")), "'nuts', 'smc' or 'saem'", fixed = TRUE)
 })
 
-test_that("a marginal target's default sampler is chosen by the fit's check", {
-  # Tempered SMC where the check named a direction in which the posterior
-  # departs from the Hessian's normal, NUTS where it named none; the joint
-  # target keeps the map. No setting chooses the sampler.
-  # The tests below of NUTS's own mechanics on a marginal target -- its
-  # worker processes, step size, draw budget, R-hat -- name it for that
-  # reason: their fixtures' checks name directions.
-  name <- ctsem:::.ctBackendSamplerName
-  expect_identical(name(NULL), "map")
-  expect_identical(name(NULL, joint = TRUE, named = 3L), "map")
-  expect_identical(name(NULL, joint = FALSE), "nuts")
-  expect_identical(name(NULL, joint = FALSE, named = 3L), "smc")
-  expect_identical(name("nuts", joint = FALSE, named = 3L), "nuts")
-  expect_identical(name("smc", joint = FALSE), "smc")
+test_that("a setting the sampler that runs does not read is said to be unused", {
+  # NUTS runs through the map wherever the map can run, and with a fixed
+  # metric on the state-explicit target, where it cannot.
+  expect_identical(ctsem:::.ctSampleKernel("nuts"), "nuts")
+  expect_identical(ctsem:::.ctSampleKernel("nuts", state_explicit = TRUE), "fixed")
+  expect_identical(ctsem:::.ctSampleKernel("smc"), "smc")
+  expect_true(ctsem:::.ctSampleMapped("nuts"))
+  expect_false(ctsem:::.ctSampleMapped("nuts", state_explicit = TRUE))
+  expect_false(ctsem:::.ctSampleMapped("saem"))
   # The chain controls a caller wrote, as ctFit(optimize = FALSE) reads them
   # before it folds its own resolved ones into the control.
   nutsctl <- ctsem:::.ctBackendNutsControls
@@ -1290,24 +1237,24 @@ test_that("a marginal target's default sampler is chosen by the fit's check", {
     c("warmup", "stepsize"))
   # A setting the sampler that runs does not read is said to be unused, and
   # one it reads is not: the chain count and warmup under SMC (`ctFit(chains =
-  # 4)` is how 3.x scripts asked for chains), the warmup under the map, the
-  # effects' metric where there are no effects.
+  # 4)` is how 3.x scripts asked for chains), the warmup and settleTol under
+  # the map.
   unused <- ctsem:::.ctSampleSettingsUnused
   expect_warning(unused(list(), "smc", c("chains", "warmup")),
     "chains, warmup are not used by tempered SMC", fixed = TRUE)
-  expect_warning(unused(list(), "map", "warmup"),
-    "warmup is not used by the map sampler", fixed = TRUE)
-  expect_warning(unused(list(adapt_effects = TRUE), "nuts", character(0),
-    effects = FALSE), "adapt_effects is not used by NUTS", fixed = TRUE)
-  expect_no_warning(unused(list(adapt_metric = TRUE), "nuts",
+  expect_warning(unused(list(), "nuts", "warmup"),
+    "warmup is not used by NUTS through the learnt map", fixed = TRUE)
+  expect_warning(unused(list(settleTol = 0.1), "nuts", character(0)),
+    "settleTol is not used by NUTS through the learnt map", fixed = TRUE)
+  expect_no_warning(unused(list(adapt_metric = TRUE, settleTol = 0.1), "fixed",
     c("chains", "warmup", "stepsize")))
-  expect_no_warning(unused(list(adapt_metric = TRUE), "map", c("chains", "stepsize")))
+  expect_no_warning(unused(list(adapt_metric = TRUE), "nuts", c("chains", "stepsize")))
   expect_no_warning(unused(list(draws = 400, particles = 40), "smc", character(0)))
 })
 
 test_that("tempered SMC samples the marginal posterior through the same assembly", {
   skip_without_julia()
-  fit <- .sample_fixture()
+  fit <- .no_effects_fixture()
   npar <- length(fit$estimate$raw)
   # control$sampler = 'smc' (`ctsem_sample_smc`, checked on closed forms in
   # the engine suite): particles carried from the check's normal to the
@@ -1315,7 +1262,7 @@ test_that("tempered SMC samples the marginal posterior through the same assembly
   # is left for here is the assembly, the
   # record, the refusals, and agreement with NUTS on the same marginal.
   smc <- suppressWarnings(suppressMessages(
-    ctFitUncertainty(fit, method = "sample", intoverpop = "laplace", cores = 1,
+    ctFitUncertainty(fit, method = "sample", cores = 1,
       control = list(sampler = "smc", particles = 40,
         draws = 400, processes = FALSE))))
   d <- smc$sample
@@ -1339,17 +1286,28 @@ test_that("tempered SMC samples the marginal posterior through the same assembly
   expect_true(all(is.na(d$rhat)))
   expect_true(all(is.na(summary(smc)$popmeans$Rhat)))
   expect_output(print(d), "tempered SMC")
-  # The other sampler on the same target, for the means.
-  nuts <- suppressWarnings(suppressMessages(
-    ctFitUncertainty(fit, method = "sample", intoverpop = "laplace", cores = 1,
-      control = list(sampler = "nuts", chains = 2, warmup = 100, draws = 400,
+  # NUTS with a fixed metric on the same target, for the means.
+  nuts <- .fixed_nuts_reference(fit, chains = 2L, draws = 400L)$estimate$rawposterior
+  expect_lt(max(abs(colMeans(smc$estimate$rawposterior) - colMeans(nuts)) /
+    apply(nuts, 2, stats::sd)), 0.5)
+  # The joint target of a fit whose one effect the filter integrates draws
+  # the parameters alone, and SMC samples it as the marginal it is.
+  joint <- .sample_fixture()
+  expect_false(ctsem:::.ctSampleDrawsEffects(joint))
+  integrated <- suppressWarnings(suppressMessages(
+    ctFitUncertainty(joint, method = "sample", cores = 1,
+      control = list(sampler = "smc", particles = 40, draws = 100,
         processes = FALSE))))
-  expect_lt(max(abs(colMeans(smc$estimate$rawposterior) -
-    colMeans(nuts$estimate$rawposterior)) / nuts$estimate$se), 0.5)
-  # Refused by name on the joint target, which has no version of it.
-  expect_error(ctFitUncertainty(fit, method = "sample", intoverpop = "none",
+  expect_identical(integrated$sample$sampler, "smc")
+  expect_identical(integrated$sample$target, "marginal")
+  expect_equal(ncol(integrated$estimate$rawposterior), length(joint$estimate$raw))
+  expect_true(all(is.finite(integrated$estimate$rawposterior)))
+  # Refused by name where random effects are drawn, before anything runs.
+  drift <- .maximum_fixture()
+  expect_true(ctsem:::.ctSampleDrawsEffects(drift))
+  expect_error(ctFitUncertainty(drift, method = "sample",
     control = list(sampler = "smc")),
-    "control$sampler = 'smc'", fixed = TRUE)
+    "control$sampler = 'smc' samples the parameters alone", fixed = TRUE)
 })
 
 test_that("a sampled fit keeps the exact Hessian it was built from", {
@@ -1371,7 +1329,7 @@ test_that("a sampled fit keeps the exact Hessian it was built from", {
   warnings <- character()
   sampled <- withCallingHandlers(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(chains = 1, warmup = 40, draws = 40))),
+      control = list(chains = 1, draws = 40))),
     warning = function(w) {
       warnings <<- c(warnings, conditionMessage(w))
       invokeRestart("muffleWarning")
@@ -1391,7 +1349,7 @@ test_that("a sampled fit keeps the exact Hessian it was built from", {
   expect_true(is.finite(sampled$identifiability$condition))
 })
 
-test_that("the marginal sampler starts from the normal check, made where the fit has none", {
+test_that("a marginal target's sample starts from the normal check, made where the fit has none", {
   skip_without_julia()
   fit <- .sample_fixture()
   expect_false(is.null(fit$uncertainty$details$normalcheck))
@@ -1438,8 +1396,8 @@ test_that("the marginal sampler starts from the normal check, made where the fit
   jumped$laplace$jump <- list(units = 1L)
   expect_identical(ctsem:::.ctBackendSampleCheck(jumped), jumped)
 
-  # The sampler asks for it on the marginal target, not on the joint one,
-  # whose engine builds its own population block.
+  # Asked for on the marginal target, not on the joint one, whose engine
+  # builds its own population block.
   asked <- list()
   testthat::local_mocked_bindings(
     .ctBackendSampleCheck = function(fit, cores = 1L, verbose = 0, seed = NULL) {
@@ -1447,34 +1405,9 @@ test_that("the marginal sampler starts from the normal check, made where the fit
       fit
     },
     .ctBackendSampleRun = function(fit, target, ...) stop("no sampling here"))
-  for (route in c("laplace", "none")) expect_error(ctFitUncertainty(bare, "sample", intoverpop = route,
-    cores = 1), "no sampling here")
+  for (f in list(.no_effects_fixture(), bare)) expect_error(ctFitUncertainty(f,
+    "sample", cores = 1), "no sampling here")
   expect_length(asked, 1L)
-})
-
-test_that("NUTS on a marginal target records the coreset its chains moved on", {
-  skip_without_julia()
-  fit <- .sample_fixture()
-  # Twelve units: each chain fits a coreset from its warm-up where one passes,
-  # and its draws' ends are tested against the full density
-  # (sample_surrogate.jl, checked against closed forms in the engine suite).
-  # Here, that the record says per chain what happened, and that the oracle
-  # records nothing.
-  run <- function(coreset) suppressWarnings(suppressMessages(
-    ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(sampler = "nuts", chains = 2, warmup = 60, draws = 60,
-        processes = FALSE, minESS = 0, coreset = coreset))))
-  core <- run(TRUE)
-  s <- core$sample
-  expect_length(s$chain_coreset_size, 2L)
-  expect_identical(s$coreset, any(s$chain_coreset_size > 0))
-  expect_true(all(s$chain_coreset_accepted <= s$chain_coreset_proposed))
-  expect_true(all(s$chain_coreset_size == 0 | s$chain_coreset_size <= s$nunits))
-  expect_output(print(s), "ctsem Hamiltonian sample")
-  expect_true(all(is.finite(core$estimate$rawposterior)))
-  full <- run(FALSE)
-  expect_false(full$sample$coreset)
-  expect_true(all(full$sample$chain_coreset_size == 0))
 })
 
 test_that("processes = TRUE reproduces the in-process draws to numerical noise", {
@@ -1489,9 +1422,14 @@ test_that("processes = TRUE reproduces the in-process draws to numerical noise",
   # warmup lets NUTS's chaos carry the difference to order 1 within a few
   # dozen transitions, which is why this stays at `warmup = 0`.
   #
-  # `placement = 'fit'`: under the default SAEM placement each worker runs its
-  # own SAEM for its block, so the two routes start from different points
-  # and cannot reproduce each other. What this checks -- the pooling and the
+  # SAEM's kernel, whose chains each draw from their own stream, as NUTS's do
+  # with a fixed metric. NUTS through the map learns one map from all of its
+  # chains, so a worker's chains, learning their own, are not the in-session
+  # ones.
+  #
+  # `placement = 'fit'`: under SAEM's own placement each worker runs its own
+  # SAEM for its block, so the two routes start from different points and
+  # cannot reproduce each other. What this checks -- the pooling and the
   # streams -- is the same under either placement.
   #
   # Four chains on two workers, two to a block, so a block's second chain has
@@ -1499,8 +1437,8 @@ test_that("processes = TRUE reproduces the in-process draws to numerical noise",
   # exactly the count asked for, so the two routes draw the same chains whole.
   run <- function(processes, minESS) suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 2,
-      control = list(chains = 4, warmup = 0, draws = 3, seed = 777,
-        processes = processes, placement = "fit", minESS = minESS))))
+      control = list(sampler = "saem", chains = 4, warmup = 0, draws = 3,
+        seed = 777, processes = processes, placement = "fit", minESS = minESS))))
   inprocess <- run(FALSE, 0)
   viaprocess <- run(TRUE, 0)
 
@@ -1548,42 +1486,27 @@ test_that("processes = TRUE reproduces the in-process draws to numerical noise",
 
 test_that("intoverpop alone says what is sampled", {
   route <- ctsem:::.ctBackendSampleRoute
-  # A route the caller named is sampled as named; a Laplace route 'auto'
-  # chose to optimise is sampled as 'none', the joint posterior, as
-  # ctFit(optimize = FALSE, intoverpop = 'auto') samples it. Before
-  # 2026-10-07 a separate `target` said the same thing a second way.
-  expect_identical(route("laplace", requested = "laplace"), "laplace")
-  expect_identical(route("laplace", requested = TRUE), "laplace")
-  expect_identical(route("laplace", requested = "auto"), "none")
-  expect_identical(route("laplace", requested = NULL), "none")
-  # Unless the Laplace term is exact (every unit's integrand Gaussian in its
-  # effects): then its marginal is the exact posterior's, and that is sampled.
-  expect_identical(route("laplace", requested = "auto", exact = TRUE), "laplace")
-  expect_identical(route("laplace", requested = NULL, exact = TRUE), "laplace")
-  expect_identical(route("none", requested = "auto", exact = TRUE), "none")
-  expect_identical(route("laplace", requested = "auto", override = "none",
-    exact = TRUE), "none")
-  expect_identical(route("augmented", requested = "auto"), "augmented")
-  expect_identical(route("none", requested = FALSE), "none")
-  # A backend caller passing only the route has named it.
-  expect_identical(route("laplace"), "laplace")
-  # Sampling the Laplace marginal suggests the joint, except where Laplace is
-  # exact and the marginal is the posterior's.
-  note <- ctsem:::.ctBackendSampleRouteNote
-  expect_match(note("laplace"), "intoverpop = 'none'", fixed = TRUE)
-  expect_null(note("laplace", exact = TRUE))
-  expect_null(note("none"))
-  expect_null(note("augmented"))
-  # ctFitUncertainty's intoverpop overrides, in the same words, within
-  # what the fit's specification can carry.
-  expect_identical(route("laplace", requested = "laplace", override = "none"), "none")
-  expect_identical(route("laplace", requested = "auto", override = "laplace"), "laplace")
-  expect_identical(route("laplace", requested = "laplace", override = "auto"), "laplace")
+  # The joint posterior over parameters and random effects, the effects the
+  # filter integrates exactly integrated, whatever integral the fit optimised
+  # with; a fit made with intoverpop = 'augmented' keeps its filter's
+  # marginal. Before 2026-10-07 a separate `target` said the same thing a
+  # second way, and until 2026-12-15 a Laplace route the caller named was
+  # sampled as the Laplace marginal.
+  expect_identical(route("laplace"), "none")
+  expect_identical(route("none"), "none")
+  expect_identical(route("augmented"), "augmented")
+  # ctFitUncertainty's intoverpop overrides, in the same words, within what
+  # the fit's specification can carry, and 'laplace' is refused by name.
+  expect_identical(route("laplace", override = "none"), "none")
+  expect_identical(route("laplace", override = "auto"), "none")
+  expect_identical(route("augmented", override = "auto"), "augmented")
+  expect_error(route("laplace", override = "laplace"),
+    "Sampling does not use the Laplace approximation", fixed = TRUE)
   expect_error(route("augmented", override = "none"), "Refit with intoverpop = 'none'",
     fixed = TRUE)
   expect_error(route("laplace", override = "augmented"), "needs a fit made with",
     fixed = TRUE)
-  expect_error(route("laplace", override = "joint"), "'auto', 'none', 'laplace'",
+  expect_error(route("laplace", override = "joint"), "'auto', 'none' or 'augmented'",
     fixed = TRUE)
   # The retired name, and ctFit's own argument given a second time, are refused
   # by name rather than accepted beside intoverpop.
@@ -1594,43 +1517,38 @@ test_that("intoverpop alone says what is sampled", {
   expect_null(ctsem:::.ctBackendSampleCheckControl(list(intoverpop = "none")))
 })
 
-test_that("ctFit(optimize = FALSE) samples the exact marginal where the Laplace term is exact", {
+test_that("ctFit(optimize = FALSE) samples the joint posterior and refuses intoverpop = 'laplace'", {
   skip_without_julia()
   data <- laplace_fixture_data()
   prep <- function(model, ...) suppressWarnings(suppressMessages(ctFit(data, model,
     backend = "julia", cores = 1, optimize = FALSE, fit = FALSE, ...)))
   route <- function(x) ctsem:::.ctBackendIntOverPop(ctsem:::.ctBackendSpec(x))
-  # A random manifest mean with a Gaussian indicator: the Laplace term is the
-  # exact integral, so 'auto' samples that marginal, and the fit says why.
-  exact <- prep(laplace_fixture_model())
-  expect_identical(route(exact), "laplace")
-  expect_identical(exact$args$resolved$intoverpop, "laplace")
-  expect_match(exact$args$resolved$intoverpopreason, "exact marginal", fixed = TRUE)
-  # Named, the joint is the joint.
-  expect_identical(route(prep(laplace_fixture_model(), intoverpop = "none")), "none")
-  # A random drift is integrated by an approximation, so 'auto' samples the
-  # joint posterior.
+  # 'auto' samples the joint posterior, whether the filter integrates every
+  # effect (a random manifest mean) or not (a random drift).
+  expect_identical(route(prep(laplace_fixture_model())), "none")
   drift <- laplace_fixture_model()
   drift$pars$indvarying <- drift$pars$matrix == "DRIFT"
   approx <- prep(drift)
   expect_identical(route(approx), "none")
   expect_identical(approx$args$resolved$intoverpop, "none")
+  # TRUE resolves to the Laplace route, which is sampled as the joint and
+  # recorded so; 'laplace' by name is refused before anything is prepared.
+  expect_identical(prep(drift, intoverpop = TRUE)$args$resolved$intoverpop, "none")
+  expect_error(prep(drift, intoverpop = "laplace"),
+    "Sampling does not use the Laplace approximation", fixed = TRUE)
 })
 
-test_that("ctFit(optimize = FALSE, intoverpop = 'laplace') samples the Laplace marginal in worker processes", {
+test_that("ctFit(optimize = FALSE) samples through the learnt map in worker processes", {
   skip_without_julia()
-  # Each worker builds the Laplace objective for its own chain; that the
-  # pooled draws reproduce the in-session ones on this target is the test
-  # above, whose fixture names 'laplace'. This is the ctFit() entry, which
-  # sampled the joint posterior until 2026-10-07.
+  # Each worker builds the joint objective and learns its own map for its own
+  # chain. This is the ctFit() entry.
   fit <- suppressWarnings(suppressMessages(ctFit(laplace_fixture_data(),
     laplace_fixture_model(), backend = "julia", cores = 2,
-    intoverpop = "laplace", priors = TRUE, optimize = FALSE,
-    sampleControl = list(sampler = "nuts", chains = 2, warmup = 30, draws = 30, minESS = 0,
-      processes = TRUE))))
-  expect_identical(fit$sample$target, "marginal")
+    priors = TRUE, optimize = FALSE,
+    sampleControl = list(chains = 2, draws = 30, minESS = 0, processes = TRUE))))
+  expect_identical(fit$sample$target, "joint")
   expect_identical(fit$sample$sampler, "nuts")
-  expect_identical(fit$args$resolved$intoverpop, "laplace")
+  expect_identical(fit$args$resolved$intoverpop, "none")
   expect_identical(ncol(fit$estimate$rawposterior), length(fit$estimate$raw))
   expect_true(all(is.finite(fit$estimate$rawposterior)))
   skip_if_not(isTRUE(fit$sample$processes),
@@ -1733,11 +1651,7 @@ test_that("chains in worker processes stop together, by the run's rule", {
 
 test_that("chains sampled at once in this session keep to their own streams, whatever the pool holds", {
   skip_without_julia()
-  # The metric placed on the fit first (`.ctBackendSampleCheck()`), as a fit
-  # with a 'checked' covariance carries it: a default fit has none, so each
-  # call would place its own from its seed, and the second chain of a run
-  # seeded 777 would move on 777's metric, not on the 778 run's.
-  fit <- ctsem:::.ctBackendSampleCheck(.sample_fixture(), cores = 2L, seed = 1L)
+  fit <- .sample_fixture()
   # With one thread there is no second worker to put a chain on, and nothing
   # here can fail.
   skip_if(!isTRUE(ctsem:::.ctBackendSessionThreads() >= 2L),
@@ -1750,14 +1664,16 @@ test_that("chains sampled at once in this session keep to their own streams, wha
   # worker had two chains writing the same workspaces at once, and the draws
   # came out order-1 different from the same seeds.
   invisible(ctFitObjective(fit))
-  # placement = 'fit': SAEM's placement draws every chain's start from one
-  # stream seeded by the run, so under it chain 2 of seed s is not the chain
-  # of seed s + 1 and this identity cannot hold. Around the fit, each chain's
-  # stream is its own.
+  # SAEM's kernel, whose chains each draw from their own stream; NUTS's chains
+  # through the map share the map they learn, so the second of two is no run's
+  # only chain. placement = 'fit': SAEM's placement draws every chain's start
+  # from one stream seeded by the run, so under it chain 2 of seed s is not the
+  # chain of seed s + 1 and this identity cannot hold. Around the fit, each
+  # chain's stream is its own.
   draws <- function(chains, seed) suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 2,
-      control = list(chains = chains, warmup = 0, draws = 3, seed = seed,
-        processes = FALSE, placement = "fit"))))$estimate$rawposterior
+      control = list(sampler = "saem", chains = chains, warmup = 0, draws = 3,
+        seed = seed, processes = FALSE, placement = "fit"))))$estimate$rawposterior
   both <- draws(2L, 777L)
   # Chain `c` of a run seeded `s` draws the stream `s + c`, so the second
   # chain of the pair is the only chain of a run seeded 778.
@@ -1793,7 +1709,7 @@ test_that("ctFitUncertainty(fit, 'sample') refuses what it cannot sample", {
 
   marginal <- suppressWarnings(suppressMessages(ctFitUncertainty(augmented,
     method = "sample", cores = 1,
-    control = list(chains = 1, warmup = 20, draws = 20))))
+    control = list(chains = 1, draws = 20))))
   expect_s3_class(marginal, "ctJuliaFit")
   expect_false(is.null(marginal$sample))
   expect_null(marginal$sample$effects)
@@ -1815,7 +1731,7 @@ test_that("ctOptimUncertainty() refuses a sampled julia fit instead of silently 
   fit <- .sample_fixture()
   sampled <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(chains = 2, warmup = 40, draws = 40))))
+      control = list(chains = 2, draws = 40))))
   expect_false(is.null(sampled$sample))
   before <- sampled$estimate$rawposterior
 
@@ -1917,8 +1833,8 @@ test_that("a sampled fit reports n_eff and Rhat where a ctStanFit does, and an o
   npar <- length(fit$estimate$raw)
   sampled <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(sampler = "nuts", chains = 2, warmup = 120, draws = 120))))
-  total <- 2L * 120L
+      control = list(chains = 2, draws = 120))))
+  total <- 2L * sampled$sample$draws
 
   summarised <- suppressWarnings(summary(sampled))
   expect_true(all(c("n_eff", "Rhat") %in% names(summarised$popmeans)))
@@ -1950,10 +1866,8 @@ test_that("a sampled fit reports n_eff and Rhat where a ctStanFit does, and an o
     paste0("2 chains x ", sampled$sample$draws, " draws"), fixed = TRUE)
   expect_identical(names(summarised)[1L], "sampleNote")
   # A sampled fit did not run an uncertainty pass, and used to say it had.
-  # Naming the kernel that drew them: NUTS on this fixture's marginal target.
-  expect_match(summarised$uncertaintyNote, paste0("posterior draws (",
-    if (identical(sampled$sample$sampler, "saem")) "SAEM kernel" else "NUTS",
-    ")"), fixed = TRUE)
+  # Naming the sampler that drew them, the default.
+  expect_match(summarised$uncertaintyNote, "posterior draws (NUTS)", fixed = TRUE)
   expect_false(grepl("ctFitUncertainty", summarised$uncertaintyNote, fixed = TRUE))
 
   # The optimised fit it started from has draws too -- from a covariance fitted
@@ -1967,12 +1881,12 @@ test_that("a sampled fit reports n_eff and Rhat where a ctStanFit does, and an o
 test_that("a run too short to mix says so rather than returning quietly", {
   skip_without_julia()
   fit <- .sample_fixture()
-  # Twelve draws off a twelve-subject Laplace fit: too few to adapt and far too
-  # few to mix. The assertion is on the verdict, not on a threshold being
-  # crossed by a particular margin.
+  # Twelve draws a chain: far too few to mix, whatever the map learnt first.
+  # The assertion is on the verdict, not on a threshold being crossed by a
+  # particular margin.
   broken <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(sampler = "nuts", chains = 2, warmup = 12, draws = 12))))
+      control = list(chains = 2, draws = 12, minESS = 0))))
   expect_false(isTRUE(broken$sample$converged))
   expect_gt(length(broken$sample$diagnosis), 0L)
   note <- suppressWarnings(summary(broken))$sampleNote
@@ -2061,7 +1975,7 @@ test_that("an effective-size target turns the draw count into a budget", {
   # not whether a small fixture mixes.
   met <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", cores = 1,
-    control = list(sampler = "nuts", chains = 2, warmup = 100, draws = 200, processes = FALSE,
+    control = list(chains = 2, draws = 200, processes = FALSE,
       minESS = 0.5, rhatTarget = 100))))
   expect_lt(met$sample$draws, 200L)
   expect_gt(met$sample$draws, 0L)
@@ -2071,19 +1985,18 @@ test_that("an effective-size target turns the draw count into a budget", {
   # default fit stops early, which is the point of it.
   full <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", cores = 1,
-    control = list(sampler = "nuts", chains = 2, warmup = 100, draws = 200, processes = FALSE,
+    control = list(chains = 2, draws = 200, processes = FALSE,
       minESS = 0))))
   expect_equal(full$sample$draws, 200L)
 
   # And the default is a target with a budget of four times the count asked
-  # for: the twelve-subject fixture does not reach min ESS 200 in 200 draws,
-  # so the run goes on past them, stops at the budget at most, and says it
-  # fell short.
+  # for: the run draws a first batch of 100 a chain, goes on until it meets
+  # min ESS 200, stops at the budget at most, and says where it fell short.
   # Warned about as well; the recorded diagnosis is what is asserted.
   default <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
     method = "sample", cores = 1,
-    control = list(sampler = "nuts", chains = 2, warmup = 100, draws = 200, processes = FALSE))))
-  expect_gt(default$sample$draws, 200L)
+    control = list(chains = 2, draws = 200, processes = FALSE))))
+  expect_gte(default$sample$draws, 100L)
   expect_lte(default$sample$draws, 800L)
   expect_identical(default$sample$ess_target, 200)
   if (min(default$sample$ess) < 200) {
@@ -2097,40 +2010,39 @@ test_that("an effective-size target turns the draw count into a budget", {
     control = list(minEss = 100)), "did you mean minESS")
 })
 
-test_that("a fixed stepsize is what every chain starts from", {
+test_that("a fixed stepsize is what every chain of NUTS with a fixed metric starts from", {
   skip_without_julia()
-  fit <- .sample_fixture()
+  # NUTS with a fixed metric runs on the state-explicit target, where the map
+  # does not: the parameters and every state innovation, on a small model.
+  data <- laplace_fixture_data(4L, 6L, 31L)
+  model <- laplace_fixture_model()
+  model$pars$indvarying <- FALSE
+  run <- function(...) suppressWarnings(suppressMessages(ctFit(data, model,
+    backend = "julia", cores = 1, intoverstates = FALSE, optimize = FALSE,
+    priors = TRUE, sampleControl = list(processes = FALSE, minESS = 0, ...))))
 
   # With no warmup there is nothing to move the step size from where it began,
   # so this is the one setting where the initial value *is* the value -- and
   # where each chain estimating its own showed up as chains that behaved
   # differently for no reason.
-  fixed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
-    method = "sample", cores = 1,
-    control = list(sampler = "nuts", chains = 3, warmup = 0, draws = 20, processes = FALSE,
-      stepsize = 0.05))))
+  fixed <- run(chains = 3, warmup = 0, draws = 20, stepsize = 0.05)
+  expect_identical(fixed$sample$sampler, "nuts")
   expect_equal(fixed$sample$stepsize, rep(0.05, 3L))
 
   # Left unset, the chains estimate their own and need not agree; what is
   # asserted is only that the setting is not silently ignored.
-  free <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
-    method = "sample", cores = 1,
-    control = list(sampler = "nuts", chains = 3, warmup = 0, draws = 20, processes = FALSE))))
+  free <- run(chains = 3, warmup = 0, draws = 20)
   expect_false(isTRUE(all.equal(free$sample$stepsize, rep(0.05, 3L))))
 
   # And with warmup it is a starting point rather than the answer.
-  moved <- suppressWarnings(suppressMessages(ctFitUncertainty(fit,
-    method = "sample", cores = 1,
-    control = list(sampler = "nuts", chains = 2, warmup = 60, draws = 20, processes = FALSE,
-      stepsize = 0.05))))
+  moved <- run(chains = 2, warmup = 60, draws = 20, stepsize = 0.05)
   expect_false(isTRUE(all.equal(moved$sample$stepsize, rep(0.05, 2L))))
 })
 
 test_that("WALNUTS in the kept draws is recorded draw by draw", {
   skip_without_julia()
   fit <- .sample_fixture()
-  control <- list(sampler = "nuts", chains = 2, warmup = 40, draws = 20, minESS = 0,
-    processes = FALSE)
+  control <- list(chains = 2, draws = 20, minESS = 0, processes = FALSE)
   # The default is put back at the end: on, delta 1.
   on.exit(.ctJuliaEval(
     "ContinuousTimeSEM.ctsem_set_walnuts!(true; delta = 1.0, halvings = 5); 0"),
@@ -2173,13 +2085,11 @@ test_that("WALNUTS in the kept draws is recorded draw by draw", {
 .sample_joint_effects <- function() fit_cached("sample_joint_effects",
   suppressWarnings(suppressMessages(ctFitUncertainty(.sample_fixture(),
     method = "sample", intoverpop = "none", cores = 1,
-    control = list(chains = 1, warmup = 60, draws = 60, saveEffects = TRUE)))))
+    control = list(chains = 1, draws = 60, saveEffects = TRUE)))))
 
 test_that("generation at given effects is exact and per-subject", {
   skip_without_julia()
-  # intoverpop='none': each of these reads fit$sample$effects, which only exists
-  # under the joint target -- the marginal default has no random effect in
-  # the sampled vector to save.
+  # Each of these reads fit$sample$effects, which only the joint target has.
   fit <- .sample_joint_effects()
   expect_false(is.null(fit$sample$effects))
 
@@ -2216,9 +2126,7 @@ test_that("generation at given effects is exact and per-subject", {
 
 test_that("a sampled fit without saved effects says it fell back to modes", {
   skip_without_julia()
-  # intoverpop='none': each of these reads fit$sample$effects, which only exists
-  # under the joint target -- the marginal default has no random effect in
-  # the sampled vector to save.
+  # Each of these reads fit$sample$effects, which only the joint target has.
   fit <- .sample_joint_effects()
   # Silence is the failure mode: the draws are summarised by default, so
   # without a message a user asking for a posterior predictive would get one
@@ -2292,9 +2200,7 @@ test_that("a sampled fit reports subject parameters from its own effects", {
 # generating it.
 test_that("ctGenerateFromFit can resample the trajectory or mirror the fit", {
   skip_without_julia()
-  # intoverpop='none': each of these reads fit$sample$effects, which only exists
-  # under the joint target -- the marginal default has no random effect in
-  # the sampled vector to save.
+  # Each of these reads fit$sample$effects, which only the joint target has.
   fit <- .sample_joint_effects()
   expect_true(isTRUE(fit$args$resolved$intoverstates))
 
@@ -2323,9 +2229,7 @@ test_that("ctGenerateFromFit can resample the trajectory or mirror the fit", {
 
 test_that("the resampled trajectory is drawn at each subject's own parameters", {
   skip_without_julia()
-  # intoverpop='none': each of these reads fit$sample$effects, which only exists
-  # under the joint target -- the marginal default has no random effect in
-  # the sampled vector to save.
+  # Each of these reads fit$sample$effects, which only the joint target has.
   fit <- .sample_joint_effects()
   raw <- fit$estimate$raw
   nrows <- length(fit$model_spec$times)
@@ -2361,7 +2265,7 @@ test_that("a sampled fit's Hessian is not reused as curvature at its mean", {
   fit <- .sample_fixture()
   sampled <- suppressWarnings(suppressMessages(
     ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(chains = 1, warmup = 40, draws = 40))))
+      control = list(chains = 1, draws = 40))))
 
   # The exact Hessian a sampled fit carries was taken at the point the sampler
   # was placed from, and `$estimate$raw` is the posterior mean -- a different
@@ -2430,13 +2334,13 @@ test_that("a mixed-curvature start is certified before the sampler's metric is b
   skip_if_not(any(ev_before > 1e-6) && any(ev_before < -1e-6),
     "this start is no longer a mixed-curvature point on this engine version; pick a new one")
 
-  # `placement = 'fit'`, the route this is about: under the default SAEM
-  # placement the placement fit stops after the prior warm-up and SAEM moves
-  # the start, so there is no certification to check.
+  # `placement = 'fit'`, the route this is about and NUTS's default: under
+  # SAEM's placement the placement fit stops after the prior warm-up and SAEM
+  # moves the start, so there is no certification to check.
   sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
-    backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
+    backend = "julia", cores = 1, priors = TRUE,
     optimize = FALSE, inits = saddle,
-    sampleControl = list(chains = 1, warmup = 20, draws = 20, placement = "fit"))))
+    sampleControl = list(chains = 1, draws = 20, placement = "fit"))))
 
   # Certified, not merely run: the placement's own verdict, which is what
   # `$optim$converged` reports on a sampled fit now (decision 5,

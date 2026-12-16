@@ -164,11 +164,11 @@ test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
     tipredDefault = TRUE, LAMBDA = diag(2)))
   prep <- function(...) suppressWarnings(suppressMessages(ctFit(ctsemtestdat,
     m, backend = "julia", fit = FALSE, ...)))
-  # Sampling integrates random intercepts with Gaussian indicators exactly and
-  # samples the exact marginal ('laplace'), and the missing value with it:
-  # integrated for the placement, a parameter of the sample.
+  # Sampling takes the joint posterior ('none'), with the random intercepts
+  # integrated exactly by the Kalman filter, and samples the missing value
+  # with it: integrated for the placement, a parameter of the sample.
   sampled <- prep(optimize = FALSE)
-  expect_identical(sampled$args$resolved$intoverpop, "laplace")
+  expect_identical(sampled$args$resolved$intoverpop, "none")
   expect_identical(sampled$ti_imputed$predictor, 1L)
   # The missing TD1 value is zero in the frame the specification keeps, which
   # a prediction over a time grid rebuilds from, as in the prepared data.

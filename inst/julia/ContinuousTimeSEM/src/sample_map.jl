@@ -3979,7 +3979,7 @@ function _jmap_draw_point(maps::Vector, segment::Vector{Int}, results::Vector{_C
 end
 
 """
-The map sampler after its first learning window (`ctsem_sample_map` with
+NUTS through the map after its first learning window (`ctsem_sample_map` with
 `first_only`): the window's chains, for the same call to go on from
 (`resume`), and where each chain's draws are centred. `distance` is a chain
 mean's squared distance from the estimate, in theta's latent coordinates under
@@ -4168,7 +4168,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
     keep_learning::Bool=true, cell_coupling::Bool=true)
-    _laplace_refuse_ti(laplace, "The map sampler")
+    _laplace_refuse_ti(laplace, "NUTS through the learnt map")
     t0 = time()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
     _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)
@@ -4429,7 +4429,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             target_accept=[r.target for r in results],
             warmup_divergent=[r.warmup_divergent for r in results], trace=final.trace,
             saved_effects=save_effects, effects=reported.effects),
-        (sampler="map", placement=_saem_placement_summary(nothing),
+        (sampler="nuts", placement=_saem_placement_summary(nothing),
          map=(gradients=counter[] + extra + (hybrid ? total : 0),
               learn_gradients=learn_gradients, learn_secs=learned,
               # Iterations a chain before its kept draws: the learning

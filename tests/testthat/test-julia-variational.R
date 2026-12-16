@@ -138,7 +138,7 @@ test_that("a variational fit's interval check and 'checked' run", {
   u <- suppressWarnings(suppressMessages(ctFitUncertainty(vf, "checked", cores = 2)))
   expect_true(all(is.finite(u$estimate$se)))
   # The joint sample's target is the Laplace objective of the same
-  # specification; the bound's marginal is no sampler's.
+  # specification; the bound is never sampled.
   lf <- vf
   lf$model_spec$laplace$variational <- NULL
   joint <- ctsem:::.ctBackendSampleObjective(vf, list(marginal = FALSE))
@@ -147,8 +147,8 @@ test_that("a variational fit's interval check and 'checked' run", {
   value <- function(o) as.numeric(ctsem:::.ctJuliaGet(module$ctsem_evaluate(o,
     ctsem:::.ctJuliaNumericVector(x), gradient = FALSE))$value)
   expect_equal(value(joint), value(ctsem:::.ctJuliaObjective(lf)))
-  expect_error(ctsem:::.ctBackendSampleObjective(vf, list(marginal = TRUE)),
-    "marginal cannot be sampled")
+  expect_identical(ctsem:::.ctBackendSampleRoute(
+    ctsem:::.ctBackendIntOverPop(vf$model_spec)), "none")
 })
 
 # The interval check on a variational fit solves its draws to a rough
@@ -247,8 +247,8 @@ test_that("leave-one-out and the score tests read a variational fit's bound", {
   expect_lt(max(abs(rowsum(R, ctsem:::.ctFitRowSubject(vf)) - S)), 1e-3)
   # A sample takes the joint; ctLaplaceCheck reads the integral against the
   # bound.
-  expect_identical(ctsem:::.ctBackendSampleRoute("laplace", requested = "variational"),
-    "none")
+  expect_identical(ctsem:::.ctBackendSampleRoute(
+    ctsem:::.ctBackendIntOverPop(vf$model_spec)), "none")
   chk <- suppressWarnings(suppressMessages(ctLaplaceCheck(vf, cores = 2)))
   expect_identical(chk$approximation, "variational")
   expect_equal(chk$laplace, vf$estimate$loglik_lowerbound, tolerance = 1e-6)

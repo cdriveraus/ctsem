@@ -3780,77 +3780,71 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
 #' defaults. The settings are entries of \code{control}, and
 #' \code{finishsamples} is not used. The main ones are \code{chains} (4),
-#' \code{warmup} (200, not used by the map sampler), \code{draws} (800, after
-#' warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
+#' \code{warmup} (200, used by SAEM's kernel only),
+#' \code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
 #' \code{processes} (\code{FALSE}). \code{saveEffects = TRUE} keeps every draw
 #' of every random effect in \code{fit$sample$effects}. Their means and sds
 #' are always kept, in \code{fit$sample$effect_mean} and
 #' \code{fit$sample$effect_sd}. Random effects are reported as each subject's
 #' or group's deviation from the population value, on the raw scale.
 #'
-#' \emph{What is sampled} follows the fit's \code{intoverpop}, as for
-#' \code{ctFit(optimize = FALSE)}. For \code{'augmented'} it is the marginal
-#' posterior of the population parameters with the random effects integrated
-#' by the Kalman filter, and for a fit that asked for \code{'laplace'} the
-#' marginal posterior with the random effects integrated by the Laplace
-#' approximation. For \code{'none'}, or where \code{intoverpop = 'auto'}
-#' chose the Laplace approximation, it is the joint posterior of the
-#' population parameters and every subject's random effects. The
-#' \code{intoverpop} argument changes this: \code{'none'} for the joint
-#' posterior, or \code{'laplace'} for the Laplace marginal of a Laplace fit.
-#' \code{'augmented'} needs a fit made that way, and an augmented fit can only
-#' be sampled that way. Missing values of time independent predictors are
+#' \emph{What is sampled} is the joint posterior of the population parameters
+#' and the random effects, as for \code{ctFit(optimize = FALSE)}, whichever
+#' approximation the fit was optimised with. Random effects that the Kalman
+#' filter integrates exactly (on intercepts, initial means, manifest means
+#' and time dependent predictor effects, in a linear Gaussian model) are
+#' integrated, and reported drawn from their exact conditional distribution.
+#' The others are sampled. A fit made with \code{intoverpop = 'augmented'}
+#' is sampled as the marginal posterior of the population parameters with the
+#' random effects integrated by the Kalman filter, and can only be sampled
+#' that way. The \code{intoverpop} argument takes \code{'none'} or
+#' \code{'augmented'}. Missing values of time independent predictors are
 #' sampled too, unless \code{tipredMissing} is \code{'impute'} in the fit's
 #' \code{optimcontrol} or in \code{control}.
 #'
-#' \emph{The sampler.} \code{control$sampler} chooses it. For the joint
-#' posterior the default is \code{'map'}, NUTS through a transport map learnt
-#' during warmup and refined while it samples, and \code{'nuts'} runs NUTS on
-#' the parameters and random effects together, which usually mixes poorly.
-#' Both integrate out exactly the random effects the Kalman filter can (on
-#' intercepts, initial means,
-#' manifest means and time dependent predictor effects, in a linear Gaussian
-#' model), and report them drawn from their exact conditional distribution.
-#' \code{'saem'} draws every random effect by Metropolis-within-Gibbs and the
-#' parameters given them by NUTS. All three sample the same posterior, and
-#' \code{'map'} is usually the fastest to reach the effective sample size
-#' target. With \code{placeUnits = TRUE} the map sampler finds each
-#' subject's most likely random effects at every step. A step then costs about
-#' 10 to 20 times as much, and this can help where the default map samples
-#' slowly. It applies to random effects at a single level.
-#'
-#' By default the map sampler also learns a common scale for the random
-#' effects (\code{unitScale}), learns how each subject's random effects
-#' depend on the population parameters (\code{unitFunctions}), and keeps
-#' refining the map while it samples (\code{keepLearning}). Each is
-#' \code{TRUE} by default and usually makes sampling faster and more accurate.
-#' \code{unitFunctions} learns from exact calculations made in batches, and
-#' makes no more once a batch is not expected to save as much sampling time
-#' as it took.
-#' Setting all three to \code{FALSE} gives the map without them.
-#' The map sampler also follows how the population parameters move each
-#' subject's random effects through the model's equations
-#' (\code{cellCoupling}, \code{TRUE} by default). Set it to \code{FALSE} to
-#' follow them by a linear approximation only.
-#'
-#' A marginal posterior is sampled by tempered sequential Monte Carlo
-#' (\code{'smc'}) where the interval check found that the posterior departs
-#' from the Hessian's normal approximation, and otherwise by NUTS
-#' (\code{'nuts'}), whose metric is set from the checked widths. If the fit
-#' has no interval check, one is made first. The other settings do not
-#' select the sampler. A setting that the sampler does not use, such as
-#' \code{chains} or \code{warmup} with SMC, gives a warning. Tempered SMC
+#' \emph{The sampler.} \code{control$sampler} chooses it. The default,
+#' \code{'nuts'}, is NUTS adapting through a transport map, which is learnt
+#' in windows before any draws are kept and refined while it samples. It
+#' takes its own warmup and does not use \code{warmup}. Without random
+#' effects, and for an augmented fit, the map starts from the interval
+#' check's estimate of the posterior, which is made first if the fit has
+#' none. \code{'saem'} draws every random effect by Metropolis-within-Gibbs
+#' and the parameters given them by NUTS. \code{'smc'}, where no random
+#' effect is sampled (a fit without random effects, an augmented fit, or one
+#' whose random effects the Kalman filter integrates), is tempered sequential
+#' Monte Carlo: it
 #' moves \code{particles} (200) draws from the normal approximation to the
 #' posterior in stages, then runs as many further chains as the effective
-#' sample size target needs. It is for posteriors that NUTS, started from the
-#' normal approximation, does not converge on, and costs about the same as
-#' NUTS. It reports no R-hat, and stops on the effective sample size alone.
-#' On a marginal posterior, both SMC and NUTS evaluate a weighted subset of
-#' the subjects for most steps and correct with the full density, so the
-#' draws are exact. \code{coreset = FALSE} evaluates every subject throughout.
+#' sample size target needs. It reports no R-hat, stops on the effective
+#' sample size alone, and does not use \code{chains}. Its particles evaluate
+#' a weighted subset of the subjects for most steps and correct with the full
+#' density, so the draws are exact. \code{coreset = FALSE} evaluates every
+#' subject throughout. A setting that the sampler does not use gives a
+#' warning.
 #'
-#' \code{adapt_metric}, \code{adapt_effects} and \code{settleTol} apply to
-#' NUTS's warmup, and the map sampler uses \code{adapt_metric} too.
+#' With \code{placeUnits = TRUE} the map finds each subject's most likely
+#' random effects at every step. A step then costs about 10 to 20 times as
+#' much, and this can help where the default samples slowly. It applies to
+#' random effects at a single level.
+#'
+#' By default the map also learns a common scale for the random effects
+#' (\code{unitScale}), learns how each subject's random effects depend on the
+#' population parameters (\code{unitFunctions}), and keeps refining the map
+#' while it samples (\code{keepLearning}). Each is \code{TRUE} by default and
+#' usually makes sampling faster and more accurate. \code{unitFunctions}
+#' learns from exact calculations made in batches, and makes no more once a
+#' batch is not expected to save as much sampling time as it took. Setting
+#' all three to \code{FALSE} gives the map without them. The map also follows
+#' how the population parameters move each subject's random effects through
+#' the model's equations (\code{cellCoupling}, \code{TRUE} by default). Set
+#' it to \code{FALSE} to follow them by a linear approximation only.
+#'
+#' With \code{intoverstates = FALSE} the map is not used: NUTS samples the
+#' parameters and the latent states with the fit's curvature as its metric,
+#' and \code{settleTol} ends its warmup early once the metric stops changing
+#' (off by default).
+#'
+#' \code{adapt_metric} re-estimates NUTS's metric during warmup.
 #' \code{control$placement} sets where
 #' the chains start. \code{'fit'} starts them around the fit's estimate, and
 #' is the default. If the random-effects check finds that the Laplace
@@ -3870,8 +3864,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{maxDraws} if given. \code{meanESS} adds a target for the average
 #' effective sample size, and \code{minESS = 0} takes exactly \code{draws}.
 #' A run that uses its budget without reaching the targets gives a warning.
-#' \code{settleTol} ends warmup early once the metric stops changing (off by
-#' default). Lower targets give a quicker, rougher posterior. As a guide, the
+#' Lower targets give a quicker, rougher posterior. As a guide, the
 #' Monte Carlo error of a reported quantile is about
 #' \code{1.96 * 2.1 / sqrt(ESS)} posterior sds at the 5\% and 95\% points and
 #' \code{1.96 * 1.25 / sqrt(ESS)} at the median, and chains whose means differ
@@ -3961,8 +3954,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{ctFit(intoverpop = 'quadrature')} does. It works with
 #' \code{'hessian'}, \code{'checked'} and \code{'is'}. With
 #' \code{method = 'sample'}, \code{'none'} samples the random effects
-#' together with the parameters, and \code{'laplace'} samples the Laplace
-#' marginal (see Sampling).
+#' together with the parameters (see Sampling).
 #' @param filter How the latent states are integrated: \code{'kalman'} (the
 #' default), the fit's Kalman filter, or \code{'particle'}, a particle filter
 #' (see \code{\link{ctParticleLik}}). \code{'particle'} works with
@@ -4033,8 +4025,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{coreset}, \code{placement},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
 #' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
-#' \code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The
-#' entries below do not apply to it.
+#' \code{target_accept} and \code{adapt_metric}. The entries below do not
+#' apply to it.
 #'
 #' For the other methods, with their defaults: \code{ridge} (1e-8),
 #' \code{hessianStep} (1e-3), \code{bootstrapFitCores} (1),
@@ -4088,9 +4080,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' split R-hat and effective sample size per parameter, divergences, tree
 #' depths, step sizes, E-BFMI (NUTS only), \code{sampler}, \code{converged},
 #' \code{diagnosis}, and \code{target}, which names the posterior sampled.
-#' A sample drawn by the map sampler also has \code{map}: the gradients each
-#' effective draw cost, as a number and as a multiple of the cost on a normal
-#' posterior of the same size, and how well the sampler's learnt map fits the
+#' A sample drawn by NUTS through the map also has \code{map}: the gradients
+#' each effective draw cost, as a number and as a multiple of the cost on a
+#' normal posterior of the same size, and how well the learnt map fits the
 #' posterior.
 #' This is what \code{ctFit(optimize = FALSE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
@@ -4179,6 +4171,8 @@ ctFitUncertainty <- function(fit,
         "by quadrature, for the methods that read a curvature or weigh draws. ",
         "For method = 'sample', intoverpop = 'none' samples the random ",
         "effects jointly, which takes no approximation of their integral.",
+        call.=FALSE)
+      if(identical(intoverpop, 'laplace')) stop(.ctSampleLaplaceRefusal(),
         call.=FALSE)
       control$intoverpop <- intoverpop
     } else if(identical(intoverpop, 'quadrature')) {

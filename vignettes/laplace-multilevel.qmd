@@ -136,12 +136,9 @@ corrects the shape of the intervals as well as their centre.
 The refined fit has its own estimate and curvature, but its intervals are
 still a normal approximation at a mode, which understates the skew of a
 population standard deviation estimated from few groups.
-`ctFitUncertainty(fit, 'sample', intoverpop = 'none')` samples the parameters
-and every unit's random effects jointly, which avoids the approximation. On a
-fit made with `intoverpop = 'laplace'`, as here, `ctFitUncertainty(fit,
-'sample')` without `intoverpop` samples the Laplace approximation of the
-marginal likelihood instead, and keeps its error. A short run is often enough
-to improve on the normal approximation (`vignette('uncertainty')`).
+`ctFitUncertainty(fit, 'sample')` samples the parameters and every unit's
+random effects jointly, which avoids both approximations. A short run is often
+enough to improve on the normal approximation (`vignette('uncertainty')`).
 
 ## Nesting
 
@@ -244,12 +241,10 @@ fit <- ctFit(dat, m, backend = 'julia', intoverpop = 'laplace', cores = 4)
 ```
 
 `cores` sets the number of threads used for the integration units, which are
-studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`. With
-`optimize = FALSE` and `intoverpop` left at its default, the same model is
-sampled instead, with the random effects drawn along with the parameters, and
-the Laplace approximation is not used. Sampling with `intoverpop = 'laplace'`,
-as written here, samples the Laplace approximation of the marginal
-likelihood.
+studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`, and is
+for optimizing only. With `optimize = FALSE` and `intoverpop` left at its
+default, the same model is sampled instead, with the random effects drawn
+along with the parameters.
 
 # Reading the output
 

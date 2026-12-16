@@ -13,7 +13,7 @@
 # What did show it was the joint sampler. Its chains start at the estimate and
 # go where the posterior's mass is, on a density whose gradient costs far less
 # than the fit's (no inner solve: 25 times less there). So the check reads the
-# sampler's first learning window, which every map-sampled fit runs anyway
+# sampler's first learning window, which every sample through the map runs anyway
 # (`ctsem_sample_map`'s `first_only`), in three steps:
 #
 #  1. Where each chain's draws are centred, as the squared distance of their
