@@ -170,11 +170,11 @@ end
     end
 end
 
-# Where a chain starts, and the metric it starts with, are read off the Laplace
-# object's retained per-unit modes -- which hold whatever its last call left
-# there. Nothing about a wrong one is visible: the metric factorizes, the
-# density is finite, the gradient is finite, and the chain sits still at a step
-# size of order 1e-9. Measured on a 100-subject fit whose joint density at the
+# Where a chain starts is read off the Laplace object's retained per-unit
+# modes -- which hold whatever its last call left there -- so a sampler solves
+# them at the sampled parameter vector first (`ctsem_sample_map`). Nothing
+# about a wrong one is visible: the density is finite, the gradient is finite,
+# and the chain sits still at a step size of order 1e-9. Measured on a 100-subject fit whose joint density at the
 # mode is -5297, a freshly built objective started a chain at -4.7e9 and one
 # last evaluated at the pre-optimisation start values at -4.0e14 -- the state
 # every process-parallel chain of `ctFit(optimize = FALSE)` is in, since the
@@ -184,7 +184,21 @@ end
 # reach it by ordinary use. The last assertion is what keeps it from passing
 # vacuously: modes that were never solved are zeros of the right length, so
 # every comparison here would agree at zero effects.
-@testset "the starting point and the metric do not depend on the objective's history" begin
+# The units' modes at `theta`, solved as `ctsem_sample_map` solves them before
+# it places a start.
+function _solve_modes_at!(laplace, theta)
+    P = ContinuousTimeSEM
+    th = P._laplace_extend(laplace, collect(Float64, theta))
+    Ls = P._laplace_popchols(th, laplace.spec)
+    P._laplace_ensure_pool!(laplace)
+    P._laplace_parallel(laplace, 1:length(laplace.units.members)) do U
+        P._laplace_solve_unit_mode!(laplace, U, th, Ls)
+        return true
+    end
+    return nothing
+end
+
+@testset "the starting point does not depend on the objective's history" begin
     for (name, fresh, theta, distant) in (
             ("nonlinear", _fresh_nonlinear, [0.25, -0.4, 0.1, 0.15, -0.3],
                 [1.5, -1.2, 0.9, -1.4, 1.1]),
@@ -194,7 +208,7 @@ end
         reference, _ = fresh()
         ContinuousTimeSEM.ctsem_evaluate(reference, theta; gradient=false)
         sampler = ContinuousTimeSEM.ctsem_sampler(reference, length(theta))
-        metric = ctsem_sample_metric(sampler, theta)
+        _solve_modes_at!(reference, theta)
         centre = ContinuousTimeSEM.ctsem_sample_start(sampler, theta)
         g = zeros(length(centre))
         logp = ContinuousTimeSEM.ctsem_sample_density!(g, sampler, centre)
@@ -207,13 +221,9 @@ end
             other, _ = fresh()
             prepare(other)
             s = ContinuousTimeSEM.ctsem_sampler(other, length(theta))
-            m = ctsem_sample_metric(s, theta)
+            _solve_modes_at!(other, theta)
             x = ContinuousTimeSEM.ctsem_sample_start(s, theta)
             @test x ≈ centre atol = 1e-7
-            @test length(m.factors) == length(metric.factors)
-            for b in eachindex(metric.factors)
-                @test m.factors[b] ≈ metric.factors[b] rtol = 1e-5
-            end
             @test ContinuousTimeSEM.ctsem_sample_density!(g, s, x) ≈ logp atol = 1e-7
         end
 
@@ -227,13 +237,12 @@ end
     laplace, values = _fresh_twolevel()
     sampler = ContinuousTimeSEM.ctsem_sampler(laplace, length(values))
     @test sampler.npar == length(values)
-    @test ContinuousTimeSEM.ctsem_sample_dimension(sampler) ==
-        length(values) + sum(laplace.units.dims)
+    @test sampler.ndim == length(values) + sum(laplace.units.dims)
     # This fixture's objective has not been evaluated, and an unevaluated one
     # holds zero modes -- so zero is what the start places, their prior mean.
     # After a fit the modes are elsewhere and the start follows them there:
-    # `ctsem_sample_metric` solves them at the sampled parameter vector, which
-    # is what the history test above pins.
+    # a sampler solves them at the sampled parameter vector first, which is
+    # what the history test above pins.
     x = ContinuousTimeSEM.ctsem_sample_start(sampler, values)
     @test x[1:sampler.npar] == collect(Float64, values)
     @test all(iszero, x[(sampler.npar + 1):end])
@@ -278,22 +287,6 @@ end
 # The metric
 ################################################################################
 
-@testset "the metric blocks follow the model's own sparsity" begin
-    laplace, values = _fresh_twolevel()
-    sampler = ContinuousTimeSEM.ctsem_sampler(laplace, length(values))
-    metric = ctsem_sample_metric(sampler, values)
-    # Every coordinate covered exactly once: a coordinate the metric omits gets
-    # zero momentum and never moves, which is a silent failure.
-    covered = zeros(Int, sampler.ndim)
-    for r in metric.ranges, i in r
-        covered[i] += 1
-    end
-    @test all(==(1), covered)
-    @test first(metric.ranges) == 1:sampler.npar
-    @test all(issuccess(cholesky(Symmetric(C * transpose(C)); check=false))
-              for C in metric.factors)
-end
-
 @testset "a metric block is never wider than the prior where the likelihood curves upward" begin
     # `_conditional_population_covariance` measures the joint curvature at the
     # modes, where a population scale direction can curve upward and cancel the
@@ -312,17 +305,6 @@ end
     # No prior: the plain bounded inverse.
     @test ContinuousTimeSEM._prior_bounded_covariance(P, zeros(2)) ≈
         ContinuousTimeSEM._bounded_inverse(P)
-    # The effect blocks' form of the bound, on the covariance: a variance of
-    # 1.6e7 along one direction (a near-singular unit curvature) comes back at
-    # the prior's 1, the other direction is kept, and a block already inside
-    # the prior is returned exactly as it was.
-    R = [cos(0.3) -sin(0.3); sin(0.3) cos(0.3)]
-    wide = R * Diagonal([1.6e7, 0.25]) * transpose(R)
-    capped = ContinuousTimeSEM._prior_capped_covariance(wide)
-    @test eigvals(Symmetric(capped)) ≈ [0.25, 1.0]
-    @test capped * R[:, 2] ≈ 0.25 .* R[:, 2]
-    inside = [0.5 0.1; 0.1 0.3]
-    @test ContinuousTimeSEM._prior_capped_covariance(inside) == inside
 end
 
 @testset "momentum drawn from the metric has the metric's inverse covariance" begin
@@ -851,8 +833,8 @@ end
 
 @testset "a model samples end to end and reports its diagnostics" begin
     laplace, values = _fresh_linear()
-    out = ctsem_sample(laplace, values; nchains=2, nwarmup=120, ndraws=120,
-        seed=5, maxdepth=7)
+    out = ContinuousTimeSEM.ctsem_sample_map(laplace, values; nchains=2,
+        nwarmup=120, ndraws=120, seed=5, maxdepth=7, fixed=true)
     @test size(out.draws) == (length(values), 2 * 120)
     @test out.npar == length(values)
     @test out.ndim > out.npar
@@ -869,8 +851,8 @@ end
     @test out.ndivergent >= 0
 
     # The effects are kept when asked for, and then the draws carry them.
-    with = ctsem_sample(laplace, values; nchains=1, nwarmup=60, ndraws=60,
-        seed=5, maxdepth=7, save_effects=true)
+    with = ContinuousTimeSEM.ctsem_sample_map(laplace, values; nchains=1,
+        nwarmup=60, ndraws=60, seed=5, maxdepth=7, save_effects=true, fixed=true)
     @test size(with.draws, 1) == with.npar + ndev
     @test with.saved_effects
 end

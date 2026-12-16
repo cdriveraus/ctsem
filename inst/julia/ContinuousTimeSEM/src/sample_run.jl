@@ -157,8 +157,6 @@ using LinearAlgebra
 using Random
 using Printf
 
-export ctsem_sample
-
 """
     _sample_initial_point(sampler, values, metric, rng, scale, logdensity!)
 
@@ -584,9 +582,8 @@ end
 The stopping rule of `_sample_to_target`, for any sampler whose chains can be
 continued: `pool()` returns the population draws so far (`npar x (nchains *
 total)`, chain-major) and `extend!(wanted, attempt)` continues every chain by
-`wanted` draws with its tuning held fixed. The NUTS chains and the SAEM
-sampler's (`ctsem_saem_sample`) both stop here, so a run means the same thing
-whichever drew it.
+`wanted` draws with its tuning held fixed. Every sampler's chains stop here,
+so a run means the same thing whichever drew it.
 
 Returns the draws per chain at the end and a trace of every check: draws per
 chain, seconds since `t0`, the worst effective size (bulk or tail) and the
@@ -691,8 +688,8 @@ end
         max_draws, rhat_target, was_met)
 
 `_sample_verdict` for a caller pooling chains that ran in separate processes,
-each continued by the `coordinate` keyword of `ctsem_sample`,
-`ctsem_sample_marginal` and `ctsem_saem_sample`. `lengths` are the chains'
+each continued by the `coordinate` keyword of `ctsem_sample_map` and
+`ctsem_sample_marginal`. `lengths` are the chains'
 draw counts, which may differ, and the draws per chain the budget counts are
 their mean. `ndraws` is the first batch per chain, which sizes the next one as
 it does in one session.
@@ -795,8 +792,8 @@ end
         warmup_divergent, trace, saved_effects, effects, ebfmi, diagnostics,
         target_accept)
 
-The record every sampler returns -- the joint and marginal NUTS samplers,
-tempered SMC and SAEM's kernel -- from its pooled draws and per-draw record
+The record every sampler returns -- NUTS through the map, NUTS with a fixed
+metric and tempered SMC -- from its pooled draws and per-draw record
 (`pooled`: `draws`, `accept`, `divergent`, `depth`, `energy`, as
 `_sample_pool` returns them). R reads it by name (`R/ctBackendSample.R`), so
 it is built once, here: a field added for one sampler is added for all, and
@@ -835,24 +832,6 @@ function _sample_result(pooled; nchains::Int, ndraws::Int, npar::Int, ndim::Int,
         min_ess=_finite_extremum(vcat(diagnostics.ess, diagnostics.ess_tail), minimum),
         target_trace=trace,
     )
-end
-
-"""
-    _with_sample_roots(f, laplace, values, kwargs, natural)
-
-`f()` with each full-rank level's effects standardised in a Cholesky ordered
-strongest-determined first for the run (`_with_root_orders`), the forward-mode
-gradients counted (`_with_forward_count`); a caller who passed any of the
-keywords named in `natural` (its own starts or state, in the natural order)
-keeps the natural order.
-"""
-function _with_sample_roots(f, laplace::CTSEMLaplaceObjective, values::AbstractVector,
-    kwargs, natural::Tuple)
-    npar = Int(get(kwargs, :npar, length(values)))
-    own = any(k -> get(kwargs, k, nothing) !== nothing, natural)
-    return _with_root_orders(laplace, collect(Float64, values)[1:npar], own) do
-        _with_forward_count(f)
-    end
 end
 
 """
@@ -921,8 +900,8 @@ function _run_chains_on(runner, nchains::Int, parallel::Bool)
         return nothing
     end
     # No objective here -- see the two-argument method. The store is sized by
-    # the callers that pass `parallel = true` (`ctsem_sample`,
-    # `ctsem_sample_map`), before any chain starts.
+    # the caller that passes `parallel = true` (`ctsem_sample_map`), before
+    # any chain starts.
     _laplace_parallel(1:nchains) do c
         runner(c)
         return true
@@ -1015,124 +994,6 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
         progress_callback=progress_callback, progress_sink=progress_sink,
         chain_callback=chain_callback)
 end
-
-"""
-    ctsem_sample(laplace, values; kwargs...)
-
-Sample the joint posterior over population parameters and random effects.
-
-`values` is where to start -- a Laplace estimate, normally, which is also what
-the initial metric is read from. Everything else has a Stan-compatible default:
-four chains, 500 warmup and 500 sampling iterations each, target acceptance 0.8,
-maximum tree depth 10.
-
-Returns population draws as `npar x (nchains * ndraws)`, chain-major, with the
-random effects summarised rather than returned unless `save_effects` is set.
-On the hybrid objective the effects its filter integrates are integrated in
-the density, as the map's are, and reported as the map reports them, in the
-layout of `report`, the same fit's layer (`_sample_report_effects`).
-Diagnostics come back alongside: split R-hat and effective sample size per
-parameter, divergences, tree depths, step sizes and E-BFMI.
-
-`adapt_metric=false` keeps the Laplace metric throughout, which is worth trying
-when warmup is short: it is already a good metric, and re-estimating it from a
-few hundred draws can be worse than leaving it alone.
-"""
-function _ctsem_sample(laplace::CTSEMLaplaceObjective, values::AbstractVector;
-    npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=500,
-    ndraws::Integer=500, maxdepth::Integer=10, target_accept::Real=0.8,
-    maxdelta::Real=1000.0, seed::Integer=20260828, init_scale::Real=1.0,
-    adapt_metric::Bool=true, adapt_effects::Bool=false, save_effects::Bool=false,
-    hessian::Union{Nothing,AbstractMatrix}=nothing, verbose::Bool=false,
-    min_ess::Real=0.0, mean_ess::Real=0.0, max_draws::Integer=0,
-    rhat_target::Real=1.01, settle_tol::Real=0.0, resume=nothing,
-    progress_overwrite::Bool=true, progress_callback=nothing,
-    progress_sink=nothing, stepsize::Real=0.0,
-    starts::Union{Nothing,AbstractMatrix}=nothing, report=nothing,
-    coordinate=nothing)
-
-    t0 = time()
-    nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
-    _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)
-    sampler = ctsem_sampler(laplace, npar)
-    start = collect(Float64, values)
-    # Builds the metric *and* solves each unit's conditional mode at `start`,
-    # leaving it on the Laplace object, which `ctsem_sample_start` then uses to
-    # place the effects. So the order of these two lines matters: reversed, the
-    # effects are placed at whatever the objective's last call left behind --
-    # zero on a fresh one -- and `ctsem_sample_metric` records what that was
-    # measured to do to a chain.
-    metric = ctsem_sample_metric(sampler, start; hessian=hessian)
-
-    # Grown before anything is spawned: a concurrent push! onto the shared
-    # workspace vector is a race, and one chain per slot is the whole reason
-    # chains can run at all.
-    # Chains and the loops inside them draw from one pool. There is no split to
-    # report because there is no longer a split: a chain takes a worker, and
-    # whatever workers are idle at any moment go to whichever chain's subject
-    # loop asks next. Saying "N threads each" would be a promise nothing makes.
-    width = _laplace_ensure_pool!(laplace)
-    parallel = nchains > 1 && Threads.nthreads() > 1
-    verbose && println(_console(), "Sampling: ", nchains, " chain(s), ", ctsem_sample_dimension(sampler),
-        " dimensions (", sampler.npar, " population + ",
-        ctsem_sample_dimension(sampler) - sampler.npar, " effects), ",
-        width, " worker(s) shared, metric in ",
-        length(metric.ranges), " block(s)")
-
-    # Which metric blocks warmup may re-estimate. The population block always
-    # benefits: its Laplace value is a local quadratic fit and the posterior is
-    # not quadratic. The effect blocks come from a conditional covariance that
-    # is *exact* for a linear model, and replacing one with a k x k estimate
-    # from a few hundred draws is as likely to add noise as to remove bias --
-    # measured at 356 effective draws keeping them against 261 re-estimating.
-    adapt = adapt_effects ? nothing : [b == 1 for b in eachindex(metric.ranges)]
-    centre = ctsem_sample_start(sampler, start)
-    chainstarts = _sample_joint_starts(starts, centre, sampler.npar)
-    run = _sample_to_target(
-        c -> ((g, x) -> ctsem_sample_density!(g, sampler, x;
-            )),
-        centre, metric, nchains, parallel, seed, nwarmup, ndraws, Int(maxdepth),
-        Float64(target_accept), Float64(maxdelta), Float64(init_scale),
-        adapt_metric, adapt, Float64(settle_tol), Float64(min_ess),
-        Float64(mean_ess), max(Int(max_draws), ndraws), Float64(rhat_target),
-        sampler.npar, resume, verbose, progress_overwrite;
-        progress_callback=progress_callback, progress_sink=progress_sink,
-        init_eps=Float64(stepsize), starts=chainstarts, t0=t0,
-        coordinate=coordinate)
-    results = run.results
-    ndraws = run.ndraws
-
-    npar = sampler.npar
-    # The effects are reported, summarised and kept as natural deviations, not
-    # as the coordinates the sampler moves, as the map reports them.
-    reported = _sample_report_effects(laplace, report, sampler, results, nchains,
-        ndraws, npar, save_effects, seed, verbose,
-        (c, t) -> (results[c].draws[1:npar, t], view(results[c].draws, :, t));
-        overwrite=progress_overwrite, sink=progress_sink)
-    pooled = reported.pooled
-    ndev = length(reported.effects.mean)
-    # The reported joint dimension is the parameters and the natural
-    # deviations, which is what `draws` holds when the effects are kept.
-    return merge(_sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
-            ndim=npar + ndev, maxdepth=Int(maxdepth),
-            stepsize=[r.stepsize for r in results],
-            target_accept=[r.target for r in results],
-            warmup_divergent=[r.warmup_divergent for r in results], trace=run.trace,
-            saved_effects=save_effects, effects=reported.effects),
-        (placement=nothing,))
-end
-
-"""
-    ctsem_sample(laplace, values; kwargs...)
-
-`_ctsem_sample` (documented there) with each full-rank level's effects
-standardised in a Cholesky ordered strongest-determined first for the run
-(`_with_root_orders`). A caller's own `starts` are in the natural order and keep
-it.
-"""
-ctsem_sample(laplace::CTSEMLaplaceObjective, values::AbstractVector; kwargs...) =
-    _with_sample_roots(() -> _ctsem_sample(laplace, values; kwargs...), laplace, values,
-        kwargs, (:starts,))
 
 """
     _marginal_chains_points(objective, densities, gradient_method, mode, ...)
@@ -1244,8 +1105,8 @@ export ctsem_sample_marginal
 
 Sample the population parameters with the random effects already integrated out.
 
-The counterpart to `ctsem_sample`, and usually the faster one. Where that
-samples `theta` and every subject's effects jointly -- `npar + sum_U dim(u_U)`
+Where the joint target (`ctsem_sample_map`) has `theta` and every subject's
+effects as coordinates -- `npar + sum_U dim(u_U)`
 coordinates, so 207 for two hundred subjects with one effect each -- this
 samples `theta` alone, because the objective it is given has already done the
 integral. The dimension therefore does not grow with the subject count at all.
@@ -1369,7 +1230,8 @@ function ctsem_sample_marginal(objective, values::AbstractVector;
     # neither. The parameters keep a dense block, from the `(1:nparameters)`
     # sub-block of the information, which is their curvature conditional on
     # the states: the same choice, and for the same reason, as
-    # `ctsem_sample_metric` makes for the joint route's population block.
+    # the joint target's population block takes
+    # (`_conditional_population_covariance`).
     #
     # It is also the difference between an O(ndim^3) eigendecomposition of
     # everything and an O(nparameters^3) one: `nstate` grows with rows times
