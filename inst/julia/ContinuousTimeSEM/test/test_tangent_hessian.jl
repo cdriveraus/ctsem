@@ -391,6 +391,25 @@ function _tangent_aug_model(; continuous=true, max_timestep=Inf, driftscale=1.0,
     return objective, values
 end
 
+# An observation whose moments the rule cannot take -- its mode search used its
+# budget, at a prediction 1e12 units wide -- makes the point invalid, as a
+# covariance that does not factor does. Refused, it stopped the fit.
+@testset "a categorical observation the rule cannot take is an invalid point" begin
+    CT = ContinuousTimeSEM
+    for W in (2, 6), y in (3.0, 5.0)
+        o = CT.TanCatObs(1, Val(W))
+        cs = CT.TanCatScratch(1, Val(W))
+        o.kind, o.y, o.lo, o.nr = CT.CTSEM_OBS_COUNT, y, 1, 0
+        ones_ = ntuple(_ -> 1.0, Val(W))
+        o.a = CT.TanS{W}(1e12, ones_, 0.0)
+        o.b = CT.TanS{W}(1e24, ones_, 0.0)
+        @test CT._tan_cat_moments!(o, cs, cs.tau, 0, W) == CT._TAN_INVALID
+        o.a = CT.TanS{W}(1.0, ones_, 0.0)
+        o.b = CT.TanS{W}(0.5, ones_, 0.0)
+        @test CT._tan_cat_moments!(o, cs, cs.tau, 0, W) == CT._TAN_OK
+    end
+end
+
 @testset "the augmented route's static carriers and population block" begin
     # A stationary start beside the static carrier, on substeps short enough
     # that the intervals are taken as series, from their tables where the drift

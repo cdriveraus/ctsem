@@ -390,6 +390,16 @@ end
         @test (etabar + offset - dense.mean) / psd ≈ 0 atol = 1e-4
         @test variance / dense.variance ≈ 1 atol = 3e-4
     end
+    # As wide a prediction as a trial point with explosive dynamics makes: the
+    # window's probability is its width times the density there. The rule in
+    # eta's mode search used its budget here, which stopped the fit.
+    for (s, z) in ((1e8, 0.0), (1e12, 1.0)), k in 2:9
+        J = zeros(3, 2 + length(wide))
+        logZ, _, variance, handled = CT._binary_moment_partials!(J, z * s, s^2, k, nodes,
+            weights, wide, _ORDINAL)
+        @test handled && all(isfinite, J)
+        @test logZ ≈ log(wide[k] - wide[k-1]) - log(s) - z^2 / 2 - log(2 * pi) / 2 rtol = 1e-6
+    end
     # The partials by hand against forward mode through the same function, in
     # the band and above it, with both thresholds read.
     for b in (3.0^2, 14.0^2, 300.0^2), (k, z) in ((2, 0.3), (6, -1.5), (9, 2.0))
