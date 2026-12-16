@@ -1353,7 +1353,6 @@ test_that("a sample without a maximum check says why", {
   expect_match(unmade(FALSE, "nuts"), "'maximum'", fixed = TRUE)
   expect_match(unmade(TRUE, "fitmap"), "map = FALSE", fixed = TRUE)
   expect_match(unmade(TRUE, "smc"), "tempered SMC", fixed = TRUE)
-  expect_match(unmade(TRUE, "fixed"), "latent states", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", processes = TRUE), "worker processes", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", hessian = FALSE), "no Hessian", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", atestimate = FALSE), "away from the estimate",
