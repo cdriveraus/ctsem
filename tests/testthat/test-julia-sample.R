@@ -1052,6 +1052,9 @@ test_that("the maximum check reads the map's first window, climbs only past its 
   expect_identical(mc$climbed, any(mc$flagged))
   expect_false(mc$higher)
   expect_null(off$sample$maximumcheck)
+  expect_output(print(on$sample), "higher maximum than the estimate: none found", fixed = TRUE)
+  expect_output(print(off$sample), "higher maximum than the estimate: not made: checks",
+    fixed = TRUE)
   # Climbed or not, the run went on from the window it was read at, to the
   # draws of a run that was not read.
   expect_equal(on$estimate$rawposterior, off$estimate$rawposterior)
@@ -1221,6 +1224,113 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   # the Hessian's normal, most along the ridge between the initial and
   # manifest means.
   expect_lt(max(abs(apply(ended$ends, 2, along))), 0.5)
+})
+
+test_that("the maximum check is of the parameters where missing TI predictor values are sampled", {
+  skip_without_julia()
+  # A predictor of a random drift and of the manifest mean, missing for two
+  # subjects: the fit integrates their values with the units, and the sample
+  # draws them beside the parameters.
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+    n.TIpred = 1, TIpredNames = "x", tipredDefault = FALSE)))
+  on <- model$pars$matrix %in% c("DRIFT", "MANIFESTMEANS")
+  model$pars$indvarying <- on
+  model$pars$x_effect <- on
+  data <- laplace_fixture_data()
+  set.seed(8)
+  data$x <- stats::rnorm(12)[data$id]
+  data$x[data$id %in% c(3, 8)] <- NA
+  fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    cores = 1, priors = TRUE, optimcontrol = list(finishsamples = 20))))
+  npar <- length(fit$estimate$raw)
+  bar <- stats::qchisq(0.999, npar)
+
+  # The default sampler makes the check, read here for its rule, as the fit
+  # without missing values is above.
+  seen <- NULL
+  real <- ctsem:::.ctBackendMaximumCheck
+  testthat::local_mocked_bindings(.package = "ctsem",
+    .ctBackendMaximumCheck = function(fit, centre, ...) {
+      seen <<- centre
+      real(fit, centre, ...)
+    })
+  s <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = list(chains = 2, draws = 40L, minESS = 0))))
+  expect_equal(ncol(s$estimate$rawposterior), npar + 2L)
+  mc <- s$sample$maximumcheck
+  expect_null(s$sample$nomaximumcheck)
+  expect_length(mc$distance, 2L)
+  expect_true(all(is.finite(mc$distance)))
+  expect_equal(mc$bar, bar)
+  expect_identical(mc$flagged, mc$distance > mc$bar)
+  expect_identical(mc$climbed, any(mc$flagged))
+
+  # The distance is the parameters', in their covariance with the values
+  # integrated out: never past what the Hessian alone gives them, since the
+  # window's own spread only widens it.
+  placed <- ctsem:::.ctJuliaTIMissingSampleFit(fit)
+  cov <- solve(-placed$uncertainty$hessian)
+  own <- seq_len(npar)
+  apart <- function(point) {
+    d <- point[own] - placed$estimate$raw[own]
+    sum(d * solve(cov[own, own], d))
+  }
+  expect_equal(dim(seen$means), c(npar + 2L, 2L))
+  expect_true(all(mc$distance <= apply(seen$means, 2, apart) * (1 + 1e-6)))
+  at <- placed$estimate$raw + sqrt(diag(cov)) * rep_len(c(1, -2, 0.5), npar + 2L)
+  read <- ctsem:::.ctJuliaEval(paste("(o, centre, cov, theta) -> begin",
+    "C = ContinuousTimeSEM",
+    "m = C._jmap_build(C.ctsem_sampler(o, length(centre)),",
+    "  collect(Float64, centre), collect(Float64, cov); cross = true, cells = true)[1]",
+    "p = C._jmap_parameters(m)",
+    "[p, sum(abs2, C._jmap_theta_inverse(m, collect(Float64, theta))[1:p])]",
+    "end", sep = "\n"))
+  whitened <- as.numeric(ctsem:::.ctBackendJuliaValue(read(
+    ctsem:::.ctJuliaObjective(placed), ctsem:::.ctJuliaNumericVector(placed$estimate$raw),
+    ctsem:::.ctJuliaPut(cov), ctsem:::.ctJuliaNumericVector(at))))
+  expect_equal(whitened, c(npar, apart(at)), tolerance = 1e-6)
+
+  # The climb is of the fit's own objective, which integrates the values. An
+  # estimate moved from the maximum, and one centre given to the check, at
+  # the maximum, with values no objective would take: the point comes back
+  # without them, worth the fit's own log posterior.
+  e <- eigen(cov[own, own], symmetric = TRUE)
+  moved <- placed
+  moved$estimate$raw[own] <- moved$estimate$raw[own] +
+    sqrt(4 * bar * e$values[1]) * e$vectors[, 1]
+  climb <- suppressWarnings(suppressMessages(real(moved, list(bar = bar,
+    distance = 4 * bar, flagged = TRUE, draws = 40L, secs = 0, gradients = 0,
+    means = matrix(c(fit$estimate$raw, 50, -50))), cores = 1, progress = FALSE)))
+  expect_true(climb$higher)
+  expect_equal(climb$raw, as.numeric(fit$estimate$raw))
+  expect_equal(climb$start_values, fit$estimate$logposterior, tolerance = 1e-4)
+  # Its first metric is the parameters' curvature with the values integrated.
+  held <- ctsem:::.ctJuliaTIMissingHeld(placed)
+  expect_equal(held$estimate$raw, as.numeric(fit$estimate$raw))
+  expect_equal(solve(-held$uncertainty$hessian), cov[own, own], tolerance = 1e-6,
+    ignore_attr = TRUE)
+})
+
+test_that("a sample without a maximum check says why", {
+  unmade <- ctsem:::.ctMaximumCheckUnmade
+  expect_null(unmade(TRUE, "nuts"))
+  expect_match(unmade(FALSE, "nuts"), "'maximum'", fixed = TRUE)
+  expect_match(unmade(TRUE, "fitmap"), "map = FALSE", fixed = TRUE)
+  expect_match(unmade(TRUE, "smc_joint"), "tempered SMC", fixed = TRUE)
+  expect_match(unmade(TRUE, "fixed"), "latent states", fixed = TRUE)
+  expect_match(unmade(TRUE, "nuts", processes = TRUE), "worker processes", fixed = TRUE)
+  expect_match(unmade(TRUE, "nuts", hessian = FALSE), "no Hessian", fixed = TRUE)
+  expect_match(unmade(TRUE, "nuts", atestimate = FALSE), "away from the estimate",
+    fixed = TRUE)
+  # The line print() gives it, beside what a check that was made found.
+  said <- ctsem:::.ctMaximumCheckText
+  expect_identical(said(list(nomaximumcheck = "a reason")), "not made: a reason")
+  expect_identical(said(list(maximumcheck = list(higher = FALSE))), "none found")
+  expect_match(said(list(maximumcheck = list(higher = TRUE, gain = 3.25))), "3.25",
+    fixed = TRUE)
+  # A sample made before the reason was kept.
+  expect_null(said(list()))
 })
 
 test_that("ctFit(optimize = FALSE) fits again from a higher point before it samples", {
@@ -1431,6 +1541,7 @@ test_that("tempered SMC samples the marginal posterior through the same assembly
   expect_true(all(is.na(d$rhat)))
   expect_true(all(is.na(summary(smc)$popmeans$Rhat)))
   expect_output(print(d), "tempered SMC")
+  expect_output(print(d), "not made: tempered SMC does not make it", fixed = TRUE)
   # NUTS with a fixed metric on the same target, for the means.
   nuts <- .fixed_nuts_reference(fit, chains = 2L, draws = 400L)$estimate$rawposterior
   expect_lt(max(abs(colMeans(smc$estimate$rawposterior) - colMeans(nuts)) /
