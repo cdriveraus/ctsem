@@ -8016,20 +8016,33 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `optimize=FALSE` fits by sampling. Which sampler is decided by
   # `intoverpop`, which says what has already been integrated out; see
   # `.ctJuliaSampleFit`.
-  if (!isTRUE(optimize)) {
-    return(.ctJuliaSampleFit(model_spec, datalong = datalong, model = model,
+  out <- if (!isTRUE(optimize)) {
+    .ctJuliaSampleFit(model_spec, datalong = datalong, model = model,
       prepared_data = prepared_data, inits = inits, cores = cores,
       optimcontrol = optimcontrol, chains = chains, iter = iter,
       control = control, priors = priors, priorscope = priorscope,
       intoverpop = intoverpop,
       gradient = gradient, verbose = verbose,
-      intoverstates = intoverstates))
+      intoverstates = intoverstates)
+  } else {
+    .ctJuliaOptimiseFit(model_spec = model_spec, datalong = datalong,
+      model = model, prepared_data = prepared_data, inits = inits, cores = cores,
+      optimcontrol = optimcontrol, verbose = verbose, priors = priors,
+      priorscope = priorscope, intoverpop = intoverpop, intoverstates = intoverstates,
+      gradient = gradient, correctlaplace = correctlaplace)
   }
-  return(.ctJuliaOptimiseFit(model_spec = model_spec, datalong = datalong,
-    model = model, prepared_data = prepared_data, inits = inits, cores = cores,
-    optimcontrol = optimcontrol, verbose = verbose, priors = priors,
-    priorscope = priorscope, intoverpop = intoverpop, intoverstates = intoverstates,
-    gradient = gradient, correctlaplace = correctlaplace))
+  # Where the processes at the estimate are too slow for a stationary start,
+  # said once, after either path.
+  if (inherits(out, "ctJuliaFit")) {
+    note <- tryCatch(.ctStationaryHorizonNote(out, out$estimate$raw),
+      error = function(e) {
+        warning("Checking the stationary start at the estimate failed (",
+          conditionMessage(e), ").", call. = FALSE)
+        NULL
+      })
+    if (!is.null(note)) message(note)
+  }
+  out
 }
 
 # The matrix a `walked` stage's finish last stepped on (the engine's

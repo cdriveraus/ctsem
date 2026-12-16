@@ -14523,6 +14523,11 @@ end
 ctsem_parameter_matrices(laplace::CTSEMLaplaceObjective, values::AbstractVector; kwargs...) =
     ctsem_parameter_matrices(laplace, reshape(collect(Float64, values), :, 1); kwargs...)
 
+"""The wrapped objective's stationary start at `values`
+(`ctsem_stationary_horizon`)."""
+ctsem_stationary_horizon(laplace::CTSEMLaplaceObjective, values::AbstractVector) =
+    ctsem_stationary_horizon(laplace.objective, values)
+
 """
 Evaluate a Laplace objective through the generic entry point.
 

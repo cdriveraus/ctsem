@@ -173,6 +173,11 @@ test_that("past the edge the start is integrated over ten times the longest span
     expect_equal(as.numeric(get("T0MEANS")), expected$mean, tolerance = 1e-8)
     expect_equal(get("T0cov"), expected$cov, tolerance = 1e-8)
   }
+  at <- as.numeric(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_stationary_horizon",
+    ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw)))
+  expect_equal(at, c(Inf, H))
+  expect_match(ctsem:::.ctStationaryHorizonNote(spec, raw),
+    "no stationary distribution")
   out <- ctFitObjective(spec, raw, gradient = TRUE, gradient_method = "adjoint")
   expect_true(is.finite(out$value))
   forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
@@ -198,6 +203,7 @@ test_that("the start is the stationary one while the drift settles within the sp
   none$t0horizon <- NULL
   expect_identical(ctFitObjective(spec, raw, gradient = FALSE)$value,
     ctFitObjective(none, raw, gradient = FALSE)$value)
+  expect_null(ctsem:::.ctStationaryHorizonNote(spec, raw))
 
   # Slower auto effects, until the time scale is half way between one span
   # and ten, where the horizon is H (1 + e^q), q = 1/u - 1/(1 - u).
@@ -222,6 +228,14 @@ test_that("the start is the stationary one while the drift settles within the sp
   expect_gt(u, 0.45)
   expect_lt(u, 0.55)
   h <- H * (1 + exp(1 / u - 1 / (1 - u)))
+  # What a fit reports at such an estimate: the time scale and horizon the
+  # filter takes, and the line that says so.
+  at <- as.numeric(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_stationary_horizon",
+    ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw)))
+  expect_equal(at, c(timescale(.stat_matrices(spec, raw)("DRIFT")), h),
+    tolerance = 1e-8)
+  expect_match(ctsem:::.ctStationaryHorizonNote(spec, raw),
+    "take [0-9.]+ time units to settle, longer than the longest subject span")
   k <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_kalman",
     ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw))
   first <- match(unique(k$subject), k$subject)
@@ -234,6 +248,18 @@ test_that("the start is the stationary one while the drift settles within the sp
   adjoint <- as.numeric(ctFitObjective(spec, raw, gradient_method = "adjoint")$gradient)
   forward <- as.numeric(ctFitObjective(spec, raw, gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
+})
+
+test_that("a fit says when the processes at its estimate are too slow for a stationary start", {
+  dat <- .stat_data()
+  span <- max(tapply(dat$time, dat$id, function(t) diff(range(t))))
+  # A drift fixed at five spans a process: slower than the span, so the start
+  # is the horizon's at any estimate.
+  slow <- .stat_model(DRIFT = diag(-1 / (5 * span), 2), PARS = NULL)
+  said <- testthat::capture_messages(ctFit(dat, slow, backend = "julia",
+    stationary = TRUE, cores = 1, optimcontrol = list(estonly = TRUE)))
+  expect_length(grep("^Stationary start: the processes at the estimate take",
+    said), 1L)
 })
 
 test_that("stationary = TRUE is refused where there is no one distribution to start from", {

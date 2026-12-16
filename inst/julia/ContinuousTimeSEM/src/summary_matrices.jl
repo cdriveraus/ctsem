@@ -535,3 +535,50 @@ end
 
 ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractVector; kwargs...) =
     ctsem_parameter_matrices(objective, reshape(collect(Float64, values), :, 1); kwargs...)
+
+"""
+    ctsem_stationary_horizon(objective, values)
+
+Where a stationary start stands at the raw parameters `values`, for a subject
+at the population values (predictors zero): `[timescale, horizon]`, the
+drift's time scale (`_ctsem_stationary_timescale!`) and the horizon the
+start's moments are integrated to, `Inf` where they are the stationary
+moments. Both come from `_ctsem_stationary_horizon!` on the drift the filter
+takes, over the states the filter's start solves (`_ctsem_stationary!` or the
+'stationary' cells' closure, `_ctsem_closure_horizon!`). Empty for a model
+without a stationary start, and `[0, Inf]` for one without a horizon.
+"""
+function ctsem_stationary_horizon(objective::CTSEMObjective, values::AbstractVector)
+    sp = objective.params
+    se = sp.stationary_elements
+    (sp.stationary || _stationary_elements_on(se)) || return Float64[]
+    ws = _init_continuous_ekf_workspace(Float64, sp)
+    nsubjectti = isempty(objective.subject_objectives) ? 0 :
+        _ctsem_tipred_length(first(objective.subject_objectives).tipreds)
+    ti = zeros(Float64, max(nsubjectti, maximum(sp.ti_predictor_indices; init=0)))
+    ntdpred = isempty(objective.subject_objectives) ? 0 :
+        size(first(objective.subject_objectives).tdpreds, 1)
+    nall = last(_ctsem_base_layout(sp))
+    subject_values = Float64[]
+    _materialize_subject_values!(subject_values, Vector{Float64}(values), sp, ti)
+    all_params = fill(Float64(UNSET_PARAMETER), nall)
+    _materialize_all_params!(all_params, subject_values, sp)
+    pars = CTSEMPars(all_params, sp.parameter_axis)
+    # A DRIFT cell written by a transform has its value once the predict group
+    # has run, as in `ctsem_parameter_matrices`. Those cells read no state
+    # under a stationary start, so the start mean as written serves.
+    context = CTSEMRowContext(Vector{Float64}(vec(pars.T0MEANS)), pars,
+        zeros(Float64, ntdpred), ti, 0.0, 0.0, 1, 1)
+    apply_complex_transforms_at_indices!(getdata(pars),
+        findall(sp.predict_transforms_indices), sp.predict_transforms, context)
+    dyn = ws.diffusion_state_indices
+    k = length(dyn)
+    db = ws.diffusion_buffer
+    A = view(ws.discretization_buffer.input, 1:k, 1:k)
+    h, _, tc = sp.stationary ?
+        _ctsem_stationary_horizon!(A, db.intermediate, db.out, pars.DRIFT, dyn,
+            nothing, ws.lyap_buffer, se.horizon) :
+        _ctsem_stationary_horizon!(A, db.intermediate, db.out, pars.DRIFT, dyn,
+            se.inclosure, ws.lyap_buffer, se.horizon)
+    return [Float64(tc), Float64(h)]
+end

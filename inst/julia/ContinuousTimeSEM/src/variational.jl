@@ -2217,6 +2217,11 @@ function _vf_hessian_differenced(V::CTSEMVariational, values::AbstractVector;
     return (H .+ transpose(H)) ./ 2
 end
 
+"""The Laplace objective's stationary start at `values`
+(`ctsem_stationary_horizon`)."""
+ctsem_stationary_horizon(V::CTSEMVariational, values::AbstractVector) =
+    ctsem_stationary_horizon(V.laplace, values)
+
 """Each unit's gradient (its weight applied) with its share of the prior, as
 the Laplace route's rows carry theirs."""
 function ctsem_subject_gradients(V::CTSEMVariational, values::AbstractVector;

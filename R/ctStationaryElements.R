@@ -325,3 +325,29 @@
   span <- max(c(0, span))
   if (span > 0) 10 * span else Inf
 }
+
+# The line a fit prints where the processes at its estimate are too slow for
+# a stationary start, so each subject starts from the processes started at
+# zero a horizon before its first observation: the engine's rule at the population
+# values (`ctsem_stationary_horizon`), at `raw`. `object` is a fit or a
+# specification. NULL where the start there is the stationary one, or the
+# model has none.
+.ctStationaryHorizonNote <- function(object, raw) {
+  spec <- .ctBackendSpec(object)
+  horizon <- spec$t0horizon
+  if (!length(horizon) || !is.finite(horizon)) return(NULL)
+  raw <- as.numeric(raw)
+  if (!length(raw) || !all(is.finite(raw))) return(NULL)
+  at <- as.numeric(.ctJuliaCall("ContinuousTimeSEM.ctsem_stationary_horizon",
+    .ctJuliaObjective(object), .ctJuliaNumericVector(raw)))
+  if (length(at) != 2L || !is.finite(at[2L])) return(NULL)
+  number <- function(x) format(signif(x, 3), scientific = FALSE, trim = TRUE)
+  begun <- paste0("so each subject starts as if its processes had started at ",
+    "zero ", number(at[2L]), " time units before its first observation ",
+    "(see ?ctFit, stationary).")
+  if (!is.finite(at[1L])) return(paste0("Stationary start: DRIFT at the ",
+    "estimate has no stationary distribution, ", begun))
+  paste0("Stationary start: the processes at the estimate take ",
+    number(at[1L]), " time units to settle, longer than the longest ",
+    "subject span (", number(horizon / 10), "), ", begun)
+}
