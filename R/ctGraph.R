@@ -580,7 +580,8 @@
 #'     \code{to}, \code{weight}, \code{lower}, \code{upper}, \code{directed}
 #'     and \code{self}, thresholded and restricted to \code{networks}.
 #'     \code{lower} and \code{upper} are the 2.5\% and 97.5\% quantiles over
-#'     a fit's draws, and \code{NA} for a specification.}
+#'     a fit's draws. They are \code{NA} for a specification, and for an edge
+#'     that depends on parameters the data do not identify.}
 #'   \item{\code{nodes}}{Data frame of \code{name} and \code{type}
 #'     (\code{'latent'} or \code{'manifest'}).}
 #'   \item{\code{DRIFT}, \code{DIFFUSIONcov}, \code{asymDIFFUSIONcov},

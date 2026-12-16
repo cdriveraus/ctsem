@@ -88,7 +88,7 @@ follows the same principle:
 | shared by | mechanism |
 | --- | --- |
 | model preparation | `.ctJuliaPrepare()` — one parameter table |
-| system-matrix summaries | `.ctSummaryMatricesFromArrays()`, factored out of `ctSummaryMatrices.ctStanFit()` |
+| medians and intervals of reported quantities | `.ctReportPoints()` and `.ctReportSummary()` (`R/ctReportedIntervals.R`), for every report of either backend |
 | prediction output | `.ctKalmanArrayAssemble()`, factored out of `ctKalmanArray()` |
 | uncertainty | `ctOptimComputeUncertainty()` — the Stan path's own, run at the end of `ctFit()` as `stanoptimis()` runs it |
 | posterior predictive | `ctPostPredData()` / `ctFitCovCheck()` via `.ctFit*()` accessors |
@@ -174,7 +174,7 @@ array. So the architecture is one engine primitive and a thin stack on it:
 | `ctsem_parameter_matrices` | materialize every model matrix for an `npar x nsamples` block of raw vectors |
 | `ctBackendParMatrices()` | the same, named and reshaped, for one vector |
 | `ctExtract()` | the same over the posterior, as `pop_*` arrays |
-| `ctSummaryMatrices()` | collapse those arrays — `.ctSummaryMatricesFromArrays()`, shared with Stan |
+| `ctSummaryMatrices()` | collapse those arrays — `.ctSummaryMatricesReport()`, shared with Stan |
 | `summary()` | fixed effects plus the system matrices |
 
 The primitive runs **inside the engine**. The engine already materializes every

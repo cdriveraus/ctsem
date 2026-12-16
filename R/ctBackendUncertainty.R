@@ -1279,10 +1279,9 @@
 
 # The directions an uncertainty pass's intervals have no width along, a column
 # each. `ctOptimCovFromHessian()` drops the directions without curvature and
-# keeps them in `nullVectors`; the summary reports a coordinate with a share of
-# them as having no width (`.ctBackendNoWidthCoordinates()`), and a quantity
-# computed from such coordinates likewise (`.ctBackendNoWidthValues()`), since
-# its sd is the projection's artefact. The routes that draw (`'checked'`,
+# keeps them in `nullVectors`; every report gives a coordinate with a share of
+# them no interval, and a quantity computed from such coordinates likewise
+# (R/ctReportedIntervals.R), since its sd is the projection's artefact. The routes that draw (`'checked'`,
 # `'is'`) give the dropped directions a width measured along the likelihood
 # (`.ctOptimZeroWidth()`), and their draws then spread along them, so for them
 # only what is still held (`heldVectors`) has no width. Read from the

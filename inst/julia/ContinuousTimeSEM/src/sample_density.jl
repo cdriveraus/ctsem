@@ -180,8 +180,7 @@ function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     length(x) == sampler.ndim ||
         throw(DimensionMismatch("x must have $(sampler.ndim) entries"))
     laplace = sampler.laplace
-    _laplace_filter_only(laplace) && _SAMPLE_FILTER_DENSITY[] &&
-        return _sample_filter_density!(gradient, sampler, x)
+    _laplace_filter_only(laplace) && return _sample_filter_density!(gradient, sampler, x)
     spec = laplace.spec
     npar = sampler.npar
     nunits = sampler.nunits
@@ -322,10 +321,6 @@ function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     _ctsem_log_prior_gradient!(view(gradient, 1:npar), laplace.objective, theta)
     return isfinite(value) ? value : -Inf
 end
-
-# TEMPORARY: the race's switch between the joint density's own loop and the
-# filter's route on a target with no coordinates.
-const _SAMPLE_FILTER_DENSITY = Ref(true)
 
 """
     _sample_filter_evaluate(sampler, theta, gradient, coreset=nothing)

@@ -280,15 +280,18 @@
     ' draws had no stationary variance at this state, so no shock magnitude ',
     'could be derived from the model; those draws are NA.')
 
-  # The same response at the fit's estimate, where it has one: one trajectory
-  # pair a process more, [subject, time, row, col].
-  raw <- .ctFitEstimateRaw(fit)
-  if (!is.null(raw)) {
-    estimate <- .ctNonlinearDrawResponses(fit, raw, start, times,
+  # The same response at the fit's estimate, where it has one,
+  # [subject, time, row, col], and displaced from it, for which of the curves
+  # have an interval (R/ctReportedIntervals.R).
+  points <- .ctReportPoints(fit, draws)
+  at <- lapply(points$raw[names(points$raw) %in% c('estimate', 'displaced')],
+    function(raw) array(.ctNonlinearDrawResponses(fit, raw, start, times,
       impulseType = impulseType, standardise = standardise, magnitude = magnitude,
-      maxstep = maxstep)
-    attr(out, 'estimate') <- array(estimate, c(1L, length(times), nlatent, nlatent))
-  }
+      maxstep = maxstep), c(nrow(raw), 1L, length(times), nlatent, nlatent)))
+  if (!is.null(at$estimate)) attr(out, 'estimate') <-
+    array(at$estimate, c(1L, length(times), nlatent, nlatent))
+  attr(out, 'report') <- list(displaced = at$displaced,
+    directions = points$directions)
 
   attr(out, 'times') <- times
   attr(out, 'stateLabel') <- resolved$label
@@ -334,6 +337,10 @@
   nlatent <- length(latentNames)
   out <- array(NA_real_, dim = c(nsamples, length(values), length(times),
     nlatent, nlatent))
+  # Displaced from the estimate too, as ctDiscretePars() does.
+  points <- .ctReportPoints(fit, draws)
+  displaced <- if (!is.null(points$raw$displaced))
+    array(NA_real_, dim = c(nrow(points$raw$displaced), dim(out)[-1L]))
 
   if (!quiet) message('Model matrices depend on the latent state, so the ',
     'dynamics for each covariate level are simulated from that level\'s own ',
@@ -352,8 +359,10 @@
     }
     # Each draw from its own fixed point at this level, found from this one.
     attr(state, "perdraw") <- "asymptotic"
-    out[, level, , , ] <- .ctNonlinearDrawResponses(fit, draws, state, times,
+    responses <- function(raw) .ctNonlinearDrawResponses(fit, raw, state, times,
       tipreds = tipreds, impulseType = impulseType, standardise = standardise)
+    out[, level, , , ] <- responses(draws)
+    if (!is.null(displaced)) displaced[, level, , , ] <- responses(points$raw$displaced)
   }
 
   dimnames(out) <- list(Sample = seq_len(nsamples), Subject = seq_along(values),
@@ -362,5 +371,7 @@
   attributes(out)$cov <- FALSE
   attributes(out)$standardise <- standardise
   attributes(out)$method <- 'simulate'
+  attributes(out)$report <- list(displaced = displaced,
+    directions = points$directions)
   out
 }
