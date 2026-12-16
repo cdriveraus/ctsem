@@ -55,9 +55,10 @@
 #'  \item{\code{datastart}}{Julia. Default TRUE. Starting values for the
 #'  diagonals of DRIFT, DIFFUSION, T0VAR and MANIFESTVAR are set from the scale
 #'  of the data, using \code{log(1 + y)} for counts, and without using binary or
-#'  ordinal indicators. If the objective cannot be evaluated there, the fit
-#'  starts from the default values and says so. Supplied \code{inits} are
-#'  always used as given.}
+#'  ordinal indicators. If the log likelihood cannot be evaluated at the
+#'  starting values, those of state dependent terms and random effect standard
+#'  deviations are changed until it can, and a message says so. Supplied
+#'  \code{inits} are always used as given.}
 #'  \item{\code{flatretry}}{Julia. Default FALSE. When the optimiser leaves a
 #'  parameter far out where the likelihood hardly changes with it, such as an
 #'  auto-effect so fast or so slow that its value no longer matters, or a
