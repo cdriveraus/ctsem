@@ -57,9 +57,9 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
         nchains=2, ndraws=10, fixed=true, first_only=true)
     # A filter objective is sampled through a view of it without effects, built
     # by each call; a call going on from a first window takes that window's.
-    filter = laplace.objective
-    from(; kwargs...) = P.ctsem_sample_map(filter, x0; npar=npar,
-        hessian=P.ctsem_hessian(filter, x0), nchains=2, ndraws=20, seed=3, kwargs...)
+    objective = laplace.objective
+    from(; kwargs...) = P.ctsem_sample_map(objective, x0; npar=npar,
+        hessian=P.ctsem_hessian(objective, x0), nchains=2, ndraws=20, seed=3, kwargs...)
     begun = from(first_only=true)
     @test length(P.ctsem_map_centre(begun).distance) == 2
     @test from(resume=begun).draws == from().draws
