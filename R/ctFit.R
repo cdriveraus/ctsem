@@ -976,11 +976,9 @@ T0VARredundancies <- function(ctm) {
 #' typically slower.
 #'
 #' For \code{backend='julia'} the list also takes \code{sampler}:
-#' \code{'nuts'} (the default), \code{'smc'} or \code{'saem'}, described in
-#' \code{\link{ctFitUncertainty}}. \code{placement} sets where the chains
-#' start: \code{'fit'} around an optimised fit, the default for
-#' \code{'nuts'}, or \code{'saem'} from an SAEM run, with no optimisation
-#' needed, the default for \code{'saem'}. Sampling stops when the effective
+#' \code{'nuts'} (the default) or \code{'smc'}, described in
+#' \code{\link{ctFitUncertainty}}. The chains start around an optimised
+#' fit. Sampling stops when the effective
 #' sample size of the worst parameter reaches \code{minESS} (200) and R-hat
 #' is below \code{rhatTarget} (1.01), and may run to four times the requested
 #' number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
@@ -1617,8 +1615,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     # predictors' Laplace term) is prepared as one and sampled as 'none'
     # (`.ctBackendSampleRoute()`), and 'laplace' by name is refused above.
     # Both sampled rows are drawn by NUTS through a learnt map from an
-    # optimised placement unless `sampleControl` says otherwise (`sampler`,
-    # `placement`).
+    # optimised placement unless `sampleControl$sampler` says otherwise.
     #
     # Only 'laplace' is julia-only; the guard for that is above. `'none'` is
     # the third route the engine needs, and it prepares the Laplace structure

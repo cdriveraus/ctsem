@@ -5827,8 +5827,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # every random effect a Laplace coordinate, for the readers that need one
   # per effect: generation and the deviation layout (the hybrid has no
   # coordinate, mode or root column for an integrated effect), the effect
-  # information and posterior nodes, SAEM's kernel, which steps a full-rank
-  # covariance from sampled deviations, and comparisons with a fit that has
+  # information and posterior nodes, and comparisons with a fit that has
   # no hybrid (`.ctLaplaceCoordinatesDiffer()`). Where every coordinate is a
   # mean effect the layer is the same function, slower; beside an effect that
   # moves a covariance or the dynamics it is the one-step Laplace term
@@ -7209,8 +7208,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # always reached, so "7/10" is honest there; the fit's cap of 1000 is not a
     # target and showing "297/1000" invited reading a completion fraction that
     # meant nothing. See `_progress_optimise` in progress.jl. A cap of zero is
-    # the plan too -- `ctFit(optimize = FALSE)`'s SAEM placement asks for the
-    # start and warm-up alone -- and was reported as ITERATION CAP REACHED.
+    # the plan too -- a call that asks for the start and warm-up alone -- and
+    # was reported as ITERATION CAP REACHED.
     progress_budget = isTRUE(progress_budget) ||
       identical(as.integer(.ctJuliaOr(maxiter, optimcontrol$maxiter)), 0L),
     # `verbose = 2` asks for the history, and the engine's non-overwriting

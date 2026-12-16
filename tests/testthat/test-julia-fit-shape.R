@@ -65,14 +65,11 @@ suppressWarnings(suppressPackageStartupMessages(library(ctsem)))
     optimised <- suppressWarnings(suppressMessages(ctFit(data, model,
       backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
       optimcontrol = list(finishsamples = 20))))
-    # `placement = 'fit'`: the route through the whole placement pipeline,
-    # whose fields this file checks against the optimised route's. Under
-    # SAEM's placement the placement fit stops after the prior warm-up, so it
-    # has no optimum to report identifiability at (test-julia-sample.R covers
-    # that route).
+    # The route through the whole placement pipeline, whose fields this file
+    # checks against the optimised route's.
     sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
       backend = "julia", cores = 1, priors = TRUE, optimize = FALSE,
-      sampleControl = list(chains = 1, draws = 25, placement = "fit"))))
+      sampleControl = list(chains = 1, draws = 25))))
     cached <<- list(optimised = optimised, sampled = sampled)
     cached
   }
