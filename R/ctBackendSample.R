@@ -376,18 +376,17 @@
   # (`.ctBackendSmcStart()`, `.ctBackendSampleMetric()`), as SMC's particles
   # start from it. From the Hessian alone the map took 15 minutes for its
   # first window on the 75-parameter time series. Not with sampled TI values,
-  # whose coordinates the fit's objective does not have, nor where the latent
-  # states are drawn, whose sampler learns nothing from the start. `checkcores`,
+  # whose coordinates the fit's objective does not have. `checkcores`,
   # because workers may still be warming (`.ctJuliaSampleFit()`). From the
   # sampler's own seed, as its chains are, so that a sample call draws the
   # same whatever R's stream holds.
-  if (marginal && !isTRUE(state_explicit) && !tisampled)
+  if (marginal && !tisampled)
     fit <- .ctBackendSampleCheck(fit, cores = checkcores, verbose = verbose,
       seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
-  learns <- .ctSampleLearns(control$sampler, state_explicit, control$map)
+  learns <- .ctSampleLearns(control$sampler, control$map)
   .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
-    state_explicit, control$map), given,
-    drawseffects = !marginal && .ctSampleDrawsEffects(fit, control))
+    control$map), given, parametersonly = !isTRUE(state_explicit) &&
+      (marginal || !.ctSampleDrawsEffects(fit, control)))
   # Where NUTS learns its map, its warm-up is the map's learning schedule
   # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
   # never sets it (`.ctBackendSampleEngine()`). The windows carry each chain
@@ -506,8 +505,7 @@
       as.integer(.ctJuliaOr(m[["states"]], 0L)),
     kept = .ctMapFitReading(m$kept, parnames),
     learnt = .ctMapFitReading(m$learnt, parnames),
-    # Whether the map was kept as built from the fit (`control$map = FALSE`,
-    # or the latent states drawn).
+    # Whether the map was kept as built from the fit (`control$map = FALSE`).
     fixed = isTRUE(m$fixed),
     placed = isTRUE(m$placed),
     scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
@@ -660,8 +658,7 @@
   # overrides its route; read by `.ctBackendUncertaintySample()`.
   "tipredMissing",
   # Which kernel draws the posterior: 'nuts' (NUTS adapting through a learnt
-  # map, the default; through the map built from the fit, nothing learnt,
-  # where the latent states are drawn) or
+  # map, the default) or
   # 'smc' (tempered SMC, whose particles hand over to it, wherever the latent
   # states are not drawn); resolved by `.ctBackendSamplerName()` and read by
   # `.ctBackendSampleControl()`.
@@ -843,9 +840,8 @@
 # model without random effects, or an augmented fit), which is the joint's
 # with no effect left to draw, from DAIS's normal where the call made one. It
 # starts from the fit's estimate. Where the latent states are drawn
-# (`intoverstates = FALSE`) it keeps the map built from the fit, the states'
-# innovations at their standard normal: a map of the parameters learnt from
-# their draws made that target's chains slower
+# (`intoverstates = FALSE`) the map is of the parameters, beside the states'
+# innovations at their standard normal
 # (review/SAMPLING-state-explicit-target-2026-12.md).
 #
 # Until 2026-12-15 'nuts' named NUTS with a fixed metric on every target and
@@ -900,9 +896,9 @@
 }
 
 # Whether a run's NUTS learns its map: unless `control$map = FALSE` keeps the
-# map built from the fit, or the latent states are drawn.
-.ctSampleLearns <- function(sampler, state_explicit = FALSE, map = NULL) {
-  identical(sampler, "nuts") && !isTRUE(state_explicit) && !isFALSE(map)
+# map built from the fit.
+.ctSampleLearns <- function(sampler, map = NULL) {
+  identical(sampler, "nuts") && !isFALSE(map)
 }
 
 # `control$map`, TRUE unless the control says FALSE. It is NUTS's: with
@@ -920,11 +916,8 @@
 
 # The engine kernel a run takes, for what its settings mean: 'nuts' through
 # the learnt map, 'fitmap' (NUTS through the map built from the fit, nothing
-# learnt: `control$map = FALSE`), 'states' (the same where the latent states
-# are drawn, which has no units for the map's other settings or a coreset to
-# act on) or 'smc'.
-.ctSampleKernel <- function(sampler, state_explicit = FALSE, map = NULL) {
-  if (identical(sampler, "nuts") && isTRUE(state_explicit)) "states" else
+# learnt: `control$map = FALSE`) or 'smc'.
+.ctSampleKernel <- function(sampler, map = NULL) {
   if (identical(sampler, "nuts") && isFALSE(map)) "fitmap" else sampler
 }
 
@@ -945,18 +938,19 @@
 # over to NUTS's chains through the map, which take the map's learnt parts.
 # NUTS through the learnt map takes its warm-up from its learning windows,
 # none of them long enough for the metric's adaptation (`_adapt_windows`, 150
-# iterations); with nothing learnt (`fitmap`, `states`) its warm-up is `warmup`
-# and the metric can adapt over it. A coreset runs only where the parameters are all
+# iterations); with nothing learnt (`fitmap`) its warm-up is `warmup` and the
+# metric can adapt over it. A coreset runs only where the parameters are all
 # that is sampled (`_jmap_coreset_capable`), so a run that draws random
-# effects does not read it either (`drawseffects` below).
+# effects or the latent states does not read it either (`parametersonly`
+# below).
 .CT_SAMPLE_SETTING_READERS <- list(
-  warmup = c("fitmap", "states"),
-  stepsize = c("nuts", "fitmap", "states"),
-  init_scale = c("nuts", "fitmap", "states"),
+  warmup = "fitmap",
+  stepsize = c("nuts", "fitmap"),
+  init_scale = c("nuts", "fitmap"),
   particles = "smc",
-  adapt_metric = c("fitmap", "states"),
+  adapt_metric = "fitmap",
   coreset = c("nuts", "fitmap", "smc"),
-  processes = c("nuts", "fitmap", "states"),
+  processes = c("nuts", "fitmap"),
   map = c("nuts", "fitmap"),
   placeUnits = c("nuts", "fitmap"),
   unitScale = c("nuts", "smc"),
@@ -973,7 +967,7 @@
 # What a warning calls each kernel.
 .CT_SAMPLE_KERNEL_LABELS <- c(nuts = "NUTS through the learnt map",
   fitmap = "NUTS without a learnt map (map = FALSE)",
-  states = "NUTS on the latent states", smc = "tempered SMC")
+  smc = "tempered SMC")
 
 # The settings of the table above that `control` holds: those its caller
 # wrote, where nothing has been added to it since.
@@ -985,16 +979,16 @@
 # A warning naming the settings the caller wrote (`given`) that `kernel`
 # (`.ctSampleKernel()`) does not read. One rule for every setting: it replaced
 # an error for the map's switches, a warning for the chain controls and
-# silence for `coreset` and `particles`. `drawseffects` says whether the run
-# draws random effects, where a coreset has nothing to act on; it is asked for
-# only where a coreset is.
+# silence for `coreset` and `particles`. `parametersonly` says whether the
+# parameters are all the run draws, the one target a coreset acts on; it is
+# asked for only where a coreset is.
 .ctSampleSettingsUnused <- function(control, kernel,
-  given = .ctSampleSettingsGiven(control), drawseffects = FALSE) {
+  given = .ctSampleSettingsGiven(control), parametersonly = TRUE) {
   asks <- vapply(given, function(name) !(name %in% .CT_SAMPLE_SWITCHES &&
     isFALSE(control[[name]])), logical(1))
   read <- vapply(given, function(name)
     kernel %in% .CT_SAMPLE_SETTING_READERS[[name]], logical(1))
-  if (isTRUE(control$coreset) && drawseffects) read[given == "coreset"] <- FALSE
+  if (isTRUE(control$coreset) && !parametersonly) read[given == "coreset"] <- FALSE
   unused <- given[asks & !read]
   if (!length(unused)) return(invisible(character()))
   warning(paste(unused, collapse = ", "), if (length(unused) > 1L) " are" else
@@ -1482,10 +1476,10 @@
   settings$max_draws <- budget$max_draws
   module <- .ctJuliaModule(fit$model_spec$project)
   # Whether NUTS learns its map or keeps the one built from the fit
-  # (`control$map = FALSE`, or the latent states drawn). A setting of the map
-  # that this run's sampler does not read was said to be unused before the
-  # call (`.ctSampleSettingsUnused()`) and is left out of it below.
-  learns <- .ctSampleLearns(settings$sampler, target$state_explicit, settings$map)
+  # (`control$map = FALSE`). A setting of the map that this run's sampler does
+  # not read was said to be unused before the call
+  # (`.ctSampleSettingsUnused()`) and is left out of it below.
+  learns <- .ctSampleLearns(settings$sampler, settings$map)
   objective <- .ctBackendSampleObjective(fit, target)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1717,8 +1711,7 @@
       .ctJuliaOr(settings$mean_ess, 0))
     # Which posterior this run draws from, said once here rather than left to
     # be inferred from `$sample$target` after the fact.
-    learns <- .ctSampleLearns(settings$sampler, target$state_explicit,
-      settings$map)
+    learns <- .ctSampleLearns(settings$sampler, settings$map)
     targetlabel <- if (isTRUE(target$state_explicit))
         "the joint posterior over parameters and the latent states"
       else if (isTRUE(target$marginal))

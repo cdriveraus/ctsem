@@ -6,8 +6,8 @@
 # 'smc' is tempered SMC, whose particles hand over to NUTS's chains, on
 # either.
 # `control$map = FALSE` is NUTS with the fit's metric and nothing learnt, on
-# the same targets, and so is NUTS where the latent states are drawn
-# (`intoverstates = FALSE`).
+# the same targets. Samples that draw the latent states too
+# (`intoverstates = FALSE`) are tested in test-julia-intoverstates.R.
 #
 # The statistics of the samplers are tested in the engine suite, against
 # posteriors known in closed form (test_sample_map.jl for the default sampler
@@ -1307,19 +1307,15 @@ test_that("a sampler or setting that was removed is refused by name", {
 })
 
 test_that("a setting the sampler that runs does not read is said to be unused", {
-  # NUTS learns its map but with `map = FALSE`, and but where the latent
-  # states are drawn, whatever `map` says.
+  # NUTS learns its map but with `map = FALSE`.
   kernel <- ctsem:::.ctSampleKernel
   expect_identical(kernel("nuts"), "nuts")
-  expect_identical(kernel("nuts", state_explicit = TRUE), "states")
   expect_identical(kernel("smc"), "smc")
   expect_identical(kernel("nuts", map = FALSE), "fitmap")
   expect_identical(kernel("nuts", map = TRUE), "nuts")
-  expect_identical(kernel("nuts", state_explicit = TRUE, map = FALSE), "states")
   learns <- ctsem:::.ctSampleLearns
   expect_true(learns("nuts"))
   expect_false(learns("nuts", map = FALSE))
-  expect_false(learns("nuts", state_explicit = TRUE))
   expect_false(learns("smc"))
   # It is NUTS's, refused with another sampler whichever way it is set.
   mapsetting <- ctsem:::.ctSampleMapSetting
@@ -1351,7 +1347,7 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_warning(unused(list(warmup = 100), "nuts"),
     "warmup is not used by NUTS through the learnt map", fixed = TRUE)
   expect_no_warning(unused(list(adapt_metric = TRUE,
-    chains = 2, warmup = 100, stepsize = 0.1), "states"))
+    chains = 2, warmup = 100, stepsize = 0.1), "fitmap"))
   expect_no_warning(unused(list(chains = 2, stepsize = 0.1, unitScale = FALSE,
     placeUnits = TRUE, map = TRUE), "nuts"))
   # SMC's kept draws are NUTS's, so the chain count and R-hat target are its
@@ -1359,14 +1355,14 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_no_warning(unused(list(draws = 400, particles = 40, chains = 2,
     rhatTarget = 1.05, unitScale = TRUE), "smc"))
   # A coreset where the parameters are all that is sampled, and the settings
-  # that were ignored without a word: a coreset where random effects are drawn,
+  # that were ignored without a word: a coreset where more than they is drawn,
   # a particle count under NUTS, and the metric's adaptation under the learnt
   # map, whose warm-ups are too short for it.
   for (k in c("nuts", "fitmap", "smc")) {
     expect_no_warning(unused(list(coreset = TRUE), k))
-    expect_warning(unused(list(coreset = TRUE), k, drawseffects = TRUE),
+    expect_warning(unused(list(coreset = TRUE), k, parametersonly = FALSE),
       "coreset is not used by", fixed = TRUE)
-    expect_no_warning(unused(list(coreset = FALSE), k, drawseffects = TRUE))
+    expect_no_warning(unused(list(coreset = FALSE), k, parametersonly = FALSE))
   }
   expect_warning(unused(list(particles = 100), "nuts"),
     "particles is not used by NUTS through the learnt map", fixed = TRUE)
@@ -1381,16 +1377,13 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_warning(unused(list(keepLearning = TRUE, unitScale = TRUE), "fitmap"),
     "unitScale, keepLearning are not used by NUTS without a learnt map (map = FALSE)",
     fixed = TRUE)
-  expect_warning(unused(list(map = TRUE), "states"),
-    "map is not used by NUTS on the latent states", fixed = TRUE)
   # A switch written FALSE where the sampler has nothing for it to turn on
   # asks for what happens anyway. These were errors for the map's switches.
   expect_no_warning(unused(list(coreset = FALSE, adapt_metric = FALSE,
     processes = FALSE, keepLearning = FALSE, unitFunctions = FALSE,
-    cellCoupling = FALSE, placeUnits = FALSE), "states"))
-  expect_no_warning(unused(list(map = FALSE), "states"))
-  expect_warning(unused(list(keepLearning = TRUE), "states"),
-    "keepLearning is not used by NUTS on the latent states", fixed = TRUE)
+    map = FALSE), "fitmap", parametersonly = FALSE))
+  expect_no_warning(unused(list(adapt_metric = FALSE, processes = FALSE,
+    placeUnits = FALSE), "smc"))
   # A setting added by a caller of the sampler is not one its user wrote.
   expect_no_warning(unused(list(warmup = 100), "smc", given = character(0)))
 })
@@ -2182,14 +2175,14 @@ test_that("an effective-size target turns the draw count into a budget", {
 
 test_that("a fixed stepsize is what every chain of NUTS with a fixed metric starts from", {
   skip_without_julia()
-  # Where the latent states are drawn NUTS learns nothing, and moves the
-  # parameters and every state innovation: here on a small model.
+  # NUTS with nothing learnt (`map = FALSE`), on a small model without random
+  # effects.
   data <- laplace_fixture_data(4L, 6L, 31L)
   model <- laplace_fixture_model()
   model$pars$indvarying <- FALSE
   run <- function(...) suppressWarnings(suppressMessages(ctFit(data, model,
-    backend = "julia", cores = 1, intoverstates = FALSE, optimize = FALSE,
-    priors = TRUE, sampleControl = list(processes = FALSE, minESS = 0, ...))))
+    backend = "julia", cores = 1, optimize = FALSE, priors = TRUE,
+    sampleControl = list(map = FALSE, minESS = 0, ...))))
 
   # With no warmup there is nothing to move the step size from where it began,
   # so this is the one setting where the initial value *is* the value -- and

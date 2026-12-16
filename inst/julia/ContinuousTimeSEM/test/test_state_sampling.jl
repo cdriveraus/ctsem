@@ -669,9 +669,15 @@ end
 
     ref = P.ctsem_sample_map(objective, theta0; hessian=H, nwarmup=200, ndraws=1000,
         seed=3, fixed=true)
-    run = P.ctsem_sample_map(joint, theta0; hessian=H, nwarmup=200, ndraws=300,
-        min_ess=400.0, max_draws=6000, seed=8)
-    @test run.map.fixed
+    run = P.ctsem_sample_map(joint, theta0; hessian=H, ndraws=300, min_ess=400.0,
+        max_draws=6000, seed=8)
+    @test !run.map.fixed
+    # With the map kept as built from the fit, the same record.
+    kept = P.ctsem_sample_map(joint, theta0; hessian=H, nwarmup=20, ndraws=20,
+        nchains=2, seed=8, fixed=true)
+    @test kept.map.fixed
+    @test kept.map.states == nz
+    @test size(kept.states_mean) == (1, nsubjects * nobs)
     @test run.map.states == nz
     @test run.map.coordinates == 0
     @test run.ndivergent == 0

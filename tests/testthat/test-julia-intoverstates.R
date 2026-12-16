@@ -491,7 +491,10 @@ test_that("sampling the joint density gives a posterior over both", {
   expect_null(fit$estimate$innovations)
   expect_identical(fit$estimate$loglik_type, "marginal")
   expect_identical(fit$sample$sampler, "nuts")
-  expect_true(fit$sample$map$fixed)
+  # Through the map, learnt over the parameters, with an innovation for each
+  # row's state as a coordinate beside them.
+  expect_false(fit$sample$map$fixed)
+  expect_equal(fit$sample$map$dimension, npar + nrow(data))
   expect_output(print(fit$sample), "latent states drawn", fixed = TRUE)
   expect_no_warning(suppressMessages(ctKalman(fit, subjects = 1)))
 })

@@ -3851,13 +3851,11 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' it to \code{FALSE} to follow them by a linear approximation only.
 #'
 #' A fit made with \code{intoverstates = FALSE} is sampled over its latent
-#' states as well. NUTS then learns no map, as with \code{map = FALSE}, and
-#' needs many more draws for the same effective sample size than sampling
-#' with the latent states integrated.
+#' states as well, which needs many more draws for the same effective sample
+#' size.
 #'
 #' \code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
-#' 150 iterations or more. It applies with \code{map = FALSE} and with
-#' \code{intoverstates = FALSE}.
+#' 150 iterations or more. It applies with \code{map = FALSE}.
 #' The chains start around the fit's estimate. If the random-effects check
 #' finds that the Laplace
 #' approximation moves an estimate by a standard error or more, the joint
