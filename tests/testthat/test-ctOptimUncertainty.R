@@ -239,6 +239,18 @@ test_that("a proposal covariance that is not finite leaves the Hessian's normal,
   expect_false(drawn$uncertaintyfit$details$importance_sampling$used)
 })
 
+test_that("the interval check states the number of draws it can make", {
+  # Whole batches of 8 until 12 is reached: 16.
+  said <- character(0)
+  check <- ctsem:::.ctOptimNormalCheck(
+    function(X) list(value = -0.5 * rowSums(X^2), gradient = -X),
+    rep(0, 3), diag(3), maxdraws = 12L, centre = FALSE,
+    progress = function(text, mode) said <<- c(said, text))
+  expect_equal(check$draws, 16)
+  expect_match(said[1:2], "of up to 16 draws")
+  expect_match(said[2], "16 of up to 16 draws")
+})
+
 test_that("checked centres its normal on the mean, not the mode", {
   # A Gaussian of 60 parameters whose normal has the widths wrong by up to 60%:
   # with far fewer draws than parameters the slopes are unresolved, and the
