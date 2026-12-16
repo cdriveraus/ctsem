@@ -958,11 +958,11 @@ most particles a stage's refit of the units' summaries reads, `nparticles` at
 0. No coreset applies. At the posterior the particles hand over to NUTS
 through the map's kept draws (`ctsem_sample_map`'s `handover`): `nchains` of
 them, spread over the cloud, run under the last stage's map, learning on as
-the map sampler's kept draws do (`unit_scale`, `unit_functions`,
+NUTS's kept draws through the map do (`unit_scale`, `unit_functions`,
 `keep_learning`), after `nsettle` warm-up iterations, to `ndraws` a chain and
 then the targets under `rhat_target` (1.01 when not given; Inf on a
 marginal target) and `max_draws` a chain; the record is
-the map sampler's with the stages' beside it. The joint record adds
+`ctsem_sample_map`'s with the stages' beside it. The joint record adds
 `gradients`, every density evaluation and pass over the subjects outside one,
 in gradients, the tempering's and the kept draws'.
 """

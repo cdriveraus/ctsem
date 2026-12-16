@@ -41,7 +41,9 @@ added earlier, and uncorrelated with the others. It has no loadings, no
 intercept, and no individual variation or predictor effects. Its initial
 mean and variance are its stationary ones (\code{T0MEANS} and the
 \code{T0VAR} diagonal \code{'stationary'}, see \code{\link{ctFit}}), zero
-and \code{1 / (2 |a|)} for persistence \code{a}. Its initial covariance
+and \code{1 / (2 |a|)} for persistence \code{a} where \code{-1/a} is under
+the longest time span of a subject in the data, and a smaller variance for
+slower processes. Its initial covariance
 with the latent it drives is free, and with other states zero.
 
 The effect needs a starting value away from zero, because at zero neither

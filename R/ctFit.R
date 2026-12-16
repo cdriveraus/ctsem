@@ -1040,6 +1040,17 @@ T0VARredundancies <- function(ctm) {
 #' from their stationary distribution, with the long run mean
 #' \code{-DRIFT^-1 CINT} and the asymptotic covariance, and T0MEANS and T0VAR
 #' are not estimated. This suits processes observed long after they began.
+#' The stationary distribution is used while the processes settle within the
+#' longest time span of a subject in the data. For a single process, that
+#' means a time constant \code{-1/DRIFT} shorter than that span. Slower
+#' processes, and a DRIFT with no stationary distribution, instead start from
+#' the distribution of processes that started at zero, with no variance, some
+#' time before the first observation. That time is very long for processes a
+#' little slower than the
+#' span, shortens smoothly to ten spans as the time constant grows to ten
+#' spans, and stays at ten spans for slower processes. The same holds for the
+#' \code{'stationary'} cells below, and the fit reports when the processes
+#' at its estimate are this slow.
 #' Requires \code{backend='julia'}, a continuous time model, DRIFT and CINT
 #' matrices that do not depend on the latent states, and DRIFT, CINT and
 #' DIFFUSION matrices that do not depend on time dependent predictors. A
@@ -1457,6 +1468,11 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
       suppressWarnings(stats::sd(as.numeric(datalong[, v]), na.rm = TRUE)), numeric(1)),
     checks = TRUE, fit = fit, estonly = isTRUE(optimcontrol$estonly))
   ctm <- setup$ctm
+  # A stationary start's horizon, from these data and kept on the model, so a
+  # rebuild of the fit's objective on other data integrates to the same time
+  # (`.ctStationaryHorizon()`).
+  if (isTRUE(as.logical(ctm$stationary)) || !is.null(ctm$t0stationary))
+    ctm$t0horizon <- .ctStationaryHorizon(datalong, ctm)
   intoverpop <- setup$intoverpop
   intoverpopmethod <- setup$intoverpopmethod
   intoverpopreason <- setup$intoverpopreason

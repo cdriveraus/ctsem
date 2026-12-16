@@ -1360,3 +1360,71 @@ test_that("the summaries give each covariance's correlations over the draws", {
   expect_match(s$popNote, "parameters (d21, t21) are not correlations", fixed = TRUE)
   expect_match(s$popNote, "T0cor, DIFFUSIONcor under System Matrices", fixed = TRUE)
 })
+
+# The same rule for a quantity computed from several coordinates: its
+# gradient's share of the directions left out, `.ctBackendNoWidthValues()`.
+test_that("a computed quantity has no width where it moves along a flat direction", {
+  at <- c(0.4, -0.3, 1.1)
+  step <- 1e-3
+  raw <- matrix(at, 6, 3, byrow = TRUE) + step * rbind(diag(3), -diag(3))
+  values <- cbind(own = exp(raw[, 1]), product = exp(raw[, 1] + raw[, 2]),
+    ratio = exp(raw[, 1] - raw[, 2]), other = raw[, 3]^2, fixed = 1,
+    # What a covariance's zero cell does under rounding, along each coordinate.
+    rounding = c(1, -1, 1, -1, 1, 1) * 1e-17, missing = NaN)
+  # Coordinates one and two are identified by their sum alone.
+  flat <- cbind(c(1, -1, 0) / sqrt(2))
+  expect_equal(ctsem:::.ctBackendNoWidthValues(values, flat),
+    c(TRUE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE))
+  # A coordinate's own transform has the coordinate's share.
+  tilted <- cbind(c(sqrt(2e-3), 0, sqrt(1 - 2e-3)))
+  expect_equal(ctsem:::.ctBackendNoWidthValues(values, tilted, bar = 1.9e-3)[1], TRUE)
+  expect_equal(ctsem:::.ctBackendNoWidthValues(values, tilted, bar = 2.1e-3)[1], FALSE)
+  expect_equal(ctsem:::.ctBackendNoWidthValues(values, matrix(0, 3, 0)),
+    rep(FALSE, 7))
+  expect_false(ctsem:::.ctBackendNoWidthValues(NULL, flat))
+})
+
+# System Matrices printed an interval for a parameter whose own row in the
+# population means said it had none. With the loading, the process sd and the
+# initial sd all free, multiplying the loading by c and dividing both sds by c
+# leaves the likelihood as it is, so exactly the cells that change under that
+# have no width, and the others keep theirs.
+test_that("System Matrices give no interval for what the data do not identify", {
+  skip_without_julia()
+  set.seed(2)
+  data <- do.call(rbind, lapply(1:40, function(i) {
+    x <- stats::rnorm(1)
+    for (t in 2:8) x[t] <- .6 * x[t - 1] + stats::rnorm(1, 0, .8)
+    data.frame(id = i, time = 0:7, Y1 = .5 + x + stats::rnorm(8, 0, .4))
+  }))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
+    n.manifest = 1, LAMBDA = matrix("lambda"), DRIFT = matrix("auto"),
+    MANIFESTMEANS = matrix("mm||FALSE"), CINT = matrix(0), T0MEANS = matrix(0))))
+  fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    inits = c(1, 0, 0, 0, 0, 0), optimcontrol = list(finishsamples = 100))))
+  named <- fit$uncertainty$intervalcheck$unidentified
+  expect_setequal(named, c("lambda", "diff_eta1", "T0var_eta1"))
+
+  out <- summary(fit)
+  expect_setequal(rownames(out$popmeans)[is.na(out$popmeans$sd)], named)
+  cells <- out$parmatrices
+  scaled <- c("LAMBDA", "DIFFUSIONcov", "T0cov", "asymDIFFUSIONcov")
+  expect_setequal(cells$matrix[is.na(cells$sd)], scaled)
+  expect_true(all(is.na(cells[cells$matrix %in% scaled, c("2.5%", "97.5%")])))
+  # The point values stay, and so do the widths of what the scale leaves alone.
+  expect_true(all(is.finite(cells$Mean)))
+  for (matrix in c("DRIFT", "dtDRIFT", "MANIFESTcov", "MANIFESTMEANS"))
+    expect_gt(cells$sd[cells$matrix == matrix], 0)
+  expect_match(out$parmatNote, "parameters the data do not identify")
+
+  # The stored fit reports the same with no engine.
+  local_mocked_bindings(.ctJuliaCall = function(...) stop("engine called"),
+    .ctJuliaModule = function(...) stop("engine called"), .package = "ctsem")
+  expect_equal(summary(fit)$parmatrices, cells)
+  # One made before the directions were kept still blanks the parameters' own
+  # cells.
+  fit$transformedpars$displaced <- NULL
+  fit$uncertainty$intervalcheck$directions <- NULL
+  older <- summary(fit)$parmatrices
+  expect_setequal(older$matrix[is.na(older$sd)], "LAMBDA")
+})

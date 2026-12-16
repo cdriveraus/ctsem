@@ -281,3 +281,67 @@ end
     @test Dd[1:2, 1:2] ≈ Ad[1:2, 1:2] * Dd[1:2, 1:2] * Ad[1:2, 1:2]' + I rtol = 1e-10
     @test all(isnan, Dd[3, :])
 end
+
+@testset "a stationary start is the moments of a process begun a horizon before" begin
+    # One latent, its drift `a`, diffusion and intercept free, started
+    # stationary. Its time scale is 1 / |a|, and integrated to a horizon h the
+    # start's variance is q (e^{2ah} - 1) / (2a) and its mean c (e^{ah} - 1) / a,
+    # which exist at and past a = 0; at h = Inf the stationary -q / (2a) and
+    # -c / a. On a model of horizon H, h is infinite while the time scale is
+    # under H / 10, H from the time scale's reaching H, and between them falls
+    # (`_ctsem_horizon_of_timescale`). The points below take each: a = -1.3 is
+    # exact at H = 25 and at H there at H = 0.7, a = -0.05 between at H = 25,
+    # and a = 0 and 0.2, which have no stationary distribution, at H.
+    df = DataFrame(
+        matrix = [:T0MEANS, :LAMBDA, :DRIFT, :DIFFUSION, :MANIFESTVAR,
+                  :MANIFESTMEANS, :CINT, :T0VAR, :JAx, :Jy, :PARS],
+        row = fill(1, 11), col = fill(1, 11),
+        parnumber = Union{Missing,Int}[missing, missing, 1, 2, missing, missing, 3,
+            missing, missing, missing, missing],
+        value = Union{Missing,Float64}[0.0, 1.0, missing, missing, 0.1,
+            0.0, missing, 1.0, missing, 1.0, 0.0],
+        transform = Union{Missing,String}[missing, missing, "param[1]",
+            "log1p_exp(param[2])", missing, missing, "param[3]", missing,
+            missing, missing, missing],
+        predicttransform = Union{Missing,String}[fill(missing, 8)...,
+            "DRIFT[1,1]", missing, missing],
+        updatetransform = fill(missing, 11),
+    )
+    sp = ekf_from_data_frame(df; stationary=true)
+    objective = ctsem_objective(sp, [1, 4], [0.0, 0.4, 1.1, 0.0, 0.5, 2.0],
+        reshape([0.1, -0.2, 0.3, 0.2, 0.0, -0.1], 1, 6))
+    layout = ctsem_parameter_layout(objective)
+    slot(name) = layout.offset[findfirst(==(name), layout.matrix)] + 1
+    try
+        hof(a, H) = first(ContinuousTimeSEM._ctsem_horizon_of_timescale(
+            a < 0 ? -1 / a : Inf, H))
+        @test isinf(hof(-1.3, 25.0))
+        @test hof(-1.3, 0.7) == 0.7
+        @test 25.0 < hof(-0.05, 25.0) < Inf
+        @test hof(0.2, 25.0) == 25.0
+        for H in (Inf, 0.7, 25.0), a in (-1.3, -0.05, 0.0, 0.2)
+            isinf(H) && a >= 0 && continue
+            sp.stationary_elements.horizon = H
+            h = hof(a, H)
+            m = ctsem_parameter_matrices(objective, [a, 0.4, 0.7])
+            # The diffusion covariance as the engine builds it from its cell.
+            q = m[slot("DIFFUSIONcov"), 1]
+            x = a * h
+            v, mu = isinf(h) ? (-q / (2a), -0.7 / a) :
+                a == 0 ? (q * h, 0.7 * h) : (q * expm1(2x) / (2a), 0.7 * expm1(x) / a)
+            @test m[slot("T0cov"), 1] ≈ v rtol = 1e-12
+            @test m[slot("T0MEANS"), 1] ≈ mu rtol = 1e-12
+            @test isfinite(objective([a, 0.4, 0.7]))
+        end
+        # A drift whose time scale is under a tenth of the horizon starts as
+        # the stationary start does, to the bit.
+        sp.stationary_elements.horizon = 25.0
+        near = objective([-1.3, 0.4, 0.7])
+        sp.stationary_elements.horizon = Inf
+        @test near === objective([-1.3, 0.4, 0.7])
+        # Without a horizon there is no start past the edge.
+        @test !isfinite(objective([0.2, 0.4, 0.7]))
+    finally
+        sp.stationary_elements.horizon = Inf
+    end
+end

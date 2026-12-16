@@ -239,6 +239,18 @@ test_that("a proposal covariance that is not finite leaves the Hessian's normal,
   expect_false(drawn$uncertaintyfit$details$importance_sampling$used)
 })
 
+test_that("the interval check states the number of draws it can make", {
+  # Whole batches of 8 until 12 is reached: 16.
+  said <- character(0)
+  check <- ctsem:::.ctOptimNormalCheck(
+    function(X) list(value = -0.5 * rowSums(X^2), gradient = -X),
+    rep(0, 3), diag(3), maxdraws = 12L, centre = FALSE,
+    progress = function(text, mode) said <<- c(said, text))
+  expect_equal(check$draws, 16)
+  expect_match(said[1:2], "of up to 16 draws")
+  expect_match(said[2], "16 of up to 16 draws")
+})
+
 test_that("checked centres its normal on the mean, not the mode", {
   # A Gaussian of 60 parameters whose normal has the widths wrong by up to 60%:
   # with far fewer draws than parameters the slopes are unresolved, and the
@@ -424,9 +436,9 @@ test_that("checked samples a direction the Hessian gives no curvature", {
   covariance <- details$proposal_covariance %||% details$covariance
   expect_equal(covariance$nullMass, c(0, 1), tolerance = 1e-8)
   expect_equal(covariance$heldMass, c(0, 0), tolerance = 1e-8)
-  expect_equal(ctsem:::.ctBackendHeldMass(details), c(0, 0), tolerance = 1e-8)
-  expect_equal(ctsem:::.ctBackendHeldMass(hess$uncertaintyfit$details), c(0, 1),
-    tolerance = 1e-8)
+  expect_equal(ctsem:::.ctBackendHeldDirections(details), matrix(0, 2, 0))
+  expect_equal(abs(ctsem:::.ctBackendHeldDirections(hess$uncertaintyfit$details)),
+    cbind(c(0, 1)), tolerance = 1e-8)
 })
 
 test_that("checked corrects the funnel a variance from six observations makes", {

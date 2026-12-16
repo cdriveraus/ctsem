@@ -1101,15 +1101,24 @@ ctStanModel <- ctModelConvertOMX
   invisible(NULL)
 }
 
-# A model with TI predictors and no effect of any of them. A smooth is named
-# by its covariate, as a cell names it. The class lets ctModelSyntax()'s check,
-# which rebuilds a model the user has already built, leave it out.
-.ctTipredNoEffectsWarning <- function(TIpredNames, TIsmooths = NULL) {
+# A model's TI predictors as its cells name them: a smooth by its covariate.
+.ctTipredCellNames <- function(TIpredNames, TIsmooths = NULL) {
   smoothcols <- unlist(lapply(TIsmooths, `[[`, 'columns'))
-  shown <- c(names(TIsmooths), setdiff(TIpredNames, smoothcols))
-  msg <- paste0("No parameter has an effect of the time independent ",
-    "predictors (", paste(shown, collapse = ', '), "). Name them in the ",
-    "tipreds field of the cells they affect, such as 'cint||||", shown[1],
+  c(names(TIsmooths), setdiff(TIpredNames, smoothcols))
+}
+
+# A model with TI predictors and no effect of any of them: the sentence
+# ctModel()'s warning opens with and ctFit() gives as a message.
+.ctTipredNoEffectsText <- function(TIpredNames, TIsmooths = NULL) paste0(
+  "No parameter has an effect of the time independent predictors (",
+  paste(.ctTipredCellNames(TIpredNames, TIsmooths), collapse = ', '), ").")
+
+# ctModel()'s warning of it. The class lets ctModelSyntax()'s check, which
+# rebuilds a model the user has already built, leave it out.
+.ctTipredNoEffectsWarning <- function(TIpredNames, TIsmooths = NULL) {
+  msg <- paste0(.ctTipredNoEffectsText(TIpredNames, TIsmooths), " Name them ",
+    "in the tipreds field of the cells they affect, such as 'cint||||",
+    .ctTipredCellNames(TIpredNames, TIsmooths)[1],
     "', or use tipredDefault = TRUE for effects on every free parameter.")
   warning(structure(class = c('ctTipredNoEffects', 'warning', 'condition'),
     list(message = msg, call = NULL)))
