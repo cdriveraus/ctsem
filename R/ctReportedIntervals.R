@@ -122,13 +122,13 @@
 # The sentence beside a report with such a quantity, NULL without one: `x`
 # says whether there is one, or is a table with the mean and sd columns
 # `.ctReportSummary()` made.
-.ctNoWidthNote <- function(x, what = "sd and interval are") {
+.ctNoWidthNote <- function(x, what = "sd and interval are NA") {
   if (is.data.frame(x)) {
     point <- x[[intersect(c("mean", "Mean"), names(x))[1L]]]
     x <- !is.null(x[["sd"]]) && any(is.na(x[["sd"]]) & is.finite(point))
   }
-  if (isTRUE(x)) paste(what, "NA where a value depends on parameters the data",
-    "do not identify.")
+  if (isTRUE(x)) paste(what, "where a value depends on parameters the data do",
+    "not identify.")
 }
 
 # Where a median is known without the draws' noise. An optimised fit's draws
@@ -256,7 +256,7 @@
     }
     out[[name]] <- value
   }
-  if (unreported) message(.ctNoWidthNote(TRUE, "Values are"))
+  if (unreported) message(.ctNoWidthNote(TRUE, "Values are NA"))
   out
 }
 

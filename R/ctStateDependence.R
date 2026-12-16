@@ -186,7 +186,7 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
   # the median is what the reader needs. See R/ctPlotView.R.
   vplot <- data.table::as.data.table(values)
   nowidth <- .ctNoWidthNote(any(is.na(values$lower) & is.finite(values$middle)),
-    "No ribbon:")
+    "No ribbon")
   views <- .ctPlotViews(vplot, c('lower', 'upper'), 'middle', by = 'cell')
   vsub <- NULL
   if(!is.null(views)){
@@ -197,7 +197,8 @@ ctStateDependencePlot <- function(fit, along = 1, extent = "data", gridsize = 25
   vsub <- c(vsub, nowidth)
 
   ggplot2::ggplot(vplot, ggplot2::aes(x = along)) +
-    ggplot2::geom_ribbon(ggplot2::aes(ymin = lower, ymax = upper), alpha = 0.2) +
+    ggplot2::geom_ribbon(ggplot2::aes(ymin = lower, ymax = upper), alpha = 0.2,
+      na.rm = TRUE) +
     ggplot2::geom_line(ggplot2::aes(y = middle), linewidth = 0.7) +
     ggplot2::facet_wrap(~cell, scales = "free_y") +
     ggplot2::labs(x = latentNames[along], y = "Parameter value",

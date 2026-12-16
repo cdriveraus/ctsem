@@ -888,7 +888,7 @@ ctDiscreteParsPlot<- function(x,indices='all',
     ggplot2::labs(title = "',title,'")+
     geom_ribbon(aes(ymin = ymin, ymax = ymax),
       alpha= ',polygonalpha,',
-      linetype=3)+
+      linetype=3, na.rm = TRUE)+
     geom_line(aes(y = value))')
 
   #needs data input as well...
@@ -907,7 +907,7 @@ ctDiscreteParsPlot<- function(x,indices='all',
   if(length(subtitle) && !is.null(title)) g <- paste0(g,
     '+ ggplot2::labs(subtitle = "', paste(subtitle, collapse = '\\n'), '")')
 
-  nowidth <- .ctNoWidthNote(any(is.na(ym$ymin) & is.finite(ym$value)), 'No band:')
+  nowidth <- .ctNoWidthNote(any(is.na(ym$ymin) & is.finite(ym$value)), 'No band')
   if(length(nowidth)) g <- paste0(g, '+ ggplot2::labs(caption = "', nowidth, '")')
 
   if(!ggcode) g <- eval(parse(text=g)) else g <- list(dt=ym,ggcode=g)

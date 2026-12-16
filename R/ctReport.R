@@ -739,7 +739,7 @@
     # console does.
     note <- c(.ctContextNote(.ctFitConditionalCells(fit), .ctContextPopLabel,
       .ctContextRemedy(fit)), .ctNoWidthNote(!is.null(.ctReportPoints(fit)$raw$displaced),
-      "Quantiles other than the median are"))
+      "Quantiles other than the median are NA"))
     L <- if (is.null(note)) character(0) else
       c(strwrap(paste(note, collapse = " "), width = 78), "")
     for (p in probs) {

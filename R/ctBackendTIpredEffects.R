@@ -266,7 +266,7 @@
   }
   dimnames(out)$subject <- tiorder
   nowidth <- .ctNoWidthNote(any(is.na(out[abs(probs - .5) > 1e-12, , ])),
-    "Quantiles other than the median are")
+    "Quantiles other than the median are NA")
   if (length(nowidth)) message(nowidth)
 
   colnames(tipreds) <- colnames(spec$tipred_data)[whichTIpreds]
@@ -287,7 +287,7 @@
 
   if (!isTRUE(plot)) return(out)
   g <- ctPlotArrayGG(out)
-  if (length(nowidth)) g <- g + ggplot2::labs(caption = .ctNoWidthNote(TRUE, "No band:"))
+  if (length(nowidth)) g <- g + ggplot2::labs(caption = .ctNoWidthNote(TRUE, "No band"))
   if (!is.null(out$persons) && nrow(out$persons)) {
     x <- value <- variable <- NULL
     g <- g + ggplot2::geom_point(data = out$persons,
