@@ -4,11 +4,14 @@
 # effects the filter integrates exactly integrated, and a marginal target (a
 # model without random effects, or one fitted with intoverpop = 'augmented').
 # 'saem' is SAEM's kernel on the joint target, 'smc' tempered SMC on either.
-# NUTS with a fixed metric runs only on the state-explicit target
-# (`intoverstates = FALSE`), where the map does not.
+# `control$map = FALSE` is NUTS with the fit's metric and nothing learnt, on
+# the same targets. On the state-explicit target (`intoverstates = FALSE`),
+# where the map does not run, NUTS has a fixed metric either way.
 #
-# The statistics of the sampler are tested in the engine suite, against
-# posteriors known in closed form. What is tested here is the R side of it: that
+# The statistics of the samplers are tested in the engine suite, against
+# posteriors known in closed form (test_sample_map.jl for the default sampler
+# and for `map = FALSE`, test_smc.jl, test_smc_joint.jl, test_saem.jl,
+# test_sampler.jl). What is tested here is the R side of it: that
 # a sampled fit is a `ctJuliaFit` the existing summary machinery can read, that
 # the diagnostics arrive intact, and that the failure modes are refused rather
 # than half-performed.
@@ -1091,48 +1094,76 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   fit <- .maximum_fixture()
   npar <- length(fit$estimate$raw)
   # An estimate that is not the maximum, with the maximum's Hessian: moved
-  # along the widest direction to four times the bar, so the chains, which go
-  # to where the posterior is, are centred about that far from it in the
-  # Hessian's metric, and past the bar still against their own spread (the
-  # nearest of 40 chains, seeds 1-20 on Julia 1.13.3, at 35 of 27.9).
+  # along the widest direction to four times the bar, about twice the bar in
+  # log posterior below the maximum.
+  margin <- ctsem:::.ctMaximumMargin
+  bar <- ctsem:::.ctMaximumBar(npar)
   moved <- fit
   e <- eigen(as.matrix(fit$estimate$cov), symmetric = TRUE)
-  moved$estimate$raw <- fit$estimate$raw +
-    sqrt(4 * ctsem:::.ctMaximumBar(npar) * e$values[1]) * e$vectors[, 1]
-  warned <- character()
-  far <- suppressMessages(withCallingHandlers(
-    ctFitUncertainty(moved, method = "sample", intoverpop = "none", cores = 1,
-      control = list(chains = 2, draws = 40L, minESS = 0, processes = FALSE)),
-    warning = function(w) {
+  step <- sqrt(4 * bar * e$values[1]) * e$vectors[, 1]
+  moved$estimate$raw <- fit$estimate$raw + step
+  muffled <- function(expr) {
+    warned <- character()
+    value <- suppressMessages(withCallingHandlers(expr, warning = function(w) {
       warned <<- c(warned, conditionMessage(w))
       invokeRestart("muffleWarning")
     }))
-  mc <- far$sample$maximumcheck
-  expect_true(all(mc$flagged))
-  expect_true(all(mc$distance > mc$bar))
-  expect_true(mc$climbed)
-  expect_true(mc$higher)
-  expect_gt(mc$gain, ctsem:::.ctMaximumMargin)
-  expect_length(mc$raw, npar)
-  expect_true(any(grepl("not the highest maximum", warned, fixed = TRUE)))
-  # The climb's end is far nearer the maximum than the moved estimate is,
-  # along the direction it was moved (0 at the maximum, 1 at the moved
-  # estimate, in the Hessian's metric). Here the end is a chain's mean, and
-  # across the other directions it lies wherever the chain's first window
-  # left it: the posterior is up to 4.6 times wider than the Hessian's normal,
-  # most along the ridge between the initial and manifest means, and where
-  # the window ends there moves with the fit's last bits. Read as the largest
-  # coordinate in Hessian standard errors, one run of 13 put it 9.1 se out on
-  # that ridge (T0m_eta1 +0.20, mm_Y1 -0.21, their sum unmoved), and moving
-  # the estimate by 1e-11 changed which; along the move every run came back
-  # to within 0.19 (the default seed, seeds 1-8 and four such shifts, Julia
-  # 1.13.3, local).
-  S <- as.matrix(fit$estimate$cov)
-  step <- moved$estimate$raw - fit$estimate$raw
-  along <- sum((mc$raw - fit$estimate$raw) * solve(S, step)) / sum(step * solve(S, step))
-  expect_lt(abs(along), 0.5)
+    list(value = value, warned = warned)
+  }
+  # A sample from it: the chains go to where the posterior is, so their first
+  # window's means are far from the moved estimate. Whether a mean is past
+  # the bar against the window's own spread is that run's: a chain still on
+  # its way spreads along its path. Both of two chains passed in 20 seeds on
+  # Windows (the nearer at 35 of 27.9, Julia 1.13.3) and not on AVX2 Linux at
+  # juliaFit 584554d9, where asserting that they pass failed. So this run is
+  # read for the rule, and the climb below from centres given to it.
+  run <- muffled(ctFitUncertainty(moved, method = "sample", intoverpop = "none",
+    cores = 1, control = list(chains = 2, draws = 40L, minESS = 0, processes = FALSE)))
+  far <- run$value
+  seen <- far$sample$maximumcheck
+  expect_length(seen$distance, 2L)
+  expect_equal(seen$bar, bar)
+  expect_identical(seen$flagged, seen$distance > seen$bar)
+  expect_identical(seen$climbed, any(seen$flagged))
+  if (seen$climbed) expect_identical(seen$higher, seen$gain > margin)
+  expect_identical(any(grepl("not the highest maximum", run$warned, fixed = TRUE)),
+    seen$higher)
   # The sample itself does not depend on where the estimate was.
   expect_true(all(is.finite(far$estimate$rawposterior)))
+
+  # The climb, from centres given to it, past the bar in the moved estimate's
+  # metric: a point further from the maximum than the moved estimate is, on
+  # the maximum's other side, which starts below the moved estimate and has
+  # to climb; and the maximum itself, which is above it before any step.
+  S <- as.matrix(fit$estimate$cov)
+  centres <- cbind(fit$estimate$raw - 1.25 * step, fit$estimate$raw)
+  distance <- apply(centres - moved$estimate$raw, 2, function(d) sum(d * solve(S, d)))
+  expect_true(all(distance > bar))
+  centre <- function(at) list(bar = bar, distance = distance[at],
+    flagged = distance[at] > bar, means = centres[, at, drop = FALSE],
+    draws = 40L, secs = 0, gradients = 0)
+  along <- function(point) sum((point - fit$estimate$raw) * solve(S, step)) /
+    sum(step * solve(S, step))
+  climb <- muffled(ctsem:::.ctBackendMaximumCheck(moved, centre(1L), cores = 1,
+    progress = FALSE))
+  mc <- climb$value
+  expect_true(mc$climbed)
+  expect_lt(mc$start_values, mc$reference)
+  expect_gt(mc$iterations, 0L)
+  expect_true(mc$higher)
+  expect_gt(mc$gain, margin)
+  expect_length(mc$raw, npar)
+  expect_true(any(grepl("not the highest maximum", climb$warned, fixed = TRUE)))
+  # It stops once past the margin, nearer the maximum than it started.
+  expect_lt(abs(along(mc$raw)), 1.25)
+  # A start already past the margin is the point, with no climb, and ends the
+  # search: the other start is not climbed.
+  both <- muffled(ctsem:::.ctBackendMaximumCheck(moved, centre(1:2), cores = 1,
+    progress = FALSE))$value
+  expect_true(both$higher)
+  expect_equal(both$raw, centres[, 2L])
+  expect_identical(both$iterations, c(0L, 0L))
+  expect_gt(both$start_values[2L], both$reference + margin)
   # The climb started on the estimate's covariance, and says when it passed.
   expect_true(mc$metric)
   expect_true(all(mc$passed[mc$iterations > 0] >= 1L))
@@ -1155,18 +1186,22 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   # Asked to finish, it climbs every start to its own end and keeps each end:
   # what a sampled fit's check does before the fit is made again from the
   # highest.
-  centre <- list(bar = mc$bar, distance = mc$distance, flagged = mc$flagged,
-    means = cbind((fit$estimate$raw + moved$estimate$raw) / 2, mc$raw),
-    draws = 40L, secs = 0, gradients = 0)
-  ended <- suppressWarnings(ctsem:::.ctBackendMaximumCheck(moved, centre,
+  ended <- suppressWarnings(ctsem:::.ctBackendMaximumCheck(moved, centre(1:2),
     cores = 1, progress = FALSE, finish = TRUE))
   expect_true(ended$higher)
   expect_equal(dim(ended$ends), c(npar, 2L))
   expect_true(all(is.finite(ended$ends)))
   expect_true(all(ended$passed >= 1L))
-  expect_true(all(ended$end_values > ended$reference + ctsem:::.ctMaximumMargin))
+  expect_true(all(ended$end_values > ended$reference + margin))
   expect_equal(ended$value, max(ended$end_values))
   expect_gte(ended$value, mc$value - 1e-6)
+  # Each end is far nearer the maximum than the moved estimate is, along the
+  # direction it was moved (0 at the maximum, 1 at the moved estimate, in the
+  # Hessian's metric). Across the other directions an end lies where the
+  # climb's own rule stopped it: the posterior is up to 4.6 times wider than
+  # the Hessian's normal, most along the ridge between the initial and
+  # manifest means.
+  expect_lt(max(abs(apply(ended$ends, 2, along))), 0.5)
 })
 
 test_that("ctFit(optimize = FALSE) fits again from a higher point before it samples", {
