@@ -1272,8 +1272,7 @@ test_that("the maximum check is of the parameters where missing TI predictor val
   set.seed(8)
   data$x <- stats::rnorm(12)[data$id]
   data$x[data$id %in% c(3, 8)] <- NA
-  # Without the fit's own checks, which read nothing here and whose compile
-  # for a model of this shape takes minutes.
+  # Without the fit's own checks, which nothing here reads.
   fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
     cores = 1, priors = TRUE, optimcontrol = list(finishsamples = 20, checks = FALSE))))
   npar <- length(fit$estimate$raw)
