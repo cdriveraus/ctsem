@@ -365,7 +365,8 @@
   # effect as the filter's marginal, which it is, and samples it as one. Where
   # random effects are drawn it samples the joint (sample_smc_joint.jl). It is
   # refused where the latent states are drawn.
-  if (identical(control$sampler, "smc") && !marginal && !isTRUE(state_explicit))
+  if (identical(control$sampler, "smc") && !marginal && !isTRUE(state_explicit) &&
+      isTRUE(getOption("ctsem.race.oldsmc")))
     marginal <- !.ctSampleDrawsEffects(fit, control)
   if (identical(control$sampler, "smc") && isTRUE(state_explicit)) {
     stop("control$sampler = 'smc' samples the parameters and random effects, ",
@@ -950,8 +951,10 @@
 # its chains, budget, R-hat target and map settings are NUTS's. On a marginal
 # target SMC's final phase is many short chains with no R-hat.
 .ctSampleSmcJoint <- function(sampler, target) {
-  identical(sampler, "smc") && !isTRUE(target$marginal) &&
-    !isTRUE(target$state_explicit)
+  # TEMPORARY, for the race (scripts/nuts-coreset-race-2026-12): the option
+  # runs the many short chains on a marginal target.
+  identical(sampler, "smc") && !isTRUE(target$state_explicit) &&
+    !(isTRUE(target$marginal) && isTRUE(getOption("ctsem.race.oldsmc")))
 }
 
 # The engine kernel a run takes, for what its settings mean: 'nuts' through
@@ -1736,9 +1739,9 @@
     # On the joint target the particles start from the map built at the
     # estimate, and the effects are reported in the layer's layout as NUTS
     # reports them (sample_smc_joint.jl).
-    joint <- !isTRUE(target$marginal)
+    joint <- smcjoint
     arguments <- list(objective, .ctJuliaNumericVector(
-      if (joint) target$estimate else target$smcstart),
+      if (isTRUE(target$marginal)) target$smcstart else target$estimate),
       nparticles = as.integer(settings$particles), maxdepth = settings$maxdepth,
       target_accept = settings$target_accept, maxdelta = settings$maxdelta,
       seed = as.integer(seed)[1L], ndraws = as.integer(draws),
@@ -1762,7 +1765,7 @@
       if (!settings$keep_learning) arguments$keep_learning <- FALSE
       if (!settings$cell_coupling) arguments$cell_coupling <- FALSE
       arguments$npar <- as.integer(target$npar)
-      arguments$save_effects <- isTRUE(saveEffects)
+      arguments$save_effects <- isTRUE(saveEffects) && !isTRUE(target$marginal)
       if (!is.null(report)) arguments$report <- report
     }
     entry <- module$ctsem_sample_smc
