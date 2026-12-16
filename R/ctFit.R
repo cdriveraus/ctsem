@@ -1012,12 +1012,16 @@ T0VARredundancies <- function(ctm) {
 #' used where a measurement variance, threshold, asymptote or \code{WIENER}
 #' cell depends on a latent state, per state, and for a choice and response
 #' time indicator with \code{ndtrange} or \code{biasrange}. The default,
-#' \code{'auto'}, starts at 3 and adds nodes in the same refinement as the
-#' substeps, until more no longer move the estimates by more than
-#' \code{substeptol} standard errors. Where several such states covary, so
-#' that nodes per state would multiply into many points, \code{'auto'} uses a
-#' lattice rule instead, starting at 144 points and doubling in the same
-#' refinement. The numbers used are reported in \code{fit$substeps}. A number
+#' \code{'auto'}, starts at 3 and adds two nodes at a time near the optimum,
+#' until more no longer move the estimates by more than
+#' \code{nodetol} standard errors (default 0.5). The nodes and
+#' the steps between observations are refined separately, each only when its
+#' own error is over its own tolerance. Where several such states
+#' covary, so that nodes per state would multiply into many points,
+#' \code{'auto'} uses a lattice rule instead, starting at 144 points and
+#' doubling with the nodes. The nodes used, and how far their last refinement
+#' moved the estimates (\code{nodeshift}) and the log likelihood
+#' (\code{nodellshift}), are reported in \code{fit$substeps}. A number
 #' fixes the nodes per state, and 1 evaluates such cells at the predicted
 #' state, as in earlier versions. An \code{ndtrange} is integrated with four
 #' more nodes than the number.
@@ -1036,6 +1040,13 @@ T0VARredundancies <- function(ctm) {
 #' from their stationary distribution, with the long run mean
 #' \code{-DRIFT^-1 CINT} and the asymptotic covariance, and T0MEANS and T0VAR
 #' are not estimated. This suits processes observed long after they began.
+#' This distribution, and those of the \code{'stationary'} cells below, is
+#' the stationary distribution where the slowest process settles within the
+#' longest time span of a subject in the data. For slower processes, and for
+#' a DRIFT with no stationary distribution, it is the distribution of the
+#' process begun at zero some time before the first observation, a time that
+#' falls smoothly to ten such spans as the slowest time constant grows to ten
+#' spans.
 #' Requires \code{backend='julia'}, a continuous time model, DRIFT and CINT
 #' matrices that do not depend on the latent states, and DRIFT, CINT and
 #' DIFFUSION matrices that do not depend on time dependent predictors. A
@@ -1453,6 +1464,11 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
       suppressWarnings(stats::sd(as.numeric(datalong[, v]), na.rm = TRUE)), numeric(1)),
     checks = TRUE, fit = fit, estonly = isTRUE(optimcontrol$estonly))
   ctm <- setup$ctm
+  # A stationary start's horizon, from these data and kept on the model, so a
+  # rebuild of the fit's objective on other data integrates to the same time
+  # (`.ctStationaryHorizon()`).
+  if (isTRUE(as.logical(ctm$stationary)) || !is.null(ctm$t0stationary))
+    ctm$t0horizon <- .ctStationaryHorizon(datalong, ctm)
   intoverpop <- setup$intoverpop
   intoverpopmethod <- setup$intoverpopmethod
   intoverpopreason <- setup$intoverpopreason

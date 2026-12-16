@@ -198,6 +198,8 @@ include("sample_map.jl")
 # Its units' common scale and the members' summaries as functions of theta.
 include("sample_map_units.jl")
 include("sample_map_cells.jl")
+# Tempered SMC on the joint target, through the map's refits.
+include("sample_smc_joint.jl")
 # A climb of a fit's objective from where the sampler's chains are centred
 # (`ctsem_map_centre`), for R's check for a higher maximum.
 include("higher_maximum.jl")

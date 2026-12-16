@@ -20,7 +20,7 @@ isdefined(@__MODULE__, :_oracle_hessian) ||
 function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, ti=false,
     td=false, stationary=false, continuous=true, rows=false, relin=false, plan=-1,
     moment=false, cat=false, timiss=false, elements=false, count=false, censor=false,
-    response=false, asym=false, floor=false, noise=false)
+    response=false, asym=false, floor=false, noise=false, horizon=Inf)
     drift = [-0.6 0.2; 0.1 -0.5]
     # `floor`: the first and third manifests load on nothing, so with `cat`
     # their predictors have no variance -- the first a count or censored item
@@ -158,6 +158,12 @@ function _tangent_test_model(; driftscale=1.0, max_timestep=Inf, perrow=false, t
         # over the closure the second drives into it.
         stationary_mean=elements ? [1, 0] : Int[], stationary_block=elements ? [1, 0] : Int[],
         stationary_closure=elements ? [1, 1] : Int[])
+    # `horizon`: the model's horizon (`CTSEMStationaryElements`). The drift's
+    # time scale is about 1.7 (`_ctsem_stationary_timescale!`), so at 2.5 the
+    # start's moments are integrated, by the series kernels, to about 3.2, on
+    # the stretch where the start's horizon falls with the time scale
+    # (`_ctsem_horizon_of_timescale`).
+    sp.stationary_elements.horizon = horizon
     npar = ti ? (timiss ? 33 : 31) : cat ? npar_cat : (rows || noise) ? 26 : td ? 24 : 22
     starts = Int[]
     times = Float64[]
@@ -230,7 +236,8 @@ _tangent_dual_hessian(objective, values) = _oracle_hessian(objective, values)
         (cat=true, floor=true, count=true, asym=true),
         (cat=true, floor=true, censor=true, response=true),
         (stationary=true, perrow=true), (elements=true,), (elements=true, perrow=true),
-        (elements=true, max_timestep=0.4),
+        (elements=true, max_timestep=0.4), (stationary=true, horizon=2.5),
+        (elements=true, horizon=2.5),
         # Stationary moments on each subject's own layer, weighted in its walk,
         # beside the shared layer's once a block above.
         (ti=true, stationary=true), (ti=true, elements=true),
@@ -250,6 +257,31 @@ _tangent_dual_hessian(objective, values) = _oracle_hessian(objective, values)
         @test ctsem_hessian(objective, values) == (H .+ H') ./ 2
         cols = [3, 7, 13, 20]
         @test ctsem_hessian_columns(objective, values, cols) ≈ reference[:, cols] rtol = 1e-11
+    end
+end
+
+# A start integrated to a horizon exists where the stationary one does not:
+# with cross effects of 1 the drift has an eigenvalue near +0.17, and the
+# horizon is the model's. The adjoint against forward mode there, and the
+# hand-coded Hessian against the dual's.
+@testset "a stationary start to a horizon past the edge" begin
+    for opts in ((stationary=true,), (elements=true,))
+        objective, values = _tangent_test_model(; opts..., horizon=20.0)
+        values = copy(values)
+        values[2] = 1.0
+        values[3] = 1.0
+        n = length(values)
+        @test isfinite(objective(values))
+        adjoint = ContinuousTimeSEM.ctsem_adjoint_gradient(objective, values)
+        forward = ForwardDiff.gradient(objective, values)
+        @test adjoint.value ≈ objective(values) rtol = 1e-12
+        @test adjoint.gradient ≈ forward rtol = 1e-10
+        H = zeros(n, n)
+        @test ContinuousTimeSEM._tan_hessian_columns!(H, objective, values, collect(1:n),
+            nothing)
+        @test (H .+ H') ./ 2 ≈ _tangent_dual_hessian(objective, values) rtol = 1e-10
+        objective.params.stationary_elements.horizon = Inf
+        @test !isfinite(objective(values))
     end
 end
 
