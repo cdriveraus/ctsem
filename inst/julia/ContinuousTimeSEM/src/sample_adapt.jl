@@ -420,7 +420,7 @@ that agree on location but not on spread -- chains that have missed a tail.
 `ess` is the bulk effective size (rank-normalised draws) and `ess_tail` the
 tails' (`_tail_ess`).
 
-`draws` is `ndim x (nchains * ndraws)`, chain-major -- the layout `ctsem_sample`
+`draws` is `ndim x (nchains * ndraws)`, chain-major -- the layout every sampler
 returns, and the one that crosses the R bridge as a single matrix. Given
 `lengths` in place of a chain count, chain `c` is the next `lengths[c]`
 columns: chains of different lengths, which processes running at different

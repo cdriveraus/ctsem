@@ -10,7 +10,7 @@ MANIFESTMEANS, T0MEANS, CINT or TDPREDEFFECT through the affine transform, in a
 linear Gaussian model -- are integrated (`_HYBRID_FULL`), so the target is the
 exact joint over theta and the effects that remain: fewer dimensions, and none
 of those effects' dependence on the others for the sampler to cross. On the
-layer it is the joint `ctsem_sample` draws.
+layer it is the joint over theta and every effect.
 
 # The map
 
@@ -4093,7 +4093,7 @@ export ctsem_map_centre
 
 Sample the joint posterior through a learnt map (this file's header). `laplace`
 is the hybrid objective where the model has effects the filter integrates, the
-layer otherwise; the keywords are `ctsem_sample`'s, plus the map's: `windows`
+layer otherwise; the keywords are `ctsem_sample_marginal`'s, plus the map's: `windows`
 (draws a chain in each learning window, after `nwarmup` warm-up iterations on
 the map from the fit), `nsettle` (the re-tuning warm-up after each refit and
 before the kept draws), `ncheck` (a check window under the final map),
@@ -4110,7 +4110,7 @@ from those draws, to the draws an uninterrupted call returns. So a caller can
 act on the first window before the rest is paid for, and a run it lets go on
 loses nothing.
 
-Returns `ctsem_sample`'s record, with the draws of theta and, with
+Returns the samplers' record (`_sample_result`), with the draws of theta and, with
 `save_effects`, of the natural deviations, plus the map's: `gradients` (every
 density evaluation and score pass, in gradients), the learning windows, the
 kept draws' gradients and how well the final map fits them (`kept`,
@@ -4444,7 +4444,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             target_accept=[r.target for r in results],
             warmup_divergent=[r.warmup_divergent for r in results], trace=final.trace,
             saved_effects=save_effects, effects=reported.effects),
-        (sampler="nuts", placement=_saem_placement_summary(nothing),
+        (sampler="nuts",
          map=(gradients=counter[] + extra + (hybrid ? total : 0),
               learn_gradients=learn_gradients, learn_secs=learned,
               # Iterations a chain before its kept draws: the learning
