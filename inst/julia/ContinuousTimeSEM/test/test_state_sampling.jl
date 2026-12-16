@@ -672,6 +672,16 @@ end
     run = P.ctsem_sample_map(joint, theta0; hessian=H, ndraws=300, min_ess=400.0,
         max_draws=6000, seed=8)
     @test !run.map.fixed
+    # A call goes on from its own first window, the maximum check's, as it would
+    # have without stopping there. At one thread, where the sums over subjects
+    # add in one order.
+    from(; kwargs...) = P.ctsem_sample_map(joint, theta0; hessian=H, ndraws=20,
+        nchains=2, seed=8, kwargs...)
+    P._ctsem_with_max_chunks(1) do
+        begun = from(first_only=true)
+        @test length(P.ctsem_map_centre(begun).distance) == 2
+        @test from(resume=begun).draws == from().draws
+    end
     # With the map kept as built from the fit, the same record.
     kept = P.ctsem_sample_map(joint, theta0; hessian=H, nwarmup=20, ndraws=20,
         nchains=2, seed=8, fixed=true)
