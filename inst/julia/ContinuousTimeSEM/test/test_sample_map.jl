@@ -58,11 +58,16 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
     # A filter objective is sampled through a view of it without effects, built
     # by each call; a call going on from a first window takes that window's.
     objective = laplace.objective
-    from(; kwargs...) = P.ctsem_sample_map(objective, x0; npar=npar,
-        hessian=P.ctsem_hessian(objective, x0), nchains=2, ndraws=20, seed=3, kwargs...)
-    begun = from(first_only=true)
+    Hf = P.ctsem_hessian(objective, x0)
+    from(; kwargs...) = P.ctsem_sample_map(objective, x0; npar=npar, hessian=Hf,
+        nchains=2, ndraws=20, seed=3, kwargs...)
+    # At one thread, where the sums over subjects add in one order.
+    begun = P._ctsem_with_max_chunks(1) do
+        begun = from(first_only=true)
+        @test from(resume=begun).draws == from().draws
+        begun
+    end
     @test length(P.ctsem_map_centre(begun).distance) == 2
-    @test from(resume=begun).draws == from().draws
     @test_throws ArgumentError P.ctsem_sample_map(_joint_linear(12)[1].objective, x0;
         npar=npar, nchains=2, ndraws=20, resume=begun)
 end
