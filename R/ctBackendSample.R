@@ -535,7 +535,8 @@
 }
 
 # The map's learning record (`ctsem_sample_map`): its cost in gradients and
-# learning's share of it, and per window its draws a chain, the chains
+# learning's share of it, taken over every unit or over a coreset of them,
+# the same in full gradients (`cost`, `learn_cost`), and per window its draws a chain, the chains
 # restarted, the summaries refitted, theta's shrinkage (NaN for the check
 # window), the step its chains shared, the seconds its refit's rows and
 # theta's map took, the smallest and largest step its chains settled and
@@ -553,6 +554,8 @@
     integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows,
     kept_gradients = as.numeric(m$kept_gradients),
     kept_seconds = as.numeric(.ctJuliaOr(m$kept_secs, NA_real_)),
+    cost = as.numeric(.ctJuliaOr(m$cost, NA_real_)),
+    learn_cost = as.numeric(.ctJuliaOr(m$learn_cost, NA_real_)),
     dimension = as.integer(npar) + as.integer(m$coordinates),
     kept = .ctMapFitReading(m$kept, parnames),
     learnt = .ctMapFitReading(m$learnt, parnames),
@@ -1698,6 +1701,9 @@
     if (mapped && !settings$unit_functions) arguments$unit_functions <- FALSE
     if (mapped && !settings$keep_learning) arguments$keep_learning <- FALSE
     if (mapped && !settings$cell_coupling) arguments$cell_coupling <- FALSE
+    # Read where the parameters are all the chains sample; the engine ignores
+    # it where effects are drawn (sample_map_coreset.jl).
+    if (mapped && !settings$coreset) arguments$coreset <- FALSE
   } else if (!identical(target$gradient, "adjoint")) {
     # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
     # explicitly when something asked for the other one.
