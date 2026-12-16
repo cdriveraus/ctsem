@@ -4227,6 +4227,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     coreset::Bool=true)
     _laplace_refuse_ti(laplace, "NUTS through the learnt map")
     t0 = time()
+    forward0 = ctsem_forward_gradients()
+    explosive0 = ctsem_explosive_passes()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
     _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)
     sampler = ctsem_sampler(laplace, npar)
@@ -4510,6 +4512,10 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             saved_effects=save_effects, effects=reported.effects),
         _surrogate_record(chains.surrogates),
         (sampler="nuts",
+         # Forward-mode subject gradients and explosive filter passes during
+         # this call, which R reads to look for explosive draws.
+         forward_gradients=ctsem_forward_gradients() - forward0,
+         explosive_passes=ctsem_explosive_passes() - explosive0,
          # The units a coreset is chosen from, 0 where none applies.
          nunits=_jmap_coreset_capable(laplace) ? length(laplace.units.members) : 0,
          map=(gradients=counter[] + extra + (hybrid ? total : 0),

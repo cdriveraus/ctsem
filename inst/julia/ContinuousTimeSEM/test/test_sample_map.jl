@@ -34,6 +34,9 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
         # With `fixed` there is no learning window, nothing is refitted during
         # the kept draws, and the warm-up is the one asked for.
         @test run.map.fixed == fixed
+        # The counts R reads to look for explosive draws: none on this
+        # stable fixture, and both reported.
+        @test (run.forward_gradients, run.explosive_passes) == (0, 0)
         @test isempty(run.map.windows) == fixed
         fixed && @test run.map.warmup == 200
         fixed && @test isempty(run.map.relearned)

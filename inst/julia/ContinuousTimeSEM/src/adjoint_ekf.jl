@@ -631,21 +631,6 @@ function ctsem_explosive_subjects(f)
 end
 
 """
-    _with_forward_count(f)
-
-`f()`'s named tuple with `forward_gradients`, the forward-mode subject gradients
-taken during it, and `explosive_passes`, the filter passes that crossed
-`_CTSEM_EXPLOSIVE_GROWTH`, added: how a sampler reports them.
-"""
-function _with_forward_count(f)
-    n0 = ctsem_forward_gradients()
-    e0 = ctsem_explosive_passes()
-    result = f()
-    return merge(result, (forward_gradients=ctsem_forward_gradients() - n0,
-        explosive_passes=ctsem_explosive_passes() - e0))
-end
-
-"""
     ctsem_explosive_draws(objective, draws)
 
 Evaluate `objective` at each column of `draws` and report how many columns had

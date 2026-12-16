@@ -957,11 +957,6 @@ end
         g = CT.ctsem_adjoint_gradient(sparse, values).gradient
         @test CT.ctsem_forward_gradients() == n0 + 1
         @test maximum(abs.(g .- reference) ./ max.(1.0, abs.(reference))) < 1e-8
-        # And a sampler's result reports both (`_with_forward_count`).
-        counted = CT._with_forward_count(() -> (ok=true,
-            g=CT.ctsem_adjoint_gradient(sparse, values)))
-        @test counted.forward_gradients == 1
-        @test counted.explosive_passes >= 1
     finally
         CT.ctsem_set_adjoint_growth!(old)
     end
