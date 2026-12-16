@@ -536,7 +536,8 @@
 
 # The map's learning record (`ctsem_sample_map`): its cost in gradients and
 # learning's share of it, taken over every unit or over a coreset of them,
-# the same in full gradients (`cost`, `learn_cost`), and per window its draws a chain, the chains
+# the same in full gradients (`full_gradients`, `learn_full_gradients`), and
+# per window its draws a chain, the chains
 # restarted, the summaries refitted, theta's shrinkage (NaN for the check
 # window), the step its chains shared, the seconds its refit's rows and
 # theta's map took, the smallest and largest step its chains settled and
@@ -554,8 +555,8 @@
     integrated = isTRUE(m$integrated), coupled = as.integer(m$coupled), windows = windows,
     kept_gradients = as.numeric(m$kept_gradients),
     kept_seconds = as.numeric(.ctJuliaOr(m$kept_secs, NA_real_)),
-    cost = as.numeric(.ctJuliaOr(m$cost, NA_real_)),
-    learn_cost = as.numeric(.ctJuliaOr(m$learn_cost, NA_real_)),
+    full_gradients = as.numeric(.ctJuliaOr(m$full_gradients, NA_real_)),
+    learn_full_gradients = as.numeric(.ctJuliaOr(m$learn_full_gradients, NA_real_)),
     dimension = as.integer(npar) + as.integer(m$coordinates),
     kept = .ctMapFitReading(m$kept, parnames),
     learnt = .ctMapFitReading(m$learnt, parnames),

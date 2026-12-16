@@ -118,7 +118,7 @@ end
         @test all(0 .< run.coreset_size .< 150)
         @test !any(run.coreset_abandoned)
         @test all(run.coreset_accepted ./ run.coreset_proposed .> 0.5)
-        @test run.map.cost < run.map.gradients / 3
+        @test run.map.full_gradients < run.map.gradients / 3
         X = run.draws
         @test all(abs.(vec(mean(X; dims=2)) .- m) ./ (sd ./ sqrt.(run.ess)) .< 4)
         @test all(0.93 .< vec(std(X; dims=2)) ./ sd .< 1.07)
@@ -174,7 +174,7 @@ end
             run = P.ctsem_sample_map(laplace, x; common..., resume=first)
             @test run.draws == whole.draws
             @test run.map.gradients == whole.map.gradients
-            @test run.map.cost ≈ whole.map.cost
+            @test run.map.full_gradients ≈ whole.map.full_gradients
             @test run.coreset_size == whole.coreset_size
         end
     end
@@ -187,7 +187,7 @@ end
     run = P.ctsem_sample_map(laplace, x; hessian=H, nchains=2, ndraws=20, min_ess=0.0,
         seed=3, coreset=false)
     @test !run.coreset
-    @test run.map.cost == run.map.gradients
+    @test run.map.full_gradients == run.map.gradients
     starts, times, data = _laplace_test_data(6, 1)
     joint = ctsem_laplace_objective(ctsem_objective(_LAPLACE_LINEAR_OBJECTIVE.params, starts,
         times, data; prior_index=collect(1:8), prior_scale=ones(8)), [1, 2], [6, 7], [8],

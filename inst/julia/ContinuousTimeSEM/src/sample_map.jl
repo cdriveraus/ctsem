@@ -4191,8 +4191,9 @@ tested against the full density, where the parameters are the whole vector
 sampled (sample_map_coreset.jl); false takes every unit at every step, for the
 same posterior, and is what that is checked against. Ignored where effects are
 drawn. The record says what the chains ended on (`coreset_size` and its
-fellows, `_surrogate_record`) and what the run cost in full gradients (`cost`,
-beside the count of gradients taken on either density, `gradients`).
+fellows, `_surrogate_record`) and what the run cost in full gradients
+(`full_gradients`, beside the count of gradients taken on either density,
+`gradients`).
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -4448,7 +4449,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     resumed_secs = resume === nothing ? 0.0 : resume.secs
     learned = time() - t0 + resumed_secs
     learn_gradients = counter[] + extra
-    learn_cost = _jmap_full_gradients(chains) + extra
+    learn_full = _jmap_full_gradients(chains) + extra
 
     # The kept draws, to the targets, judged on theta: under a map learnt on
     # while they are drawn (`keep_learning`), or under the map learning ended
@@ -4489,8 +4490,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
          map=(gradients=counter[] + extra + (hybrid ? total : 0),
               # What those cost in full gradients, with the full values at the
               # endpoints of draws on a coreset and at its fits' points.
-              cost=_jmap_full_gradients(chains) + extra + (hybrid ? total : 0),
-              learn_cost=learn_cost,
+              full_gradients=_jmap_full_gradients(chains) + extra + (hybrid ? total : 0),
+              learn_full_gradients=learn_full,
               learn_gradients=learn_gradients, learn_secs=learned,
               # Iterations a chain before its kept draws: the learning
               # schedule and the final phase's warm-up.
