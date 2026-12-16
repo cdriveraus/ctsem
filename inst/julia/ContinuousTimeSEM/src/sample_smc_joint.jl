@@ -267,11 +267,11 @@ end
 _smc_hands_over(t::_SMCJoint) = true
 
 """
-    _smc_handover(t, X, owed, full, geo, step, span, nchains, coreset, seed)
+    _smc_handover(t, X, owed, full, geo, step, nmoves, nchains, coreset, seed)
 
 What the kept draws start from (`ctsem_sample_map`'s `handover`), given the
 cloud `X` at the posterior: `nchains` of the last stage's chain ends (every
-`span`-th particle) taken in an order spread over the cloud
+`nmoves`-th particle) taken in an order spread over the cloud
 (`_smc_spread_order`), the last stage's map `geo` and its step, the cloud's
 theta as the draws theta's map is learnt from and, where the stages moved on
 coresets (`coreset`), the units' terms there (`full`, `_smc_values`) as those
@@ -279,9 +279,9 @@ the chains' coreset is fitted to. After moves on a coreset the cloud is
 resampled by the log weights they left owing (`owed`) before any of that.
 """
 function _smc_handover(t::_SMCJoint, X::AbstractMatrix{Float64},
-    owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, span::Int,
+    owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, nmoves::Int,
     nchains::Int, coreset::Bool, seed::Integer)
-    ends = collect(span:span:size(X, 2))
+    ends = collect(nmoves:nmoves:size(X, 2))
     order = ends[_smc_spread_order(length(ends))]
     nkept = min(nchains, length(order))
     picks = order[1:nkept]
@@ -304,7 +304,7 @@ function _smc_handover(t::_SMCJoint, X::AbstractMatrix{Float64},
 end
 
 """
-    _smc_finish(t, X, owed, full, geo, step, span, kept; kwargs...)
+    _smc_finish(t, X, owed, full, geo, step, nmoves, kept; kwargs...)
 
 NUTS through the map's kept draws from the cloud `X` at the posterior (this
 file's header), `kept.nchains` chains of them, from what `_smc_handover` makes
@@ -312,12 +312,12 @@ of the last stage. `ctsem_sample_map`'s `kept` settings and the keywords are
 its own. Returns its record.
 """
 function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64},
-    owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, span::Int,
+    owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, nmoves::Int,
     kept::NamedTuple; coreset::Bool, seed::Integer, ndraws::Int, min_ess::Real,
     mean_ess::Real, max_draws::Int, rhat_target::Real, maxdepth::Int,
     target_accept::Float64, maxdelta::Float64, verbose::Bool, progress_overwrite::Bool,
     progress_callback, progress_sink)
-    handover = _smc_handover(t, X, owed, full, geo, step, span, kept.nchains, coreset, seed)
+    handover = _smc_handover(t, X, owed, full, geo, step, nmoves, kept.nchains, coreset, seed)
     verbose && println(_console(), "  NUTS through the map from ", length(handover.starts),
         " particles, learning on from their draws")
     return ctsem_sample_map(t.sampler.laplace, t.m0.theta0; npar=t.sampler.npar,
