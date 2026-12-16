@@ -436,9 +436,9 @@ test_that("checked samples a direction the Hessian gives no curvature", {
   covariance <- details$proposal_covariance %||% details$covariance
   expect_equal(covariance$nullMass, c(0, 1), tolerance = 1e-8)
   expect_equal(covariance$heldMass, c(0, 0), tolerance = 1e-8)
-  expect_equal(ctsem:::.ctBackendHeldMass(details), c(0, 0), tolerance = 1e-8)
-  expect_equal(ctsem:::.ctBackendHeldMass(hess$uncertaintyfit$details), c(0, 1),
-    tolerance = 1e-8)
+  expect_equal(ctsem:::.ctBackendHeldDirections(details), matrix(0, 2, 0))
+  expect_equal(abs(ctsem:::.ctBackendHeldDirections(hess$uncertaintyfit$details)),
+    cbind(c(0, 1)), tolerance = 1e-8)
 })
 
 test_that("checked corrects the funnel a variance from six observations makes", {

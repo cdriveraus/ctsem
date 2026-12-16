@@ -1433,7 +1433,8 @@ ctOptimSafeCov <- function(cov, ridge=1e-8){
   # dropped direction, which named fewer and depended on the basis.
   loaded <- which(mass >= .ctNullMassBar())
   list(cov=cov, nnull=sum(!keep), nullEigenvalues=values[!keep],
-    nullParameters=loaded, nullMass=mass, threshold=threshold)
+    nullParameters=loaded, nullMass=mass, nullVectors=nullvectors,
+    threshold=threshold)
 }
 
 ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(), warn=TRUE,
@@ -1484,6 +1485,7 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
   nullEigenvalues <- numeric()
   nullParameters <- integer()
   nullMass <- numeric()
+  nullVectors <- NULL
   usedGinv <- FALSE
   infoNearPD <- FALSE
   covNearPD <- FALSE
@@ -1584,6 +1586,7 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
       nullEigenvalues <- projected$nullEigenvalues
       nullParameters <- projected$nullParameters
       nullMass <- projected$nullMass
+      nullVectors <- projected$nullVectors
       minInfoEigenFinal <- projected$threshold
       minCovEigenFinal <- min(eigen(cov, symmetric=TRUE,
         only.values=TRUE)$values)
@@ -1659,8 +1662,11 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
     nullEigenvalues=nullEigenvalues,
     nullParameters=nullParameters,
     # Per coordinate, so a caller can ask which reported spreads the
-    # projection removed rather than only how many directions it dropped.
+    # projection removed rather than only how many directions it dropped, and
+    # the directions, which say it of a quantity computed from several
+    # coordinates (`.ctBackendNoWidthValues()`).
     nullMass=nullMass,
+    nullVectors=nullVectors,
     # How many of those directions were dropped because the likelihood was
     # measured flat along them rather than because their eigenvalue had
     # underflowed, and by how much the likelihood moved when they were walked.
@@ -1690,14 +1696,15 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
     cov <- widened$cov
     eW <- eigen(cov, symmetric=TRUE)
     held <- eW$values <= 1e-10 * max(eW$values)
-    heldMass <- if(any(held)) rowSums(eW$vectors[, held, drop=FALSE]^2) else
-      rep(0, nrow(cov))
+    heldVectors <- eW$vectors[, held, drop=FALSE]
+    heldMass <- rowSums(heldVectors^2)
     diagnostics$widened <- list(n=length(widened$widths), widths=widened$widths,
       directions=widened$directions, evaluations=widened$evaluations)
     # Per coordinate, as `nullMass`, but of the directions still held at no
     # width: what the intervals of the routes that drew from this have no
     # spread along (`.ctBackendHeldMass()`).
     diagnostics$heldMass <- heldMass
+    diagnostics$heldVectors <- heldVectors
     repairSteps <- c(repairSteps, paste0(length(widened$widths),
       ' of them given, for sampling, the width the log density falls half a ',
       'unit over along them'))
@@ -3926,7 +3933,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' parameter's share of the directions left out of the inversion, and
 #' \code{$unidentified} names the parameters with enough of it to have an
 #' infinite variance. \code{summary()} reports their sd, interval and z as
-#' \code{NA}.
+#' \code{NA}, and those of every system matrix cell, threshold, population sd
+#' and correlation that depends on them. \code{$directions} holds the
+#' directions left out, one per column.
 #'
 #' \emph{Backend specific arguments.} \code{method = 'fullbootstrap'},
 #' \code{control$bootstrapFitCores}, \code{control$bootstrapTol} and
