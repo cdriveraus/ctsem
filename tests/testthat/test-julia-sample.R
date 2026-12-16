@@ -1258,56 +1258,54 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_no_warning(unused(list(draws = 400, particles = 40), "smc", character(0)))
 })
 
-test_that("tempered SMC samples the marginal posterior through the same assembly", {
+test_that("tempered SMC of the parameters alone hands over to NUTS's chains, and reports as they do", {
   skip_without_julia()
   fit <- .no_effects_fixture()
   npar <- length(fit$estimate$raw)
   # control$sampler = 'smc' (`ctsem_sample_smc`, checked on closed forms in
   # the engine suite): particles carried from the check's normal to the
-  # posterior, then as many of them chains as the effective size needs. What
-  # is left for here is the assembly, the
-  # record, the refusals, and agreement with NUTS on the same marginal.
-  smc <- suppressWarnings(suppressMessages(
-    ctFitUncertainty(fit, method = "sample", cores = 1,
-      control = list(sampler = "smc", particles = 40,
-        draws = 400, processes = FALSE))))
+  # posterior, then the chains asked for through the map from them. What is
+  # left for here is the assembly, the record, and agreement with NUTS on the
+  # same posterior.
+  ask <- function(fit, ...) suppressWarnings(suppressMessages(ctFitUncertainty(fit,
+    method = "sample", cores = 1, control = list(processes = FALSE, seed = 2L, ...))))
+  smc <- ask(fit, sampler = "smc", particles = 40, chains = 2, draws = 400)
   d <- smc$sample
   expect_identical(d$sampler, "smc")
   expect_identical(d$target, "marginal")
   expect_identical(d$nparticles, 40L)
-  expect_true(d$chains >= 16L && d$chains <= 40L)
-  expect_gte(d$final_tau, 1)
-  expect_identical(d$warmup, 0L)
-  expect_gte(d$draws, 20L)
-  expect_equal(dim(smc$estimate$rawposterior), c(d$chains * d$draws, npar))
-  expect_true(all(is.finite(smc$estimate$rawposterior)))
   expect_gte(d$nstages, 1L)
   expect_equal(utils::tail(d$stage_beta, 1), 1)
-  expect_length(d$stepsize, d$chains)
-  expect_true(all(d$stepsize == d$stepsize[1]))
-  expect_true(is.infinite(d$rhat_target))
-  # No R-hat: its chains start from particles already drawn from the
-  # posterior, so their agreement says nothing about mixing.
-  expect_length(d$rhat, npar)
-  expect_true(all(is.na(d$rhat)))
-  expect_true(all(is.na(summary(smc)$popmeans$Rhat)))
-  expect_output(print(d), "tempered SMC")
-  # NUTS with a fixed metric on the same target, for the means.
+  expect_identical(d$chains, 2L)
+  expect_equal(dim(smc$estimate$rawposterior), c(d$chains * d$draws, npar))
+  expect_true(all(is.finite(smc$estimate$rawposterior)))
+  # Judged by R-hat as NUTS's chains are.
+  expect_equal(d$rhat_target, 1.01)
+  expect_true(all(is.finite(d$rhat)))
+  expect_true(all(is.finite(summary(smc)$popmeans$Rhat)))
+  expect_false(is.null(d$map))
+  expect_output(print(d), "2 chains x [0-9]+ draws of NUTS through the map")
+  # No random effect, so no coordinate beside the parameters.
+  expect_equal(d$smc_joint$coordinates, 0)
   nuts <- .fixed_nuts_reference(fit, chains = 2L, draws = 400L)$estimate$rawposterior
   expect_lt(max(abs(colMeans(smc$estimate$rawposterior) - colMeans(nuts)) /
     apply(nuts, 2, stats::sd)), 0.5)
-  # The joint target of a fit whose one effect the filter integrates draws
-  # the parameters alone, and SMC samples it as the marginal it is.
+  # A fit whose one effect the filter integrates: the joint posterior, its
+  # parameters drawn and its effects reported, as NUTS reports them.
   joint <- .sample_fixture()
-  expect_false(ctsem:::.ctSampleDrawsEffects(joint))
-  integrated <- suppressWarnings(suppressMessages(
-    ctFitUncertainty(joint, method = "sample", cores = 1,
-      control = list(sampler = "smc", particles = 40, draws = 100,
-        processes = FALSE))))
-  expect_identical(integrated$sample$sampler, "smc")
-  expect_identical(integrated$sample$target, "marginal")
+  integrated <- ask(joint, sampler = "smc", particles = 40, chains = 2, draws = 100)
+  reference <- ask(joint, chains = 2, draws = 100)
+  expect_identical(integrated$sample$target, "joint")
   expect_equal(ncol(integrated$estimate$rawposterior), length(joint$estimate$raw))
-  expect_true(all(is.finite(integrated$estimate$rawposterior)))
+  expect_equal(integrated$sample$smc_joint$coordinates, 0)
+  expect_identical(names(integrated$sample$effect_mean),
+    names(reference$sample$effect_mean))
+  expect_lt(max(abs(integrated$sample$effect_mean - reference$sample$effect_mean) /
+    reference$sample$effect_sd), 0.5)
+  # The coreset its moves and its chains take is a choice of speed.
+  full <- ask(joint, sampler = "smc", particles = 40, chains = 2, draws = 100,
+    coreset = FALSE)
+  expect_false(isTRUE(full$sample$coreset))
 })
 
 test_that("tempered SMC samples the joint posterior through the same assembly", {
