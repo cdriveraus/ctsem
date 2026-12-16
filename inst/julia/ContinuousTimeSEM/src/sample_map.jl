@@ -4616,15 +4616,9 @@ with it, and the chains seldom enter that tail, the map learnt or kept as built
 from the fit (`fixed`). A run that missed it can report an R-hat near 1
 (CT-SEM's review/SAMPLING-state-explicit-target-2026-12.md).
 """
-function ctsem_sample_map(objective::CTSEMJointObjective, values::AbstractVector;
-    resume=nothing, kwargs...)
-    laplace = resume === nothing ? ctsem_laplace_objective(objective.objective) :
-        resume.map.sampler.laplace
-    laplace.objective === objective.objective ||
-        throw(ArgumentError("resume is another objective's first window"))
-    return ctsem_sample_map(laplace, values; npar=objective.npar, states=objective,
-        resume=resume, kwargs...)
-end
+ctsem_sample_map(objective::CTSEMJointObjective, values::AbstractVector; kwargs...) =
+    ctsem_sample_map(objective.objective, values; npar=objective.npar,
+        states=objective, kwargs...)
 
 """
     ctsem_sample_map_check(laplace, values; hessian, cross, seed, nu, h, tri)

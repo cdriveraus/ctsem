@@ -1622,7 +1622,7 @@
   # sampled missing TI predictor values among `npar`.
   maximumcheck <- NULL
   unmade <- .ctMaximumCheckUnmade(control$maximumcheck,
-    .ctSampleKernel(settings$sampler, target$state_explicit, settings$map),
+    .ctSampleKernel(settings$sampler, settings$map),
     hessian = !is.null(metric), processes = !is.null(coordinate),
     atestimate = identical(as.numeric(start), as.numeric(target$estimate)))
   if (is.null(unmade)) {
@@ -1756,8 +1756,8 @@
       verbose = verbose, progress = progress)
     if (!is.null(out)) {
       out$sample$nomaximumcheck <- .ctMaximumCheckUnmade(control$maximumcheck,
-        .ctSampleKernel(.ctBackendSamplerName(control$sampler),
-          target$state_explicit, control$map), processes = TRUE)
+        .ctSampleKernel(.ctBackendSamplerName(control$sampler), control$map),
+        processes = TRUE)
       return(out)
     }
     message("Sampling in this session instead.")
