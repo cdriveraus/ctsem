@@ -17,8 +17,8 @@
 # Laplace marginal or a variational bound is never sampled, whatever the fit
 # was optimised by. Where every effect is affine the joint has none left to
 # draw and is the exact marginal, so no case of its own is needed there,
-# except for tempered SMC, which samples the parameters alone and takes it as
-# the marginal it is (`.ctSampleDrawsEffects()`). A fit made with
+# except for tempered SMC, which takes it as the marginal it is
+# (`.ctSampleDrawsEffects()`). A fit made with
 # intoverpop = 'augmented' carries its effects as states and is sampled as
 # the filter's marginal. `ctFit(optimize=FALSE)` reads its own
 # `intoverpop`; `ctFitUncertainty(fit, 'sample')` reads the fit's, and its
