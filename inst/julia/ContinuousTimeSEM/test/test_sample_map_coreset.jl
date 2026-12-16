@@ -162,6 +162,18 @@ end
     end
 end
 
+# A divergence at the correlation bound is read off the density the chain runs
+# on (`_divergence_at_bound`), so one on a coreset passes the question on.
+struct _CoresetMapEdge end
+ContinuousTimeSEM._divergence_at_bound(::_CoresetMapEdge, x::AbstractVector) = x[1] > 1
+
+@testset "a chain that may use a coreset still places its divergences" begin
+    P = ContinuousTimeSEM
+    d = P._SurrogateDensity(_CoresetMapEdge(), :adjoint, 1, 1)
+    @test P._divergence_at_bound(d, [2.0])
+    @test !P._divergence_at_bound(d, [0.0])
+end
+
 @testset "a run on a coreset goes on from its first window as one call would, and again" begin
     P = ContinuousTimeSEM
     laplace = _CORESET_MAP_SKEWED

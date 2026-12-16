@@ -3890,10 +3890,11 @@ function _jmap_kept_refit!(st::_JMapKept, chains::_JMapChains, rng,
     moved = _jmap_moved(results, npar)
     st.pooled = hcat(st.pooled, reduce(hcat, th[moved]))
     onto = _jmap_coreset_columns(chains)
-    _jmap_learn_coreset!(chains, m, _jmap_carried(m, (last(stages),), _JMAP_CORESET_DRAWS))
     # A refit that fails keeps the map the chains are on, so the draws kept so
     # far are not lost with it.
     learnt = try
+        _jmap_learn_coreset!(chains, m,
+            _jmap_carried(m, (last(stages),), _JMAP_CORESET_DRAWS))
         _jmap_kept_learn(m, st, stages, results, rng, cfg)
     catch err
         _ctsem_must_propagate(err) && rethrow()
