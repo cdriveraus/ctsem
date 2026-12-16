@@ -1256,7 +1256,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     .ctBackendDrawDiagnostics(draws, chains)
   if (!is.null(diagnostics)) {
     out$n_eff <- diagnostics$n_eff
-    out$Rhat <- if (isFALSE(attr(chains, "rhat"))) NA_real_ else diagnostics$Rhat
+    out$Rhat <- diagnostics$Rhat
   }
   # A quantity with no posterior spread has no z, rather than an enormous one:
   # in a `poprank` fit the correlation between a regressed effect and its only
@@ -2221,14 +2221,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   lengths <- suppressWarnings(.ctSampleChainDraws(diagnostics))
   if (!length(lengths) || anyNA(lengths) || any(lengths < 1L)) return(NULL)
   if (!identical(nrow(samples), sum(lengths))) return(NULL)
-  out <- if (length(unique(lengths)) > 1L) lengths else length(lengths)
-  # Tempered SMC's chains on a marginal target start from particles already
-  # drawn from the posterior, so their agreement says nothing about mixing,
-  # and over their few draws R-hat reads autocorrelation: no R-hat for them,
-  # here as in `fit$sample` (`.ctSampleNoRhat()`). Their effective size
-  # stands.
-  if (.ctSampleNoRhat(diagnostics)) attr(out, "rhat") <- FALSE
-  out
+  if (length(unique(lengths)) > 1L) lengths else length(lengths)
 }
 
 # The convergence verdict as one line, from the tables the reader is about to
@@ -2269,8 +2262,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # The thresholds are the ones `.ctSampleWarn()` warns at, so the summary and
   # the fit-time warning cannot disagree about whether a run failed.
   rhatmax <- .ctSampleRhatCeiling(fit$sample)
-  # A sampler that reports no R-hat (tempered SMC: ceiling Inf, every Rhat NA)
-  # is not sent to a column it does not fill.
+  # A reader is not sent to a column with nothing in it.
   hasrhat <- is.finite(rhatmax) && is.finite(worst)
   # Whether the chains converged is R-hat's to say; divergent transitions are
   # given beside it as a share of the transitions (`.ctSampleDiagnosis()`).
@@ -2280,9 +2272,6 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     note <- paste0(note, if (worst > rhatmax) " The chains have not converged: "
       else " The chains converged: ", "worst R-hat ", signif(worst, 4), " (",
       worstname, ")", if (nzchar(essnote)) paste0(", ", essnote) else "", ".")
-  } else if (.ctSampleNoRhat(fit$sample)) {
-    note <- paste0(note, " Tempered SMC, which reports no R-hat",
-      if (nzchar(essnote)) paste0("; ", essnote) else "", ".")
   } else if (nzchar(essnote)) {
     note <- paste0(note, " ", toupper(substr(essnote, 1L, 1L)),
       substring(essnote, 2L), ".")

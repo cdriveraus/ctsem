@@ -198,6 +198,8 @@ include("sample_map.jl")
 # Its units' common scale and the members' summaries as functions of theta.
 include("sample_map_units.jl")
 include("sample_map_cells.jl")
+# Its chains on a coreset of the units, where the parameters are all it samples.
+include("sample_map_coreset.jl")
 # Tempered SMC on the joint target, through the map's refits.
 include("sample_smc_joint.jl")
 # A climb of a fit's objective from where the sampler's chains are centred

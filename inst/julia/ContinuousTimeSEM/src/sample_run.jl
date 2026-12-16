@@ -337,12 +337,14 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     if resume !== nothing
         x = copy(resume.x)
         logp = logdensity!(g, x)
+        _surrogate_start!(logdensity!, x, logp)
         return _continue_chain(logdensity!, ws, rng, x, g, logp,
             resume.stepsize, resume.metric, ndraws, maxdepth, maxdelta, progress,
             callback; target=resume.target)
     end
     x, logp = _sample_initial_point(centre, metric, rng, init_scale,
         logdensity!, g)
+    _surrogate_start!(logdensity!, x, logp)
     # A first coreset before warm-up, from draws of the normal the chain
     # starts in, where the density fits one (sample_surrogate.jl).
     if nwarmup > 0 && _surrogate_training(logdensity!)

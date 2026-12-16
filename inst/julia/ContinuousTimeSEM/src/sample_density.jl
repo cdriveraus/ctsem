@@ -165,6 +165,10 @@ worker per density call, against thousands of subject filters.
 
 The standard normal prior on the effects is per unit, not per subject, so it
 stays on the calling task above the loop.
+
+Where the filter integrates every effect, or the model has none, `x` is the
+parameters alone and the density is a sum over units with nothing to place:
+`_sample_filter_density!` evaluates it.
 """
 function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     x::AbstractVector{Float64})
@@ -173,6 +177,7 @@ function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     length(x) == sampler.ndim ||
         throw(DimensionMismatch("x must have $(sampler.ndim) entries"))
     laplace = sampler.laplace
+    _laplace_filter_only(laplace) && return _sample_filter_density!(gradient, sampler, x)
     spec = laplace.spec
     npar = sampler.npar
     nunits = sampler.nunits
@@ -312,6 +317,53 @@ function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     value += _ctsem_log_prior(laplace.objective, theta)
     _ctsem_log_prior_gradient!(view(gradient, 1:npar), laplace.objective, theta)
     return isfinite(value) ? value : -Inf
+end
+
+"""
+    _sample_filter_evaluate(sampler, theta, gradient, coreset=nothing)
+
+`_laplace_filter_evaluate` at the parameters `theta` for a sampler: the log
+prior plus every unit's term, or a `coreset`'s weighted terms, with the units'
+terms and, with `gradient`, the gradient. `nothing` where the point cannot be
+used. Several chains may call it at once on one objective: it filters on the
+pool's workspaces, one a slot, and what it records on the objective is the same
+at every point.
+"""
+function _sample_filter_evaluate(sampler::CTSEMSampler, theta::AbstractVector,
+    gradient::Bool, coreset::Union{Nothing,CTSEMCoreset}=nothing)
+    laplace = sampler.laplace
+    r = try
+        _laplace_filter_evaluate(laplace, _laplace_extend(laplace,
+            Vector{Float64}(view(theta, 1:sampler.npar))), gradient, coreset, nothing)
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        nothing
+    end
+    (r === nothing || !isfinite(r.value)) && return nothing
+    (gradient && !all(isfinite, view(r.gradient, 1:sampler.npar))) && return nothing
+    return r
+end
+
+"""
+    _sample_filter_density!(gradient, sampler, x, coreset=nothing)
+
+`ctsem_sample_density!` on a target with no coordinates
+(`_laplace_filter_only`), over every unit or a `coreset` of them. Through the
+filter's own chunk (`_laplace_filter_evaluate`), which unwinds the parameter
+transforms once a chunk and batches the exponential's derivative across its
+subjects, where the loop over subjects does both for each.
+"""
+function _sample_filter_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
+    x::AbstractVector{Float64}, coreset::Union{Nothing,CTSEMCoreset}=nothing)
+    r = _sample_filter_evaluate(sampler, x, true, coreset)
+    if r === nothing
+        fill!(gradient, 0.0)
+        return -Inf
+    end
+    @inbounds for j in 1:sampler.npar
+        gradient[j] = r.gradient[j]
+    end
+    return Float64(r.value)
 end
 
 """
