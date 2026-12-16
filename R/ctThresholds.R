@@ -582,6 +582,12 @@ NULL
 #' state. Neither version is a diagnostic, so there is none.
 #' @noRd
 .ctThresholdSummary <- function(object, flat, layout, chains = NULL) {
+  values <- .ctThresholdValues(object, flat, layout)
+  if (is.null(values)) NULL else .ctBackendSampleSummary(values, chains = chains)
+}
+
+# The thresholds themselves, draws x thresholds, NULL for a model with none.
+.ctThresholdValues <- function(object, flat, layout) {
   model <- .ctFitModelObject(object)
   ordinal <- which(model$manifesttype %in% 2L)
   if (!length(ordinal)) return(NULL)
@@ -614,6 +620,5 @@ NULL
     }
   }
   if (!length(values)) return(NULL)
-
-  .ctBackendSampleSummary(do.call(cbind, values), chains = chains)
+  do.call(cbind, values)
 }

@@ -1436,6 +1436,51 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   paste0(prefix, rows, suffix) %in% nowidth
 }
 
+# Which of a set of reported quantities have no width, by the same rule asked
+# of the quantity rather than of a coordinate. `values` holds them at the
+# estimate displaced along each raw coordinate in turn (`.ctBackendDisplaced()`),
+# 2p x m: up along each of the p coordinates, then down. A quantity's share of
+# the directions left out of the covariance (`directions`, p x k) is the
+# squared length of its gradient there over its whole squared length. For one
+# coordinate's own transform that is the coordinate's share, so a DRIFT cell
+# and the parameter it holds get one answer. A quantity that reads several
+# coordinates and does not change along those directions, such as the variance
+# a loading and a process sd make together, has a width and keeps it.
+#
+# A change below 1e-9 of the largest value is rounding: a covariance's zero
+# cells have one. `values` NULL (no such table) is no quantity.
+.ctBackendNoWidthValues <- function(values, directions, bar = .ctNullMassBar()) {
+  if (is.null(values) || is.null(directions)) return(FALSE)
+  p <- nrow(directions)
+  up <- values[seq_len(p), , drop = FALSE]
+  down <- values[p + seq_len(p), , drop = FALSE]
+  change <- up - down
+  size <- abs(values[is.finite(values)])
+  change[is.finite(change) & abs(change) <= 1e-9 * max(size, 0)] <- 0
+  whole <- colSums(change^2)
+  held <- colSums(crossprod(directions, change)^2)
+  (whole > 0 & held >= bar * whole) %in% TRUE
+}
+
+# The constrain step at the estimate displaced by `step` raw units, up along
+# each raw coordinate and then down, for `.ctBackendNoWidthValues()`: NULL
+# for a fit whose reported intervals all have a width. Kept with the fit's
+# constrain cache, so that a stored fit's summary needs no engine.
+.ctBackendDisplaced <- function(fit, step = 1e-3) {
+  if (!length(.ctBackendNoWidthCoordinates(fit, fit$sample)) ||
+      is.null(fit$uncertainty$intervalcheck$directions)) return(NULL)
+  raw <- .ctFitEstimateRaw(fit)
+  p <- length(raw)
+  samples <- matrix(raw, 2L * p, p, byrow = TRUE) + step * rbind(diag(p), -diag(p))
+  .ctBackendConstrain(fit, samples)[c("flat", "popsd", "rawpopcorr",
+    "randomeffectlevels", "tipreds", "t0population")]
+}
+
+# The sentence beside a table with such a quantity.
+.ctBackendNoWidthNote <- function(flagged) if (any(flagged)) paste0(
+  "sd and interval are NA where a value depends on parameters the data do not ",
+  "identify.")
+
 # Blank the width columns, keeping the point value (`mean`, `50%`). The point
 # is an arbitrary one on the ridge and the warning says so, but it is what the
 # optimiser returned and there is nothing else to put there; the sd, the
@@ -2254,6 +2299,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 #   t0population the initial covariance random T0MEANS carry, per draw, where
 #               the engine's T0cov leaves it out (`.ctBackendT0MeansPopulation()`)
 #
+# and, on the cache a fit keeps, the same at its estimate (`atestimate`) and,
+# where some reported interval has no width, at the estimate displaced along
+# each raw coordinate (`displaced`, `.ctBackendDisplaced()`).
+#
 # The random-effect and TI quantities are here rather than derived on demand
 # because they are read at *displaced* parameter values -- the quadrature nodes,
 # cubature points and linearisation steps -- so they cannot be recovered from
@@ -2324,6 +2373,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   raw <- .ctFitEstimateRaw(fit)
   out["atestimate"] <- list(if (!is.null(raw) && nrow(out$samples) > 1L &&
       ncol(raw) == ncol(out$samples)) .ctBackendConstrained(fit, raw))
+  if (!"displaced" %in% names(out)) out["displaced"] <- list(.ctBackendDisplaced(fit))
   out
 }
 
@@ -2371,7 +2421,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     do.call(`[`, c(list(x, rows), rep(list(TRUE), length(d) - 1L), list(drop = FALSE)))
   }
   out <- cached
-  out$atestimate <- NULL
+  out$atestimate <- out$displaced <- NULL
   for (name in setdiff(names(out), c("layout", "cells", "flat"))) {
     if (!is.null(out[[name]])) out[[name]] <- cut(out[[name]])
   }
@@ -2540,8 +2590,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   centred <- .ctFitCentredDraws(object, samples)
   atest <- if (!is.null(centred))
     .ctBackendConstrained(object, matrix(as.numeric(object$estimate$raw), nrow = 1L))
-  atlevel <- function(level, field) {
-    for (m in atest$randomeffectlevels) if (identical(m$level, level)) return(m[[field]])
+  atlevel <- function(level, field, from = atest) {
+    for (m in from$randomeffectlevels) if (identical(m$level, level)) return(m[[field]])
     NULL
   }
 
@@ -2552,6 +2602,14 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # Which raw coordinates the reported covariance has no width for, so every
   # table below can mark its own rows as it builds them.
   nowidth <- .ctBackendNoWidthCoordinates(object, chains)
+  # And which quantities computed from them have none, from the model at the
+  # displaced estimate: the tables of a quantity per row take both answers.
+  displaced <- if (length(nowidth)) {
+    cached <- object$transformedpars
+    if (is.null(cached)) .ctBackendDisplaced(object) else cached[["displaced"]]
+  }
+  lacking <- function(values) .ctBackendNoWidthValues(values,
+    object$uncertainty$intervalcheck$directions)
 
   if (isTRUE(residualcov)) {
     residCovStd <- .ctBackendResidCovStd(object)
@@ -2580,7 +2638,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
         section <- .ctBackendSampleSummary(lv$rawpopcorr,
           chains = chains, at = atlevel(lv$level, "rawpopcorr"), raw = centred)
         section <- .ctBackendMarkNoWidth(section,
-          .ctBackendNoWidthRows(nowidth, rownames(section), "rawcor_", lv$level))
+          .ctBackendNoWidthRows(nowidth, rownames(section), "rawcor_", lv$level) |
+            lacking(atlevel(lv$level, "rawpopcorr", displaced)))
         section <- .ctBackendMarkNotFinite(section)
         out[[paste0("rawpopcorr.", lv$level)]] <- section
         note <- .ctBackendNotFiniteNote(section, "correlation")
@@ -2592,7 +2651,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       z = nrow(samples) > 1L, chains = chains,
       at = atest$rawpopcorr, raw = centred)
     out$rawpopcorr <- .ctBackendMarkNoWidth(out$rawpopcorr,
-      .ctBackendNoWidthRows(nowidth, rownames(out$rawpopcorr), "rawcor_"))
+      .ctBackendNoWidthRows(nowidth, rownames(out$rawpopcorr), "rawcor_") |
+        lacking(displaced$rawpopcorr))
     out$rawpopcorr <- .ctBackendMarkNotFinite(out$rawpopcorr)
     out$rawpopcorrNote <- paste(c(
       "These reflect correlations between the raw / unconstrained parameters.",
@@ -2613,7 +2673,12 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   if (!is.null(constrained$tipreds)) {
     out$tipreds <- .ctBackendSampleSummary(constrained$tipreds,
       z = nrow(samples) > 1L, chains = chains, at = atest$tipreds, raw = centred)
-    out$tipredsNote <- "Approximate (linearised) effects on the transformed parameters."
+    flagged <- .ctBackendNoWidthRows(nowidth, rownames(out$tipreds)) |
+      lacking(displaced$tipreds)
+    out$tipreds <- .ctBackendMarkNoWidth(out$tipreds, flagged)
+    out$tipredsNote <- paste(c(
+      "Approximate (linearised) effects on the transformed parameters.",
+      .ctBackendNoWidthNote(flagged)), collapse = " ")
   }
   # A smooth term's columns are one effect, and a coefficient of its basis says
   # nothing alone: the term is reported whole (R/ctTIpredSmooth.R), and
@@ -2670,6 +2735,23 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       d[[name]] <- ctModelUnlist(collapsed[[name]], names(collapsed$Mean))$value
     }
     d$param <- NULL
+    # The cells without a width: each parameter's own, and any whose value
+    # moves along the directions left out of the covariance.
+    if (length(nowidth)) {
+      held <- cells[!cells$randomeffect & .ctBackendNoWidthRows(nowidth,
+        .ctBackendParameterNames(cells)), , drop = FALSE]
+      place <- function(x) paste(x$matrix, x$row, x$col)
+      flagged <- place(d) %in% place(held)
+      if (!is.null(displaced)) {
+        moved <- build(.ctBackendPopArraysFromFlat(displaced$flat, layout,
+          .ctBackendSpec(object), displaced$t0population))
+        moved <- lapply(moved[names(collapsed$Mean)], function(a)
+          array(as.numeric(lacking(matrix(a, nrow = dim(a)[1L]))), dim(a)[-1L]))
+        flagged <- flagged | ctModelUnlist(moved, names(collapsed$Mean))$value > 0
+      }
+      d <- .ctBackendMarkNoWidth(d, flagged)
+      d$nowidth <- flagged
+    }
     d <- .ctSummaryParmatricesRows(d)
     # A model with no PARS still carries a 1x1 PARS matrix, which printed as a
     # row of zeros among the estimates -- a matrix the user never mentioned,
@@ -2680,6 +2762,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
         c("Mean", "sd", "2.5%", "50%", "97.5%")), drop = FALSE])
       if (all(!is.finite(values) | values == 0)) d <- d[!parsrows, , drop = FALSE]
     }
+    flagged <- d$nowidth
+    d$nowidth <- NULL
     out$parmatrices <- d
 
     # The note comes from the shared classifier (R/ctContextDependence.R)
@@ -2687,8 +2771,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     # not distinguish an individually varying parameter's carrier state -- which
     # is reported exactly and needs no caveat -- from a genuinely dynamic
     # reference, which does.
-    out$parmatNote <- .ctContextNote(.ctFitConditionalCells(object),
-      .ctContextPopLabel, .ctContextRemedy(object))
+    note <- c(.ctContextNote(.ctFitConditionalCells(object),
+      .ctContextPopLabel, .ctContextRemedy(object)), .ctBackendNoWidthNote(flagged))
+    if (length(note)) out$parmatNote <- paste(note, collapse = " ")
   }
 
   # The population sds the random-effect check names (R/ctBackendEffectInformation.R)
@@ -2710,14 +2795,15 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
           chains = chains, at = atlevel(lv$level, "popsd"), raw = centred)
         out[[paste0("popsd.", lv$level)]] <- .ctBackendMarkNoWidth(section,
           .ctBackendNoWidthRows(undetermined, rownames(section), "popsd_",
-            lv$level))
+            lv$level) | lacking(atlevel(lv$level, "popsd", displaced)))
       }
     }
   } else if (!is.null(constrained$popsd)) {
     out$popsd <- .ctBackendSampleSummary(constrained$popsd,
       chains = chains, at = atest$popsd, raw = centred)
     out$popsd <- .ctBackendMarkNoWidth(out$popsd,
-      .ctBackendNoWidthRows(undetermined, rownames(out$popsd), "popsd_"))
+      .ctBackendNoWidthRows(undetermined, rownames(out$popsd), "popsd_") |
+        lacking(displaced$popsd))
     out$popsd <- .ctBackendMarkNotFinite(out$popsd)
   }
   # Said here because this is the table it qualifies: some of these spreads
@@ -2783,11 +2869,14 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # reason this section exists.
   thresholds <- .ctThresholdSummary(object, flat, layout, chains = chains)
   if (!is.null(thresholds)) {
-    out$thresholds <- thresholds
-    out$thresholdsNote <- paste0("Where each category boundary sits on the ",
+    flagged <- if (is.null(displaced)) FALSE else
+      lacking(.ctThresholdValues(object, displaced$flat, layout))
+    out$thresholds <- .ctBackendMarkNoWidth(thresholds, flagged)
+    out$thresholdsNote <- paste(c(paste0("Where each category boundary sits on the ",
       "latent process: 'y1 2|3' is the point above which y1 is answered 3 ",
       "rather than 2. The threshold_ rows in the population means are the ",
-      "estimated gaps between these, which is what keeps them ordered.")
+      "estimated gaps between these, which is what keeps them ordered."),
+      .ctBackendNoWidthNote(flagged)), collapse = " ")
   }
 
   # How many units each level of a nested id has: the random-effect tables
@@ -2930,8 +3019,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       if (length(nowidth) > 6) ", ..." else "",
       ", so sd, interval and z are NA for ",
       if (length(nowidth) > 1L) "those coordinates" else "that coordinate",
-      " rather than the artefact of the projection they would otherwise be. ",
-      "See fit$uncertainty$intervalcheck and fit$identifiability.")
+      " and for what depends on ", if (length(nowidth) > 1L) "them" else "it",
+      ". See fit$uncertainty$intervalcheck and fit$identifiability.")
   }
 
   # The convergence verdict, first, so that a reader who never opens a table

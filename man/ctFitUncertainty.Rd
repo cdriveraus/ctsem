@@ -488,7 +488,9 @@ data, and will differ between runs. \code{$nullmass} gives each
 parameter's share of the directions left out of the inversion, and
 \code{$unidentified} names the parameters with enough of it to have an
 infinite variance. \code{summary()} reports their sd, interval and z as
-\code{NA}.
+\code{NA}, and those of every system matrix cell, threshold, population sd
+and correlation that depends on them. \code{$directions} holds the
+directions left out, one per column.
 
 \emph{Backend specific arguments.} \code{method = 'fullbootstrap'},
 \code{control$bootstrapFitCores}, \code{control$bootstrapTol} and

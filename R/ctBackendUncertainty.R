@@ -414,11 +414,11 @@
   # describing the previous method would be worse than none.
   uncertaintyfit$intervalcheck <- .ctBackendIntervalCheck(uncertaintyfit$hessian,
     fit$estimate$se, names(fit$estimate$se),
-    # The null mass the covariance construction actually used, so the report
-    # and the intervals cannot disagree about which coordinates were dropped;
-    # after a route that drew gave a dropped direction a width, only what is
-    # still held. See `.ctBackendHeldMass()`.
-    mass = .ctBackendHeldMass(uncertaintyfit$details))
+    # The directions the covariance construction actually dropped, so the
+    # report and the intervals cannot disagree about which coordinates those
+    # are; after a route that drew gave a dropped direction a width, only what
+    # is still held. See `.ctBackendHeldDirections()`.
+    directions = .ctBackendHeldDirections(uncertaintyfit$details))
   # Where the curvature this call used was evaluated. `est` is this call's own
   # point, which is not always the fit's: `ctOptimUncertainty()` can be handed
   # an estimate from elsewhere.
@@ -1277,19 +1277,20 @@
   sampled
 }
 
-# The null mass an uncertainty pass's intervals are to be read against, per raw
-# coordinate. `ctOptimCovFromHessian()` drops the directions without curvature,
-# and `nullMass` says how much of each coordinate went with them; the summary
-# reports a coordinate with most of its share there as having no width
-# (`.ctBackendNoWidthCoordinates()`), since its sd is the projection's
-# artefact. The routes that draw (`'checked'`, `'is'`) give the dropped
-# directions a width measured along the likelihood (`.ctOptimZeroWidth()`), and
-# their draws then spread along them, so for them only what is still held
-# (`heldMass`) has no width. Read from the diagnostics the pass kept, which move
-# to `proposal_covariance` once importance sampling replaced the covariance.
-.ctBackendHeldMass <- function(details) {
+# The directions an uncertainty pass's intervals have no width along, a column
+# each. `ctOptimCovFromHessian()` drops the directions without curvature and
+# keeps them in `nullVectors`; the summary reports a coordinate with a share of
+# them as having no width (`.ctBackendNoWidthCoordinates()`), and a quantity
+# computed from such coordinates likewise (`.ctBackendNoWidthValues()`), since
+# its sd is the projection's artefact. The routes that draw (`'checked'`,
+# `'is'`) give the dropped directions a width measured along the likelihood
+# (`.ctOptimZeroWidth()`), and their draws then spread along them, so for them
+# only what is still held (`heldVectors`) has no width. Read from the
+# diagnostics the pass kept, which move to `proposal_covariance` once
+# importance sampling replaced the covariance.
+.ctBackendHeldDirections <- function(details) {
   for (d in list(details$covariance, details$proposal_covariance)) {
-    if (!is.null(d$widened)) return(d$heldMass)
+    if (!is.null(d$widened)) return(d$heldVectors)
   }
-  details$covariance$nullMass
+  details$covariance$nullVectors
 }
