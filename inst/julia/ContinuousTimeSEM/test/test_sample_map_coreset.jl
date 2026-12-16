@@ -119,6 +119,7 @@ end
         @test !any(run.coreset_abandoned)
         @test all(run.coreset_accepted ./ run.coreset_proposed .> 0.5)
         @test run.map.full_gradients < run.map.gradients / 3
+        @test run.nunits == 150
         X = run.draws
         @test all(abs.(vec(mean(X; dims=2)) .- m) ./ (sd ./ sqrt.(run.ess)) .< 4)
         @test all(0.93 .< vec(std(X; dims=2)) ./ sd .< 1.07)

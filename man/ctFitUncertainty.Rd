@@ -377,13 +377,16 @@ approximation to the posterior in stages. For a fit with no sampled random
 effects (no random effects, an augmented fit, or random effects the Kalman
 filter integrates), it then runs as many further chains as the effective
 sample size target needs. It reports no R-hat, stops on the effective
-sample size alone, and does not use \code{chains}. Its particles evaluate
-a weighted subset of the subjects for most steps and correct with the full
-density, so the draws are exact. \code{coreset = FALSE} evaluates every
-subject throughout. When random effects are sampled, \code{chains} chains
-of NUTS through the learnt map start from the particles and stop by the
-same rules as NUTS. A setting that the sampler does not use gives a
-warning.
+sample size alone, and does not use \code{chains}. When random effects are
+sampled, \code{chains} chains of NUTS through the learnt map start from the
+particles and stop by the same rules as NUTS. A setting that the sampler
+does not use gives a warning.
+
+With no sampled random effects and at least two subjects, \code{'nuts'}
+and \code{'smc'} evaluate a weighted subset of the subjects for most steps
+and correct with the full density, so the draws are exact. This is faster
+with many subjects. \code{coreset = FALSE} evaluates every subject
+throughout.
 
 With \code{placeUnits = TRUE} the map finds each subject's most likely
 random effects at every step. A step then costs about 10 to 20 times as

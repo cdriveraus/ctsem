@@ -719,9 +719,10 @@
   # default, its cloud every state they visit; read by
   # `.ctBackendSampleControl()`.
   "particles",
-  # Whether tempered SMC's particles move on a coreset of the units
-  # (sample_smc.jl), TRUE by default; FALSE is the oracle, as for 'checked''s
-  # importance sampler.
+  # Whether NUTS through the map (sample_map_coreset.jl) and tempered SMC
+  # (sample_smc.jl) move on a coreset of the units where the parameters are
+  # all they sample, TRUE by default; FALSE is the oracle, as for
+  # 'checked''s importance sampler.
   "coreset",
   # Where the chains start on the joint target: 'fit' (the fit's estimate, the
   # default) or 'saem' (SAEM's own run and state, the default for SAEM's
