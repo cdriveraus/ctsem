@@ -58,6 +58,21 @@ isdefined(@__MODULE__, :_marginal_nuts_reference) || include("marginal_nuts_refe
     # `fixed` has no first window to return or to go on from.
     @test_throws ArgumentError P.ctsem_sample_map(laplace, x0; npar=npar, hessian=H,
         nchains=2, ndraws=10, fixed=true, first_only=true)
+    # A filter objective is sampled through a view of it without effects, built
+    # by each call; a call going on from a first window takes that window's.
+    objective = laplace.objective
+    Hf = P.ctsem_hessian(objective, x0)
+    from(; kwargs...) = P.ctsem_sample_map(objective, x0; npar=npar, hessian=Hf,
+        nchains=2, ndraws=20, seed=3, kwargs...)
+    # At one thread, where the sums over subjects add in one order.
+    begun = P._ctsem_with_max_chunks(1) do
+        begun = from(first_only=true)
+        @test from(resume=begun).draws == from().draws
+        begun
+    end
+    @test length(P.ctsem_map_centre(begun).distance) == 2
+    @test_throws ArgumentError P.ctsem_sample_map(_joint_linear(12)[1].objective, x0;
+        npar=npar, nchains=2, ndraws=20, resume=begun)
 end
 
 # The linear fixture with a product of two parameters in a cell its effects

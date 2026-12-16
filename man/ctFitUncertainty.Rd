@@ -84,7 +84,8 @@ sampler's first draws are centred. If that is far from the estimate, it
 optimises from there, and gives a warning if this reaches a higher log
 posterior than the estimate's. The point is kept in
 \code{$sample$maximumcheck$raw}. It costs nothing unless the draws are far
-from the estimate.}
+from the estimate. If the check was not made, printing \code{$sample} says
+why, and \code{$sample$nomaximumcheck} holds the reason.}
 
 \item{finishsamples}{Number of approximate raw parameter draws. If
 \code{NULL}, the number already in the fit's raw posterior

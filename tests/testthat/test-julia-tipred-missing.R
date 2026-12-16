@@ -597,6 +597,11 @@ test_that("the joint posterior with missing TI predictor values sampled is drawn
   ti <- draws[, npar + seq_len(3), drop = FALSE]
   expect_true(all(is.finite(ti)))
   expect_true(all(apply(ti, 2, stats::sd) > 0))
+  # The check for a higher maximum is of the parameters, and what it would
+  # climb is the fit's own objective, which integrates the values.
+  expect_equal(u$sample$maximumcheck$bar, ctsem:::.ctMaximumBar(npar))
+  expect_identical(ctsem:::.ctJuliaObjective(ctsem:::.ctJuliaTIMissingHeld(u)),
+    ctsem:::.ctJuliaObjective(fit))
 })
 
 # The small sampled fit the three tests below ask things of: that it samples
@@ -629,6 +634,10 @@ test_that("a small julia fit actually samples a missing TI predictor value end t
   # variation across draws (a mean-imputation bug would collapse this to a
   # single repeated number).
   expect_gt(sd(draws), 0)
+  # The check for a higher maximum is made here too, of the parameters alone.
+  mc <- fit$sample$maximumcheck
+  expect_length(mc$distance, 1L)
+  expect_equal(mc$bar, ctsem:::.ctMaximumBar(length(fit$estimate$raw) - 1L))
 })
 
 test_that("a profile of a sampled fit holds its missing TI predictor value at its imputed mean", {

@@ -287,7 +287,8 @@
 #'  posterior) looks at where the sampler's first draws are centred. If that
 #'  is far from the estimate it optimises from there, and if this reaches a
 #'  higher log posterior the model is fitted again from that point before
-#'  sampling. \code{fit$sample$maximumcheck} records the check.}
+#'  sampling. \code{fit$sample$maximumcheck} records the check, and
+#'  \code{fit$sample$nomaximumcheck} the reason if it was not made.}
 #'  \item{\code{uncertaintyDraws}, \code{finishsamples},
 #'  \code{uncertaintyControl}}{Both. The \code{draws} argument of
 #'  \code{ctOptimUncertainty} (default \code{'auto'}), and the

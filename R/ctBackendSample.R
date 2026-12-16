@@ -398,10 +398,9 @@
   # `control$map = FALSE` nothing is learnt and `warmup` is the chains' whole
   # warm-up.
   if (learns) control$warmup <- NULL
-  # The maximum check reads the map's first learning window against the fit's
-  # Hessian, so a run that learns nothing has none, and climbs the fit's
-  # objective, which has no coordinate for a sampled TI value.
-  control$maximumcheck <- !isFALSE(control$maximumcheck) && learns && !tisampled
+  # The maximum check, on unless the caller left it out. Which runs can make it
+  # is `.ctMaximumCheckUnmade()`'s.
+  control$maximumcheck <- !isFALSE(control$maximumcheck)
   # Resolved once here for its refusals, before any worker is started or the
   # engine reached: a setting refused deep in a worker process would surface
   # as a failed chain and a fallback rather than as the error it is.
@@ -1619,16 +1618,17 @@
 
   # The maximum check (R/ctBackendMaximumCheck.R): the map's first learning
   # window alone, read for where its chains are centred, and the same call
-  # then goes on from that window. Where the map starts at the fit's estimate
-  # and is whitened by a Hessian, which is what the distance is from and is
-  # measured in, and not in a worker process, which holds one chain of
-  # several.
+  # then goes on from that window. The bar is for the parameters, without any
+  # sampled missing TI predictor values among `npar`.
   maximumcheck <- NULL
-  if (learns && isTRUE(control$maximumcheck) && !is.null(metric) &&
-      is.null(coordinate) && identical(as.numeric(start),
-        as.numeric(target$estimate))) {
+  unmade <- .ctMaximumCheckUnmade(control$maximumcheck,
+    .ctSampleKernel(settings$sampler, target$state_explicit, settings$map),
+    hessian = !is.null(metric), processes = !is.null(coordinate),
+    atestimate = identical(as.numeric(start), as.numeric(target$estimate)))
+  if (is.null(unmade)) {
+    parameters <- target$npar - NROW(fit$model_spec$ti_missing)
     first <- .ctBackendWithMaxChunks(cores, do.call(entry, c(arguments,
-      list(first_only = TRUE, centre_bar = .ctMaximumBar(target$npar)))))
+      list(first_only = TRUE, centre_bar = .ctMaximumBar(parameters)))))
     maximumcheck <- .ctBackendMaximumCheck(fit,
       .ctJuliaGet(module$ctsem_map_centre(first)), cores = cores,
       verbose = verbose, progress = progress,
@@ -1639,6 +1639,7 @@
     .ctJuliaGet(do.call(entry, arguments)))
   # `[[`: an engine result's names would answer `$` by prefix.
   if (!is.null(maximumcheck)) result[["maximumcheck"]] <- maximumcheck
+  result[["nomaximumcheck"]] <- unmade
   if (!is.null(callback_failure)) {
     warning("The progress callback failed and was disabled after the first ",
       "error; sampling itself is unaffected. The error was: ",
@@ -1753,7 +1754,12 @@
       warmup = warmup, draws = draws, cores = cores, handles = handles,
       control = control, saveEffects = saveEffects, seed = seed,
       verbose = verbose, progress = progress)
-    if (!is.null(out)) return(out)
+    if (!is.null(out)) {
+      out$sample$nomaximumcheck <- .ctMaximumCheckUnmade(control$maximumcheck,
+        .ctSampleKernel(.ctBackendSamplerName(control$sampler),
+          target$state_explicit, control$map), processes = TRUE)
+      return(out)
+    }
     message("Sampling in this session instead.")
   }
 
@@ -1772,9 +1778,9 @@
     target$estimate[seq_len(target$npar)], marginal = isTRUE(target$marginal),
     ess_target = .ctBackendSampleTargetESS(control),
     rhat_target = .ctBackendSampleTargetRhat(control))
-  if (!is.null(result[["maximumcheck"]])) {
-    out$sample$maximumcheck <- result[["maximumcheck"]]
-  }
+  # The maximum check's record, or why the run made none.
+  out$sample$maximumcheck <- result[["maximumcheck"]]
+  out$sample$nomaximumcheck <- result[["nomaximumcheck"]]
   out
 }
 
@@ -2468,6 +2474,9 @@ print.ctSampleDiagnostics <- function(x, ...) {
   table$ess <- round(x$ess[worst])
   if (length(x$ess_tail) == length(x$ess)) table$ess_tail <- round(x$ess_tail[worst])
   print(table, row.names = FALSE)
+  maximum <- .ctMaximumCheckText(x)
+  if (!is.null(maximum)) cat("  check for a higher maximum than the estimate: ",
+    maximum, "\n", sep = "")
   # Last, because it is the conclusion. A reader who stops at the table above
   # has to know what the numbers in it mean; this says it.
   if (!is.null(x$converged)) {

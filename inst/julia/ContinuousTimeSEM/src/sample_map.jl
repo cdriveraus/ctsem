@@ -4030,7 +4030,8 @@ whose whitening is not the estimate's marginal covariance. A mean past `bar`
 lies where neither reaches: the posterior's mass is centred away from the
 estimate, which no curvature at the estimate can show (R's check for a higher
 maximum, `.ctBackendMaximumCheck()`, climbs the fit's objective from
-`means`).
+`means`). The distance is the parameters' alone where missing TI predictor
+values are sampled beside them (`_jmap_parameters`); `means` holds both.
 `map` is the starting map and `extra` its cost (`_jmap_build`), kept so that
 going on neither builds it again nor differs by what a second build's mode
 solves would; `chains` is what the chains carry between stages, their
@@ -4049,18 +4050,33 @@ struct CTSEMMapStart{M,C}
     flagged::Vector{Bool}
 end
 
+"""
+    _jmap_parameters(m)
+
+How many of theta's leading positions are the fit's parameters: all of them,
+or those before the first sampled missing TI predictor value, which R places
+past every other free position (`.ctJuliaTIMissingSampled()`). The fit's
+objective has no coordinate for such a value. Under the starting map, whose
+whitening is lower triangular in parameter order, the leading latent
+coordinates of a theta are its parameters whitened by their own covariance,
+the values integrated out of the Hessian's normal.
+"""
+_jmap_parameters(m::CTSEMJointMap) = min(m.npar,
+    minimum(m.sampler.laplace.objective.ti_missing_parameter; init=m.npar + 1) - 1)
+
 function _jmap_start(m::CTSEMJointMap, extra::Int, chains::_JMapChains,
     results::Vector{_ChainResult}, moved, secs::Float64, bar::Float64, metric::Bool)
     npar = m.npar
     means = zeros(npar, length(results))
     distance = fill(NaN, length(results))
-    # Read in the loadings' signs at the estimate (`_jmap_align!`), in theta's
-    # latent coordinates under the starting map.
+    # Read in the loadings' signs at the estimate (`_jmap_align!`), in the
+    # parameters' latent coordinates under the starting map.
+    parameters = 1:_jmap_parameters(m)
     windows = Matrix{Float64}[]
     for (c, r) in enumerate(results)
         thetas = _jmap_align!(m, _jmap_thetas(m, Matrix{Float64}(view(r.draws, 1:npar, :))))
         means[:, c] .= vec(sum(thetas; dims=2)) ./ size(thetas, 2)
-        push!(windows, reduce(hcat, [_jmap_theta_inverse(m, view(thetas, :, t))
+        push!(windows, reduce(hcat, [_jmap_theta_inverse(m, view(thetas, :, t))[parameters]
                                      for t in axes(thetas, 2)]))
     end
     if metric
@@ -4573,10 +4589,18 @@ The map on a filter objective: a model without random effects, or one whose
 effects the filter carries as states (`intoverpop = 'augmented'`). Its
 Laplace view has no effects (`ctsem_laplace_objective` with none: each subject
 a unit of none), so the joint posterior is the marginal one and the map is
-theta's alone, through the same code as every other target.
+theta's alone, through the same code as every other target. The view is built
+by the call, and one going on from a first window (`resume`) takes that
+window's.
 """
-ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector; kwargs...) =
-    ctsem_sample_map(ctsem_laplace_objective(objective), values; kwargs...)
+function ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector;
+    resume=nothing, kwargs...)
+    laplace = resume === nothing ? ctsem_laplace_objective(objective) :
+        resume.map.sampler.laplace
+    laplace.objective === objective ||
+        throw(ArgumentError("resume is another objective's first window"))
+    return ctsem_sample_map(laplace, values; resume=resume, kwargs...)
+end
 
 """
     ctsem_sample_map(objective::CTSEMJointObjective, values; kwargs...)
