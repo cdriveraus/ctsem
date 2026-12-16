@@ -6,8 +6,8 @@
 # 'smc' is tempered SMC, whose particles hand over to NUTS's chains, on
 # either.
 # `control$map = FALSE` is NUTS with the fit's metric and nothing learnt, on
-# the same targets. On the state-explicit target (`intoverstates = FALSE`),
-# where the map does not run, NUTS has a fixed metric either way.
+# the same targets, and so is NUTS where the latent states are drawn
+# (`intoverstates = FALSE`).
 #
 # The statistics of the samplers are tested in the engine suite, against
 # posteriors known in closed form (test_sample_map.jl for the default sampler
@@ -220,7 +220,7 @@ test_that("the effects come back summarised, or in full when asked for", {
 # density's gradient and the map's log Jacobian against differences), then its
 # draws: the parameters' means against `against`'s, as z on both runs'
 # effective sizes, and the reported effects' means against NUTS on the layer
-# (`.layer_nuts_reference()`), which draws every effect. Widths are not
+# (`.fixed_nuts_reference(layer = TRUE)`), which draws every effect. Widths are not
 # compared: a reference that mixes slowly along this fixture's ridge between
 # the initial and manifest means reads narrow there (SAEM's kernel, the
 # reference until 2026-12-16, had sds 0.065 against the exact marginal's
@@ -265,35 +265,19 @@ test_that("the effects come back summarised, or in full when asked for", {
     optimcontrol = list(finishsamples = 20))))
 })
 
-# NUTS with a fixed metric on a fit's own objective, called in the engine:
-# where the filter integrates every effect, or there are none, the density the
-# default sampler draws, reached without the map. Shaped as a sampled fit for
-# `.map_z()`.
-.fixed_nuts_reference <- function(fit, chains = 4L, draws = 600L, seed = 1L) {
+# NUTS through the map as built from the fit with nothing learnt (`fixed`),
+# called in the engine. On the fit's own objective it draws the density the
+# default sampler draws. On the layer, where every random effect is a
+# coordinate and the filter integrates none, it is the reference for the
+# effects, which the default sampler reports from their exact conditional
+# where the filter integrates them, and for the parameters where the fit's
+# objective is no exact marginal. Shaped as a sampled fit for `.map_z()`.
+.fixed_nuts_reference <- function(fit, chains = 4L, draws = 600L, seed = 1L,
+  layer = FALSE) {
   npar <- length(fit$estimate$raw)
   module <- ctsem:::.ctJuliaModule(fit$model_spec$project)
   result <- ctsem:::.ctJuliaGet(ctsem:::.ctBackendWithMaxChunks(1L,
-    module$ctsem_sample_marginal(ctsem:::.ctJuliaObjective(fit),
-      as.numeric(fit$estimate$raw), nchains = as.integer(chains),
-      nwarmup = 200L, ndraws = as.integer(draws), seed = as.integer(seed),
-      hessian = ctsem:::.ctJuliaPut(as.matrix(fit$uncertainty$hessian)))))
-  posterior <- t(matrix(as.numeric(result$draws), nrow = npar))
-  colnames(posterior) <- ctsem:::.ctBackendRawParameterNames(fit, npar)
-  list(estimate = list(rawposterior = posterior),
-    sample = list(ess = as.numeric(result$ess)[seq_len(npar)]))
-}
-
-# NUTS on the layer, where every random effect is a coordinate and the filter
-# integrates none, through the map as built from the fit with nothing learnt
-# (`fixed`), called in the engine. The reference for the effects, which the
-# default sampler reports from their exact conditional where the filter
-# integrates them, and for the parameters where the fit's objective is no
-# exact marginal. Shaped as a sampled fit for `.map_z()`.
-.layer_nuts_reference <- function(fit, chains = 4L, draws = 600L, seed = 1L) {
-  npar <- length(fit$estimate$raw)
-  module <- ctsem:::.ctJuliaModule(fit$model_spec$project)
-  result <- ctsem:::.ctJuliaGet(ctsem:::.ctBackendWithMaxChunks(1L,
-    module$ctsem_sample_map(ctsem:::.ctJuliaObjective(fit, layer = TRUE),
+    module$ctsem_sample_map(ctsem:::.ctJuliaObjective(fit, layer = layer),
       as.numeric(fit$estimate$raw), npar = as.integer(npar),
       nchains = as.integer(chains), nwarmup = 200L, ndraws = as.integer(draws),
       seed = as.integer(seed), fixed = TRUE,
@@ -313,7 +297,7 @@ test_that("the effects come back summarised, or in full when asked for", {
       ctFitUncertainty(fit, method = "sample", intoverpop = intoverpop, cores = 1,
         control = list(chains = chains, draws = size, processes = FALSE, ...))))
   map <- ask(intoverpop = "none", saveEffects = TRUE)
-  layer <- .layer_nuts_reference(fit)
+  layer <- .fixed_nuts_reference(fit, layer = TRUE)
   ref <- if (is.null(against)) layer else against()
   # And with a random triangular map on theta (`_JMapTri`), whose log
   # Jacobian and pullback the learnt one uses.
@@ -393,10 +377,6 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
   printed <- capture.output(print(d))
   expect_true(any(grepl("gradients per effective draw", printed, fixed = TRUE)))
   expect_false(any(grepl("E-BFMI", printed, fixed = TRUE)))
-
-  # A setting the map does not read is said to be unused.
-  expect_warning(ctsem:::.ctSampleSettingsUnused(list(settleTol = 0.1), "nuts"),
-    "settleTol is not used by NUTS through the learnt map", fixed = TRUE)
 
   # The map's learning windows report, as one phase counted over the whole
   # schedule, before the kept draws' warm-up and draws. They reported nothing
@@ -1296,20 +1276,15 @@ test_that("a sampler or setting that was removed is refused by name", {
 })
 
 test_that("a setting the sampler that runs does not read is said to be unused", {
-  # NUTS runs through the map wherever the map can run, and with a fixed
-  # metric on the state-explicit target, where it cannot.
-  expect_identical(ctsem:::.ctSampleKernel("nuts"), "nuts")
-  expect_identical(ctsem:::.ctSampleKernel("nuts", state_explicit = TRUE), "fixed")
-  expect_identical(ctsem:::.ctSampleKernel("smc"), "smc")
-  expect_true(ctsem:::.ctSampleMapped("nuts"))
-  expect_false(ctsem:::.ctSampleMapped("nuts", state_explicit = TRUE))
-  expect_false(ctsem:::.ctSampleMapped("smc"))
-  # `map = FALSE` keeps NUTS on the map's runner and learns nothing; the
-  # state-explicit target has no map either way.
+  # NUTS learns its map but with `map = FALSE`, and but where the latent
+  # states are drawn, whatever `map` says.
   kernel <- ctsem:::.ctSampleKernel
+  expect_identical(kernel("nuts"), "nuts")
+  expect_identical(kernel("nuts", state_explicit = TRUE), "states")
+  expect_identical(kernel("smc"), "smc")
   expect_identical(kernel("nuts", map = FALSE), "fitmap")
   expect_identical(kernel("nuts", map = TRUE), "nuts")
-  expect_identical(kernel("nuts", state_explicit = TRUE, map = FALSE), "fixed")
+  expect_identical(kernel("nuts", state_explicit = TRUE, map = FALSE), "states")
   learns <- ctsem:::.ctSampleLearns
   expect_true(learns("nuts"))
   expect_false(learns("nuts", map = FALSE))
@@ -1338,17 +1313,14 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_true(all(ctsem:::.CT_SAMPLE_SWITCHES %in% names(readers)))
   expect_true(all(names(readers) %in% ctsem:::.CT_SAMPLE_CONTROL_NAMES))
   # A setting the sampler that runs does not read is said to be unused, and
-  # one it reads is not: the warmup under SMC, the warmup and settleTol under
-  # the map.
+  # one it reads is not: the warmup under SMC and under the learnt map.
   unused <- ctsem:::.ctSampleSettingsUnused
   expect_warning(unused(list(), "smc", c("warmup", "stepsize")),
     "warmup, stepsize are not used by tempered SMC", fixed = TRUE)
   expect_warning(unused(list(warmup = 100), "nuts"),
     "warmup is not used by NUTS through the learnt map", fixed = TRUE)
-  expect_warning(unused(list(settleTol = 0.1), "nuts"),
-    "settleTol is not used by NUTS through the learnt map", fixed = TRUE)
-  expect_no_warning(unused(list(adapt_metric = TRUE, settleTol = 0.1,
-    chains = 2, warmup = 100, stepsize = 0.1), "fixed"))
+  expect_no_warning(unused(list(adapt_metric = TRUE,
+    chains = 2, warmup = 100, stepsize = 0.1), "states"))
   expect_no_warning(unused(list(chains = 2, stepsize = 0.1, unitScale = FALSE,
     placeUnits = TRUE, map = TRUE), "nuts"))
   # SMC's kept draws are NUTS's, so the chain count and R-hat target are its
@@ -1378,15 +1350,15 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_warning(unused(list(keepLearning = TRUE, unitScale = TRUE), "fitmap"),
     "unitScale, keepLearning are not used by NUTS without a learnt map (map = FALSE)",
     fixed = TRUE)
-  expect_warning(unused(list(map = TRUE), "fixed"),
+  expect_warning(unused(list(map = TRUE), "states"),
     "map is not used by NUTS on the latent states", fixed = TRUE)
   # A switch written FALSE where the sampler has nothing for it to turn on
   # asks for what happens anyway. These were errors for the map's switches.
   expect_no_warning(unused(list(coreset = FALSE, adapt_metric = FALSE,
     processes = FALSE, keepLearning = FALSE, unitFunctions = FALSE,
-    cellCoupling = FALSE, placeUnits = FALSE), "fixed"))
-  expect_no_warning(unused(list(map = FALSE), "fixed"))
-  expect_warning(unused(list(keepLearning = TRUE), "fixed"),
+    cellCoupling = FALSE, placeUnits = FALSE), "states"))
+  expect_no_warning(unused(list(map = FALSE), "states"))
+  expect_warning(unused(list(keepLearning = TRUE), "states"),
     "keepLearning is not used by NUTS on the latent states", fixed = TRUE)
   # A setting added by a caller of the sampler is not one its user wrote.
   expect_no_warning(unused(list(warmup = 100), "smc", given = character(0)))
@@ -2179,8 +2151,8 @@ test_that("an effective-size target turns the draw count into a budget", {
 
 test_that("a fixed stepsize is what every chain of NUTS with a fixed metric starts from", {
   skip_without_julia()
-  # NUTS with a fixed metric runs on the state-explicit target, where the map
-  # does not: the parameters and every state innovation, on a small model.
+  # Where the latent states are drawn NUTS learns nothing, and moves the
+  # parameters and every state innovation: here on a small model.
   data <- laplace_fixture_data(4L, 6L, 31L)
   model <- laplace_fixture_model()
   model$pars$indvarying <- FALSE

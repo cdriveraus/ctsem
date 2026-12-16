@@ -812,9 +812,10 @@
 # back to the finite-difference Hessian: a worse covariance is a better outcome
 # than no fit at all, and the two are interchangeable at this seam.
 .ctBackendHessian <- function(fit, est, verbose = 0, gradient = "adjoint") {
-  # A state-explicit fit maximised a different object, so its curvature is a
-  # different object too. See `.ctBackendJointHessian`.
-  if (isFALSE(fit$args$resolved$intoverstates)) return(.ctBackendJointHessian(fit, est))
+  # A fit at the joint mode of its parameters and states maximised a different
+  # object, so its curvature is a different object too. See
+  # `.ctBackendJointHessian`.
+  if (.ctFitAtJointMode(fit)) return(.ctBackendJointHessian(fit, est))
   # The optimiser's finish formed this matrix on the way out, and the
   # certification decided on it -- see `.ctBackendCorrectResult()`.
   # Recomputing it would be the fit's second most expensive step run twice for
@@ -988,7 +989,15 @@
   scores
 }
 
-# The Hessian of an `intoverstates=FALSE` fit.
+# Whether a fit's estimate is the joint mode of the parameters and the latent
+# states (`optimize = TRUE, intoverstates = FALSE`, `estonly`), which is no
+# maximum of the marginal likelihood the filter computes. A fit that sampled
+# its states has the parameters' posterior medians, as any sampled fit does.
+.ctFitAtJointMode <- function(fit) {
+  isFALSE(fit$args$resolved$intoverstates) && length(fit$estimate$innovations) > 0L
+}
+
+# The Hessian of a fit at the joint mode (`.ctFitAtJointMode()`).
 #
 # Not the second derivative of the joint density in the parameter block: that
 # is the curvature at *fixed* states, which treats a trajectory that was
@@ -1002,7 +1011,6 @@
   spec <- .ctBackendSpec(fit)
   module <- .ctJuliaModule(spec$project)
   innovations <- as.numeric(fit$estimate$innovations)
-  if (!length(innovations)) return(NULL)
   joint <- try(.ctJuliaJointObjective(fit, length(est)), silent = TRUE)
   if (inherits(joint, "try-error")) return(NULL)
   message("Computing exact Hessian, with the states profiled out")

@@ -13,6 +13,7 @@
 using LinearAlgebra, Logging, Random, Statistics
 
 isdefined(@__MODULE__, :_fresh_linear) || include("laplace_fixtures.jl")
+isdefined(@__MODULE__, :_marginal_nuts_reference) || include("marginal_nuts_reference.jl")
 
 # A Gaussian target as an objective: `ctsem_evaluate` is all the sampler asks of
 # one. Log density -(x - m)' P (x - m) / 2, whose constant is
@@ -577,13 +578,12 @@ end
 
 @testset "NUTS on a coreset samples the full posterior" begin
     t = _surrogate_units(5)
-    common = (hessian=-t.P, nchains=2, nwarmup=300, ndraws=3000, maxdepth=6,
-        seed=4, min_ess=0.0)
-    core = ContinuousTimeSEM.ctsem_sample_marginal(t.o, t.m; coreset=true, common...)
-    full = ContinuousTimeSEM.ctsem_sample_marginal(t.o, t.m; coreset=false, common...)
+    densities = [ContinuousTimeSEM._SurrogateDensity(t.o, :adjoint, 2,
+        hash((UInt64(4), c, :surrogate)); floor=0.8) for c in 1:2]
+    run = _marginal_nuts_reference(t.o, t.m; hessian=-t.P, nchains=2, ndraws=3000,
+        maxdepth=6, seed=4, densities=densities)
+    core = ContinuousTimeSEM._surrogate_record(densities)
     @test core.coreset
-    @test !full.coreset
-    @test core.nunits == 40
     # Each chain fitted its own coreset from its warm-up, cheaper than a
     # transition in full, and the full density accepted most of its moves.
     @test all(0 .< core.coreset_size .< 40)
@@ -592,7 +592,7 @@ end
     @test all(0.3 .< rate .<= 1)
     @test !any(core.coreset_abandoned)
     # The full posterior, exactly: within the Monte Carlo error of 6000 draws.
-    X = core.draws
+    X = run.draws
     @test maximum(abs.(vec(mean(X; dims=2)) .- t.m) ./ t.sd) < 0.1
     @test all(0.9 .< vec(std(X; dims=2)) ./ t.sd .< 1.1)
 end

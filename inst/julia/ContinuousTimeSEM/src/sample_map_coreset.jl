@@ -17,11 +17,11 @@
 # depends on theta alone, so every fit reads the terms of the earlier draws as
 # well. A chain fits none of its own (`_SurrogateDensity`'s `fits`), except
 # where the sampler has no learning window to fit one after and no coreset
-# handed over: the chains then fit theirs in their warm-up, as
-# `ctsem_sample_marginal`'s do.
+# handed over: the chains then fit theirs in their warm-up.
 #
-# On a joint target with effects to draw, a subset of the units leaves most of
-# the sampled vector with nothing but its prior, so there is no coreset there.
+# On a target with effects or latent states to draw, a subset of the units
+# leaves most of the sampled vector with nothing but its prior, so there is no
+# coreset there.
 
 """The draws whose units' terms are added at each fit of the coreset, and the
 most a fit reads, the latest."""
@@ -31,9 +31,9 @@ const _JMAP_CORESET_HELD = 256
 # The surrogate's questions (sample_surrogate.jl), answered by the density
 # through the map: `x` is a latent point throughout.
 
-_smc_coreset_capable(d::CTSEMJointMapDensity) = _jmap_coreset_capable(d.map.sampler.laplace)
-_jmap_coreset_capable(laplace::CTSEMLaplaceObjective) =
-    _laplace_filter_only(laplace) && length(laplace.units.members) >= 2
+_smc_coreset_capable(d::CTSEMJointMapDensity) = _jmap_coreset_capable(d.map.sampler)
+_jmap_coreset_capable(sampler::CTSEMSampler) =
+    _sample_filter_only(sampler) && length(sampler.laplace.units.members) >= 2
 _smc_unit_cost(d::CTSEMJointMapDensity) = _ctsem_unit_shares(d.map.sampler.laplace)
 _ctsem_gradient_values(d::CTSEMJointMapDensity) =
     _ctsem_gradient_values(d.map.sampler.laplace)
@@ -82,7 +82,7 @@ function _jmap_chains(m::CTSEMJointMap, count::Threads.Atomic{Int}, nchains::Int
     S = typeof(_SurrogateDensity(CTSEMJointMapDensity(m, count), :adjoint, 0, 0))
     # A density through the map a chain: it holds the chain's scratch, and the
     # chains run at once.
-    ds = (coreset && _jmap_coreset_capable(m.sampler.laplace)) ?
+    ds = (coreset && _jmap_coreset_capable(m.sampler)) ?
         S[_SurrogateDensity(CTSEMJointMapDensity(m, count), :adjoint, m.sampler.ndim,
             hash((UInt64(seed), c, :surrogate)); floor=target_accept,
             fits=own ? 0 : _SURROGATE_FITS) for c in 1:nchains] : nothing

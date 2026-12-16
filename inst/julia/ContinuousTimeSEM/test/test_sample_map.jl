@@ -4,7 +4,7 @@
 # On the linear fixture as a joint target (joint_linear_fixture.jl) each
 # unit's conditional given theta is exactly Gaussian, and theta's marginal is
 # the exact Laplace marginal, which NUTS with a fixed metric samples on the
-# marginal objective (`ctsem_sample_marginal`) through none of the map's code.
+# marginal objective (`_marginal_nuts_reference`) through none of the map's code.
 # A wrong forward pass, Jacobian, refit or hand-over between windows moves one
 # or the other. Read for the sampler as it runs by default, its map learnt
 # over windows and refitted during the kept draws, and with `fixed`, where the
@@ -13,14 +13,14 @@
 using LinearAlgebra, Random, Statistics
 
 isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
+isdefined(@__MODULE__, :_marginal_nuts_reference) || include("marginal_nuts_reference.jl")
 
 @testset "NUTS through the map draws each unit's exact conditional and theta's exact marginal" begin
     P = ContinuousTimeSEM
     laplace, x0 = _joint_linear(12)
     npar = length(x0)
     H = P.ctsem_hessian(laplace, x0)
-    ref = P.ctsem_sample_marginal(laplace, x0; hessian=H, nchains=4, nwarmup=300,
-        ndraws=1500, seed=12, coreset=false)
+    ref = _marginal_nuts_reference(laplace, x0; hessian=H)
     mr = vec(mean(ref.draws; dims=2))
     sr = vec(std(ref.draws; dims=2))
     for fixed in (false, true)

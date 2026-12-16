@@ -121,7 +121,7 @@ Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 \code{particles},
 \code{coreset},
 \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
-\code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
+\code{init_scale}, and for NUTS \code{maxdepth},
 \code{target_accept} and \code{adapt_metric}. The entries below do not
 apply to it.
 
@@ -403,11 +403,10 @@ how the population parameters move each subject's random effects through
 the model's equations (\code{cellCoupling}, \code{TRUE} by default). Set
 it to \code{FALSE} to follow them by a linear approximation only.
 
-With \code{intoverstates = FALSE} the map is not used: NUTS samples the
-parameters and the latent states with the fit's curvature as its metric,
-and \code{settleTol} ends its warmup early once the metric stops changing
-(off by default). It needs many more draws for the same effective sample
-size than sampling with the latent states integrated.
+A fit made with \code{intoverstates = FALSE} is sampled over its latent
+states as well. NUTS then learns no map, as with \code{map = FALSE}, and
+needs many more draws for the same effective sample size than sampling
+with the latent states integrated.
 
 \code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
 150 iterations or more. It applies with \code{map = FALSE} and with

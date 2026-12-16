@@ -54,7 +54,7 @@
 #
 # The full density is whatever answers `_marginal_density!`, `_marginal_value`
 # and `_coreset_density!` in the chain's coordinates: an objective of the
-# parameters (`ctsem_sample_marginal`), or that objective seen through NUTS's
+# parameters (tempered SMC's chains), or that objective seen through NUTS's
 # learnt map (sample_map_coreset.jl), where the log Jacobian is in both
 # densities and cancels in the test. Under the map the sampler fits one coreset
 # for every chain, between its stages, and the chains fit none of their own.
@@ -194,9 +194,9 @@ _SurrogateDensity(objective, gradient_method, ndim::Integer, seed::Integer;
         Int(fits), false, UInt64(seed), Float64(floor))
 
 """The marginal samplers' full log density and gradient at `x`, into `g`;
-`-Inf` and a zero gradient where the point cannot be used. NUTS
-(`ctsem_sample_marginal`), SMC (`_smc_logdensity`) and a chain's density
-before its coreset all evaluate through it."""
+`-Inf` and a zero gradient where the point cannot be used. SMC
+(`_smc_logdensity`) and a chain's density before its coreset evaluate through
+it."""
 function _marginal_density!(objective, gradient_method, g::AbstractVector{Float64},
     x::AbstractVector)
     result = try

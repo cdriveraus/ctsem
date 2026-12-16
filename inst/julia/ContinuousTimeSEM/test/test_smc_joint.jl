@@ -14,6 +14,7 @@
 using LinearAlgebra, Random, Statistics
 
 isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
+isdefined(@__MODULE__, :_marginal_nuts_reference) || include("marginal_nuts_reference.jl")
 
 @testset "the joint target's start density is the start map's pushforward" begin
     P = ContinuousTimeSEM
@@ -98,8 +99,7 @@ end
         ndraws=10, max_draws=80, parallel=false)
     # The exact marginal by NUTS, which reaches the tail where SMC on the
     # marginal has not.
-    ref = ContinuousTimeSEM.ctsem_sample_marginal(laplace, x0; hessian=H, nchains=4,
-        nwarmup=300, ndraws=1500, seed=12, coreset=false)
+    ref = _marginal_nuts_reference(laplace, x0; hessian=H)
     joint = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; common..., joint=true,
         min_ess=300.0, ndraws=100, max_draws=1500)
     q = quantile(ref.draws[6, :], [0.01, 0.05])

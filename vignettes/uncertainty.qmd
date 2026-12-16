@@ -308,8 +308,9 @@ state_explicit_samp$estimate$se
 dim(state_explicit_samp$estimate$states)
 ```
 
-The sampled fit reports standard errors from the draws, and
-`estimate$states` holds the sampled state trajectories.
+The sampled fit reports standard errors from the draws. `estimate$states`
+holds the posterior mean of each latent process at each row of the data, and
+`sample$states_sd` its standard deviation.
 
 ## With random effects
 

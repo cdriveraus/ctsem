@@ -748,14 +748,18 @@ T0VARredundancies <- function(ctm) {
 #' @param stanmodeltext already specified Stan model character string, generally leave NA unless modifying Stan model directly.
 #' (Possible after modification of output from fitting with argument fit=FALSE.) \code{backend='stan'} only.
 #' @param intoverstates Logical. TRUE (the default) integrates over the latent
-#' states with a Kalman filter. FALSE estimates the states along with the
-#' parameters, and the fit reports their trajectory in
-#' \code{fit$estimate$states}. FALSE is for sampling (\code{optimize=FALSE}).
-#' With \code{backend='julia'} it avoids the Gaussian approximation the filter
-#' makes for binary, ordinal and count indicators. \code{optimize=TRUE} is
-#' refused, because the joint mode of states and parameters is not a useful
-#' estimate. With \code{optimcontrol$estonly=TRUE} the mode is returned anyway,
-#' without standard errors.
+#' states with a Kalman filter. FALSE samples the states along with the
+#' parameters (\code{optimize=FALSE}). With \code{backend='julia'} it avoids
+#' the Gaussian approximation the filter makes for binary, ordinal and count
+#' indicators and for dynamics that depend nonlinearly on a state. The fit
+#' reports the posterior mean of each latent process at each row of the data
+#' in \code{fit$estimate$states}, and its standard deviation in
+#' \code{fit$sample$states_sd}. It samples more slowly than
+#' \code{intoverstates=TRUE}, most of all where the data are precise.
+#' \code{optimize=TRUE} is refused, because the joint mode of states and
+#' parameters is not a useful estimate. With
+#' \code{optimcontrol$estonly=TRUE} the mode is returned anyway, without
+#' standard errors.
 #' @param fit If FALSE, the model and data are prepared but not fitted. With
 #' \code{backend='stan'} the unfitted fit object is returned, and with
 #' \code{backend='julia'} the specification passed to the engine.

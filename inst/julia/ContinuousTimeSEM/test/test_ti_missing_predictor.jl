@@ -261,6 +261,8 @@ end
     end
 end
 
+isdefined(@__MODULE__, :_marginal_nuts_reference) ||
+    include(joinpath(@__DIR__, "marginal_nuts_reference.jl"))
 isdefined(@__MODULE__, :_adjoint_test_dataframe) ||
     include(joinpath(@__DIR__, "adjoint_fixtures.jl"))
 
@@ -349,17 +351,15 @@ end
     centre = [mu]
     # ctsem_hessian now nests over the adjoint for this kind of model too (see
     # the testset above), but this keeps using ctsem_hessian_forward
-    # deliberately: it is the ForwardDiff-only route ctsem_sample_marginal's
-    # `hessian=` document as the one to pass explicitly, and this test's
+    # deliberately: it is the ForwardDiff-only route, and this test's
     # `gradient_method=:forward` below matches it.
     H = ContinuousTimeSEM.ctsem_hessian_forward(obj_fixed, centre)
     @test isapprox(H[1, 1], -1 / sigma^2; atol=1e-8)
     @test isapprox(H, ForwardDiff.hessian(obj_fixed, centre); atol=1e-10)
 
     function _sample_index1(ndraws)
-        run = ContinuousTimeSEM.ctsem_sample_marginal(obj_fixed, centre;
-            nchains=1, nwarmup=300, ndraws=ndraws, seed=20260903,
-            gradient_method=:forward, hessian=H, verbose=false)
+        run = _marginal_nuts_reference(obj_fixed, centre; hessian=H,
+            nchains=1, ndraws=ndraws, seed=20260903, gradient_method=:forward)
         vec(run.draws[1, :])
     end
 

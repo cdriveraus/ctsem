@@ -275,18 +275,20 @@ test_that("a fit over the joint density runs and carries its trajectory", {
   expect_equal(fit$optim$gap_tol, 0)
 })
 
-# A state-explicit fit's point estimate is the mode of the joint density of
-# states and data, not of the marginal the Kalman filter computes, so filtering
-# through it looks like an ordinary result and is not one -- which prediction
-# has to say, as Stan's does.
-test_that("prediction warns for an intoverstates=FALSE julia fit, as Stan's does", {
+# The estimate of a fit optimised with its states is the mode of the joint
+# density of states and data, not of the marginal the Kalman filter computes,
+# so filtering through it looks like an ordinary result and is not one -- which
+# prediction has to say. A fit that sampled its states has the parameters'
+# posterior medians, which the filter reads as it does any sampled fit's
+# (checked where that fit is made, below).
+test_that("prediction warns for a fit at the joint mode of its states", {
   skip_without_julia()
   fit <- .states_joint_fit()$fit
   expect_identical(fit$args$resolved$intoverstates, FALSE)
   expect_warning(suppressMessages(ctPredict(fit, subjects = 1)),
-    "system noise represents prior")
+    "maximised over the latent states")
   expect_warning(suppressMessages(ctKalman(fit, subjects = 1)),
-    "system noise represents prior")
+    "maximised over the latent states")
 })
 
 test_that("standard errors profile the states out, and the rest are refused", {
@@ -476,10 +478,71 @@ test_that("sampling the joint density gives a posterior over both", {
   # is not in the way.
   expect_length(fit$estimate$se, npar)
   expect_true(all(fit$estimate$se > 0))
-  # And the trajectory comes back alongside them.
+  # The states' posterior mean and sd come back alongside them, by row of the
+  # data. The mean followed the estimate at innovations of zero until
+  # 2026-12-16, which is one trajectory for every subject.
   expect_equal(dim(fit$estimate$states), c(nrow(data), 1L))
-  expect_true(all(is.finite(fit$estimate$states)))
-  expect_identical(fit$estimate$loglik_type, "joint")
+  expect_identical(colnames(fit$estimate$states), "eta1")
+  expect_equal(dim(fit$sample$states_sd), c(nrow(data), 1L))
+  expect_true(all(is.finite(fit$sample$states_sd)) && all(fit$sample$states_sd > 0))
+  expect_gt(stats::cor(fit$estimate$states[, 1], data$c1), 0.5)
+  # There is no one set of innovations to report, and the log likelihood is
+  # the one the filter computes, as any sampled fit's is.
+  expect_null(fit$estimate$innovations)
+  expect_identical(fit$estimate$loglik_type, "marginal")
+  expect_identical(fit$sample$sampler, "nuts")
+  expect_true(fit$sample$map$fixed)
+  expect_output(print(fit$sample), "latent states drawn", fixed = TRUE)
+  expect_no_warning(suppressMessages(ctKalman(fit, subjects = 1)))
+})
+
+test_that("sampled states agree with the integrated sample on a linear Gaussian model", {
+  skip_without_julia()
+  # The filter is exact here, so the two samples have one posterior. Each
+  # state's is the smoother's, averaged over the integrated sample's draws.
+  local_julia_ekf()
+  set.seed(12)
+  data <- do.call(rbind, lapply(1:6, function(i) {
+    x <- stats::rnorm(1)
+    y <- numeric(6)
+    for (t in 1:6) {
+      x <- 0.6 * x + stats::rnorm(1, 0, 0.7)
+      y[t] <- 1 + x + stats::rnorm(1, 0, 0.5)
+    }
+    data.frame(id = i, time = 0:5, y1 = y)
+  }))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 1, manifestNames = "y1", latentNames = "eta1",
+    LAMBDA = matrix(1), T0MEANS = matrix(0), CINT = matrix(0), T0VAR = matrix(1),
+    DRIFT = matrix(-0.5), MANIFESTVAR = matrix(0.5),
+    MANIFESTMEANS = matrix("mmean"), Tpoints = 6)))
+  model$pars$indvarying <- FALSE
+  ask <- function(...) suppressWarnings(suppressMessages(ctFit(data, model,
+    backend = "julia", optimize = FALSE, priors = TRUE, verbose = 0, cores = 2,
+    sampleControl = list(chains = 2, draws = 400, minESS = 400, seed = 4), ...)))
+  states <- ask(intoverstates = FALSE)
+  filter <- ask()
+  expect_lt(max(abs(states$estimate$raw - filter$estimate$raw) /
+    filter$estimate$se), 0.25)
+  ratio <- states$estimate$se / filter$estimate$se
+  expect_true(all(ratio > 0.8 & ratio < 1.25))
+  # The states against the smoother at the estimate, whose sd leaves out the
+  # parameters' own uncertainty.
+  smooth <- suppressMessages(ctKalman(filter, subjects = 1:6,
+    timestep = "asdata", removeObs = FALSE))
+  smooth <- smooth[smooth$Element == "etasmooth", ]
+  smooth <- smooth[order(as.integer(as.character(smooth$Subject)), smooth$Time), ]
+  expect_equal(nrow(smooth), nrow(data))
+  sd <- states$sample$states_sd[, 1]
+  expect_lt(max(abs(states$estimate$states[, 1] - smooth$value) / sd), 0.35)
+  expect_true(all(sd > 0.85 * smooth$sd & sd < 1.6 * smooth$sd))
+
+  # Sampling the fit again draws its states again.
+  again <- suppressWarnings(suppressMessages(ctFitUncertainty(states,
+    method = "sample", cores = 2, control = list(chains = 2, warmup = 50,
+      draws = 40, minESS = 0, processes = FALSE))))
+  expect_equal(dim(again$sample$states_sd), c(nrow(data), 1L))
+  expect_equal(nrow(again$estimate$rawposterior), 80L)
 })
 
 # The initial covariance, where a random effect is a carrier state ------------

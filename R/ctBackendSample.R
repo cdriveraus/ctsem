@@ -321,20 +321,17 @@
 # What is sampled is `.ctBackendSampleRoute()`'s, from the fit's route, the
 # `intoverpop` its caller wrote, and `ctFitUncertainty()`'s `intoverpop`.
 #
-# `state_explicit` is not a `control` entry -- a caller of
-# `ctFitUncertainty()` never sets it, because a fit whose states are not
-# integrated out does not normally exist to be handed here
-# (`optimize = TRUE` with `intoverstates = FALSE` is refused unless
-# `optimcontrol$estonly` asked for it). `.ctJuliaSampleFit()` passes it
-# explicitly for `ctFit(optimize = FALSE, intoverstates = FALSE)`, and
-# `handles` when it has already warmed worker processes alongside the
+# `state_explicit`, whether the latent states are drawn too, is the fit's own
+# `intoverstates` and no `control` entry: a fit that sampled its states is
+# sampled that way again. `.ctJuliaSampleFit()` passes it, since its placement
+# fit integrates them, and `handles` when it has already warmed worker processes alongside the
 # placement optimisation that produced `fit`, and `variationalfit`, how it
 # makes the variational fit a flagged placement is sampled from
 # (`.ctSampleStart()`).
 #' @keywords internal
 .ctBackendUncertaintySample <- function(fit, control = list(), cores = 1L,
-  verbose = 0, state_explicit = FALSE, handles = NULL, checkcores = cores,
-  given = NULL, variationalfit = NULL) {
+  verbose = 0, state_explicit = isFALSE(fit$args$resolved$intoverstates),
+  handles = NULL, checkcores = cores, given = NULL, variationalfit = NULL) {
 
   .ctBackendSampleCheckControl(control)
   # The settings the caller wrote (`.ctSampleSettingsGiven()`): read off
@@ -353,8 +350,8 @@
   # target before anything runs.
   control$sampler <- .ctBackendSamplerName(control$sampler)
   .ctSampleMapSetting(control, control$sampler)
-  # Tempered SMC moves through the map, which does not cover the latent
-  # states.
+  # Tempered SMC's start density and stages are over the parameters and the
+  # random effects only.
   if (identical(control$sampler, "smc") && isTRUE(state_explicit)) {
     stop("control$sampler = 'smc' samples the parameters and random effects, ",
       "and this run also draws the latent states. Use the default sampler.",
@@ -379,8 +376,8 @@
   # (`.ctBackendSmcStart()`, `.ctBackendSampleMetric()`), as SMC's particles
   # start from it. From the Hessian alone the map took 15 minutes for its
   # first window on the 75-parameter time series. Not with sampled TI values,
-  # whose coordinates the fit's objective does not have, nor on the
-  # state-explicit target, whose metric covers the states too. `checkcores`,
+  # whose coordinates the fit's objective does not have, nor where the latent
+  # states are drawn, whose sampler learns nothing from the start. `checkcores`,
   # because workers may still be warming (`.ctJuliaSampleFit()`). From the
   # sampler's own seed, as its chains are, so that a sample call draws the
   # same whatever R's stream holds.
@@ -434,28 +431,17 @@
       "installed. Sampling in this session instead.")
   }
 
-  # The state-explicit target, when asked for: the joint density of the
-  # parameters and the innovations that build the latent states, over
-  # `[theta; z]`. The innovations join the vector at zero -- their prior
-  # mode, and the trajectory the parameters alone imply -- and the engine
-  # meters them at identity, exactly their prior scale since they are
-  # standardised. `nparameters` (set inside `.ctBackendSampleEngine()`) is
-  # what tells it where the parameters stop.
+  # Where the latent states are drawn, the target is the joint density of the
+  # parameters and the standard normal innovations that build the states. The
+  # engine adds the innovations to the vector itself, so the target is
+  # described by the parameters here as every other one is.
   estimate <- as.numeric(fit$estimate$raw)
-  jointobjective <- NULL
-  nstate <- 0L
-  if (isTRUE(state_explicit)) {
-    jointobjective <- .ctJuliaJointObjective(fit$model_spec, npar)
-    nstate <- .ctJuliaStateDimension(fit$model_spec)
-    estimate <- c(estimate, numeric(nstate))
-  }
 
   # What each sampler does with the Hessian passed (`hessian`, or `metric`
   # where the fit's check gave a better one, `.ctBackendSampleMetric()`):
   # NUTS's map whitens the parameters by it, with or without learning
   # (`ctsem_sample_map`); tempered SMC's start density is the normal it
-  # gives; NUTS on the state-explicit target takes the parameters' block of
-  # its metric from it (`ctsem_sample_marginal`).
+  # gives.
   sampletarget <- .ctBackendSampleTarget(estimate = estimate, npar = npar,
     marginal = marginal, state_explicit = isTRUE(state_explicit),
     hessian = fit$uncertainty$hessian, metric = .ctBackendSampleMetric(fit),
@@ -472,43 +458,15 @@
     processes = processes, handles = handles)
 
   # Explosive dynamics in the posterior, looked for only when the run had an
-  # explosive filter pass -- none means there is nothing to find. Not on the
-  # state-explicit route, which has no filter.
-  if (is.null(jointobjective) && isTRUE(out$sample$explosive_passes > 0L ||
+  # explosive filter pass -- none means there is nothing to find. Not where
+  # the latent states are drawn, which runs no filter.
+  if (!isTRUE(state_explicit) && isTRUE(out$sample$explosive_passes > 0L ||
       out$sample$forward_gradients > 0L)) {
     explosive <- .ctBackendExplosiveDraws(fit, out$estimate$rawposterior, cores)
     out$sample$explosive_draws <- explosive$draws
     out$sample$explosive_subjects <- explosive$subjects
   }
 
-  # State-explicit only: the identifiability report is about the parameters,
-  # so it needs the curvature that lets the states respond to them -- the
-  # *profiled* joint Hessian, by the implicit-function theorem at this
-  # (theta, z=0) point -- not the plain marginal `fit` carries (the filter's
-  # own linearisation, which the state-explicit route exists to avoid
-  # depending on for the answer) and not the corner of the naive joint matrix
-  # either, which describes the parameters at a trajectory held fixed. Every
-  # other route keeps the identifiability the placement already computed and
-  # warned about, which `.ctBackendSampleAssemble()` carried through
-  # unchanged above.
-  if (!is.null(jointobjective)) {
-    theta <- estimate[seq_len(npar)]
-    module <- .ctJuliaModule(fit$model_spec$project)
-    identhessian <- try(matrix(as.numeric(.ctBackendJuliaValue(
-      module$ctsem_joint_hessian(jointobjective,
-        .ctJuliaNumericVector(estimate), profile = TRUE))),
-      nrow = npar, ncol = npar), silent = TRUE)
-    if (inherits(identhessian, "try-error")) identhessian <- NULL
-    out$estimate$innovations <- estimate[npar + seq_len(nstate)]
-    out$estimate$states <- try(.ctJuliaJointStates(fit$model_spec,
-      jointobjective, estimate), silent = TRUE)
-    if (inherits(out$estimate$states, "try-error")) out$estimate$states <- NULL
-    out$estimate$loglik_type <- "joint"
-    out$identifiability <- .ctBackendIdentifiability(identhessian,
-      .ctBackendRawParameterNames(out, npar), fit = out, at = theta)
-    out$collapsedScales <- .ctBackendCollapsedScales(out)
-    .ctBackendIdentifyWarn(out$identifiability, out$collapsedScales, NULL)
-  }
   out
 }
 
@@ -544,10 +502,12 @@
     kept_seconds = as.numeric(.ctJuliaOr(m$kept_secs, NA_real_)),
     full_gradients = as.numeric(.ctJuliaOr(m$full_gradients, NA_real_)),
     learn_full_gradients = as.numeric(.ctJuliaOr(m$learn_full_gradients, NA_real_)),
-    dimension = as.integer(npar) + as.integer(m$coordinates),
+    dimension = as.integer(npar) + as.integer(m$coordinates) +
+      as.integer(.ctJuliaOr(m[["states"]], 0L)),
     kept = .ctMapFitReading(m$kept, parnames),
     learnt = .ctMapFitReading(m$learnt, parnames),
-    # Whether the map was kept as built from the fit (`control$map = FALSE`).
+    # Whether the map was kept as built from the fit (`control$map = FALSE`,
+    # or the latent states drawn).
     fixed = isTRUE(m$fixed),
     placed = isTRUE(m$placed),
     scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
@@ -685,7 +645,7 @@
 .CT_SAMPLE_CONTROL_NAMES <- c(
   "maxdepth", "max_treedepth", "target_accept", "adapt_delta", "maxdelta",
   "init_scale", "adapt_metric",
-  "minESS", "meanESS", "maxDraws", "rhatTarget", "settleTol",
+  "minESS", "meanESS", "maxDraws", "rhatTarget",
   # How much to draw and how, which `ctFit()` used to take as arguments of its
   # own. `iter` is kept because it is what `chains` and `warmup` were always
   # expressed against, and because a script that passed it should keep working
@@ -700,7 +660,8 @@
   # overrides its route; read by `.ctBackendUncertaintySample()`.
   "tipredMissing",
   # Which kernel draws the posterior: 'nuts' (NUTS adapting through a learnt
-  # map, the default; with a fixed metric on the state-explicit target) or
+  # map, the default; through the map built from the fit, nothing learnt,
+  # where the latent states are drawn) or
   # 'smc' (tempered SMC, whose particles hand over to it, wherever the latent
   # states are not drawn); resolved by `.ctBackendSamplerName()` and read by
   # `.ctBackendSampleControl()`.
@@ -881,9 +842,11 @@
 # learnt from their scores in warm-up windows; and on a marginal target (a
 # model without random effects, or an augmented fit), which is the joint's
 # with no effect left to draw, from DAIS's normal where the call made one. It
-# starts from the fit's estimate. On the state-explicit target, which the map
-# cannot run on, 'nuts' runs NUTS with the fit's metric
-# (`ctsem_sample_marginal` over `[theta; z]`).
+# starts from the fit's estimate. Where the latent states are drawn
+# (`intoverstates = FALSE`) it keeps the map built from the fit, the states'
+# innovations at their standard normal: a map of the parameters learnt from
+# their draws made that target's chains slower
+# (review/SAMPLING-state-explicit-target-2026-12.md).
 #
 # Until 2026-12-15 'nuts' named NUTS with a fixed metric on every target and
 # 'map' named it through the map. On the joint target the map was the
@@ -921,8 +884,7 @@
 #
 # 'map', the old name of the default, is refused with the new one. NUTS with
 # a fixed metric, which 'nuts' named until then, is `control$map = FALSE`
-# (`.ctSampleLearns()`): the same runner with nothing learnt, on every target
-# the map covers.
+# (`.ctSampleLearns()`): the same runner with nothing learnt, on every target.
 #' @keywords internal
 .ctBackendSamplerName <- function(sampler) {
   if (is.null(sampler)) return("nuts")
@@ -937,16 +899,10 @@
   sampler
 }
 
-# Whether a run's NUTS runs through the map (`ctsem_sample_map`): wherever it
-# is asked for, but on the state-explicit target.
-.ctSampleMapped <- function(sampler, state_explicit = FALSE) {
-  identical(sampler, "nuts") && !isTRUE(state_explicit)
-}
-
-# Whether a run's NUTS learns its map: wherever it runs through one, unless
-# `control$map = FALSE` keeps the map built from the fit.
+# Whether a run's NUTS learns its map: unless `control$map = FALSE` keeps the
+# map built from the fit, or the latent states are drawn.
 .ctSampleLearns <- function(sampler, state_explicit = FALSE, map = NULL) {
-  .ctSampleMapped(sampler, state_explicit) && !isFALSE(map)
+  identical(sampler, "nuts") && !isTRUE(state_explicit) && !isFALSE(map)
 }
 
 # `control$map`, TRUE unless the control says FALSE. It is NUTS's: with
@@ -964,10 +920,11 @@
 
 # The engine kernel a run takes, for what its settings mean: 'nuts' through
 # the learnt map, 'fitmap' (NUTS through the map built from the fit, nothing
-# learnt: `control$map = FALSE`), 'fixed' (NUTS with the fit's metric, on the
-# state-explicit target) or 'smc'.
+# learnt: `control$map = FALSE`), 'states' (the same where the latent states
+# are drawn, which has no units for the map's other settings or a coreset to
+# act on) or 'smc'.
 .ctSampleKernel <- function(sampler, state_explicit = FALSE, map = NULL) {
-  if (identical(sampler, "nuts") && isTRUE(state_explicit)) "fixed" else
+  if (identical(sampler, "nuts") && isTRUE(state_explicit)) "states" else
   if (identical(sampler, "nuts") && isFALSE(map)) "fitmap" else sampler
 }
 
@@ -988,19 +945,18 @@
 # over to NUTS's chains through the map, which take the map's learnt parts.
 # NUTS through the learnt map takes its warm-up from its learning windows,
 # none of them long enough for the metric's adaptation (`_adapt_windows`, 150
-# iterations); with nothing learnt (`fitmap`) its warm-up is `warmup` and the
-# metric can adapt over it. A coreset runs only where the parameters are all
+# iterations); with nothing learnt (`fitmap`, `states`) its warm-up is `warmup`
+# and the metric can adapt over it. A coreset runs only where the parameters are all
 # that is sampled (`_jmap_coreset_capable`), so a run that draws random
 # effects does not read it either (`drawseffects` below).
 .CT_SAMPLE_SETTING_READERS <- list(
-  warmup = c("fitmap", "fixed"),
-  stepsize = c("nuts", "fitmap", "fixed"),
-  init_scale = c("nuts", "fitmap", "fixed"),
-  settleTol = "fixed",
+  warmup = c("fitmap", "states"),
+  stepsize = c("nuts", "fitmap", "states"),
+  init_scale = c("nuts", "fitmap", "states"),
   particles = "smc",
-  adapt_metric = c("fitmap", "fixed"),
+  adapt_metric = c("fitmap", "states"),
   coreset = c("nuts", "fitmap", "smc"),
-  processes = c("nuts", "fitmap", "fixed"),
+  processes = c("nuts", "fitmap", "states"),
   map = c("nuts", "fitmap"),
   placeUnits = c("nuts", "fitmap"),
   unitScale = c("nuts", "smc"),
@@ -1017,7 +973,7 @@
 # What a warning calls each kernel.
 .CT_SAMPLE_KERNEL_LABELS <- c(nuts = "NUTS through the learnt map",
   fitmap = "NUTS without a learnt map (map = FALSE)",
-  fixed = "NUTS on the latent states", smc = "tempered SMC")
+  states = "NUTS on the latent states", smc = "tempered SMC")
 
 # The settings of the table above that `control` holds: those its caller
 # wrote, where nothing has been added to it since.
@@ -1089,9 +1045,7 @@
     # diagnostic is needed most. Over-dispersing costs a little warmup and
     # would restore the comparison Stan gets from its uniform [-2, 2] start.
     #
-    # **Left at 1 until that is measured rather than argued.** The reasoning
-    # above is the same shape as the reasoning that made `settle_tol` look
-    # obviously right, and `settle_tol` lost by a factor of 5.5. Raising this
+    # **Left at 1 until that is measured rather than argued.** Raising this
     # moves every user's diagnostics, so it needs a comparison on an identified
     # model -- the one attempted here diverged on every transition at 1, 1.5 and
     # 2 alike, so it discriminated nothing. `control$init_scale` takes any value
@@ -1166,12 +1120,6 @@
   # size is there or the budget runs out, which is usually what a user wanted
   # from a draw count they had to guess at.
   #
-  # `settleTol` ends warmup early once the metric stops moving between windows.
-  # It is off by default and should stay off: measured on the N=200 augmented
-  # marginal route it cost 1795 s for min ESS 142.8 where the fixed schedule
-  # spent 559 s for min ESS 246.3, a factor of 5.5 against. A settled metric is
-  # not a good metric, and the sampling phase pays for the shortened warmup on
-  # every draw.
   # `.ctEssTarget` (200) by default, the target every draw-producing route
   # shares: "stop once every parameter has 200 effective draws and the chains
   # agree", within a budget of `.ctSampleBudgetMultiple` times the draws asked
@@ -1188,7 +1136,6 @@
   if (!is.null(control$meanESS)) settings$mean_ess <- as.numeric(control$meanESS)
   if (!is.null(control$maxDraws)) settings$max_draws <- as.integer(control$maxDraws)
   if (!is.null(control$rhatTarget)) settings$rhat_target <- as.numeric(control$rhatTarget)
-  if (!is.null(control$settleTol)) settings$settle_tol <- as.numeric(control$settleTol)
   settings
 }
 
@@ -1196,18 +1143,17 @@
 #
 # A Julia objective is a handle into one session and cannot be sent anywhere, so
 # a worker has to build its own. A chain is therefore described by what that
-# rebuild needs -- where to start, how many of those coordinates are parameters,
-# which of the engine's two entry points, and whether the objective is the
-# state-explicit one -- and `.ctBackendSampleObjective()` turns the description
+# rebuild needs -- where to start, how many parameters there are, and which
+# objective, the state-explicit one among them -- and `.ctBackendSampleObjective()` turns the description
 # back into a handle wherever it lands. The Hessian travels as the plain matrix
 # it is, so the workers metre their chains with the parent's rather than each
 # spending 2n gradients recomputing it.
 #
 # `marginal` and `state_explicit` are separate because they are different
 # questions. `marginal` says the random effects are integrated out rather than
-# sampled, which selects the engine's marginal entry point; `state_explicit`
-# says the latent trajectory is sampled alongside the parameters, which changes
-# the objective rather than the entry. The second implies the first -- the state
+# sampled, so there are none to report; `state_explicit` says the latent
+# trajectory is sampled alongside the parameters, which changes the objective.
+# The second implies the first -- the state
 # route cannot be combined with the Laplace effect route at all -- but not the
 # reverse.
 #' @keywords internal
@@ -1391,17 +1337,16 @@
 }
 
 .ctBackendSampleTarget <- function(estimate, npar, marginal = FALSE,
-  state_explicit = FALSE, hessian = NULL, gradient = "adjoint",
-  metric = NULL, smcstart = NULL, widen = 2) {
+  state_explicit = FALSE, hessian = NULL, metric = NULL, smcstart = NULL,
+  widen = 2) {
   list(estimate = as.numeric(estimate), npar = as.integer(npar)[1L],
     marginal = isTRUE(marginal), state_explicit = isTRUE(state_explicit),
     hessian = if (is.null(hessian)) NULL else as.matrix(hessian),
     # What the engine reads in its place, when not the Hessian itself; see
     # `.ctBackendSampleMetric()`.
     metric = if (is.null(metric)) NULL else as.matrix(metric),
-    gradient = gradient,
-    # Where tempered SMC's particles start, and how many times the metric's
-    # sds wide: the DAIS normal at 1x where the fit has one, the check's at
+    # Where the marginal target's chains and tempered SMC's particles start,
+    # and how many times the metric's sds wide the particles do: the DAIS normal at 1x where the fit has one, the check's at
     # 2x otherwise (`.ctBackendSmcStart()`).
     smcstart = if (is.null(smcstart)) as.numeric(estimate) else as.numeric(smcstart),
     widen = as.numeric(widen))
@@ -1536,12 +1481,11 @@
   draws <- budget$first
   settings$max_draws <- budget$max_draws
   module <- .ctJuliaModule(fit$model_spec$project)
-  # NUTS on the map's runner, and whether it learns the map there or keeps
-  # the one built from the fit (`control$map = FALSE`). A setting of the map
+  # Whether NUTS learns its map or keeps the one built from the fit
+  # (`control$map = FALSE`, or the latent states drawn). A setting of the map
   # that this run's sampler does not read was said to be unused before the
   # call (`.ctSampleSettingsUnused()`) and is left out of it below.
-  mapped <- .ctSampleMapped(settings$sampler, target$state_explicit)
-  learns <- mapped && settings$map
+  learns <- .ctSampleLearns(settings$sampler, target$state_explicit, settings$map)
   objective <- .ctBackendSampleObjective(fit, target)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1575,14 +1519,14 @@
   # On a marginal target the map and tempered SMC's particles start at the
   # DAIS normal's centre where the call made one (`.ctBackendSmcStart()`),
   # with its covariance as the whitening (`target$metric`).
-  start <- if ((mapped || smc) && isTRUE(target$marginal)) target$smcstart else
-    target$estimate
+  start <- if (isTRUE(target$marginal)) target$smcstart else target$estimate
   arguments <- list(objective, .ctJuliaNumericVector(start),
     nchains = as.integer(chains), nwarmup = as.integer(warmup),
     ndraws = as.integer(draws), seed = as.integer(seed)[1L],
     maxdepth = settings$maxdepth, target_accept = settings$target_accept,
     maxdelta = settings$maxdelta, init_scale = settings$init_scale,
-    stepsize = settings$stepsize,
+    stepsize = settings$stepsize, npar = as.integer(target$npar),
+    save_effects = isTRUE(saveEffects) && !isTRUE(target$marginal),
     verbose = isTRUE(progress),
     progress_overwrite = .ctProgressOverwrite(verbose),
     progress_sink = if (isTRUE(progress)) .ctProgressSink(
@@ -1591,8 +1535,7 @@
   # learnt map's warm-ups are its windows', too short for it
   # (`.CT_SAMPLE_SETTING_READERS`).
   if (!learns) arguments$adapt_metric <- settings$adapt_metric
-  for (name in c("min_ess", "mean_ess", "max_draws", "rhat_target",
-    if (!mapped) "settle_tol")) {
+  for (name in c("min_ess", "mean_ess", "max_draws", "rhat_target")) {
     if (!is.null(settings[[name]])) arguments[[name]] <- settings[[name]]
   }
   # A worker process's chains stop when the parent says, not by their own
@@ -1628,51 +1571,27 @@
       NULL
     }
   }
-  # `npar` and `save_effects` describe an effect block the marginal entry
-  # does not have, which is the whole structural difference between the calls.
-  if (!isTRUE(target$marginal) || mapped) {
-    arguments$npar <- as.integer(target$npar)
-    arguments$save_effects <- isTRUE(saveEffects) && !isTRUE(target$marginal)
-    if (!is.null(report)) arguments$report <- report
-    if (mapped) {
-      # Learning takes its warm-up from its windows; with nothing learnt the
-      # warm-up asked for is the chains' own (`fixed` in `ctsem_sample_map`).
-      if (learns) arguments$nwarmup <- NULL else arguments$fixed <- TRUE
-      # The map's window lines name theta's coordinates, and where its last
-      # learning window says it fits poorly the sampler says so before the
-      # kept draws start (`.ctMapFitNotice()`).
-      parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
-      arguments$parameter_names <- parnames
-      arguments$notice <- .ctMapFitNotice(parnames)
-    }
-    if (mapped && isTRUE(settings$placed)) arguments$placed <- TRUE
-    if (learns && !settings$unit_scale) arguments$unit_scale <- FALSE
-    if (learns && !settings$unit_functions) arguments$unit_functions <- FALSE
-    if (learns && !settings$keep_learning) arguments$keep_learning <- FALSE
-    if (mapped && !settings$cell_coupling) arguments$cell_coupling <- FALSE
-    # Read where the parameters are all that is sampled; the engine ignores it
-    # where effects are drawn (sample_map_coreset.jl).
-    if (mapped && !settings$coreset) arguments$coreset <- FALSE
-  } else if (!identical(target$gradient, "adjoint")) {
-    # `ctsem_sample_marginal`'s own default is `:adjoint`; only said
-    # explicitly when something asked for the other one.
-    arguments$gradient_method <- target$gradient
-  }
-  if (isTRUE(target$marginal) && !mapped) arguments$coreset <- isTRUE(settings$coreset)
+  if (!is.null(report)) arguments$report <- report
+  # Learning takes its warm-up from its windows; with nothing learnt the
+  # warm-up asked for is the chains' own (`fixed` in `ctsem_sample_map`).
+  if (learns) arguments$nwarmup <- NULL else arguments$fixed <- TRUE
+  # The map's window lines name theta's coordinates, and where its last
+  # learning window says it fits poorly the sampler says so before the
+  # kept draws start (`.ctMapFitNotice()`).
+  parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
+  arguments$parameter_names <- parnames
+  arguments$notice <- .ctMapFitNotice(parnames)
+  if (isTRUE(settings$placed)) arguments$placed <- TRUE
+  if (learns && !settings$unit_scale) arguments$unit_scale <- FALSE
+  if (learns && !settings$unit_functions) arguments$unit_functions <- FALSE
+  if (learns && !settings$keep_learning) arguments$keep_learning <- FALSE
+  if (!settings$cell_coupling) arguments$cell_coupling <- FALSE
+  # Read where the parameters are all that is sampled; the engine ignores it
+  # where effects or the latent states are drawn (sample_map_coreset.jl).
+  if (!settings$coreset) arguments$coreset <- FALSE
   metric <- .ctJuliaOr(target$metric, target$hessian)
   if (!is.null(metric)) arguments$hessian <- .ctJuliaPut(as.matrix(metric))
-  # How many of the sampled coordinates are model parameters. Only differs
-  # from all of them on the state-explicit route, where the vector is
-  # `[theta; innovations]` -- and there the engine needs to know, or it builds
-  # one dense block over every innovation in the data by inverting an arrow
-  # Hessian that is indefinite at the point it is handed. See the note at the
-  # metric in `ctsem_sample_marginal`.
-  if (isTRUE(target$marginal) && isTRUE(target$state_explicit)) {
-    arguments$nparameters <- as.integer(target$npar)
-  }
-  # NUTS through the map, or NUTS with a fixed metric on the state-explicit
-  # target, the one target the map does not cover.
-  entry <- if (mapped) module$ctsem_sample_map else module$ctsem_sample_marginal
+  entry <- module$ctsem_sample_map
   # Tempered SMC takes the start, the metric, the particle count, and the
   # chains, targets and map settings of the kept draws it hands its particles
   # to; none of NUTS's warmup settings. The effects are reported in the layer's
@@ -1742,10 +1661,8 @@
 # the workers could not be used and sampling continues here rather than failing
 # -- a slower answer beats none.
 #
-# `processes` is off by default: the chains run at once in this session,
-# NUTS through the map's in one pool region on either target
-# (`_run_chains_on`), and fixed-metric NUTS's on the state-explicit target
-# each on an objective of its own (`_marginal_chains_points`). Measured
+# `processes` is off by default: the chains run at once in this session, in
+# one pool region on every target (`_run_chains_on`). Measured
 # on 2026-10-25 (scripts/gsm-uncertainty-2026-10/chains_layout.R; dev1 at 8
 # cores, dev3 at 4), the session was faster on every kind of run: marginal NUTS
 # on a coreset 2.5 s against 5.3, on a one-subject time series 0.010 s an
@@ -1800,8 +1717,8 @@
       .ctJuliaOr(settings$mean_ess, 0))
     # Which posterior this run draws from, said once here rather than left to
     # be inferred from `$sample$target` after the fact.
-    mapped <- .ctSampleMapped(settings$sampler, target$state_explicit)
-    learns <- mapped && settings$map
+    learns <- .ctSampleLearns(settings$sampler, target$state_explicit,
+      settings$map)
     targetlabel <- if (isTRUE(target$state_explicit))
         "the joint posterior over parameters and the latent states"
       else if (isTRUE(target$marginal))
@@ -1820,7 +1737,7 @@
         .ctJuliaOr(settings$rhat_target, 1.01), " are reached") else "", ".") else
     message("Sampling ", targetlabel,
       if (learns) " by NUTS through a learnt map" else
-      if (mapped) " by NUTS with the fit's metric, no map learnt" else " by NUTS",
+        " by NUTS with the fit's metric, no map learnt",
       ": ", chains, " chain",
       if (chains == 1L) "" else "s",
       # The map is learnt over windows of its own before any draw is kept,
@@ -1898,10 +1815,9 @@
 # Turn an engine sample result into a fit object.
 #
 # Shared by `ctFitUncertainty(fit, 'sample')` and by `ctFit(optimize = FALSE)`,
-# which differ only in which engine entry point produced the draws: the joint
-# sampler returns
-# population parameters and effects, the marginal ones return population
-# parameters with the effects already integrated out. Everything after that --
+# and by every target: a sample of the joint one returns population parameters
+# and effects, of a marginal one the parameters alone, and one that drew the
+# latent states their mean and sd beside the parameters. Everything after that --
 # where the draws go, what becomes the point estimate, which diagnostics warn --
 # is the same, and was worth having in one place rather than two that drift.
 #' @keywords internal
@@ -2055,6 +1971,14 @@
     map = if (is.null(result$map)) NULL else
       .ctBackendMapRecord(result$map, colnames(posterior), npar),
     start = placed)
+  # Where the latent states were drawn, their posterior mean at each row of
+  # the data and its sd, a column a process.
+  if (length(result[["states_mean"]])) {
+    out$estimate$states <- .ctJuliaStateMatrix(fit$model_spec,
+      result[["states_mean"]])
+    out$sample$states_sd <- .ctJuliaStateMatrix(fit$model_spec,
+      result[["states_sd"]])
+  }
   if (length(out$sample$effect_mean)) {
     out$sample$effectIndex <- .ctBackendEffectIndex(fit)
     labels <- out$sample$effectIndex$label
@@ -2493,7 +2417,8 @@ print.ctSampleDiagnostics <- function(x, ...) {
   smc <- identical(x$sampler, "smc")
   cat(if (smc) "ctsem sample, tempered SMC (particles carried to the posterior by NUTS moves)\n"
     else "ctsem Hamiltonian sample\n")
-  if (!is.null(x$target)) cat("  target: ", x$target, " posterior\n", sep = "")
+  if (!is.null(x$target)) cat("  target: ", x$target, " posterior",
+    if (!is.null(x$states_sd)) ", latent states drawn", "\n", sep = "")
   if (smc) cat("  ", x$chains, " chains x ", x$draws, " draws of NUTS ",
     "through the map, from ", x$nparticles, " particles after ", x$nstages,
     " tempering stages\n", sep = "")
