@@ -56,7 +56,7 @@ test_that("Julia pop_* arrays match Stan's constrained parameters", {
   stan_spec <- suppressMessages(ctFit(data, model, backend = "stan", fit = FALSE))
   stan_pop <- suppressMessages(ctsem:::stan_constrainsamples(sm = ctsem:::stanmodels$ctsm,
     standata = stan_spec$standata, samples = matrix(raw, nrow = 1), cores = 1,
-    pcovn = 500, dokalman = FALSE, savesubjectmatrices = FALSE))
+    pcovn = 5000, dokalman = FALSE, savesubjectmatrices = FALSE))
 
   fit <- .summary_pointfit(spec, model, raw, "julia")
   backend_pop <- ctsem:::.ctBackendPopArrays(fit)

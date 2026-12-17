@@ -254,7 +254,7 @@ numericHessianFunc <- function(pars, step=1e-3, whichpars='all',
 }
 
 # Function to process and clean Hessian matrices
-processHessianMatrices <- function(hess1, hess2, verbose, matsetup) {
+processHessianMatrices <- function(hess1, hess2, matsetup) {
   hess <- hess1
   hess[is.na(hess)] <- 0 #set hess1 NA's to 0
   hess[!is.na(hess2)] <- hess[!is.na(hess2)] + hess2[!is.na(hess2)] #add hess2 non NA's
@@ -549,8 +549,11 @@ stan_constrainsamples<-function(sm,standata, samples,cores=2, cl=NA,
   savesubjectmatrices=TRUE,
   dokalman=TRUE,
   onlyfirstrow=FALSE, #ifelse(any(savesubjectmatrices,savescores),FALSE,TRUE),
-  pcovn=2000,
-  quiet=FALSE){
+  # The draws stan simulates for popcov and popsd: 1000 from ctFit's data.
+  pcovn=standata$popcovn,
+  quiet=FALSE, verboseErrors=FALSE){
+  if(pcovn < 2) stop('pcovn must be at least 2: popcov is the covariance of that many draws.')
+  standata$popcovn <- as.integer(pcovn)
   if((savesubjectmatrices || savescores) && !dokalman){
     dokalman <- TRUE
     warning('savescores or savesubjectmatrices = TRUE requires dokalman=TRUE also!')
@@ -597,6 +600,15 @@ stan_constrainsamples<-function(sm,standata, samples,cores=2, cl=NA,
     1:nrow(samples),
     'tparfunc',cores=cores))
   nulls <- unlist(lapply(transformedpars,is.null))
+  if(verboseErrors && any(nulls)){ #again in this process, where stan's output shows
+    verbosedata <- standata
+    verbosedata$verbose <- 2L
+    verbosesf <- stan_reinitsf(sm,verbosedata)
+    for(i in which(nulls)){
+      message('Draw ',i,' could not be computed:')
+      try(rstan::constrain_pars(verbosesf, upars=samples[i,]))
+    }
+  }
   if(any(nulls==FALSE)) transformedpars <- transformedpars[!nulls] else stop('No admissable samples!?')
   if(sum(nulls)>0) message(paste0(sum(nulls)/length(nulls)*100,'% of samples inadmissable'))
   
@@ -827,7 +839,7 @@ carefulfitFunc <- function(cl, standata, sm, optimcores, subsamplesize, nsubsets
   return(fit)
 }
 
-autoTIpredsFunc <- function(cl, standata, sm, optimArgs, parsteps, optimcores, cores) {
+autoTIpredsFunc <- function(cl, standata, sm, optimArgs, optimcores, cores) {
   initbase <- optimArgs$init
   optimArgs$maxiter=500
   optimArgs$worsecountconverge=20
@@ -1036,7 +1048,7 @@ imis_is <- function(parlp,
   # ---- 1. profile paths ------------------------------------------------------
   # Every gradient asked for is counted, at two values each (1.6-2.3 measured
   # on dev1), for `budget` and the record.
-  gradfun <- .ctImisGradient(parlp, mu_hat)
+  gradfun <- .ctImisGradient(parlp)
   ngrad <- 0L
   if (!is.null(gradfun)) {
     gradcall <- gradfun
@@ -1562,7 +1574,6 @@ stanoptimis <- function(standata, sm, init='random',initsd=.01,
       standata     = standata,
       sm           = sm,
       optimArgs    = optimArgs,
-      parsteps     = parsteps,
       optimcores   = optimcores,
       cores=cores
     )

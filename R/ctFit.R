@@ -1757,7 +1757,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=FALSE,
   # (`cores='maxneeded'` is resolved above, before the julia backend returns.)
 
   if(is.logical(stanmodeltext)) {
-    stanmodeltext<- ctStanModelWriter(ctm, gendata, ctm$modelmats$extratforms,ctm$modelmats$matsetup)
+    stanmodeltext<- ctStanModelWriter(ctm, gendata, ctm$modelmats$extratforms)
   }
 
 

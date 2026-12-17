@@ -205,8 +205,7 @@ ctModeltoNumeric <- function(ctmodelobj){
     # `dokalman` from `savescores`, which is off for this data.
     prepared$stanfit$transformedpars <- suppressMessages(stan_constrainsamples(
       sm = sm, standata = standata, samples = draws, cores = cores,
-      savescores = FALSE, savesubjectmatrices = FALSE, dokalman = FALSE,
-      pcovn = FALSE))
+      savescores = FALSE, savesubjectmatrices = FALSE, dokalman = FALSE))
     return(prepared)
   }
 

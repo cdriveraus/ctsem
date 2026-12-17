@@ -915,7 +915,8 @@ ctKalman <- ctPredict
 #' @param elementNames if NA, all relevant object elements are included -- e.g. if yprior is in the kalmanvec
 #' argument, all manifest variables are plotted, and likewise for latent states if etasmooth was specified.
 #' Alternatively, a character vector specifying the manifest and latent names to plot explicitly can be specified.
-#' @param plot if FALSE, plots are not generated and the ggplot object is simply returned invisibly.
+#' @param plot If FALSE, the ggplot object is returned invisibly, so that it is
+#' not drawn at the console.
 #' @param errormultiply Numeric denoting the multiplication factor of the std deviation of errorvec objects. 
 #' Defaults to 1.96, for 95\% intervals.
 #' @param polygonsteps Number of steps to use for uncertainty band shading. 
@@ -1021,8 +1022,7 @@ plot.ctKalmanDF<-function(x, subjects=unique(x$Subject), kalmanvec=c('y','yprior
     guides(fill='none')+
     theme(legend.position = 'bottom')
   
-  return(g)
-  
+  if(plot) g else invisible(g)
 }
 
 
