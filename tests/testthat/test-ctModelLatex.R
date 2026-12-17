@@ -486,7 +486,7 @@ test_that("values drawn at each row are shown where they act, with their distrib
     "\\operatorname{logit}^{-1}\\left(\\tau_{2,k}-\\nu_{2}(t)\\right)+\\text{careless}\\,",
     "\\tfrac{k}{5}"), fixed = TRUE)
   # A count's structural zero, in its rate.
-  expect_match(named, "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{3}(t)\\right)",
+  expect_match(named, "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{3}(t)+\\xi_{3}(t)\\right)",
     fixed = TRUE)
   # A censored variable's uniform density: a uniform draw in place of its
   # mean, and no error with it.
@@ -504,8 +504,8 @@ test_that("values drawn at each row are shown where they act, with their distrib
       list(name = "none", manifest = "drinks", density = "point", at = 0),
       list(name = "three", manifest = "drinks", density = "point", at = 3))))
   expect_match(both, paste0("\\left(1-\\text{none}\\right)\\left[\\left(1-\\text{three}\\right)",
-    "\\exp\\left(\\nu_{1}(t)\\right)+\\text{three}\\,3\\right]"), fixed = TRUE)
-  expect_match(both, "\\left(1-\\text{three}\\right)\\left(\\hat{Y}_{1}(t)+", fixed = TRUE)
+    "\\exp\\left(\\nu_{1}(t)+\\xi_{1}(t)\\right)+\\text{three}\\,3\\right]"), fixed = TRUE)
+  expect_match(both, "\\left(1-\\text{three}\\right)\\hat{Y}_{1}(t)", fixed = TRUE)
   # A replaced error sd, in its cell of the error; a cell these equations do
   # not hold, in a line of its own.
   replaced <- tex(base(manifestNames = c("rating", "drinks"), manifesttype = c(4, 3),
@@ -520,7 +520,7 @@ test_that("values drawn at each row are shown where they act, with their distrib
   # On one line too.
   expect_match(tex(base(manifestNames = "drinks", manifesttype = 3, LAMBDA = matrix(1),
     TDrandom = list(name = "zero", manifest = "drinks", density = "point", at = 0)),
-    splitMeasurement = FALSE), "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{1}(t)\\right)",
+    splitMeasurement = FALSE), "\\left(1-\\text{zero}\\right)\\exp\\left(\\nu_{1}(t)+\\xi_{1}(t)\\right)",
     fixed = TRUE)
   # The reduced form counts the predictors that are shown.
   expect_no_match(tex(base(manifestNames = "y", LAMBDA = matrix(1),
@@ -580,6 +580,13 @@ test_that("the equations of indicators that are not Gaussian hold their matrices
     # The choice and response time is in no row of the others' equations.
     expect_no_match(out, "hat{Y}_{6}", fixed = TRUE)
   }
+  # A count's MANIFESTVAR is the sd of a normal term on its log rate.
+  counts <- function(sd) tex(ctModel(type = "ct", latentNames = "eta", silent = TRUE,
+    manifestNames = "c1", manifesttype = 3, LAMBDA = matrix(1), MANIFESTVAR = matrix(sd)))
+  expect_match(counts("disp"), "\\exp\\left(\\nu_{1}(t)+\\xi_{1}(t)\\right)", fixed = TRUE)
+  expect_match(counts("disp"), "\\xi_{1}(t) \\sim \\mathrm{N}\\left(0,\\left[\\text{disp}\\right]^2\\right)",
+    fixed = TRUE)
+  expect_no_match(counts(0), "xi_{1}", fixed = TRUE)
 })
 
 test_that("the transforms of the varying parameters are written out on the raw scale", {
@@ -589,6 +596,9 @@ test_that("the transforms of the varying parameters are written out on the raw s
     fixed = TRUE)
   # The linearised distribution is of the transformed parameters.
   expect_no_match(tex(linearise = TRUE), "transforms", fixed = TRUE)
+  # Which of them the process starts at.
+  expect_match(tex(), "(t_0\\big)}_{\\vect{\\eta} (t_0)} = \\underbrace{\\begin{bmatrix}\n\\text{drift\\_mean}",
+    fixed = TRUE)
 
   render <- ctsem:::.ctLatexTransform
   expect_equal(render("param", "r"), "r")

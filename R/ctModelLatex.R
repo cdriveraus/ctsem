@@ -792,8 +792,12 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   quantity[ordinal] <- paste0('\\operatorname{logit}^{-1}\\left(\\tau_{',
     ordinalIndex,',k}-\\nu_{',ordinalIndex,'}(t)\\right)')
   # A count's predicted quantity is its rate, and the link is the exponential:
-  # the linear predictor is the log rate.
-  quantity[count] <- paste0('\\exp\\left(\\nu_{',countIndex,'}(t)\\right)')
+  # the linear predictor is the log rate. Its MANIFESTVAR diagonal is the sd of
+  # a normal term on that log rate, written out in a line of its own below.
+  dispersion <- diag(as.matrix(ctmodel$MANIFESTVAR))
+  dispersed <- count & !suppressWarnings(as.numeric(dispersion)) %in% 0
+  quantity[count] <- paste0('\\exp\\left(\\nu_{',countIndex,'}(t)',
+    ifelse(dispersed[count],paste0('+\\xi_{',countIndex,'}(t)'),''),'\\right)')
   # A censored variable's predicted quantity is its uncensored mean; what the
   # censoring changes is which values can be recorded, which the note explains
   # rather than the cell.
@@ -850,6 +854,10 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   # A censored variable's limits, and its response scale where RESPONSE sets one.
   otherLines <- c(otherLines, vapply(censoredIndex, function(i)
     .ctLatexCensoredLine(ctmodel, i), character(1)))
+  # The normal term on a count's log rate.
+  otherLines <- c(otherLines, vapply(which(dispersed), function(i)
+    paste0('\\xi_{',i,'}(t) \\sim \\mathrm{N}\\left(0,\\left[',
+      ctModelLatexMathElement(dispersion[i]),'\\right]^2\\right)'), character(1)))
 
   errorCov <- as.matrix(ctmodel$MANIFESTVAR)
   errorCovNumeric <- suppressWarnings(matrix(as.numeric(errorCov),
@@ -885,17 +893,10 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   # integrates the categorical likelihood over the latent rather than matching
   # it to a normal, so there is nothing to put in this cell.
   diag(errorCov)[ordinal] <- '\\textrm{--}'
-  # A Poisson's variance is its mean, and a count's MANIFESTVAR diagonal is a
-  # log-scale dispersion rather than an additive error, so the cell is the
-  # marginal variance of the observation: the Poisson's own plus the log rate's.
-  # It collapses to the rate itself when the dispersion is zero.
-  diag(errorCov)[count] <- paste0('\\hat{Y}_{',countIndex,'}(t)+\\hat{Y}_{',
-    countIndex,'}(t)^{2}\\left(e^{\\Theta_{',countIndex,countIndex,
-    '}}-1\\right)')
+  # A Poisson's variance is its rate, as a binary's follows from its probability.
+  diag(errorCov)[count] <- paste0('\\hat{Y}_{',countIndex,'}(t)')
   scaled <- nzchar(errorScale)
-  diag(errorCov)[scaled] <- paste0(errorScale[scaled],
-    ifelse(count[scaled],'\\left(',''),diag(errorCov)[scaled],
-    ifelse(count[scaled],'\\right)',''))
+  diag(errorCov)[scaled] <- paste0(errorScale[scaled],diag(errorCov)[scaled])
   otherText <- if(length(otherLines)) paste0(" \\\\ \n& ",
     paste(otherLines,collapse=" \\\\ \n& ")) else ""
   observationLine <- if(length(valueIndex)) paste0("\\parbox{10em}{\\centering{Observations:}}
@@ -907,15 +908,11 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
     if(!diagonalErrorCov) paste0(" \\\\
 &\\textrm{Note: off-diagonal entries in }\\vect{\\Theta}\\textrm{ are shown as specified; binary diagonal entries are conditional approximations.}") else "",
     if(any(ordinal)) paste0(" \\\\
-&\\textrm{Note: ordinal observations carry no measurement error term -- the likelihood is integrated over }\\vect{\\eta}\\textrm{ directly.}") else "",
+&\\textrm{Note: ordinal observations carry no measurement error term.}") else "",
     if(any(count)) paste0(" \\\\
-&\\textrm{Note: count observations are Poisson with a log link, the rate being the exponential of the linear predictor in }\\vect{\\eta}\\textrm{.} \\\\
-&\\textrm{The }\\vect{\\Theta}\\textrm{ diagonal is a dispersion on that log scale rather than an additive error, so the observation is Poisson-lognormal} \\\\
-&\\textrm{and the variance shown is its marginal variance; at a dispersion of zero it is the rate itself.}") else "",
+&\\textrm{Note: count observations are Poisson with the predicted observation as their rate.}") else "",
     if(any(censored)) paste0(" \\\\
-&\\textrm{Note: a censored observation is recorded as the value above clamped to its limits, so the equation gives the uncensored mean} \\\\
-&\\textrm{and observations pile up at censormin and censormax rather than passing them;} \\\\
-&\\textrm{the error term shown is real for this kind, unlike the others, and applies to }\\vect{\\eta}\\textrm{ .}") else "")
+&\\textrm{Note: a censored observation beyond censormin or censormax is recorded at that limit.}") else "")
   errorCov <- errorCov[valueIndex,valueIndex,drop=FALSE]
   errorLine <- if(length(valueIndex)) paste0("\\parbox{10em}{\\centering{Observation\\linebreak error:}}
 & \\qquad \\qquad \\quad \\vect{\\epsilon}(t) \\sim \\mathrm{N}\\left(\\mathbf{0},
@@ -1603,7 +1600,14 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         ",bmatrix(ctmodel$T0VAR),"\\right\\}"," 
       ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{Q^{*}}_{t0}}",ifelse(!matrixnames,"}","_\\textrm{T0VAR}}"),"
       \\right) \\\\
-") else ""
+") else paste0("\\parbox{10em}{\\centering{Initial\\linebreak state:}}
+  &\\underbrace{",bmatrix(matrix(ctmodel$latentNames)),
+      "\\big(t_0\\big)}_{\\vect{\\eta} (t_0)} = \\underbrace{",
+      # The names the distribution above gives them: a person's initial state
+      # is that person's draw from it.
+      bmatrix(matrix(unname(ctModelLatexT0Labels(ctmodel)))),"}",
+      if(matrixnames) "_\\textrm{T0MEANS}"," \\\\ \\\\
+")
     
     out <- paste0(out, "
  \\setcounter{MaxMatrixCols}{200}
