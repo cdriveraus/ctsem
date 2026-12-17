@@ -260,7 +260,8 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
     paste0(if(is.na(symbol)) text(of) else symbol, '_{', paste(at, collapse=','), '}')
   }
   show <- function(e) {
-    if(is.numeric(e)) return(.ctLatexNumber(e, digits))
+    # A transform's own constant is never shown as 0, however small.
+    if(is.numeric(e)) return(.ctLatexNumber(e, if(abs(e) >= 1e-9) digits))
     if(!is.call(e)) {
       x <- as.character(e)
       if(x %in% names(known)) return(known[[x]])
@@ -1176,9 +1177,20 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' and the next line gives the transform of each parameter from the raw to the
 #' reported value. A parameter with the transform \code{exp(r)} is lognormal.
 #' The initial state of a process
-#' that does not vary between subjects is in the same distribution. A time
-#' dependent predictor is shown with the dynamics if it has an effect there,
-#' and otherwise in the cells that read it.
+#' that does not vary between subjects is in the same distribution. If the
+#' mean of an initial state has a covariate effect but no random effect over
+#' subjects, the initial states have an equation of their own.
+#'
+#' A time dependent predictor is shown with the dynamics if it has an effect
+#' there, and otherwise in the cells that read it. In continuous time it acts as
+#' an impulse at each observation time.
+#'
+#' A cell written as an expression is shown as math, with the latent processes
+#' as \eqn{\eta_1, \eta_2, \ldots}{eta_1, eta_2, ...} and references to
+#' \code{PARS} replaced by the cells they refer to. Given a fit, a cell that
+#' depends on a state or a predictor keeps its expression, with the estimates in
+#' place of the parameters. The other cells show their value. A smooth of a
+#' state is shown as \code{s()}.
 #'
 #' The indicators that are not Gaussian have their own observation equations,
 #' with the matrices that belong to them: \code{ASYMPTOTES} for binary,
@@ -1196,7 +1208,8 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' \code{ctJuliaFit}). Given a fit, the estimates are substituted for the
 #' parameter labels.
 #' @param matrixnames Logical. If TRUE, includes ctsem matrix names such as DRIFT and DIFFUSION under the matrices.
-#' @param digits Precision of decimals for numeric values.
+#' @param digits Number of decimals for estimates. Estimates between -1 and 1 have
+#' this number of significant digits.
 #' @param linearise Logical. Show the linearised normal approximation for subject parameters and 
 #' covariate effects, or the raw parameters? Only relevant where a subject
 #' parameter distribution is shown, and not available for a \code{ctJuliaFit},
@@ -1209,6 +1222,7 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' @param tex Save .tex file? Otherwise latex is simply returned within R as a string.
 #' @param equationonly Logical. If TRUE, output is only the latex relevant to the equation, not a compileable document.
 #' @param minimal if TRUE, outputs reduced form version displaying matrix dimensions and equation structure only.
+#' Parameters and estimates are not shown.
 #' @param splitDynamics Logical. If TRUE, split latent process dynamics across deterministic and random change lines.
 #' If FALSE, show the full dynamics equation on one line.
 #' @param splitMeasurement Logical. If TRUE, split measurement equations across observation and observation noise lines.
@@ -1217,6 +1231,7 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' @param open Open after compiling? (Depends on \code{compile = TRUE})
 #' @param includeNote Include text describing matrix transformations and subject notation?
 #' @param savepng Logical. If TRUE, renders the equation as a png file instead of a pdf, viewing the png in RStudio viewer when available.
+#' Saves the .tex file as well.
 #'
 #' @return character string of latex code. Side effects include saving a .tex, .pdf, and displaying the pdf. 
 #' @export
