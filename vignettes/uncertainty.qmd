@@ -51,7 +51,9 @@ This vignette fits one small model in each of these ways, with both backends
 Stan's sampler for `backend = 'stan'` and the Julia engine's own sampler for
 `backend = 'julia'`. The uncertainty is the spread of the draws, and no normal
 approximation is involved. This is the most reliable approach and the
-slowest.
+slowest. On julia the model is fitted first and the chains start there. With
+`optimize = FALSE, sample = TRUE` they start at the starting values, with
+Stan's warmup schedule, which usually takes longer.
 
 **Optimizing** (`optimize = TRUE`, the default) finds the mode and
 approximates the uncertainty from the curvature there. This takes a single

@@ -1410,6 +1410,53 @@ test_that("ctFit(sample = TRUE) fits again from a higher point before it samples
   expect_true(all(is.finite(fit$estimate$rawposterior)))
 })
 
+test_that("optimize = FALSE samples from the starting values, with nothing fitted first", {
+  skip_without_julia()
+  # Beside the same model sampled from its fit: a random drift, whose effects
+  # are coordinates of the chains, and an intercept the filter integrates.
+  fit <- .map_drift_fixture()
+  run <- function(...) ctFit(laplace_fixture_data(), fit$modelbase,
+    backend = "julia", cores = 1, sample = TRUE, optimize = FALSE, ...)
+  direct <- suppressWarnings(suppressMessages(run(sampleControl = list(chains = 2,
+    saveEffects = TRUE))))
+  d <- direct$sample
+  expect_s3_class(direct, "ctJuliaFit")
+  expect_true(d$map$fromstart)
+  expect_identical(d$sampler, "nuts")
+  # Half of `iter`, Stan's split, and nothing of a fit that was not made.
+  expect_identical(d$warmup, 500L)
+  expect_null(direct$optim)
+  expect_null(direct$uncertainty$hessian)
+  expect_null(d[["maximumcheck"]])
+  expect_match(d[["nomaximumcheck"]], "optimize = FALSE", fixed = TRUE)
+  expect_true(any(grepl("from the starting values", capture.output(print(d)),
+    fixed = TRUE)))
+  expect_identical(direct$args$resolved$optimize, FALSE)
+  # The same posterior.
+  placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = list(chains = 2))))
+  expect_lt(.map_z(direct, placed), 4)
+  expect_lt(max(abs(d$effect_mean - placed$sample$effect_mean) /
+    placed$sample$effect_sd), 0.5)
+  # What reads a sampled fit reads this one.
+  expect_false(is.null(summary(direct)$popmeans))
+  expect_true(all(is.finite(suppressMessages(ctSubjectPars(direct, cores = 1)))))
+
+  # Tempered SMC starts from a fit's normal.
+  expect_error(suppressMessages(run(sampleControl = list(sampler = "smc"))),
+    "Use optimize = TRUE with it", fixed = TRUE)
+  # Where the chains start: `inits` as given, with no mesh to choose and no
+  # other start tried.
+  inits <- as.numeric(fit$estimate$raw) + 0.3
+  at <- ctsem:::.ctJuliaFitAtStart(fit$model_spec, laplace_fixture_data(),
+    fit$modelbase, inits = inits, cores = 1L, optimcontrol = list(), verbose = 0,
+    priors = TRUE, intoverpop = "none", gradient = "auto")
+  expect_equal(at$estimate$raw, inits)
+  # A warmup too short for Stan's windows says so.
+  expect_message(suppressWarnings(run(sampleControl = list(chains = 1,
+    warmup = 60L, draws = 20L, minESS = 0))), "too short to learn")
+})
+
 test_that("a sampler or setting that was removed is refused by name", {
   skip_without_julia()
   # SAEM's kernel as a sampler, and the `placement` it started from, were
