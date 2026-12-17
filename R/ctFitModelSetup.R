@@ -793,6 +793,8 @@
     'MANIFESTVAR depends on the latent state. The stan backend evaluates it at ',
     'the predicted state. Use backend = "julia" to integrate over the state.')
 
+  .ctCheckTransformNames(ctm)
+
   # The transform text as the model states it, keyed by cell, kept before
   # `ctModelTransformsToNum` replaces it with four numbers recovered from it by
   # a grid search. That search scores candidates by squared residual, so it

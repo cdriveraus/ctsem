@@ -52,25 +52,28 @@ ctModelBuildTIeffects <- function(ctm){ #for latex
     ctm$TDpredNames),,drop=FALSE]
   pars <- unique(held$param[apply(held[,tieffects,drop=FALSE],1,
       function(r) any(.ctTipredEffectActive(r)))])
-  timat <- matrix(0,length(pars),length(tieffects),dimnames = list(pars,gsub('_effect','',tieffects)))
-  if(length(tieffects)){
-    for(p in seq_along(pars)){
-      # Active as 1, absent as 0: the loop below turns anything non-zero into
-      # a label. A fixed effect shows its value instead of a generated name.
-      row <- held[match(x = pars[p],held$param),tieffects,drop=FALSE]
-      value <- .ctTipredEffectValue(row)
-      timat[p,] <- ifelse(.ctTipredEffectActive(row),
-        ifelse(is.na(value), 1, value), 0)
-    }
+  predictors <- sub('_effect$','',tieffects)
+  timat <- matrix(0,length(pars),length(tieffects),dimnames = list(pars,predictors))
+  for(p in seq_along(pars)){
+    row <- held[match(x = pars[p],held$param),tieffects,drop=FALSE]
+    # An effect is its value where it is fixed, the name it was given where
+    # parameters share it, and otherwise the parameter's name. A name is one
+    # coefficient for one predictor (`.ctTipredEffectKey()`).
+    value <- .ctTipredEffectValue(row)
+    label <- .ctTipredEffectLabel(row)
+    label[is.na(label)] <- pars[p]
+    timat[p,] <- ifelse(!.ctTipredEffectActive(row), 0,
+      ifelse(is.na(value), paste0(label,'_',predictors), value))
   }
-  for(i in seq_len(nrow(timat))){
-    for(j in seq_len(ncol(timat))){
-      if(timat[i,j] !=0) timat[i,j] = paste0(pars[i],'_',gsub('_effect','',tieffects[j],fixed=TRUE))
-    }}
   return(timat)
 }
 
-ctModelLatexT0Labels <- function(ctm){
+# The row of the parameter distribution each process's initial state has: its
+# T0MEANS parameter, or a name of its own where the cell holds none, or an
+# expression. Processes sharing a parameter share its row where the parameter
+# varies (`varying`); otherwise only their mean is shared, and one row between
+# them showed one initial variance for all.
+ctModelLatexT0Labels <- function(ctm, varying=character()){
   nlatent <- ctm$n.latent
   labels <- paste0('T0MEANS_', ctm$latentNames[seq_len(nlatent)])
   t0pars <- ctm$pars[ctm$pars$matrix %in% 'T0MEANS' &
@@ -78,13 +81,16 @@ ctModelLatexT0Labels <- function(ctm){
   t0pars <- t0pars[match(seq_len(nlatent), t0pars$row),,drop=FALSE]
   # 'stationary' is a setting several processes can share, not a parameter: as
   # a label it merged their rows into one.
-  named <- !is.na(t0pars$param) & nzchar(as.character(t0pars$param)) &
-    !t0pars$param %in% 'stationary'
-  labels[named] <- as.character(t0pars$param[named])
+  t0names <- as.character(t0pars$param)
+  named <- !is.na(t0names) & nzchar(t0names) & !t0names %in% 'stationary' &
+    !grepl('[^A-Za-z0-9_.]', t0names)
+  shared <- t0names %in% t0names[named & duplicated(t0names)]
+  named <- named & (!shared | t0names %in% varying)
+  labels[named] <- t0names[named]
   labels
 }
 
-ctModelLatexT0DisplayCov <- function(t0var, digits=3, covmattransform=NULL){
+ctModelLatexT0DisplayCov <- function(t0var, covmattransform=NULL){
   t0var <- as.matrix(t0var)
   d <- nrow(t0var)
   if(d < 1) return(matrix(numeric(0), 0, 0))
@@ -95,7 +101,7 @@ ctModelLatexT0DisplayCov <- function(t0var, digits=3, covmattransform=NULL){
   fixedzero <- .ctCovZeroCells(num)
 
   # Every cell a number: the covariance the model's construction gives them.
-  if(!anyNA(num)) return(round(.ctCovForward(num, tf, fixedzero), digits))
+  if(!anyNA(num)) return(.ctCovForward(num, tf, fixedzero))
 
   # Some cells are parameters: a covariance is shown as zero only where the
   # construction makes it zero whatever the parameters are, found by building
@@ -110,7 +116,7 @@ ctModelLatexT0DisplayCov <- function(t0var, digits=3, covmattransform=NULL){
     zero <- zero & is.finite(cov) & abs(cov) <= 1e-8 * sdprod
   }
 
-  out <- matrix(paste0('T0cov_', row(zero), '_', col(zero)), d, d)
+  out <- matrix(paste0('T0cov_', pmax(row(zero),col(zero)), '_', pmin(row(zero),col(zero))), d, d)
   # The initial covariance of processes that start from their stationary
   # distribution has no parameters of its own.
   stationary <- diag(t0var) %in% 'stationary'
@@ -120,16 +126,16 @@ ctModelLatexT0DisplayCov <- function(t0var, digits=3, covmattransform=NULL){
   out
 }
 
-ctModelLatexAugmentT0 <- function(popmeans, popcov, timat, ctm, digits=3,
+ctModelLatexAugmentT0 <- function(popmeans, popcov, timat, ctm,
   t0means=NULL, t0cov=NULL, latentPopNames=NULL, t0covIsTotal=FALSE){
   
   nlatent <- ctm$n.latent
   if(nlatent < 1) return(list(popmeans=popmeans, popcov=popcov, timat=timat))
-  labels <- ctModelLatexT0Labels(ctm)
+  labels <- ctModelLatexT0Labels(ctm, rownames(popcov))
   if(is.null(t0means)) t0means <- as.matrix(ctm$T0MEANS)[seq_len(nlatent),1]
   if(is.null(t0cov)) t0cov <- ctModelLatexT0DisplayCov(
     as.matrix(ctm$T0VAR)[seq_len(nlatent), seq_len(nlatent), drop=FALSE],
-    digits=digits, covmattransform=ctm$covmattransform)
+    covmattransform=ctm$covmattransform)
   t0cov <- as.matrix(t0cov)
   
   labelsInPopcov <- labels %in% rownames(popcov)
@@ -187,11 +193,127 @@ ctModelLatexAugmentT0 <- function(popmeans, popcov, timat, ctm, digits=3,
 
 
 texPrep <- function(x){ #replaces certain characters with tex safe versions
-  for(i in 1:length(x)){
-    x[i]=gsub('_', '\\_',x[i],fixed=TRUE)
-    x[i]=gsub('^', '\\textasciicircum',x[i],fixed=TRUE)
+  x <- gsub('_', '\\_',x,fixed=TRUE)
+  gsub('^', '\\textasciicircum{}',x,fixed=TRUE)
+}
+
+# A number as the equations show it: `digits` decimals, or `digits` significant
+# digits where it is below 1, so that an estimate does not read as a fixed 0.
+# Raw scale covariances are of the order of 0.001 under ctsem's default
+# transforms. `digits = NULL` keeps a number as the user wrote it. Text that is
+# not a number is returned as it is.
+.ctLatexNumber <- function(x, digits=3) {
+  out <- as.character(x)
+  value <- suppressWarnings(as.numeric(out))
+  for(i in which(is.finite(value))) {
+    v <- value[i]
+    if(!is.null(digits)) {
+      if(abs(v) < 1e-9) v <- 0
+      v <- if(abs(v) < 1) signif(v, digits) else round(v, digits)
+    }
+    plain <- format(v, scientific=FALSE, digits=15, trim=TRUE)
+    if(v != 0 && abs(v) < 10^-(if(is.null(digits)) 4 else digits)) {
+      power <- floor(log10(abs(v)))
+      size <- format(signif(v/10^power, if(is.null(digits)) 15 else digits), digits=15)
+      plain <- paste0(if(size %in% '-1') '-' else if(!size %in% '1') paste0(size, ' \\cdot '),
+        '10^{', power, '}')
+      out[i] <- plain
+    } else if(!is.null(digits) || grepl('[eE]', out[i])) out[i] <- plain
   }
-  return(x)
+  if(is.matrix(x)) out <- matrix(out, nrow(x), ncol(x), dimnames=dimnames(x)) else
+    names(out) <- names(x)
+  out
+}
+
+# The symbol an element of a model matrix has in these equations, for a cell
+# that refers to one, as the cells `driftScaled` writes refer to DRIFT[1,1].
+.ct_latex_matrix_symbols <- c(DRIFT='\\vect{A}', CINT='\\vect{b}',
+  TDPREDEFFECT='\\vect{M}', LAMBDA='\\vect{\\Lambda}', MANIFESTMEANS='\\vect{\\tau}')
+
+# An expression as math: function names upright, names as text, products as
+# dots, and comparisons and logic as symbols. `known` is a named character
+# vector of names that stand for something else, a number or a symbol; the
+# latent processes are eta_k, the predictors their own names, by name or by
+# place, and a smooth of a state, s(x, k = 10), the function alone. Every
+# expression the equations show is written here: a model's cells, a fit's, and
+# the transforms.
+.ctLatexMath <- function(expression, known=character(), latentNames=character(),
+  TDpredNames=character(), TIpredNames=character(), digits=NULL) {
+  if(length(expression) != 1 || is.na(expression) || !nzchar(expression)) return(expression)
+  text <- function(x) paste0('\\text{', texPrep(x), '}')
+  parsed <- try(parse(text=expression, keep.source=FALSE), silent=TRUE)
+  if(inherits(parsed, 'try-error') || length(parsed) != 1) return(text(expression))
+  infix <- c('*'=' \\cdot ', '/'='/', '<'='<', '>'='>', '<='=' \\leq ', '>='=' \\geq ',
+    '=='='=', '!='=' \\neq ', '%%'=' \\bmod ', '&&'=' \\wedge ', '&'=' \\wedge ',
+    '||'=' \\vee ', '|'=' \\vee ')
+  bracket <- function(x, when=TRUE) if(when) paste0('(', x, ')') else x
+  negative <- function(x) startsWith(x, '-')
+  place <- function(k, names, other) {
+    at <- suppressWarnings(as.integer(k))
+    if(is.na(at) || at > length(names)) paste0('\\text{', other, '}_{', k, '}') else text(names[at])
+  }
+  element <- function(of, at) {
+    if(of %in% 'state') return(paste0('\\eta_{', at, '}'))
+    if(of %in% 'tdpreds') return(place(at[length(at)], TDpredNames, 'TD'))
+    if(of %in% 'tipreds') return(place(at[length(at)], TIpredNames, 'TI'))
+    symbol <- .ct_latex_matrix_symbols[of]
+    paste0(if(is.na(symbol)) text(of) else symbol, '_{', paste(at, collapse=','), '}')
+  }
+  show <- function(e) {
+    if(is.numeric(e)) return(.ctLatexNumber(e, digits))
+    if(!is.call(e)) {
+      x <- as.character(e)
+      if(x %in% names(known)) return(known[[x]])
+      if(x %in% latentNames) return(paste0('\\eta_{', match(x, latentNames), '}'))
+      return(text(x))
+    }
+    f <- paste(deparse(e[[1L]], backtick=FALSE), collapse='')
+    if(f %in% '[') return(element(deparse(e[[2L]]),
+      vapply(as.list(e)[-(1:2)], deparse, character(1))))
+    x <- vapply(as.list(e)[-1L], show, character(1))
+    # An estimate in the place of a name can be negative, or a product with a
+    # power of ten, where the name needed no brackets.
+    product <- vapply(as.list(e)[-1L], function(a) !is.call(a), TRUE) &
+      grepl(' ', x, fixed=TRUE)
+    if(f %in% '(') return(bracket(x))
+    if(f %in% '!') return(paste0('\\neg ', x))
+    if(f %in% c('+','-') && length(x) == 1L)
+      return(if(f %in% '+') x else paste0('-', bracket(x, negative(x))))
+    if(f %in% '+') return(paste0(x[1L], if(!negative(x[2L])) '+', x[2L]))
+    if(f %in% '-') return(paste0(x[1L], '-', bracket(x[2L], negative(x[2L]))))
+    if(f %in% '^') {
+      power <- e[[3L]]
+      while(is.call(power) && identical(power[[1L]], as.name('('))) power <- power[[2L]]
+      return(paste0(bracket(x[1L], negative(x[1L]) || product[1L]), '^{', show(power), '}'))
+    }
+    if(f %in% names(infix)) return(paste0(x[1L], infix[[f]],
+      bracket(x[2L], negative(x[2L]) || (f %in% '/' && product[2L]))))
+    paste0('\\mathrm{', texPrep(f), '}(',
+      paste(if(f %in% 's') x[1L] else x, collapse=', '), ')')
+  }
+  show(parsed[[1L]])
+}
+
+# A model's cells, with those written as expressions as math. A cell that
+# holds a parameter keeps its label, unless the transform reads something
+# besides the parameter, which is then part of the model the label hides.
+.ctLatexModelCells <- function(mats, model) {
+  pars <- model$pars
+  variables <- c(model$latentNames, model$TDpredNames, model$TIpredNames)
+  for(r in seq_len(nrow(pars))) {
+    label <- as.character(pars$param[r])
+    if(!is.na(pars$value[r]) || is.na(label)) next
+    transform <- as.character(pars$transform[r])
+    if(!grepl('[^A-Za-z0-9_.]', label) && !label %in% variables &&
+        !any(.ctSpecBareNames(transform) %in% variables) &&
+        !grepl('(state|preds)\\s*\\[', transform)) next
+    mi <- as.character(pars$matrix[r])
+    mats[[mi]][pars$row[r], pars$col[r]] <- .ctLatexMath(
+      .ctLatexCellExpression(pars, mi, pars$row[r], pars$col[r]),
+      latentNames=model$latentNames, TDpredNames=model$TDpredNames,
+      TIpredNames=model$TIpredNames)
+  }
+  mats
 }
 
 # Rendering a fitted model's context-dependent cells ---------------------------
@@ -227,32 +349,36 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
 }
 
 # Every model matrix with the fit's estimates in it: a number in each cell,
-# except the cells written as expressions over the state or the TD predictors,
-# which keep their structure and lose only their labels (see
-# .ctLatexRenderExpression above).
+# except the cells written as expressions over the state or a predictor, which
+# keep their structure and lose only their labels.
 #
 # Shared by the two backend branches of ctModelLatex(). They differ only in
 # where the four inputs come from -- the matrices, the pop_* arrays, the
 # parameter table and the context cells -- so only that differs, and the
-# substitution itself is written once.
+# substitution itself is written once. The numbers of the other cells are left
+# as they are: the initial covariance is computed from them.
 .ctLatexFillEstimates <- function(ctmodelmats, e, pars, contextcells, estimates,
-  latentNames, TDpredNames, digits) {
+  latentNames, TDpredNames, digits, TIpredNames=character()) {
 
   isContextCell <- function(mi,i,j) !is.null(contextcells) &&
     any(contextcells$matrix %in% mi & contextcells$row %in% i & contextcells$col %in% j)
 
-  # A PARS cell's name in another cell's expression stands for that cell's
-  # value, its own transform applied, which is the PARS matrix's estimate. The
-  # raw estimate there showed `jumpsd * shock`, with jumpsd a PARS cell under
-  # log1p_exp, as -0.206 times shock where the effect was 0.6 times it.
-  if(!is.null(e[['pop_PARS']]) && length(estimates)){
-    parsmean <- ctCollapse(e[['pop_PARS']],1,mean)
-    for(r in which(pars$matrix %in% 'PARS' & pars$param %in% names(estimates))){
-      if(pars$row[r] <= NROW(parsmean) && pars$col[r] <= NCOL(parsmean))
-        estimates[[as.character(pars$param[r])]] <-
-          as.matrix(parsmean)[pars$row[r], pars$col[r]]
+  # A PARS cell in another cell's expression, by name or by place, stands for
+  # that cell's value, its own transform applied, which is the PARS matrix's
+  # estimate. The raw estimate there showed `jumpsd * shock`, with jumpsd a PARS
+  # cell under log1p_exp, as -0.206 times shock where the effect was 0.6 times
+  # it. A PARS cell that itself reads a state has no one value.
+  if(!is.null(e[['pop_PARS']])){
+    parsmean <- as.matrix(ctCollapse(e[['pop_PARS']],1,mean))
+    for(r in which(pars$matrix %in% 'PARS')){
+      i <- pars$row[r]; j <- pars$col[r]
+      if(i > nrow(parsmean) || j > ncol(parsmean) || isContextCell('PARS',i,j)) next
+      label <- as.character(pars$param[r])
+      if(label %in% names(estimates)) estimates[[label]] <- parsmean[i,j]
+      estimates[.ctLatexParsName(i,j)] <- parsmean[i,j]
     }
   }
+  known <- .ctLatexNumber(estimates, digits)
 
   for(mi in names(ctmodelmats)){
     # A matrix the backend does not report leaves its expressions in place,
@@ -261,16 +387,17 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
     mimean <- ctCollapse(e[[paste0('pop_',mi)]],1,mean)
     for(i in 1:nrow(ctmodelmats[[mi]])){
       for(j in 1:ncol(ctmodelmats[[mi]])){
-        if(isContextCell(mi,i,j)){
-          ctmodelmats[[mi]][i,j] <- .ctLatexRenderExpression(
-            .ctLatexCellExpression(pars,mi,i,j), estimates,
-            latentNames, TDpredNames, digits)
-        } else ctmodelmats[[mi]][i,j] <- round(mimean[i,j],digits)
+        ctmodelmats[[mi]][i,j] <- if(isContextCell(mi,i,j))
+          .ctLatexMath(.ctLatexCellExpression(pars,mi,i,j,names(known)), known,
+            latentNames, TDpredNames, TIpredNames) else mimean[i,j]
       }
     }
   }
   ctmodelmats
 }
+
+# The name a PARS cell's value goes by in `.ctLatexMath()`.
+.ctLatexParsName <- function(i, j) paste0('PARS.', i, '.', j)
 
 # The expression a cell was actually written as.
 #
@@ -279,7 +406,7 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
 # the name there, with the expression in `transform` and the name written as
 # `param` inside it -- so the expression has to be reassembled before it can be
 # rendered, or the cell collapses to a single estimate again.
-.ctLatexCellExpression <- function(pars, mi, i, j) {
+.ctLatexCellExpression <- function(pars, mi, i, j, known=character()) {
   row <- which(pars$matrix %in% mi & pars$row %in% i & pars$col %in% j)
   if (!length(row)) return(NA_character_)
   row <- row[1L]
@@ -287,102 +414,52 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
   written <- !is.na(transform) && nzchar(as.character(transform)) &&
     is.na(suppressWarnings(as.numeric(transform)))
   if (written) return(.ctLatexResolvePARS(gsub('\\bparam\\b',
-    as.character(pars$param[row]), as.character(transform), perl = TRUE), pars))
-  .ctLatexResolvePARS(as.character(pars$param[row]), pars)
+    as.character(pars$param[row]), as.character(transform), perl = TRUE), pars, known))
+  .ctLatexResolvePARS(as.character(pars$param[row]), pars, known)
 }
 
-# `PARS[i,j]` referred to by its own name.
+# `PARS[i,j]` referred to by what is in that cell.
 #
 # A cell may hold a parameter in the PARS matrix and reference it from the
 # dynamics, and ctModelStatesAndPARS rewrites the name into that coordinate
 # before either backend sees the model -- so a julia fit's parameter table
 # spells `dr11 * (1 + 0.2 * eta2)` as `PARS[1,1] * (1 + 0.2 * state[2])`, while
 # the stan branch reads the base model and still sees `dr11`. Left alone the
-# coordinate renders as the literal text `PARS[1,1]` in a document whose point
-# is the estimates; resolved to the label, it substitutes like any other
-# parameter and the two backends write the same cell.
+# coordinate renders as the literal text `PARS[1,1]`, which nothing in the
+# equations defines.
 #
-# The label, not the PARS cell's own transform: what this expression multiplies
-# is the parameter, and the transform is reported where that cell is -- the
-# same thing the stan branch does by reading the name the user wrote.
-.ctLatexResolvePARS <- function(expression, pars) {
-  if (length(expression) != 1 || is.na(expression) ||
-      !grepl('PARS[', expression, fixed = TRUE)) return(expression)
-  for (row in which(pars$matrix %in% 'PARS')) {
-    label <- if (is.na(pars$value[row])) as.character(pars$param[row]) else
-      as.character(pars$value[row])
-    if (is.na(label)) next
-    expression <- gsub(paste0('\\bPARS\\s*\\[\\s*', pars$row[row], '\\s*,\\s*',
-      pars$col[row], '\\s*\\]'), gsub('\\\\', '\\\\\\\\', label), expression, perl = TRUE)
+# The cell's value where the fit has one (`known`, by `.ctLatexParsName()`);
+# else its label or number; and the expression of a cell that holds one, in
+# brackets, whose own references are resolved in turn.
+.ctLatexResolvePARS <- function(expression, pars, known=character()) {
+  rows <- which(pars$matrix %in% 'PARS')
+  for (pass in seq_along(rows)) {
+    if (length(expression) != 1 || is.na(expression) ||
+        !grepl('\\bPARS\\s*\\[', expression, perl = TRUE)) return(expression)
+    for (row in rows) {
+      label <- as.character(if (is.na(pars$value[row])) pars$param[row] else pars$value[row])
+      value <- .ctLatexParsName(pars$row[row], pars$col[row])
+      if (value %in% known) label <- value
+      if (is.na(label)) next
+      reference <- paste0('\\bPARS\\s*\\[\\s*', pars$row[row], '\\s*,\\s*',
+        pars$col[row], '\\s*\\]')
+      if (grepl('[^A-Za-z0-9_.]', label) &&
+          !grepl(paste0('^\\s*', reference, '\\s*$'), expression, perl = TRUE))
+        label <- paste0('(', label, ')')
+      expression <- gsub(reference, gsub('\\', '\\\\', label, fixed = TRUE),
+        expression, perl = TRUE)
+    }
   }
   expression
 }
 
-# One cell's expression, with estimates for labels and math for references.
-.ctLatexRenderExpression <- function(expression, estimates, latentNames,
-  TDpredNames, digits = 3) {
-
-  if (length(expression) != 1 || is.na(expression) || !nzchar(expression)) return(expression)
-  quoted <- function(x) paste0('\\b\\Q', x, '\\E\\b')
-
-  # Longest names first, so that a parameter called `a1` cannot eat part of
-  # `a12` before `a12` has had its turn.
-  named <- names(estimates)[order(nchar(names(estimates)), decreasing = TRUE)]
-  for (nm in named) {
-    expression <- gsub(quoted(nm), format(round(estimates[[nm]], digits), trim = TRUE),
-      expression, perl = TRUE)
-  }
-
-  for (k in seq_along(latentNames)) {
-    expression <- gsub(quoted(latentNames[k]), paste0('\\\\eta_{', k, '}'),
-      expression, perl = TRUE)
-  }
-  expression <- gsub('\\bstate\\s*\\[\\s*([0-9]+)\\s*\\]', '\\\\eta_{\\1}',
-    expression, perl = TRUE)
-
-  # A time dependent predictor by its name, however the cell refers to it: by
-  # the name, or by its place as a julia fit's parameter table does. One past
-  # the names given keeps its place. The name's own backslashes are doubled,
-  # or the replacement drops the one that escapes an underscore.
-  for (k in seq_along(TDpredNames)) {
-    shown <- gsub('\\', '\\\\', paste0('\\text{', texPrep(TDpredNames[k]), '}'),
-      fixed = TRUE)
-    expression <- gsub(quoted(TDpredNames[k]), shown, expression, perl = TRUE)
-    expression <- gsub(paste0('tdpreds\\s*\\[\\s*rowi\\s*,\\s*', k, '\\s*\\]'),
-      shown, expression, perl = TRUE)
-  }
-  expression <- gsub('tdpreds\\s*\\[\\s*rowi\\s*,\\s*([0-9]+)\\s*\\]',
-    '\\\\text{TD}_{\\1}', expression, perl = TRUE)
-
-  expression <- gsub('*', ' \\cdot ', expression, fixed = TRUE)
-
-  # Function names set upright, so `log1p(...)` does not render as a product of
-  # the letters l, o, g and the number 1p. Done name by name rather than with
-  # one replacement pattern because the name needs tex-escaping on the way in,
-  # and an underscore must be escaped there while the one in `\eta_{2}` must
-  # not. `\text` and `\mathrm` are never caught: they are followed by a brace,
-  # not a parenthesis.
-  # The lookbehind keeps the `\cdot` just inserted above from being read as a
-  # function name when the next token happens to be a parenthesis.
-  notmacro <- '(?<![\\\\A-Za-z0-9_.])'
-  functions <- unique(regmatches(expression,
-    gregexpr(paste0(notmacro, '[A-Za-z][A-Za-z0-9_.]*(?=\\s*\\()'),
-      expression, perl = TRUE))[[1L]])
-  for (fn in functions) {
-    replacement <- gsub('\\', '\\\\', paste0('\\mathrm{', texPrep(fn), '}'), fixed = TRUE)
-    expression <- gsub(paste0(notmacro, '\\Q', fn, '\\E\\b(\\s*\\()'),
-      paste0(replacement, '\\1'), expression, perl = TRUE)
-  }
-  trimws(gsub(' {2,}', ' ', expression))
-}
-
+# The entries of a matrix as math: a name as text, anything that is already
+# math, and a number, as it is.
 ctModelLatexMathElement <- function(x){
-  for(i in seq_along(x)){
-    if(is.na(suppressWarnings(as.numeric(x[i]))) &&
-        grepl('\\',x[i],fixed=TRUE) == FALSE) {
-      x[i] <- paste0('\\text{',texPrep(x[i]),'}')
-    }
-  }
+  x <- .ctLatexNumber(x, digits=NULL)
+  istext <- is.na(suppressWarnings(as.numeric(x))) & grepl('[A-Za-z]',x) &
+    !grepl('\\',x,fixed=TRUE)
+  x[istext] <- paste0('\\text{',texPrep(x[istext]),'}')
   x
 }
 
@@ -417,31 +494,6 @@ ctModelLatexMathElement <- function(x){
   rownames(cov)[rowSums(!zero) > 0]
 }
 
-# A cell's transform as math, with `raw` standing for the raw parameter it is
-# applied to: numbers rounded, function names upright, products as dots and any
-# other name in the expression as text.
-.ctLatexTransform <- function(transform, raw, digits=3) {
-  pattern <- paste0('[A-Za-z][A-Za-z0-9_.]*(\\s*\\()?',
-    '|[0-9]*\\.?[0-9]+([eE][+-]?[0-9]+)?|\\*|\\+\\s*-')
-  found <- gregexpr(pattern, transform, perl=TRUE)
-  token <- function(x) {
-    if(x %in% 'param') return(raw)
-    if(x %in% '*') return(' \\cdot ')
-    if(grepl('^\\+', x)) return('-')
-    if(grepl('\\($', x)) return(paste0('\\mathrm{',
-      texPrep(sub('\\s*\\($', '', x)), '}('))
-    if(grepl('^[A-Za-z]', x)) return(paste0('\\text{', texPrep(x), '}'))
-    value <- as.numeric(x)
-    if(value != 0 && abs(value) < 10^-digits) return(sub('1 \\cdot ', '',
-      sub('e([+-])0*([0-9]+)$', ' \\\\cdot 10^{\\1\\2}',
-        format(signif(value, digits), scientific=TRUE)), fixed=TRUE))
-    format(round(value, digits), scientific=FALSE)
-  }
-  regmatches(transform, found) <- lapply(regmatches(transform, found),
-    function(x) vapply(x, token, character(1), USE.NAMES=FALSE))
-  trimws(gsub(' {2,}', ' ', transform))
-}
-
 # What tform{} in the parameter distribution does to each of its rows: the
 # transform of the parameter's cell in `model`, and nothing for a row of
 # `pars` that is not in `raw`, an initial state shown on its own scale. NULL
@@ -456,7 +508,7 @@ ctModelLatexMathElement <- function(x){
   if(anyNA(transform) || any(!is.na(suppressWarnings(as.numeric(transform)))))
     return(NULL)
   vapply(seq_along(pars), function(i)
-    .ctLatexTransform(transform[i], paste0('r_{', i, '}'), digits), character(1))
+    .ctLatexMath(transform[i], c(param=paste0('r_{', i, '}')), digits=digits), character(1))
 }
 
 # The parameter distribution: the first line of the equations.
@@ -473,9 +525,10 @@ ctModelLatexMathElement <- function(x){
 # variance can round to zero. `relabel` numbers a model's symbolic entries by
 # their place in the matrix shown. `transforms`, one a row, are written out
 # below the distribution, where it is on the raw scale: `tform` alone does not
-# say what the distribution of a parameter is.
+# say what the distribution of a parameter is. `initial`: whether the initial
+# states are in the distribution too.
 .ctLatexPopulationBlock <- function(popcov, extracov, popmeans, timat, members,
-  ctmodel, linearise, relabel, transforms=NULL) {
+  ctmodel, linearise, relabel, transforms=NULL, initial=TRUE) {
   rel <- ifelse(linearise, "\\approx", "\\sim")
   open <- ifelse(linearise, "", "\\textrm{tform}\\left\\{")
   close <- ifelse(linearise, "", "\\right\\}")
@@ -483,8 +536,9 @@ ctModelLatexMathElement <- function(x){
     "}_{\\vect{",ifelse(linearise,"\\hat",""),"\\beta}}","
   \\underbrace{
     ",bmatrix(matrix(colnames(timat))),"}_{\\vect{z}",z,"}") else ""
-  head <- "\\parbox{10em}{\\centering{Initial\\linebreak and subject\\linebreak parameter\\linebreak distribution:}}
-             &"
+  head <- paste0("\\parbox{10em}{\\centering{", if(initial) "Initial\\linebreak and subject" else "Subject",
+    "\\linebreak parameter\\linebreak distribution:}}
+             &")
   tform <- if(linearise || is.null(transforms)) "" else paste0(
     " \\\\
   \\parbox{10em}{\\centering{Parameter\\linebreak transforms:}}
@@ -539,15 +593,7 @@ ctModelLatexMathElement <- function(x){
 
 bmatrix = function(x, digits=NULL,nottext=FALSE, ...) {
   if(!is.null(x)){
-    if(!nottext){
-      for(i in 1:length(x)){
-        if(is.na(suppressWarnings(as.numeric(x[i]))) & #if x[i] cannot be numeric and 
-            grepl('\\',x[i],fixed=TRUE) == FALSE) {
-          x[i] = texPrep(x[i])
-          x[i] = paste0('\\text{',x[i],'}')
-        }
-      }
-    }
+    if(!nottext) x <- ctModelLatexMathElement(x)
     x=as.matrix(x)
     
     out=c()
@@ -666,6 +712,11 @@ ctModelLatexDynamicsBlock <- function(ctmodel, showd, continuoustime, matrixname
       \\underbrace{
         ",bmatrix(matrix(ctmodel$TDpredNames))," 
       }_{\\vect{\\chi} (t)}"))
+  # An input at an instant: without this line the equation reads as if the
+  # predictor acted at a rate, all through the interval.
+  impulses <- if(continuoustime && ctmodel$n.TDpred > 0)
+    paste0("\\parbox{10em}{\\centering{Time dependent\\linebreak predictors:}}
+  &\\vect{\\chi}(t) = \\sum_{u} \\vect{x}(u) \\, \\delta(t-u) \\textrm{, an impulse of the predictors' values } \\vect{x}(u) \\textrm{ at each observation time } u \\\\ \\\\")
   diffusion <- paste0("\\underbrace{\\mathrm{root}\\left\\{
       ",bmatrix(ctmodel$DIFFUSION),"\\right\\}
     ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{G}}",ifelse(!matrixnames,"}","_\\textrm{DIFFUSION}}"),"
@@ -680,14 +731,14 @@ ctModelLatexDynamicsBlock <- function(ctmodel, showd, continuoustime, matrixname
       ",drift,"
       \\right) ",ifelse(continuoustime,"\\mathrm{d}t","")," \\quad + \\nonumber \\\\ \\\\
     \\parbox{10em}{\\centering{Random\\linebreak change:}}
-    & \\qquad \\qquad \\quad ",diffusion," \\\\ \\\\"))
+    & \\qquad \\qquad \\quad ",diffusion," \\\\ \\\\",impulses))
   
   paste0("\\parbox{10em}{\\centering{Dynamics:}}
   &\\underbrace{",showd,"
     ",bmatrix(matrix(paste0(ctmodel$latentNames)))," 
     \\big(t\\big)}_{",showd," \\vect{\\eta} (t)}	=  \\left(
       ",drift,"
-      \\right) ",ifelse(continuoustime,"\\mathrm{d}t","")," \\quad + ",diffusion," \\\\ \\\\")
+      \\right) ",ifelse(continuoustime,"\\mathrm{d}t","")," \\quad + ",diffusion," \\\\ \\\\",impulses)
 }
 
 ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
@@ -754,8 +805,9 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
     means <- as.matrix(ctmodel$MANIFESTMEANS)
     for(p in parts) if(p$body == 1L && !is.null(p$cell)){
       own <- as.character(means[p$manifest,1])
-      means[p$manifest,1] <- paste0(if(!identical(own,'0')) paste0(own,' + '),
-        p$cell,' * ',p$name)
+      means[p$manifest,1] <- paste0(if(!identical(own,'0'))
+        paste0(ctModelLatexMathElement(own),'+'),
+        ctModelLatexMathElement(p$cell),' \\cdot ',value(p))
     }
     ctmodel$MANIFESTMEANS <- means
   }
@@ -1030,6 +1082,92 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
     " \\\\ \\\\")
 }
 
+# The structure of a model with the dimensions of its matrices, and no cells:
+# ctModelLatex(minimal = TRUE). `ctmodel` is a model with its matrices. Matrices
+# that are zero are left out. The table is an array inside a displayed equation,
+# since the document shows displayed equations alone.
+.ctLatexMinimal <- function(ctmodel, continuoustime) {
+  nonzero <- function(name) {
+    cells <- ctmodel[[name]]
+    length(cells) > 0 && !all(abs(suppressWarnings(as.numeric(cells))) < 1e-3) %in% TRUE
+  }
+  nu <- ctmodel$n.latent
+  nmanifest <- ctmodel$n.manifest
+  size <- function(...) paste(c(...), collapse=' \\times ')
+  dims <- c('\\eta(t)'=size(nu))
+  noise <- character()
+
+  terms <- character()
+  if(nonzero('DRIFT')){
+    terms <- c(terms, paste0('\\mathbf{A} \\eta(t',if(!continuoustime) '-1',')'))
+    dims['\\mathbf{A}'] <- size(nu,nu)
+  }
+  if(nonzero('CINT')){
+    terms <- c(terms, '\\mathbf{b}')
+    dims['\\mathbf{b}'] <- size(nu)
+  }
+  if(ctmodel$n.TDpred > 0 && nonzero('TDPREDEFFECT')){
+    terms <- c(terms, '\\mathbf{M} \\chi(t)')
+    dims['\\mathbf{M}'] <- size(nu,ctmodel$n.TDpred)
+    dims['\\chi(t)'] <- size(ctmodel$n.TDpred)
+    if(continuoustime) noise <- '\\chi(t) &= \\sum_{u} \\mathbf{x}(u)\\, \\delta(t-u)'
+  }
+  change <- paste(terms, collapse='+')
+  if(continuoustime && length(terms)) change <- paste0('\\left(',change,'\\right) dt')
+  if(nonzero('DIFFUSION')){
+    W <- if(continuoustime) 'd\\mathbf{W}(t)' else '\\mathbf{W}(t)'
+    change <- paste(c(if(length(terms)) change, paste0('\\mathbf{G} ',W)), collapse='+')
+    dims['\\mathbf{G}'] <- size(nu,nu)
+    dims[W] <- size(nu)
+    noise <- c(noise, if(continuoustime)
+      '\\mathbf{W}(t+\\Delta t)-\\mathbf{W}(t) &\\sim N(\\mathbf{0},\\mathrm{diag}(\\Delta t))' else
+      '\\mathbf{W}(t) &\\sim N(\\mathbf{0},\\mathbf{I})')
+  }
+  if(!nzchar(change)) change <- '\\mathbf{0}'
+  equations <- paste0(if(continuoustime) 'd', '\\eta(t) &= ', change)
+
+  predictor <- paste0('\\Lambda \\eta(t)', if(nonzero('MANIFESTMEANS')) '+\\tau')
+  type <- if(is.null(ctmodel$manifesttype)) rep(0,nmanifest) else as.integer(ctmodel$manifesttype)
+  value <- which(type != 5) # a choice and response time has no mean plus error
+  if(any(type != 0)) dims['\\nu(t)'] <- size(nmanifest)
+  dims['\\Lambda'] <- size(nmanifest,nu)
+  if(nonzero('MANIFESTMEANS')) dims['\\tau'] <- size(nmanifest)
+  if(length(value)){
+    if(any(type != 0)) dims['\\hat{Y}(t)'] <- size(length(value))
+    dims[c('\\mathbf{y}(t)','\\epsilon(t)')] <- size(length(value))
+    dims['\\Theta'] <- size(length(value),length(value))
+    noise <- c(noise, '\\epsilon(t) &\\sim N(\\mathbf{0},\\Theta)')
+  }
+  if(!any(type != 0)) equations <- c(equations,
+    paste0('\\mathbf{y}(t) &= ',predictor,'+\\epsilon(t)')) else {
+    nu_i <- paste0('\\nu_{',seq_len(nmanifest),'}(t)')
+    binary <- which(type == 1); ordinal <- which(type == 2); count <- which(type == 3)
+    disperses <- count[!suppressWarnings(as.numeric(
+      diag(as.matrix(ctmodel$MANIFESTVAR))[count])) %in% 0]
+    yhat <- nu_i
+    yhat[binary] <- paste0('\\operatorname{logit}^{-1}(',nu_i[binary],')')
+    yhat[ordinal] <- paste0('\\Pr(y_{',ordinal,'}(t)\\leq k)=\\operatorname{logit}^{-1}(\\tau_{',
+      ordinal,',k}-',nu_i[ordinal],')')
+    yhat[disperses] <- paste0(nu_i[disperses],'+\\xi_{',disperses,'}(t)')
+    yhat[count] <- paste0('\\exp(',yhat[count],')')
+    equations <- c(equations, paste0('\\nu(t) &= ',predictor),
+      if(length(value)) c(paste0('\\hat{Y}(t) &= \\begin{bmatrix}',
+        paste(yhat[value],collapse=' \\\\ '),'\\end{bmatrix}'),
+        '\\mathbf{y}(t) &= \\hat{Y}(t) + \\epsilon(t)'),
+      sprintf('y_{%1$d}(t) &\\sim \\mathrm{Wiener}(\\textrm{drift }\\nu_{%1$d}(t)\\textrm{; boundary, nondecision time and bias from WIENER})',
+        which(type == 5)))
+    noise <- c(noise,
+      sprintf('\\Theta_{%1$d,%1$d} &= \\hat{Y}_{%1$d}(t)(1-\\hat{Y}_{%1$d}(t))', binary),
+      sprintf('\\Theta_{%1$d,%1$d} &= \\hat{Y}_{%1$d}(t)', count),
+      if(length(disperses)) sprintf('\\xi_{%1$d}(t) &\\sim N(0,\\textrm{MANIFESTVAR}_{%1$d,%1$d}^2)', disperses))
+  }
+
+  paste0('\\begin{equation*}\n\\begin{gathered}\n\\begin{array}{',
+    paste(rep('c',length(dims)),collapse='|'),'}\n',
+    paste(names(dims),collapse=' & '),' \\\\\n\\hline\n',paste(dims,collapse=' & '),
+    '\n\\end{array} \\\\\n\\\\\n\\begin{aligned}\n',
+    paste(c(noise,equations),collapse=' \\\\\n'),'\n\\end{aligned}\n\\end{gathered}\n\\end{equation*}')
+}
 
 #' Generate and optionally compile latex equation of subject level ctsem model.
 #'
@@ -1112,6 +1250,7 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
   # Random-effect levels above the subject. Only the julia backend has them.
   extracov <- list()
   transforms <- NULL
+  t0separate <- FALSE
   isfit <- inherits(x,c('ctStanFit','ctJuliaFit'))
 
   # `linearise` shows the subject distribution of the *transformed* parameters.
@@ -1128,6 +1267,7 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
   
   # When savepng is TRUE, force compilation settings
   if(savepng) {
+    tex <- TRUE
     equationonly <- FALSE
     compile <- TRUE
   }
@@ -1136,8 +1276,8 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
     ms=ctMatsetupFreePars(x$setup$matsetup)
     e=ctExtract(x)
     if(x$standata$ntipred > 0){
-      if(linearise) timat <- round(ctCollapse(e$linearTIPREDEFFECT,1,mean),digits)
-      if(!linearise) timat <- round(ctCollapse(e$TIPREDEFFECT,1,mean),digits)
+      if(linearise) timat <- ctCollapse(e$linearTIPREDEFFECT,1,mean)
+      if(!linearise) timat <- ctCollapse(e$TIPREDEFFECT,1,mean)
       rownames(timat) <- ms$parname
       colnames(timat) <- x$ctstanmodel$TIpredNames
       timat <- timat[apply(x$standata$TIPREDEFFECTsetup,1,function(x) any(x!=0)),,drop=FALSE]
@@ -1150,17 +1290,17 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
       # the names the union dropped this covariance entirely and the equation
       # showed a subject distribution of zeros.
       if(!linearise) {
-        popcov <- round(ctCollapse(e$rawpopcov,1,mean),digits)
+        popcov <- ctCollapse(e$rawpopcov,1,mean)
         rownames(popcov) <- colnames(popcov) <- ms$parname[as.logical(ms$indvarying)]
       }
       if(linearise) {
-        popcov <- round(ctCollapse(e$popcov,1,mean),digits=digits)
-        if(!is.null(e$pop_T0cov)) t0cov <- round(ctCollapse(e$pop_T0cov,1,mean),digits=digits)
-        if(!is.null(e$pop_T0MEANS)) t0means <- round(ctCollapse(e$pop_T0MEANS,1,mean),digits=digits)
+        popcov <- ctCollapse(e$popcov,1,mean)
+        if(!is.null(e$pop_T0cov)) t0cov <- ctCollapse(e$pop_T0cov,1,mean)
+        if(!is.null(e$pop_T0MEANS)) t0means <- ctCollapse(e$pop_T0MEANS,1,mean)
         if(!is.null(x$ctstanmodel$latentPopNames)) latentPopNames <- x$ctstanmodel$latentPopNames
         if(x$standata$intoverpop==1){
           t0index <- ms$indvarying[ms$param > 0 & ms$row <= x$standata$nlatent & ms$matrix %in% 1 & ms$indvarying > 0]
-          popcov[t0index,t0index] <- round(ctCollapse(e$pop_T0cov,1,mean),digits=digits)[
+          popcov[t0index,t0index] <- ctCollapse(e$pop_T0cov,1,mean)[
             t0index,t0index] 
         }
         rownames(popcov) <- ms$parname[as.logical(ms$indvarying)]
@@ -1173,13 +1313,13 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
     # order once a covariance goes in front of the covariate effects, so an
     # unnamed vector was rendered against whichever labels happened to line up.
     popnames <- ms$parname[as.logical(ms$indvarying + ms$tipred)]
-    if(!linearise) popmeans <- round(ctCollapse(e$rawpopmeans,1,mean),digits)[
+    if(!linearise) popmeans <- ctCollapse(e$rawpopmeans,1,mean)[
       as.logical(ms$indvarying + ms$tipred),drop=FALSE]
     if(linearise) {
-      popmeans <- round(ctCollapse(e$popmeans,1,mean),digits)[
+      popmeans <- ctCollapse(e$popmeans,1,mean)[
         as.logical(ms$indvarying + ms$tipred),drop=FALSE]
       if(x$standata$intoverpop==1){
-        popmeans[t0index]<- round(ctCollapse(e$pop_T0MEANS,1,mean),digits=digits)[
+        popmeans[t0index]<- ctCollapse(e$pop_T0MEANS,1,mean)[
           t0index,1]
       }
     }
@@ -1191,7 +1331,7 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
     ctmodel <- x$ctstanmodelbase
     ####################################################################
     # Cells written as expressions over the state or the TD predictors keep
-    # their structure; see .ctLatexRenderExpression above. Detected from the
+    # their structure; see .ctLatexFillEstimates above. Detected from the
     # *base* model, so the coordinates match ctmodelmats and so that an
     # intoverpop carrier state -- which is a parameter, not a reference to the
     # dynamics -- is not caught up in it.
@@ -1249,17 +1389,29 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
     # a CINT written `10*state[3]` because a parameter varies over subjects --
     # are how this backend spells an individual difference, not a dependence
     # on the dynamics, and the stan branch never sees them because the base
-    # model spells the same thing `cint1`. .ctFitConditionalCells() is the
-    # existing name for the subset that excludes them.
-    contextcells <- try(.ctFitConditionalCells(x), silent = TRUE)
-    if(inherits(contextcells,'try-error')) contextcells <- NULL
+    # model spells the same thing `cint1`.
+    # Cells that read a covariate keep theirs as well: the engine reports such
+    # a cell with the covariates at zero.
+    contextcells <- try(.ctFitContextDependentCells(x), silent = TRUE)
+    if(inherits(contextcells,'try-error')) contextcells <- NULL else
+      contextcells <- contextcells[!contextcells$kind %in% 'carrier',,drop=FALSE]
     estimates <- if(!is.null(contextcells) && nrow(contextcells)){
       try(.ctLatexRawEstimates(x), silent = TRUE)
     } else NULL
     if(inherits(estimates,'try-error')) estimates <- numeric()
 
+    # A smooth of a state is shown as the function s() the model wrote; in the
+    # fitted model it is the sum of its basis functions.
+    cellname <- function(p) paste0(p$matrix,'[',p$row,',',p$col,']')
+    written <- .ctFitBaseModel(x)$pars
+    smooth <- cellname(ctmodel$pars) %in%
+      vapply(ctmodel[['statesmooths']], function(term) term$cell, character(1))
+    ctmodel$pars$param[smooth] <- written$param[
+      match(cellname(ctmodel$pars)[smooth], cellname(written))]
+
     ctmodelmats <- .ctLatexFillEstimates(ctmodelmats, e, ctmodel$pars,
-      contextcells, estimates, ctmodel$latentNames, ctmodel$TDpredNames, digits)
+      contextcells, estimates, ctmodel$latentNames, ctmodel$TDpredNames, digits,
+      TIpredNames = ctmodel$TIpredNames)
 
     # The subject parameter distribution and the covariate effects, on the raw
     # scale -- which is the scale `linearise = FALSE` writes, and the scale this
@@ -1268,20 +1420,20 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
     # the summary's popsd comes from, and a covariate coefficient is a free
     # parameter with its own place in the raw vector.
     levelcovs <- .ctBackendRawPopCov(x, samples = point)
-    popcov <- if(length(levelcovs)) round(levelcovs[[1]]$cov,digits) else diag(0,0)
+    popcov <- if(length(levelcovs)) levelcovs[[1]]$cov else diag(0,0)
     # Levels above the subject are their own populations -- a study sd is the
     # spread between studies -- so they are shown as their own zero-mean term
     # rather than pooled into one covariance that would describe neither.
     extracov <- list()
     if(length(levelcovs) > 1){
-      extracov <- lapply(levelcovs[-1], function(l) round(l$cov,digits))
+      extracov <- lapply(levelcovs[-1], function(l) l$cov)
       names(extracov) <- vapply(levelcovs[-1],
         function(l) as.character(l$level)[1], character(1))
     }
     timat <- .ctBackendRawTipredEffects(x)
-    timat <- if(is.null(timat)) diag(0,0) else round(timat,digits)
-    popmeans <- round(.ctLatexRawEstimates(x)[unique(c(rownames(popcov),
-      unlist(lapply(extracov,rownames)), rownames(timat)))], digits)
+    if(is.null(timat)) timat <- diag(0,0)
+    popmeans <- .ctLatexRawEstimates(x)[unique(c(rownames(popcov),
+      unlist(lapply(extracov,rownames)), rownames(timat)))]
     ctmodel <- c(ctmodel,ctmodelmats)
     class(ctmodel) <- 'ctStanModel'
   } else ctmodel <- x
@@ -1309,11 +1461,37 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
         islabel <- is.na(suppressWarnings(as.numeric(timat)))
         timat[islabel] <- paste0('raw_',timat[islabel])
       }
-      popmeans<-paste0(ifelse(linearise,'','raw_'),unique(c(rownames(popcov),
-        unlist(lapply(extracov,rownames)),rownames(timat))))
-      ctmodel <- c(ctmodel,listOfMatrices(ctmodel$pars))
-}
-    
+      popnames <- unique(c(rownames(popcov),
+        unlist(lapply(extracov,rownames)),rownames(timat)))
+      popmeans <- paste0(ifelse(linearise,'','raw_'),popnames)
+      # A stated population mean is a number.
+      stated <- .ctFixedPopMeans(ctmodel)
+      at <- match(popnames, stated$param)
+      popmeans[!is.na(at)] <- stated[[if(linearise) 'value' else 'raw']][na.omit(at)]
+      ctmodel <- c(ctmodel,.ctLatexModelCells(listOfMatrices(ctmodel$pars), ctmodel))
+    }
+
+    # The processes a fit starts from their stationary distribution hold a
+    # placeholder in T0VAR.
+    stationary <- FALSE
+    if(isfit){
+      base <- .ctFitBaseModel(x)$pars
+      base <- base[base$param %in% 'stationary' & base$row <= ctmodel$n.latent,,drop=FALSE]
+      stationary <- seq_len(ctmodel$n.latent) %in%
+        base$row[base$matrix %in% 'T0VAR' & base$row == base$col]
+    }
+    t0covIsTotal <- !is.null(t0cov)
+    if(!t0covIsTotal) {
+      t0cov <- ctModelLatexT0DisplayCov(
+        as.matrix(ctmodel$T0VAR)[seq_len(ctmodel$n.latent), seq_len(ctmodel$n.latent), drop=FALSE],
+        covmattransform=ctmodel$covmattransform)
+      t0cov[stationary,stationary] <- 'stationary'
+    }
+    if(isfit) for(mi in c('T0MEANS','T0VAR')){
+      cells <- base[base$matrix %in% mi,,drop=FALSE]
+      if(nrow(cells)) ctmodel[[mi]][cbind(cells$row,cells$col)] <- 'stationary'
+    }
+
     dopopcov <- as.logical(nrow(popcov))
     doti <- as.logical(nrow(timat))
     levelmembers <- c(list(rownames(popcov)), lapply(extracov, rownames))
@@ -1337,22 +1515,28 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
     if(dopopcov || doti){
       # The rows on the raw scale, before the initial states are added.
       rawpars <- rownames(popcov)
-      t0covIsTotal <- !is.null(t0cov)
-      if(exists('t0cov') && is.null(t0cov) && exists('ctmodel')) {
-        t0cov <- ctModelLatexT0DisplayCov(
-          as.matrix(ctmodel$T0VAR)[seq_len(ctmodel$n.latent), seq_len(ctmodel$n.latent), drop=FALSE],
-          digits=digits, covmattransform=ctmodel$covmattransform)
+      if(!is.null(t0means)) t0means <- as.matrix(t0means)[seq_len(ctmodel$n.latent),1]
+      # The initial states are rows of the distribution, unless one has a mean
+      # on the raw scale, from a covariate effect or a level above the subject,
+      # and beside it a T0VAR of its own, on the scale of the process. They are
+      # then a distribution by themselves: as a row, its variance was shown as 0.
+      t0labels <- ctModelLatexT0Labels(ctmodel, rawpars)
+      ownvariance <- t0labels %in% rawpars & !t0labels %in% levelmembers[[1]] &
+        !suppressWarnings(as.numeric(diag(as.matrix(t0cov)))) %in% 0
+      t0separate <- !t0covIsTotal && any(ownvariance)
+      if(!t0separate){
+        t0aug <- ctModelLatexAugmentT0(popmeans=popmeans, popcov=popcov,
+          timat=timat, ctm=ctmodel, t0means=t0means,
+          t0cov=t0cov, latentPopNames=latentPopNames, t0covIsTotal=t0covIsTotal)
+        popmeans <- t0aug$popmeans
+        popcov <- t0aug$popcov
+        extracov <- lapply(extracov, .ctLatexExpandCov, pars=rownames(t0aug$popcov))
+        timat <- t0aug$timat
       }
-      if(exists('t0means') && !is.null(t0means)) {
-        t0means <- as.matrix(t0means)[seq_len(ctmodel$n.latent),1]
-      }
-      t0aug <- ctModelLatexAugmentT0(popmeans=popmeans, popcov=popcov,
-        timat=timat, ctm=ctmodel, digits=digits, t0means=t0means,
-        t0cov=t0cov, latentPopNames=latentPopNames, t0covIsTotal=t0covIsTotal)
-      popmeans <- t0aug$popmeans
-      popcov <- t0aug$popcov
-      extracov <- lapply(extracov, .ctLatexExpandCov, pars=rownames(t0aug$popcov))
-      timat <- t0aug$timat
+      popmeans <- .ctLatexNumber(popmeans, digits)
+      popcov <- .ctLatexNumber(popcov, digits)
+      extracov <- lapply(extracov, .ctLatexNumber, digits=digits)
+      timat <- .ctLatexNumber(timat, digits)
       if(!linearise) transforms <- .ctLatexTransforms(
         if(isfit) .ctFitBaseModel(x) else ctmodel,
         rownames(popcov), rawpars, digits)
@@ -1361,6 +1545,8 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
     }
     
     dopop <- doti||dopopcov
+    if(isfit) for(mi in names(ctmodelmats))
+      ctmodel[[mi]] <- .ctLatexNumber(as.matrix(ctmodel[[mi]]), digits)
 
 ### this section replaced t0var fixed values with params, seemed broken...
     # if(!'ctStanFit' %in% class(x)){ #if a model
@@ -1420,160 +1606,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
 "))
   
   if (minimal){
-    dict = list('A' = 'DRIFT','b'='CINT','M'='TDPREDEFFECT','G'='DIFFUSION','tau'='MANIFESTMEANS')
-    
-    for (name in names(dict)) {
-      chmat = ctmodel[[dict[[name]]]]
-      if (!length(chmat)){
-        # No cell at all: every time dependent predictor was a drawn value
-        # with no effect on the processes.
-        dict[[name]] = FALSE
-      } else if (!is.numeric(chmat)){
-        dict[[name]] = TRUE
-      } else {
-        #print('Recognized as numeric')
-        if (max(abs(chmat)) < 1e-3) {
-          dict[[name]] = FALSE
-        } else dict[[name]] = TRUE
-      }
-    }
-    
-    nu = ctmodel$n.latent
-    c = ctmodel$n.manifest
-    l = ctmodel$n.TDpred
-    
-    tablestring <- '\\begin{center}
-\\begin{tabular}'#{c|c|c|c} missing
-    equationstring <- '\\begin{align*} \n'
-    
-    tabledim = '{c'
-    tablecont1 = '$\\eta(t)$'
-    tablecont2 = paste0('$',nu,'$')
-    noisestring = ''
-    equationcont = 'd\\eta(t) &= '
-    
-    if (!dict[['A']] & !dict[['b']] & !dict[['M']] ){ #if all of these are not in the equation, we only have noise.
-      if (!dict[['G']]) equationcont = paste0(equationcont,'\\mathbf{0}') 
-    } else {
-      equationcont = paste0(equationcont, '\\left(')
-      if (dict[['A']]){
-        tabledim = paste0(tabledim,'|c')
-        tablecont1 = paste0(tablecont1,'& $\\mathbf{A}$')
-        tablecont2 = paste0(tablecont2,'& $',nu,'\\times', nu,'$')
-        equationcont = paste0(equationcont,'\\mathbf{A} \\eta(t)')
-      }
-      if (dict[['b']]){
-        tabledim = paste0(tabledim,'|c')
-        tablecont1 = paste0(tablecont1,'& $\\mathbf{b}$')
-        tablecont2 = paste0(tablecont2,'& $',nu,'$')
-        if(dict[['A']]) equationcont = paste0(equationcont,'+')
-        equationcont = paste0(equationcont,'\\mathbf{b}')
-      }
-      if (dict[['M']] && !l==0){
-        tabledim = paste0(tabledim,'|c|c')
-        tablecont1 = paste0(tablecont1,'& $\\mathbf{M}$ & $\\chi(t)$')
-        tablecont2 = paste0(tablecont2,'& $',nu,'\\times', l,'$','& $',l,'$')
-        if(dict[['A']]||dict[['b']]) equationcont = paste0(equationcont,'+')
-        equationcont = paste0(equationcont,'\\mathbf{M} \\chi(t)')
-      }
-    }
-    
-    if (dict[['A']] || dict[['b']] || dict[['M']] ) equationcont = paste0(equationcont,'\\right) dt')
-    
-    
-    if (dict[['G']]){
-      tabledim = paste0(tabledim,'|c|c')
-      tablecont1 = paste0(tablecont1,'& $\\mathbf{G}$ & $d\\mathbf{W}(t) $')
-      tablecont2 = paste0(tablecont2,'& $',nu,'\\times', nu,'$','& $',nu,'$')
-      noisestring = paste0(noisestring,'\\mathbf{W}(t+\\Delta t)-\\mathbf{W}(t) &\\sim N(\\mathbf{0},\\mathrm{diag}(\\Delta t)) \\\\','\n' )
-      if (dict[['A']] || dict[['b']] || dict[['M']] ) equationcont = paste0(equationcont,'+')
-      equationcont = paste0(equationcont,'\\mathbf{G} d\\mathbf{W}(t)')
-    }
-    
-    manifesttype <- rep(0, ctmodel$n.manifest)
-    if(!is.null(ctmodel$manifesttype)) manifesttype <- as.integer(ctmodel$manifesttype)
-    nbinary <- sum(manifesttype == 1)
-    ncount <- sum(manifesttype == 3)
-    
-    if(!any(manifesttype != 0)){
-      tabledim = tabledim = paste0(tabledim,'|c|c')
-      tablecont1 = paste0(tablecont1,'& $\\mathbf{y}$ & $\\Lambda $')
-      tablecont2 = paste0(tablecont2,'& $',c,'$','& $',nu,'\\times', c,'$')
-      equationcont = paste0(equationcont,'\\\\','\n', '\\mathbf{y}(t) &= \\Lambda \\eta(t)')
-      
-      if (dict[['tau']]){
-        tabledim = paste0(tabledim,'|c')
-        tablecont1 = paste0(tablecont1,'& $\\tau$')
-        tablecont2 = paste0(tablecont2,'& $',c,'$')
-        equationcont = paste0(equationcont,'+ \\tau')
-      }
-      
-      tabledim = tabledim = paste0(tabledim,'|c|c}')
-      tablecont1 = paste0(tablecont1,'& $\\epsilon(t)$ & $\\Theta$ \\\\','\n', '\\hline')
-      tablecont2 = paste0(tablecont2,'& $',c,'$','& $',c,'\\times', c,'$')
-      noisestring = paste0(noisestring,'\\epsilon(t) &\\sim N(\\mathbf{0},\\Theta) \\\\','\n' )
-      equationcont = paste0(equationcont,'+ \\epsilon(t)')
-    } else {
-      tabledim = tabledim = paste0(tabledim,'|c|c|c')
-      tablecont1 = paste0(tablecont1,'& $\\nu(t)$ & $\\hat{Y}(t)$ & $\\Lambda $')
-      tablecont2 = paste0(tablecont2,'& $',c,'$','& $',c,'$','& $',nu,'\\times', c,'$')
-      equationcont = paste0(equationcont,'\\\\','\n',
-        '\\nu(t) &= \\Lambda \\eta(t)')
-      
-      if (dict[['tau']]){
-        tabledim = paste0(tabledim,'|c')
-        tablecont1 = paste0(tablecont1,'& $\\tau$')
-        tablecont2 = paste0(tablecont2,'& $',c,'$')
-        equationcont = paste0(equationcont,'+ \\tau')
-      }
-      
-      binaryIndex <- which(manifesttype == 1)
-      ordinalIndex <- which(manifesttype == 2)
-      countIndex <- which(manifesttype == 3)
-      choiceIndex <- which(manifesttype == 5)
-      yhat <- paste0('\\nu_{',seq_len(c),'}(t)')
-      yhat[binaryIndex] <- paste0('\\operatorname{logit}^{-1}(\\nu_{',binaryIndex,'}(t))')
-      yhat[ordinalIndex] <- paste0('\\operatorname{logit}^{-1}(\\tau_{',
-        ordinalIndex,',k}-\\nu_{',ordinalIndex,'}(t))')
-      yhat[countIndex] <- paste0('\\exp(\\nu_{',countIndex,'}(t))')
-      if(length(choiceIndex)) yhat <- yhat[-choiceIndex]
-      if(length(yhat)){
-        yhatString <- paste0('\\begin{bmatrix}',paste(yhat,collapse=' \\\\ '),'\\end{bmatrix}')
-        equationcont = paste0(equationcont,'\\\\','\n',
-          '\\hat{Y}(t) &= ',yhatString)
-        equationcont = paste0(equationcont,'\\\\','\n',
-          '\\mathbf{y}(t) &= \\hat{Y}(t) + \\epsilon(t)')
-      }
-      for(i in choiceIndex) equationcont = paste0(equationcont,'\\\\','\n',
-        'y_{',i,'}(t) &\\sim \\mathrm{Wiener}(\\textrm{drift }\\nu_{',i,
-        '}(t)\\textrm{; boundary, nondecision time and bias from WIENER})')
-      
-      tabledim = paste0(tabledim,'|c|c')
-      tablecont1 = paste0(tablecont1,'& $\\epsilon(t)$ & $\\Theta$')
-      tablecont2 = paste0(tablecont2,'& $',c,'$','& $',c,'\\times', c,'$')
-      noisestring = paste0(noisestring,'\\epsilon(t) &\\sim N(\\mathbf{0},\\Theta) \\\\','\n' )
-      if(nbinary > 0){
-        noisestring = paste0(noisestring,'\\Theta_{',binaryIndex,',',binaryIndex,'} &= \\hat{Y}_{',
-          binaryIndex,'}(t)(1-\\hat{Y}_{',binaryIndex,'}(t)) \\\\','\n',
-          collapse='')
-      }
-      if(ncount > 0){
-        noisestring = paste0(noisestring,'\\Theta_{',countIndex,',',countIndex,
-          '} &= \\hat{Y}_{',countIndex,'}(t) \\\\','\n', collapse='')
-      }
-      
-      tabledim = paste0(tabledim,'}')
-      tablecont1 = paste0(tablecont1,' \\\\','\n', '\\hline')
-    }
-    
-    
-    tablestring = paste0(tablestring,tabledim,'\n',tablecont1,'\n',tablecont2,'\n','\\end{tabular}','\n','\\end{center}')
-    
-    equationstring = paste0(equationstring,noisestring,'\\\\',equationcont,'\n','\\end{align*}')
-    
-    out= paste0(out,tablestring,'\n',equationstring)
-    
-    
+    out <- paste0(out, .ctLatexMinimal(ctmodel, continuoustime))
   } else { #end minimal
     showd <- ifelse(continuoustime,"\\mathrm{d}","") #for continuous or discrete system
     
@@ -1591,33 +1624,35 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
     
     
     
-    initialStateLatex <- if(!dopop) paste0("\\parbox{10em}{\\centering{Initial\\linebreak latent\\linebreak state:}}
+    # The names the distribution above gives the initial states: a person's
+    # initial state is that person's draw from it.
+    t0labels <- if(dopop) unname(ctModelLatexT0Labels(ctmodel, rawpars))
+    t0mean <- as.matrix(ctmodel$T0MEANS)
+    if(t0separate) t0mean[t0labels %in% rawpars,1] <- t0labels[t0labels %in% rawpars]
+    initialStateLatex <- if(!dopop || t0separate) paste0("\\parbox{10em}{\\centering{Initial\\linebreak latent\\linebreak state:}}
   &\\underbrace{",bmatrix(matrix(paste0(ctmodel$latentNames)))," 
     \\big(t_0\\big)}_{\\vect{\\eta} (t_0)}	\\sim \\mathrm{N} \\left(
               \\underbrace{
-        ",bmatrix(ctmodel$T0MEANS),"
-      ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{}}",ifelse(!matrixnames,"}","_\\textrm{T0MEANS}}"),",
+        ",bmatrix(t0mean),"}",if(matrixnames) "_\\textrm{T0MEANS}",",
       \\underbrace{\\mathrm{cov} \\left\\{","
         ",bmatrix(ctmodel$T0VAR),"\\right\\}"," 
       ",ifelse(!matrixnames,"}_{{", "}_{\\underbrace{"),"\\vect{Q^{*}}_{t0}}",ifelse(!matrixnames,"}","_\\textrm{T0VAR}}"),"
-      \\right) \\\\
+      \\right) \\\\ \\\\
 ") else paste0("\\parbox{10em}{\\centering{Initial\\linebreak state:}}
   &\\underbrace{",bmatrix(matrix(ctmodel$latentNames)),
       "\\big(t_0\\big)}_{\\vect{\\eta} (t_0)} = \\underbrace{",
-      # The names the distribution above gives them: a person's initial state
-      # is that person's draw from it.
-      bmatrix(matrix(unname(ctModelLatexT0Labels(ctmodel)))),"}",
+      bmatrix(matrix(t0labels)),"}",
       if(matrixnames) "_\\textrm{T0MEANS}"," \\\\ \\\\
 ")
     
-    out <- paste0(out, "
+    equations <- paste0("
  \\setcounter{MaxMatrixCols}{200}
  \\begin{flalign*}
   &\\begin{aligned}
   ",if(dopop) .ctLatexPopulationBlock(popcov, extracov, popmeans, timat,
         levelmembers, ctmodel, linearise,
-        relabel = !isfit,
-        transforms = transforms), initialStateLatex,
+        relabel = !isfit, transforms = transforms,
+        initial = !t0separate), initialStateLatex,
       ctModelLatexDynamicsBlock(ctmodel=ctmodel, showd=showd,
         continuoustime=continuoustime, matrixnames=matrixnames,
         splitDynamics=splitDynamics),
@@ -1627,7 +1662,9 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
       "\\parbox{10em}{\\centering{System noise\\linebreak distribution per time step:}}
           &",ifelse(continuoustime,'\\Delta ',''),"\\big[W_{j \\in [1,",ctmodel$n.latent,"]}\\big](t",
       ifelse(continuoustime,'-u',''),")   \\sim  \\mathrm{N}(0,",W,") \\\\ \\\\
-      \\end{aligned} \\\\",
+      \\end{aligned} \\\\")
+    holds <- function(text) grepl(text, equations, fixed=TRUE)
+    out <- paste0(out, equations,
       if(includeNote) paste0("&\\textrm{Note: } \\mathrm{cov}\\textrm{ gives the covariance from the standard deviations on a matrix's diagonal and the parameters below it,} \\\\
 &\\textrm{as the model's covmattransform sets (see ?ctCov), and } \\mathrm{root} \\textrm{ gives a matrix whose product with its own transpose is that covariance.} \\\\",
         if(dopop) paste0(if(length(extracov)) "&\\textrm{Unit specific notation (subscripts) only shown for the parameter distribution -- pop. means shown elsewhere.} \\\\
@@ -1636,7 +1673,9 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
           if(length(extracov)) "&\\textrm{A level's random effects are shared by every subject within the same unit of that level; covariate effects act on each subject.} \\\\"),
         # Only for a model that has such cells: for every other model this line
         # would be a caveat about something the reader cannot see.
-        if(isTRUE(nrow(contextcells) > 0)) "&\\textrm{Cells depending on the latent state or a time dependent predictor keep their expression, with estimates substituted for parameter labels.} \\\\",
+        if(isTRUE(nrow(contextcells) > 0)) "&\\textrm{Cells that read a state or a predictor keep their expression, with the estimates in place of the parameters.} \\\\",
+        if(holds("\\mathrm{s}(")) "&\\mathrm{s}()\\textrm{ is a smooth function estimated from the data.} \\\\",
+        if(holds("log1p\\_exp") && !holds("log1p\\_exp}(x) =")) "&\\mathrm{log1p\\_exp}(x) = \\log\\left(1+e^{x}\\right) \\\\",
         if(drawn) "&\\textrm{The values in }\\vect{z}(t)\\textrm{ are drawn at each row of the data, independently of the processes, of each other and of every other row.} \\\\",
         # A reduced-rank population covariance is a claim about the individual
         # differences, and a figure is read long after the message that
@@ -1667,7 +1706,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         
         if(!grepl('SunOS',Sys.info()['sysname']) && requireNamespace('tinytex',quietly=TRUE)){
           a=try(tinytex::pdflatex(file=paste0(filename,'.tex'), clean=TRUE))
-          if('try-error' %in% class(a)) 'Error - Perhaps tinytex needs to be installed via: tinytex::install_tinytex()' 
+          if('try-error' %in% class(a)) message('The equations were not compiled. If there is no LaTeX installation, tinytex::install_tinytex() installs one.')
         } else {
           open <- FALSE
           message('Tex compiler not found -- you could install the tinytex package using:\ninstall.packages("tinytex")\ntinytex::install_tinytex()')
@@ -1710,7 +1749,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
             png::writePNG(bitmap, png_filename)
             message(paste("PNG saved to", png_filename))
           } else {
-            stop("pdftools package required for render_png=TRUE. Install with: install.packages('pdftools')")
+            stop("pdftools package required for savepng=TRUE. Install with: install.packages('pdftools')")
           }
         }
         
