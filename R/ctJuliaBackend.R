@@ -299,13 +299,16 @@
 
 # The engine's files the build reads: everything but its `test/` directory.
 # Top-level entries when not `recursive` (what a copy of the engine takes),
-# every file below them when it is (what its hash takes), sorted.
+# every file below them when it is (what its hash takes), sorted the same in
+# every locale: the hash is of the files in this order, and testthat collates
+# in C where a session does not, so a locale's order would give one engine two
+# hashes and two compiled images.
 .ctJuliaEngineFiles <- function(path, recursive = FALSE) {
   top <- list.files(path, full.names = TRUE)
   top <- top[basename(top) != "test"]
   if (!recursive) return(top)
   sort(unlist(lapply(top, function(f) if (dir.exists(f))
-    list.files(f, recursive = TRUE, full.names = TRUE) else f)))
+    list.files(f, recursive = TRUE, full.names = TRUE) else f)), method = "radix")
 }
 
 # Path to the copy of ContinuousTimeSEM.jl shipped inside this ctsem install.
