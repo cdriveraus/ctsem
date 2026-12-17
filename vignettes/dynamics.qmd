@@ -18,6 +18,7 @@ vignette: >
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>", message = FALSE,
   warning = FALSE, fig.width = 7, fig.height = 4)
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -231,9 +232,9 @@ interval.
 # A fitted model
 
 The README fits a model to the daily milk yield and fat percentage of 53 cows,
-with time in days. The same fit:
+with time in days. The same model and fit:
 
-```{r milk-fit, results = 'hide'}
+```{r milk-model}
 data(milkman_rdm1, package = 'doBy')
 milk <- data.frame(
   cow   = milkman_rdm1$cowno,
@@ -243,6 +244,17 @@ milk <- data.frame(
 
 model <- ctModel(LAMBDA = diag(2), manifestNames = c('yield', 'fat'),
   latentNames = c('yield', 'fat'), time = 'day', id = 'cow')
+```
+
+The drift, the shocks and the measurement error are the same for every cow.
+Each cow has its own starting values and its own intercepts for the two
+measures, drawn from a multivariate normal distribution:
+
+```{r latex-milk, echo = FALSE, out.width = '100%'}
+latexFigure(model)
+```
+
+```{r milk-fit, results = 'hide'}
 fit <- ctFit(milk, model, cores = 2)
 ```
 

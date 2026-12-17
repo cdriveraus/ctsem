@@ -24,6 +24,7 @@ knitr::opts_chunk$set(
   message = FALSE,
   warning = FALSE
 )
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -32,10 +33,24 @@ library(ggplot2)
 ```
 
 The drift diffusion model describes a choice between two responses and the
-time it takes. Evidence accumulates at a mean rate, the drift, until it
-reaches one of two boundaries. The boundaries are `boundary` apart, the
-accumulation starts at `bias` times that distance from the lower boundary, and
-a nondecision time `ndt` is added for encoding and responding.
+time it takes. On each trial, evidence $X$ accumulates between a lower boundary
+at 0 and an upper boundary at $a$. At decision time $s$ it changes by
+
+$$
+\mathrm{d}X(s) = \nu\,\mathrm{d}s + \mathrm{d}B(s), \qquad X(0) = w\,a
+$$
+
+where $B$ is a standard Brownian motion, so the random part of the
+accumulation has a variance of 1 per second. The boundary that $X$ reaches
+first is the response. The response time is the time $S$ at which that happens
+plus a nondecision time $T$. Each trial has four parameters:
+
+| Symbol | In ctsem | Meaning |
+|---|---|---|
+| $\nu$ | drift | mean rate of accumulation, positive towards the upper boundary |
+| $a$ | `boundary` | distance between the two boundaries |
+| $T$ | `ndt` | nondecision time for encoding and responding, in seconds |
+| $w$ | `bias` | start point, as a proportion of the distance from the lower to the upper boundary |
 
 In ctsem the drift is a latent process. It can be constant within a person,
 change over a session, or depend on other processes in the model, and each
@@ -52,10 +67,74 @@ dat$rt <- ifelse(dat$correct == 1, dat$rt, -dat$rt)
 
 # A drift diffusion model
 
-We simulate 20 people with 200 trials each. Half the trials are hard, which
-lowers the drift, and in alternate blocks of 50 trials people are told to
-respond quickly, which lowers the boundary. People differ in their drift,
-boundary and nondecision time. The time column is the trial number.
+In this example half the trials are hard, which lowers the drift, and in
+alternate blocks of trials people are told to respond quickly, which lowers
+the boundary. People differ in their drift, boundary and nondecision time.
+
+## The model
+
+`ctModelDDM()` builds the model from the predictors of each parameter:
+
+```{r model1}
+model <- ctModelDDM(name = 'rt', drift = ~ hard, boundary = ~ speed)
+```
+
+The parameters of the decision on trial $t$ of person $i$ are
+
+$$
+\begin{aligned}
+\nu_{it} &= \text{drift\_mean}_i + \text{drift\_hard} \cdot \text{hard}_{it} \\
+a_{it} &= \text{boundary}_i \cdot \exp(\text{boundary\_speed} \cdot \text{speed}_{it}) \\
+T_{it} &= \text{ndt}_i \\
+w_{it} &= 0.5
+\end{aligned}
+$$
+
+The drift's predictors shift the drift on their own trial. The predictors of
+the boundary and of the nondecision time act on the log scale, so a
+`boundary_speed` of -0.4 multiplies the boundary by `exp(-0.4)` under speed
+instructions.
+
+`drift_mean`, `boundary` and `ndt` are random effects. Each person has their
+own values, drawn from a multivariate normal distribution in which boundary
+and nondecision time are on the log scale, so that they are always positive:
+
+$$
+\begin{bmatrix} \text{drift\_mean}_i \\ \log(\text{boundary}_i) \\ \log(\text{ndt}_i) \end{bmatrix}
+\sim \mathrm{N}(\boldsymbol\mu, \Sigma)
+$$
+
+The model has 11 parameters to estimate: the three population means in
+$\boldsymbol\mu$, the three standard deviations and three correlations in
+$\Sigma$, and the effects `drift_hard` and `boundary_speed`, which are the same
+for everyone.
+
+`ctModelLatex(model)` writes the equations of any ctsem model:
+
+```{r latex-model1, echo = FALSE, out.width = '100%'}
+latexFigure(model)
+```
+
+The first line is the population distribution. ctsem estimates it on the scale
+of raw parameters that are normally distributed, and the second line gives the
+transform from each raw parameter to the value used in the model. The drift is
+a latent process that starts at the person's `drift_mean` and stays there,
+because `DRIFT`, `CINT` and `DIFFUSION` are zero. The linear predictor
+$\nu_1(t)$ is the drift on a trial, and the choice and response time block is
+the decision process above.
+
+Printing the model shows the same parts as ctsem matrices, whose cells can be
+changed as in any ctsem model:
+
+```{r print1}
+model
+```
+
+## Data and fit
+
+We simulate 20 people with 200 trials each, from chosen population values.
+`popmeans` holds the population values of the parameters and `popsd` the
+standard deviations between people. The time column is the trial number.
 
 ```{r design1}
 set.seed(1)
@@ -63,24 +142,12 @@ design <- do.call(rbind, lapply(1:20, function(i) data.frame(id = i,
   time = 1:200, hard = rbinom(200, 1, 0.5), speed = rep(c(0, 1), each = 50,
     times = 2))))
 
-model <- ctModelDDM(name = 'rt', drift = ~ hard, boundary = ~ speed)
 truth <- list(popmeans = c(drift_mean = 1.5, drift_hard = -0.8, boundary = 1.4,
   boundary_speed = -0.4, ndt = 0.3),
   popsd = c(drift_mean = 0.4, boundary = 0.2, ndt = 0.04))
 dat <- data.frame(ctGenerate(model, datastruct = design, backend = 'julia',
   values = truth))
 head(dat)
-```
-
-`ctModelDDM()` builds the model from the predictors of each parameter. The
-drift's predictors shift the drift on their own trial. The boundary's and the
-nondecision time's act on the log scale, so `boundary_speed = -0.4` multiplies
-the boundary by `exp(-0.4)` under speed instructions. By default the drift,
-boundary and nondecision time vary over people. The model is an ordinary
-ctsem model:
-
-```{r model1}
-model
 ```
 
 ```{r fit1}
@@ -90,16 +157,30 @@ data.frame(estimate = s$popmeans[names(truth$popmeans), '50%'],
   sd = s$popmeans[names(truth$popmeans), 'sd'], generated = truth$popmeans)
 data.frame(estimate = s$popsd[names(truth$popsd), '50%'],
   generated = truth$popsd)
+s$rawpopcorr[, c('2.5%', '50%', '97.5%')]
 ```
 
-The estimates are close to the values the data were generated from. Each
-person's own values come from `ctSubjectPars(fit)`.
+The estimates are close to the values the data were generated from. The last
+table has the correlations between the random effects, which were zero in the
+generated data. With 20 people their intervals are wide. Each person's own
+values come from `ctSubjectPars(fit)`, and `ctModelLatex(fit)` writes the
+equations above with the estimates in them.
 
-To let the drift change over the session, use `dynamic = TRUE`. The drift
-then follows a mean reverting process around each person's level, with an
-auto effect `drift_auto` and a diffusion `drift_diffusion` on the scale of the
-time column. `sv = TRUE` adds trial to trial variability of the drift, and
-`bias = ~ 1` estimates the start point.
+## Extensions
+
+To let the drift change over the session, use `dynamic = TRUE`. The drift of
+person $i$ then follows a mean reverting process on the scale of the time
+column,
+
+$$
+\mathrm{d}\,\text{drift}_i(t) = \big(\text{drift\_cint}_i + \text{drift\_auto} \cdot \text{drift}_i(t)\big)\,\mathrm{d}t +
+  \text{drift\_diffusion}\,\mathrm{d}W_i(t)
+$$
+
+in which `drift_cint` varies between people in place of `drift_mean`, and each
+person's drift returns to a level of `-drift_cint / drift_auto`. `sv = TRUE`
+adds trial to trial variability of the drift, and `bias = ~ 1` estimates the
+start point. `random` names the parameters that vary between people.
 
 ## Quantiles by condition
 
@@ -125,13 +206,37 @@ the other panels of `ctPostPredPlots()` are drawn for each group too.
 
 # A drift diffusion model related to another process
 
-Here a person's alertness drifts over a ten minute session, and the drift of
+Here a person's alertness changes over a ten minute session, and the drift of
 their decisions rises and falls with it. Alertness is also rated now and then.
-Both measures load on the same latent process. The rating loads on it
-directly, and the drift through a loading `drift_alert`. A model with more than one kind of
-indicator is written with `ctModel()`, which takes the choice and response
-time indicator as `manifesttype = 5`, with its boundary, nondecision time and
-bias in `WIENER`.
+
+## The model
+
+The alertness $\eta_i(t)$ of person $i$ is a mean reverting process around zero
+that starts from its stationary distribution:
+
+$$
+\mathrm{d}\eta_i(t) = \text{alert\_auto} \cdot \eta_i(t)\,\mathrm{d}t + \text{alert\_diffusion}\,\mathrm{d}W_i(t)
+$$
+
+Both measures load on it. The rating has a loading of 1, which sets the scale
+of alertness, and the drift has the loading `drift_alert`:
+
+$$
+\begin{aligned}
+\text{rating}_i(t) &= \text{rating\_mean} + \eta_i(t) + \epsilon_i(t), \qquad \epsilon_i(t) \sim \mathrm{N}(0, \text{rating\_sd}^2) \\
+\nu_i(t) &= \text{drift\_mean}_i + \text{drift\_alert} \cdot \eta_i(t)
+\end{aligned}
+$$
+
+The boundary and nondecision time are constant within a person, and the start
+point is midway between the boundaries. As in the first model, `drift_mean`
+and the logs of `boundary` and `ndt` have a multivariate normal distribution
+over people. The other parameters are the same for everyone.
+
+A model with more than one kind of indicator is written with `ctModel()`. The
+choice and response time indicator has `manifesttype = 5`, with its boundary,
+nondecision time and bias in `WIENER`. The `TRUE` in `'boundary||TRUE'` makes
+the parameter vary between people.
 
 ```{r model2}
 model2 <- ctModel(type = 'ct', manifestNames = c('rating', 'rt'),
@@ -144,10 +249,14 @@ model2 <- ctModel(type = 'ct', manifestNames = c('rating', 'rt'),
   WIENER = c('boundary||TRUE', 'ndt||TRUE', 0.5))
 ```
 
-The drift of the rt indicator is its linear predictor,
-`drift_mean + drift_alert * alert`. Alertness has mean zero, and its scale
-is set by the rating's loading of one. The time column is in minutes, with a
-trial every two to four seconds and a rating after every 20th trial.
+```{r latex-model2, echo = FALSE, out.width = '100%'}
+latexFigure(model2)
+```
+
+## Data and fit
+
+The time column is in minutes, with a trial every two to four seconds and a
+rating after every 20th trial.
 
 ```{r design2}
 set.seed(2)
@@ -170,6 +279,8 @@ fit2 <- ctFit(dat2, model2, cores = 4)
 s2 <- summary(fit2)
 data.frame(estimate = s2$popmeans[names(truth2$popmeans), '50%'],
   sd = s2$popmeans[names(truth2$popmeans), 'sd'], generated = truth2$popmeans)
+data.frame(estimate = s2$popsd[names(truth2$popsd), '50%'],
+  generated = truth2$popsd)
 ```
 
 The loading `drift_alert` says how much the drift changes per unit of

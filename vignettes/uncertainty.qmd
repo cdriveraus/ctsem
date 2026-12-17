@@ -24,6 +24,7 @@ knitr::opts_chunk$set(
   message = FALSE,
   warning = FALSE
 )
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -108,6 +109,10 @@ fit_model <- ctModel(
 # over subjects, which would add population parameters that eight subjects
 # can barely estimate.
 fit_model$pars$indvarying <- FALSE
+```
+
+```{r latex-model, echo = FALSE, out.width = '100%'}
+latexFigure(fit_model)
 ```
 
 The two backends store the estimate and the draws in different places
@@ -363,6 +368,14 @@ re_dat <- data.frame(ctGenerate(re_gen, n = 30, dtmean = 0.4, logdtsd = 0.1,
   backend = "julia", values = c(drift = -0.35)))
 re_model <- fit_model
 re_model$pars$indvarying[re_model$pars$param %in% "drift"] <- TRUE
+```
+
+In the fitted model each subject's raw drift is drawn from a normal
+distribution with an estimated mean and variance, and the second line of the
+equations transforms it to the subject's `drift`:
+
+```{r latex-re-model, echo = FALSE, out.width = '100%'}
+latexFigure(re_model)
 ```
 
 ```{r re-fit}

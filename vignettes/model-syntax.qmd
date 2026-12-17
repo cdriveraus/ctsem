@@ -22,6 +22,7 @@ knitr::opts_chunk$set(
   message = FALSE,
   warning = FALSE
 )
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -100,6 +101,13 @@ Printing the model shows what will be estimated.
 
 ```{r print}
 m_lavaan
+```
+
+`ctModelLatex(m_lavaan)` writes the same model as equations. The first line is
+the distribution of the parameters that differ between subjects:
+
+```{r latex-model, echo = FALSE, out.width = '100%'}
+latexFigure(m_lavaan)
 ```
 
 # What is estimated when you say nothing

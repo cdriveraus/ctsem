@@ -14,6 +14,7 @@ execute:
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7,
   fig.height = 4, message = FALSE, warning = FALSE)
+source('latex-figure.R')
 ```
 
 Individual differences estimated by a model, such as the variance of a
@@ -65,12 +66,23 @@ A linear growth model on the occasions has a starting level and a slope for
 each person. The measurement error is fixed to its true standard deviation,
 which two occasions per person cannot separate from the rest:
 
-```{r linear}
+```{r linear-model}
 datocc <- data.frame(id = dat$id, time = dat$occasion, y = dat$y)
 mlinear <- ctModel(type = 'ct',
   manifestNames = 'y', latentNames = 'eta',
   LAMBDA = 1, DRIFT = 0, DIFFUSION = 0, CINT = 'slope',
   MANIFESTMEANS = 0, MANIFESTVAR = 0.1)
+```
+
+The starting levels and slopes are drawn from a bivariate normal distribution,
+whose means, standard deviations and correlation are the model's five
+parameters:
+
+```{r latex-linear, echo = FALSE, out.width = '100%'}
+latexFigure(mlinear)
+```
+
+```{r linear}
 flinear <- ctFit(datocc, mlinear, cores = 2)
 summary(flinear)$popsd
 summary(flinear)$rawpopcorr
@@ -86,7 +98,7 @@ growth as the level rises. Each person gets a row at age 0 with nothing
 observed, so that the starting value refers to age 0 for everyone. The
 starting value and the intercept still vary over people:
 
-```{r dynamic}
+```{r dynamic-model}
 datage <- data.frame(id = dat$id, time = dat$age, y = dat$y)
 start <- data.frame(id = 1:n, time = 0, y = NA)
 datage <- rbind(start, datage)
@@ -94,6 +106,13 @@ datage <- datage[order(datage$id, datage$time), ]
 mdynamic <- ctModel(type = 'ct',
   manifestNames = 'y', latentNames = 'eta',
   LAMBDA = 1, CINT = 'cint', MANIFESTMEANS = 0, MANIFESTVAR = 0.1)
+```
+
+```{r latex-dynamic, echo = FALSE, out.width = '100%'}
+latexFigure(mdynamic)
+```
+
+```{r dynamic}
 fdynamic <- ctFit(datage, mdynamic, cores = 2)
 summary(fdynamic)$popmeans
 summary(fdynamic)$popsd
