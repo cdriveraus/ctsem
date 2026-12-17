@@ -71,10 +71,36 @@ test_that("stan_constrainsamples() skips an inadmissible first draw at cores>1",
   out <- suppressMessages(suppressWarnings(ctsem:::stan_constrainsamples(
     sm = fit$stanmodel, standata = standata, samples = samples, cores = 2,
     savescores = FALSE, savesubjectmatrices = FALSE, dokalman = TRUE,
-    onlyfirstrow = FALSE, pcovn = FALSE)))
+    onlyfirstrow = FALSE)))
 
   # Four of the five survive, and the returned draws are the admissible ones.
   expect_equal(dim(out$rawpopmeans)[1], 4L)
+
+  # verboseErrors runs a failed draw again and says which it was.
+  fit$stanfit$rawposterior <- samples
+  set.seed(1)
+  shown <- testthat::capture_messages(utils::capture.output(gen <- suppressWarnings(
+    ctGenerateFromFit(fit, nsamples = 5, fullposterior = TRUE, cores = 1,
+      verboseErrors = TRUE))))
+  expect_match(shown, 'Draw [1-5] could not be computed', all = FALSE)
+  expect_equal(dim(gen$generated$Y)[1], 4L)
+  expect_error(ctGenerateFromFit(ctsemtestfit, verboseErrors = TRUE),
+    "backend='stan' option", fixed = TRUE)
+})
+
+test_that("stan_constrainsamples() simulates popcov from the draws asked for", {
+  skip_on_cran()
+  fit <- ctstantestfit
+  popcov <- function(...) {
+    set.seed(1)
+    suppressMessages(ctsem:::stan_constrainsamples(sm = fit$stanmodel,
+      standata = fit$standata, samples = matrix(fit$stanfit$rawest, 1), cores = 1,
+      dokalman = FALSE, savesubjectmatrices = FALSE, ...))$popcov[1, , ]
+  }
+  # Two draws make a covariance of rank one, every correlation 1 or -1.
+  expect_equal(abs(cov2cor(popcov(pcovn = 2))), matrix(1, 4, 4), tolerance = 1e-6)
+  expect_identical(popcov(), popcov(pcovn = 1000))
+  expect_error(popcov(pcovn = 0), 'at least 2')
 })
 
 test_that("the draws are the prior, drawn rather than approximated", {

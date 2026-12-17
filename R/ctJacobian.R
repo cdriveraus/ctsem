@@ -151,7 +151,7 @@ ctJacobian <- function(m,types=c('J0','JAx','Jtd','Jy'),simplify=TRUE ){
   # }
   
   mats <- listOfMatrices(m$pars)
-  matnames <- names(.ctMatricesList(unsafe=TRUE)$base)
+  matnames <- names(.ctMatricesList()$base)
   
   mats <- unfoldmats(mats)
   # Whether a cell's text reads a latent state, and a coefficient's text in the

@@ -969,8 +969,6 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
         rownames(popcov) <- colnames(popcov) <- ms$parname[as.logical(ms$indvarying)]
       }
       if(linearise) {
-        popcov <- stan_constrainsamples(x$stanmodel,x$standata,matrix(x$stanfit$rawest,nrow=1),
-          cores=1,pcovn =1000,dokalman=FALSE,savesubjectmatrices = FALSE)$popcov
         popcov <- round(ctCollapse(e$popcov,1,mean),digits=digits)
         if(!is.null(e$pop_T0cov)) t0cov <- round(ctCollapse(e$pop_T0cov,1,mean),digits=digits)
         if(!is.null(e$pop_T0MEANS)) t0means <- round(ctCollapse(e$pop_T0MEANS,1,mean),digits=digits)

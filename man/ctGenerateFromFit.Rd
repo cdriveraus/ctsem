@@ -25,7 +25,9 @@ fit's draws of the parameters. If FALSE, all are generated at the fit's
 point: its estimate, or for a sampled fit the median of each raw parameter's
 draws.}
 
-\item{verboseErrors}{if TRUE, print verbose output when errors in generation encountered.}
+\item{verboseErrors}{For \code{backend='stan'} fits. If TRUE, each draw that
+data could not be generated from is run again with the model's verbose output
+and its error printed. Such draws are left out of the generated data.}
 
 \item{cores}{Number of cpu cores to use: R worker processes for a stan fit,
 and for a julia fit the engine threads its draws are generated on.}

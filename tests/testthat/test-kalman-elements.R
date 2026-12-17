@@ -11,6 +11,8 @@ test_that("the declared series are the ones the prediction output holds", {
 
   expect_s3_class(plot(k, kalmanvec = c("y", "ysmooth"), plot = FALSE), "ggplot")
   expect_error(plot(k, kalmanvec = c("y", "ysmoothed"), plot = FALSE), "kalmanvec takes")
+  expect_false(withVisible(plot(k, plot = FALSE))$visible)
+  expect_true(withVisible(plot(k))$visible)
 })
 
 # A row whose first variable is missing is standardised by the factor of its

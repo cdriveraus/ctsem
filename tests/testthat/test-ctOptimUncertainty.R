@@ -120,11 +120,11 @@ test_that("Hessian processing reports one-sided and weak curvature parameters", 
   h2[2, 2] <- NA_real_
   matsetup <- data.frame(param=1:3, when=0, parname=paste0('p', 1:3))
   expect_message(
-    out <- ctsem:::processHessianMatrices(h1, h2, verbose=0,
+    out <- ctsem:::processHessianMatrices(h1, h2,
       matsetup=matsetup),
     'One sided Hessian used for params: p2')
   expect_message(
-    ctsem:::processHessianMatrices(h1, h2, verbose=0,
+    ctsem:::processHessianMatrices(h1, h2,
       matsetup=matsetup),
     'may.*not identified: p3')
   expect_equal(out$onesided, 2)
