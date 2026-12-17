@@ -1112,6 +1112,7 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
   # Random-effect levels above the subject. Only the julia backend has them.
   extracov <- list()
   transforms <- NULL
+  isfit <- inherits(x,c('ctStanFit','ctJuliaFit'))
 
   # `linearise` shows the subject distribution of the *transformed* parameters.
   # Reaching it needs a covariance on that scale, and the julia backend does not
@@ -1287,7 +1288,7 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
   
   if('ctStanModel' %in% class(ctmodel)) {
     
-    if(!inherits(x,c('ctStanFit','ctJuliaFit'))){ #construct pop effects
+    if(!isfit){ #construct pop effects
       # The T0VAR cells a random T0MEANS makes redundant are fixed first, as
       # ctFit fixes them: read after, they showed as parameters with covariate
       # effects of their own.
@@ -1353,7 +1354,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
       extracov <- lapply(extracov, .ctLatexExpandCov, pars=rownames(t0aug$popcov))
       timat <- t0aug$timat
       if(!linearise) transforms <- .ctLatexTransforms(
-        if(inherits(x,c('ctStanFit','ctJuliaFit'))) .ctFitBaseModel(x) else ctmodel,
+        if(isfit) .ctFitBaseModel(x) else ctmodel,
         rownames(popcov), rawpars, digits)
       dopopcov <- as.logical(nrow(popcov))
       doti <- as.logical(nrow(timat))
@@ -1615,7 +1616,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
   &\\begin{aligned}
   ",if(dopop) .ctLatexPopulationBlock(popcov, extracov, popmeans, timat,
         levelmembers, ctmodel, linearise,
-        relabel = !inherits(x, c('ctStanFit','ctJuliaFit')),
+        relabel = !isfit,
         transforms = transforms), initialStateLatex,
       ctModelLatexDynamicsBlock(ctmodel=ctmodel, showd=showd,
         continuoustime=continuoustime, matrixnames=matrixnames,
