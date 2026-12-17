@@ -4674,8 +4674,9 @@ end
 NUTS on the state-explicit target (`intoverstates = FALSE`), the joint density
 of the parameters and the innovations the latent states are built from.
 `values` are the parameters alone: every chain starts its innovations at draws
-of their standard normal, and the parameters are whitened by the marginal
-Hessian (`hessian`), as on every target. The map learnt is of the parameters,
+of their standard normal (within `init_scale` of zero under `fromstart`), and
+the parameters are whitened by the marginal Hessian (`hessian`), as on every
+target. The map learnt is of the parameters,
 so how the innovations depend on them stays in the target: where a Gaussian
 indicator's measurement variance nears zero the innovations' posterior narrows
 with it, and the chains seldom enter that tail, the map learnt or kept as built
