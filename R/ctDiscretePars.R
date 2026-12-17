@@ -742,7 +742,8 @@ ctDiscreteParsDrift<-function(ctpars,times, impulseType,  standardise,cov=FALSE,
 #'@param ylim Two values, the lower and upper limits of the y axis. Intervals
 #'that extend past them are cut at the edge.
 #'@param facets May be 'Subject' or 'Effect'.
-#'@param colour Character string denoting how colour varies. 'Effect' or 'Subject'.
+#'@param colour What the colours of the lines and bands show: \code{'Effect'}
+#'(the default) or \code{'Subject'}.
 #'@param title Character string. 'auto' generates automatically, NULL can be used to disable title.
 #'@param splitSubjects if TRUE, subjects are plotted separately, if FALSE they are combined.
 #'@param ggcode if TRUE, returns a list containing the data.table to plot (for each curve and time interval,
@@ -770,6 +771,7 @@ ctDiscreteParsPlot<- function(x,indices='all',
 
   if(is.data.frame(indices)) indices <- as.matrix(indices)
   line <- match.arg(line)
+  colour <- match.arg(colour, c('Effect','Subject'))
   # The line at the fit's estimate where the object carries it, one subject
   # (the population) deep, so it serves split or combined subjects alike.
   estimate <- if(line %in% 'estimate') attributes(x)$estimate
@@ -880,8 +882,8 @@ ctDiscreteParsPlot<- function(x,indices='all',
   # The interval first and the median line second: code that adjusts the
   # layers by position, as the ctsem book does, relies on that order.
   g<-paste0('ggplot2::ggplot(data = ym,mapping=aes(x=`Time interval`,
-    colour=Effect,group=interaction(Effect, Subject),
-    fill=Effect))+
+    colour=',colour,',group=interaction(Effect, Subject),
+    fill=',colour,'))+
     theme_bw()+
     ylab("',ylab,'")+
     xlab("',xlab,'")+

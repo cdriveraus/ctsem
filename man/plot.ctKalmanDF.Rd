@@ -39,7 +39,8 @@ when the output was made with \code{standardisederrors=TRUE}. The default, 'y' a
 \item{errormultiply}{Numeric denoting the multiplication factor of the std deviation of errorvec objects. 
 Defaults to 1.96, for 95\% intervals.}
 
-\item{plot}{if FALSE, plots are not generated and the ggplot object is simply returned invisibly.}
+\item{plot}{If FALSE, the ggplot object is returned invisibly, so that it is
+not drawn at the console.}
 
 \item{elementNames}{if NA, all relevant object elements are included -- e.g. if yprior is in the kalmanvec
 argument, all manifest variables are plotted, and likewise for latent states if etasmooth was specified.

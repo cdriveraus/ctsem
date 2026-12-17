@@ -644,7 +644,7 @@ bootstrapHessian <- function(standata, sm, est, finishsamples, cores, scores=NUL
 # and the particle-filter density of `.ctParticleCorrect()` carries none and
 # skips the search. Probing would cost a particle filter per call there, and
 # put a row in its evaluation record.
-.ctImisGradient <- function(parlp, centre) {
+.ctImisGradient <- function(parlp) {
   gb <- attr(parlp, 'gradbatch')
   if (is.function(gb)) gb else NULL
 }
@@ -2710,7 +2710,7 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
         verbose=verbose, directions=-1, lpgFunc=lpgFunc,
         base_value=base[1], base_gradient=base_gradient, progress=progress)
       if (!is.null(progress)) progress('', 'break')
-      hessian_result <- processHessianMatrices(hess1, hess2, verbose, matsetup)
+      hessian_result <- processHessianMatrices(hess1, hess2, matsetup)
       hess <- hessian_result$hess
     }
     # Which of the flat directions in this curvature the likelihood is really
@@ -2798,7 +2798,7 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
       rough <- .ctVariationalRoughCheck(lpgFunc)
       on.exit(rough(), add = TRUE)
       method_details$normalcheck <- tryCatch(.ctOptimNormalCheck(.ctJuliaOr(
-        .ctImisGradient(lpgFunc, est), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
+        .ctImisGradient(lpgFunc), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
         est, cov, centre = uncertainty == 'checked',
         progress = .ctBackendProgressSink(verbose)),
         error = function(e) {
@@ -3016,7 +3016,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 # local).
 .ctImproperParameters <- function(lpg, est, cov, parameters) {
   if (!length(parameters)) return(NULL)
-  gradfun <- .ctJuliaOr(attr(lpg, 'fullgradbatch'), .ctImisGradient(lpg, est))
+  gradfun <- .ctJuliaOr(attr(lpg, 'fullgradbatch'), .ctImisGradient(lpg))
   if (!is.function(gradfun)) return(list(failed = "the density has no gradient"))
   tryCatch({
     eig <- eigen((cov + t(cov)) / 2, symmetric = TRUE)
@@ -3222,12 +3222,12 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     # A density without a gradient, or without an engine (`.ctDaisEngine()`
     # then returns nothing), has no DAIS stage; `control$dais = FALSE` leaves
     # the Hessian's normal.
-    if (!isFALSE(control$dais) && is.function(.ctImisGradient(lpg, place$centre))) {
+    if (!isFALSE(control$dais) && is.function(.ctImisGradient(lpg))) {
       place <- .ctPlaceDais(place, lpg, est, control, hold, named, verbose)
       if (!ncol(place$directions)) return(normal(place))
     }
   }
-  .ctOptimImisSample(place, lpg, est, control, finishsamples, named, verbose,
+  .ctOptimImisSample(place, lpg, control, finishsamples, named, verbose,
     tailremedy, normal)
 }
 
@@ -3267,7 +3267,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     place$uncertaintyfit$details$dais <- dais
     return(place)
   }
-  recheck <- .ctOptimNormalCheck(.ctImisGradient(lpg, place$centre), dais$mean, dais$cov,
+  recheck <- .ctOptimNormalCheck(.ctImisGradient(lpg), dais$mean, dais$cov,
     progress = .ctBackendProgressSink(verbose))
   cov2 <- ctOptimSafeCov(if (!is.null(recheck$spread)) recheck$spread$cov else dais$cov)
   dais$check <- c(recheck[c('draws', 'unusable', 'slope', 'shape', 'widths',
@@ -3293,7 +3293,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 # answer where the weights hold, checked against the density's gradient
 # (`.ctSteinCheck()`); `normal(place)` where they do not, or where the sampler
 # cannot run.
-.ctOptimImisSample <- function(place, lpg, est, control, finishsamples, named,
+.ctOptimImisSample <- function(place, lpg, control, finishsamples, named,
   verbose, tailremedy, normal) {
   uncertaintyfit <- place$uncertaintyfit
   directions <- place$directions
