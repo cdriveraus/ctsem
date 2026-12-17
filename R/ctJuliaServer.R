@@ -42,8 +42,9 @@
 # Where the package for this server source, recipe and Julia lives.
 .ctJuliaServerDir <- function(internals, bin) {
   template <- system.file("julia", "rserver", package = "ctsem")
-  files <- c(sort(list.files(internals$files, full.names = TRUE)),
-    sort(list.files(template, full.names = TRUE)))
+  # One order in every locale, as the engine's hash (`.ctJuliaEngineFiles()`).
+  files <- c(sort(list.files(internals$files, full.names = TRUE), method = "radix"),
+    sort(list.files(template, full.names = TRUE), method = "radix"))
   if (!nzchar(template) || !length(files)) return(NULL)
   manifest <- c(paste(basename(files), tools::md5sum(files)),
     paste("julia", .ctJuliaCachedVersion(bin)),
