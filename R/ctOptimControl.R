@@ -147,7 +147,7 @@
 #'  without SAEM, and keeps the maximum with the higher log posterior after
 #'  the Laplace approximation is corrected by quadrature.
 #'  \code{fit$optim$saem_guard} records both. For a more accurate estimate
-#'  than the Laplace approximation gives, sample with \code{optimize = FALSE}.
+#'  than the Laplace approximation gives, sample with \code{sample = TRUE}.
 #'  A number sets the maximum number of SAEM iterations (TRUE is 10000).
 #'  \code{fit$optim$saem_iterations}, \code{saem_settled}, \code{saem_trend},
 #'  \code{saem_chains}, \code{saem_acceptance} and \code{saem_trace} record
@@ -244,7 +244,7 @@
 #'  Recorded in \code{fit$laplace$soft_directions} and used by every function
 #'  that rebuilds the objective, and \code{fit$laplace$conditioning} counts
 #'  such subjects. Also applies to the optimisation that a sampled fit
-#'  (\code{optimize = FALSE}) starts its chains from.}
+#'  (\code{sample = TRUE}) starts its chains from.}
 #' }
 #'
 #' @section Uncertainty:
@@ -254,7 +254,7 @@
 #'  computed when the optimiser ends, as in \code{\link{ctFitUncertainty}}.
 #'  The default is meant for building a model, with the checks below. For
 #'  intervals to report, sample with \code{ctFitUncertainty(fit, 'sample')}.
-#'  \code{'sample'} is not accepted here. Use \code{optimize = FALSE}, or
+#'  \code{'sample'} is not accepted here. Use \code{sample = TRUE}, or
 #'  \code{ctFitUncertainty(fit, 'sample')} after the fit.}
 #'  \item{\code{checks}}{Julia. Default \code{TRUE}, which runs the checks
 #'  below, as the \code{checks} argument of \code{\link{ctFitUncertainty}}
@@ -275,7 +275,7 @@
 #'  linearly pass at once. If the optimiser stopped where the Laplace
 #'  approximation for some subjects jumps, the fit warns instead and names
 #'  them. \code{fit$laplace$correction} records the check. With
-#'  \code{optimize = FALSE}, sampling the joint posterior, the check is made
+#'  \code{sample = TRUE}, sampling the joint posterior, the check is made
 #'  on the fit that places the chains, and where it finds a move of a
 #'  standard error or more that fit is refined by quadrature and the chains
 #'  start at the refined estimate. The interval check
@@ -284,7 +284,7 @@
 #'  message and in \code{summary()} where it does not. With
 #'  \code{intoverpop = 'quadrature'} it uses the refined fit, and can then
 #'  take longer than the refinement. \code{checks = 'randomeffects'} leaves it
-#'  out. The maximum check (with \code{optimize = FALSE}, sampling the joint
+#'  out. The maximum check (with \code{sample = TRUE}, sampling the joint
 #'  posterior) looks at where the sampler's first draws are centred. If that
 #'  is far from the estimate it optimises from there, and if this reaches a
 #'  higher log posterior the model is fitted again from that point before

@@ -617,7 +617,7 @@ end
     # This is the bias ctFit warns about at `intoverstates=FALSE` with
     # `optimize=TRUE`, and it is asserted rather than avoided so that a change
     # which quietly removed it would be noticed. Integrating the states out
-    # (`intoverstates=TRUE`) or sampling them (`optimize=FALSE`) is what
+    # (`intoverstates=TRUE`) or sampling them (`sample=TRUE`) is what
     # estimates a drift.
     @test result.minimizer[1] < truth[1] - 5
 

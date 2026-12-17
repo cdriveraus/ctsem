@@ -177,7 +177,7 @@ end
 # and the chain sits still at a step size of order 1e-9. Measured on a 100-subject fit whose joint density at the
 # mode is -5297, a freshly built objective started a chain at -4.7e9 and one
 # last evaluated at the pre-optimisation start values at -4.0e14 -- the state
-# every process-parallel chain of `ctFit(optimize = FALSE)` is in, since the
+# every process-parallel chain of `ctFit(sample = TRUE)` is in, since the
 # worker pool is warmed before the optimisation it overlaps.
 #
 # So this asserts what the reference state gives, from the two states that

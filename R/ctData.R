@@ -52,8 +52,8 @@ expmGetSubsets <- function(m){
 # the other variables), 'sample' (stan's 99999 sentinel, a parameter of the
 # model) or 'leave' (the sentinel, silently: the julia backend reads the
 # missing cells from the data and handles them itself).
-.ctPrepareData <- function(ctm, datalong,optimize,
-  tipredMissing = if (optimize) 'impute' else 'sample'){
+.ctPrepareData <- function(ctm, datalong, sample = FALSE,
+  tipredMissing = if (sample) 'sample' else 'impute'){
   
   
   nsubjects <- length(unique(datalong[, ctm$subjectIDname])) 
@@ -497,7 +497,7 @@ expmGetSubsets <- function(m){
   }
   rownames(standata$whenmat)[mc] <- names(mc)
   
-  if(optimize){ #indvarying elements need to be updated dynamically
+  if(!sample){ #indvarying elements need to be updated dynamically
     for(ri in 1:nrow(standata$whenmat)){
       if(standata$whenmat[ri,5]>0){ #if any of this matrices pars are indvarying
         standata$whenmat[mi,

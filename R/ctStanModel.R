@@ -1055,12 +1055,12 @@ ctStanModel <- ctModelConvertOMX
 # or a continuous intercept a stationary initial mean reads -- is a coordinate
 # too: exact, and dearer than its carrier state, which `intoverpop =
 # 'augmented'` gives it. Stan has one route and keeps it.
-.ctIntOverPopAuto <- function(model, backend = 'julia', optimize = TRUE,
+.ctIntOverPopAuto <- function(model, backend = 'julia', sample = FALSE,
   intoverstates = TRUE){
   choose <- function(route, reason) list(route = route, reason = reason)
   # Sampling integrates nothing: the effects are sampled with the rest.
-  if(!isTRUE(optimize)) return(choose('none',
-    'optimize=FALSE samples the individual differences'))
+  if(isTRUE(sample)) return(choose('none',
+    'sample=TRUE samples the individual differences'))
   if(!.ctAnyVarying(model)) return(choose('none', 'no parameter varies'))
   # The augmented layout gives a carrier state to every `indvarying` cell and
   # knows nothing about the columns a grouping level uses, so a model with

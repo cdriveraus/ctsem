@@ -107,7 +107,7 @@ accessor (`.ctFitModelObject`, `.ctFitLongData`, `.ctFitIdMap`,
   or sampled with `'none'`), grouping levels above the subject (`'laplace'`),
   TI predictors, TD predictors, state-dependent (nonlinear) model matrices,
   binary, ordinal, count and censored indicators, `priors`.
-- **Sampling**: `ctFit(optimize=FALSE)`, or `ctFitUncertainty(fit, 'sample')`
+- **Sampling**: `ctFit(sample=TRUE)`, or `ctFitUncertainty(fit, 'sample')`
   after an optimised fit -- the exact posterior of the parameters and whatever
   random effects the filter does not integrate, by NUTS through a learnt map,
   or by tempered SMC, whose particles that NUTS goes on from.

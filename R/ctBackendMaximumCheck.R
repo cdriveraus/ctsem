@@ -36,7 +36,7 @@
 #     `.ctMaximumMargin` above the estimate's value. A candidate's own value
 #     decides nothing -- the pilot's chain means were 77 and 114 nats below the
 #     estimate.
-#  3. What a higher point means is the caller's: `ctFit(optimize = FALSE)` fits
+#  3. What a higher point means is the caller's: `ctFit(sample = TRUE)` fits
 #     again from it before sampling (`.ctJuliaSampleFit()`, `stop`), and
 #     `ctFitUncertainty(fit, 'sample')`, which was handed its estimate, warns,
 #     keeps the point (`$sample$maximumcheck$raw`) and samples on.
@@ -78,7 +78,7 @@
 # close to the estimate's value has shown nothing.
 .ctMaximumMargin <- 1.92
 
-# How often `ctFit(optimize = FALSE)` fits again from a higher point before it
+# How often `ctFit(sample = TRUE)` fits again from a higher point before it
 # samples from where it is and says so.
 .ctMaximumRounds <- 2L
 
@@ -124,7 +124,7 @@
   if (isTRUE(is.finite(value))) value else -Inf
 }
 
-# The condition `ctFit(optimize = FALSE)` catches to fit again from a higher
+# The condition `ctFit(sample = TRUE)` catches to fit again from a higher
 # point (`.ctJuliaSampleFit()`).
 .ctMaximumCondition <- function(record) {
   structure(class = c("ctHigherMaximum", "condition"),

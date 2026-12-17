@@ -142,6 +142,7 @@ ctModeltoNumeric <- function(ctmodelobj){
   args$fit <- FALSE
   args$priors <- TRUE
   args$optimize <- TRUE
+  args$sample <- FALSE
   args$intoverstates <- TRUE
   args$intoverpop <- TRUE
   # `poprank` exists because the augmented *filter* cannot identify part of the

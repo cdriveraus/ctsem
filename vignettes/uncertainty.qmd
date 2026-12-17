@@ -47,7 +47,7 @@ This vignette fits one small model in each of these ways, with both backends
 
 ## Sampling and optimizing
 
-**Sampling** (`optimize = FALSE`) draws from the posterior by MCMC, with
+**Sampling** (`sample = TRUE`) draws from the posterior by MCMC, with
 Stan's sampler for `backend = 'stan'` and the Julia engine's own sampler for
 `backend = 'julia'`. The uncertainty is the spread of the draws, and no normal
 approximation is involved. This is the most reliable approach and the
@@ -128,7 +128,7 @@ drift_interval <- function(fit) {
 ```{r sample-stan}
 stan_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "stan",
-  cores = 1, priors = TRUE, optimize = FALSE,
+  cores = 1, priors = TRUE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 400), verbose = 0
 )
 ```
@@ -136,7 +136,7 @@ stan_sample <- ctFit(
 ```{r sample-julia}
 julia_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "julia",
-  cores = 1, priors = TRUE, optimize = FALSE,
+  cores = 1, priors = TRUE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 250), verbose = 0
 )
 ```
@@ -295,13 +295,13 @@ is.null(state_explicit_opt$estimate$se)
 
 `manifesttype = 3` is a count indicator with a Poisson distribution. With
 eight subjects and six time points, the profiled Hessian gives no standard
-errors at all. Sampling with `optimize = FALSE` draws the states along with
+errors at all. Sampling with `sample = TRUE` draws the states along with
 the parameters and makes no Gaussian assumption about them:
 
 ```{r state-explicit-sample}
 state_explicit_samp <- ctFit(
   count_dat, count_fit_model, backend = "julia",
-  intoverstates = FALSE, optimize = FALSE, priors = TRUE, verbose = 0
+  intoverstates = FALSE, sample = TRUE, priors = TRUE, verbose = 0
 )
 state_explicit_samp$estimate$se
 dim(state_explicit_samp$estimate$states)
@@ -327,7 +327,7 @@ decides what an interval describes.
   effects more exactly. The interval is still a normal
   approximation at a mode, and a population standard deviation estimated from
   few subjects usually has a skewed posterior.
-- **Sampled**: `optimize = FALSE`, or `ctFitUncertainty(fit, 'sample')` after
+- **Sampled**: `sample = TRUE`, or `ctFitUncertainty(fit, 'sample')` after
   an optimized fit. The parameters and each subject's random effects are drawn
   together from their joint posterior. Random effects that the Kalman filter
   integrates exactly, such as random intercepts with Gaussian indicators, are
@@ -417,17 +417,17 @@ that gives four combinations:
 |              | `priors = TRUE`                          | `priors = FALSE`                    |
 |--------------|-------------------------------------------|--------------------------------------|
 | `optimize = TRUE`  | MAP: posterior mode, curvature around it   | MLE: likelihood maximum, curvature around it |
-| `optimize = FALSE` | posterior draws                            | likelihood draws (see below)        |
+| `sample = TRUE` | posterior draws                            | likelihood draws (see below)        |
 
 The first three are shown above. `stan_map` and `julia_map` are MAP fits, an
 MLE fit is the same call with `priors = FALSE`, and `stan_sample` and
 `julia_sample` are posterior draws. The fourth, `priors = FALSE` with
-`optimize = FALSE`, has to be asked for, and both backends warn about it:
+`sample = TRUE`, has to be asked for, and both backends warn about it:
 
 ```{r likelihood-only-sample}
 stan_lik_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "stan",
-  cores = 1, priors = FALSE, optimize = FALSE,
+  cores = 1, priors = FALSE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 200), verbose = 0
 )
 range(stan_lik_sample$stanfit$rawposterior)
@@ -436,7 +436,7 @@ range(stan_lik_sample$stanfit$rawposterior)
 ```{r likelihood-only-sample-julia}
 julia_lik_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "julia",
-  cores = 1, priors = FALSE, optimize = FALSE,
+  cores = 1, priors = FALSE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 150), verbose = 0
 )
 range(julia_lik_sample$estimate$rawposterior)

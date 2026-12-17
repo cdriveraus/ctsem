@@ -92,7 +92,7 @@ test_that("weights are refused where they do not apply, and must be one per subj
   skip_without_julia()
   data <- .wt_data()
   m <- .wt_model()
-  expect_error(ctFit(data$d, m, backend = "julia", optimize = FALSE, weights = "w"),
+  expect_error(ctFit(data$d, m, backend = "julia", sample = TRUE, weights = "w"),
     "optimised fits")
   expect_error(ctFit(data$d, m, backend = "stan", weights = "w"), "backend='julia'")
   varying <- data$d

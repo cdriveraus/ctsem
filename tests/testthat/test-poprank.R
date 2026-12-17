@@ -175,8 +175,8 @@ if (identical(Sys.getenv('NOT_CRAN'), 'true')) {
     }
     loadings <- list()
     for (iop in c('laplace', 'none', 'augmented')) {
-      # 'none' is sampling: intoverpop = FALSE with optimize = FALSE.
-      route <- if (identical(iop, 'none')) list(FALSE, optimize = FALSE) else list(iop)
+      # 'none' is sampling: intoverpop = FALSE with sample = TRUE.
+      route <- if (identical(iop, 'none')) list(FALSE, sample = TRUE) else list(iop)
       full <- do.call(prepared, c(route, poprank = NA))
       auto <- do.call(prepared, c(route, poprank = 'auto'))
       expect_equal(ctsem:::.ctBackendNpar(full), 6L, info = iop)
@@ -245,7 +245,7 @@ if (identical(Sys.getenv('NOT_CRAN'), 'true')) {
       paste(out, collapse = '')
     }
     for (route in list(list(intoverpop = 'laplace'),
-        list(intoverpop = FALSE, optimize = FALSE))) {
+        list(intoverpop = FALSE, sample = TRUE))) {
       text <- do.call(said, route)
       expect_match(text, 'reduced to rank', fixed = TRUE)
       expect_match(text, 'an approximation under', fixed = TRUE)
@@ -281,7 +281,7 @@ if (identical(Sys.getenv('NOT_CRAN'), 'true')) {
       datalong = dat, model = model, backend = 'julia', fit = FALSE,
       cores = 1L, ...)))
     routes <- list(laplace = list(intoverpop = 'laplace'),
-      none = list(intoverpop = FALSE, optimize = FALSE))
+      none = list(intoverpop = FALSE, sample = TRUE))
     for (route in names(routes)) {
       onmodel <- do.call(prepared, c(list(model = m), routes[[route]]))
       passed <- do.call(prepared, c(list(model = poprank_model(),
@@ -578,7 +578,7 @@ if (identical(Sys.getenv('NOT_CRAN'), 'true')) {
     # laplace and 'none' build their loadings in the engine, with no carrier
     # states, so a varying T0MEANS takes a rank there like any other effect.
     for (route in list(list(intoverpop = 'laplace'),
-        list(intoverpop = FALSE, optimize = FALSE))) {
+        list(intoverpop = FALSE, sample = TRUE))) {
       reduced <- do.call(function(...) suppressWarnings(suppressMessages(ctFit(
         datalong = dat, model = m, backend = 'julia', fit = FALSE, cores = 1L,
         poprank = 2L, ...))), route)
@@ -876,7 +876,7 @@ if (identical(Sys.getenv('NOT_CRAN'), 'true')) {
     dat <- poprank_data()
     prepared <- function(...) suppressWarnings(suppressMessages(ctFit(
       datalong = dat, model = poprank_model_pars(), backend = 'julia',
-      fit = FALSE, intoverpop = FALSE, optimize = FALSE, cores = 1L, ...)))
+      fit = FALSE, intoverpop = FALSE, sample = TRUE, cores = 1L, ...)))
     auto <- prepared(poprank = 'auto')
     names <- ctsem:::.ctBackendRawParameterNames(list(model_spec = auto),
       ctsem:::.ctBackendNpar(auto))

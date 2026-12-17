@@ -242,7 +242,7 @@ fit <- ctFit(dat, m, backend = 'julia', intoverpop = 'laplace', cores = 4)
 
 `cores` sets the number of threads used for the integration units, which are
 studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`, and is
-for optimizing only. With `optimize = FALSE` and `intoverpop` left at its
+for optimizing only. With `sample = TRUE` and `intoverpop` left at its
 default, the same model is sampled instead, with the random effects drawn
 along with the parameters.
 

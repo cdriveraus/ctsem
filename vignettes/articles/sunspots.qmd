@@ -162,7 +162,7 @@ each peak and trough of the level.
 
 # Bayesian estimation
 
-`priors = TRUE` adds a prior to every parameter, and `optimize = FALSE`
+`priors = TRUE` adds a prior to every parameter, and `sample = TRUE`
 samples the posterior. Each parameter is a transform of a standard normal
 raw parameter, so the transform sets the prior:
 
@@ -230,7 +230,7 @@ of data the priors matter little for the dynamics, but a prior far from the
 data can slow the sampler and, with less data, move the estimates.
 
 ```{r sample}
-sfit <- ctFit(ssdat, ssmodel2, priors = TRUE, optimize = FALSE, cores = 2)
+sfit <- ctFit(ssdat, ssmodel2, priors = TRUE, sample = TRUE, cores = 2)
 summary(sfit)$popmeans
 ```
 

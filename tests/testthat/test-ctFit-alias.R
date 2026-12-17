@@ -49,7 +49,7 @@ test_that("arguments the signature no longer lists are still honoured by name", 
   # The old sampling settings take effect, and a replay carries them as
   # sampleControl rather than as the old spellings.
   sampled <- NULL
-  warned(sampled <- ctFit(dat, model, fit = FALSE, optimize = FALSE,
+  warned(sampled <- ctFit(dat, model, fit = FALSE, sample = TRUE,
     iter = 400, chains = 3, control = list(maxdepth = 8)))
   replay <- ctsem:::.ctFitReplayArgs(sampled)
   expect_false(any(c('iter', 'chains', 'control') %in% names(replay)))
@@ -57,7 +57,7 @@ test_that("arguments the signature no longer lists are still honoured by name", 
     list(iter = 400L, chains = 3L, maxdepth = 8))
   # A chain count left to the default is not frozen at stan's 2.
   plain <- NULL
-  warned(plain <- ctFit(dat, model, fit = FALSE, optimize = FALSE, iter = 400))
+  warned(plain <- ctFit(dat, model, fit = FALSE, sample = TRUE, iter = 400))
   expect_equal(ctsem:::.ctFitReplayArgs(plain)$sampleControl$iter, 400L)
   expect_null(ctsem:::.ctFitReplayArgs(plain)$sampleControl$chains)
 })

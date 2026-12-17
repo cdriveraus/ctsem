@@ -206,7 +206,7 @@ fit <- ctFit(dat, model, cores = 2)
 By default `ctFit()` finds the maximum likelihood estimates, integrating over
 the latent states and over the differences between people. `cores` sets the
 number of CPU cores to use. `priors = TRUE` adds weakly informative priors,
-which helps with small data sets, and `optimize = FALSE` samples the
+which helps with small data sets, and `sample = TRUE` samples the
 posterior instead of optimising. `vignette('uncertainty')` compares these.
 
 # Reading the results

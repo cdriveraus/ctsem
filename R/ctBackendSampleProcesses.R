@@ -33,7 +33,7 @@
 
 #' Run each chain in its own process
 #'
-#' @param fit A `ctJuliaFit`, or the shell `ctFit(optimize = FALSE)` is about to
+#' @param fit A `ctJuliaFit`, or the shell `ctFit(sample = TRUE)` is about to
 #'   fill. Carries the model and data a worker rebuilds its objective from.
 #' @param target From [.ctBackendSampleTarget()]: what to sample, in a form that
 #'   survives serialisation.
@@ -385,7 +385,7 @@
 # It used to call `ctFitUncertainty(fit, uncertainty = 'sample')`, which fixed
 # the target as well as the code: the joint entry, and a refusal for any fit
 # without a Laplace spec. That is right for its own callers and wrong for two
-# of the three routes `ctFit(optimize = FALSE)` can take, which is why the
+# of the three routes `ctFit(sample = TRUE)` can take, which is why the
 # target now travels explicitly.
 #
 # `progress_file`, when given, replaces `control$callback` for this call: a

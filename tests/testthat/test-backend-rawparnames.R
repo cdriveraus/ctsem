@@ -114,7 +114,7 @@ test_that("a sampled missing TI-predictor value names its predictor and subject"
     grp = rep(c(-1, 2, NA, 0.5), each = 3))
   # Imputed when prepared, sampled once a sample makes it a parameter.
   spec <- ctsem:::.ctJuliaTIMissingSampled(.rawnames_prepare(data, model,
-    optimize = FALSE, intoverpop = "augmented"))
+    sample = TRUE, intoverpop = "augmented"))
   expect_equal(nrow(spec$ti_missing), 1L)
   names <- .rawnames_of(spec)
   expect_false(any(grepl("^raw\\[", names)))

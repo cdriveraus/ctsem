@@ -79,5 +79,5 @@ test_that('julia warns on augmented only', {
   expect_match(w, "^intoverpop='augmented'")
   expect_match(w, 'The default intoverpop')
   expect_length(.nlwarn(m, backend = 'julia'), 0)
-  expect_length(.nlwarn(m, backend = 'julia', optimize = FALSE, priors = TRUE), 0)
+  expect_length(.nlwarn(m, backend = 'julia', sample = TRUE, priors = TRUE), 0)
 })

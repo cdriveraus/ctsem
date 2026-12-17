@@ -103,11 +103,11 @@ test_that("Julia backend rejects unsupported capabilities before session startup
   beyond$manifesttype <- 6L
   expect_error(unsupported(model = beyond), "beyond choice and response time")
 
-  # `optimize = FALSE` used to be on that list and is not any more: the engine
+  # `sample = TRUE` used to be on that list and is not any more: the engine
   # has its own sampler, so the combination has to pass the capability check
   # rather than be rejected by it. Asserting the absence of the old error keeps
   # the lifted limitation from quietly coming back.
-  expect_no_error(unsupported(optimize = FALSE))
+  expect_no_error(unsupported(sample = TRUE))
 
   # Accepted and ignored until 2026-10-05; each now says what computes it.
   expect_error(unsupported(savescores = TRUE), "ctPredict")
@@ -167,7 +167,7 @@ test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
   # Sampling takes the joint posterior ('none'), with the random intercepts
   # integrated exactly by the Kalman filter, and samples the missing value
   # with it: integrated for the placement, a parameter of the sample.
-  sampled <- prep(optimize = FALSE)
+  sampled <- prep(sample = TRUE)
   expect_identical(sampled$args$resolved$intoverpop, "none")
   expect_identical(sampled$ti_imputed$predictor, 1L)
   # The missing TD1 value is zero in the frame the specification keeps, which
@@ -180,14 +180,14 @@ test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
   expect_identical(sampled$args$resolved$priors, TRUE)
   expect_identical(prep()$args$resolved$priors, FALSE)
   expect_no_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE)), message = "without a prior|priors=FALSE")
+    fit = FALSE, sample = TRUE)), message = "without a prior|priors=FALSE")
   expect_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE, priors = FALSE)), "Sampling with priors=FALSE")
+    fit = FALSE, sample = TRUE, priors = FALSE)), "Sampling with priors=FALSE")
   expect_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE, priors = "randomCorr")),
+    fit = FALSE, sample = TRUE, priors = "randomCorr")),
     "population sds without a prior")
   expect_no_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE, priors = TRUE)), message = "without a prior")
+    fit = FALSE, sample = TRUE, priors = TRUE)), message = "without a prior")
   # Under laplace a rank below the varying T0MEANS fixed the initial state
   # along a direction (-5481 against -1034, reported converged).
   expect_error(prep(intoverpop = "laplace", poprank = 1),

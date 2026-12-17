@@ -315,7 +315,7 @@
 # Most of what this used to refuse now simply works, so what is left is the
 # capability split above and a misspelling check. stanoptimis() would report an
 # unknown name itself as "unused argument", but only when optimize=TRUE: an
-# optimcontrol passed with optimize=FALSE never reaches it at all, so a
+# optimcontrol passed with sample=TRUE never reaches it at all, so a
 # misspelled name was silent on exactly the route with no other feedback.
 .ctFitCheckControls <- function(optimcontrol, backend){
   supplied <- names(optimcontrol)
@@ -596,6 +596,12 @@ ctStanFitUpdate <- ctFitUpdate
   # `backend` at all -- was a stan fit, and replayed without one it would be
   # rebuilt on julia.
   if(is.null(args$backend)) args$backend <- if(.ctFitIsJulia(oldfit)) 'julia' else 'stan'
+  # Until 4.0.0 `optimize = FALSE` was how a call sampled. `[[`: without a
+  # `sample`, `$sample` answers with `sampleControl`.
+  if(is.null(args[['sample']]) && isFALSE(args$optimize)) {
+    args$sample <- TRUE
+    args$optimize <- NULL
+  }
   # `priors` is captured after ctFit() has reduced it to a logical, so
   # 'randomCorr' reads TRUE there -- and TRUE replayed is a prior on every
   # coordinate, a different estimator. `priorscope` beside it still says
@@ -749,7 +755,7 @@ T0VARredundancies <- function(ctm) {
 #' (Possible after modification of output from fitting with argument fit=FALSE.) \code{backend='stan'} only.
 #' @param intoverstates Logical. TRUE (the default) integrates over the latent
 #' states with a Kalman filter. FALSE samples the states along with the
-#' parameters (\code{optimize=FALSE}). With \code{backend='julia'} it avoids
+#' parameters (\code{sample=TRUE}). With \code{backend='julia'} it avoids
 #' the Gaussian approximation the filter makes for binary, ordinal and count
 #' indicators and for dynamics that depend nonlinearly on a state. The fit
 #' reports the posterior mean of each latent process at each row of the data
@@ -838,7 +844,7 @@ T0VARredundancies <- function(ctm) {
 #'
 #' \code{'auto'}, the default, integrates them out when optimizing, as
 #' \code{TRUE} does, and samples them (\code{'none'}) when
-#' \code{optimize=FALSE}.
+#' \code{sample=TRUE}.
 #'
 #' \code{TRUE} integrates them out, by \code{'laplace'} on
 #' \code{backend='julia'} and by \code{'augmented'} on \code{backend='stan'}
@@ -889,9 +895,9 @@ T0VARredundancies <- function(ctm) {
 #' of random effects per subject.
 #'
 #' \code{FALSE}, or \code{'none'}, samples the random effects with the other
-#' parameters and needs \code{optimize=FALSE}, because maximising over every
+#' parameters and needs \code{sample=TRUE}, because maximising over every
 #' subject's random effects would drive the population variance to zero. With
-#' \code{optimize=FALSE} on julia, \code{'none'}, \code{'auto'} and
+#' \code{sample=TRUE} on julia, \code{'none'}, \code{'auto'} and
 #' \code{TRUE} sample the joint posterior of parameters and random effects.
 #' Random effects that the Kalman filter integrates exactly (on intercepts,
 #' initial means, manifest means and time dependent predictor effects, in a
@@ -935,14 +941,14 @@ T0VARredundancies <- function(ctm) {
 #' has the same parameters as the fit, the optimiser also starts from the
 #' fit's curvature, which shortens a refit under other settings, such as a
 #' variational fit started from a Laplace fit. With
-#' \code{backend='stan'} and \code{optimize=FALSE}, \code{'optimize'}
+#' \code{backend='stan'} and \code{sample=TRUE}, \code{'optimize'}
 #' optimises first and starts the chains there.
 #' @param priors \code{'auto'} (the default), \code{TRUE}, \code{FALSE} or
 #' \code{'randomCorr'}. \code{FALSE} uses no priors, giving maximum likelihood
 #' estimates. \code{TRUE} adds ctsem's \code{normal(0,1)} prior on the raw
 #' scale to every parameter, giving maximum a posteriori estimates when
 #' optimising. \code{'auto'} is \code{FALSE} when optimising and \code{TRUE}
-#' when sampling (\code{optimize=FALSE}), because a parameter the data do not
+#' when sampling (\code{sample=TRUE}), because a parameter the data do not
 #' determine has an improper posterior without a prior. \code{'randomCorr'}
 #' puts the prior on the random-effect correlations only, at every level,
 #' which helps when the data do not determine those correlations well.
@@ -970,7 +976,7 @@ T0VARredundancies <- function(ctm) {
 #' more accurately. It needs Julia, which \code{\link{ctJuliaInstall}} sets up
 #' (see also \code{\link{ctJuliaSetup}}). The stan backend needs no other
 #' software, and will be deprecated.
-#' @param sampleControl Used when \code{optimize=FALSE}: a list of sampler
+#' @param sampleControl Used when \code{sample=TRUE}: a list of sampler
 #' settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 #' \code{iter} is the number of iterations including warmup (1000).
 #' \code{warmup} is the number of warmup iterations (200, or half of
@@ -1172,12 +1178,12 @@ T0VARredundancies <- function(ctm) {
 #' summary(fitgrowth)$popsd
 #'
 #' # Sampling the posterior instead of optimising:
-#' # ctFit(ctsemtestdat, model, optimize = FALSE)
+#' # ctFit(ctsemtestdat, model, sample = TRUE)
 #' # or, after a fit, ctFitUncertainty(fit, 'sample').
 #' }
 #' }
-ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto',
-  cores=getOption("mc.cores", 2L), inits=NULL, optimcontrol=list(),
+ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=FALSE,
+  intoverpop='auto', cores=getOption("mc.cores", 2L), inits=NULL, optimcontrol=list(),
   sampleControl=list(), poprank='auto', popunique=NULL, popblocks=NULL,
   weights=NULL, stationary=FALSE, sameInitialTimes=FALSE, intoverstates=TRUE,
   nlcontrol=list(), fit=TRUE, verbose=0, plot=FALSE, backend=c('julia','stan'),
@@ -1194,6 +1200,19 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   .dotnames <- if (is.null(names(.dots))) rep('', length(.dots)) else names(.dots)
   .old <- .dots[.dotnames %in% .ctFitOldArgs]
   .standots <- .dots[!.dotnames %in% .ctFitOldArgs]
+
+  # `optimize` and `sample` say the two things a call can do. Optimise alone
+  # is the default. With both, the chains start from the optimised fit. With
+  # `sample` alone they start from `inits`. With neither there is nothing to
+  # do, and the prepared model comes back as from `fit = FALSE`: until 4.0.0
+  # optimize = FALSE alone was how to sample, so the warning names `sample`.
+  if(!(isTRUE(sample) || isFALSE(sample))) stop("sample must be TRUE or FALSE. ",
+    "Sampler settings go in sampleControl.", call.=FALSE)
+  if(!isTRUE(optimize) && !sample && isTRUE(fit)) {
+    warning("optimize=FALSE and sample=FALSE, so the model is not fitted, as ",
+      "with fit=FALSE. Use sample=TRUE to sample the posterior.", call.=FALSE)
+    fit <- FALSE
+  }
 
   # `vb` (Stan's variational Bayes) was removed: it is a stan-only path,
   # crashed on the default fit=TRUE, and stan is being deprecated. Without
@@ -1219,15 +1238,15 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   # word, and the deprecation warning above even said they took effect.
   sampling_given <- c(if(length(sampleControl)) 'sampleControl',
     intersect(c('iter', 'chains', 'control'), names(.old)))
-  if(isTRUE(optimize) && length(sampling_given)) warning(
-    paste(sampling_given, collapse=', '), " set how optimize=FALSE samples; ",
+  if(!sample && isTRUE(optimize) && length(sampling_given)) warning(
+    paste(sampling_given, collapse=', '), " set how sample=TRUE samples; ",
     "this fit optimises, so ", if(length(sampling_given) > 1L) "they are" else
       "it is", " not used.", call.=FALSE)
 
   if('vb' %in% ...names()) stop(
     "the 'vb' (variational Bayes) argument to ctFit() has been removed -- ",
     "stan's variational inference was broken and stan is being deprecated. ",
-    "Use optimize=TRUE or optimize=FALSE (sampling) instead.", call.=FALSE)
+    "Use optimize=TRUE or sample=TRUE instead.", call.=FALSE)
 
   # `backendcontrol` was a second, julia-only control list for settings that
   # `optimcontrol` had no room for; they are all in `optimcontrol` now and mean
@@ -1262,7 +1281,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     warning('nopriors argument is deprecated, use priors argument in future')
     priors <- !.old$nopriors
   }
-  if(identical(priors, 'auto')) priors <- !isTRUE(optimize)
+  if(identical(priors, 'auto')) priors <- sample
 
   # A `ctModel(type='omx')` object is a list of matrices, not a built model: it
   # has no `pars` table and none of the fields read below. The first of them
@@ -1286,8 +1305,8 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   # state-explicit route optimises a joint density weights do not apply to.
   if(!is.null(weights)){
     if(!backend %in% 'julia') stop("weights requires backend='julia'.", call.=FALSE)
-    if(!isTRUE(optimize)) stop("weights are for optimised fits: a weighted ",
-      "likelihood is not a posterior to sample. Use optimize=TRUE; standard ",
+    if(sample) stop("weights are for optimised fits: a weighted ",
+      "likelihood is not a posterior to sample. Use sample=FALSE; standard ",
       "errors then come from the sandwich estimator.", call.=FALSE)
     if(!isTRUE(intoverstates)) stop("weights require intoverstates=TRUE.",
       call.=FALSE)
@@ -1330,7 +1349,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
       dotnames <- .dotnames[!.dotnames %in% .ctFitOldArgs]
       ifelse(nzchar(dotnames), dotnames, '(unnamed)')
     } else character()
-    .ctJuliaUnsupported(ctstanmodel, optimize=optimize, priors=priors,
+    .ctJuliaUnsupported(ctstanmodel, priors=priors,
       intoverpop=intoverpop, gendata=gendata,
       stanmodeltext=stanmodeltext, compileArgs=compileArgs,
       forcerecompile=forcerecompile, optimcontrol=optimcontrol,
@@ -1387,7 +1406,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   if(length(ctstanmodel$TIsmooths)){
     if(!backend %in% 'julia') stop("Smooth TI predictor terms, s(), need ",
       "backend='julia'.", call.=FALSE)
-    # Sampled (optimize=FALSE), their smoothness is the placement fit's
+    # Sampled (sample=TRUE), their smoothness is the placement fit's
     # estimate, held while the chains run, as ctFitUncertainty(fit, 'sample')
     # holds a fit's.
     smoothed <- .ctTIsmoothData(ctstanmodel, datalong,
@@ -1431,7 +1450,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   # integrates exactly integrated, never a Laplace marginal
   # (`.ctBackendSampleRoute()`), so 'laplace' named for it is refused. TRUE,
   # which names no method, samples as 'none'.
-  if(identical(intoverpop, 'laplace') && !isTRUE(optimize) &&
+  if(identical(intoverpop, 'laplace') && sample &&
       identical(backend, 'julia')) stop(.ctSampleLaplaceRefusal(), call.=FALSE)
   # 'quadrature' is the Laplace route, refined at the end with the units
   # its random-effects check names integrated (`.ctLaplaceContinue()`): set
@@ -1451,8 +1470,8 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   if(variational) {
     if(!identical(backend, 'julia')) stop("intoverpop = 'variational' needs ",
       "backend = 'julia'.", call.=FALSE)
-    if(!isTRUE(optimize)) stop("intoverpop = 'variational' fits by optimizing; ",
-      "use optimize = TRUE.", call.=FALSE)
+    if(sample) stop("intoverpop = 'variational' fits by optimizing; ",
+      "use sample = FALSE.", call.=FALSE)
     intoverpop <- 'laplace'
     optimcontrol$.variational <- TRUE
   }
@@ -1464,7 +1483,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     .ctMixtureCheckMaxrt(ctstanmodel)
   }
   setup <- .ctFitModelSetup(ctstanmodel, backend = backend,
-    intoverpop = intoverpop, intoverstates = intoverstates, optimize = optimize,
+    intoverpop = intoverpop, intoverstates = intoverstates, sample = sample,
     priors = priors, priorscope = priorscope, stationary = stationary,
     binomial = binomial, poprank = poprank, poprankexplicit = poprankexplicit,
     popblocks = popblocks, popunique = popunique, nlcontrol = nlcontrol,
@@ -1539,8 +1558,8 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   ctm$recompile <- recompile
 
 
-  standata <- .ctPrepareData(ctm,datalong,optimize=optimize, #bit slow
-    tipredMissing = if (identical(backend, 'julia')) 'leave' else if (optimize) 'impute' else 'sample')
+  standata <- .ctPrepareData(ctm,datalong,sample=sample, #bit slow
+    tipredMissing = if (identical(backend, 'julia')) 'leave' else if (sample) 'sample' else 'impute')
   standata$verbose=as.integer(verbose)
   standata$savesubjectmatrices=as.integer(savesubjectmatrices)
   standata$gendata=as.integer(gendata)
@@ -1551,7 +1570,7 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   # Reached only when the caller asks for 'maxneeded' by name. It is not a
   # default and must not become one: it resolves to the whole machine, and CRAN
   # allows at most two cores unless the user has asked for more. It was the
-  # `optimize=FALSE` default until 4.0.0.
+  # default when sampling until 4.0.0.
   #
   # Resolved here rather than after the julia branch below, which returns before
   # ever reaching the old resolution site: the string arrived at
@@ -1592,44 +1611,46 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
   argsresolved$priors <- switch(priorscope, all = TRUE, none = FALSE,
     randomCorr = 'randomCorr')
   argsresolved$optimize <- isTRUE(optimize)
+  argsresolved$sample <- sample
   argsresolved$intoverstates <- isTRUE(intoverstates)
 
   if(backend %in% 'julia') {
     # The resolved route rather than the logical `intoverpop`, which cannot
     # say 'laplace': 'auto' can resolve there, and the refusal of
     # intoverstates=FALSE with laplace reads this argument.
-    .ctJuliaUnsupported(ctm, optimize=optimize, priors=priors,
+    .ctJuliaUnsupported(ctm, priors=priors,
       intoverpop=if(identical(intoverpopmethod, 'laplace')) 'laplace' else
         intoverpop, gendata=gendata,
       stanmodeltext=stanmodeltext, compileArgs=compileArgs,
       forcerecompile=forcerecompile, intoverstates=intoverstates,
       optimcontrol=optimcontrol)
-    # `optimize` and `intoverpop` are orthogonal here. `intoverpop` says which
-    # random effects are integrated out and how; `optimize` says whether the
+    # `sample` and `intoverpop` are orthogonal here. `intoverpop` says which
+    # random effects are integrated out and how; `sample` says whether the
     # remaining parameters are maximised or sampled. Every combination is
     # meaningful for this backend:
     #
-    #   optimize  route          what runs                 sampled dimension
-    #   TRUE      'laplace'      Laplace ML                --
-    #   TRUE      'augmented'    augmented ML              --
-    #   FALSE     'augmented'    sampled, filter marginal  npar
-    #   FALSE     'none'         sampled, joint            npar + effects the
+    #   sample    route          what runs                 sampled dimension
+    #   FALSE     'laplace'      Laplace ML                --
+    #   FALSE     'augmented'    augmented ML              --
+    #   TRUE      'augmented'    sampled, filter marginal  npar
+    #   TRUE      'none'         sampled, joint            npar + effects the
     #                                                      filter does not integrate
     #
     # The route is what `intoverpop` resolved to: TRUE takes 'laplace' or
-    # 'augmented' as the model suits, and 'auto' under optimize=FALSE takes
-    # 'none'. A Laplace route under optimize=FALSE (TRUE's, or the TI
+    # 'augmented' as the model suits, and 'auto' under sample=TRUE takes
+    # 'none'. A Laplace route under sample=TRUE (TRUE's, or the TI
     # predictors' Laplace term) is prepared as one and sampled as 'none'
     # (`.ctBackendSampleRoute()`), and 'laplace' by name is refused above.
     # Both sampled rows are drawn by NUTS through a learnt map from an
-    # optimised placement unless `sampleControl$sampler` says otherwise.
+    # optimised placement unless `sampleControl$sampler` says otherwise, or,
+    # under optimize=FALSE, by NUTS from `inits` with nothing fitted first.
     #
     # Only 'laplace' is julia-only; the guard for that is above. `'none'` is
     # the third route the engine needs, and it prepares the Laplace structure
     # -- which is what says *which* parameters vary -- without integrating.
     juliaintoverpop <- if(identical(intoverpopmethod,'laplace')) 'laplace' else
       if(intoverpop) 'augmented' else
-        if(!optimize && .ctAnyVarying(ctm)) 'none' else
+        if(sample && .ctAnyVarying(ctm)) 'none' else
           'augmented'
     # Missing TI predictor values to integrate in a model with no random
     # effects: a Laplace term over those values alone, for the predictors
@@ -1643,14 +1664,14 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, intoverpop='auto'
     juliafit <- .ctFitJuliaBackend(datalong=datalong, model=ctm, prepared_data=standata, inits=inits,
       cores=cores, optimcontrol=optimcontrol, forcerecompile=forcerecompile,
       verbose=verbose, fit=fit, priors=priors, priorscope=priorscope,
-      optimize=optimize,
+      optimize=isTRUE(optimize), sample=sample,
       chains=if(chainsgiven) chains else NULL, iter=iter, control=control,
       intoverpop=juliaintoverpop, intoverstates=intoverstates, weights=weights)
     # What a sampled fit sampled, where its route says otherwise: a Laplace
     # route is sampled as the joint posterior.
-    if(!isTRUE(optimize) && identical(argsresolved$intoverpop, 'laplace')){
+    if(sample && identical(argsresolved$intoverpop, 'laplace')){
       argsresolved$intoverpop <- 'none'
-      argsresolved$intoverpopreason <- paste0("optimize=FALSE samples the ",
+      argsresolved$intoverpopreason <- paste0("sample=TRUE samples the ",
         "random effects, and the Kalman filter integrates those it can exactly")
     }
     # Replaces whatever narrower `$args` the julia backend built internally
@@ -1767,7 +1788,7 @@ install.packages("rstan", repos = c("https://mc-stan.org/r-packages/", getOption
 
     # configure inits ---------------------------------------------------------
     initOptim <- (length(inits)==1 && (inits=='optimize' || inits=='Optimize' || inits=='optimise' || inits=='Optimise'))
-    if(optimize || initOptim){ #then set optimcontrol list
+    if(!sample || initOptim){ #then set optimcontrol list
       # The julia-only names come off here: they were checked at the top of
       # ctFit() and are inert on stan, and stanoptimis() has no `...`.
       optimcontrol <- .ctOptimcontrolForStan(optimcontrol)
@@ -1781,7 +1802,7 @@ install.packages("rstan", repos = c("https://mc-stan.org/r-packages/", getOption
       optimcontrol$matsetup <- data.frame(ctm$modelmats$matsetup)
     }
 
-    if(!optimize && !is.null(inits)){
+    if(sample && !is.null(inits)){
       if('list' %in% class(inits)){
         staninits=inits
       } else {
@@ -1803,7 +1824,7 @@ install.packages("rstan", repos = c("https://mc-stan.org/r-packages/", getOption
     }
 
 
-    if(!optimize){
+    if(sample){
 
       #control arguments for rstan
       # if(is.null(control$adapt_term_buffer)) control$adapt_term_buffer <- min(c(iter/10,max(iter-20,75)))
@@ -1815,7 +1836,10 @@ install.packages("rstan", repos = c("https://mc-stan.org/r-packages/", getOption
       if(is.null(control$metric)) control$metric='diag_e'
 
 
-      message('Sampling...')
+      # Stan's chains start from `inits`, with Stan's warm-up, whatever
+      # `optimize` says: only `inits = 'optimize'` fits first.
+      message('Sampling...', if(isTRUE(optimize) && !initOptim)
+        " With backend='stan' the chains start from inits, without optimizing first.")
       #
       stanargs <- c(list(object = sm,
         init_r=.03,
@@ -1837,7 +1861,7 @@ install.packages("rstan", repos = c("https://mc-stan.org/r-packages/", getOption
       stanfit$rawest <- apply(stanfit$rawposterior,2,median)
     }
 
-    if(optimize==TRUE) {
+    if(!sample) {
       stanfit <- do.call(stanoptimis,optimcontrol) #eval(parse(text=opcall))
 
       #update data that may have changed during optimization
