@@ -119,8 +119,11 @@
   # the sharpest direction, or when it is negative -- a negative eigenvalue of
   # the information matrix means the optimiser stopped somewhere that is not a
   # maximum in that direction at all -- or when the likelihood was measured
-  # flat along it.
-  weak <- which(values <= rtol * scale)
+  # flat along it. Or when the covariance left it out
+  # (`.ctOptimNoCurvatureRtol()`), so a parameter whose interval is NA is named
+  # here.
+  left <- if (is.list(screen)) screen[["nocurvature"]] else NULL
+  weak <- which(values <= max(rtol, left) * scale)
   measured <- .ctIdentifyMeasuredFlat(screen, decomposition$vectors)
   directions <- lapply(weak, function(k) {
     hit <- measured$index %in% k

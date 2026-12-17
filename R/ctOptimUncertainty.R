@@ -1291,6 +1291,40 @@ ctOptimSafeCov <- function(cov, ridge=1e-8){
     direction=if(found) gaindirection else NA_integer_)
 }
 
+# The relative curvature at or below which a julia fit's covariance leaves a
+# direction out: `.ctFlatDirectionRtol()`, or more where a direction the walk
+# was asked about (`screen`) has a curvature that says no more than the walk's
+# own bar, the log likelihood changing by less than `bar` over the longest of
+# `lengths`.
+#
+# A walk that does not confirm a direction says nothing about it, and the
+# curvature then decided alone. Along a direction the data do not determine
+# that curvature is noise of either sign. At a point a little off the maximum
+# it is the gradient left there times the ridge's bend, and on the Laplace
+# route the Hessian's own error. A negative one was left out and a positive one
+# inverted, to an sd of a hundred raw units. Measured on two processes with the
+# first one's loading free, whose scale trades with its loading, cross effects
+# and diffusion along a ridge too bent to walk: over 34 starts, all within
+# 4e-6 of one log likelihood, the curvature ran from -2.5e-08 to 1.1e-07 of the
+# largest and half the fits inverted it. Two Newton steps further on it was
+# 1e-15 of the largest. The draws of those fits ran straight off the ridge, so
+# quantities the data do determine lost their intervals too: the second
+# process's asymptotic variance had an upper limit of 27,000 where the other
+# fits gave 0.81.
+#
+# Such a direction would have an sd above two raw units, four of which the
+# walk found the likelihood does not allow on either side. The curvature's
+# normal is wrong along it whatever its sign, and it gets no interval.
+#' @keywords internal
+.ctOptimNoCurvatureRtol <- function(screen) {
+  rtol <- .ctFlatDirectionRtol()
+  if (is.null(screen) || is.null(screen[["eig"]])) return(rtol)
+  scale <- max(screen[["eig"]]$values)
+  if (!is.finite(scale) || scale <= 0) return(rtol)
+  said <- 2 * screen[["bar"]] / max(screen[["lengths"]])^2
+  max(rtol, min(screen[["rtol"]], said / scale))
+}
+
 # A width, for sampling, along each direction a covariance gives none: the
 # routes that draw (`'checked'`, `'is'`) pass this to `ctOptimCovFromHessian()`
 # as `widen`, and the covariance they draw from is the projected one with these
@@ -2714,8 +2748,12 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
     widen <- if(uncertainty %in% c('checked', 'is')) function(cov)
       .ctOptimZeroWidth(cov, lpgFunc, est, flat = if(!is.null(screen) &&
           any(screen$flat)) screen$eig$vectors[, screen$flat, drop = FALSE])
-    cov <- ctOptimCovFromHessian(hess, ridge=control$ridge, screen=screen,
-      widen=widen)
+    # A stan fit's reports have no rule for a direction left out, and print a
+    # narrow interval along it, so there only the eigenvalue rule leaves one out.
+    nocurvature <- if(is.function(flatscreen)) .ctOptimNoCurvatureRtol(screen) else
+      .ctFlatDirectionRtol()
+    cov <- ctOptimCovFromHessian(hess, ridge=control$ridge, rtol=nocurvature,
+      screen=screen, widen=widen)
     # A point better than the estimate, found while asking a different
     # question. Reported whether or not anything was confirmed flat: it says
     # the fit is not at a maximum, which is a more serious finding than
@@ -2733,6 +2771,9 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
       method_details$flatdirections <- list(
         n = sum(screen$flat), bar = screen$bar, lengths = screen$lengths,
         rtol = screen$rtol, candidates = length(screen$candidates),
+        # The relative curvature at or below which the covariance left a
+        # direction out, walked flat or not.
+        nocurvature = nocurvature,
         evaluations = screen$evaluations, walked = isTRUE(screen$walked),
         change = screen$change[screen$flat],
         eigenvalue = screen$eig$values[screen$flat] /
@@ -3918,7 +3959,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \emph{Directions with no curvature.} A direction whose curvature is
 #' negligible compared with the largest is left out when the Hessian is
 #' inverted, and so is a direction along which the likelihood is flat
-#' (changing by less than 1.92 over four raw units). Parameters along such a
+#' (changing by less than 1.92 over four raw units). On a julia fit a
+#' curvature is also negligible when it is less than 1e-7 of the largest and
+#' implies a change of less than 1.92 over four raw units. Parameters along such a
 #' direction get no standard error and are named in
 #' \code{fit$identifiability}, and \code{$uncertainty$cov} records which
 #' directions were left out.
