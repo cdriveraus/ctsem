@@ -13,17 +13,31 @@ draws from the start normal `q0 = N(values, widen^2 S0)` is carried to the
 posterior along `(1 - beta) log q0 + beta log pi`, each stage's `beta` set so
 the incremental weights keep an effective sample of `ess_frac` of the cloud;
 then `nparticles` chain starts are drawn from it by systematic resampling,
-each runs `nmoves` NUTS transitions at the stage's density, and every state of
-every chain, its start included, is the next cloud: `nparticles (nmoves + 1)`
-states. Each state a chain visits is a draw from the stage's density as much
-as its last one is. Kept only the last, three quarters of them were thrown
-away; kept, they are what the weights, the metric and the map are fitted on,
-and per density evaluation the ESS target came 1.2-2 times sooner on four of
-five closed-form targets, level on a mixture, and 1.03-2.1 times on the
-race's models (review/SAMPLING-dais-in-sample-2026-11-01.md). As many chains
+each runs `nmoves` NUTS transitions at the stage's density, and the state
+after every transition is in the next cloud: `nparticles nmoves` states. Each
+state a chain visits is a draw from the stage's density as much as its last
+one is, and the weights, the metric and the map are fitted on all of them.
+Against a cloud of the chains' last states, every state and the chains' starts
+reached the ESS target in 1.2-2 times fewer density evaluations on four of
+five closed-form targets, as many on a mixture, and 1.03-2.1 times sooner on
+the race's models (review/SAMPLING-dais-in-sample-2026-11-01.md). As many chains
 as particles: 50 chains of three moves, a cloud of 200, collapsed NUTS's step
-on a 100-dimensional normal, whose covariance 50 starts cannot carry. At
-`beta = 1` the particles hand over to NUTS's kept draws through the map
+on a 100-dimensional normal, whose covariance 50 starts cannot carry.
+
+The chains' starts are not in the next cloud, where Dau and Chopin keep them.
+A start is a copy of a state of the last cloud, and with three moves a chain
+the starts were a quarter of the cloud. A state whose weight is more than
+`nmoves + 1` times the mean then gains copies at each stage without moving.
+On test_smc.jl's normal in 100 dimensions, with 150 particles, the chains
+descended from one outlying state held a quarter of the weight three stages
+later. The map's fit and the covariance's shrinkage count copies as draws, so
+the map took parents that copies alone supported, the moves' acceptance fell
+from 0.7 to 0.3 and the cloud lagged the stages: at 5 seeds of 40 the log
+constant was more than 2 nats off, at one 29. Without the starts every seed
+was within 1.5. Merging the copies before the fits did not cure it, since
+their weight stays (CT-SEM review/SAMPLING-smc-chain-starts-2026-12.md).
+
+At `beta = 1` the particles hand over to NUTS's kept draws through the map
 (`joint = true`, `_smc_finish`, sample_smc_joint.jl), which every sample asked
 for from R is. With `joint = false` a final phase of this file's own runs
 chains from the last stage's chain ends, as many as its effective-size target
@@ -741,10 +755,10 @@ _smc_thetas(geo, W) = _jmap_thetas(geo, W)
     _smc_move(td!, geo, x, s, rng, step, metric, nmoves, maxdepth, maxdelta)
 
 A chain from particle `x` of `nmoves` NUTS transitions of `td!` in the latent
-coordinates of `geo`, on scratch `s`: the chain, and every state it visited
-as a particle (`_smc_point`), `x` first (`states`, `length(x) x (nmoves + 1)`;
-`x` itself, to the last bit, wherever a transition left the chain at its start); `nothing` where the
-density is not finite at `x`. The chains' tasks run this, a function of its
+coordinates of `geo`, on scratch `s`: the chain, and the state after each
+transition as a particle (`_smc_point`; `states`, `length(x) x nmoves`; `x`
+itself, to the last bit, wherever a transition left the chain at its start);
+`nothing` where the density is not finite at `x`. The chains' tasks run this, a function of its
 own so that they share no local: a name assigned inline in a task's body is
 the enclosing function's wherever that function uses it too (CLAUDE.md,
 "Julia threads"), and the final chains' start, so written, was one variable
@@ -759,11 +773,10 @@ function _smc_move(td!, geo, x, s, rng, step, metric, nmoves, maxdepth, maxdelta
     # would lose (CT-SEM review/SAMPLING-walnuts-2026-12-03.md).
     r = _continue_chain(td!, s.ws, rng, copy(w), s.g, logp, step, metric, nmoves,
         maxdepth, maxdelta; walnuts=false)
-    states = Matrix{Float64}(undef, length(x), nmoves + 1)
-    states[:, 1] .= x
+    states = Matrix{Float64}(undef, length(x), nmoves)
     for k in 1:nmoves
         d = view(r.draws, :, k)
-        states[:, k + 1] .= d == w ? x : _smc_point(geo, d)
+        states[:, k] .= d == w ? x : _smc_point(geo, d)
     end
     return (chain=r, states=states)
 end
@@ -1034,11 +1047,10 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     nmv = nmoves
     mdepth = maxdepth
     nfirst = ndraws
-    # A stage runs a chain a particle and keeps every state of every chain:
-    # the cloud is `span` states a particle.
-    span = nmv + 1
+    # A stage runs a chain a particle and keeps the state after each of its
+    # moves: the cloud is `nmv` states a particle.
     nchains = np
-    ncloud = nchains * span
+    ncloud = nchains * nmv
 
     objective = _smc_objective(tgt)
     ndim = _smc_ndim(tgt)
@@ -1075,7 +1087,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     if _due(reporter, true)
         _emit(reporter, string("  tempered SMC: ", np, " particles, ",
             _smc_dimensions_text(tgt), ", ", nchains, " chains of ", nmv,
-            " NUTS moves a stage, every state kept, from ", _smc_start_text(tgt, widen),
+            " NUTS moves a stage, each move's state kept, from ", _smc_start_text(tgt, widen),
             transform ? ", moves through a map learnt from each stage's cloud" : "",
             use_coreset ? ", moves on a coreset of the $nunits units where one is cheaper" : "",
             mode == :serial ? "" : mode == :shared ? ", particles in parallel" :
@@ -1156,14 +1168,14 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         # new); none where no size is cheaper than moving in full.
         fit = nothing
         if use_coreset && full.terms !== nothing
-            # A cloud state's share of the moves: a chain's, over its states.
-            price = _SMCPrice(nmv * leap * gvalues / span, beta, vbudget, inflate, false)
+            # A cloud state's share of the moves: one transition.
+            price = _SMCPrice(leap * gvalues, beta, vbudget, inflate, false)
             fit = _smc_coreset_fit(full.terms, full.total, unit_cost, price,
                 _smc_full_price(price), fit_rng)
         end
         cs_stage = fit === nothing ? nothing : CTSEMCoreset(fit.units, fit.weights)
         # Waste-free: `nchains` starts resampled from the cloud, each a chain
-        # of `nmv` moves, and every state of every chain the next cloud.
+        # of `nmv` moves, and the state after each move the next cloud.
         idx = _smc_systematic(w, rng, nchains)
         Xpre = X[:, idx]
         lp_pre = lp[idx]
@@ -1194,9 +1206,9 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
             end
         end
         pilot_secs = time() - tpilot
-        # Chain `i`'s states are columns `(i - 1) span + 1` to `i span`, its
-        # start first; a chain whose start the density refuses stays there.
-        Xnew = Xstart[:, repeat(1:nchains; inner=span)]
+        # Chain `i`'s states are columns `(i - 1) nmv + 1` to `i nmv`; a chain
+        # whose start the density refuses stays there.
+        Xnew = Xstart[:, repeat(1:nchains; inner=nmv)]
         acc = zeros(nchains)
         dep = zeros(nchains)
         lf = zeros(nchains)
@@ -1215,22 +1227,22 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
                 stage_geo, Xstart[:, i], s, Random.Xoshiro(hash((UInt64(seed), stage, i))),
                 stage_step, stage_metric, nmv, mdepth, mdelta)
             out === nothing && return nothing
-            Xnew[:, ((i - 1) * span + 1):(i * span)] .= out.states
+            Xnew[:, ((i - 1) * nmv + 1):(i * nmv)] .= out.states
             acc[i] = _smc_mean(out.chain.accept)
             dep[i] = _smc_mean(out.chain.depth)
             lf[i] = _smc_leapfrogs(out.chain.depth)
             ndiv[i] = count(out.chain.divergent)
-            mv[i] = view(out.states, :, span) != view(out.states, :, 1) ? 1 : 0
+            mv[i] = view(out.states, :, nmv) != view(Xstart, :, i) ? 1 : 0
             okp[i] = true
             return nothing
         end
         X = Xnew
         Xfrom = Xstart
-        Xto = X[:, span:span:end]
+        Xto = X[:, nmv:nmv:end]
         # Each state's chain start, against which its correction is read.
-        Xpre = Xpre[:, repeat(1:nchains; inner=span)]
-        lp_pre = lp_pre[repeat(1:nchains; inner=span)]
-        lc_pre = lc_pre[repeat(1:nchains; inner=span)]
+        Xpre = Xpre[:, repeat(1:nchains; inner=nmv)]
+        lp_pre = lp_pre[repeat(1:nchains; inner=nmv)]
+        lc_pre = lc_pre[repeat(1:nchains; inner=nmv)]
         nok = max(1, count(okp))
         count(okp) > 0 && (leap = sum(lf) / nok)
         full = _smc_values(tgt, X, use_coreset, mode)
@@ -1287,7 +1299,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     # kept draws take the particles from here, in place of the final phase
     # below (`_smc_finish`, sample_smc_joint.jl).
     if _smc_hands_over(tgt)
-        r = _smc_finish(tgt, X, owed, full, geo, step, span, kept; coreset=use_coreset,
+        r = _smc_finish(tgt, X, owed, full, geo, step, nmv, kept; coreset=use_coreset,
             seed=seed, ndraws=nfirst,
             min_ess=min_ess, mean_ess=mean_ess, max_draws=max_draws,
             rhat_target=rhat_target, maxdepth=mdepth, target_accept=tacc, maxdelta=mdelta,
@@ -1312,7 +1324,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     # draw budget.
     tau = _smc_move_tau(_smc_theta_rows(tgt, Xfrom), _smc_theta_rows(tgt, Xto), nmv)
     # The final chains start from the last stage's chain ends (file comment).
-    pool = collect(span:span:size(X, 2))
+    pool = collect(nmv:nmv:size(X, 2))
     nfinal = length(pool)
     order = pool[_smc_spread_order(nfinal)]
     final_fit = nothing

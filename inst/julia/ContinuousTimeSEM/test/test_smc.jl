@@ -96,13 +96,15 @@ end
         # The stages' log mean weights sum to the log constant where the
         # particles kept up with the stages. Fewer particles than dimensions
         # (the second case) is where the unshrunk metric lost 17 nats. Over
-        # seeds 1-12 at one thread and 7-10 at four, the second case came
-        # within 1 nat but once, 2.8 at seed 7 and four threads; with theta's
-        # coordinates in parameter order (before `_jmap_order`) it
-        # missed by 14-19 nats at 4 of the 16 (CT-SEM
-        # scripts/ess-diffusion-2026-12/order/smc_gauss_seeds.jl).
+        # seeds 1-40 at one thread the second case came out 0.3-1.4 nats low,
+        # sd 0.26, and no stage's moves were accepted at less than 0.46. With
+        # the chains' starts in the cloud (sample_smc.jl) copies of an
+        # outlying state took the map over: at 10 of the 40 seeds, 7 among
+        # them, a stage's acceptance fell to 0.08-0.35, and at 5 the constant
+        # was 2-29 nats off (CT-SEM scripts/smc-chain-starts-2026-12/).
         logz_exact = d / 2 * log(2pi) - logdet(g.P) / 2
-        @test abs(sum(r.stage_logz) - logz_exact) < 4
+        @test abs(sum(r.stage_logz) - logz_exact) < 2.5
+        @test minimum(r.stage_accept) > 0.4
         # The final phase met the effective-size target and reports per chain.
         @test r.min_ess >= 200 * 0.8
         @test length(r.stepsize) == r.nchains
@@ -115,6 +117,23 @@ end
         @test all(r.stage_coreset_size .== 0)
         @test r.final_correction_ess == 1.0
     end
+end
+
+@testset "a stage's cloud is the state after each move, without the chain's start" begin
+    P = ContinuousTimeSEM
+    d, nmoves = 4, 3
+    td! = function (g, w)
+        g .= .-w
+        return -dot(w, w) / 2
+    end
+    geo = P._JMapTheta(d, zeros(d), Matrix(1.0I, d, d), collect(1:d), nothing)
+    s = (ws=P._NUTSWorkspace(d, 5), g=zeros(d))
+    x = [2.0, -1.0, 0.5, 0.0]
+    metric = P._metric_from_covariances([1:d], [Matrix(1.0I, d, d)])
+    out = P._smc_move(td!, geo, x, s, Random.Xoshiro(1), 0.5, metric, nmoves, 5, 1000.0)
+    @test size(out.states) == (d, nmoves)
+    @test out.states ≈ reduce(hcat, [P._smc_point(geo, out.chain.draws[:, k]) for k in 1:nmoves])
+    @test all(k -> out.states[:, k] != x, 1:nmoves)
 end
 
 @testset "the final phase's chains are as many as the moves' autocorrelation needs" begin
