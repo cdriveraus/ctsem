@@ -1903,14 +1903,17 @@ function _jmap_forward(m::CTSEMJointMap, xt::AbstractVector)
 end
 
 """The joint sampler's vector at `theta` and the units' effects `us`, into
-`x`."""
+`x`. The drawn states' innovations, standard normal in the joint density, are
+their own latent coordinates, read from `xt`."""
 function _jmap_joint!(x::AbstractVector, sampler::CTSEMSampler, theta::AbstractVector,
-    us::AbstractVector)
+    us::AbstractVector, xt::AbstractVector)
     x[1:length(theta)] .= theta
     for U in 1:sampler.nunits
         r = _sample_urange(sampler, U)
         isempty(r) || (x[r] .= us[U])
     end
+    s = _sample_srange(sampler)
+    isempty(s) || (x[s] .= view(xt, s))
     return x
 end
 
@@ -1946,6 +1949,8 @@ function _jmap_reverse!(g::AbstractVector{Float64}, m::CTSEMJointMap, xt::Abstra
             _jmap_placed_gradient(p, gus[U])
     end
     _jmap_scale_reverse!(g, gtheta, m, f.theta, f.zt, f.e)
+    s = _sample_srange(sampler)
+    isempty(s) || (g[s] .= view(gj, s))
     g[1:npar] .= _jmap_theta_pullback(m, view(xt, 1:npar), gtheta)
     return true
 end
@@ -2035,7 +2040,7 @@ function _jmap_density!(g::AbstractVector{Float64}, d::CTSEMJointMapDensity,
         fill!(g, 0.0)
         return -Inf
     end
-    x = _jmap_joint!(d.x, m.sampler, f.theta, f.us)
+    x = _jmap_joint!(d.x, m.sampler, f.theta, f.us, xt)
     v = coreset === nothing ? ctsem_sample_density!(d.gj, m.sampler, x) :
         _sample_filter_density!(d.gj, m.sampler, x, coreset)
     if !(isfinite(v) && _jmap_reverse!(g, m, xt, f, d.gj))
@@ -2371,6 +2376,8 @@ function _jmap_inverse_parts(m::CTSEMJointMap, theta::AbstractVector, x::Abstrac
             lunits[U] = -_jmap_halflogdet(F)
         end
     end
+    s = _sample_srange(sampler)
+    isempty(s) || (xt[s] .= view(x, s))
     return (xt=_jmap_unscaled!(xt, m, theta), lunits=lunits)
 end
 
@@ -2478,7 +2485,7 @@ end
 """`(theta, x)`: the parameters and the joint sampler's vector at latent `xt`."""
 function _jmap_point(m::CTSEMJointMap, xt::AbstractVector)
     f = _jmap_forward(m, xt)
-    return f.theta, _jmap_joint!(zeros(m.sampler.ndim), m.sampler, f.theta, f.us)
+    return f.theta, _jmap_joint!(zeros(m.sampler.ndim), m.sampler, f.theta, f.us, xt)
 end
 
 # A chain's state carried to map `m2`, reflected first into the loadings' signs
@@ -4023,7 +4030,8 @@ whose whitening is not the estimate's marginal covariance. A mean past `bar`
 lies where neither reaches: the posterior's mass is centred away from the
 estimate, which no curvature at the estimate can show (R's check for a higher
 maximum, `.ctBackendMaximumCheck()`, climbs the fit's objective from
-`means`).
+`means`). The distance is the parameters' alone where missing TI predictor
+values are sampled beside them (`_jmap_parameters`); `means` holds both.
 `map` is the starting map and `extra` its cost (`_jmap_build`), kept so that
 going on neither builds it again nor differs by what a second build's mode
 solves would; `chains` is what the chains carry between stages, their
@@ -4042,18 +4050,33 @@ struct CTSEMMapStart{M,C}
     flagged::Vector{Bool}
 end
 
+"""
+    _jmap_parameters(m)
+
+How many of theta's leading positions are the fit's parameters: all of them,
+or those before the first sampled missing TI predictor value, which R places
+past every other free position (`.ctJuliaTIMissingSampled()`). The fit's
+objective has no coordinate for such a value. Under the starting map, whose
+whitening is lower triangular in parameter order, the leading latent
+coordinates of a theta are its parameters whitened by their own covariance,
+the values integrated out of the Hessian's normal.
+"""
+_jmap_parameters(m::CTSEMJointMap) = min(m.npar,
+    minimum(m.sampler.laplace.objective.ti_missing_parameter; init=m.npar + 1) - 1)
+
 function _jmap_start(m::CTSEMJointMap, extra::Int, chains::_JMapChains,
     results::Vector{_ChainResult}, moved, secs::Float64, bar::Float64, metric::Bool)
     npar = m.npar
     means = zeros(npar, length(results))
     distance = fill(NaN, length(results))
-    # Read in the loadings' signs at the estimate (`_jmap_align!`), in theta's
-    # latent coordinates under the starting map.
+    # Read in the loadings' signs at the estimate (`_jmap_align!`), in the
+    # parameters' latent coordinates under the starting map.
+    parameters = 1:_jmap_parameters(m)
     windows = Matrix{Float64}[]
     for (c, r) in enumerate(results)
         thetas = _jmap_align!(m, _jmap_thetas(m, Matrix{Float64}(view(r.draws, 1:npar, :))))
         means[:, c] .= vec(sum(thetas; dims=2)) ./ size(thetas, 2)
-        push!(windows, reduce(hcat, [_jmap_theta_inverse(m, view(thetas, :, t))
+        push!(windows, reduce(hcat, [_jmap_theta_inverse(m, view(thetas, :, t))[parameters]
                                      for t in axes(thetas, 2)]))
     end
     if metric
@@ -4129,7 +4152,11 @@ export ctsem_map_centre
 
 Sample the joint posterior through a learnt map (this file's header). `laplace`
 is the hybrid objective where the model has effects the filter integrates, the
-layer otherwise; the keywords are `ctsem_sample_marginal`'s, plus the map's: `windows`
+layer otherwise. The keywords every sampler takes are the chains (`nchains`,
+`nwarmup`, `ndraws`, `seed`, `init_scale`, `stepsize`), the trajectory
+(`maxdepth`, `target_accept`, `maxdelta`), `hessian`, the stopping rule
+(`min_ess`, `mean_ess`, `max_draws`, `rhat_target`, `_sample_until_target`),
+`coordinate` (another process deciding it) and the progress report. The map's: `windows`
 (draws a chain in each learning window, after `nwarmup` warm-up iterations on
 the map from the fit), `nsettle` (the re-tuning warm-up after each refit and
 before the kept draws), `ncheck` (a check window under the final map),
@@ -4206,6 +4233,12 @@ against. Ignored where effects are drawn. The record says what the chains
 ended on (`coreset_size` and its fellows, `_surrogate_record`) and what the
 run cost in full gradients (`full_gradients`, beside the count of gradients
 taken on either density, `gradients`).
+
+`states` draws the latent states as well (`intoverstates = FALSE`): the
+state-explicit objective on `laplace`'s filter objective, `laplace` a view with
+no effects of its own. The innovations are standard normal coordinates the map
+leaves as they are, and the record reports the states they imply, their mean
+and sd at each row of the data (`states_mean`, `states_sd`).
 """
 function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
@@ -4224,16 +4257,17 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     parameter_names::AbstractVector=String[], notice=nothing, placed::Bool=false,
     unit_scale::Bool=true, unit_functions::Bool=true, unit_draws::Integer=320,
     keep_learning::Bool=true, cell_coupling::Bool=true, fixed::Bool=false,
-    coreset::Bool=true)
+    coreset::Bool=true, states::Union{Nothing,CTSEMJointObjective}=nothing)
     _laplace_refuse_ti(laplace, "NUTS through the learnt map")
     t0 = time()
     forward0 = ctsem_forward_gradients()
     explosive0 = ctsem_explosive_passes()
     nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
     _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)
-    sampler = ctsem_sampler(laplace, npar)
+    sampler = ctsem_sampler(laplace, npar; states=states)
     npar = sampler.npar
     D = sampler.ndim
+    nstates = _sample_nstates(sampler)
     theta0 = collect(Float64, values)[1:npar]
     width = _laplace_ensure_pool!(laplace)
     parallel = nchains > 1 && Threads.nthreads() > 1
@@ -4284,16 +4318,21 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         push!(ranges, r)
         push!(covs, Matrix{Float64}(I, length(r), length(r)))
     end
+    unitranges = ranges[2:end]
+    for j in _sample_srange(sampler)
+        push!(ranges, j:j)
+        push!(covs, ones(1, 1))
+    end
     metric = _metric_from_covariances(ranges, covs)
     adapt = [b == 1 for b in eachindex(ranges)]
-    unitranges = ranges[2:end]
     parnames = length(parameter_names) == npar ? String.(parameter_names) :
         [string("theta", j) for j in 1:npar]
     (verbose && resume === nothing && handover === nothing) &&
         println(_console(), fixed ? "Sampling through the map built from the fit: " :
             "Sampling through a learnt map: ",
         nchains, " chain(s), ",
-        D, " dimensions (", npar, " population + ", D - npar, " effects), ",
+        D, " dimensions (", npar, " population + ", D - npar,
+        nstates > 0 ? " innovations of the latent states), " : " effects), ",
         width, " worker(s) shared")
 
     rng = Random.Xoshiro(UInt64(seed) + 0x6a6d6170)
@@ -4494,30 +4533,32 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
 
     # Theta and the natural deviations at every kept draw, in the report
     # objective's layout, in the loadings' signs at the estimate.
+    point = _jmap_draw_point(final.maps, final.segment, results)
     reported = _sample_report_effects(laplace, report, sampler, results, nchains,
-        ndraws, npar, save_effects, seed, verbose,
-        _jmap_draw_point(final.maps, final.segment, results);
+        ndraws, npar, save_effects, seed, verbose, point;
         overwrite=progress_overwrite, sink=progress_sink)
     pooled = reported.pooled
     hybrid = reported.hybrid
     ndev = length(reported.effects.mean)
     total = nchains * ndraws
+    trajectory = _sample_report_states(sampler, total,
+        k -> point((k - 1) ÷ ndraws + 1, (k - 1) % ndraws + 1))
     # How well the final map fits, from the kept draws and theta as reported.
     kept = _jmap_fit_reading(results, view(pooled.draws, 1:npar, :), npar, unitranges)
     return merge(_sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
-            ndim=npar + ndev, maxdepth=Int(maxdepth),
+            ndim=npar + ndev + nstates, maxdepth=Int(maxdepth),
             stepsize=[r.stepsize for r in results],
             target_accept=[r.target for r in results],
             warmup_divergent=[r.warmup_divergent for r in results], trace=final.trace,
             saved_effects=save_effects, effects=reported.effects),
         _surrogate_record(chains.surrogates),
-        (sampler="nuts",
+        (sampler="nuts", states_mean=trajectory.mean, states_sd=trajectory.sd,
          # Forward-mode subject gradients and explosive filter passes during
          # this call, which R reads to look for explosive draws.
          forward_gradients=ctsem_forward_gradients() - forward0,
          explosive_passes=ctsem_explosive_passes() - explosive0,
          # The units a coreset is chosen from, 0 where none applies.
-         nunits=_jmap_coreset_capable(laplace) ? length(laplace.units.members) : 0,
+         nunits=_jmap_coreset_capable(sampler) ? length(laplace.units.members) : 0,
          map=(gradients=counter[] + extra + (hybrid ? total : 0),
               # What those cost in full gradients, with the full values at the
               # endpoints of draws on a coreset and at its fits' points.
@@ -4529,7 +4570,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
               # Whether the map built from the fit was kept, nothing learnt.
               fixed=fixed,
-              windows=windowlog, coordinates=D - npar, integrated=hybrid,
+              windows=windowlog, coordinates=D - npar - nstates, states=nstates,
+              integrated=hybrid,
               kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
               placed=mf.placed, scale=scaleinfo, functions=fninfo, relearned=final.log,
               relearn_dropped=final.dropped,
@@ -4547,10 +4589,36 @@ The map on a filter objective: a model without random effects, or one whose
 effects the filter carries as states (`intoverpop = 'augmented'`). Its
 Laplace view has no effects (`ctsem_laplace_objective` with none: each subject
 a unit of none), so the joint posterior is the marginal one and the map is
-theta's alone, through the same code as every other target.
+theta's alone, through the same code as every other target. The view is built
+by the call, and one going on from a first window (`resume`) takes that
+window's.
 """
-ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector; kwargs...) =
-    ctsem_sample_map(ctsem_laplace_objective(objective), values; kwargs...)
+function ctsem_sample_map(objective::CTSEMObjective, values::AbstractVector;
+    resume=nothing, kwargs...)
+    laplace = resume === nothing ? ctsem_laplace_objective(objective) :
+        resume.map.sampler.laplace
+    laplace.objective === objective ||
+        throw(ArgumentError("resume is another objective's first window"))
+    return ctsem_sample_map(laplace, values; resume=resume, kwargs...)
+end
+
+"""
+    ctsem_sample_map(objective::CTSEMJointObjective, values; kwargs...)
+
+NUTS on the state-explicit target (`intoverstates = FALSE`), the joint density
+of the parameters and the innovations the latent states are built from.
+`values` are the parameters alone: every chain starts its innovations at draws
+of their standard normal, and the parameters are whitened by the marginal
+Hessian (`hessian`), as on every target. The map learnt is of the parameters,
+so how the innovations depend on them stays in the target: where a Gaussian
+indicator's measurement variance nears zero the innovations' posterior narrows
+with it, and the chains seldom enter that tail, the map learnt or kept as built
+from the fit (`fixed`). A run that missed it can report an R-hat near 1
+(CT-SEM's review/SAMPLING-state-explicit-target-2026-12.md).
+"""
+ctsem_sample_map(objective::CTSEMJointObjective, values::AbstractVector; kwargs...) =
+    ctsem_sample_map(objective.objective, values; npar=objective.npar,
+        states=objective, kwargs...)
 
 """
     ctsem_sample_map_check(laplace, values; hessian, cross, seed, nu, h, tri)
@@ -4573,8 +4641,9 @@ negated (`_jmap_reflect!`): zero, or NaN without a reduced-rank level.
 function ctsem_sample_map_check(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     hessian::Union{Nothing,AbstractMatrix}=nothing, cross::Bool=true, seed::Integer=1,
     nu::Integer=6, h::Real=1e-5, tri::Bool=false, placed::Bool=false, scale::Bool=false,
-    fns::Bool=false, cells::Bool=true)
-    sampler = ctsem_sampler(laplace, length(values))
+    fns::Bool=false, cells::Bool=true,
+    states::Union{Nothing,CTSEMJointObjective}=nothing)
+    sampler = ctsem_sampler(laplace, length(values); states=states)
     npar = sampler.npar
     theta0 = collect(Float64, values)[1:npar]
     prec = _ctsem_prior_precision(laplace.objective, npar)

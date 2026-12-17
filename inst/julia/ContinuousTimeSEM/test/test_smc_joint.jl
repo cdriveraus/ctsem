@@ -28,7 +28,7 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
             # standard normal's less the map's log Jacobian.
             z = randn(rng, D)
             f = P._jmap_forward(t.m0, z)
-            x = P._jmap_joint!(zeros(D), t.sampler, f.theta, f.us)
+            x = P._jmap_joint!(zeros(D), t.sampler, f.theta, f.us, z)
             expected = -sum(abs2, z) / 2 - D / 2 * log(2pi) -
                 (P._jmap_whitening_logdet(t.m0) + f.ltheta + f.lunits + f.lscale)
             @test P._jmap_start_logdensity(t.m0, x) ≈ expected rtol = 1e-10
@@ -96,10 +96,9 @@ end
     H = ContinuousTimeSEM.ctsem_hessian(laplace, x0)
     common = (hessian=H, widen=2.0, nparticles=100, nmoves=2, maxdepth=6, seed=11,
         ndraws=10, max_draws=80, parallel=false)
-    # The exact marginal by NUTS, which reaches the tail where SMC on the
-    # marginal has not.
-    ref = ContinuousTimeSEM.ctsem_sample_marginal(laplace, x0; hessian=H, nchains=4,
-        nwarmup=300, ndraws=1500, seed=12, coreset=false)
+    # The exact marginal, which reaches the tail where SMC on the marginal has
+    # not.
+    ref = _joint_marginal_reference(laplace, x0)
     joint = ContinuousTimeSEM.ctsem_sample_smc(laplace, x0; common..., joint=true,
         min_ess=300.0, ndraws=100, max_draws=1500)
     q = quantile(ref.draws[6, :], [0.01, 0.05])

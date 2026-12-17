@@ -2,8 +2,8 @@
 Tempered sequential Monte Carlo on the marginal routes, with the NUTS
 transition as its move.
 
-`ctsem_sample_marginal` runs four chains of NUTS from a normal around the
-estimate. Where the posterior's bulk sits far from that normal -- a time series
+NUTS with a fixed metric runs four chains from a normal around the estimate.
+Where the posterior's bulk sits far from that normal -- a time series
 whose drift and diffusion parameters lie along curved ridges, with 41 of 75
 directions three times wider than the Hessian says and its mass 95 normal sds
 from the mode -- the chains take their whole budget to reach it and end at
@@ -947,7 +947,7 @@ the marginal sampler would use; the exact Hessian at `values` when none is
 given). See the file comment for the method, the coreset (`coreset`), the
 moves' learnt coordinates (`transform`) and the particles' parallelism
 (`parallel`). On a marginal target, returns what
-`ctsem_sample_marginal` returns, the final phase's chains of `ndraws`
+`ctsem_sample_map` returns, the final phase's chains of `ndraws`
 (extended to the targets) as the draws, with `sampler = "smc"`, the stage
 record, the coreset record and the tempering's seconds beside. The final
 phase runs as many chains as `min_ess` and `mean_ess` need (`final_tau`, the

@@ -791,27 +791,28 @@
   # squares plus the between-block one, over the pooled degrees of freedom.
   # Averaging the blocks' standard deviations instead would understate the
   # spread by exactly the part between chains -- the part R-hat is about.
-  means <- do.call(rbind, lapply(drawn, function(d) as.numeric(d$effect_mean)))
-  sds <- do.call(rbind, lapply(drawn, function(d) as.numeric(d$effect_sd)))
-  effectmean <- numeric(0)
-  effectsd <- numeric(0)
-  if (!is.null(means) && ncol(means) > 0L && identical(dim(means), dim(sds))) {
-    nb <- nblock * nper
-    effectmean <- colSums(means * nb) / sum(nb)
-    total <- colSums((nb - 1) * sds^2) +
-      colSums(nb * sweep(means, 2, effectmean)^2)
-    effectsd <- sqrt(total / max(1, sum(nb) - 1))
+  # The drawn latent states' mean and sd pool as the effects' do.
+  nb <- nblock * nper
+  moments <- function(mean, sd) {
+    means <- do.call(rbind, lapply(drawn, function(d) as.numeric(d[[mean]])))
+    sds <- do.call(rbind, lapply(drawn, function(d) as.numeric(d[[sd]])))
+    if (is.null(means) || ncol(means) < 1L || !identical(dim(means), dim(sds)))
+      return(list(mean = numeric(0), sd = numeric(0)))
+    centre <- colSums(means * nb) / sum(nb)
+    total <- colSums((nb - 1) * sds^2) + colSums(nb * sweep(means, 2, centre)^2)
+    list(mean = centre, sd = sqrt(total / max(1, sum(nb) - 1)), means = means)
   }
+  effects <- moments("effect_mean", "effect_sd")
+  states <- moments("states_mean", "states_sd")
   # Each group's covariance pools the same way, entry by packed entry: the
   # blocks' own products plus the products of their means' departures.
   covs <- do.call(rbind, lapply(drawn, function(d) as.numeric(d$effect_cov)))
   rows <- as.integer(drawn[[1]]$effect_cov_rows)
   cols <- as.integer(drawn[[1]]$effect_cov_cols)
   effectcov <- numeric(0)
-  if (length(effectmean) && !is.null(covs) && ncol(covs) > 0L &&
+  if (length(effects$mean) && !is.null(covs) && ncol(covs) > 0L &&
       ncol(covs) == length(rows)) {
-    nb <- nblock * nper
-    departure <- sweep(means, 2, effectmean)
+    departure <- sweep(effects$means, 2, effects$mean)
     effectcov <- (colSums((nb - 1) * covs) + colSums(nb * departure[, rows, drop = FALSE] *
       departure[, cols, drop = FALSE])) / max(1, sum(nb) - 1)
   }
@@ -847,7 +848,8 @@
     energy = perdraw("energy"),
     walnuts_halvings = perdraw("walnuts_halvings"),
     walnuts_halved = perdraw("walnuts_halved"),
-    effect_mean = effectmean, effect_sd = effectsd,
+    effect_mean = effects$mean, effect_sd = effects$sd,
+    states_mean = states$mean, states_sd = states$sd,
     effect_cov = effectcov, effect_cov_rows = rows, effect_cov_cols = cols,
     # Per chain, like the step size.
     sampler = drawn[[1]]$sampler,
