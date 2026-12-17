@@ -900,6 +900,36 @@ test_that("the confirmed directions come out of the covariance, and only those",
   expect_lt(max(diagnostics$profileChange), diagnostics$profileBar)
 })
 
+# On a ridge too bent to walk, the curvature at the estimate is noise of either
+# sign. A negative one was left out and a positive one inverted, so two fits
+# with one log likelihood gave a parameter no interval and an enormous one.
+test_that("a curvature that says nothing is left out whatever its sign", {
+  # The walk refuses the third direction: it falls 256 at four raw units.
+  walk <- function(info, value) ctsem:::.ctOptimFlatDirectionScreen(info,
+    value, c(0, 0, 0))
+  quartic <- function(x) -0.5 * (2e5 * x[1]^2 + 0.3 * x[2]^2) - x[3]^4
+  left <- function(curvature) {
+    info <- diag(c(2e5, 0.3, curvature))
+    screen <- walk(info, quartic)
+    expect_false(any(screen$flat))
+    cov <- suppressWarnings(suppressMessages(ctsem:::ctOptimCovFromHessian(-info,
+      warn = FALSE, rtol = ctsem:::.ctOptimNoCurvatureRtol(screen), screen = screen)))
+    expect_equal(attr(cov, "ctOptimCovFromHessian")$nullDirections, 1L)
+    matrix(as.numeric(cov), 3)
+  }
+  expect_equal(left(2e-4), diag(c(1 / 2e5, 1 / 0.3, 0)))
+  expect_equal(left(-2e-4), left(2e-4))
+
+  # A curvature as small beside the largest, but enough for an sd of one raw
+  # unit, is information about the parameter.
+  info <- diag(c(1e8, 0.3, 1) * c(1, 1e8, 1))
+  screen <- walk(info, function(x) -0.5 * sum(diag(info) * x^2))
+  expect_equal(screen$candidates, 3L)
+  expect_lt(ctsem:::.ctOptimNoCurvatureRtol(screen) * 1e8, 0.25)
+  # With nothing walked there is only the eigenvalue rule.
+  expect_equal(ctsem:::.ctOptimNoCurvatureRtol(NULL), ctsem:::.ctFlatDirectionRtol())
+})
+
 # A ridge that is flat but curved in raw coordinates, which is what the
 # stan-julia parity fixture's ten correlations lie on. A straight slice leaves a
 # curved ridge, and how fast depends on where along it the optimiser stopped --
