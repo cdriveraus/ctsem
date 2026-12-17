@@ -30,7 +30,7 @@
   .ctJuliaSaturatedNames = function(result, model_spec, npar, field)
     .runoff_names[as.integer(result[[field]])],
   .ctBackendRawEnds = function(model_spec, k, name = NA) if (k == 3L) c(FALSE, FALSE) else c(FALSE, TRUE),
-  .ctDataStartUsable = function(...) usable,
+  .ctStartUsable = function(...) usable,
   .env = env)
 
 test_that("a flat, run-off parameter with an end qualifies", {
