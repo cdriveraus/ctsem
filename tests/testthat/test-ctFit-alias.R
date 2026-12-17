@@ -97,8 +97,10 @@ test_that("optimize and sample say whether a fit is optimised, sampled, both or 
   # replayed as left out, so that changing `optimize` changes it too, and a fit
   # from before the argument existed replays the same way.
   how <- function(fit) unlist(fit$args$resolved[c('optimize', 'sample')])
-  updated <- function(fit, ...) how(suppressMessages(
-    ctFitUpdate(fit, refit = FALSE, recompile = FALSE, ...)))
+  updated <- function(fit, ...) {
+    args <- utils::modifyList(ctsem:::.ctFitReplayArgs(fit), list(...))
+    how(do.call(prep, args[setdiff(names(args), c('datalong', 'model'))]))
+  }
   optimised <- prep(fit = FALSE)
   sampled <- prep(optimize = FALSE, fit = FALSE)
   old <- sampled
@@ -110,7 +112,9 @@ test_that("optimize and sample say whether a fit is optimised, sampled, both or 
     expect_identical(updated(fit), c(optimize = FALSE, sample = TRUE))
     expect_identical(updated(fit, optimize = TRUE), c(optimize = TRUE, sample = FALSE))
   }
-  expect_identical(updated(optimised, optimize = FALSE), c(optimize = FALSE, sample = TRUE))
+  # The optimised fit's priors, off, are replayed as they were.
+  expect_warning(now <- updated(optimised, optimize = FALSE), 'priors')
+  expect_identical(now, c(optimize = FALSE, sample = TRUE))
   both <- prep(sample = TRUE, fit = FALSE)
   expect_identical(updated(both), c(optimize = TRUE, sample = TRUE))
   expect_identical(updated(both, optimize = FALSE), c(optimize = FALSE, sample = TRUE))
