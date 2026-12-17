@@ -422,10 +422,11 @@ Laplace estimate.
 
 \emph{When it stops.} A run stops once every parameter's effective sample
 size reaches \code{minESS} (200) and R-hat is below \code{rhatTarget}
-(1.01), within a budget of four times \code{draws} per chain, or
-\code{maxDraws} if given. \code{meanESS} adds a target for the average
-effective sample size, and \code{minESS = 0} takes exactly \code{draws}.
-A run that uses its budget without reaching the targets gives a warning.
+(1.01), or after \code{maxDraws} draws per chain. \code{maxDraws} is 10000
+by default, or four times \code{draws} if \code{draws} is given.
+\code{meanESS} adds a target for the average effective sample size, and
+\code{minESS = 0} takes exactly \code{draws}.
+A run that reaches \code{maxDraws} before the targets gives a warning.
 Lower targets give a quicker, rougher posterior. As a guide, the
 Monte Carlo error of a reported quantile is about
 \code{1.96 * 2.1 / sqrt(ESS)} posterior sds at the 5\% and 95\% points and

@@ -586,9 +586,12 @@ function _sample_verdict(pooled::AbstractMatrix, lengths::AbstractVector{<:Integ
         # quarter of the last batch -- a tiny follow-up costs a round of
         # scheduling and moves the estimate hardly at all -- and above by four
         # times it, so one badly mixing coordinate cannot demand an enormous
-        # single batch on the strength of an early, noisy estimate.
+        # single batch on the strength of an early, noisy estimate. At least a
+        # twentieth of the run so far too: a check reads every draw, so checks
+        # a fixed number of draws apart cost the square of a long run's length.
         shortfall = max(min_ess / max(worst, 1.0), mean_ess / max(average, 1.0))
-        wanted = clamp(ceil(Int, ndraws * (shortfall - 1)), fld(ndraws, 4), ndraws * 4)
+        fewest = max(fld(ndraws, 4), floor(Int, total / 20))
+        wanted = clamp(ceil(Int, ndraws * (shortfall - 1)), fewest, max(ndraws * 4, fewest))
         wanted = max(min(wanted, floor(Int, max_draws - total)), 0)
     end
     return (wanted=wanted, met=met, confirmed=confirmed, budget=budget,

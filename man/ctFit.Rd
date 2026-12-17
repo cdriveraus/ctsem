@@ -193,9 +193,10 @@ For \code{backend='julia'} the list also takes \code{sampler}:
 \code{\link{ctFitUncertainty}}. The chains start around an optimised
 fit. Sampling stops when the effective
 sample size of the worst parameter reaches \code{minESS} (200) and R-hat
-is below \code{rhatTarget} (1.01), and may run to four times the requested
-number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
-NUTS settings \code{maxdepth}, \code{target_accept}, \code{maxdelta},
+is below \code{rhatTarget} (1.01), or after \code{maxDraws} draws per
+chain. \code{maxDraws} is 10000 by default, or four times the requested
+number of draws if \code{iter} or \code{draws} is given.
+\code{meanESS} and the NUTS settings \code{maxdepth}, \code{target_accept}, \code{maxdelta},
 \code{init_scale} and \code{adapt_metric} are described under
 \code{uncertainty = 'sample'} in \code{\link{ctFitUncertainty}}, along
 with lower targets for a quicker approximate posterior. An unknown setting
