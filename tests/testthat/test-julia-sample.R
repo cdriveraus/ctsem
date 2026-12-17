@@ -1440,7 +1440,7 @@ test_that("optimize = FALSE samples from the starting values, with nothing fitte
     placed$sample$effect_sd), 0.5)
   # What reads a sampled fit reads this one.
   expect_false(is.null(summary(direct)$popmeans))
-  expect_true(all(is.finite(suppressMessages(ctSubjectPars(direct, cores = 1)))))
+  expect_true(all(is.finite(ctSubjectPars(direct))))
 
   # Tempered SMC starts from a fit's normal.
   expect_error(suppressMessages(run(sampleControl = list(sampler = "smc"))),
