@@ -126,39 +126,13 @@ jobs:
         run: |
           chmod +x configure
 
-      # The three Stan models are what makes this workflow expensive. ccache
-      # keys on the preprocessed source, so an R-only change recompiles nothing
-      # -- including inside R CMD check, which installs into its own library
-      # from a fresh tarball and would otherwise start from zero every time.
-      # Linux only: the hosted macOS and Windows images have no ccache, and
-      # those two entries run on the weekly and on master, not per push.
-      - name: Compiler cache
+      # R CMD check installs into its own library from a fresh tarball, so it
+      # would otherwise compile the Stan models every time. Linux only: the
+      # hosted macOS and Windows images have no ccache, and those two entries
+      # run on the weekly and on master, not per push.
+      - id: compiler-cache
         if: runner.os == 'Linux'
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-check-${{ matrix.config.os }}-${{ matrix.config.r }}-${{ hashFiles('inst/stan/**', 'inst/include/**', 'configure') }}
-          restore-keys: |
-            ccache-check-${{ matrix.config.os }}-${{ matrix.config.r }}-
-
-      - name: Point R at ccache
-        if: runner.os == 'Linux'
-        run: |
-          command -v ccache >/dev/null || sudo apt-get install -y ccache
-          mkdir -p ~/.R ~/.ccache
-          # Only the compiler driver is replaced. R supplies -std=gnu++17 itself
-          # through CXX17STD, and src/Makevars sets only PKG_* variables, so
-          # nothing here collides with what configure appends.
-          {
-            echo 'CC = ccache gcc'
-            echo 'CXX = ccache g++'
-            echo 'CXX11 = ccache g++'
-            echo 'CXX14 = ccache g++'
-            echo 'CXX17 = ccache g++'
-            echo 'CXX20 = ccache g++'
-          } >> ~/.R/Makevars
-          printf 'max_size = 5.0G\nsloppiness = include_file_ctime,include_file_mtime,time_macros\n' > ~/.ccache/ccache.conf
-          ccache -z
+        uses: ./.github/actions/compiler-cache
 
       # LaTeX is for hierarchicalmanual.rnw, built only by the full pre-release
       # run: every other run passes --no-manual and --no-build-vignettes. On
@@ -188,7 +162,7 @@ jobs:
           upload-results: 'never'
 
       - name: Compiler cache statistics
-        if: always() && runner.os == 'Linux'
+        if: always() && steps.compiler-cache.outcome == 'success'
         run: ccache -s
 
       # --as-cran sets _R_CHECK_TIMINGS_, so 00check.log carries a [Ns/Ns] on
