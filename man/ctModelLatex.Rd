@@ -73,6 +73,20 @@ character string of latex code. Side effects include saving a .tex, .pdf, and di
 Generate and optionally compile latex equation of subject level ctsem model.
 }
 \details{
+The first equations give the distribution of the parameters that
+vary between subjects. With \code{linearise = FALSE} it is on the raw scale,
+and the next line gives the transform of each parameter from the raw to the
+reported value. A parameter with the transform \code{exp(r)} is lognormal.
+The initial state of a process
+that does not vary between subjects is in the same distribution. A time
+dependent predictor is shown with the dynamics if it has an effect there,
+and otherwise in the cells that read it.
+
+The indicators that are not Gaussian have their own observation equations,
+with the matrices that belong to them: \code{ASYMPTOTES} for binary,
+\code{THRESHOLDS} for ordinal, \code{RESPONSE} for censored and
+\code{WIENER} for choice and response time indicators.
+
 Values of \code{TDrandom} (see \code{\link{ctModel}}) are shown in
 the cells that read them and, where they have an effect on the processes,
 beside the time dependent predictors. A value that names manifest
