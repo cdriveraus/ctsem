@@ -152,7 +152,7 @@ border-radius: 0 4px 4px 0;
 </ul>
 <p>This vignette fits one small model in each of these ways, with both backends (<code>backend = &#39;stan&#39;</code> and <code>backend = &#39;julia&#39;</code>), and compares the intervals.</p>
 <h2 id="sampling-and-optimizing">Sampling and optimizing</h2>
-<p><strong>Sampling</strong> (<code>optimize = FALSE</code>) draws from the posterior by MCMC, with Stan’s sampler for <code>backend = &#39;stan&#39;</code> and the Julia engine’s own sampler for <code>backend = &#39;julia&#39;</code>. The uncertainty is the spread of the draws, and no normal approximation is involved. This is the most reliable approach and the slowest.</p>
+<p><strong>Sampling</strong> (<code>sample = TRUE</code>) draws from the posterior by MCMC, with Stan’s sampler for <code>backend = &#39;stan&#39;</code> and the Julia engine’s own sampler for <code>backend = &#39;julia&#39;</code>. The uncertainty is the spread of the draws, and no normal approximation is involved. This is the most reliable approach and the slowest. On julia the model is fitted first and the chains start there. With <code>optimize = FALSE, sample = TRUE</code> they start at the starting values, with Stan’s warmup schedule, which usually takes longer.</p>
 <p><strong>Optimizing</strong> (<code>optimize = TRUE</code>, the default) finds the mode and approximates the uncertainty from the curvature there. This takes a single fit, but the approximation is a normal distribution, which describes a skewed, bounded or multimodal posterior poorly. Variance parameters estimated from few subjects often have such posteriors.</p>
 <p>For a given <code>priors</code> setting both approaches target the same posterior. With random effects, an optimized fit integrates them with an approximation, and sampling draws them. The sections below compare them, show the options between a single Hessian and full sampling, and then show what changes without priors.</p>
 <h2 id="a-small-model-fit-several-ways">A small model, fit several ways</h2>
@@ -206,14 +206,14 @@ border-radius: 0 4px 4px 0;
 <div class="cell">
 <div class="sourceCode cell-code" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>stan_sample <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(</span>
 <span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">datalong =</span> dat, <span class="at">model =</span> fit_model, <span class="at">backend =</span> <span class="st">&quot;stan&quot;</span>,</span>
-<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">TRUE</span>, <span class="at">optimize =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">TRUE</span>, <span class="at">sample =</span> <span class="cn">TRUE</span>,</span>
 <span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">sampleControl =</span> <span class="fu">list</span>(<span class="at">chains =</span> <span class="dv">1</span>, <span class="at">iter =</span> <span class="dv">400</span>), <span class="at">verbose =</span> <span class="dv">0</span></span>
 <span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; SAMPLING FOR MODEL &#39;ctsm&#39; NOW (CHAIN 1).</span></span>
 <span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
-<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Gradient evaluation took 0.000981 seconds</span></span>
-<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: 1000 transitions using 10 leapfrog steps per transition would take 9.81 seconds.</span></span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Gradient evaluation took 0.001074 seconds</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: 1000 transitions using 10 leapfrog steps per transition would take 10.74 seconds.</span></span>
 <span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Adjust your expectations accordingly!</span></span>
 <span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
 <span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
@@ -240,15 +240,15 @@ border-radius: 0 4px 4px 0;
 <span id="cb4-34"><a href="#cb4-34" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Iteration: 380 / 400 [ 95%]  (Sampling)</span></span>
 <span id="cb4-35"><a href="#cb4-35" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Iteration: 400 / 400 [100%]  (Sampling)</span></span>
 <span id="cb4-36"><a href="#cb4-36" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
-<span id="cb4-37"><a href="#cb4-37" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:  Elapsed Time: 2.174 seconds (Warm-up)</span></span>
-<span id="cb4-38"><a href="#cb4-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                1.61 seconds (Sampling)</span></span>
-<span id="cb4-39"><a href="#cb4-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                3.784 seconds (Total)</span></span>
+<span id="cb4-37"><a href="#cb4-37" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:  Elapsed Time: 2.145 seconds (Warm-up)</span></span>
+<span id="cb4-38"><a href="#cb4-38" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                1.618 seconds (Sampling)</span></span>
+<span id="cb4-39"><a href="#cb4-39" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                3.763 seconds (Total)</span></span>
 <span id="cb4-40"><a href="#cb4-40" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:</span></span></code></pre></div>
 </div>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>julia_sample <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(</span>
 <span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">datalong =</span> dat, <span class="at">model =</span> fit_model, <span class="at">backend =</span> <span class="st">&quot;julia&quot;</span>,</span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">TRUE</span>, <span class="at">optimize =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">TRUE</span>, <span class="at">sample =</span> <span class="cn">TRUE</span>,</span>
 <span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">sampleControl =</span> <span class="fu">list</span>(<span class="at">chains =</span> <span class="dv">1</span>, <span class="at">iter =</span> <span class="dv">250</span>), <span class="at">verbose =</span> <span class="dv">0</span></span>
 <span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div>
 </div>
@@ -371,15 +371,15 @@ border-radius: 0 4px 4px 0;
 <span id="cb13-23"><a href="#cb13-23" aria-hidden="true" tabindex="-1"></a><span class="fu">is.null</span>(state_explicit_opt<span class="sc">$</span>estimate<span class="sc">$</span>se)</span>
 <span id="cb13-24"><a href="#cb13-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
 </div>
-<p><code>manifesttype = 3</code> is a count indicator with a Poisson distribution. With eight subjects and six time points, the profiled Hessian gives no standard errors at all. Sampling with <code>optimize = FALSE</code> draws the states along with the parameters and makes no Gaussian assumption about them:</p>
+<p><code>manifesttype = 3</code> is a count indicator with a Poisson distribution. With eight subjects and six time points, the profiled Hessian gives no standard errors at all. Sampling with <code>sample = TRUE</code> draws the states along with the parameters and makes no Gaussian assumption about them:</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb14"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>state_explicit_samp <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(</span>
 <span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>  count_dat, count_fit_model, <span class="at">backend =</span> <span class="st">&quot;julia&quot;</span>,</span>
-<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">intoverstates =</span> <span class="cn">FALSE</span>, <span class="at">optimize =</span> <span class="cn">FALSE</span>, <span class="at">priors =</span> <span class="cn">TRUE</span>, <span class="at">verbose =</span> <span class="dv">0</span></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">intoverstates =</span> <span class="cn">FALSE</span>, <span class="at">sample =</span> <span class="cn">TRUE</span>, <span class="at">priors =</span> <span class="cn">TRUE</span>, <span class="at">verbose =</span> <span class="dv">0</span></span>
 <span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>state_explicit_samp<span class="sc">$</span>estimate<span class="sc">$</span>se</span>
 <span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_eta1  diff_eta1      cmean T0var_eta1 </span></span>
-<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 0.49928956 0.19096323 0.02078752 0.21417188</span></span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 0.56358555 0.19910064 0.01912548 0.22989393</span></span>
 <span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a><span class="fu">dim</span>(state_explicit_samp<span class="sc">$</span>estimate<span class="sc">$</span>states)</span>
 <span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1] 48  1</span></span></code></pre></div>
 </div>
@@ -388,7 +388,7 @@ border-radius: 0 4px 4px 0;
 <p>The model so far has no individual differences. When parameters vary over subjects, the random effects can be integrated out or sampled, and this decides what an interval describes.</p>
 <ul>
 <li><strong>Integrated out</strong>: an optimized fit, with <code>intoverpop = TRUE</code> or the default <code>&#39;auto&#39;</code>. Random effects that shift a mean in a model with Gaussian indicators are integrated exactly, and others with a Laplace approximation. Every <code>uncertainty</code> method above, <code>is</code> included, then describes this integrated objective and its approximation. Each fit checks the Laplace approximation and says if it affects the estimates, and <code>intoverpop = &#39;variational&#39;</code> or <code>&#39;quadrature&#39;</code> integrates the random effects more exactly. The interval is still a normal approximation at a mode, and a population standard deviation estimated from few subjects usually has a skewed posterior.</li>
-<li><strong>Sampled</strong>: <code>optimize = FALSE</code>, or <code>ctFitUncertainty(fit, &#39;sample&#39;)</code> after an optimized fit. The parameters and each subject’s random effects are drawn together from their joint posterior. Random effects that the Kalman filter integrates exactly, such as random intercepts with Gaussian indicators, are integrated.</li>
+<li><strong>Sampled</strong>: <code>sample = TRUE</code>, or <code>ctFitUncertainty(fit, &#39;sample&#39;)</code> after an optimized fit. The parameters and each subject’s random effects are drawn together from their joint posterior. Random effects that the Kalman filter integrates exactly, such as random intercepts with Gaussian indicators, are integrated.</li>
 </ul>
 <p>Sampling can be quick. It stops when targets for the effective sample size and R-hat are met, and lower targets give a rougher posterior. For a posterior close to normal, a reported 5% or 95% quantile has a Monte Carlo error of about <code>1.96 * 2.1 / sqrt(ESS)</code> posterior standard deviations, and the median <code>1.96 * 1.25 / sqrt(ESS)</code>. Chains whose means differ by <code>d</code> standard deviations show an R-hat of about <code>sqrt(1 + d^2)</code>. <code>minESS = 50</code> with <code>rhatTarget = 1.07</code> aims at about half a posterior standard deviation at the centre. On the models we compared, four chains of 100 to 200 draws were already more accurate than the Laplace normal approximation, at two to three times the cost of the fit. For runs of less than about a minute, keep the chains in the R session (<code>processes = FALSE</code>), because starting Julia in a separate process for each chain takes tens of seconds.</p>
 <p>Here a drift that varies over 30 subjects is summarised three ways. It is a random effect on the dynamics, so <code>&#39;auto&#39;</code> integrates it with the Laplace approximation:</p>
@@ -431,12 +431,12 @@ border-radius: 0 4px 4px 0;
 <span id="cb18-10"><a href="#cb18-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">drift_rows</span>(re_quick, <span class="st">&quot;short sample&quot;</span>, fit_time <span class="sc">+</span> quick_time),</span>
 <span id="cb18-11"><a href="#cb18-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">drift_rows</span>(re_full, <span class="st">&quot;default sample&quot;</span>, fit_time <span class="sc">+</span> full_time))</span>
 <span id="cb18-12"><a href="#cb18-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;               route seconds        quantity       mean         2.5%      97.5%</span></span>
-<span id="cb18-13"><a href="#cb18-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 1 Laplace + Hessian       4 population mean -0.3846532 -0.951272048 -0.1067145</span></span>
-<span id="cb18-14"><a href="#cb18-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 2 Laplace + Hessian       4   population sd  0.4444612           NA         NA</span></span>
-<span id="cb18-15"><a href="#cb18-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 3      short sample      36 population mean -0.3784153 -0.700898988 -0.1456183</span></span>
-<span id="cb18-16"><a href="#cb18-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 4      short sample      36   population sd  0.1895115  0.003872552  0.7090753</span></span>
-<span id="cb18-17"><a href="#cb18-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 5    default sample      44 population mean -0.3698884 -0.704139382 -0.1067192</span></span>
-<span id="cb18-18"><a href="#cb18-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 6    default sample      44   population sd  0.2220093  0.003968197  0.9782423</span></span></code></pre></div>
+<span id="cb18-13"><a href="#cb18-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 1 Laplace + Hessian       3 population mean -0.3846532 -0.951272048 -0.1067145</span></span>
+<span id="cb18-14"><a href="#cb18-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 2 Laplace + Hessian       3   population sd  0.4444612           NA         NA</span></span>
+<span id="cb18-15"><a href="#cb18-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 3      short sample      27 population mean -0.3784153 -0.700898988 -0.1456183</span></span>
+<span id="cb18-16"><a href="#cb18-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 4      short sample      27   population sd  0.1895115  0.003872552  0.7090753</span></span>
+<span id="cb18-17"><a href="#cb18-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 5    default sample      33 population mean -0.3698884 -0.704139382 -0.1067192</span></span>
+<span id="cb18-18"><a href="#cb18-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; 6    default sample      33   population sd  0.2220093  0.003968197  0.9782423</span></span></code></pre></div>
 </div>
 <p>Each subject’s data say little about its own drift here. The Laplace fit’s interval comes from the curvature at its mode, and for the population standard deviation it can give no interval at all, in which case <code>summary()</code> reports <code>NA</code> and the fit warns why. Both samples show a wide, skewed posterior that reaches down to near zero. The default sample is the reference, and the short one is a rougher version of it. Its diagnostics show how rough:</p>
 <div class="cell">
@@ -468,24 +468,24 @@ border-radius: 0 4px 4px 0;
 <td>MLE: likelihood maximum, curvature around it</td>
 </tr>
 <tr class="even">
-<td><code>optimize = FALSE</code></td>
+<td><code>sample = TRUE</code></td>
 <td>posterior draws</td>
 <td>likelihood draws (see below)</td>
 </tr>
 </tbody>
 </table>
-<p>The first three are shown above. <code>stan_map</code> and <code>julia_map</code> are MAP fits, an MLE fit is the same call with <code>priors = FALSE</code>, and <code>stan_sample</code> and <code>julia_sample</code> are posterior draws. The fourth, <code>priors = FALSE</code> with <code>optimize = FALSE</code>, has to be asked for, and both backends warn about it:</p>
+<p>The first three are shown above. <code>stan_map</code> and <code>julia_map</code> are MAP fits, an MLE fit is the same call with <code>priors = FALSE</code>, and <code>stan_sample</code> and <code>julia_sample</code> are posterior draws. The fourth, <code>priors = FALSE</code> with <code>sample = TRUE</code>, has to be asked for, and both backends warn about it:</p>
 <div class="cell">
 <div class="sourceCode cell-code" id="cb20"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a>stan_lik_sample <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(</span>
 <span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">datalong =</span> dat, <span class="at">model =</span> fit_model, <span class="at">backend =</span> <span class="st">&quot;stan&quot;</span>,</span>
-<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">FALSE</span>, <span class="at">optimize =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">FALSE</span>, <span class="at">sample =</span> <span class="cn">TRUE</span>,</span>
 <span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">sampleControl =</span> <span class="fu">list</span>(<span class="at">chains =</span> <span class="dv">1</span>, <span class="at">iter =</span> <span class="dv">200</span>), <span class="at">verbose =</span> <span class="dv">0</span></span>
 <span id="cb20-5"><a href="#cb20-5" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb20-6"><a href="#cb20-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb20-7"><a href="#cb20-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; SAMPLING FOR MODEL &#39;ctsm&#39; NOW (CHAIN 1).</span></span>
 <span id="cb20-8"><a href="#cb20-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
-<span id="cb20-9"><a href="#cb20-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Gradient evaluation took 0.000705 seconds</span></span>
-<span id="cb20-10"><a href="#cb20-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: 1000 transitions using 10 leapfrog steps per transition would take 7.05 seconds.</span></span>
+<span id="cb20-9"><a href="#cb20-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Gradient evaluation took 0.000682 seconds</span></span>
+<span id="cb20-10"><a href="#cb20-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: 1000 transitions using 10 leapfrog steps per transition would take 6.82 seconds.</span></span>
 <span id="cb20-11"><a href="#cb20-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Adjust your expectations accordingly!</span></span>
 <span id="cb20-12"><a href="#cb20-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
 <span id="cb20-13"><a href="#cb20-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
@@ -502,9 +502,9 @@ border-radius: 0 4px 4px 0;
 <span id="cb20-24"><a href="#cb20-24" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Iteration: 180 / 200 [ 90%]  (Sampling)</span></span>
 <span id="cb20-25"><a href="#cb20-25" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: Iteration: 200 / 200 [100%]  (Sampling)</span></span>
 <span id="cb20-26"><a href="#cb20-26" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1: </span></span>
-<span id="cb20-27"><a href="#cb20-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:  Elapsed Time: 11.1 seconds (Warm-up)</span></span>
-<span id="cb20-28"><a href="#cb20-28" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                37.902 seconds (Sampling)</span></span>
-<span id="cb20-29"><a href="#cb20-29" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                49.002 seconds (Total)</span></span>
+<span id="cb20-27"><a href="#cb20-27" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:  Elapsed Time: 8.468 seconds (Warm-up)</span></span>
+<span id="cb20-28"><a href="#cb20-28" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                28.724 seconds (Sampling)</span></span>
+<span id="cb20-29"><a href="#cb20-29" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:                37.192 seconds (Total)</span></span>
 <span id="cb20-30"><a href="#cb20-30" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Chain 1:</span></span>
 <span id="cb20-31"><a href="#cb20-31" aria-hidden="true" tabindex="-1"></a><span class="fu">range</span>(stan_lik_sample<span class="sc">$</span>stanfit<span class="sc">$</span>rawposterior)</span>
 <span id="cb20-32"><a href="#cb20-32" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1]  -150.8883 68001.9921</span></span></code></pre></div>
@@ -512,7 +512,7 @@ border-radius: 0 4px 4px 0;
 <div class="cell">
 <div class="sourceCode cell-code" id="cb21"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a>julia_lik_sample <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(</span>
 <span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">datalong =</span> dat, <span class="at">model =</span> fit_model, <span class="at">backend =</span> <span class="st">&quot;julia&quot;</span>,</span>
-<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">FALSE</span>, <span class="at">optimize =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">cores =</span> <span class="dv">1</span>, <span class="at">priors =</span> <span class="cn">FALSE</span>, <span class="at">sample =</span> <span class="cn">TRUE</span>,</span>
 <span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">sampleControl =</span> <span class="fu">list</span>(<span class="at">chains =</span> <span class="dv">1</span>, <span class="at">iter =</span> <span class="dv">150</span>), <span class="at">verbose =</span> <span class="dv">0</span></span>
 <span id="cb21-5"><a href="#cb21-5" aria-hidden="true" tabindex="-1"></a>)</span>
 <span id="cb21-6"><a href="#cb21-6" aria-hidden="true" tabindex="-1"></a><span class="fu">range</span>(julia_lik_sample<span class="sc">$</span>estimate<span class="sc">$</span>rawposterior)</span>

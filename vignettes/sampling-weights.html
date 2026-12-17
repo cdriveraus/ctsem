@@ -185,7 +185,7 @@ border-radius: 0 4px 4px 0;
 <span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; $loglik_weighted</span></span>
 <span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; [1] -2727.891</span></span></code></pre></div>
 </div>
-<p>A weighted fit maximises a pseudo-likelihood, so likelihood comparisons do not apply: there is no AIC, and <code>logLik()</code> and <code>AIC()</code> refuse. Leave-one-out cross-validation, score tests, adequacy checks and sampling (<code>optimize = FALSE</code>) refuse weights too, and so does the stan backend.</p>
+<p>A weighted fit maximises a pseudo-likelihood, so likelihood comparisons do not apply: there is no AIC, and <code>logLik()</code> and <code>AIC()</code> refuse. Leave-one-out cross-validation, score tests, adequacy checks and sampling (<code>sample = TRUE</code>) refuse weights too, and so does the stan backend.</p>
 <p>These are sampling weights. If each row instead stands for several identical, independent people (frequency weights), the right analysis is the data with those rows repeated, not this one.</p>
 
 
