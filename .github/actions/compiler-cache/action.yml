@@ -1,0 +1,57 @@
+name: Compiler cache for ctsem's Stan models
+description: Has R compile through ccache, with the cache kept between runs (Linux only)
+
+# The three Stan models are nearly all of the time it takes to build ctsem.
+# ccache looks an object up by its preprocessed source and flags, so a change
+# to R code compiles nothing.
+#
+# Run it after setup-r-dependencies, since the key reads the installed
+# packages.
+
+runs:
+  using: composite
+  steps:
+    # GitHub never replaces a cache entry, so the key has to change whenever
+    # the objects do: with the Stan source, and with R, the compiler and the
+    # packages whose headers or tools the build uses. Keyed on the Stan source
+    # alone, the entry of 2026-12-04 was restored for weeks after a package
+    # update had made it useless, and every job compiled both models.
+    - name: What the objects are built with
+      id: toolchain
+      shell: bash
+      run: |
+        Rscript -e '
+          links <- read.dcf("DESCRIPTION", "LinkingTo")[1]
+          links <- trimws(sub("\\(.*", "", strsplit(links, ",")[[1]]))
+          for (p in c(links, "rstantools")) cat(p, format(packageVersion(p)), "\n")
+          cat(R.version.string, "\n")' > "$RUNNER_TEMP/toolchain.txt"
+        g++ --version | head -1 >> "$RUNNER_TEMP/toolchain.txt"
+        cat "$RUNNER_TEMP/toolchain.txt"
+        echo "hash=$(sha256sum "$RUNNER_TEMP/toolchain.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v4
+      with:
+        path: ~/.ccache
+        key: ccache-${{ steps.toolchain.outputs.hash }}-${{ hashFiles('inst/stan/**', 'inst/include/**', 'configure') }}
+        restore-keys: |
+          ccache-${{ steps.toolchain.outputs.hash }}-
+
+    # The flags are R's own without -g. With -g an object also depends on the
+    # directory it is built in, so R CMD check and R CMD INSTALL could not
+    # share one, and it is many times the size.
+    - name: Point R at ccache
+      shell: bash
+      run: |
+        command -v ccache >/dev/null || sudo apt-get install -y ccache
+        mkdir -p ~/.R ~/.ccache
+        {
+          echo 'CC = ccache gcc'
+          echo 'CXX = ccache g++'
+          echo 'CXX11 = ccache g++'
+          echo 'CXX14 = ccache g++'
+          echo 'CXX17 = ccache g++'
+          echo 'CXX20 = ccache g++'
+          echo 'CXX17FLAGS = -O2 -Wall -pedantic'
+        } >> ~/.R/Makevars
+        printf 'max_size = 500M\nsloppiness = include_file_ctime,include_file_mtime,time_macros\n' > ~/.ccache/ccache.conf
+        ccache -z
