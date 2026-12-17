@@ -53,6 +53,19 @@
 # It finds a maximum the sampler's chains reach in their first window. One
 # behind a region of low mass is not found, and neither is anything where the
 # first draws stay centred on the estimate.
+#
+# Where missing TI predictor values are sampled beside the parameters, both
+# steps are of the parameters alone, because the question is about the fit's
+# objective, which has no coordinate for the values. The distance is in the
+# parameters' own covariance, the values integrated out of the Hessian's
+# normal (`_jmap_parameters`, sample_map.jl), against the bar for that many
+# parameters. Over the values too, the bar would grow with their number (45
+# for 20 parameters, 291 with 200 values beside them), so a shift of the
+# parameters alone could stay under it, and values with skewed posteriors
+# could flag a chain whose parameters are near the estimate. The climb is of
+# the fit's objective as the fit took the values: integrated with its units,
+# or held at their imputed means where its route cannot integrate them
+# (`.ctJuliaTIMissingHeld()`).
 
 # The bar on a chain mean's squared distance from the estimate: the 0.999
 # quantile of what one draw from the Hessian's normal has.
@@ -68,6 +81,38 @@
 # How often `ctFit(optimize = FALSE)` fits again from a higher point before it
 # samples from where it is and says so.
 .ctMaximumRounds <- 2L
+
+# Why a sample makes no maximum check, for `$sample$nomaximumcheck`, or NULL
+# where it makes one. `kernel` is `.ctSampleKernel()`'s: the check reads a
+# window the chains draw before the map is learnt, so only NUTS through the
+# learnt map has one to read. It is read for a distance from the estimate in
+# a Hessian's metric, so the chains start there and there is a Hessian: a
+# marginal target's chains start at the interval check's normal where that has
+# a centre of its own (`.ctBackendSmcStart()`). A worker process holds one
+# chain of several.
+.ctMaximumCheckUnmade <- function(asked, kernel, atestimate = TRUE,
+  hessian = TRUE, processes = FALSE) {
+  if (!isTRUE(asked)) return("checks leaves out 'maximum'")
+  if (!identical(kernel, "nuts")) return(paste(.CT_SAMPLE_KERNEL_LABELS[[kernel]],
+    "does not make it"))
+  if (isTRUE(processes)) return("the chains ran in worker processes")
+  if (!isTRUE(hessian)) return("the fit has no Hessian")
+  if (!isTRUE(atestimate)) return(paste("the chains started at the interval",
+    "check's centre, away from the estimate"))
+  NULL
+}
+
+# The check's line in a sample's print: what it found, or why it was not made.
+.ctMaximumCheckText <- function(diagnostics) {
+  record <- diagnostics[["maximumcheck"]]
+  if (is.null(record)) {
+    reason <- diagnostics[["nomaximumcheck"]]
+    return(if (is.null(reason)) NULL else paste0("not made: ", reason))
+  }
+  if (isTRUE(record$higher)) return(paste0("found, log posterior ",
+    format(round(record$gain, 2)), " above the estimate's"))
+  "none found"
+}
 
 # The fit's objective at its estimate, read with the modes its run ended with
 # held (R/ctJuliaFitModes.R), which is the value the estimate maximises; the
@@ -114,10 +159,9 @@
   estimate <- as.numeric(fit$estimate$raw)
   if (length(estimate) != npar) return(record)
   # Sampled missing TI predictor values are never optimised: the climb is of
-  # the parameters, the values held at their imputed means, so its end is a
-  # start the placement can take. Their means still count in the distance,
-  # where a value its data pull from the imputed mean can flag a chain; the
-  # climb then finds nothing (review/TIPRED-imputation-outcome-2026-12.md).
+  # the fit's objective, which integrates them or holds them at their imputed
+  # means, so its end is a start the placement can take
+  # (review/TIPRED-imputation-outcome-2026-12.md).
   drop <- as.integer(fit$model_spec$ti_missing$parameter)
   if (length(drop)) {
     means <- means[-drop, , drop = FALSE]

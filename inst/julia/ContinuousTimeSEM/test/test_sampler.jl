@@ -127,8 +127,8 @@ end
 
 
 # `CTSEMLaplaceObjective`'s inner modes are retained state, warm-started
-# across calls (laplace.jl's own docstring on the struct, and
-# sample_run.jl's on `ctsem_sample_marginal`). A sampler's chain calls the
+# across calls (laplace.jl's own docstring on the struct). A sampler's chain
+# on the marginal objective calls the
 # objective at a different theta on every step, so unlike an optimizer's
 # trajectory the calls are not merely "close together" -- a warm start
 # could in principle land the inner Newton solve at the same theta from

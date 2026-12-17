@@ -8,7 +8,7 @@
 # marginal of theta is the exact Laplace marginal, which a sampler of the
 # marginal objective draws.
 
-using LinearAlgebra
+using LinearAlgebra, Random
 
 isdefined(@__MODULE__, :_fresh_linear) || include("laplace_fixtures.jl")
 
@@ -53,4 +53,37 @@ function _joint_residuals(laplace, draws::AbstractMatrix, npar::Int; every::Int=
         end
     end
     return out
+end
+
+# Theta's exact marginal by importance sampling on the marginal objective: a
+# reference through none of the samplers' code, whose precision is its
+# effective size. The proposal is a multivariate t of 7 degrees of freedom,
+# the prior's width at first, moved to the weighted moments over five rounds.
+# NUTS with a fixed metric was the reference until 2026-12-16 and does not mix
+# on this fixture: with twelve subjects, eight runs of four chains of 1,500 had
+# R-hat 1.05 to 1.23 and smallest effective sizes of 12 to 115, in 79 to 136 s,
+# where this has 1,300 to 4,000 in 22 s (dev4, four threads).
+function _joint_marginal_reference(laplace, centre::AbstractVector;
+    n::Int=20_000, seed::Integer=12)
+    rng = Xoshiro(seed)
+    p, df = length(centre), 7
+    m = collect(Float64, centre)
+    S = Matrix(1.0I, p, p)
+    for round in 1:6
+        k = round < 6 ? 3000 : n
+        L = cholesky(Symmetric(Matrix(S))).L
+        z = randn(rng, p, k) ./ sqrt.(sum(abs2, randn(rng, df, k); dims=1) ./ df)
+        X = m .+ L * z
+        w = ctsem_evaluate_batch(laplace, X) .+
+            (df + p) / 2 .* log1p.(vec(sum(abs2, z; dims=1)) ./ df)
+        w = exp.(w .- maximum(w))
+        w ./= sum(w)
+        m = X * w
+        S = (X .- m) * Diagonal(w) * (X .- m)'
+        round < 6 && continue
+        # Equally weighted draws for the quantiles (systematic resampling).
+        c = cumsum(w)
+        pick = [min(searchsortedfirst(c, (i - 0.5) / n), n) for i in 1:n]
+        return (mean=m, sd=sqrt.(diag(S)), ess=1 / sum(abs2, w), draws=X[:, pick])
+    end
 end

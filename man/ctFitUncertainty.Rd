@@ -84,7 +84,8 @@ sampler's first draws are centred. If that is far from the estimate, it
 optimises from there, and gives a warning if this reaches a higher log
 posterior than the estimate's. The point is kept in
 \code{$sample$maximumcheck$raw}. It costs nothing unless the draws are far
-from the estimate.}
+from the estimate. If the check was not made, printing \code{$sample} says
+why, and \code{$sample$nomaximumcheck} holds the reason.}
 
 \item{finishsamples}{Number of approximate raw parameter draws. If
 \code{NULL}, the number already in the fit's raw posterior
@@ -121,7 +122,7 @@ Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 \code{particles},
 \code{coreset},
 \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
-\code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
+\code{init_scale}, and for NUTS \code{maxdepth},
 \code{target_accept} and \code{adapt_metric}. The entries below do not
 apply to it.
 
@@ -403,15 +404,12 @@ how the population parameters move each subject's random effects through
 the model's equations (\code{cellCoupling}, \code{TRUE} by default). Set
 it to \code{FALSE} to follow them by a linear approximation only.
 
-With \code{intoverstates = FALSE} the map is not used: NUTS samples the
-parameters and the latent states with the fit's curvature as its metric,
-and \code{settleTol} ends its warmup early once the metric stops changing
-(off by default). It needs many more draws for the same effective sample
-size than sampling with the latent states integrated.
+A fit made with \code{intoverstates = FALSE} is sampled over its latent
+states as well, which needs many more draws for the same effective sample
+size.
 
 \code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
-150 iterations or more. It applies with \code{map = FALSE} and with
-\code{intoverstates = FALSE}.
+150 iterations or more. It applies with \code{map = FALSE}.
 The chains start around the fit's estimate. If the random-effects check
 finds that the Laplace
 approximation moves an estimate by a standard error or more, the joint
@@ -476,7 +474,9 @@ conditioned model.
 \emph{Directions with no curvature.} A direction whose curvature is
 negligible compared with the largest is left out when the Hessian is
 inverted, and so is a direction along which the likelihood is flat
-(changing by less than 1.92 over four raw units). Parameters along such a
+(changing by less than 1.92 over four raw units). On a julia fit a
+curvature is also negligible when it is less than 1e-7 of the largest and
+implies a change of less than 1.92 over four raw units. Parameters along such a
 direction get no standard error and are named in
 \code{fit$identifiability}, and \code{$uncertainty$cov} records which
 directions were left out.
