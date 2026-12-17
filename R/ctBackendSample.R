@@ -1393,7 +1393,7 @@
 # says so (`.ctSampleWarn()`). `minESS = 0` takes exactly the count asked for.
 #
 # `.ctSampleMaxDraws` is set from the stored runs of two sampler races
-# (review/SAMPLING-draw-cap-2026-12.md). At 3200, the cap before, 2 of 411 runs
+# (review/SAMPLING-draw-cap-2026-12.md). At 3200, the cap before, 2 of 409 runs
 # of the default sampler stopped short, and 36 over every variant of NUTS.
 # Projected from their ESS and R-hat, 30 of the 36 finish by 10000 and 34 by
 # 20000; the chains of the last two disagreed (R-hat 1.3), where more draws are
