@@ -395,7 +395,7 @@ print.ctPower <- function(x, digits = 3, ...) {
 # true values be computed.
 #' @keywords internal
 .ctPowerAnalyses <- function(model, fitArgs) {
-  example <- "fitArgs must be a named list of analyses, each a list of ctFit arguments, such as list(fit = list()) or list(laplace = list(), sampled = list(optimize = FALSE))."
+  example <- "fitArgs must be a named list of analyses, each a list of ctFit arguments, such as list(fit = list()) or list(laplace = list(), sampled = list(sample = TRUE))."
   if (!is.list(fitArgs) || !length(fitArgs) || is.null(names(fitArgs)) ||
       any(!nzchar(names(fitArgs))) || anyDuplicated(names(fitArgs)) ||
       !all(vapply(fitArgs, is.list, logical(1L))) ||

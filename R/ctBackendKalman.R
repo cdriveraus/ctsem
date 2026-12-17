@@ -288,7 +288,7 @@
 # Read from the specification rather than derived from it. Deriving gave
 # "laplace" for every fit carrying the structure above, which includes every
 # `intoverpop='none'` fit -- the NUTS-over-parameters-and-effects route a
-# sampled fit with random effects takes (`ctFit(optimize=FALSE)`, see the table
+# sampled fit with random effects takes (`ctFit(sample=TRUE)`, see the table
 # in R/ctFit.R). Nothing breaks today, because 'none' and 'laplace' prepare
 # identically and differ only in what happens afterwards, so re-preparing one
 # as the other rebuilds the same structure. It is correct by coincidence
@@ -1251,10 +1251,9 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   # The fit's estimator, as ctFit() hands it to the preparation: stan's
   # schedule of when matrices are recomputed, and whether a missing TI
   # predictor is imputed or a parameter, follow it.
-  optimize <- !isFALSE(if (!is.null(fit$args$resolved)) fit$args$resolved$optimize else
-    fit$args$optimize)
-  standata <- suppressMessages(.ctPrepareData(model, datalong, optimize = optimize,
-    tipredMissing = if (julia) 'leave' else if (optimize) 'impute' else 'sample'))
+  sampled <- .ctFitCallSampled(fit)
+  standata <- suppressMessages(.ctPrepareData(model, datalong, sample = sampled,
+    tipredMissing = if (julia) 'leave' else if (sampled) 'sample' else 'impute'))
   # Settings ctFit() adds to the prepared data, which are the fit's, not the data's.
   for (setting in c('verbose', 'savesubjectmatrices', 'gendata', 'savescores')) {
     if (!is.null(fit$standata[[setting]])) standata[[setting]] <- fit$standata[[setting]]

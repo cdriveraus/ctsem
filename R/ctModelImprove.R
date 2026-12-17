@@ -2308,6 +2308,7 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
   # Optimised, whatever the fit replayed did: refits are compared at their
   # optima, and a sampled fit's call would sample every one.
   args$optimize <- TRUE
+  args$sample <- FALSE
   if (is.list(args$optimcontrol)) args$optimcontrol$callback <- NULL
   args$fit <- FALSE
   args$inits <- NULL

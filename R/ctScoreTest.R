@@ -471,7 +471,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   if (!.ctFitIsJulia(fit)) stop("ctScoreTest() needs a fit from ",
     "ctFit(backend = 'julia'). Refit on that backend to use it.", call. = FALSE)
   if (!is.null(fit$sample)) stop("Score tests are made at an optimum, and this ",
-    "fit was sampled. Fit with optimize = TRUE to test it.", call. = FALSE)
+    "fit was sampled. Fit with sample = FALSE to test it.", call. = FALSE)
   if (isFALSE(fit$args$resolved$intoverstates)) stop("intoverstates = FALSE ",
     "targets the joint density of parameters and states, whose maximum is not ",
     "an estimate of anything (see ?ctFit); there is no fitted model to test.",

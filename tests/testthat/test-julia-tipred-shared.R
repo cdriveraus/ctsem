@@ -156,7 +156,7 @@ test_that('a fixed effect claims no coefficient, and is fitted as a known offset
   gappy$age[gappy$id %in% 1:4] <- NA
   gappyspec <- ctsem:::.ctJuliaTIMissingSampled(suppressWarnings(
     suppressMessages(ctFit(dat = gappy, model = fixedmodel, fit = FALSE,
-      backend = 'julia', optimize = FALSE, intoverpop = 'augmented'))))
+      backend = 'julia', sample = TRUE, intoverpop = 'augmented'))))
   expect_gt(nrow(as.data.frame(gappyspec$ti_missing)), 0L)
   x <- rep(0.1, ctsem:::.ctBackendNpar(gappyspec))
   x[1:2] <- c(0.3, -0.2)

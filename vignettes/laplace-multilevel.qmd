@@ -252,7 +252,7 @@ fit <- ctFit(dat, m, backend = 'julia', intoverpop = 'laplace', cores = 4)
 
 `cores` sets the number of threads used for the integration units, which are
 studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`, and is
-for optimizing only. With `optimize = FALSE` and `intoverpop` left at its
+for optimizing only. With `sample = TRUE` and `intoverpop` left at its
 default, the same model is sampled instead, with the random effects drawn
 along with the parameters.
 
@@ -281,7 +281,7 @@ rbind(
 ```
 
 **`Random-effects correlations (id)`** are correlations between random effects
-on the raw parameter scale. For parameters with identity transforms, like
+on the raw parameter scale. For parameters with linear transforms, like
 these, they are also the correlations of the transformed parameters, but for
 `DRIFT` or `DIFFUSION` they are not. The study level has only one effect here,
 so it has no correlation table.

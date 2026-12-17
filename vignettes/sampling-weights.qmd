@@ -122,7 +122,7 @@ s[c("loglik", "weights", "loglik_weighted")]
 A weighted fit maximises a pseudo-likelihood, so likelihood comparisons do not
 apply: there is no AIC, and `logLik()` and `AIC()` refuse. Leave-one-out
 cross-validation, score tests, adequacy checks and sampling
-(`optimize = FALSE`) refuse weights too, and so does the stan backend.
+(`sample = TRUE`) refuse weights too, and so does the stan backend.
 
 These are sampling weights. If each row instead stands for several identical,
 independent people (frequency weights), the right analysis is the data with

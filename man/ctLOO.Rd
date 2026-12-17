@@ -159,7 +159,7 @@ the estimate. There are two levels:
   random effects integrated out, by the Kalman filter under
   \code{intoverpop = 'augmented'}, by its variational lower bound under
   \code{intoverpop = 'variational'}, and by the Laplace approximation
-  otherwise. On a sampled fit (\code{optimize = FALSE}, or
+  otherwise. On a sampled fit (\code{sample = TRUE}, or
   \code{ctFitUncertainty(fit, 'sample')}) the population parameters are
   its posterior draws. On an optimised fit they are drawn from its normal
   approximation (\code{fit$estimate$cov}, so the fit must have one),

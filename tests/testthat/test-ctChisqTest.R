@@ -138,7 +138,7 @@ test_that("anova() and ctChisqTest() refuse a sampled stan fit, naming ctLOO()",
   m1 <- ctModel(type = "dt", LAMBDA = diag(1), MANIFESTVAR = 0)
   f_opt <- suppressMessages(ctFit(dat, m1, cores = 1, verbose = 0, backend = 'stan'))
   f_samp <- suppressWarnings(suppressMessages(ctFit(dat, m1, cores = 1, verbose = 0,
-    optimize = FALSE, chains = 1, iter = 60, backend = 'stan')))
+    sample = TRUE, chains = 1, iter = 60, backend = 'stan')))
   expect_gt(length(f_samp$stanfit$stanfit@sim), 0)  # genuinely sampled
 
   err <- tryCatch({

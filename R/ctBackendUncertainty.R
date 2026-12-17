@@ -232,7 +232,7 @@
     stop("uncertainty='", uncertainty, "' is not available for an ",
       "intoverstates=FALSE fit: it would score the marginal likelihood, ",
       "which is not what this fit maximised. Use uncertainty='hessian', ",
-      "which profiles the states out, or fit with optimize=FALSE to sample ",
+      "which profiles the states out, or fit with sample=TRUE to sample ",
       "the states and read the posterior directly.", call. = FALSE)
   }
 

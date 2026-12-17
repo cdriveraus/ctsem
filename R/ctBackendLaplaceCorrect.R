@@ -26,7 +26,7 @@
 # CT-SEM/review/PLACED-anywidth-results-2026-10-31.md), so whether to pay
 # for either, and which, is the user's call. A refined fit runs the check first, whatever
 # `checks` says.
-.ctLaplaceCorrectResolve <- function(optimcontrol, intoverpop, optimize,
+.ctLaplaceCorrectResolve <- function(optimcontrol, intoverpop, sample,
   intoverstates) {
   # A variational fit has no Laplace term.
   if (isTRUE(optimcontrol$.variational)) return(FALSE)
@@ -37,9 +37,9 @@
   why <- if (!identical(as.character(intoverpop)[1L], "laplace")) {
     paste0("applies to intoverpop='laplace' only; with intoverpop='",
       intoverpop, "' there is no Laplace term")
-  } else if (!isTRUE(optimize)) {
+  } else if (isTRUE(sample)) {
     paste0("concerns an optimised estimate, and a sampled fit ",
-      "(optimize=FALSE) has none")
+      "(sample=TRUE) has none")
   } else if (!isTRUE(intoverstates)) {
     paste0("concerns the marginal Laplace estimate, which an ",
       "intoverstates=FALSE fit does not make")

@@ -20,7 +20,7 @@
 )
 }
 \arguments{
-\item{fit}{A `ctJuliaFit`, or the shell `ctFit(optimize = FALSE)` is about to
+\item{fit}{A `ctJuliaFit`, or the shell `ctFit(sample = TRUE)` is about to
 fill. Carries the model and data a worker rebuilds its objective from.}
 
 \item{target}{From [.ctBackendSampleTarget()]: what to sample, in a form that

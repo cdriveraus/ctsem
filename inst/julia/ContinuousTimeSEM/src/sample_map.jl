@@ -857,11 +857,11 @@ struct CTSEMJointMap{S}
     placed::Bool
 end
 
-_jmap_with(m::CTSEMJointMap; Lam=m.Lam, h=m.h, G=m.G, cells=m.cells, fns=m.fns,
-    theta0=m.theta0, Ct=m.Ct, order=m.order, tri=m.tri, scale=m.scale,
+_jmap_with(m::CTSEMJointMap; Lam=m.Lam, h=m.h, G=m.G, thref=m.thref, cells=m.cells,
+    fns=m.fns, theta0=m.theta0, Ct=m.Ct, order=m.order, tri=m.tri, scale=m.scale,
     placed=m.placed) =
     CTSEMJointMap(m.sampler, m.npar, m.P, m.row, m.R, m.own, m.members, Lam, h, G,
-        m.thref, cells, fns, theta0, Ct, order, tri, scale, placed)
+        thref, cells, fns, theta0, Ct, order, tri, scale, placed)
 
 """Member `s`'s coupled positions, `R` then its own: the columns of `G[s]`."""
 _jmap_coupled(m::CTSEMJointMap, s::Int) = vcat(m.R, m.own[s])
@@ -2596,6 +2596,34 @@ function _jmap_reflect!(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVect
     return theta, x
 end
 
+"""
+    _jmap_sign_reference(m, results)
+
+`m` with the loadings' reference signs read from draws instead of from the
+point the map was built at: each loading column's reference is the direction
+the draws lie along (the leading eigenvector of their cross product, which a
+draw's sign does not enter), pointed as the column at that point. For a run
+started with no estimate (`ctsem_sample_map`'s `fromstart`), whose start says
+which way a column points but is no estimate of it: a column near orthogonal
+to the start's would flip with every draw. Only where the members' summaries
+are zero, so that `thref`, also the centre of their couplings, enters nothing
+else.
+"""
+function _jmap_sign_reference(m::CTSEMJointMap, results::Vector{_ChainResult})
+    columns = _jmap_loading_columns(m)
+    isempty(columns) && return m
+    thref = copy(m.thref)
+    Theta = reduce(hcat, [_jmap_thetas(m, Matrix{Float64}(view(r.draws, 1:m.npar, :)))
+                          for r in results])
+    for (_, _, idx) in columns
+        X = Theta[idx, :]
+        all(isfinite, X) || continue
+        v = eigen(Symmetric(X * transpose(X))).vectors[:, end]
+        thref[idx] .= dot(v, m.thref[idx]) < 0 ? -v : v
+    end
+    return _jmap_with(m; thref=thref)
+end
+
 ################################################################################
 # The members' scores and summaries
 ################################################################################
@@ -2842,6 +2870,26 @@ function _jmap_build(sampler::CTSEMSampler, theta0::Vector{Float64},
     m = CTSEMJointMap(sampler, npar, P, row, R, own, members, Lam, h, G, copy(th),
         coupling, nothing, copy(theta0), Ct, collect(1:npar), nothing, nothing, placed)
     return m, isempty(flat) ? 0 : _jmap_solve_passes(m)
+end
+
+"""
+    _jmap_identity(sampler, theta0)
+
+The map that changes nothing: theta a shift of its latent coordinates by
+`theta0`, and each unit's coordinates its own standard normal ones (every
+member's summary zero). What a run started with no estimate samples in
+(`ctsem_sample_map`'s `fromstart`), its metric learnt in warm-up.
+"""
+function _jmap_identity(sampler::CTSEMSampler, theta0::Vector{Float64})
+    npar = sampler.npar
+    P, row, R, own, members = _jmap_layout(sampler, false)
+    nP = length(P)
+    nflat = length(sampler.flat_unit)
+    return CTSEMJointMap(sampler, npar, P, row, R, own, members,
+        [zeros(nP, nP) for _ in 1:nflat], [zeros(nP) for _ in 1:nflat],
+        [zeros(nP, length(R) + length(own[s])) for s in 1:nflat],
+        _laplace_extend(sampler.laplace, theta0), nothing, nothing, copy(theta0),
+        Matrix{Float64}(I, npar, npar), collect(1:npar), nothing, nothing, false)
 end
 
 """
@@ -3975,13 +4023,15 @@ chains drawn in pieces that stop at each refit (`_jmap_kept_grow!`); without
 it no refit falls due. Returns the draws of every segment not dropped, chain
 by chain in order (draw `t` drawn under `maps[segment[t]]`) and their number
 a chain, the draws a chain the dropped segments held, the rule's trace, the
-refits' cost in full passes and their record, and the last map.
+refits' cost in full passes and their record, and the last map. `resign`
+takes the loadings' reference signs from the first stretch of kept draws
+(`_jmap_sign_reference`).
 """
 function _jmap_final(m::CTSEMJointMap, chains::_JMapChains,
     nchains::Int, seed::Integer, nwarmup::Int, ndraws::Int, init_scale::Float64,
     eps::Float64, starts, min_ess::Float64, mean_ess::Float64, max_draws::Int,
     rhat_target::Float64, t0::Float64, coordinate, rng, pooled::Matrix{Float64}, cfg;
-    keep_learning::Bool=true, first_refit::Int=160)
+    keep_learning::Bool=true, first_refit::Int=160, resign::Bool=false)
     next = keep_learning ? first_refit : typemax(Int)
     first = min(ndraws, next)
     held = _sample_chains(nchains, cfg.parallel, seed, cfg.centre, cfg.metric, nwarmup,
@@ -3989,7 +4039,8 @@ function _jmap_final(m::CTSEMJointMap, chains::_JMapChains,
         cfg.adapt, _jmap_density_for(m, chains); init_eps=eps, starts=starts,
         progress=cfg.verbose, overwrite=cfg.overwrite,
         progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink)
-    st = _JMapKept(m, typeof(m)[], Vector{_ChainResult}[], Bool[],
+    st = _JMapKept(resign ? _jmap_sign_reference(m, held) : m, typeof(m)[],
+        Vector{_ChainResult}[], Bool[],
         Vector{Matrix{Float64}}[], held, 0, next, pooled, 0, NamedTuple[])
     _jmap_kept_grow!(st, chains, rng, ndraws - first, seed + 500, cfg)
     run = _sample_until_target(() -> _jmap_kept_pool(st),
@@ -4225,6 +4276,16 @@ with `placed`). `nwarmup` is then the chains' whole warm-up, and
 or more (`_adapt_windows`); with the map learnt, no warm-up is that long and
 `adapt_metric` does nothing.
 
+`fromstart` samples from `values` with nothing known of the posterior there,
+as Stan does: no map (`_jmap_identity`), and over `nwarmup` a metric for every
+block of coordinates, theta's, each unit's effects' and each innovation's,
+estimated in Stan's windows (`_adapt_windows`, which need 150 iterations)
+unless `adapt_metric` is FALSE.
+`hessian` is not read. `init_scale` is the spread of the chains' starts about
+`values`, effects' and innovations' coordinates among them, so a small one
+starts every chain near `values` with the effects near their means. The
+loadings' signs are read against the draws' own (`_jmap_sign_reference`).
+
 `coreset` lets the chains move on a coreset of the units, each draw's endpoint
 tested against the full density, where the parameters are the whole vector
 sampled (sample_map_coreset.jl), with the map learnt or `fixed`; false takes
@@ -4244,7 +4305,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=75,
     ndraws::Integer=500, maxdepth::Integer=10, target_accept::Real=0.8,
     maxdelta::Real=1000.0, seed::Integer=20260828, init_scale::Real=1.0,
-    adapt_metric::Bool=false, save_effects::Bool=false,
+    fromstart::Bool=false, adapt_metric::Bool=fromstart, save_effects::Bool=false,
     hessian::Union{Nothing,AbstractMatrix}=nothing, verbose::Bool=false,
     min_ess::Real=0.0, mean_ess::Real=0.0, max_draws::Integer=0,
     rhat_target::Real=1.01, progress_overwrite::Bool=true, progress_callback=nothing,
@@ -4269,6 +4330,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     D = sampler.ndim
     nstates = _sample_nstates(sampler)
     theta0 = collect(Float64, values)[1:npar]
+    unlearnt = fixed || fromstart
     width = _laplace_ensure_pool!(laplace)
     parallel = nchains > 1 && Threads.nthreads() > 1
 
@@ -4292,6 +4354,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         resume.map.sampler.laplace === laplace ||
             throw(ArgumentError("resume is another objective's first window"))
         (resume.map::CTSEMJointMap{typeof(sampler)}, resume.extra)
+    elseif fromstart
+        (_jmap_identity(sampler, theta0), 0)
     elseif hessian === nothing
         th0 = _laplace_extend(laplace, theta0)
         Ls0 = _laplace_popchols(th0, laplace.spec)
@@ -4324,11 +4388,12 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         push!(covs, ones(1, 1))
     end
     metric = _metric_from_covariances(ranges, covs)
-    adapt = [b == 1 for b in eachindex(ranges)]
+    adapt = [fromstart || b == 1 for b in eachindex(ranges)]
     parnames = length(parameter_names) == npar ? String.(parameter_names) :
         [string("theta", j) for j in 1:npar]
     (verbose && resume === nothing && handover === nothing) &&
-        println(_console(), fixed ? "Sampling through the map built from the fit: " :
+        println(_console(), fromstart ? "Sampling from the starting values: " :
+            fixed ? "Sampling through the map built from the fit: " :
             "Sampling through a learnt map: ",
         nchains, " chain(s), ",
         D, " dimensions (", npar, " population + ", D - npar,
@@ -4343,10 +4408,10 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # Theta's triangular map is learnt from the windows' pooled draws, over a
     # third window.
     learn = theta_map
-    (fixed && (first_only || resume !== nothing || handover !== nothing)) &&
-        throw(ArgumentError("fixed keeps the map built from the fit: it has no " *
-            "first window to return or go on from, and takes no handover"))
-    windows = fixed ? Int[] :
+    (unlearnt && (first_only || resume !== nothing || handover !== nothing)) &&
+        throw(ArgumentError("fixed and fromstart learn no map: there is no " *
+            "first window to return or go on from, and no handover to take"))
+    windows = unlearnt ? Int[] :
         windows === nothing ? (learn ? [40, 80, 160] : [40, 80]) : windows
     # What learning reads once the windows end and during the kept draws: how
     # the chains run, what is learnt, the store of exact solves the units'
@@ -4523,7 +4588,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         isempty(windows) ? nwarmup : Int(nsettle), ndraws, Float64(init_scale), eps,
         starts, Float64(min_ess), Float64(mean_ess), max(Int(max_draws), ndraws),
         Float64(rhat_target), t0, coordinate, rng, pooled, cfg;
-        keep_learning=keep_learning && !fixed)
+        keep_learning=keep_learning && !unlearnt, resign=fromstart)
     extra += final.extra
     mf = final.final
     results = final.results
@@ -4568,8 +4633,9 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
               # Iterations a chain before its kept draws: the learning
               # schedule and the final phase's warm-up.
               warmup=learning.total + (isempty(windows) ? nwarmup : Int(nsettle)),
-              # Whether the map built from the fit was kept, nothing learnt.
-              fixed=fixed,
+              # Whether the map built from the fit was kept, nothing learnt,
+              # and whether there was none to build.
+              fixed=fixed, fromstart=fromstart,
               windows=windowlog, coordinates=D - npar - nstates, states=nstates,
               integrated=hybrid,
               kept_gradients=kept_gradients, kept_secs=kept_secs, kept=kept, learnt=learnt,
@@ -4608,8 +4674,9 @@ end
 NUTS on the state-explicit target (`intoverstates = FALSE`), the joint density
 of the parameters and the innovations the latent states are built from.
 `values` are the parameters alone: every chain starts its innovations at draws
-of their standard normal, and the parameters are whitened by the marginal
-Hessian (`hessian`), as on every target. The map learnt is of the parameters,
+of their standard normal (within `init_scale` of zero under `fromstart`), and
+the parameters are whitened by the marginal Hessian (`hessian`), as on every
+target. The map learnt is of the parameters,
 so how the innovations depend on them stays in the target: where a Gaussian
 indicator's measurement variance nears zero the innovations' posterior narrows
 with it, and the chains seldom enter that tail, the map learnt or kept as built

@@ -205,7 +205,7 @@ test_that("a sampled fit draws the free parameters and holds the stated mean", {
   dat <- .stated_data(nsub = 30L, nt = 6L)
   fit <- suppressWarnings(suppressMessages(ctFit(dat,
     .stated_model("mm1=0.7||TRUE", ti = FALSE),
-    backend = "julia", optimize = FALSE, priors = TRUE, cores = 1,
+    backend = "julia", sample = TRUE, priors = TRUE, cores = 1,
     sampleControl = list(chains = 1L, warmup = 30L, draws = 30L, minESS = 0,
       saveEffects = TRUE, processes = FALSE))))
   expect_equal(ncol(fit$estimate$rawposterior), ctsem:::.ctBackendNpar(fit))
