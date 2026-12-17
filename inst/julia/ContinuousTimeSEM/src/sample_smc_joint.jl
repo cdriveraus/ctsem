@@ -114,7 +114,7 @@ function _smc_joint_target(laplace::CTSEMLaplaceObjective, values::AbstractVecto
     # and widened after.
     m, build = _jmap_build(sampler, theta0, cov; cross=cross, cells=cells)
     m0 = _jmap_with(m; Ct=m.Ct .* Float64(widen))
-    unit_cost = _jmap_coreset_capable(laplace) ? _ctsem_unit_shares(laplace) : Float64[]
+    unit_cost = _jmap_coreset_capable(sampler) ? _ctsem_unit_shares(laplace) : Float64[]
     return _SMCJoint(sampler, m0, m0, maxrows, Threads.Atomic{Float64}(0.0), unit_cost,
         build, 0, report, save_effects)
 end
@@ -122,7 +122,7 @@ end
 _smc_objective(t::_SMCJoint) = t.sampler.laplace
 _smc_npar(t::_SMCJoint) = t.sampler.npar
 _smc_ndim(t::_SMCJoint) = t.sampler.ndim
-_smc_capable(t::_SMCJoint) = _jmap_coreset_capable(t.sampler.laplace)
+_smc_capable(t::_SMCJoint) = _jmap_coreset_capable(t.sampler)
 _smc_start_cov(t::_SMCJoint) = t.m0.Ct * transpose(t.m0.Ct)
 _smc_start_geo(t::_SMCJoint) = t.m0
 _smc_logq(t::_SMCJoint, x) = _jmap_start_logdensity(t.m0, x)
@@ -373,7 +373,7 @@ function (d::_SMCThroughMap)(g::AbstractVector{Float64}, xt::AbstractVector)
         fill!(g, 0.0)
         return -Inf
     end
-    v = d.ld(d.gj, _jmap_joint!(d.x, m.sampler, f.theta, f.us))
+    v = d.ld(d.gj, _jmap_joint!(d.x, m.sampler, f.theta, f.us, xt))
     if !(isfinite(v) && _jmap_reverse!(g, m, xt, f, d.gj))
         fill!(g, 0.0)
         return -Inf

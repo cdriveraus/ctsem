@@ -5912,11 +5912,18 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # state-explicit fit has that a marginal one has to run a smoother for.
 .ctJuliaJointStates <- function(spec, joint, x) {
   module <- .ctJuliaModule(spec$project)
-  states <- .ctBackendJuliaValue(module$ctsem_joint_states(joint,
-    .ctJuliaNumericVector(as.numeric(x))))
-  nlatent <- length(spec$model$latentNames)
-  out <- t(matrix(as.numeric(states), nrow = nlatent))
-  colnames(out) <- spec$model$latentNames
+  .ctJuliaStateMatrix(spec, .ctBackendJuliaValue(module$ctsem_joint_states(
+    joint, .ctJuliaNumericVector(as.numeric(x)))))
+}
+
+# The engine's states, a row a state and a column a row of the data, as rows
+# of the data by the model's processes. Its first states are the processes,
+# and the ones after them carry random effects.
+.ctJuliaStateMatrix <- function(spec, states) {
+  processes <- spec$model$latentNames
+  out <- t(matrix(as.numeric(states), ncol = length(spec$times)))
+  out <- out[, seq_along(processes), drop = FALSE]
+  colnames(out) <- processes
   out
 }
 

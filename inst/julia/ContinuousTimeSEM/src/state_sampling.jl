@@ -1310,9 +1310,9 @@ end
 #
 # The optimiser and the sampler both want the same thing from an objective: a
 # value and a gradient at a vector. `CTSEMJointObjective` supplies them over
-# `x = [theta; z]`, so `ctsem_optimize` and `ctsem_sample_marginal` drive the
-# state-explicit target with no changes at all -- the first is typed on
-# `CTSEMOptimisable`, which this is, and the second was already duck-typed.
+# `x = [theta; z]`: to `ctsem_optimize`, which is typed on `CTSEMOptimisable`,
+# and to `ctsem_sample_map`, whose sampler carries the innovations as
+# coordinates (`CTSEMSampler`'s `states`).
 #
 # What that buys, for `optimize=FALSE`, is the estimator this path is actually
 # for: NUTS over parameters *and* states, which is the exact posterior with no
@@ -1393,6 +1393,24 @@ function _ctsem_joint_subject(o::CTSEMJointObjective, i::Int,
     return value + prior - length(z) * log(2 * T(pi)) / 2
 end
 
+"""
+    _ctsem_joint_subject_gradient(o, i, theta, z)
+
+Subject `i`'s term (`_ctsem_joint_subject`) and its gradient over
+`[theta; z]`, `z` its own innovations, by forward mode.
+"""
+function _ctsem_joint_subject_gradient(o::CTSEMJointObjective, i::Int,
+    theta::Vector{Float64}, z::AbstractVector{Float64})
+    npar = length(theta)
+    packed = vcat(theta, z)
+    target = v -> _ctsem_joint_subject(o, i, view(v, 1:npar),
+        view(v, (npar + 1):length(v)), 0)
+    result = DiffResults.GradientResult(packed)
+    result = ForwardDiff.gradient!(result, target, packed)
+    return DiffResults.value(result)::Float64,
+        DiffResults.gradient(result)::Vector{Float64}
+end
+
 function (o::CTSEMJointObjective)(x::AbstractVector{T}) where {T}
     length(x) == ctsem_joint_dimension(o) || throw(DimensionMismatch(
         "x must have $(ctsem_joint_dimension(o)) entries, got $(length(x))"))
@@ -1444,15 +1462,7 @@ function ctsem_evaluate(o::CTSEMJointObjective, x::AbstractVector;
         if gradient
             # `[theta; z_i]`, so the population partials come back from the
             # same pass and are accumulated across subjects.
-            packed = vcat(theta, values[range])
-            target = function (v)
-                return _ctsem_joint_subject(o, i, view(v, 1:o.npar),
-                    view(v, (o.npar + 1):length(v)), 0)
-            end
-            result = DiffResults.GradientResult(packed)
-            result = ForwardDiff.gradient!(result, target, packed)
-            value = DiffResults.value(result)
-            partials = DiffResults.gradient(result)
+            value, partials = _ctsem_joint_subject_gradient(o, i, theta, values[range])
             subject[i] = value
             if !isfinite(value) || !all(isfinite, partials)
                 valid = false

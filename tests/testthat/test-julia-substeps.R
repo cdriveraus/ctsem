@@ -512,8 +512,9 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   expect_gt(length(sampled), 0L)
   for (s in sampled) expect_identical(s$fit$model_spec$max_timestep, mesh)
 
-  # One innovation per substep, so the state-explicit target is longer on the
-  # mesh than on the maxtimestep rule.
+  # The state-explicit target is on the mesh too: one innovation per substep,
+  # so it has more of them than on the maxtimestep rule. The target names the
+  # parameters alone, and the engine adds the innovations.
   sampled <- list()
   expect_error(run(optimize = FALSE, intoverstates = FALSE,
     sampleControl = list(chains = 1, warmup = 10, draws = 10)),
@@ -526,8 +527,7 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   expect_identical(spec$max_timestep, mesh)
   atrule <- spec
   atrule$max_timestep <- spec$substeps$floor
-  expect_length(s$target$estimate,
-    ctsem:::.ctBackendNpar(spec) + ctsem:::.ctJuliaStateDimension(spec))
+  expect_length(s$target$estimate, ctsem:::.ctBackendNpar(spec))
   expect_gt(ctsem:::.ctJuliaStateDimension(spec),
     ctsem:::.ctJuliaStateDimension(atrule))
 })

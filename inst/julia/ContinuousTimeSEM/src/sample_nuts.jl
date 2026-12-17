@@ -27,8 +27,7 @@ NUTS through the map (sample_map.jl) runs with an identity metric in
 coordinates the map has standardised from the fit: theta by the fit's Hessian,
 or by the joint density's curvature at the units' modes
 (`_conditional_population_covariance`), and each unit's effects by its
-summaries. NUTS with a fixed metric (`ctsem_sample_marginal`) builds its
-metric from the Hessian it is handed. So a chain starts with a metric that is
+summaries. So a chain starts with a metric that is
 correct to the accuracy of the Gaussian approximation, and warmup refines it.
 That is the performance argument for sampling after optimising.
 

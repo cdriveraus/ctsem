@@ -154,6 +154,9 @@ the choice and one for the response time given the choice.
   transformation.
 - Where no random effects are sampled, most steps use a weighted subset of
   the subjects, which is faster with many subjects. The draws are exact.
+- `ctFit(optimize = FALSE, intoverstates = FALSE)` samples the latent states as
+  well as the parameters, and the fit reports the posterior mean and standard
+  deviation of each state.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.
