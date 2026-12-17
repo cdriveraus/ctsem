@@ -34,7 +34,8 @@
 "test-ctReport.R",103.6,181,0,0
 "test-ctStanModel-matrices.R",0.3,22,0,0
 "test-ctVarianceDecomposition.R",422.9,132,0,1
-"test-datastart.R",57.5,45,0,0
+"test-datastart.R",16.7,55,0,0
+"test-julia-start-fallback.R",106.6,36,0,0
 "test-dtVct.R",74.1,34,0,0
 "test-duplication-ratchet.R",0.6,10,0,0
 "test-fit-gap.R",1.9,26,0,0
