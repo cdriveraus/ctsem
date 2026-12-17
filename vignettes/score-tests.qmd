@@ -18,6 +18,7 @@ vignette: >
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>", message = FALSE,
   warning = FALSE)
+source('latex-figure.R')
 ```
 
 A fitted model can be wrong in ways its estimates do not show. Subjects may
@@ -84,6 +85,10 @@ vary over subjects.
 model <- ctModel(type = "ct", silent = TRUE,
   manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
   LAMBDA = diag(2))
+```
+
+```{r latex-model, echo = FALSE, out.width = '100%'}
+latexFigure(model)
 ```
 
 ## 1. Subjects who differ in a parameter

@@ -180,10 +180,13 @@ latexFigure(model)
 ```
 
 The first line is the distribution of the random effects. Each person's
-starting values and measurement intercepts are drawn from a normal
-distribution, on the raw scale of the parameters, and then transformed. The
-next two lines are the dynamics, the two after them the measurement, and the
-last line the distribution of the random shocks over an interval.
+starting values and measurement intercepts are drawn from a multivariate
+normal distribution, whose means and covariances are estimated on the raw
+scale of the parameters. The second line gives the transform of each raw
+parameter to the value used in the model, and the third the starting values of
+the processes. The next two lines are the dynamics, the two after them the
+measurement, and the last line the distribution of the random shocks over an
+interval.
 
 To change a matrix, give it to `ctModel()`. A
 number fixes a cell, and a name estimates it. This drift matrix would fix the
@@ -331,6 +334,16 @@ model2 <- ctModel(LAMBDA = diag(2),
   manifestNames = c('stress', 'mood'), latentNames = c('stress', 'mood'),
   TIpredNames = 'age', tipredDefault = FALSE,
   MANIFESTMEANS = c('mm_stress, tipreds=c(age)', 'mm_mood'))
+```
+
+The effect of age shifts the mean of the random effects' distribution for each
+person:
+
+```{r latex-model2, echo = FALSE, out.width = '100%'}
+latexFigure(model2)
+```
+
+```{r fit2}
 fit2 <- ctFit(dat, model2, cores = 2)
 summary(fit2)$tipreds
 anova(fit, fit2)

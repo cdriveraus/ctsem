@@ -220,6 +220,9 @@ values, and of persons with chosen values of a time independent predictor, as
   predictor, with its smoothness estimated from the data. For example
   `CINT = 's(eta1)'` beside a linear drift lets a process change at a rate that
   depends on its level in any smooth way.
+- `ctModelLatex()` writes the equations of any model, including the distribution
+  and transforms of the parameters that vary between subjects, and the
+  observation model of each kind of indicator.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
