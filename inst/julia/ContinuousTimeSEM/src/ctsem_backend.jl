@@ -2318,9 +2318,8 @@ end
 
 Whether `ctsem_optimize` would take `start`: its first trial, by the route's own
 rule (`_ctsem_optimise_trial`, with the gradient), from the state a run begins
-in (`_ctsem_optimise_setup!`). For a caller with a start of its own to try
-before a fallback: R's data-derived starting values are kept only where this
-holds.
+in (`_ctsem_optimise_setup!`). R asks it of each start it would put in place of
+a default start the optimiser refused.
 """
 function ctsem_start_usable(objective::CTSEMOptimisable, start::AbstractVector;
         gradient_method=:adjoint)

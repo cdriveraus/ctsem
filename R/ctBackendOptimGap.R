@@ -692,7 +692,7 @@
   # where that basin put them, the rest may make no sense beside it (held slow
   # beside the intercept that went with a fast drift, the dis model's trend rose
   # without bound and no person's inner mode converged). Only a point the
-  # optimiser can start from (`.ctDataStartUsable()`). One at a time, each once
+  # optimiser can start from (`.ctStartUsable()`). One at a time, each once
   # a fit (`tried`); a point that cannot be used comes back marked so, for the
   # caller to count as tried.
   #
@@ -713,7 +713,7 @@
       from[lead] <- -sign(was) * .ctDataStartRawBound
       point <- .ctBackendEscapeCoordinates(from, lead, npar)
       attr(point, "kind") <- "runoff"
-      if (!.ctDataStartUsable(model_spec, from, gradient, cores)) {
+      if (!isTRUE(.ctStartUsable(model_spec, from, gradient, cores))) {
         attr(point, "unusable") <- TRUE
         return(point)
       }
