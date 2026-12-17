@@ -118,7 +118,7 @@ followups <- list(
     control = list(chains = 1L, draws = 5L, maxdepth = 3L, processes = FALSE),
     cores = 1L))
 # A sampled fit is a route of its own (`intoverpop = 'auto'` resolves to the
-# joint target when `optimize = FALSE`), the same whatever the shape's route,
+# joint target when `sample = TRUE`), the same whatever the shape's route,
 # so it follows one shape only. There the sampled fit and the `sample`
 # follow-up both take the joint target through the map, the filter
 # integrating the intercept (`ctsem_sample_map`). 'checked' (its normal check,
@@ -126,7 +126,7 @@ followups <- list(
 # for by name. NUTS with a fixed metric runs only on the state-explicit
 # target, which no shape records.
 sampled_fit <- list(sampled = function(fit, dat, model) ctFit(dat, model,
-  backend = "julia", optimize = FALSE, priors = TRUE, cores = 1L, verbose = 0,
+  backend = "julia", sample = TRUE, priors = TRUE, cores = 1L, verbose = 0,
   sampleControl = list(chains = 1L, draws = 5L, maxdepth = 3L,
     processes = FALSE)),
   checked = function(fit, dat, model) ctFitUncertainty(fit, "checked", cores = 1L))

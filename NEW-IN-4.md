@@ -130,13 +130,16 @@ the choice and one for the response time given the choice.
 - `ctFitUncertainty()`, which replaces `ctOptimUncertainty()`, computes the
   uncertainty by other methods, such as a sandwich estimator, the bootstrap or
   importance sampling.
-- `ctFit(optimize = FALSE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
+- `ctFit(sample = TRUE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
   samples the posterior until the effective sample size reaches its target. See
   the [uncertainty vignette](https://cdriveraus.github.io/ctsem/articles/uncertainty.html).
+- `sample = TRUE` fits the model first and starts the chains there. This is
+  recommended. `optimize = FALSE`, as in scripts from version 3, samples from
+  the starting values with Stan's warmup schedule.
 - When sampling, ctsem checks whether the first draws are centred away from
   the estimate, which can mean the optimiser stopped at a local maximum. If
   optimising from there reaches a higher log posterior,
-  `ctFit(optimize = FALSE)` fits again from that point and
+  `ctFit(sample = TRUE)` fits again from that point and
   `ctFitUncertainty(fit, 'sample')` gives a warning.
 - If the approximation for the random effects would move an estimate by a
   standard error or more, sampling first fits the model again with
@@ -154,7 +157,7 @@ the choice and one for the response time given the choice.
   transformation.
 - Where no random effects are sampled, most steps use a weighted subset of
   the subjects, which is faster with many subjects. The draws are exact.
-- `ctFit(optimize = FALSE, intoverstates = FALSE)` samples the latent states as
+- `ctFit(sample = TRUE, intoverstates = FALSE)` samples the latent states as
   well as the parameters, and the fit reports the posterior mean and standard
   deviation of each state.
 - The median of the draws (the `50%` column) is the point value. For a single

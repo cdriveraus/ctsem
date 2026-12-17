@@ -319,6 +319,23 @@
     "supply inits.")
 }
 
+# `start` with the values read off the data in place of its own, where
+# `optimcontrol$datastart` leaves them on and the data give any. Exactly, not
+# jittered: where the data decided the value, two runs of the same fit should
+# start in the same place.
+.ctWithDataStart <- function(start, datalong, model, spec, optimcontrol,
+  say = FALSE) {
+  if (!isTRUE(.ctJuliaOr(optimcontrol$datastart, TRUE)) || is.null(datalong))
+    return(start)
+  derived <- try(.ctDataStart(datalong, model, spec, length(start)), silent = TRUE)
+  if (inherits(derived, "try-error") || is.null(derived)) return(start)
+  use <- is.finite(derived)
+  start[use] <- derived[use]
+  if (say) message("Starting values derived from the data for ", sum(use),
+    " of ", length(start), " parameters.")
+  start
+}
+
 #' Starting values derived from the data, on the raw scale.
 #'
 #' @return A numeric vector of length npar, NA wherever nothing was derived, or

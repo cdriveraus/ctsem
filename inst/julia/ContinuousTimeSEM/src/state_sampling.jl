@@ -1314,7 +1314,7 @@ end
 # and to `ctsem_sample_map`, whose sampler carries the innovations as
 # coordinates (`CTSEMSampler`'s `states`).
 #
-# What that buys, for `optimize=FALSE`, is the estimator this path is actually
+# What that buys, for `sample=TRUE`, is the estimator this path is actually
 # for: NUTS over parameters *and* states, which is the exact posterior with no
 # Gaussian assumption about the state anywhere. `optimize=TRUE` gives the joint
 # mode instead -- the same thing Stan's optimiser does at `intoverstates=0`,

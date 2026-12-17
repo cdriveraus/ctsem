@@ -190,7 +190,7 @@ A sample drawn by NUTS through the map also has \code{map}: the gradients
 each effective draw cost, as a number and as a multiple of the cost on a
 normal posterior of the same size, and how well the learnt map fits the
 posterior.
-This is what \code{ctFit(optimize = FALSE)} returns too.
+This is what \code{ctFit(sample = TRUE)} returns too.
 }
 \description{
 Recomputes the uncertainty of an optimised \code{\link{ctFit}} fit and
@@ -207,7 +207,7 @@ against a more exact likelihood (\code{intoverpop = 'quadrature'} or
 \code{filter = 'particle'}), which moves the estimate to the corrected
 point. \code{method = 'sample'} draws from the posterior itself by MCMC and
 sets \code{$estimate$raw} to the median of each raw parameter's draws, as
-\code{ctFit(optimize = FALSE)} does. Both kinds of draws are stored in the
+\code{ctFit(sample = TRUE)} does. Both kinds of draws are stored in the
 same place. A fit with an approximate uncertainty carries
 \code{$uncertainty$settings}, and a sampled fit carries \code{$sample}.
 Methods other than \code{'sample'} refuse a fit that has been sampled.
@@ -340,7 +340,7 @@ ends short of its target.
 \section{Sampling (\code{method = 'sample'})}{
 
 Draws from the posterior by Markov chain Monte Carlo, as
-\code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
+\code{ctFit(backend = 'julia', sample = TRUE)} does and with the same
 defaults. The settings are entries of \code{control}, and
 \code{finishsamples} is not used. The main ones are \code{chains} (4),
 \code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
@@ -351,7 +351,7 @@ are always kept, in \code{fit$sample$effect_mean} and
 or group's deviation from the population value, on the raw scale.
 
 \emph{What is sampled} is the joint posterior of the population parameters
-and the random effects, as for \code{ctFit(optimize = FALSE)}, whichever
+and the random effects, as for \code{ctFit(sample = TRUE)}, whichever
 approximation the fit was optimised with. Random effects that the Kalman
 filter integrates exactly (on intercepts, initial means, manifest means
 and time dependent predictor effects, in a linear Gaussian model) are
@@ -540,7 +540,7 @@ if (isTRUE(ctJuliaStatus()$available)) {
 \seealso{
 \code{\link{ctFitAddSamples}}, the deprecated stan only
 predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
-\code{optimize = FALSE} samples when fitting. \code{\link{ctLaplaceCheck}}
+\code{sample = TRUE} samples when fitting. \code{\link{ctLaplaceCheck}}
 and \code{\link{ctParticleLik}} measure the approximations a julia fit
 makes, which \code{intoverpop = 'quadrature'} and
 \code{filter = 'particle'} correct.

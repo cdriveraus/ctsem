@@ -2,7 +2,7 @@
 #
 # Until review/OPTIM-consolidation-plan-2026-09-25.md P5, `.ctFitJuliaBackendImpl()`
 # built the object for `ctFit(optimize = TRUE)` and `.ctJuliaSampleFit()` built a
-# second one for `ctFit(optimize = FALSE)`, from scratch, independently, so a
+# second one for `ctFit(sample = TRUE)`, from scratch, independently, so a
 # field added to one was missing from the other and nothing said so -- the
 # reader got NULL and took whatever its own default was. `$collapsedScales` was
 # that: the optimised path computed it and warned, and the sampled path did
@@ -68,7 +68,7 @@ suppressWarnings(suppressPackageStartupMessages(library(ctsem)))
     # The route through the whole placement pipeline, whose fields this file
     # checks against the optimised route's.
     sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
-      backend = "julia", cores = 1, priors = TRUE, optimize = FALSE,
+      backend = "julia", cores = 1, priors = TRUE, sample = TRUE,
       sampleControl = list(chains = 1, draws = 25))))
     cached <<- list(optimised = optimised, sampled = sampled)
     cached

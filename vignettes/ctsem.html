@@ -384,7 +384,7 @@ border-radius: 0 4px 4px 0;
 <div class="cell">
 <div class="sourceCode cell-code" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>fit <span class="ot">&lt;-</span> <span class="fu">ctFit</span>(dat, model, <span class="at">cores =</span> <span class="dv">2</span>)</span></code></pre></div>
 </div>
-<p>By default <code>ctFit()</code> finds the maximum likelihood estimates, integrating over the latent states and over the differences between people. <code>cores</code> sets the number of CPU cores to use. <code>priors = TRUE</code> adds weakly informative priors, which helps with small data sets, and <code>optimize = FALSE</code> samples the posterior instead of optimising. <code>vignette(&#39;uncertainty&#39;)</code> compares these.</p>
+<p>By default <code>ctFit()</code> finds the maximum likelihood estimates, integrating over the latent states and over the differences between people. <code>cores</code> sets the number of CPU cores to use. <code>priors = TRUE</code> adds weakly informative priors, which helps with small data sets, and <code>sample = TRUE</code> samples the posterior instead of optimising. <code>vignette(&#39;uncertainty&#39;)</code> compares these.</p>
 <h1 id="reading-the-results">Reading the results</h1>
 <p><code>summary(fit)</code> prints every part of the result. The population values of the parameters are in <code>popmeans</code>:</p>
 <div class="cell">
@@ -547,7 +547,7 @@ border-radius: 0 4px 4px 0;
 <span id="cb17-16"><a href="#cb17-16" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  drift_stress_mood 0.712  5 -0.2870 1.000     1     NA         NA</span></span>
 <span id="cb17-17"><a href="#cb17-17" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; Covariances with: T0m_stress, T0m_mood, mm_stress, mm_mood</span></span>
 <span id="cb17-18"><a href="#cb17-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb17-19"><a href="#cb17-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 1.8, p = 0.968; direction drift_mood 1, mvarmood 0.6, drift_stress -0.57, drift_mood_stress -0.5, mvarstress -0.48</span></span>
+<span id="cb17-19"><a href="#cb17-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; A new dimension of variation: largest eigenvalue 1.8, p = 0.966; direction drift_mood 1, mvarmood 0.6, drift_stress -0.57, drift_mood_stress -0.5, mvarstress -0.48</span></span>
 <span id="cb17-20"><a href="#cb17-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb17-21"><a href="#cb17-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; State dependence of the drift:</span></span>
 <span id="cb17-22"><a href="#cb17-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;  equation   LM df     p</span></span>

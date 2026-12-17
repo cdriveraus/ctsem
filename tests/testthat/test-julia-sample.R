@@ -150,7 +150,7 @@ test_that("sampled effects are each parameter's natural deviation, at reduced ra
   model$pars$indvarying[model$pars$matrix == "T0MEANS" & is.na(model$pars$value)] <- TRUE
   warned <- character()
   run <- function(m, ...) withCallingHandlers(suppressMessages(ctFit(data, m,
-    backend = "julia", cores = 1, priors = TRUE, optimize = FALSE, ...,
+    backend = "julia", cores = 1, priors = TRUE, sample = TRUE, ...,
     sampleControl = list(chains = 1L, draws = 20L, minESS = 0,
       saveEffects = TRUE, processes = FALSE))),
     warning = function(w) {
@@ -1358,6 +1358,7 @@ test_that("a sample without a maximum check says why", {
   expect_match(unmade(FALSE, "nuts"), "'maximum'", fixed = TRUE)
   expect_match(unmade(TRUE, "fitmap"), "map = FALSE", fixed = TRUE)
   expect_match(unmade(TRUE, "smc"), "tempered SMC", fixed = TRUE)
+  expect_match(unmade(TRUE, "start"), "optimize = FALSE", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", processes = TRUE), "worker processes", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", hessian = FALSE), "no Hessian", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", atestimate = FALSE), "away from the estimate",
@@ -1372,7 +1373,7 @@ test_that("a sample without a maximum check says why", {
   expect_null(said(list()))
 })
 
-test_that("ctFit(optimize = FALSE) fits again from a higher point before it samples", {
+test_that("ctFit(sample = TRUE) fits again from a higher point before it samples", {
   skip_without_julia()
   # The check's verdict is put in its place, once: a higher point a little
   # from the placement's estimate. The fit is then made again from that
@@ -1394,7 +1395,7 @@ test_that("ctFit(optimize = FALSE) fits again from a higher point before it samp
       real(fit, centre, ..., stop = stop)
     })
   said <- testthat::capture_messages(fit <- suppressWarnings(ctFit(
-    laplace_fixture_data(), model, backend = "julia", cores = 1, optimize = FALSE,
+    laplace_fixture_data(), model, backend = "julia", cores = 1, sample = TRUE,
     priors = TRUE, sampleControl = list(chains = 2, draws = 40L, minESS = 0))))
   expect_identical(calls, 2L)
   expect_identical(stops, c(TRUE, TRUE))
@@ -1407,6 +1408,57 @@ test_that("ctFit(optimize = FALSE) fits again from a higher point before it samp
   expect_false(mc$higher)
   expect_true(any(grepl("Fitting again from there before sampling", said, fixed = TRUE)))
   expect_true(all(is.finite(fit$estimate$rawposterior)))
+})
+
+test_that("optimize = FALSE samples from the starting values, with nothing fitted first", {
+  skip_without_julia()
+  # Beside the same model sampled from its fit: a random drift, whose effects
+  # are coordinates of the chains, and an intercept the filter integrates.
+  fit <- .map_drift_fixture()
+  # `sample` left out, as in scripts from 3.11.1.
+  run <- function(...) ctFit(laplace_fixture_data(), fit$modelbase,
+    backend = "julia", cores = 1, optimize = FALSE, ...)
+  warned <- testthat::capture_warnings(direct <- suppressMessages(run(
+    sampleControl = list(chains = 2, saveEffects = TRUE))))
+  expect_length(grep("sample=TRUE with optimize=TRUE is recommended", warned,
+    fixed = TRUE), 1L)
+  d <- direct$sample
+  expect_s3_class(direct, "ctJuliaFit")
+  expect_true(d$map$fromstart)
+  expect_identical(d$sampler, "nuts")
+  # Half of `iter`, Stan's split, and nothing of a fit that was not made.
+  expect_identical(d$warmup, 500L)
+  expect_null(direct$optim)
+  expect_null(direct$uncertainty$hessian)
+  expect_null(d[["maximumcheck"]])
+  expect_match(d[["nomaximumcheck"]], "optimize = FALSE", fixed = TRUE)
+  expect_true(any(grepl("from the starting values", capture.output(print(d)),
+    fixed = TRUE)))
+  expect_identical(direct$args$resolved$optimize, FALSE)
+  expect_identical(direct$args$resolved[["sample"]], TRUE)
+  # The same posterior.
+  placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
+    cores = 1, control = list(chains = 2))))
+  expect_lt(.map_z(direct, placed), 4)
+  expect_lt(max(abs(d$effect_mean - placed$sample$effect_mean) /
+    placed$sample$effect_sd), 0.5)
+  # What reads a sampled fit reads this one.
+  expect_false(is.null(summary(direct)$popmeans))
+  expect_true(all(is.finite(ctSubjectPars(direct))))
+
+  # Tempered SMC starts from a fit's normal.
+  expect_error(suppressMessages(run(sampleControl = list(sampler = "smc"))),
+    "Use sample = TRUE with optimize = TRUE", fixed = TRUE)
+  # Where the chains start: `inits` as given, with no mesh to choose and no
+  # other start tried.
+  inits <- as.numeric(fit$estimate$raw) + 0.3
+  at <- ctsem:::.ctJuliaFitAtStart(fit$model_spec, laplace_fixture_data(),
+    fit$modelbase, inits = inits, cores = 1L, optimcontrol = list(), verbose = 0,
+    priors = TRUE, intoverpop = "none", gradient = "auto")
+  expect_equal(at$estimate$raw, inits)
+  # A warmup too short for Stan's windows says so.
+  expect_message(suppressWarnings(run(sampleControl = list(chains = 1,
+    warmup = 60L, draws = 20L, minESS = 0))), "too short to learn")
 })
 
 test_that("a sampler or setting that was removed is refused by name", {
@@ -1436,10 +1488,9 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_identical(kernel("smc"), "smc")
   expect_identical(kernel("nuts", map = FALSE), "fitmap")
   expect_identical(kernel("nuts", map = TRUE), "nuts")
-  learns <- ctsem:::.ctSampleLearns
-  expect_true(learns("nuts"))
-  expect_false(learns("nuts", map = FALSE))
-  expect_false(learns("smc"))
+  # With no fit to build a map from there is none to learn or to keep.
+  expect_identical(kernel("nuts", fromstart = TRUE), "start")
+  expect_identical(kernel("nuts", map = FALSE, fromstart = TRUE), "start")
   # It is NUTS's, refused with another sampler whichever way it is set.
   mapsetting <- ctsem:::.ctSampleMapSetting
   expect_true(mapsetting(list(), "smc"))
@@ -1448,7 +1499,7 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
     "control$map says whether NUTS learns its map", fixed = TRUE)
   expect_error(mapsetting(list(map = "no"), "nuts"),
     "control$map must be TRUE or FALSE", fixed = TRUE)
-  # The settings a caller wrote, as ctFit(optimize = FALSE) reads them before
+  # The settings a caller wrote, as ctFit(sample = TRUE) reads them before
   # it folds its own resolved ones into the control.
   given <- ctsem:::.ctSampleSettingsGiven
   expect_identical(given(list()), character(0))
@@ -1499,6 +1550,13 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
     placeUnits = TRUE, map = FALSE), "fitmap"))
   expect_warning(unused(list(keepLearning = TRUE, unitScale = TRUE), "fitmap"),
     "unitScale, keepLearning are not used by NUTS without a learnt map (map = FALSE)",
+    fixed = TRUE)
+  # From the starting values the warm-up learns the metric, and no map is there
+  # for the rest to act on.
+  expect_no_warning(unused(list(warmup = 300, adapt_metric = FALSE,
+    init_scale = 1, processes = TRUE, map = FALSE), "start"))
+  expect_warning(unused(list(coreset = TRUE, unitScale = TRUE, map = TRUE), "start"),
+    "coreset, map, unitScale are not used by NUTS from the starting values",
     fixed = TRUE)
   # A switch written FALSE where the sampler has nothing for it to turn on
   # asks for what happens anyway. These were errors for the map's switches.
@@ -1810,11 +1868,11 @@ test_that("intoverpop alone says what is sampled", {
   expect_null(ctsem:::.ctBackendSampleCheckControl(list(intoverpop = "none")))
 })
 
-test_that("ctFit(optimize = FALSE) samples the joint posterior and refuses intoverpop = 'laplace'", {
+test_that("ctFit(sample = TRUE) samples the joint posterior and refuses intoverpop = 'laplace'", {
   skip_without_julia()
   data <- laplace_fixture_data()
   prep <- function(model, ...) suppressWarnings(suppressMessages(ctFit(data, model,
-    backend = "julia", cores = 1, optimize = FALSE, fit = FALSE, ...)))
+    backend = "julia", cores = 1, sample = TRUE, fit = FALSE, ...)))
   route <- function(x) ctsem:::.ctBackendIntOverPop(ctsem:::.ctBackendSpec(x))
   # 'auto' samples the joint posterior, whether the filter integrates every
   # effect (a random manifest mean) or not (a random drift).
@@ -1831,13 +1889,13 @@ test_that("ctFit(optimize = FALSE) samples the joint posterior and refuses intov
     "Sampling does not use the Laplace approximation", fixed = TRUE)
 })
 
-test_that("ctFit(optimize = FALSE) samples through the learnt map in worker processes", {
+test_that("ctFit(sample = TRUE) samples through the learnt map in worker processes", {
   skip_without_julia()
   # Each worker builds the joint objective and learns its own map for its own
   # chain. This is the ctFit() entry.
   fit <- suppressWarnings(suppressMessages(ctFit(laplace_fixture_data(),
     laplace_fixture_model(), backend = "julia", cores = 2,
-    priors = TRUE, optimize = FALSE,
+    priors = TRUE, sample = TRUE,
     sampleControl = list(chains = 2, draws = 30, minESS = 0, processes = TRUE))))
   expect_identical(fit$sample$target, "joint")
   expect_identical(fit$sample$sampler, "nuts")
@@ -1979,12 +2037,12 @@ test_that("ctFitUncertainty(fit, 'sample') refuses what it cannot sample", {
   # A stan fit is refused by name, pointing at its own sampling entry point
   # rather than at a julia-only error about model structure.
   expect_error(ctFitUncertainty(ctstantestfit, method = "sample"),
-    "backend='stan'.*optimize.*FALSE")
+    "backend='stan'.*sample.*TRUE")
 
   # The augmented route has no separate posterior over the random effects --
   # they are carried in the state, integrated by the filter -- so the joint
   # target is refused by name. The marginal is not: it is the same augmented
-  # marginal `ctFit(optimize=FALSE, intoverpop='augmented')` already samples, and
+  # marginal `ctFit(sample=TRUE, intoverpop='augmented')` already samples, and
   # `uncertainty = 'sample'` reaches it by the same route.
   set.seed(4)
   data <- do.call(rbind, lapply(1:8, function(i)
@@ -2317,7 +2375,7 @@ test_that("a fixed stepsize is what every chain of NUTS with a fixed metric star
   model$pars$param[free] <- NA
   warned <- character()
   run <- function(...) withCallingHandlers(suppressMessages(ctFit(data, model,
-    backend = "julia", cores = 1, optimize = FALSE, priors = TRUE,
+    backend = "julia", cores = 1, sample = TRUE, priors = TRUE,
     sampleControl = list(map = FALSE, minESS = 0, ...))),
     warning = function(w) {
       warned <<- c(warned, conditionMessage(w))
@@ -2606,7 +2664,7 @@ test_that("a sampled fit's Hessian is not reused as curvature at its mean", {
     fit$uncertainty$hessian)
 })
 
-# The placement pipeline: `ctFit(optimize = FALSE)` places the sampler through
+# The placement pipeline: `ctFit(sample = TRUE)` places the sampler through
 # the same stages `optimize = TRUE` runs -- start, prior warm-up, substep
 # mesh, the approach, the endgame's certification and its resume -- rather
 # than a bare, uncertified optimisation (section 2f,
@@ -2643,7 +2701,7 @@ test_that("a mixed-curvature start is certified before the sampler's metric is b
 
   sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
     backend = "julia", cores = 1, priors = TRUE,
-    optimize = FALSE, inits = saddle,
+    sample = TRUE, inits = saddle,
     sampleControl = list(chains = 1, draws = 20))))
 
   # Certified, not merely run: the placement's own verdict, which is what

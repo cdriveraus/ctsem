@@ -450,7 +450,7 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   expect_lte(max(abs(move) / sqrt(diag(V))), s$target)
 })
 
-# optimize = FALSE places the sampler through the optimising pipeline, and the
+# sample = TRUE places the sampler through the optimising pipeline, and the
 # chains sample the model the placement meshed. The placement was once a bare
 # optimisation that never meshed: the option was accepted and a nonlinear
 # model sampled at one step per interval. The sampled fit is a copy of the
@@ -492,7 +492,7 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   # Worker processes, so that the mesh they are handed is checked: chains run
   # in the session unless `processes = TRUE`, and get processes only when
   # there are cores for more than one.
-  marginal <- run(optimize = FALSE, cores = 2,
+  marginal <- run(sample = TRUE, cores = 2,
     sampleControl = list(chains = 2, draws = 10, processes = TRUE))
   expect_equal(marginal$substeps, optimised$substeps)
   expect_gt(length(sampled), 0L)
@@ -516,7 +516,7 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   # so it has more of them than on the maxtimestep rule. The target names the
   # parameters alone, and the engine adds the innovations.
   sampled <- list()
-  expect_error(run(optimize = FALSE, intoverstates = FALSE,
+  expect_error(run(sample = TRUE, intoverstates = FALSE,
     sampleControl = list(chains = 1, warmup = 10, draws = 10)),
     "handed to the sampler")
   expect_length(sampled, 1L)

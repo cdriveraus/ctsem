@@ -18,7 +18,7 @@
 # was optimised by. Where every effect is affine the joint has none left to
 # draw and is the exact marginal, so no case of its own is needed there. A
 # fit made with intoverpop = 'augmented' carries its effects as states and is
-# sampled as the filter's marginal. `ctFit(optimize=FALSE)` reads its own
+# sampled as the filter's marginal. `ctFit(sample=TRUE)` reads its own
 # `intoverpop`; `ctFitUncertainty(fit, 'sample')` reads the fit's, and its
 # `intoverpop` overrides it there. A separate `control$target`
 # ('joint'/'marginal') said the same thing a second way until 2026-10-07, and
@@ -264,13 +264,13 @@
 # to 3.6 times shorter (review/VARIATIONAL-downstream-2026-11-27.md).
 # Below a standard error the estimate is near the mass and a new fit would
 # only add its cost. A variational or refined fit, or a sampled one, is
-# sampled from where it is. A fit with no check on record (`ctFit(optimize =
-# FALSE)`'s placement, a fit made with checks off) is checked here, quietly:
+# sampled from where it is. A fit with no check on record (`ctFit(sample =
+# TRUE)`'s placement, a fit made with checks off) is checked here, quietly:
 # what its advice would be is what happens next. A variational fit that
 # cannot be made leaves the fit as it was. The caller says whether to look
 # (`control$randomeffectscheck`, from `checks`), and may say how to make the
-# variational fit (`refit`, a function of the fit): `ctFit(optimize =
-# FALSE)`'s placement is no fit `ctFitUpdate()` can replay.
+# variational fit (`refit`, a function of the fit): `ctFit(sample =
+# TRUE)`'s placement is no fit `ctFitUpdate()` can replay.
 .ctSampleStart <- function(fit, cores, verbose, refit = NULL) {
   if (is.null(fit$model_spec$laplace) || .ctLaplaceIsCorrected(fit) ||
       .ctBackendVariational(fit$model_spec) || !is.null(fit$sample)) return(fit)
@@ -298,7 +298,7 @@
 
 # The variational fit a joint sample starts from: the fit's own call
 # replayed by the variational route from its estimate and curvature
-# (`ctFitUpdate()`), as `ctFit(optimize = FALSE)`'s placement is made: an
+# (`ctFitUpdate()`), as `ctFit(sample = TRUE)`'s placement is made: an
 # estimate and its Hessian, with no checks, since the sample replaces what
 # they would say.
 .ctSampleVariationalFit <- function(fit, cores, verbose) {
@@ -306,12 +306,12 @@
   oc <- utils::modifyList(oc, list(checks = FALSE, uncertainty = "hessian",
     estonly = FALSE))
   ctFitUpdate(fit, refit = TRUE, intoverpop = "variational", optimize = TRUE,
-    optimcontrol = oc, cores = cores, verbose = verbose)
+    sample = FALSE, optimcontrol = oc, cores = cores, verbose = verbose)
 }
 
 # Sample a fit's posterior by MCMC: `uncertainty = 'sample'`
-# on `ctFitUncertainty()`, and what `ctFit(backend = 'julia', optimize =
-# FALSE)` calls once its placement optimisation
+# on `ctFitUncertainty()`, and what `ctFit(backend = 'julia', sample =
+# TRUE)` calls once its placement optimisation
 # (`.ctJuliaOptimiseFit()`/`.ctJuliaSampleFit()`) has produced a fit to
 # sample. One runner (`.ctBackendSampleRun()`) for both entry points, so a
 # field one of them adds and the other does not is the bug
@@ -327,16 +327,19 @@
 # fit integrates them, and `handles` when it has already warmed worker
 # processes alongside the placement optimisation that produced `fit`, and
 # `variationalfit`, how it makes the variational fit a flagged placement is
-# sampled from (`.ctSampleStart()`).
+# sampled from (`.ctSampleStart()`). `fromstart`: `fit` holds starting values
+# and no estimate (`.ctJuliaFitAtStart()`), so nothing is checked or solved
+# for there and the chains learn their metric in warm-up.
 #' @keywords internal
 .ctBackendUncertaintySample <- function(fit, control = list(), cores = 1L,
   verbose = 0, state_explicit = isFALSE(fit$args$resolved$intoverstates),
-  handles = NULL, checkcores = cores, given = NULL, variationalfit = NULL) {
+  handles = NULL, checkcores = cores, given = NULL, variationalfit = NULL,
+  fromstart = FALSE) {
 
   .ctBackendSampleCheckControl(control)
   # The settings the caller wrote (`.ctSampleSettingsGiven()`): read off
   # `control` here, and handed in by a caller that adds settings of its own to
-  # it first (`ctFit(optimize = FALSE)`, whose control carries its resolved
+  # it first (`ctFit(sample = TRUE)`, whose control carries its resolved
   # chain count and warmup either way; `.ctUncertaintyEscalate()`, its R-hat
   # target).
   if (is.null(given)) given <- .ctSampleSettingsGiven(control)
@@ -367,10 +370,10 @@
   }
   # Missing TI predictor values are sampled with the rest unless the fit or
   # `control$tipredMissing` says to impute them; a fit that imputed them, the
-  # placement of `ctFit(optimize = FALSE)` among them, gains them here.
+  # placement of `ctFit(sample = TRUE)` among them, gains them here.
   tisampled <- .ctJuliaTIMissingSamples(fit$model_spec, control[["tipredMissing"]]) &&
     NROW(fit$model_spec$ti_imputed) > 0L
-  if (tisampled) fit <- .ctJuliaTIMissingSampleFit(fit)
+  if (tisampled) fit <- .ctJuliaTIMissingSampleFit(fit, atmodes = !fromstart)
   # The check the marginal target's start is built from, where the fit lacks
   # one: DAIS's normal, which the map starts from and is whitened by
   # (`.ctBackendSmcStart()`, `.ctBackendSampleMetric()`), as SMC's particles
@@ -380,12 +383,12 @@
   # because workers may still be warming (`.ctJuliaSampleFit()`). From the
   # sampler's own seed, as its chains are, so that a sample call draws the
   # same whatever R's stream holds.
-  if (marginal && !tisampled)
+  if (marginal && !tisampled && !fromstart)
     fit <- .ctBackendSampleCheck(fit, cores = checkcores, verbose = verbose,
       seed = as.integer(.ctJuliaOr(control$seed, 20260828L)))
-  learns <- .ctSampleLearns(control$sampler, control$map)
-  .ctSampleSettingsUnused(control, .ctSampleKernel(control$sampler,
-    control$map), given, parametersonly = !isTRUE(state_explicit) &&
+  kernel <- .ctSampleKernel(control$sampler, control$map, fromstart)
+  .ctSampleSettingsUnused(control, kernel, given,
+    parametersonly = !isTRUE(state_explicit) &&
       (marginal || !.ctSampleDrawsEffects(fit, control)))
   # Where NUTS learns its map, its warm-up is the map's learning schedule
   # (`ctsem_sample_map`'s `nwarmup`, then its windows), and the engine call
@@ -397,7 +400,7 @@
   # is unused and said to be (`.ctSampleSettingsUnused()`). With
   # `control$map = FALSE` nothing is learnt and `warmup` is the chains' whole
   # warm-up.
-  if (learns) control$warmup <- NULL
+  if (identical(kernel, "nuts")) control$warmup <- NULL
   # The maximum check, on unless the caller left it out. Which runs can make it
   # is `.ctMaximumCheckUnmade()`'s.
   control$maximumcheck <- !isFALSE(control$maximumcheck)
@@ -408,7 +411,7 @@
 
   npar <- length(fit$estimate$raw)
   chains <- max(1L, as.integer(.ctJuliaOr(control$chains, 4L))[1L])
-  # The defaults ctFit(optimize = FALSE) resolves `iter = 1000` to, so the two
+  # The defaults ctFit(sample = TRUE) resolves `iter = 1000` to, so the two
   # entry points to this sampler mean the same thing when nothing is said:
   # 200 is where step-size adaptation has converged and the chains agree.
   warmup <- max(0L, as.integer(.ctJuliaOr(control$warmup, 200L))[1L])
@@ -447,7 +450,8 @@
     # A posterior covariance (the importance draws' or DAIS's) starts the
     # particles at its own width; the check's normal, which is a proposal, at
     # twice it.
-    widen = if (.ctBackendMetricSource(fit) %in% c("is", "dais")) 1 else 2)
+    widen = if (.ctBackendMetricSource(fit) %in% c("is", "dais")) 1 else 2,
+    fromstart = fromstart)
 
   out <- .ctBackendSampleRun(fit, sampletarget, chains = chains, warmup = warmup,
     draws = draws, cores = cores, saveEffects = saveEffects, seed = seed,
@@ -506,6 +510,8 @@
     learnt = .ctMapFitReading(m$learnt, parnames),
     # Whether the map was kept as built from the fit (`control$map = FALSE`).
     fixed = isTRUE(m$fixed),
+    # Whether there was no fit to build one from (`optimize = FALSE`).
+    fromstart = isTRUE(m$fromstart),
     placed = isTRUE(m$placed),
     scale = if (!is.null(m$scale)) lapply(m$scale, as.numeric),
     functions = if (!is.null(m$functions)) lapply(m$functions, as.numeric),
@@ -613,8 +619,8 @@
 
 # For a sample that ended short of its targets where an effective draw cost
 # ten times a normal target's or more: what the map's kept draws say, in place
-# of the advice to raise the draws. NULL otherwise. With `map = FALSE` no map
-# was learnt, and the reason given is that.
+# of the advice to raise the draws. NULL otherwise. With `map = FALSE`, and
+# from the starting values, no map was learnt, and the reason given is that.
 .ctMapFitShortText <- function(diagnostics) {
   map <- diagnostics$map
   if (is.null(map) || !isTRUE(map$cost_normal >= 10)) return(NULL)
@@ -622,6 +628,9 @@
   paste0("An effective draw cost ", signif(map$cost_normal, 2), " times what it ",
     "would on a normal posterior of this size, because ",
     if (isTRUE(map$fixed)) "with map = FALSE the sampler does not learn this posterior's shape." else
+    if (isTRUE(map$fromstart)) paste0("with optimize = FALSE the sampler learns ",
+      "only the scales of this posterior. sample = TRUE with optimize = TRUE ",
+      "usually samples faster.") else
       "the map the sampler learnt fits this one poorly.",
     if (length(named$link)) paste0(" The spread of the random effects changes ",
       "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
@@ -668,7 +677,7 @@
   # marginal target), each unit's effects centred and scaled by its summary
   # at the estimate, `warmup` iterations to tune the step size, and nothing
   # learnt (`fixed` in `ctsem_sample_map`). It is the reference the learnt
-  # map is compared with. Read by `.ctSampleLearns()`.
+  # map is compared with. Read by `.ctSampleKernel()`.
   "map",
   # How many chains a stage of tempered SMC (`sampler = 'smc'`) runs, 200 by
   # default, its cloud the state after each of their moves; read by
@@ -682,7 +691,7 @@
   # The maximum check (R/ctBackendMaximumCheck.R): whether the map's first
   # learning window is read for it, which `checks` says (`ctFitUncertainty()`,
   # `optimcontrol$checks`), and whether a higher point is signalled to the
-  # caller rather than warned about, which `ctFit(optimize = FALSE)` sets.
+  # caller rather than warned about, which `ctFit(sample = TRUE)` sets.
   "maximumcheck", "maximumstop",
   # Whether a joint sample of a Laplace fit reads the random-effects check,
   # making it where the fit has none, and starts from a variational fit where
@@ -879,7 +888,7 @@
 #
 # 'map', the old name of the default, is refused with the new one. NUTS with
 # a fixed metric, which 'nuts' named until then, is `control$map = FALSE`
-# (`.ctSampleLearns()`): the same runner with nothing learnt, on every target.
+# (`.ctSampleKernel()`): the same runner with nothing learnt, on every target.
 #' @keywords internal
 .ctBackendSamplerName <- function(sampler) {
   if (is.null(sampler)) return("nuts")
@@ -892,12 +901,6 @@
     stop("control$sampler must be 'nuts' or 'smc'.", call. = FALSE)
   }
   sampler
-}
-
-# Whether a run's NUTS learns its map: unless `control$map = FALSE` keeps the
-# map built from the fit.
-.ctSampleLearns <- function(sampler, map = NULL) {
-  identical(sampler, "nuts") && !isFALSE(map)
 }
 
 # `control$map`, TRUE unless the control says FALSE. It is NUTS's: with
@@ -915,9 +918,12 @@
 
 # The engine kernel a run takes, for what its settings mean: 'nuts' through
 # the learnt map, 'fitmap' (NUTS through the map built from the fit, nothing
-# learnt: `control$map = FALSE`) or 'smc'.
-.ctSampleKernel <- function(sampler, map = NULL) {
-  if (identical(sampler, "nuts") && isFALSE(map)) "fitmap" else sampler
+# learnt: `control$map = FALSE`), 'start' (NUTS from the starting values with
+# no fit to build a map from, its metric learnt in warm-up:
+# `ctFit(optimize = FALSE, sample = TRUE)`) or 'smc'.
+.ctSampleKernel <- function(sampler, map = NULL, fromstart = FALSE) {
+  if (!identical(sampler, "nuts")) return(sampler)
+  if (isTRUE(fromstart)) "start" else if (isFALSE(map)) "fitmap" else "nuts"
 }
 
 # No setting chooses the sampler: the default runs unless `control$sampler`
@@ -938,18 +944,19 @@
 # NUTS through the learnt map takes its warm-up from its learning windows,
 # none of them long enough for the metric's adaptation (`_adapt_windows`, 150
 # iterations); with nothing learnt (`fitmap`) its warm-up is `warmup` and the
-# metric can adapt over it. A coreset runs only where the parameters are all
+# metric can adapt over it, as it does by default from the starting values
+# (`start`), which have no map and so none of its settings. A coreset runs only where the parameters are all
 # that is sampled (`_jmap_coreset_capable`), so a run that draws random
 # effects or the latent states does not read it either (`parametersonly`
 # below).
 .CT_SAMPLE_SETTING_READERS <- list(
-  warmup = "fitmap",
-  stepsize = c("nuts", "fitmap"),
-  init_scale = c("nuts", "fitmap"),
+  warmup = c("fitmap", "start"),
+  stepsize = c("nuts", "fitmap", "start"),
+  init_scale = c("nuts", "fitmap", "start"),
   particles = "smc",
-  adapt_metric = "fitmap",
+  adapt_metric = c("fitmap", "start"),
   coreset = c("nuts", "fitmap", "smc"),
-  processes = c("nuts", "fitmap"),
+  processes = c("nuts", "fitmap", "start"),
   map = c("nuts", "fitmap"),
   placeUnits = c("nuts", "fitmap"),
   unitScale = c("nuts", "smc"),
@@ -966,6 +973,7 @@
 # What a warning calls each kernel.
 .CT_SAMPLE_KERNEL_LABELS <- c(nuts = "NUTS through the learnt map",
   fitmap = "NUTS without a learnt map (map = FALSE)",
+  start = "NUTS from the starting values (optimize = FALSE)",
   smc = "tempered SMC")
 
 # The settings of the table above that `control` holds: those its caller
@@ -1011,7 +1019,7 @@
 
 # The sampler settings, from either spelling of the control list.
 #
-# `ctFit(optimize = FALSE)` took Stan's names for two of these and
+# `ctFit(sample = TRUE)` took Stan's names for two of these and
 # `ctFitUncertainty(fit, 'sample')` takes the engine's, so both are read here
 # rather than each entry point quietly ignoring what the other documents. The
 # rest are spelled the same on both, and the whole list is assembled in one
@@ -1085,7 +1093,7 @@
     # whose curvature had to be repaired or floored.
     adapt_metric = isTRUE(.ctJuliaOr(control$adapt_metric, FALSE)),
     sampler = .ctBackendSamplerName(control$sampler),
-    # Whether NUTS learns its map (`.ctSampleLearns()`).
+    # Whether NUTS learns its map (`.ctSampleKernel()`).
     map = .ctSampleMapSetting(control, .ctBackendSamplerName(control$sampler)),
     particles = max(2L, as.integer(.ctJuliaOr(control$particles, 200L))[1L]),
     # NUTS through the map and tempered SMC move on a coreset of the units
@@ -1252,7 +1260,7 @@
 
 # The fit with the check `uncertainty = 'checked'` makes
 # (`.ctOptimNormalCheck()`) where it has a Hessian and no check: the placement
-# of `ctFit(optimize = FALSE)`, which forms only the Hessian, and a fit made
+# of `ctFit(sample = TRUE)`, which forms only the Hessian, and a fit made
 # with another method. Also where the fit's check named directions and made
 # no centre, as `'hessian'`'s does not: DAIS below starts there. The marginal sampler starts from the posterior the check
 # expects (`.ctBackendSampleMetric()`), which the Hessian alone is not. The check
@@ -1331,7 +1339,7 @@
 
 .ctBackendSampleTarget <- function(estimate, npar, marginal = FALSE,
   state_explicit = FALSE, hessian = NULL, metric = NULL, smcstart = NULL,
-  widen = 2) {
+  widen = 2, fromstart = FALSE) {
   list(estimate = as.numeric(estimate), npar = as.integer(npar)[1L],
     marginal = isTRUE(marginal), state_explicit = isTRUE(state_explicit),
     hessian = if (is.null(hessian)) NULL else as.matrix(hessian),
@@ -1342,7 +1350,9 @@
     # and how many times the metric's sds wide the particles do: the DAIS normal at 1x where the fit has one, the check's at
     # 2x otherwise (`.ctBackendSmcStart()`).
     smcstart = if (is.null(smcstart)) as.numeric(estimate) else as.numeric(smcstart),
-    widen = as.numeric(widen))
+    widen = as.numeric(widen),
+    # Whether `estimate` holds starting values, with no fit behind them.
+    fromstart = isTRUE(fromstart))
 }
 
 # Where tempered SMC starts its particles: the DAIS normal's centre where
@@ -1478,7 +1488,8 @@
   # (`control$map = FALSE`). A setting of the map that this run's sampler does
   # not read was said to be unused before the call
   # (`.ctSampleSettingsUnused()`) and is left out of it below.
-  learns <- .ctSampleLearns(settings$sampler, settings$map)
+  kernel <- .ctSampleKernel(settings$sampler, settings$map, target$fromstart)
+  learns <- identical(kernel, "nuts")
   objective <- .ctBackendSampleObjective(fit, target)
   # A marginal target is the fit's objective, read at the fit's modes held:
   # a function of the parameters given the fit, which a chain's own history
@@ -1526,8 +1537,10 @@
       .ctProgressOverwrite(verbose)) else NULL)
   # The metric's adaptation belongs to NUTS with a warm-up of its own: the
   # learnt map's warm-ups are its windows', too short for it
-  # (`.CT_SAMPLE_SETTING_READERS`).
-  if (!learns) arguments$adapt_metric <- settings$adapt_metric
+  # (`.CT_SAMPLE_SETTING_READERS`). From the starting values it adapts unless
+  # told not to.
+  if (!learns) arguments$adapt_metric <- if (identical(kernel, "start"))
+    !isFALSE(control$adapt_metric) else settings$adapt_metric
   for (name in c("min_ess", "mean_ess", "max_draws", "rhat_target")) {
     if (!is.null(settings[[name]])) arguments[[name]] <- settings[[name]]
   }
@@ -1566,8 +1579,10 @@
   }
   if (!is.null(report)) arguments$report <- report
   # Learning takes its warm-up from its windows; with nothing learnt the
-  # warm-up asked for is the chains' own (`fixed` in `ctsem_sample_map`).
-  if (learns) arguments$nwarmup <- NULL else arguments$fixed <- TRUE
+  # warm-up asked for is the chains' own (`fixed` and `fromstart` in
+  # `ctsem_sample_map`).
+  if (learns) arguments$nwarmup <- NULL else
+    arguments[[if (identical(kernel, "start")) "fromstart" else "fixed"]] <- TRUE
   # The map's window lines name theta's coordinates, and where its last
   # learning window says it fits poorly the sampler says so before the
   # kept draws start (`.ctMapFitNotice()`).
@@ -1581,7 +1596,7 @@
   if (!settings$cell_coupling) arguments$cell_coupling <- FALSE
   # Read where the parameters are all that is sampled; the engine ignores it
   # where effects or the latent states are drawn (sample_map_coreset.jl).
-  if (!settings$coreset) arguments$coreset <- FALSE
+  if (!settings$coreset || identical(kernel, "start")) arguments$coreset <- FALSE
   metric <- .ctJuliaOr(target$metric, target$hessian)
   if (!is.null(metric)) arguments$hessian <- .ctJuliaPut(as.matrix(metric))
   entry <- module$ctsem_sample_map
@@ -1621,8 +1636,7 @@
   # then goes on from that window. The bar is for the parameters, without any
   # sampled missing TI predictor values among `npar`.
   maximumcheck <- NULL
-  unmade <- .ctMaximumCheckUnmade(control$maximumcheck,
-    .ctSampleKernel(settings$sampler, settings$map),
+  unmade <- .ctMaximumCheckUnmade(control$maximumcheck, kernel,
     hessian = !is.null(metric), processes = !is.null(coordinate),
     atestimate = identical(as.numeric(start), as.numeric(target$estimate)))
   if (is.null(unmade)) {
@@ -1712,7 +1726,8 @@
       .ctJuliaOr(settings$mean_ess, 0))
     # Which posterior this run draws from, said once here rather than left to
     # be inferred from `$sample$target` after the fact.
-    learns <- .ctSampleLearns(settings$sampler, settings$map)
+    kernel <- .ctSampleKernel(settings$sampler, settings$map, target$fromstart)
+    learns <- identical(kernel, "nuts")
     targetlabel <- if (isTRUE(target$state_explicit))
         "the joint posterior over parameters and the latent states"
       else if (isTRUE(target$marginal))
@@ -1730,8 +1745,9 @@
         .ctJuliaOr(settings$min_ess, target_ess), " and R-hat ",
         .ctJuliaOr(settings$rhat_target, 1.01), " are reached") else "", ".") else
     message("Sampling ", targetlabel,
-      if (learns) " by NUTS through a learnt map" else
-        " by NUTS with the fit's metric, no map learnt",
+      switch(kernel, nuts = " by NUTS through a learnt map",
+        start = " by NUTS from the starting values",
+        " by NUTS with the fit's metric, no map learnt"),
       ": ", chains, " chain",
       if (chains == 1L) "" else "s",
       # The map is learnt over windows of its own before any draw is kept,
@@ -1756,8 +1772,8 @@
       verbose = verbose, progress = progress)
     if (!is.null(out)) {
       out$sample$nomaximumcheck <- .ctMaximumCheckUnmade(control$maximumcheck,
-        .ctSampleKernel(.ctBackendSamplerName(control$sampler), control$map),
-        processes = TRUE)
+        .ctSampleKernel(.ctBackendSamplerName(control$sampler), control$map,
+          target$fromstart), processes = TRUE)
       return(out)
     }
     message("Sampling in this session instead.")
@@ -1813,7 +1829,7 @@
 
 # Turn an engine sample result into a fit object.
 #
-# Shared by `ctFitUncertainty(fit, 'sample')` and by `ctFit(optimize = FALSE)`,
+# Shared by `ctFitUncertainty(fit, 'sample')` and by `ctFit(sample = TRUE)`,
 # and by every target: a sample of the joint one returns population parameters
 # and effects, of a marginal one the parameters alone, and one that drew the
 # latent states their mean and sd beside the parameters. Everything after that --
@@ -2422,7 +2438,8 @@ print.ctSampleDiagnostics <- function(x, ...) {
     "through the map, from ", x$nparticles, " particles after ", x$nstages,
     " tempering stages\n", sep = "")
   else cat("  ", x$chains, " chains x ", x$draws, " draws (", x$warmup,
-    " warmup discarded)", if (isTRUE(x$map$fixed)) ", no map learnt" else "",
+    " warmup discarded)", if (isTRUE(x$map$fixed)) ", no map learnt" else
+      if (isTRUE(x$map$fromstart)) ", from the starting values" else "",
     "\n", sep = "")
   if (isTRUE(x$coreset) && any(x$chain_coreset_size > 0)) {
     sizes <- x$chain_coreset_size[x$chain_coreset_size > 0]
@@ -2489,7 +2506,102 @@ print.ctSampleDiagnostics <- function(x, ...) {
   invisible(x)
 }
 
-# `ctFit(backend='julia', optimize=FALSE)`: fit by sampling rather than by
+# The fit object `ctFit(optimize = FALSE, sample = TRUE)` samples from: the
+# starting values in place of an estimate, and nothing optimised. The values
+# are an optimised fit's (`.ctJuliaInitialValues()`, the data's scales, another
+# start where the engine refuses that one) without the prior warm-up, or the
+# caller's `inits` as they are.
+#
+# The filter's meshes are chosen there, the time mesh and the nodes each a
+# level above the first an optimised fit tries: no later stage refines them,
+# and `.ctJuliaSampleMesh()` reads afterwards whether they were fine enough.
+# No plan is learnt for the iterated measurement update (`.ctJuliaRelinPlan()`)
+# either, so every row iterates to its mode, which holds at any distance from
+# the start.
+#' @keywords internal
+.ctJuliaFitAtStart <- function(model_spec, datalong, model, inits, cores,
+  optimcontrol, verbose, priors, intoverpop, gradient) {
+  start <- .ctJuliaInitialValues(.ctBackendNpar(model_spec), inits,
+    initsd = .ctJuliaOr(optimcontrol$initsd, .01), spec = model_spec)
+  if (is.null(inits)) start <- .ctWithDataStart(start, datalong, model,
+    model_spec, optimcontrol, say = verbose > 0)
+  substeps <- NULL
+  mesh <- function(values) {
+    if (is.null(model_spec$substeps)) return(NULL)
+    # Dynamics the filter integrates exactly are refined nowhere and take no
+    # floor of substeps.
+    exact <- .ctJuliaAutoSubsteps(.ctTimeMeshLevel(model_spec, 0L,
+      tol = .ctSubstepMinTol), values, cores = cores)$summary
+    level <- if (exact$finite && exact$refined == 0L) 0L else 1L
+    chosen <- .ctJuliaAutoSubsteps(.ctTimeMeshLevel(model_spec, level), values,
+      cores = cores)
+    model_spec <<- chosen$spec
+    c(chosen$summary, list(level = level, target = model_spec$substeps$target))
+  }
+  model_spec <- .ctNodeMeshLevel(model_spec, min(1L, .ctNodeMeshLevels(model_spec)))
+  substeps <- mesh(start)
+  if (is.null(inits) || identical(inits, "random")) {
+    changed <- .ctStartFallback(model_spec, start, gradient, cores)
+    if (!is.null(changed)) {
+      start <- changed
+      substeps <- mesh(start)
+    }
+  }
+  if (!is.null(model_spec$measurement)) {
+    substeps$nodes <- as.integer(model_spec$measurement$nodes)
+    substeps$points <- as.integer(.ctJuliaOr(model_spec$measurement$points, 0L))
+    if (isTRUE(model_spec$measurement$auto))
+      substeps$nodetarget <- model_spec$measurement$target
+  }
+  structure(list(backend = "julia", model = model, model_spec = model_spec,
+    estimate = list(raw = as.numeric(start), loglik_type = "marginal"),
+    engine = model_spec$engine, substeps = substeps,
+    args = list(backend = "julia", optimcontrol = optimcontrol, cores = cores,
+      priors = priors, intoverpop = intoverpop, intoverstates = TRUE)),
+    class = c("ctJuliaFit", "ctFit"))
+}
+
+# Whether the meshes a run from the starting values was given are fine enough
+# where its posterior is: how far each, a level finer, would move the estimates,
+# in posterior sds, by the optimised fit's reading of it
+# (`.ctJuliaSubstepMove()`, doubled as there), at the fit's point with the
+# draws' covariance as the curvature. Kept on `$substeps`, with a warning where
+# a mesh is over its target (`substeptol`, `nodetol`).
+#' @keywords internal
+.ctJuliaSampleMesh <- function(fit, cores) {
+  spec <- fit$model_spec
+  at <- as.numeric(fit$estimate$raw)
+  curvature <- tryCatch(.ctBackendCovPrecision(fit$estimate$cov),
+    error = function(e) NULL)
+  moves <- function(finer) if (is.null(curvature)) NA_real_ else
+    tryCatch(2 * .ctJuliaSubstepMove(spec, finer, at, at, curvature, cores),
+      error = function(e) NA_real_)
+  over <- character()
+  level <- fit$substeps$level
+  if (isTRUE(level > 0L) && level < .ctTimeMeshLevels(spec)) {
+    chosen <- tryCatch(.ctJuliaAutoSubsteps(.ctTimeMeshLevel(spec, level + 1L), at,
+      cores = cores), error = function(e) NULL)
+    if (isTRUE(chosen$summary$finite)) fit$substeps$shift <- moves(chosen$spec)
+    if (isTRUE(fit$substeps$shift > fit$substeps$target)) over <- c(over,
+      paste0("finer integration steps would move an estimate by about ",
+        signif(fit$substeps$shift, 2), " posterior sds (substeptol = ",
+        fit$substeps$target, ")"))
+  }
+  if (isTRUE(spec$measurement$auto) && .ctNodeMeshLevels(spec) > 1L) {
+    fit$substeps$nodeshift <- moves(.ctNodeMeshLevel(spec, 2L))
+    if (isTRUE(fit$substeps$nodeshift > fit$substeps$nodetarget)) over <- c(over,
+      paste0("more quadrature nodes would move an estimate by about ",
+        signif(fit$substeps$nodeshift, 2), " posterior sds (nodetol = ",
+        fit$substeps$nodetarget, ")"))
+  }
+  if (length(over)) warning("With optimize = FALSE the filter's integration ",
+    "steps and quadrature nodes are chosen at the starting values. Here ",
+    paste(over, collapse = " and "), ". sample = TRUE with optimize = TRUE refines them.",
+    call. = FALSE)
+  fit
+}
+
+# `ctFit(backend='julia', sample=TRUE)`: fit by sampling rather than by
 # maximising.
 #
 # What is sampled depends on `intoverpop` (`.ctBackendSampleRoute()`):
@@ -2503,7 +2615,10 @@ print.ctSampleDiagnostics <- function(x, ...) {
 #
 # 'laplace' is refused by ctFit() before anything is prepared.
 #
-# An optimisation runs first regardless, and is not merely a convenience: the
+# With `optimize = FALSE` the chains start from the starting values
+# (`.ctJuliaFitAtStart()`) and learn their metric in Stan's warm-up windows,
+# and the rest of this comment does not apply. Otherwise an optimisation runs
+# first, and is not merely a convenience: the
 # sampler reads its metric from the fit's curvature, which is the difference
 # between a chain that starts well conditioned and one that spends its warmup
 # discovering what the model could have told it.
@@ -2546,7 +2661,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
 #' @keywords internal
 .ctJuliaSampleFit <- function(model_spec, datalong, model, prepared_data,
   inits, cores, optimcontrol, chains, iter, control, priors, priorscope,
-  intoverpop, gradient, verbose, intoverstates = TRUE) {
+  intoverpop, gradient, verbose, intoverstates = TRUE, optimize = TRUE) {
 
   # The warmup is resolved below whether set or not and folded into the
   # control the sampler reads, so which settings the caller wrote is said
@@ -2562,6 +2677,9 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # A sampler's name, and a `map` written for a sampler other than NUTS, are
   # refused here too, before the placement is fitted.
   .ctSampleMapSetting(control, .ctBackendSamplerName(control$sampler))
+  if (!isTRUE(optimize) && identical(control$sampler, "smc"))
+    stop("sampleControl$sampler = 'smc' starts from an optimised fit. Use ",
+      "sample = TRUE with optimize = TRUE.", call. = FALSE)
   npar <- .ctBackendNpar(model_spec)
   # As in the optimising path: the zero keeps `max` from warning and returning
   # -Inf on a fully fixed model, and the refusal replaces the "invalid
@@ -2578,9 +2696,10 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # `draws` says the post-warmup count directly and wins when given; see the
   # measurements this cap and default were set from in `dev/` history. 200 is
   # the point at which step-size adaptation has converged and chains agree;
-  # capped by half of `iter` so a small `iter` still splits sensibly.
-  warmup <- as.integer(.ctJuliaOr(control$warmup,
-    max(1L, min(200L, floor(iter / 2)))))
+  # capped by half of `iter` so a small `iter` still splits sensibly. From the
+  # starting values the metric is learnt too, so the warmup is Stan's half.
+  warmup <- as.integer(.ctJuliaOr(control$warmup, max(1L,
+    if (isTRUE(optimize)) min(200L, floor(iter / 2)) else floor(iter / 2))))
   draws <- if (!is.null(control$draws)) max(1L, as.integer(control$draws)[1L]) else
     max(1L, as.integer(iter) - warmup)
   seed <- as.integer(.ctJuliaOr(control$seed, 20260828L))
@@ -2590,6 +2709,35 @@ print.ctSampleDiagnostics <- function(x, ...) {
   saveEffects <- isTRUE(.ctJuliaOr(control$saveEffects,
     optimcontrol$saveEffects))
   processes <- isTRUE(.ctJuliaOr(control$processes, FALSE))
+  # What is sampled (`.ctBackendSampleRoute()`): a Laplace route, TRUE's
+  # among them, as 'none'.
+  sampled <- .ctBackendSampleRoute(intoverpop)
+  checks <- .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
+  # `chains`/`warmup`/`draws`/`seed`/`saveEffects`/`processes`, resolved above
+  # from `ctFit()`'s own `iter`/`optimcontrol` vocabulary, folded into
+  # `control` so that `.ctBackendUncertaintySample()` reads them exactly as it
+  # reads a caller's own `control` list.
+  samplecontrol <- utils::modifyList(control,
+    list(chains = chains, warmup = warmup, draws = draws, seed = seed,
+      saveEffects = saveEffects, processes = processes,
+      intoverpop = sampled, maximumcheck = "maximum" %in% checks,
+      randomeffectscheck = isTRUE(optimize) && "randomeffects" %in% checks))
+
+  if (!isTRUE(optimize)) {
+    if (warmup < 150L && !isFALSE(control$adapt_metric)) message("warmup = ",
+      warmup, " is too short to learn the posterior's scales, which takes 150 ",
+      "or more.")
+    # As far from the starting values as random starting values are from zero.
+    samplecontrol$init_scale <- .ctJuliaOr(control$init_scale,
+      .ctJuliaOr(optimcontrol$initsd, .01))
+    out <- .ctBackendUncertaintySample(.ctJuliaFitAtStart(model_spec, datalong,
+      model, inits, cores = cores, optimcontrol = optimcontrol,
+      verbose = verbose, priors = priors, intoverpop = intoverpop,
+      gradient = gradient), control = samplecontrol, cores = cores,
+      verbose = verbose, state_explicit = !isTRUE(intoverstates), given = given,
+      fromstart = TRUE)
+    return(.ctJuliaSampleMesh(out, cores))
+  }
 
   # Whenever the progress line below it will be drawn, not only at `verbose`.
   #
@@ -2647,9 +2795,6 @@ print.ctSampleDiagnostics <- function(x, ...) {
     spec0 <- .ctJuliaTIMissingSampled(spec0)
   }
   workers <- .ctBackendSampleWorkers(chains, cores)
-  # What is sampled (`.ctBackendSampleRoute()`): a Laplace route, TRUE's
-  # among them, as 'none'.
-  sampled <- .ctBackendSampleRoute(intoverpop)
   # Only where the chains will run in worker processes: tempered SMC runs its
   # particles in this session.
   overlap <- processes && !identical(control$sampler, "smc") && workers > 1L &&
@@ -2718,17 +2863,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # From here, sampling is exactly `ctFitUncertainty(placementfit, 'sample')`:
   # one function for both entry points (`.ctBackendUncertaintySample()`,
   # above), so a field it adds is on both routes and a bug in it is one bug,
-  # not two to keep in step. `chains`/`warmup`/`draws`/`seed`/`saveEffects`/
-  # `processes` were resolved above from `ctFit()`'s own `iter`/`optimcontrol`
-  # vocabulary; folded into `control` here so the shared function reads them
-  # exactly as it reads a caller's own `control` list, and `target` as
-  # resolved above.
-  checks <- .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
-  samplecontrol <- utils::modifyList(control,
-    list(chains = chains, warmup = warmup, draws = draws, seed = seed,
-      saveEffects = saveEffects, processes = processes,
-      intoverpop = sampled, maximumcheck = "maximum" %in% checks,
-      randomeffectscheck = "randomeffects" %in% checks))
+  # not two to keep in step.
   # The maximum check (R/ctBackendMaximumCheck.R) may find, from the sampler's
   # first draws, a point above the placement's estimate. The fit is then made
   # again from that point, so that the estimate, its Hessian and the map the

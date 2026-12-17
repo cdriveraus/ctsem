@@ -10,6 +10,7 @@ ctFit(
   model,
   priors = "auto",
   optimize = TRUE,
+  sample = !optimize,
   intoverpop = "auto",
   cores = getOption("mc.cores", 2L),
   inits = NULL,
@@ -52,30 +53,46 @@ models respectively.}
 estimates. \code{TRUE} adds ctsem's \code{normal(0,1)} prior on the raw
 scale to every parameter, giving maximum a posteriori estimates when
 optimising. \code{'auto'} is \code{FALSE} when optimising and \code{TRUE}
-when sampling (\code{optimize=FALSE}), because a parameter the data do not
+when sampling (\code{sample=TRUE}), because a parameter the data do not
 determine has an improper posterior without a prior. \code{'randomCorr'}
 puts the prior on the random-effect correlations only, at every level,
 which helps when the data do not determine those correlations well.
 Sampling with \code{FALSE} or \code{'randomCorr'} gives a warning.
 \code{'randomCorr'} needs \code{backend='julia'}.}
 
-\item{optimize}{if TRUE, estimate by optimisation (maximum likelihood, or
-maximum a posteriori with \code{priors=TRUE}), with standard errors from
-the curvature at the estimate. If FALSE, sample the posterior, with Stan's
-HMC sampler for \code{backend='stan'} and with NUTS for
-\code{backend='julia'} (see \code{sampleControl}). Sampling is slower, but
-does not rely on a normal approximation at the estimate. Other uncertainty
-methods for an optimised fit, including importance sampling, are in
-\code{\link{ctFitUncertainty}}. The point estimate of a sampled fit is the
-median of the draws for each parameter (\code{fit$estimate$raw} on julia,
-\code{fit$stanfit$rawest} on stan).}
+\item{optimize}{if TRUE (the default), estimate by optimisation (maximum
+likelihood, or maximum a posteriori with \code{priors=TRUE}), with standard
+errors from the curvature at the estimate. Other uncertainty methods,
+including importance sampling, are in \code{\link{ctFitUncertainty}}. If
+FALSE, sample the posterior from the starting values, see \code{sample}.}
+
+\item{sample}{if TRUE, sample the posterior, with NUTS for
+\code{backend='julia'} and with Stan's HMC sampler for
+\code{backend='stan'} (see \code{sampleControl}). Sampling is slower than
+optimising, but does not rely on a normal approximation at the estimate. The
+point estimate of a sampled fit is the median of the draws for each
+parameter (\code{fit$estimate$raw} on julia, \code{fit$stanfit$rawest} on
+stan).
+
+On julia, \code{optimize=TRUE} first fits the model and starts the chains
+around that fit, which also gives the sampler the shape of the posterior.
+\code{optimize=FALSE} starts the chains at \code{inits} without fitting
+first, and the sampler learns the scales of the posterior during warmup, as
+Stan does. This usually takes longer, and a warning recommends
+\code{optimize=TRUE}. Models with smooth terms need \code{optimize=TRUE}. On
+stan the chains always start at \code{inits}, and \code{inits='optimize'}
+optimises first.
+
+The default is TRUE with \code{optimize=FALSE} and FALSE otherwise. With
+both set to FALSE the model is not fitted, as with \code{fit=FALSE}, and a
+warning is given.}
 
 \item{intoverpop}{How random effects (individual differences) are handled:
 integrated out of the likelihood, or sampled with the other parameters.
 
 \code{'auto'}, the default, integrates them out when optimizing, as
 \code{TRUE} does, and samples them (\code{'none'}) when
-\code{optimize=FALSE}.
+\code{sample=TRUE}.
 
 \code{TRUE} integrates them out, by \code{'laplace'} on
 \code{backend='julia'} and by \code{'augmented'} on \code{backend='stan'}
@@ -126,9 +143,9 @@ fitted approximation. Its cost grows faster than Laplace's with the number
 of random effects per subject.
 
 \code{FALSE}, or \code{'none'}, samples the random effects with the other
-parameters and needs \code{optimize=FALSE}, because maximising over every
+parameters and needs \code{sample=TRUE}, because maximising over every
 subject's random effects would drive the population variance to zero. With
-\code{optimize=FALSE} on julia, \code{'none'}, \code{'auto'} and
+\code{sample=TRUE} on julia, \code{'none'}, \code{'auto'} and
 \code{TRUE} sample the joint posterior of parameters and random effects.
 Random effects that the Kalman filter integrates exactly (on intercepts,
 initial means, manifest means and time dependent predictor effects, in a
@@ -164,7 +181,7 @@ earlier estimates with the new parameters at or near zero. When the model
 has the same parameters as the fit, the optimiser also starts from the
 fit's curvature, which shortens a refit under other settings, such as a
 variational fit started from a Laplace fit. With
-\code{backend='stan'} and \code{optimize=FALSE}, \code{'optimize'}
+\code{backend='stan'} and \code{sample=TRUE}, \code{'optimize'}
 optimises first and starts the chains there.}
 
 \item{optimcontrol}{List of optimiser settings, with the same meaning on
@@ -176,22 +193,25 @@ stages such as \code{stochastic}, and \code{saem} and \code{checks} under
 setting with its backend and default. A misspelled name, or one the backend
 does not support, is an error.}
 
-\item{sampleControl}{Used when \code{optimize=FALSE}: a list of sampler
+\item{sampleControl}{Used when \code{sample=TRUE}: a list of sampler
 settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 \code{iter} is the number of iterations including warmup (1000).
 \code{warmup} is the number of warmup iterations (200, or half of
-\code{iter} if that is less). On julia the default sampler learns its own
-warmup and does not use it. \code{draws} is the number of draws after
-warmup, and overrides \code{iter} when given. \code{seed} sets the random
-seed. \code{saveEffects} keeps every random-effect draw.
+\code{iter} if that is less, and half of \code{iter} with
+\code{optimize=FALSE}). On julia with \code{optimize=TRUE} the default
+sampler sets its own warmup and does not use it. With
+\code{optimize=FALSE} the warmup should be at least 150, so that the
+sampler can learn the scales of the posterior. \code{draws} is the number
+of draws after warmup, and overrides \code{iter} when given. \code{seed}
+sets the random seed. \code{saveEffects} keeps every random-effect draw.
 \code{processes} (FALSE) runs the chains in separate worker processes, at
 most \code{cores} at once, instead of together in this session. This is
 typically slower.
 
 For \code{backend='julia'} the list also takes \code{sampler}:
 \code{'nuts'} (the default) or \code{'smc'}, described in
-\code{\link{ctFitUncertainty}}. The chains start around an optimised
-fit. Sampling stops when the effective
+\code{\link{ctFitUncertainty}}. \code{'smc'} needs \code{optimize=TRUE}.
+Sampling stops when the effective
 sample size of the worst parameter reaches \code{minESS} (200) and R-hat
 is below \code{rhatTarget} (1.01), and may run to four times the requested
 number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
@@ -328,7 +348,7 @@ rather than just at the earliest observation for that subject. Important when mo
 
 \item{intoverstates}{Logical. TRUE (the default) integrates over the latent
 states with a Kalman filter. FALSE samples the states along with the
-parameters (\code{optimize=FALSE}). With \code{backend='julia'} it avoids
+parameters (\code{sample=TRUE}). With \code{backend='julia'} it avoids
 the Gaussian approximation the filter makes for binary, ordinal and count
 indicators and for dynamics that depend nonlinearly on a state. The fit
 reports the posterior mean of each latent process at each row of the data
@@ -338,8 +358,8 @@ in \code{fit$estimate$states}, and its standard deviation in
 estimated measurement error standard deviation are rarely reached, so its
 lower interval limit can be too high even where R-hat is close to 1. Use
 \code{intoverstates=TRUE} for such models.
-\code{optimize=TRUE} is refused, because the joint mode of states and
-parameters is not a useful estimate. With
+Without \code{sample=TRUE} it is refused, because the joint mode of states
+and parameters is not a useful estimate. With
 \code{optimcontrol$estonly=TRUE} the mode is returned anyway, without
 standard errors.}
 
@@ -360,7 +380,9 @@ for one interval. The steps chosen, and how far the last refinement moved
 the estimates (\code{shift}, in standard errors) and the log likelihood
 (\code{llshift}), are reported in \code{fit$substeps}. When sampling, they are
 chosen at the optimised fit that starts the sampler, and kept for the
-chains.
+chains. With \code{optimize=FALSE} they are chosen at the starting values,
+and a warning is given if finer steps would move the estimates by more than
+\code{substeptol}.
 \code{measurementnodes} (julia backend) sets how many quadrature nodes are
 used where a measurement variance, threshold, asymptote or \code{WIENER}
 cell depends on a latent state, per state, and for a choice and response
@@ -515,7 +537,7 @@ print(summary(fitgrowth)$popmeans)
 summary(fitgrowth)$popsd
 
 # Sampling the posterior instead of optimising:
-# ctFit(ctsemtestdat, model, optimize = FALSE)
+# ctFit(ctsemtestdat, model, sample = TRUE)
 # or, after a fit, ctFitUncertainty(fit, 'sample').
 }
 }

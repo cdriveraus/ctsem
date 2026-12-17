@@ -1557,7 +1557,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   .ctBackendResumeInverse(list(hessian = hessian[index, index, drop = FALSE]))
 }
 
-.ctJuliaUnsupported <- function(model, optimize, priors, intoverpop, gendata,
+.ctJuliaUnsupported <- function(model, priors, intoverpop, gendata,
   stanmodeltext, compileArgs, forcerecompile, intoverstates = TRUE,
   optimcontrol = list(), savescores = FALSE, savesubjectmatrices = FALSE,
   dots = character()) {
@@ -1588,9 +1588,6 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # `'augmented'`), so a `'laplace'` route and a `'none'` route are both FALSE
   # here. Ask the prepared `model_spec` in `.ctFitJuliaBackendImpl()` instead,
   # with `.ctBackendIntOverPop()`.
-  # `optimize=FALSE` is supported now: the engine has its own No-U-Turn sampler,
-  # and which target it samples is decided by `intoverpop`. See
-  # `.ctJuliaSampleFit`.
   # Binary and ordinal manifest variables are supported now: the filter
   # integrates the observation rather than linearising it, which is why it is
   # worth having here at all. See
@@ -4272,7 +4269,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # fit's route integrates them (`.ctJuliaTIIntegrateSetup()`), sampled when
 # sampling -- and 'impute' holds it at its imputed mean. 'auto' and 'sample',
 # the earlier names (an optimised 'auto' imputed, 'sample' needed
-# optimize = FALSE), now mean 'integrate', for scripts that name them.
+# sample = TRUE), now mean 'integrate', for scripts that name them.
 .ctJuliaTIMissingRequest <- function(x, name = "optimcontrol$tipredMissing") {
   if (is.null(x)) return("integrate")
   if (!is.character(x) || length(x) != 1L ||
@@ -4520,7 +4517,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # values holds no Hessian conditional on them at all; beside conditional
 # columns its curvature made a metric the chains could not move on either. The
 # values are not estimated by this: the modes only place the chains.
-.ctJuliaTIMissingSampleFit <- function(fit) {
+#
+# With `atmodes = FALSE` the values start at their imputed means and nothing is
+# solved for: a run from the starting values has no estimate to condition on.
+.ctJuliaTIMissingSampleFit <- function(fit, atmodes = TRUE) {
   cells <- fit$model_spec$ti_imputed
   if (!NROW(cells)) return(fit)
   npar <- length(fit$estimate$raw)
@@ -4528,9 +4528,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     stop("The fit's estimate does not match its specification.", call. = FALSE)
   }
   spec <- fit$model_spec
-  tiint <- .ctJuliaTIIntegrated(spec)
+  tiint <- if (atmodes) .ctJuliaTIIntegrated(spec)
   start <- cells$mu
-  if (is.null(tiint) && !is.null(spec$laplace)) {
+  if (atmodes && is.null(tiint) && !is.null(spec$laplace)) {
     # The fit held the values at their means: the specification that
     # integrates them, for their modes alone.
     spec$tipredMissing <- "integrate"
@@ -7890,7 +7890,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctFitJuliaBackend <- function(datalong, model, prepared_data = NULL, inits = NULL, cores = 1L,
   optimcontrol = list(), verbose = 0L, fit = TRUE,
   priors = FALSE, priorscope = NULL,
-  intoverpop = "augmented", optimize = TRUE, chains = 4L,
+  intoverpop = "augmented", optimize = TRUE, sample = FALSE, chains = 4L,
   iter = 2000L, control = list(), intoverstates = TRUE, forcerecompile = FALSE,
   weights = NULL) {
   .ctJuliaInterruptSafe(.ctFitJuliaBackendImpl(datalong = datalong,
@@ -7898,8 +7898,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     optimcontrol = optimcontrol,
     verbose = verbose, fit = fit, priors = priors, priorscope = priorscope,
     intoverpop = intoverpop,
-    optimize = optimize, chains = chains, iter = iter, control = control,
-    intoverstates = intoverstates, forcerecompile = forcerecompile,
+    optimize = optimize, sample = sample, chains = chains, iter = iter,
+    control = control, intoverstates = intoverstates, forcerecompile = forcerecompile,
     weights = weights))
 }
 
@@ -7908,7 +7908,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   inits = NULL, cores = 1L,
   optimcontrol = list(), verbose = 0L, fit = TRUE,
   priors = FALSE, priorscope = NULL,
-  intoverpop = "augmented", optimize = TRUE, chains = 4L,
+  intoverpop = "augmented", optimize = TRUE, sample = FALSE, chains = 4L,
   iter = 2000L, control = list(), intoverstates = TRUE, forcerecompile = FALSE,
   weights = NULL) {
   # The engine environment and a session restart are ctJuliaSetup()'s own
@@ -7940,7 +7940,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # Resolved, and refused by name where it cannot apply, before anything is
   # prepared or fitted (`.ctLaplaceCorrectResolve()`).
   correctlaplace <- .ctLaplaceCorrectResolve(optimcontrol, intoverpop = intoverpop,
-    optimize = optimize, intoverstates = intoverstates)
+    sample = sample, intoverstates = intoverstates)
   .ctJuliaSaemIterations(optimcontrol, intoverpop = intoverpop,
     intoverstates = intoverstates)
   gradient <- .ctJuliaOr(optimcontrol$gradient, "adjoint")
@@ -7989,7 +7989,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         .ctJuliaOr(optimcontrol$laplace_soft_directions, .ctJuliaSoftDirectionsDefault)
         else optimcontrol$laplace_soft_directions))
   model_spec <- .ctJuliaTIIntegrateSetup(model_spec, tipredMissing, intoverpop, optimcontrol)
-  if (isTRUE(optimize) && NROW(model_spec$ti_imputed) &&
+  if (!isTRUE(sample) && NROW(model_spec$ti_imputed) &&
       identical(model_spec[["tipredMissing"]], "auto") &&
       identical(optimcontrol[["tipredMissing"]], "integrate")) {
     stop("optimcontrol$tipredMissing = 'integrate': missing TI predictor ",
@@ -8013,7 +8013,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (isTRUE(forcerecompile)) model_spec$compiletransforms <- TRUE
   .ctJuliaTIMissingCheck(model_spec)
   .ctJuliaTIMissingWarn(model_spec,
-    sampled = !isTRUE(optimize) && .ctJuliaTIMissingSamples(model_spec))
+    sampled = isTRUE(sample) && .ctJuliaTIMissingSamples(model_spec))
   if (!fit) return(structure(model_spec, class = c("ctJuliaModel", "ctFitModel")))
 
   # Forward-mode gradients for explosive subjects, when asked for: a session
@@ -8028,17 +8028,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       as.numeric(previous), .defer = TRUE), silent = TRUE), add = TRUE)
   }
 
-  # `optimize=FALSE` fits by sampling. Which sampler is decided by
-  # `intoverpop`, which says what has already been integrated out; see
+  # What `sample=TRUE` samples is decided by `intoverpop`, which says what has
+  # already been integrated out, and where its chains start by `optimize`; see
   # `.ctJuliaSampleFit`.
-  out <- if (!isTRUE(optimize)) {
+  out <- if (isTRUE(sample)) {
     .ctJuliaSampleFit(model_spec, datalong = datalong, model = model,
       prepared_data = prepared_data, inits = inits, cores = cores,
       optimcontrol = optimcontrol, chains = chains, iter = iter,
       control = control, priors = priors, priorscope = priorscope,
       intoverpop = intoverpop,
       gradient = gradient, verbose = verbose,
-      intoverstates = intoverstates)
+      intoverstates = intoverstates, optimize = optimize)
   } else {
     .ctJuliaOptimiseFit(model_spec = model_spec, datalong = datalong,
       model = model, prepared_data = prepared_data, inits = inits, cores = cores,
@@ -8179,21 +8179,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # why; `optimcontrol$datastart = FALSE` restores the fixed start. Supplied
   # `inits` are never overridden -- a starting value the caller chose is the
   # one thing here that is not a guess.
-  datastart <- .ctJuliaOr(optimcontrol$datastart, TRUE)
-  # `base` with the values read off the data; `say` for the fit's own start, not
-  # for the run-off escape's (below).
-  withdata <- function(base, say = TRUE) {
-    if (!isTRUE(datastart) || is.null(datalong)) return(base)
-    derived <- try(.ctDataStart(datalong, model, model_spec, npar), silent = TRUE)
-    if (inherits(derived, "try-error") || is.null(derived)) return(base)
-    use <- is.finite(derived)
-    # Exactly, not jittered: where the data decided the value, two runs of
-    # the same fit should start in the same place.
-    base[use] <- derived[use]
-    if (say && verbose > 0) message("Starting values derived from the data for ",
-      sum(use), " of ", npar, " parameters.")
-    base
-  }
+  # `say` for the fit's own start, not for the run-off escape's (below).
+  withdata <- function(base, say = TRUE) .ctWithDataStart(base, datalong, model,
+    model_spec, optimcontrol, say = say && verbose > 0)
   if (is.null(inits)) start <- withdata(start)
   # A start of ctsem's own may be moved where the engine refuses it
   # (`.ctStartFallback()`), one the caller supplied never is.
@@ -9545,7 +9533,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (!inherits(profiled, "try-error")) out$optim$hessian_profile <- profiled
     message("No standard errors: an optimised intoverstates=FALSE fit has ",
       "only the profile curvature, which the states flatten. Use ",
-      "optimize=FALSE to sample them, or intoverstates=TRUE.")
+      "sample=TRUE to sample them, or intoverstates=TRUE.")
   }
   # A fit's default is for building a model: the curvature's normal, on the
   # density the fit ends on, with the normal check made and recorded beside
@@ -9567,17 +9555,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   uncertaintycontrol$check <- identical(uncertainty, "hessian") &&
     "intervals" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
   uncertain <- isTRUE(intoverstates) && !isTRUE(optimcontrol$estonly)
-  # One way to sample: `ctFit(optimize = FALSE)`, which places the sampler
+  # One way to sample: `ctFit(sample = TRUE)`, which places the sampler
   # through this same pipeline before ever reaching this stage (see
   # `.ctJuliaSampleFit()`, R/ctBackendSample.R). Asking for
   # `uncertainty = 'sample'` here would mean sampling immediately after an
   # ML/MAP optimisation that never wanted a metric built for it, on a fit
-  # whose `optimize = TRUE` the caller specifically chose -- refused by
-  # name rather than left to run two optimisations for one fit.
+  # the caller did not ask to sample -- refused by name rather than left to
+  # run two optimisations for one fit.
   if (uncertain && identical(uncertainty, "sample")) {
     stop("optimcontrol$uncertainty = 'sample' is refused here: sampling ",
-      "needs its own placement, which optimize = TRUE does not run. Use ",
-      "ctFit(optimize = FALSE) to fit and sample together, or ",
+      "needs its own placement, which an optimised fit does not run. Use ",
+      "ctFit(sample = TRUE) to fit and sample together, or ",
       "ctFitUncertainty(fit, 'sample') on this fit once it is made.",
       call. = FALSE)
   }
