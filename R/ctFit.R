@@ -1367,6 +1367,12 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   if(!(is.numeric(verbose) || is.logical(verbose)) || length(verbose) != 1L ||
       is.na(verbose) || verbose < 0 || verbose != round(verbose))
     stop("verbose must be 0, 1 or 2.", call.=FALSE)
+  # A smooth term's smoothness is estimated by the fit that places the chains,
+  # so a run with no such fit would hold it at its starting value.
+  if(sample && !isTRUE(optimize) && (length(ctstanmodel$TIsmooths) ||
+      .ctStateSmoothHas(ctstanmodel))) stop("Smooth terms, s(), need ",
+    "optimize=TRUE with sample=TRUE: their smoothness is estimated before ",
+    "sampling.", call.=FALSE)
   if(backend %in% 'julia') {
     dots <- if(length(.standots)) {
       dotnames <- .dotnames[!.dotnames %in% .ctFitOldArgs]
@@ -1422,13 +1428,6 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   priors <- !priorscope %in% 'none'
 
   datalong <- data.frame(datalong)
-
-  # A smooth term's smoothness is estimated by the fit that places the chains,
-  # so a run with no such fit would hold it at its starting value.
-  if(sample && !isTRUE(optimize) && (length(ctstanmodel$TIsmooths) ||
-      .ctStateSmoothHas(ctstanmodel))) stop("Smooth terms, s(), need ",
-    "optimize=TRUE with sample=TRUE: their smoothness is estimated before ",
-    "sampling.", call.=FALSE)
 
   # Optimising before sampling is the recommended way (Charles, 2026-12-17).
   # Both arguments are named, since optimize=TRUE alone does not sample. Stan's
