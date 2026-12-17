@@ -96,8 +96,8 @@ anova.ctStanFit <- function(object, ...) {
     length(fit$stanfit$stanfit@sim) > 0
 }
 
-# Whether the fit's call sampled: `sample`, or `optimize = FALSE` in a fit made
-# before `sample` was an argument. `[[`: without a `sample`, `$sample` answers
+# Whether the fit's call sampled: `sample` as ctFit() resolved it, or
+# `optimize = FALSE` in a fit made before `sample` was an argument. `[[`: without a `sample`, `$sample` answers
 # with `sampleControl`.
 .ctFitCallSampled <- function(fit) {
   args <- if (!is.null(fit$args$resolved)) fit$args$resolved else fit$args

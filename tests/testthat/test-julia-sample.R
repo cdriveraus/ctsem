@@ -1415,10 +1415,13 @@ test_that("optimize = FALSE samples from the starting values, with nothing fitte
   # Beside the same model sampled from its fit: a random drift, whose effects
   # are coordinates of the chains, and an intercept the filter integrates.
   fit <- .map_drift_fixture()
+  # `sample` left out, as in scripts from 3.11.1.
   run <- function(...) ctFit(laplace_fixture_data(), fit$modelbase,
-    backend = "julia", cores = 1, sample = TRUE, optimize = FALSE, ...)
-  direct <- suppressWarnings(suppressMessages(run(sampleControl = list(chains = 2,
-    saveEffects = TRUE))))
+    backend = "julia", cores = 1, optimize = FALSE, ...)
+  warned <- testthat::capture_warnings(direct <- suppressMessages(run(
+    sampleControl = list(chains = 2, saveEffects = TRUE))))
+  expect_length(grep("sample=TRUE with optimize=TRUE is recommended", warned,
+    fixed = TRUE), 1L)
   d <- direct$sample
   expect_s3_class(direct, "ctJuliaFit")
   expect_true(d$map$fromstart)
@@ -1432,6 +1435,7 @@ test_that("optimize = FALSE samples from the starting values, with nothing fitte
   expect_true(any(grepl("from the starting values", capture.output(print(d)),
     fixed = TRUE)))
   expect_identical(direct$args$resolved$optimize, FALSE)
+  expect_identical(direct$args$resolved[["sample"]], TRUE)
   # The same posterior.
   placed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
     cores = 1, control = list(chains = 2))))
@@ -1444,7 +1448,7 @@ test_that("optimize = FALSE samples from the starting values, with nothing fitte
 
   # Tempered SMC starts from a fit's normal.
   expect_error(suppressMessages(run(sampleControl = list(sampler = "smc"))),
-    "Use optimize = TRUE with it", fixed = TRUE)
+    "Use sample = TRUE with optimize = TRUE", fixed = TRUE)
   # Where the chains start: `inits` as given, with no mesh to choose and no
   # other start tried.
   inits <- as.numeric(fit$estimate$raw) + 0.3

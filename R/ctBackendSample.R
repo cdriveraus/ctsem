@@ -629,7 +629,8 @@
     "would on a normal posterior of this size, because ",
     if (isTRUE(map$fixed)) "with map = FALSE the sampler does not learn this posterior's shape." else
     if (isTRUE(map$fromstart)) paste0("with optimize = FALSE the sampler learns ",
-      "only the scales of this posterior. optimize = TRUE usually samples faster.") else
+      "only the scales of this posterior. sample = TRUE with optimize = TRUE ",
+      "usually samples faster.") else
       "the map the sampler learnt fits this one poorly.",
     if (length(named$link)) paste0(" The spread of the random effects changes ",
       "with ", .ctMapFitNames(named$link), ". Writing the model so that the ",
@@ -2595,7 +2596,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   }
   if (length(over)) warning("With optimize = FALSE the filter's integration ",
     "steps and quadrature nodes are chosen at the starting values. Here ",
-    paste(over, collapse = " and "), ". optimize = TRUE refines them.",
+    paste(over, collapse = " and "), ". sample = TRUE with optimize = TRUE refines them.",
     call. = FALSE)
   fit
 }
@@ -2678,7 +2679,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   .ctSampleMapSetting(control, .ctBackendSamplerName(control$sampler))
   if (!isTRUE(optimize) && identical(control$sampler, "smc"))
     stop("sampleControl$sampler = 'smc' starts from an optimised fit. Use ",
-      "optimize = TRUE with it.", call. = FALSE)
+      "sample = TRUE with optimize = TRUE.", call. = FALSE)
   npar <- .ctBackendNpar(model_spec)
   # As in the optimising path: the zero keeps `max` from warning and returning
   # -Inf on a fully fixed model, and the refusal replaces the "invalid

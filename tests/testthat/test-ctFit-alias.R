@@ -70,19 +70,19 @@ test_that("optimize and sample say whether a fit is optimised, sampled, both or 
     silent=TRUE)
   dat <- data.frame(id=rep(1:2, each=3), time=rep(0:2, 2), Y1=c(0, 1, 0, 1, 1, 0))
   expect_identical(formals(ctFit)$optimize, TRUE)
-  expect_identical(formals(ctFit)$sample, FALSE)
+  expect_identical(formals(ctFit)$sample, quote(!optimize))
   prep <- function(...) suppressMessages(ctFit(dat, model, ...))
 
-  # Neither: the model unfitted, as fit = FALSE returns it. `optimize = FALSE`
-  # alone sampled until 4.0.0.
+  # Neither: the model unfitted, as fit = FALSE returns it.
   for (backend in c('julia', 'stan')) {
     plain <- prep(fit = FALSE, backend = backend)
-    expect_warning(neither <- prep(optimize = FALSE, backend = backend),
+    expect_warning(neither <- prep(optimize = FALSE, sample = FALSE, backend = backend),
       'optimize=FALSE and sample=FALSE, so the model is not fitted')
     plain$args <- neither$args <- NULL
     expect_equal(neither, plain)
   }
   expect_no_warning(prep(optimize = FALSE, sample = TRUE, fit = FALSE))
+  expect_error(prep(optimize = NULL, fit = FALSE), 'optimize must be')
   expect_error(prep(sample = NA, fit = FALSE), 'sample must be')
   expect_error(prep(sample = 'nuts', fit = FALSE), 'sample must be')
 
@@ -90,19 +90,30 @@ test_that("optimize and sample say whether a fit is optimised, sampled, both or 
   priors <- function(...) prep(fit = FALSE, ...)$args$resolved$priors
   expect_identical(priors(), FALSE)
   expect_identical(priors(sample = TRUE), TRUE)
+  expect_identical(priors(optimize = FALSE), TRUE)
   expect_identical(priors(sample = TRUE, optimize = FALSE), TRUE)
 
-  # A fit made when `optimize = FALSE` alone sampled is refitted by sampling,
-  # and one made since keeps the way its chains start.
-  old <- prep(sample = TRUE, fit = FALSE)
-  old$args$input$sample <- NULL
-  old$args$input$optimize <- FALSE
-  replay <- ctsem:::.ctFitReplayArgs(old)
-  expect_identical(replay[['sample']], TRUE)
-  expect_null(replay$optimize)
-  replay <- ctsem:::.ctFitReplayArgs(prep(sample = TRUE, optimize = FALSE, fit = FALSE))
-  expect_identical(replay[['sample']], TRUE)
-  expect_identical(replay$optimize, FALSE)
+  # `optimize = FALSE` alone samples, as in 3.11.1. A `sample` left out is
+  # replayed as left out, so that changing `optimize` changes it too, and a fit
+  # from before the argument existed replays the same way.
+  how <- function(fit) unlist(fit$args$resolved[c('optimize', 'sample')])
+  updated <- function(fit, ...) how(suppressMessages(
+    ctFitUpdate(fit, refit = FALSE, recompile = FALSE, ...)))
+  optimised <- prep(fit = FALSE)
+  sampled <- prep(optimize = FALSE, fit = FALSE)
+  old <- sampled
+  old$args$input[['sample']] <- old$args$input$samplegiven <- NULL
+  expect_identical(how(optimised), c(optimize = TRUE, sample = FALSE))
+  for (fit in list(sampled, old)) {
+    expect_identical(how(fit), c(optimize = FALSE, sample = TRUE))
+    expect_false('sample' %in% names(ctsem:::.ctFitReplayArgs(fit)))
+    expect_identical(updated(fit), c(optimize = FALSE, sample = TRUE))
+    expect_identical(updated(fit, optimize = TRUE), c(optimize = TRUE, sample = FALSE))
+  }
+  expect_identical(updated(optimised, optimize = FALSE), c(optimize = FALSE, sample = TRUE))
+  both <- prep(sample = TRUE, fit = FALSE)
+  expect_identical(updated(both), c(optimize = TRUE, sample = TRUE))
+  expect_identical(updated(both, optimize = FALSE), c(optimize = FALSE, sample = TRUE))
 
   # A smooth's smoothness is estimated by the fit before sampling.
   smooth <- ctModel(type='ct', latentNames='eta1', manifestNames='Y1',
@@ -111,7 +122,7 @@ test_that("optimize and sample say whether a fit is optimised, sampled, both or 
   smoothdat <- data.frame(id=rep(1:12, each=3), time=rep(0:2, 12),
     Y1=rep(c(0, 1, 0), 12), x=rep(seq(-1, 1, length.out=12), each=3))
   expect_error(suppressMessages(ctFit(smoothdat, smooth, sample = TRUE,
-    optimize = FALSE)), 'Smooth terms, s(), need optimize=TRUE', fixed = TRUE)
+    optimize = FALSE)), 'Smooth terms, s(), need optimize=TRUE with sample=TRUE', fixed = TRUE)
 })
 
 test_that("ctFit stan backend rejects the retired optimcontrol$is flag with a clear error", {

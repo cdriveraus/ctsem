@@ -596,12 +596,10 @@ ctStanFitUpdate <- ctFitUpdate
   # `backend` at all -- was a stan fit, and replayed without one it would be
   # rebuilt on julia.
   if(is.null(args$backend)) args$backend <- if(.ctFitIsJulia(oldfit)) 'julia' else 'stan'
-  # Until 4.0.0 `optimize = FALSE` was how a call sampled. `[[`: without a
-  # `sample`, `$sample` answers with `sampleControl`.
-  if(is.null(args[['sample']]) && isFALSE(args$optimize)) {
-    args$sample <- TRUE
-    args$optimize <- NULL
-  }
+  # A `sample` the caller left out follows `optimize`, here and where an
+  # override changes `optimize`: replayed as captured, ctFitUpdate(fit,
+  # optimize = FALSE) on an optimised fit would come back unfitted.
+  if(!isTRUE(args$samplegiven)) args$sample <- NULL
   # `priors` is captured after ctFit() has reduced it to a logical, so
   # 'randomCorr' reads TRUE there -- and TRUE replayed is a prior on every
   # coordinate, a different estimator. `priorscope` beside it still says
@@ -915,9 +913,8 @@ T0VARredundancies <- function(ctm) {
 #' @param optimize if TRUE (the default), estimate by optimisation (maximum
 #' likelihood, or maximum a posteriori with \code{priors=TRUE}), with standard
 #' errors from the curvature at the estimate. Other uncertainty methods,
-#' including importance sampling, are in \code{\link{ctFitUncertainty}}. With
-#' \code{sample=TRUE}, \code{optimize} says where the chains start, as
-#' described there.
+#' including importance sampling, are in \code{\link{ctFitUncertainty}}. If
+#' FALSE, sample the posterior from the starting values, see \code{sample}.
 #' @param sample if TRUE, sample the posterior, with NUTS for
 #' \code{backend='julia'} and with Stan's HMC sampler for
 #' \code{backend='stan'} (see \code{sampleControl}). Sampling is slower than
@@ -930,12 +927,14 @@ T0VARredundancies <- function(ctm) {
 #' around that fit, which also gives the sampler the shape of the posterior.
 #' \code{optimize=FALSE} starts the chains at \code{inits} without fitting
 #' first, and the sampler learns the scales of the posterior during warmup, as
-#' Stan does. This usually takes longer. Models with smooth terms need
-#' \code{optimize=TRUE}. On stan the chains always start at \code{inits}, and
-#' \code{inits='optimize'} optimises first.
+#' Stan does. This usually takes longer, and a warning recommends
+#' \code{optimize=TRUE}. Models with smooth terms need \code{optimize=TRUE}. On
+#' stan the chains always start at \code{inits}, and \code{inits='optimize'}
+#' optimises first.
 #'
-#' With \code{optimize=FALSE} and \code{sample=FALSE} the model is not fitted,
-#' as with \code{fit=FALSE}, and a warning is given.
+#' The default is TRUE with \code{optimize=FALSE} and FALSE otherwise. With
+#' both set to FALSE the model is not fitted, as with \code{fit=FALSE}, and a
+#' warning is given.
 #' @param optimcontrol List of optimiser settings, with the same meaning on
 #' both backends: stopping rules (\code{tol}, \code{g_tol}, \code{maxiter}),
 #' starting values (\code{initsd}, \code{carefulfit}), the uncertainty
@@ -1201,7 +1200,7 @@ T0VARredundancies <- function(ctm) {
 #' # or, after a fit, ctFitUncertainty(fit, 'sample').
 #' }
 #' }
-ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=FALSE,
+ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   intoverpop='auto', cores=getOption("mc.cores", 2L), inits=NULL, optimcontrol=list(),
   sampleControl=list(), poprank='auto', popunique=NULL, popblocks=NULL,
   weights=NULL, stationary=FALSE, sameInitialTimes=FALSE, intoverstates=TRUE,
@@ -1222,12 +1221,17 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=FALSE,
 
   # `optimize` and `sample` say the two things a call can do. Optimise alone
   # is the default. With both, the chains start from the optimised fit. With
-  # `sample` alone they start from `inits`. With neither there is nothing to
-  # do, and the prepared model comes back as from `fit = FALSE`: until 4.0.0
-  # optimize = FALSE alone was how to sample, so the warning names `sample`.
+  # `sample` alone they start from `inits`. `optimize = FALSE` alone was how to
+  # sample until 4.0.0 and still samples, by `sample`'s default. With neither,
+  # which takes both written FALSE, there is nothing to do, and the prepared
+  # model comes back as from `fit = FALSE`.
+  samplegiven <- !missing(sample)
+  optimize <- as.logical(optimize)
+  if(!(isTRUE(optimize) || isFALSE(optimize))) stop("optimize must be TRUE or ",
+    "FALSE.", call.=FALSE)
   if(!(isTRUE(sample) || isFALSE(sample))) stop("sample must be TRUE or FALSE. ",
     "Sampler settings go in sampleControl.", call.=FALSE)
-  if(!isTRUE(optimize) && !sample && isTRUE(fit)) {
+  if(!optimize && !sample && isTRUE(fit)) {
     warning("optimize=FALSE and sample=FALSE, so the model is not fitted, as ",
       "with fit=FALSE. Use sample=TRUE to sample the posterior.", call.=FALSE)
     fit <- FALSE
@@ -1423,7 +1427,16 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=FALSE,
   # so a run with no such fit would hold it at its starting value.
   if(sample && !isTRUE(optimize) && (length(ctstanmodel$TIsmooths) ||
       .ctStateSmoothHas(ctstanmodel))) stop("Smooth terms, s(), need ",
-    "optimize=TRUE: their smoothness is estimated before sampling.", call.=FALSE)
+    "optimize=TRUE with sample=TRUE: their smoothness is estimated before ",
+    "sampling.", call.=FALSE)
+
+  # Optimising before sampling is the recommended way (Charles, 2026-12-17).
+  # Both arguments are named, since optimize=TRUE alone does not sample. Stan's
+  # chains start from `inits` either way.
+  if(sample && !optimize && isTRUE(fit) && backend %in% 'julia') warning(
+    "optimize=FALSE starts the chains at the starting values. sample=TRUE with ",
+    "optimize=TRUE is recommended: it fits the model first and starts them there.",
+    call.=FALSE)
 
   # Smooth TI predictor terms: their basis columns, built from these data where
   # the model has none yet, and kept on the model the fit stores

@@ -133,12 +133,9 @@ the choice and one for the response time given the choice.
 - `ctFit(sample = TRUE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
   samples the posterior until the effective sample size reaches its target. See
   the [uncertainty vignette](https://cdriveraus.github.io/ctsem/articles/uncertainty.html).
-- In version 3, `optimize = FALSE` sampled the posterior. That now needs
-  `sample = TRUE`, and `optimize = FALSE` alone returns the model unfitted with
-  a warning.
-- `sample = TRUE` fits the model first and starts the chains there.
-  `optimize = FALSE, sample = TRUE` starts them at `inits` instead, with Stan's
-  warmup schedule.
+- `sample = TRUE` fits the model first and starts the chains there. This is
+  recommended. `optimize = FALSE`, as in scripts from version 3, samples from
+  the starting values with Stan's warmup schedule.
 - When sampling, ctsem checks whether the first draws are centred away from
   the estimate, which can mean the optimiser stopped at a local maximum. If
   optimising from there reaches a higher log posterior,

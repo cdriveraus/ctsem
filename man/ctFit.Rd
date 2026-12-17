@@ -10,7 +10,7 @@ ctFit(
   model,
   priors = "auto",
   optimize = TRUE,
-  sample = FALSE,
+  sample = !optimize,
   intoverpop = "auto",
   cores = getOption("mc.cores", 2L),
   inits = NULL,
@@ -63,9 +63,8 @@ Sampling with \code{FALSE} or \code{'randomCorr'} gives a warning.
 \item{optimize}{if TRUE (the default), estimate by optimisation (maximum
 likelihood, or maximum a posteriori with \code{priors=TRUE}), with standard
 errors from the curvature at the estimate. Other uncertainty methods,
-including importance sampling, are in \code{\link{ctFitUncertainty}}. With
-\code{sample=TRUE}, \code{optimize} says where the chains start, as
-described there.}
+including importance sampling, are in \code{\link{ctFitUncertainty}}. If
+FALSE, sample the posterior from the starting values, see \code{sample}.}
 
 \item{sample}{if TRUE, sample the posterior, with NUTS for
 \code{backend='julia'} and with Stan's HMC sampler for
@@ -79,12 +78,14 @@ On julia, \code{optimize=TRUE} first fits the model and starts the chains
 around that fit, which also gives the sampler the shape of the posterior.
 \code{optimize=FALSE} starts the chains at \code{inits} without fitting
 first, and the sampler learns the scales of the posterior during warmup, as
-Stan does. This usually takes longer. Models with smooth terms need
-\code{optimize=TRUE}. On stan the chains always start at \code{inits}, and
-\code{inits='optimize'} optimises first.
+Stan does. This usually takes longer, and a warning recommends
+\code{optimize=TRUE}. Models with smooth terms need \code{optimize=TRUE}. On
+stan the chains always start at \code{inits}, and \code{inits='optimize'}
+optimises first.
 
-With \code{optimize=FALSE} and \code{sample=FALSE} the model is not fitted,
-as with \code{fit=FALSE}, and a warning is given.}
+The default is TRUE with \code{optimize=FALSE} and FALSE otherwise. With
+both set to FALSE the model is not fitted, as with \code{fit=FALSE}, and a
+warning is given.}
 
 \item{intoverpop}{How random effects (individual differences) are handled:
 integrated out of the likelihood, or sampled with the other parameters.
