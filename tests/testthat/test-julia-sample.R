@@ -1358,6 +1358,7 @@ test_that("a sample without a maximum check says why", {
   expect_match(unmade(FALSE, "nuts"), "'maximum'", fixed = TRUE)
   expect_match(unmade(TRUE, "fitmap"), "map = FALSE", fixed = TRUE)
   expect_match(unmade(TRUE, "smc"), "tempered SMC", fixed = TRUE)
+  expect_match(unmade(TRUE, "start"), "optimize = FALSE", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", processes = TRUE), "worker processes", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", hessian = FALSE), "no Hessian", fixed = TRUE)
   expect_match(unmade(TRUE, "nuts", atestimate = FALSE), "away from the estimate",
@@ -1436,10 +1437,9 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
   expect_identical(kernel("smc"), "smc")
   expect_identical(kernel("nuts", map = FALSE), "fitmap")
   expect_identical(kernel("nuts", map = TRUE), "nuts")
-  learns <- ctsem:::.ctSampleLearns
-  expect_true(learns("nuts"))
-  expect_false(learns("nuts", map = FALSE))
-  expect_false(learns("smc"))
+  # With no fit to build a map from there is none to learn or to keep.
+  expect_identical(kernel("nuts", fromstart = TRUE), "start")
+  expect_identical(kernel("nuts", map = FALSE, fromstart = TRUE), "start")
   # It is NUTS's, refused with another sampler whichever way it is set.
   mapsetting <- ctsem:::.ctSampleMapSetting
   expect_true(mapsetting(list(), "smc"))
@@ -1499,6 +1499,13 @@ test_that("a setting the sampler that runs does not read is said to be unused", 
     placeUnits = TRUE, map = FALSE), "fitmap"))
   expect_warning(unused(list(keepLearning = TRUE, unitScale = TRUE), "fitmap"),
     "unitScale, keepLearning are not used by NUTS without a learnt map (map = FALSE)",
+    fixed = TRUE)
+  # From the starting values the warm-up learns the metric, and no map is there
+  # for the rest to act on.
+  expect_no_warning(unused(list(warmup = 300, adapt_metric = FALSE,
+    init_scale = 1, processes = TRUE, map = FALSE), "start"))
+  expect_warning(unused(list(coreset = TRUE, unitScale = TRUE, map = TRUE), "start"),
+    "coreset, map, unitScale are not used by NUTS from the starting values",
     fixed = TRUE)
   # A switch written FALSE where the sampler has nothing for it to turn on
   # asks for what happens anyway. These were errors for the map's switches.
@@ -1979,7 +1986,7 @@ test_that("ctFitUncertainty(fit, 'sample') refuses what it cannot sample", {
   # A stan fit is refused by name, pointing at its own sampling entry point
   # rather than at a julia-only error about model structure.
   expect_error(ctFitUncertainty(ctstantestfit, method = "sample"),
-    "backend='stan'.*optimize.*FALSE")
+    "backend='stan'.*sample.*TRUE")
 
   # The augmented route has no separate posterior over the random effects --
   # they are carried in the state, integrated by the filter -- so the joint

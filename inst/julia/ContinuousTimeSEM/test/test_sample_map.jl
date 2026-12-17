@@ -73,6 +73,80 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
         npar=npar, nchains=2, ndraws=20, resume=begun)
 end
 
+# `fromstart`: no estimate to build a map from, so the chains start at the
+# values given, here a prior sd or so from the mode, and learn their metric over
+# Stan's windows. The same two answers, with every effect a coordinate of its
+# own, and with none (the filter's objective).
+@testset "NUTS from the starting values learns its scales in warm-up and draws the same posterior" begin
+    P = ContinuousTimeSEM
+    laplace, x0 = _joint_linear(12)
+    npar = length(x0)
+    ref = _joint_marginal_reference(laplace, x0)
+    start = x0 .+ [0.8, -0.8, 0.5, 0.5, -0.5, 0.6, -0.6, 0.3]
+    run = P.ctsem_sample_map(laplace, start; npar=npar, fromstart=true, nchains=4,
+        nwarmup=500, ndraws=500, min_ess=300.0, max_draws=5000, seed=7,
+        save_effects=true)
+    @test run.map.fromstart
+    @test !run.map.fixed
+    @test run.map.coordinates == 24
+    @test isempty(run.map.windows) && isempty(run.map.relearned)
+    @test run.map.warmup == 500
+    X = run.draws[1:npar, :]
+    z = abs.(vec(mean(X; dims=2)) .- ref.mean) ./
+        (ref.sd .* sqrt.(1 ./ max.(run.ess[1:npar], 1) .+ 1 ./ max.(ref.ess, 1)))
+    @test maximum(z) < 4
+    @test all(0.75 .< vec(std(X; dims=2)) ./ ref.sd .< 1.33)
+    r = _joint_residuals(laplace, run.draws, npar; every=5)
+    @test abs(mean(r)) < 0.1
+    @test 0.85 < var(r) < 1.15
+    # Without effects to draw.
+    plain = P.ctsem_sample_map(laplace.objective, start; npar=npar, fromstart=true,
+        nchains=2, nwarmup=200, ndraws=50, seed=3)
+    @test plain.map.fromstart && plain.map.coordinates == 0
+    @test all(isfinite, plain.draws)
+    # There is no first window to return or to go on from.
+    @test_throws ArgumentError P.ctsem_sample_map(laplace, start; npar=npar,
+        nchains=2, ndraws=10, fromstart=true, first_only=true)
+end
+
+# A reduced-rank level's loading columns are read in the signs of the estimate.
+# From the starting values there is none, and a start nearly orthogonal to the
+# posterior's column would flip it from draw to draw: its reference is the
+# direction the draws themselves lie along.
+@testset "the loadings' reference signs are read from the draws where there is no estimate" begin
+    P = ContinuousTimeSEM
+    laplace = ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
+        re_index=[1, 2, 5], sd_index=Int[], cor_index=Int[], sd_scale=[1.0, 1.0, 1.0],
+        level_nre=[3], group=collect(1:6), level_ngroups=[6], level_rank=[1],
+        load_index=[6, 7, 8])
+    start = [0.2, -0.1, 0.3, -0.2, 0.05, 0.01, 0.4, 0.0]
+    sampler = P.ctsem_sampler(laplace, length(start))
+    m = P._jmap_identity(sampler, start)
+    column = [0.9, 0.01, -0.7]
+    rng = Xoshiro(4)
+    chain(sign) = begin
+        draws = zeros(sampler.ndim, 40)
+        for t in 1:40
+            draws[6:8, t] = sign * (-1)^t * column .+ 0.05 .* randn(rng, 3) .- start[6:8]
+        end
+        P._ChainResult(draws, zeros(40), falses(40), falses(40), zeros(Int, 40),
+            zeros(40), 0.1, 0, 0, draws[:, end], P.ctsem_identity_metric(sampler.ndim), 0.8,
+            zeros(Int, 40), zeros(Int, 40))
+    end
+    results = [chain(1), chain(-1)]
+    read(m) = reduce(hcat, [P._jmap_align!(m, P._jmap_thetas(m,
+        Matrix{Float64}(view(r.draws, 1:m.npar, :)))) for r in results])
+    flips(X) = min(count(>(0), X[6, :]), count(<(0), X[6, :]))
+    # In the start's signs half the draws are the other way round.
+    @test flips(read(m)) > 10
+    signed = P._jmap_sign_reference(m, results)
+    @test flips(read(signed)) == 0
+    @test std(read(signed)[6, :]) < 0.1
+    # Pointed as the start's column is.
+    @test sum(signed.thref[6:8] .* start[6:8]) > 0
+    @test abs(sum(signed.thref[6:8] .* column)) / sqrt(sum(abs2, column)) > 0.99
+end
+
 # The linear fixture with a product of two parameters in a cell its effects
 # reach: CINT is a person's own plus the product of `log1p_exp` at raw
 # positions 6 and 7, with the population scales after them, at about its mode.

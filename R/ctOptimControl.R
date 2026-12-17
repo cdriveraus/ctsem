@@ -277,8 +277,8 @@
 #'  them. \code{fit$laplace$correction} records the check. With
 #'  \code{sample = TRUE}, sampling the joint posterior, the check is made
 #'  on the fit that places the chains, and where it finds a move of a
-#'  standard error or more that fit is refined by quadrature and the chains
-#'  start at the refined estimate. The interval check
+#'  standard error or more the model is fitted again with
+#'  \code{intoverpop = 'variational'} and the chains start there. The interval check
 #'  (with \code{uncertainty = 'hessian'}) tests whether the normal
 #'  approximation from the Hessian matches the posterior, and says so in a
 #'  message and in \code{summary()} where it does not. With
@@ -289,7 +289,8 @@
 #'  is far from the estimate it optimises from there, and if this reaches a
 #'  higher log posterior the model is fitted again from that point before
 #'  sampling. \code{fit$sample$maximumcheck} records the check, and
-#'  \code{fit$sample$nomaximumcheck} the reason if it was not made.}
+#'  \code{fit$sample$nomaximumcheck} the reason if it was not made. With
+#'  \code{optimize = FALSE} there is no fit to check and none of these run.}
 #'  \item{\code{uncertaintyDraws}, \code{finishsamples},
 #'  \code{uncertaintyControl}}{Both. The \code{draws} argument of
 #'  \code{ctOptimUncertainty} (default \code{'auto'}), and the

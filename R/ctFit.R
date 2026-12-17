@@ -765,8 +765,8 @@ T0VARredundancies <- function(ctm) {
 #' estimated measurement error standard deviation are rarely reached, so its
 #' lower interval limit can be too high even where R-hat is close to 1. Use
 #' \code{intoverstates=TRUE} for such models.
-#' \code{optimize=TRUE} is refused, because the joint mode of states and
-#' parameters is not a useful estimate. With
+#' Without \code{sample=TRUE} it is refused, because the joint mode of states
+#' and parameters is not a useful estimate. With
 #' \code{optimcontrol$estonly=TRUE} the mode is returned anyway, without
 #' standard errors.
 #' @param fit If FALSE, the model and data are prepared but not fitted. With
@@ -912,16 +912,30 @@ T0VARredundancies <- function(ctm) {
 #' May struggle with many (e.g., > 5000) parameters. For optimizing, the optimisation trace is plotted,
 #' with \code{backend='julia'} after the fit returns. For live output during a
 #' julia fit use \code{optimcontrol$callback}.
-#' @param optimize if TRUE, estimate by optimisation (maximum likelihood, or
-#' maximum a posteriori with \code{priors=TRUE}), with standard errors from
-#' the curvature at the estimate. If FALSE, sample the posterior, with Stan's
-#' HMC sampler for \code{backend='stan'} and with NUTS for
-#' \code{backend='julia'} (see \code{sampleControl}). Sampling is slower, but
-#' does not rely on a normal approximation at the estimate. Other uncertainty
-#' methods for an optimised fit, including importance sampling, are in
-#' \code{\link{ctFitUncertainty}}. The point estimate of a sampled fit is the
-#' median of the draws for each parameter (\code{fit$estimate$raw} on julia,
-#' \code{fit$stanfit$rawest} on stan).
+#' @param optimize if TRUE (the default), estimate by optimisation (maximum
+#' likelihood, or maximum a posteriori with \code{priors=TRUE}), with standard
+#' errors from the curvature at the estimate. Other uncertainty methods,
+#' including importance sampling, are in \code{\link{ctFitUncertainty}}. With
+#' \code{sample=TRUE}, \code{optimize} says where the chains start, as
+#' described there.
+#' @param sample if TRUE, sample the posterior, with NUTS for
+#' \code{backend='julia'} and with Stan's HMC sampler for
+#' \code{backend='stan'} (see \code{sampleControl}). Sampling is slower than
+#' optimising, but does not rely on a normal approximation at the estimate. The
+#' point estimate of a sampled fit is the median of the draws for each
+#' parameter (\code{fit$estimate$raw} on julia, \code{fit$stanfit$rawest} on
+#' stan).
+#'
+#' On julia, \code{optimize=TRUE} first fits the model and starts the chains
+#' around that fit, which also gives the sampler the shape of the posterior.
+#' \code{optimize=FALSE} starts the chains at \code{inits} without fitting
+#' first, and the sampler learns the scales of the posterior during warmup, as
+#' Stan does. This usually takes longer. Models with smooth terms need
+#' \code{optimize=TRUE}. On stan the chains always start at \code{inits}, and
+#' \code{inits='optimize'} optimises first.
+#'
+#' With \code{optimize=FALSE} and \code{sample=FALSE} the model is not fitted,
+#' as with \code{fit=FALSE}, and a warning is given.
 #' @param optimcontrol List of optimiser settings, with the same meaning on
 #' both backends: stopping rules (\code{tol}, \code{g_tol}, \code{maxiter}),
 #' starting values (\code{initsd}, \code{carefulfit}), the uncertainty
@@ -980,8 +994,11 @@ T0VARredundancies <- function(ctm) {
 #' settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 #' \code{iter} is the number of iterations including warmup (1000).
 #' \code{warmup} is the number of warmup iterations (200, or half of
-#' \code{iter} if that is less). On julia the default sampler learns its own
-#' warmup and does not use it. \code{draws} is the number of draws after
+#' \code{iter} if that is less, and half of \code{iter} with
+#' \code{optimize=FALSE}). On julia with \code{optimize=TRUE} the default
+#' sampler sets its own warmup and does not use it. With
+#' \code{optimize=FALSE} the warmup should be at least 150, so that the
+#' sampler can learn the scales of the posterior. \code{draws} is the number of draws after
 #' warmup, and overrides \code{iter} when given. \code{seed} sets the random
 #' seed. \code{saveEffects} keeps every random-effect draw.
 #' \code{processes} (FALSE) runs the chains in separate worker processes, at
@@ -990,8 +1007,8 @@ T0VARredundancies <- function(ctm) {
 #'
 #' For \code{backend='julia'} the list also takes \code{sampler}:
 #' \code{'nuts'} (the default) or \code{'smc'}, described in
-#' \code{\link{ctFitUncertainty}}. The chains start around an optimised
-#' fit. Sampling stops when the effective
+#' \code{\link{ctFitUncertainty}}. \code{'smc'} needs \code{optimize=TRUE}.
+#' Sampling stops when the effective
 #' sample size of the worst parameter reaches \code{minESS} (200) and R-hat
 #' is below \code{rhatTarget} (1.01), and may run to four times the requested
 #' number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
@@ -1019,7 +1036,9 @@ T0VARredundancies <- function(ctm) {
 #' the estimates (\code{shift}, in standard errors) and the log likelihood
 #' (\code{llshift}), are reported in \code{fit$substeps}. When sampling, they are
 #' chosen at the optimised fit that starts the sampler, and kept for the
-#' chains.
+#' chains. With \code{optimize=FALSE} they are chosen at the starting values,
+#' and a warning is given if finer steps would move the estimates by more than
+#' \code{substeptol}.
 #' \code{measurementnodes} (julia backend) sets how many quadrature nodes are
 #' used where a measurement variance, threshold, asymptote or \code{WIENER}
 #' cell depends on a latent state, per state, and for a choice and response
@@ -1399,6 +1418,12 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=FALSE,
   priors <- !priorscope %in% 'none'
 
   datalong <- data.frame(datalong)
+
+  # A smooth term's smoothness is estimated by the fit that places the chains,
+  # so a run with no such fit would hold it at its starting value.
+  if(sample && !isTRUE(optimize) && (length(ctstanmodel$TIsmooths) ||
+      .ctStateSmoothHas(ctstanmodel))) stop("Smooth terms, s(), need ",
+    "optimize=TRUE: their smoothness is estimated before sampling.", call.=FALSE)
 
   # Smooth TI predictor terms: their basis columns, built from these data where
   # the model has none yet, and kept on the model the fit stores

@@ -74,7 +74,7 @@ test_that("Julia backend rejects unsupported capabilities before session startup
   # Overriding one entry at a time, rather than passing through `...`, because
   # `...` would supply a second value for a formal the defaults already name.
   unsupported <- function(...) do.call(ctsem:::.ctJuliaUnsupported,
-    utils::modifyList(list(model = model, optimize = TRUE, priors = FALSE,
+    utils::modifyList(list(model = model, priors = FALSE,
       intoverpop = FALSE, gendata = FALSE, stanmodeltext = NA,
       compileArgs = list(), forcerecompile = FALSE), list(...)))
   binary <- model
@@ -102,12 +102,6 @@ test_that("Julia backend rejects unsupported capabilities before session startup
   beyond <- model
   beyond$manifesttype <- 6L
   expect_error(unsupported(model = beyond), "beyond choice and response time")
-
-  # `sample = TRUE` used to be on that list and is not any more: the engine
-  # has its own sampler, so the combination has to pass the capability check
-  # rather than be rejected by it. Asserting the absence of the old error keeps
-  # the lifted limitation from quietly coming back.
-  expect_no_error(unsupported(sample = TRUE))
 
   # Accepted and ignored until 2026-10-05; each now says what computes it.
   expect_error(unsupported(savescores = TRUE), "ctPredict")

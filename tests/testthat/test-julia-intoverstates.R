@@ -430,11 +430,11 @@ test_that("the Laplace random-effect route and sampled states are refused togeth
   # A model check, so no Julia session is needed. Every other intoverpop
   # composes: augmented random effects are extra latent states, and the state
   # path samples them along with the rest.
-  expect_error(ctsem:::.ctJuliaUnsupported(.states_model(), optimize = TRUE,
+  expect_error(ctsem:::.ctJuliaUnsupported(.states_model(),
     priors = FALSE, intoverpop = "laplace", gendata = FALSE,
     stanmodeltext = NA, compileArgs = list(), forcerecompile = FALSE,
     intoverstates = FALSE), "intoverstates=FALSE")
-  expect_silent(ctsem:::.ctJuliaUnsupported(.states_model(), optimize = TRUE,
+  expect_silent(ctsem:::.ctJuliaUnsupported(.states_model(),
     priors = FALSE, intoverpop = TRUE, gendata = FALSE,
     stanmodeltext = NA, compileArgs = list(), forcerecompile = FALSE,
     intoverstates = FALSE))

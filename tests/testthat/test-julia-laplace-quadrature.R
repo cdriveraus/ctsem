@@ -780,8 +780,8 @@ test_that("every unit is scored whatever its width, and Laplace is exact on a Ga
 
 test_that("requests that cannot apply are refused by name", {
   # No julia needed.
-  resolve <- function(oc, intoverpop = "laplace", optimize = TRUE,
-    intoverstates = TRUE) .ctLaplaceCorrectResolve(oc, intoverpop, optimize,
+  resolve <- function(oc, intoverpop = "laplace", sample = FALSE,
+    intoverstates = TRUE) .ctLaplaceCorrectResolve(oc, intoverpop, sample,
       intoverstates)
   # The default checks; a refit (`.refit`, which ctFit sets for
   # intoverpop = 'quadrature') checks first, whatever `checks` says; FALSE,
