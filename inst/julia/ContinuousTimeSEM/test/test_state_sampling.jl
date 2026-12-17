@@ -632,3 +632,94 @@ end
     @test maximum(eigvals(Symmetric(-profiled))) > 1
     @test minimum(eigvals(Symmetric(-profiled))) > -1e-6
 end
+
+@testset "NUTS through the map draws the latent states' joint posterior" begin
+    # A linear Gaussian model: the filter's marginal is exact, and the states
+    # given the parameters are Gaussian, so the parameters' posterior and each
+    # state's mean and sd are known without drawing a state.
+    P = ContinuousTimeSEM
+    nsubjects, nobs = 6, 5
+    generator = _joint_setup(nsubjects=nsubjects, nobs=nobs)
+    rng = MersenneTwister(31)
+    nz = P.ctsem_joint_dimension(generator) - 2
+    drawn = P.ctsem_generate_states(generator.objective, [-0.4328, 1.0],
+        randn(rng, nz), randn(rng, 1, nsubjects * nobs))
+    objective = P.ctsem_objective(_joint_params(),
+        [1 + (i - 1) * nobs for i in 1:nsubjects],
+        repeat(collect(0.0:1.0:(nobs - 1)), nsubjects), drawn.Y;
+        prior_index=[1, 2], prior_scale=[1.0, 1.0])
+    joint = P.ctsem_joint_objective(objective, 2)
+    laplace = P.ctsem_laplace_objective(objective)
+    theta0 = P.ctsem_optimize(objective, zeros(2); progress=false, verbose=false).minimizer
+    H = P.ctsem_hessian(objective, theta0)
+
+    # The sampler's density is the joint objective's, whatever the width.
+    sampler = P.ctsem_sampler(laplace, 2; states=joint)
+    @test sampler.ndim == 2 + nz
+    x = vcat(theta0, [sin(Float64(i)) for i in 1:nz])
+    r = P.ctsem_evaluate(joint, x)
+    g = zeros(length(x))
+    @test P.ctsem_sample_density!(g, sampler, x) ≈ r.value rtol = 1e-12
+    @test g ≈ r.gradient rtol = 1e-10
+    # The map leaves the innovations alone and its Jacobian is theta's.
+    check = P.ctsem_sample_map_check(laplace, theta0; hessian=H, states=joint)
+    @test check.gradient < 1e-5
+    @test check.jacobian < 1e-6
+    @test check.inverse < 1e-10
+
+    ref = P.ctsem_sample_map(objective, theta0; hessian=H, nwarmup=200, ndraws=1000,
+        seed=3, fixed=true)
+    run = P.ctsem_sample_map(joint, theta0; hessian=H, ndraws=300, min_ess=400.0,
+        max_draws=6000, seed=8)
+    @test !run.map.fixed
+    # A call goes on from its own first window, the maximum check's, as it would
+    # have without stopping there. At one thread, where the sums over subjects
+    # add in one order.
+    from(; kwargs...) = P.ctsem_sample_map(joint, theta0; hessian=H, ndraws=20,
+        nchains=2, seed=8, kwargs...)
+    P._ctsem_with_max_chunks(1) do
+        begun = from(first_only=true)
+        @test length(P.ctsem_map_centre(begun).distance) == 2
+        @test from(resume=begun).draws == from().draws
+    end
+    # With the map kept as built from the fit, the same record.
+    kept = P.ctsem_sample_map(joint, theta0; hessian=H, nwarmup=20, ndraws=20,
+        nchains=2, seed=8, fixed=true)
+    @test kept.map.fixed
+    @test kept.map.states == nz
+    @test size(kept.states_mean) == (1, nsubjects * nobs)
+    @test run.map.states == nz
+    @test run.map.coordinates == 0
+    @test run.ndivergent == 0
+    @test size(run.draws, 1) == 2
+    mr, sr = vec(mean(ref.draws; dims=2)), vec(std(ref.draws; dims=2))
+    z = abs.(vec(mean(run.draws; dims=2)) .- mr) ./
+        (sr .* sqrt.(1 ./ run.ess[1:2] .+ 1 ./ ref.ess[1:2]))
+    @test maximum(z) < 4
+    @test all(0.8 .< vec(std(run.draws; dims=2)) ./ sr .< 1.25)
+
+    # The states over the reference's draws of theta: each draw's conditional
+    # mean and variance from the joint density, quadratic in the innovations,
+    # and the states, affine in them.
+    rows = nsubjects * nobs
+    means = Vector{Float64}[]
+    vars = zeros(rows)
+    for t in 1:20:size(ref.draws, 2)
+        at = vcat(ref.draws[:, t], zeros(nz))
+        Hj = P.ctsem_joint_hessian(joint, at; profile=false)[3:end, 3:end]
+        gj = P.ctsem_evaluate(joint, at).gradient[3:end]
+        C = inv(Symmetric(-Hj))
+        s0 = vec(P.ctsem_joint_states(joint, at))
+        A = reduce(hcat, [begin
+            e = copy(at); e[2 + j] = 1.0
+            vec(P.ctsem_joint_states(joint, e)) .- s0
+        end for j in 1:nz])
+        push!(means, s0 .+ A * (C * gj))
+        vars .+= diag(A * C * transpose(A))
+    end
+    M = reduce(hcat, means)
+    sdstate = sqrt.(vars ./ length(means) .+ vec(var(M; dims=2)))
+    @test size(run.states_mean) == (1, rows)
+    @test maximum(abs.(vec(run.states_mean) .- vec(mean(M; dims=2))) ./ sdstate) < 0.25
+    @test all(0.85 .< vec(run.states_sd) ./ sdstate .< 1.15)
+end

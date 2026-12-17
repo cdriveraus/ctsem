@@ -3,8 +3,8 @@
 #
 # On the linear fixture as a joint target (joint_linear_fixture.jl) each
 # unit's conditional given theta is exactly Gaussian, and theta's marginal is
-# the exact Laplace marginal, which NUTS with a fixed metric samples on the
-# marginal objective (`ctsem_sample_marginal`) through none of the map's code.
+# the exact Laplace marginal, which importance sampling on the marginal
+# objective gives through none of the map's code (`_joint_marginal_reference`).
 # A wrong forward pass, Jacobian, refit or hand-over between windows moves one
 # or the other. Read for the sampler as it runs by default, its map learnt
 # over windows and refitted during the kept draws, and with `fixed`, where the
@@ -19,10 +19,8 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
     laplace, x0 = _joint_linear(12)
     npar = length(x0)
     H = P.ctsem_hessian(laplace, x0)
-    ref = P.ctsem_sample_marginal(laplace, x0; hessian=H, nchains=4, nwarmup=300,
-        ndraws=1500, seed=12, coreset=false)
-    mr = vec(mean(ref.draws; dims=2))
-    sr = vec(std(ref.draws; dims=2))
+    ref = _joint_marginal_reference(laplace, x0)
+    mr, sr = ref.mean, ref.sd
     for fixed in (false, true)
         run = P.ctsem_sample_map(laplace, x0; npar=npar, hessian=H, nchains=4,
             nwarmup=fixed ? 200 : 75, ndraws=300, min_ess=300.0, max_draws=3000,
@@ -58,6 +56,21 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
     # `fixed` has no first window to return or to go on from.
     @test_throws ArgumentError P.ctsem_sample_map(laplace, x0; npar=npar, hessian=H,
         nchains=2, ndraws=10, fixed=true, first_only=true)
+    # A filter objective is sampled through a view of it without effects, built
+    # by each call; a call going on from a first window takes that window's.
+    objective = laplace.objective
+    Hf = P.ctsem_hessian(objective, x0)
+    from(; kwargs...) = P.ctsem_sample_map(objective, x0; npar=npar, hessian=Hf,
+        nchains=2, ndraws=20, seed=3, kwargs...)
+    # At one thread, where the sums over subjects add in one order.
+    begun = P._ctsem_with_max_chunks(1) do
+        begun = from(first_only=true)
+        @test from(resume=begun).draws == from().draws
+        begun
+    end
+    @test length(P.ctsem_map_centre(begun).distance) == 2
+    @test_throws ArgumentError P.ctsem_sample_map(_joint_linear(12)[1].objective, x0;
+        npar=npar, nchains=2, ndraws=20, resume=begun)
 end
 
 # The linear fixture with a product of two parameters in a cell its effects

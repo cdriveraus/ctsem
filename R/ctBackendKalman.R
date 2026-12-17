@@ -527,12 +527,14 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   linearPredictor = FALSE, ...) {
 
   # Same hazard as .ctBackendGenerateFromFit's statepath branch further down
-  # this file: a state-explicit fit's point estimate is the mode of the joint
-  # density of states and data, not of the marginal the filter below computes.
-  # Filtering through it at that estimate is a draw from a density this fit
-  # did not maximise, and it looks entirely reasonable.
-  if (isFALSE(fit$args$resolved$intoverstates)) {
-    warning('Kalman filter operation unreliable when states were sampled -- system noise represents prior while point estimates represent posterior / smoothed')
+  # this file: the estimate of a fit optimised with its states is the mode of
+  # the joint density of states and data, not of the marginal the filter below
+  # computes. Filtering through it at that estimate is a draw from a density
+  # this fit did not maximise, and it looks entirely reasonable.
+  if (.ctFitAtJointMode(fit)) {
+    warning('This fit maximised over the latent states as well, so its ',
+      'estimates are not those of the likelihood the Kalman filter computes, ',
+      'and its predictions are unreliable.', call. = FALSE)
   }
 
   spec <- .ctBackendKalmanSpec(fit, subjects = subjects, timestep = timestep,
