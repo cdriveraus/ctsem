@@ -72,8 +72,7 @@
 
   if (is.null(handles)) {
     handles <- .ctBackendWarmWorkers(fit, workers = workers,
-      values = target$estimate, threads = threads,
-      layer = identical(control$sampler, "saem") && !isTRUE(target$marginal))
+      values = target$estimate, threads = threads)
     if (is.null(handles)) return(NULL)
   }
   # `resolved()` does not block, so this can say what the pause is for before
@@ -726,11 +725,6 @@
     # What the chains ran before their kept draws (`.ctBackendRanWarmup()`);
     # NA where the warmup asked for is the answer.
     ran_warmup = .ctBackendRanWarmup(result, NA_integer_),
-    # Each worker placed its own chain; the first worker's placement stands for
-    # the run's in the assembled fit.
-    placement = result$placement,
-    scale_accept = as.numeric(result$scale_accept),
-    ncp_accept = as.numeric(result$ncp_accept),
     # The chain's coreset, where it sampled on one (sample_surrogate.jl).
     coreset = isTRUE(result$coreset), nunits = result$nunits,
     coreset_size = as.integer(result$coreset_size),
@@ -857,9 +851,6 @@
     effect_cov = effectcov, effect_cov_rows = rows, effect_cov_cols = cols,
     # Per chain, like the step size.
     sampler = drawn[[1]]$sampler,
-    placement = drawn[[1]]$placement,
-    scale_accept = unlist(lapply(drawn, function(d) as.numeric(d$scale_accept))),
-    ncp_accept = unlist(lapply(drawn, function(d) as.numeric(d$ncp_accept))),
     coreset = any(vapply(drawn, function(d) isTRUE(d$coreset), logical(1))),
     nunits = drawn[[1]]$nunits,
     coreset_size = unlist(lapply(drawn, function(d) d$coreset_size)),
