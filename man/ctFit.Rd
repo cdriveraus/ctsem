@@ -200,9 +200,9 @@ settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 \code{optimize=FALSE}). On julia with \code{optimize=TRUE} the default
 sampler sets its own warmup and does not use it. With
 \code{optimize=FALSE} the warmup should be at least 150, so that the
-sampler can learn the scales of the posterior. \code{draws} is the number of draws after
-warmup, and overrides \code{iter} when given. \code{seed} sets the random
-seed. \code{saveEffects} keeps every random-effect draw.
+sampler can learn the scales of the posterior. \code{draws} is the number
+of draws after warmup, and overrides \code{iter} when given. \code{seed}
+sets the random seed. \code{saveEffects} keeps every random-effect draw.
 \code{processes} (FALSE) runs the chains in separate worker processes, at
 most \code{cores} at once, instead of together in this session. This is
 typically slower.
