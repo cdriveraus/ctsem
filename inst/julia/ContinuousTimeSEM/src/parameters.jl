@@ -155,9 +155,10 @@ It accumulates `S = sum V' S_t^-1 V` and `s = sum V' S_t^-1 y_t` with
 Exact for a linear Gaussian model; the R side sends it for no other.
 
 Two sources of `G`. Own variances (`block` false): each item its own sd on a
-reduced-rank level (`popunique`), `G` diagonal, the items' sds times their
-slopes, the level's shared loadings left to the Laplace layer. A full-rank
-level's effects (`block` true): the level's covariance taken in the order
+reduced-rank level whose root is its loadings, `G` diagonal, the items' sds
+times their slopes, the level's shared loadings left to the Laplace layer. The
+effects of a level whose root is its covariance's factor
+(`_laplace_full_root`; `block` true): the level's covariance taken in the order
 `perm` -- the effects the layer keeps first, the items last -- and factored,
 `[[C_LL, 0], [C_FL, C_FF]]`; the layer keeps the leading columns as its
 coordinates, so the items' conditional mean `C_FL u_L` is in the member's
@@ -183,9 +184,11 @@ deviations are its own is built after the `EKFParameters` it wraps:
     `slope * (log1p_exp(2 raw - 1) sd_scale + 1e-10) * u`, `u ~ N(0, 1)`.
   * `block`, and for it the level's construction (`_level_popcov`'s
     arguments: `lv_sd`, `lv_cor`, `lv_sdfix`, `lv_corfix`, `lv_scale`,
-    `lv_code`), the order `perm` (the layer's effects, then the items in item
-    order), and `lparams`, the raw positions of the level's free scales and
-    correlations, which the closing term's cotangent reaches; `version`,
+    `lv_code`; or where `lv_load` is not empty `_level_loadcov`'s: `lv_load`,
+    `lv_row`, `lv_col`, `lv_sd`, `lv_scale`), the order `perm` (the
+    layer's effects, then the items in item order), and `lparams`, the raw
+    positions of the level's free scales and correlations or loadings, which
+    the closing term's cotangent reaches; `version`,
     counted up each time the fields are set, which the filter's cached factor
     is checked against (`_hybrid_block_cached!`).
 
@@ -227,10 +230,13 @@ mutable struct CTSEMHybrid
     cell::Vector{Int}
     vpos::Vector{Int}
     want::Vector{Bool}
+    lv_load::Vector{Int}
+    lv_row::Vector{Int}
+    lv_col::Vector{Int}
 end
 CTSEMHybrid() = CTSEMHybrid(Int[], Int[], Int[], Int[], Float64[], Float64[], false,
     Int[], Int[], Float64[], Float64[], Float64[], 0, Int[], Int[], 0, Int[], false,
-    Int[], Int[], Int[], Bool[])
+    Int[], Int[], Int[], Bool[], Int[], Int[], Int[])
 _hybrid_on(h::CTSEMHybrid) = !isempty(h.effect)
 """The model's hybrid item count: the columns a pass can carry."""
 _hybrid_items(h::CTSEMHybrid) = length(h.kind)
@@ -606,9 +612,18 @@ mutable struct CTSEMMeasurementRule
     wienerhidden::Vector{Bool}
     mixtures::Vector{CTSEMItemMixture}
     drawn::CTSEMDrawn
+    # The order a row's categorical items are applied in, as manifest indices,
+    # or empty for the manifests' own order. The items are applied one at a
+    # time with a Gaussian projection between (`_ekf_categorical_rows!`), so
+    # their order changes the likelihood a little; R sends the manifests in the
+    # order of their names, so the order a model lists them in does not matter.
+    # Every loop over a row's categorical items takes it: the filter's
+    # (`_ekf_binary_subset`, whose list the reverse pass and the item PIT
+    # replay) and the tangent sweep's (`TanCatPlan.order`).
+    order::Vector{Int}
 end
 CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[],
-    CTSEMDrawn())
+    CTSEMDrawn(), Int[])
 
 """
 A covariance construction code with the matrix's solved zero cells, which

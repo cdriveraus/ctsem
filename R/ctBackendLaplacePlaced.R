@@ -268,9 +268,14 @@
 # for its units (`.ctCoresetLpg()`): the engine's coresets are the Laplace
 # objective's.
 .ctLaplacePlacedLpg <- function(module, placed) {
-  engine <- function() list(module = module, objective = placed)
-  batches <- .ctBackendEngineBatches(engine)
   function(fit, gradient = TRUE) {
+    # The terms of a density that is integrated over (`.ctJuliaDensityPrior()`),
+    # where the caller put them in the fit's specification.
+    density <- fit$model_spec$densityprior
+    objective <- if (NROW(density)) do.call(module$ctsem_laplace_placed_density,
+      c(list(placed), unname(.ctJuliaDensityInputs(density)))) else placed
+    engine <- function() list(module = module, objective = objective)
+    batches <- .ctBackendEngineBatches(engine)
     wantgrad <- isTRUE(gradient)
     fn <- function(parm) {
       at <- matrix(as.numeric(parm), nrow = 1L)

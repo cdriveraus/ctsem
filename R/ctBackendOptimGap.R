@@ -330,7 +330,7 @@
 # walk on it now (`ctsem_flat_walk`), on the density's own objective
 # (`attr(lpgFunc, "engine")`). FALSE where neither can be had, and R walks
 # (`.ctOptimFlatDirectionScreen()`); NULL from here where the stage's Hessian
-# is not the objective's (a natural-scale prior added to it), whose
+# is not the objective's (a density's own terms added to it), whose
 # directions R walks on the density it scores.
 #' @keywords internal
 .ctBackendFlatScreen <- function(stored, objectivehessian, hessian, est,

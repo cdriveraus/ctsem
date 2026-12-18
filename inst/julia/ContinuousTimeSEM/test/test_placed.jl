@@ -132,6 +132,29 @@ end
     end
 end
 
+@testset "a density's own terms are added to the placed objective, beside it" begin
+    # Every unit placed, and the units left to Laplace alone.
+    for (label, tolerance) in (("placed", -1.0), ("Laplace", Inf))
+        laplace, values = _fresh_twolevel()
+        theta = collect(Float64, values) .+ 0.1
+        P = ctsem_laplace_placed(ctsem_laplace_continuation(laplace, theta;
+            tolerance=tolerance, draws_se=1e9))
+        plain = ctsem_laplace_placed_evaluate(P, theta; gradient=true)
+        Q = ctsem_laplace_placed_density(P, [2, 1], ["2 * log(abs(param[2]))",
+            "log(abs(param[1]))"], ["2 / param[2]", "1 / param[1]"])
+        dense = ctsem_laplace_placed_evaluate(Q, theta; gradient=true)
+        @test (label, isapprox(dense.value - plain.value,
+            2 * log(abs(theta[2])) + log(abs(theta[1])); atol=1e-8)) == (label, true)
+        added = zeros(length(theta))
+        added[1:2] .= [1 / theta[1], 2 / theta[2]]
+        @test (label, all(isapprox.(dense.gradient .- plain.gradient, added;
+            atol=1e-6))) == (label, true)
+        # The fit's own objective is as it was.
+        again = ctsem_laplace_placed_evaluate(P, theta; gradient=true)
+        @test (label, isapprox(again.value, plain.value; atol=1e-9)) == (label, true)
+    end
+end
+
 @testset "a placed rule's points summed over the pool's slots are the serial sum" begin
     # A unit's points and an outer block's nodes are summed in ranges on the
     # pool's free slots (`_placed_ranges`) and merged in order; at a pool of

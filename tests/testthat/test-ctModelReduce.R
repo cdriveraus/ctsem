@@ -165,6 +165,31 @@ test_that("undetermined sds and own variances are removed, together first", {
   # Their coordinates are not a covariance with a dimension too many.
   expect_false(ctsem:::.ctImproveWeakCovariance(.reduce_fit(list(
     .reduce_dir(c('popunique_drift_x', 'popunique_diff_x'))), model = m)))
+  # With own variances on every effect they are no parameters: one at zero is
+  # the length of its effect's loadings undetermined, and the length of small
+  # loadings is an undetermined covariance.
+  effects <- c('cint_trend', 'drift_x', 'diff_x', 'trend_drift')
+  nm <- c(paste0('popsd_', effects), paste0('poploading_', effects, '_dim1'),
+    paste0('poploading_', effects[-1], '_dim2'))
+  fit <- .reduce_fit(list(
+    .reduce_dir(c('poploading_drift_x_dim1', 'poploading_drift_x_dim2'), c(3, 4))),
+    model = m, npar = length(nm))
+  fit$model_spec <- list(laplace = list(levels = list(list(param = effects, nrandom = 4L,
+    rank = 2L, sd_index = 1:4, load_index = 5:11))))
+  testthat::local_mocked_bindings(.ctFitRawParNames = function(fit) nm)
+  at <- function(size) {
+    fit$estimate$raw[match(c('poploading_drift_x_dim1', 'poploading_drift_x_dim2'), nm)] <-
+      size * c(.6, .8)
+    list(findings = ctsem:::.ctReduceFindings(fit, candidates = FALSE),
+      weak = ctsem:::.ctImproveWeakCovariance(fit))
+  }
+  far <- at(6)
+  expect_identical(vapply(far$findings, `[[`, '', 'kind'), 'own variances')
+  expect_identical(far$findings[[1]]$parameters, 'popunique_drift_x')
+  expect_false(far$weak)
+  near <- at(0.5)
+  expect_identical(vapply(near$findings, `[[`, '', 'kind'), 'covariance')
+  expect_true(near$weak)
 })
 
 test_that("random effects the data hold at zero or barely determine are made fixed", {
