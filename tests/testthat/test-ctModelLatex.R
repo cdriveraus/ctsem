@@ -593,9 +593,9 @@ test_that("the transforms of the varying parameters are written out on the raw s
   tex <- function(...) ctModelLatex(ddm, tex = FALSE, compile = FALSE, open = FALSE, ...)
   # Inline, each parameter is its transform of a raw value on the same row,
   # and those values are what the normal distributes.
-  expect_match(tex(), paste0("}_{\\vect{\\phi}(i)} = \\begin{bmatrix}\n10 \\cdot r_{1}\\\\ \n",
-    "\\mathrm{exp}(r_{2})\\\\ \n\\mathrm{exp}(r_{3}-2.303)\n\\end{bmatrix}, \\quad ",
-    "\\begin{bmatrix}\nr_{1}\\\\ \nr_{2}\\\\ \nr_{3}\n\\end{bmatrix} \\sim \\mathrm{N}"), fixed = TRUE)
+  expect_match(tex(), paste0("}_{\\vect{\\phi}(i)} = \\begin{bmatrix}\n10 \\cdot \\tilde{\\phi}_{1}\\\\ \n",
+    "\\mathrm{exp}(\\tilde{\\phi}_{2})\\\\ \n\\mathrm{exp}(\\tilde{\\phi}_{3}-2.303)\n\\end{bmatrix}, \\quad ",
+    "\\tilde{\\vect{\\phi}}(i) \\sim \\mathrm{N}"), fixed = TRUE)
   expect_no_match(tex(), "tform", fixed = TRUE)
   # Below, named by parameter.
   expect_match(tex(transforms = "below"), paste0("\\begin{aligned}\\text{drift\\_mean} &= 10 \\cdot r \\\\ ",
@@ -864,8 +864,9 @@ test_that("parameters that only covariates change are not in the covariances", {
   # lines.
   expect_match(out, "\\text{T0m\\_eta}, \\text{ci} &= 10 \\cdot r", fixed = TRUE)
   expect_match(out, "\\text{mvarY1} &= 10^{-10}", fixed = TRUE)
-  # Inline, their raw values count on from the distribution's.
-  expect_match(tex(m), "\\begin{bmatrix}\nr_{3}\\\\ \nr_{4}\\\\ \nr_{5}\n\\end{bmatrix} =", fixed = TRUE)
+  # Inline, their raw values are a vector of their own.
+  expect_match(tex(m), "10^{-10}+5 \\cdot \\mathrm{log1p\\_exp}(2 \\cdot \\tilde{\\psi}_{3})", fixed = TRUE)
+  expect_match(tex(m), "\\tilde{\\vect{\\psi}}(i) =", fixed = TRUE)
   # A covariate with no effect on the varying parameters is not beside them.
   some <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),

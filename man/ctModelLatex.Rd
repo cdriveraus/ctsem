@@ -79,7 +79,8 @@ diagonal.}
 
 \item{transforms}{Where the transform of each parameter in the parameter
 distribution is shown. \code{'inline'} writes each parameter as its
-transform of a raw value \eqn{r_k}{r_k}, in the distribution itself.
+transform of its raw value, in the distribution itself, with a tilde marking
+the raw values.
 \code{'below'} lists the transforms below the distribution, with parameters
 that share a transform on one line, for transforms too long to fit inline.
 \code{'none'} leaves them out.}

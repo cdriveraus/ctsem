@@ -551,9 +551,10 @@ ctModelLatexMathElement <- function(x){
 # `transforms`, named by parameter, say what each parameter is of its raw
 # value, where the distribution is on the raw scale: `tform` alone does not
 # say what the distribution of a parameter is. `shown` places them:
-# 'inline' writes each parameter as its transform of r_k, the k-th of the raw
-# values the same line distributes, so a parameter and its transform share a
-# row; 'below' lists them below the distribution of r, the parameter's raw
+# 'inline' writes each row of phi (or psi) as its transform of the same row of
+# phi-tilde, the raw vector the line distributes, so a parameter and its
+# transform share a row; 'below' lists them below the distribution of r, the
+# parameter's raw
 # value, with parameters that share a transform on one line; 'none', or no
 # transforms, keeps tform{}. `initial`: whether the initial states are in the
 # distribution too.
@@ -580,13 +581,15 @@ ctModelLatexMathElement <- function(x){
   popcov <- popcov[random, random, drop=FALSE]
   extracov <- lapply(extracov, function(cov) cov[random, random, drop=FALSE])
 
-  # Inline: parameters `p` as their transforms of the raw values r_k, k from
-  # `from` + 1, then the raw values themselves, before what gives them.
-  raws <- function(p, from) paste0('r_{', from + seq_along(p), '}')
-  ofraw <- function(p, from, relation) if(!inline) relation else paste0("= ",
+  # Inline: parameters `p`, the vector `name` of \vect{`sym`}, as their
+  # transforms of the rows of its raw vector, the same name with a tilde, then
+  # that vector and what gives it.
+  ofraw <- function(p, sym, name, relation) if(!inline) relation else paste0("= ",
     bmatrix(matrix(vapply(seq_along(p), function(k) .ctLatexMath(transforms[[p[k]]],
-      c(param=raws(p, from)[k]), digits=digits), character(1))), nottext=TRUE),
-    ", \\quad ", bmatrix(matrix(raws(p, from)), nottext=TRUE), " ", relation)
+      c(param=paste0('\\tilde{', sym, '}_{', k, '}')), digits=digits), character(1))),
+      nottext=TRUE), ", \\quad ",
+    sub(paste0('\\vect{', sym, '}'), paste0('\\tilde{\\vect{', sym, '}}'), name, fixed=TRUE),
+    " ", relation)
 
   # The covariate effects on `rows`, without the covariates that have none there.
   beta <- function(rows, z) {
@@ -622,13 +625,14 @@ ctModelLatexMathElement <- function(x){
     if(length(random)) " \\\\
   ", "\\parbox{10em}{\\centering{Parameters\\linebreak given by\\linebreak covariates:}}
   &\\underbrace{", rowNames(given, sub), "}_{", psi, "} ",
-    ofraw(given, length(random), ifelse(linearise, "\\approx", "=")),
+    ofraw(given, '\\psi', psi, ifelse(linearise, "\\approx", "=")),
     open, " ", bmatrix(givenmeans), beta(given, z), close, " \\\\")
 
   if(!length(extracov)) return(paste0(
     if(length(random)) paste0(head, "\\underbrace{",
     rowNames(random, 'i'),"
-            }_{\\vect{\\phi}(i)} ", ofraw(random, 0, rel), open, " \\mathrm{N} \\left(
+            }_{\\vect{\\phi}(i)} ", ofraw(random, '\\phi', '\\vect{\\phi}(i)', rel),
+    open, " \\mathrm{N} \\left(
               ",bmatrix(randommeans),", ", bmatrix(popcov)," \\right) ", beta(random, ""),
       close, " \\\\"),
     givenline('i', "\\vect{\\psi}(i)", ""), tform))
@@ -660,7 +664,8 @@ ctModelLatexMathElement <- function(x){
   nesting <- paste0(index, "\\textrm{: ", texPrep(levels), "}",
     collapse = "\\textrm{, within }")
   paste0(head, "\\underbrace{", rowNames(random, paste0("{", sub[1], "}")),
-    "}_{\\vect{\\phi}_{", sub[1], "}} ", ofraw(random, 0, if(inline) "=" else rel),
+    "}_{\\vect{\\phi}_{", sub[1], "}} ", ofraw(random, '\\phi',
+      paste0("\\vect{\\phi}_{", sub[1], "}"), if(inline) "=" else rel),
     open, " \\underbrace{",
     bmatrix(randommeans), "}_{\\vect{\\mu}}", paste(terms, collapse = ""),
     beta(random, paste0("_{", sub[1], "}")), close, " \\\\
@@ -1336,7 +1341,8 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' diagonal.
 #' @param transforms Where the transform of each parameter in the parameter
 #' distribution is shown. \code{'inline'} writes each parameter as its
-#' transform of a raw value \eqn{r_k}{r_k}, in the distribution itself.
+#' transform of its raw value, in the distribution itself, with a tilde marking
+#' the raw values.
 #' \code{'below'} lists the transforms below the distribution, with parameters
 #' that share a transform on one line, for transforms too long to fit inline.
 #' \code{'none'} leaves them out.
