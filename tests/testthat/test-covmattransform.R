@@ -143,52 +143,61 @@ if (requireNamespace('testthat', quietly = TRUE)) {
       tolerance = 1e-10)
   })
 
-  # A fit or model saved before the (-1, 1) map moved into the covariance
-  # construction still carries it in its own parameter table, so it would be
+  # A model or fit saved by ctsem 3.x carries the (-1, 1) map on a
+  # covariance off-diagonal in its own parameter table. Used as saved, it is
   # applied twice: correlations come back shrunk towards zero with nothing
-  # raised. That is how it went unnoticed on a shipped fixture here, so the
-  # detection is asserted rather than trusted.
-  test_that('a covariance off-diagonal carrying the old transform is reported', {
+  # raised, which is how it went unnoticed on a shipped fixture here. The old
+  # default is replaced by this version's; a 3.11.1 fit read whole is in
+  # test-ctsem3-saved-fit.R.
+  test_that('a covariance off-diagonal carrying the old transform is converted', {
     skip_on_cran()
     m <- covmat_model('rawcorr')
     off <- m$pars$matrix %in% c('DIFFUSION', 'MANIFESTVAR', 'T0VAR') &
       m$pars$row != m$pars$col & is.na(m$pars$value)
     expect_true(sum(off) > 0)
 
-    # A model built by this version says nothing.
-    reset <- function() rm(list = ls(envir = ctsem:::.ct_legacy_covtransform),
-      envir = ctsem:::.ct_legacy_covtransform)
-    reset()
-    expect_silent(ctsem:::.ctCheckLegacyCovTransformModel(m$pars))
+    # A model built by this version is left alone.
+    expect_identical(ctsem:::.ctLegacyCovTransformDrop(m$pars), m$pars)
 
-    # One carrying the old expression is reported, once.
+    # One carrying the old expression gets this version's.
     legacy <- m
     legacy$pars$transform[off] <- ctsem:::.CT_LEGACY_COR_TRANSFORM
-    reset()
-    expect_warning(ctsem:::.ctCheckLegacyCovTransformModel(legacy$pars),
-      'applied twice')
-    expect_silent(ctsem:::.ctCheckLegacyCovTransformModel(legacy$pars))
+    expect_identical(ctsem:::.ctLegacyCovTransformDrop(legacy$pars)$transform,
+      m$pars$transform)
 
-    # A hand-written transform on the same cell is not second-guessed.
+    # A hand-written transform on the same cell is kept.
     custom <- m
     custom$pars$transform[off] <- 'tanh(param)'
-    reset()
-    expect_silent(ctsem:::.ctCheckLegacyCovTransformModel(custom$pars))
+    expect_identical(ctsem:::.ctLegacyCovTransformDrop(custom$pars), custom$pars)
 
     # And the stored-standata shape, which is where a saved stan fit carries
-    # it: transform code 3 on an off-diagonal of matrix 4, 5 or 8. Columns are
-    # positional -- 1 row, 2 col, 4 transform, 7 matrix.
+    # it: transform code 3 with multiplier 2 and offset -1 on an off-diagonal
+    # of matrix 4, 5 or 8. Columns are positional -- 1 row, 2 col, 4
+    # transform, 7 matrix.
     p <- suppressWarnings(suppressMessages(ctFit(datalong = covmat_data(),
       model = m, fit = FALSE, cores = 1L, verbose = 0L, backend = 'stan')))
     sdat <- p$standata
     ms <- sdat$matsetup
     soff <- ms[, 7] %in% c(4, 5, 8) & ms[, 1] != ms[, 2] & ms[, 3] > 0
     expect_true(sum(soff) > 0)
+    expect_identical(ctsem:::.ctStandataUpgrade(sdat), sdat)
+    old <- sdat
+    old$matsetup[soff, 4] <- 3L
+    old$matvalues[soff, 'multiplier'] <- 2
+    old$matvalues[soff, 'offset'] <- -1
+    expect_identical(ctsem:::.ctStandataUpgrade(old), sdat)
+
+    # A transform written by hand in 3.x into (-1, 1) cannot be converted:
+    # a 3.x layout (nine columns) carrying one is reported, once.
+    reset <- function() rm(list = ls(envir = ctsem:::.ct_legacy_covtransform),
+      envir = ctsem:::.ct_legacy_covtransform)
+    hand <- old
+    hand$matvalues[soff, 'multiplier'] <- 1.8
+    hand$matsetup <- hand$matsetup[, 1:9]
     reset()
-    expect_silent(ctsem:::.ctCheckLegacyCovTransform(sdat))
-    sdat$matsetup[soff, 4] <- 3L
-    reset()
-    expect_warning(ctsem:::.ctCheckLegacyCovTransform(sdat), 'applied twice')
+    expect_warning(up <- ctsem:::.ctStandataUpgrade(hand), 'ctsem 3.x')
+    expect_identical(up$matsetup[soff, 4], rep(3L, sum(soff)))
+    expect_silent(ctsem:::.ctStandataUpgrade(hand))
     reset()
   })
 }

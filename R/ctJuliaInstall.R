@@ -456,6 +456,29 @@
   invisible(TRUE)
 }
 
+# Whether the default backend can fit here, for a ctFit() call that names
+# no backend: without it the fit runs on stan, with a warning. Ready means a
+# fit could run without installing anything, as `ctJuliaStatus()$available`
+# reports, except that in an interactive session a Julia without the engine's
+# packages counts, since the fit offers to install them. Asks the cheap
+# questions first: the one-off `julia` process `.ctJuliaEngineInstalled()`
+# starts is needed only in a non-interactive session with Julia and no
+# session running.
+.ctJuliaFitReady <- function() {
+  if (!.ctJuliaConnectoROk()) return(FALSE)
+  if (!is.null(.ct_julia_cache$module) &&
+      isTRUE(tryCatch(.ctJuliaSessionRunning(), error = function(e) FALSE))) {
+    return(TRUE)
+  }
+  if (nzchar(Sys.getenv("JULIACONNECTOR_SERVER", unset = ""))) return(TRUE)
+  if (!isTRUE(tryCatch(.ctJuliaStartable(), error = function(e) FALSE))) {
+    return(FALSE)
+  }
+  if (interactive() || .ctJuliaAgreedInAdvance()) return(TRUE)
+  identical(tryCatch(.ctJuliaEngineInstalled(.ctJuliaBin()),
+    error = function(e) "broken"), "ok")
+}
+
 # What to tell a user who was not asked, or who said no.
 .ctJuliaDeclined <- function() {
   if (interactive()) {

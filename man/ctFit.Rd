@@ -435,8 +435,9 @@ model specification and give the same summaries. Only the julia backend has
 \code{intoverpop='laplace'}, grouping levels above the subject, and
 ordinal, count and censored indicators, and it handles binary indicators
 more accurately. It needs Julia, which \code{\link{ctJuliaInstall}} sets up
-(see also \code{\link{ctJuliaSetup}}). The stan backend needs no other
-software, and will be deprecated.}
+(see also \code{\link{ctJuliaSetup}}). If \code{backend} is not given and
+Julia is not available, the fit uses 'stan', with a warning. The stan
+backend needs no other software, and will be deprecated.}
 
 \item{stanmodeltext}{already specified Stan model character string, generally leave NA unless modifying Stan model directly.
 (Possible after modification of output from fitting with argument fit=FALSE.) \code{backend='stan'} only.}

@@ -72,65 +72,82 @@ ctAddSamples <- ctFitAddSamples
 # session, keyed by which matrices carried it.
 .ct_legacy_covtransform <- new.env(parent = emptyenv())
 
-# Does this `standata` predate the squash moving into `constraincorsqrt1`?
+# Models and fits saved by ctsem 3.x, brought to this version's layout.
 #
-# The (-1, 1) map on a covariance off-diagonal used to be transform code 3 in
-# the parameter table; it is now applied inside the construction, and the
-# parameter is a free real. A model built by this version therefore never
-# carries code 3 there -- but a fit saved by an earlier one does, in its own
-# `standata`, and reusing that fit squashes twice. The correlations come back
-# shrunk towards zero and nothing errors, which is exactly how it went
-# unnoticed here.
+# The (-1, 1) map on a covariance off-diagonal used to be a transform in the
+# parameter table: `2/(1 + exp(-param)) - 1` as ctModel() wrote it, code 3
+# with multiplier 2 and offset -1 once numbered. It is now applied inside the
+# covariance construction, and the parameter is a free real. Used as saved, a
+# 3.x model or fit squashes twice: the correlations come back shrunk towards
+# zero and nothing errors. The old default is replaced by this version's,
+# which builds the same covariance from the same raw value, so a saved
+# estimate keeps its meaning. Any other transform on such a cell is left as
+# written: a hand-written transform is a legitimate thing to write.
 #
 # Only the model matrices are affected. The population covariance built from
 # RAWPOPVAR applied its squash in the stan program rather than in a stored
 # transform, so it moved with the code and an old fit reads the same either
 # way.
-#
-# `matsetup` is addressed positionally everywhere it is read (see CLAUDE.md):
-# column 1 row, 2 col, 4 transform, 7 matrix, with DIFFUSION 4, MANIFESTVAR 5
-# and T0VAR 8 from ctModelWriter's `base` vector.
-# The same thing on a stored model rather than a stored `standata`.
-#
-# `pars$transform` is text, so there is no code to test: match the expression
-# the old default produced. Only that exact string, because a hand-written
-# transform on a covariance off-diagonal is a legitimate thing to write and
-# must not be second-guessed.
 .CT_LEGACY_COR_TRANSFORM <- '2/(1 + exp(-param)) - 1'
 
-.ctCheckLegacyCovTransformModel <- function(pars){
+# The model form. `pars$transform` is text: match the exact expression the old
+# default wrote.
+.ctLegacyCovTransformDrop <- function(pars){
   if(is.null(pars) || is.null(pars$transform) || is.null(pars$matrix)) {
-    return(invisible(NULL))
+    return(pars)
   }
   hit <- pars$matrix %in% c('DIFFUSION','MANIFESTVAR','T0VAR') &
     pars$row != pars$col &
     !is.na(pars$transform) &
     gsub(' ', '', pars$transform) == gsub(' ', '', .CT_LEGACY_COR_TRANSFORM)
-  if(!any(hit)) return(invisible(NULL))
-  .ctWarnLegacyCovTransform(paste0(sort(unique(pars$matrix[hit])),
-    collapse = ', '))
+  pars$transform[hit] <- 'param'
+  pars
 }
 
 .ctWarnLegacyCovTransform <- function(which_mats){
   if(!is.null(.ct_legacy_covtransform[[which_mats]])) return(invisible(NULL))
   .ct_legacy_covtransform[[which_mats]] <- TRUE
-  warning('Covariance off-diagonals in ', which_mats, ' carry the transform ',
-    'this version applies inside the covariance construction, so it is ',
-    'applied twice and correlations are shrunk towards zero. This is a fit ',
-    'or model saved by an earlier ctsem: refit it.', call. = FALSE)
+  warning('Covariance off-diagonals in ', which_mats, ' carry a transform ',
+    'into (-1, 1) written for ctsem 3.x. This version also maps them into ',
+    '(-1, 1), so correlations are shrunk towards zero. Remove that part of ',
+    'the transform and fit again.', call. = FALSE)
   invisible(NULL)
 }
 
-.ctCheckLegacyCovTransform <- function(data){
+# The `standata` form, which a saved stan fit carries and the stan program
+# reads. `matsetup` is addressed positionally everywhere it is read (see
+# CLAUDE.md): column 1 row, 2 col, 3 param, 4 transform, 7 matrix, 8 when,
+# 10 stateref, with DIFFUSION 4, MANIFESTVAR 5 and T0VAR 8 from
+# ctModelWriter's `base` vector.
+#
+# 3.x had nine columns and wrote the index of the state a cell reads into
+# `param`. Those are the cells computed with the states (`when` 2, 3 or 4, or
+# 100 for PARS); 3.x set `when` nowhere else. A t0 cell that read a state had
+# `when` 0 there and 3.x read its index as a parameter number, which this
+# keeps, so the fit reports what it estimated.
+.ctStandataUpgrade <- function(data){
   ms <- data$matsetup
-  if(is.null(ms) || !is.matrix(ms) || ncol(ms) < 7 || !nrow(ms)) {
-    return(invisible(NULL))
+  if(is.null(ms) || !is.matrix(ms) || ncol(ms) < 9 || !nrow(ms)) return(data)
+  from3x <- ncol(ms) == 9L
+  if(from3x){
+    st <- ms[, 8] %in% c(2, 3, 4, 100) & ms[, 3] > 0
+    stateref <- ifelse(st, ms[, 3], 0L)
+    ms[st, 3] <- 0L
+    ms <- cbind(ms, stateref = as.integer(stateref))
   }
+  mv <- data$matvalues
   mats <- c(DIFFUSION = 4, MANIFESTVAR = 5, T0VAR = 8)
-  hit <- ms[, 7] %in% mats & ms[, 1] != ms[, 2] & ms[, 4] == 3
-  if(!any(hit)) return(invisible(NULL))
-  .ctWarnLegacyCovTransform(paste0(
-    sort(unique(names(mats)[match(ms[hit, 7], mats)])), collapse = ', '))
+  cov <- ms[, 7] %in% mats & ms[, 1] != ms[, 2] & ms[, 4] == 3
+  old <- cov & mv[, 'multiplier'] == 2 & mv[, 'offset'] == -1 &
+    mv[, 'meanscale'] == 1 & mv[, 'inneroffset'] == 0
+  ms[old, 4] <- 0L
+  mv[old, 'multiplier'] <- 1
+  mv[old, 'offset'] <- 0
+  if(from3x && any(cov & !old)) .ctWarnLegacyCovTransform(paste0(
+    sort(unique(names(mats)[match(ms[cov & !old, 7], mats)])), collapse = ', '))
+  data$matsetup <- ms
+  data$matvalues <- mv
+  data
 }
 
 #' Quickly initialise stanfit object from model and data
@@ -145,7 +162,7 @@ ctAddSamples <- ctFitAddSamples
 #' @examples
 #' sf <- stan_reinitsf(ctstantestfit$stanmodel,ctstantestfit$standata)
 stan_reinitsf <- function(model, data,fast=FALSE){
-  .ctCheckLegacyCovTransform(data)
+  data <- .ctStandataUpgrade(data)
   if(fast) sf <- new(model@mk_cppmodule(model),data,0L,getcxxfun(model@dso))
   
   if(!fast) suppressMessages(suppressWarnings(suppressOutput(sf<- 
