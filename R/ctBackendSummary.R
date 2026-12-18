@@ -1824,22 +1824,25 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # its covariate by, and it needs no derivation at all: an effect is a free
 # parameter, and `ti_effects$coefficient` is its index in the raw vector.
 #
-# Zero where a parameter takes one predictor and not another, which is the same
-# rectangle Stan's `TIPREDEFFECT` is, rather than a ragged list.
+# An effect fixed at a value is that value. Zero where a parameter takes one
+# predictor and not another, which is the same rectangle Stan's `TIPREDEFFECT`
+# is, rather than a ragged list.
 .ctBackendRawTipredEffects <- function(fit) {
   spec <- .ctBackendSpec(fit)
-  effects <- spec$ti_effects
-  if (is.null(effects) || !nrow(effects)) return(NULL)
-  effects <- as.data.frame(effects, stringsAsFactors = FALSE)
+  free <- as.data.frame(spec$ti_effects)
+  effects <- rbind(
+    if (NROW(free)) data.frame(parameter = as.integer(free$parameter),
+      predictor = as.integer(free$predictor),
+      value = .ctFitRawEstimate(fit)[as.integer(free$coefficient)]),
+    if (NROW(spec$ti_fixed)) as.data.frame(spec$ti_fixed)[c("parameter", "predictor", "value")])
+  if (is.null(effects)) return(NULL)
   cells <- .ctBackendFreeParameterCells(fit)
   parname <- stats::setNames(.ctBackendParameterNames(cells), cells$parnumber)
   predictors <- .ctBackendModel(fit)$TIpredNames
-  parameters <- sort(unique(as.integer(effects$parameter)))
+  parameters <- sort(unique(effects$parameter))
   out <- matrix(0, length(parameters), length(predictors),
     dimnames = list(unname(parname[as.character(parameters)]), predictors))
-  out[cbind(match(as.integer(effects$parameter), parameters),
-    as.integer(effects$predictor))] <-
-    .ctFitRawEstimate(fit)[as.integer(effects$coefficient)]
+  out[cbind(match(effects$parameter, parameters), effects$predictor)] <- effects$value
   out
 }
 
