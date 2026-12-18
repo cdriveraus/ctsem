@@ -27,11 +27,21 @@
 #
 # `S_b` the soft rule's correction on leaf `b`'s objective given the rest at
 # the unit's mode (its blended term less its Laplace term, zero where `M_bb`'s
-# eigenvalues are above the band), `w` the band's weight at `E`'s smallest
-# eigenvalue, and `T_whole` the whole unit's rule, which takes over as the
-# rest turns soft. On the pilot `E`'s smallest eigenvalue was 2.4-10.5 and 0-3
-# persons a study were soft given the study, so each study unit takes plain
-# Laplace and the rule on those few persons alone.
+# eigenvalues are above the band), and `T_whole` the whole unit's rule, which
+# takes over as the rest turns soft or moves with a leaf
+# (`_laplace_block_soft_weight`): `w` is the band's weight at `E`'s smallest
+# eigenvalue, raised by each leaf whose soft direction drags the rest along.
+# A leaf's rule integrates its direction with the rest held at its mode, which
+# is right where the rest holds still as the leaf moves: where the leaf's
+# smallest eigenvalue with the rest free is close to its smallest given the
+# rest. On the pilot `E`'s smallest eigenvalue was 2.4-10.5, 0-3 persons a
+# study were soft given the study, and their eigenvalues with the study free
+# were 0.85-0.99 of those given it, so each study unit takes plain Laplace and
+# the rule on those few persons alone. A couple's effects are fixed by two
+# persons and move with either: on the couples' model
+# (CT-SEM/review/REDUCEDRANK-correlation-loadings-2026-12-18.md) a soft
+# person's ratio was 0.29-0.53 on seven couples, where the leaf's rule lay
+# 0.70-1.09 above the integral and the whole unit's 0.04-0.34.
 #
 # A leaf's correction depends on the rest only through its members' shifted
 # values, `v = theta + L_b y + sum_a L_a z_a`, so its derivative in an
@@ -165,23 +175,47 @@ function _laplace_leaf_soft(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
-    _laplace_rest_lowest(M, blocks, leaves)
-
-The smallest eigenvalue of the rest's curvature with the leaves eliminated,
-`E = M_RR - sum_b M_Rb M_bb^-1 M_bR` (`R` every coordinate outside a leaf), and
-its eigenvector lifted to the unit, `v = (w on R, -M_bb^-1 M_bR w on each
-leaf)`, along which `v' dM v` is the eigenvalue's derivative. `nothing` where
-the unit has no rest or a leaf does not factor. Exact to first order in a dual
-`M` (`_laplace_eig_first_order`).
+The coupling band (`_laplace_block_soft_weight`): a leaf whose smallest
+eigenvalue with the rest of its unit free is at most the first of these times
+its smallest given the rest hands the unit to the whole unit's rule, and one at
+or above the second leaves it to the leaves' rules. On the couples' model the
+leaf's rule lay 0.7-1.1 above the integral at ratios of 0.29-0.53, 0.1-0.4
+above the whole unit's rule at 0.67-0.81, and within 0.1 of it from 0.93.
 """
-function _laplace_rest_lowest(M::CTSEMBlockMatrix{T}, blocks::Vector{CTSEMLaplaceBlock},
-    leaves::Vector{Int}) where {T}
+const _LAPLACE_LEAF_COUPLING_BAND = (0.7, 0.9)
+
+"""
+    _laplace_block_soft_weight(M, blocks, leaves, lo, hi)
+
+The weight of the whole unit's rule in nested unit `M`'s term (the file's
+header), `w = 1 - (1 - w_E) prod_b (1 - c_b)`, and the seeds of its
+derivative. `w_E` is the band's weight (`lo`, `hi`) at the smallest eigenvalue
+of `E = M_RR - sum_b M_Rb M_bb^-1 M_bR`, the rest's curvature with the leaves
+eliminated (`R` every coordinate outside a leaf). `c_b = s(kappa_b)
+t(kappa_b / lambda_b)` is leaf `b`'s pull: `lambda_b` the smallest eigenvalue
+of `M_bb`, the leaf's curvature given the rest, `kappa_b` the smallest of its
+curvature with the rest free, `K_b = M_bb - M_bR (E + M_Rb M_bb^-1 M_bR)^-1
+M_Rb`; `s` the band's weight and `t` the coupling band's
+(`_LAPLACE_LEAF_COUPLING_BAND`). A leaf with `kappa_b` at or above `hi` adds
+nothing and is not decomposed.
+
+Each eigenvalue's derivative is `v' dM v` along its eigenvector lifted to the
+unit: `E`'s `(w on R, -M_bb^-1 M_bR w on each leaf)`; `kappa_b`'s `(y on b,
+-(E + M_Rb M_bb^-1 M_bR)^-1 M_Rb y on R, -M_cc^-1 M_cR` that on each other leaf
+`c)`; `lambda_b`'s `(u on b, 0 elsewhere)`. So `dw = sum_k c_k v_k' dM v_k` over
+the returned `coefs` and `vs` (`_laplace_block_soft_weight_gradient`). `w` is
+exact to first order in a dual `M` (`_laplace_eig_first_order`). A unit with no
+rest, or one whose rest or leaf does not factor, has weight zero.
+"""
+function _laplace_block_soft_weight(M::CTSEMBlockMatrix{T},
+    blocks::Vector{CTSEMLaplaceBlock}, leaves::Vector{Int}, lo::Real, hi::Real) where {T}
+    none = (w=zero(T), coefs=Float64[], vs=Vector{Float64}[])
     isleaf = fill(false, length(blocks))
     for b in leaves
         isleaf[b] = true
     end
     rest = Int[b for b in eachindex(blocks) if !isleaf[b] && blocks[b].size > 0]
-    isempty(rest) && return nothing
+    isempty(rest) && return none
     roff = fill(-1, length(blocks))
     r = 0
     for b in rest
@@ -205,7 +239,8 @@ function _laplace_rest_lowest(M::CTSEMBlockMatrix{T}, blocks::Vector{CTSEMLaplac
             end
         end
     end
-    # Each leaf's `M_bb^-1 M_bR`, kept for the lift.
+    # Each leaf's coupling to the rest `M_bR` and `M_bb^-1 M_bR`.
+    Gs = Vector{Matrix{T}}(undef, length(blocks))
     X = Vector{Matrix{T}}(undef, length(blocks))
     for b in leaves
         nb = blocks[b].size
@@ -218,7 +253,8 @@ function _laplace_rest_lowest(M::CTSEMBlockMatrix{T}, blocks::Vector{CTSEMLaplac
             end
         end
         Xb = _laplace_spd_solve(M.diag[b], Gb)
-        Xb === nothing && return nothing
+        Xb === nothing && return none
+        Gs[b] = Gb
         X[b] = Xb
         @inbounds for j in 1:r, i in 1:r
             acc = zero(T)
@@ -233,25 +269,138 @@ function _laplace_rest_lowest(M::CTSEMBlockMatrix{T}, blocks::Vector{CTSEMLaplac
         E[i, j] = s
         E[j, i] = s
     end
-    eig = _laplace_eig_first_order(E)
-    lambda = eig.values[1]
-    w = eig.primal.vectors[:, 1]
     d = sum(k.size for k in blocks; init=0)
-    v = zeros(Float64, d)
-    for b in rest, i in 1:blocks[b].size
-        v[blocks[b].offset + i] = w[roff[b] + i]
-    end
+    eig = _laplace_eig_first_order(E)
+    lamE = eig.values[1]
+    wE = _laplace_smoothstep_weight(lamE, lo, hi)
+    _, wEp = _laplace_smoothstep_weight_slope(_laplace_deepvalue(lamE), lo, hi)
+    vE = _laplace_lift_rest!(zeros(Float64, d), eig.primal.vectors[:, 1], 0, blocks, rest,
+        roff, leaves, X)
+    # The leaves that pull: `c_b`, its primal, its slopes in `kappa_b` and
+    # `lambda_b`, and their lifted eigenvectors.
+    clo, chi = _LAPLACE_LEAF_COUPLING_BAND
+    cs = T[]
+    cps = Float64[]
+    dks = Float64[]
+    dls = Float64[]
+    vks = Vector{Float64}[]
+    vls = Vector{Float64}[]
+    A = Matrix{Float64}(undef, 0, 0)
     for b in leaves
-        Xb = X[b]
-        @inbounds for i in 1:blocks[b].size
+        nb = blocks[b].size
+        Gb, Xb = Gs[b], X[b]
+        Eb = copy(E)
+        @inbounds for j in 1:r, i in 1:r
+            acc = zero(T)
+            for p in 1:nb
+                acc += Gb[p, i] * Xb[p, j]
+            end
+            Eb[i, j] += acc
+        end
+        Z = _laplace_spd_solve(Eb, Matrix{T}(transpose(Gb)))
+        Z === nothing && return none
+        D = M.diag[b]
+        K = Matrix{T}(undef, nb, nb)
+        @inbounds for j in 1:nb, i in 1:nb
+            acc = (D[i, j] + D[j, i]) / 2
+            for p in 1:r
+                acc -= Gb[i, p] * Z[p, j]
+            end
+            K[i, j] = acc
+        end
+        @inbounds for j in 1:nb, i in (j + 1):nb
+            s = (K[i, j] + K[j, i]) / 2
+            K[i, j] = s
+            K[j, i] = s
+        end
+        # `kappa_b` at or above the band's top: `K_b - hi I` factors.
+        size(A, 1) == nb || (A = Matrix{Float64}(undef, nb, nb))
+        @inbounds for j in 1:nb, i in 1:nb
+            A[i, j] = _laplace_deepvalue(K[i, j]) - (i == j ? hi : 0.0)
+        end
+        _ctsem_cholesky!(A, nb) && continue
+        ek = _laplace_eig_first_order(K)
+        kappa = ek.values[1]
+        Dsym = Matrix{T}(undef, nb, nb)
+        @inbounds for j in 1:nb, i in 1:nb
+            Dsym[i, j] = (D[i, j] + D[j, i]) / 2
+        end
+        el = _laplace_eig_first_order(Dsym)
+        lam = el.values[1]
+        s = _laplace_smoothstep_weight(kappa, lo, hi)
+        t = _laplace_smoothstep_weight(kappa / lam, clo, chi)
+        c = s * t
+        # Where `t` is zero so is its slope, and `c` adds nothing.
+        iszero(_laplace_deepvalue(c)) && continue
+        kp, lp = _laplace_deepvalue(kappa), _laplace_deepvalue(lam)
+        sv, sl = _laplace_smoothstep_weight_slope(kp, lo, hi)
+        tv, tl = _laplace_smoothstep_weight_slope(kp / lp, clo, chi)
+        y = ek.primal.vectors[:, 1]
+        Zp = Float64[_laplace_deepvalue(Z[i, j]) for i in 1:r, j in 1:nb]
+        vk = _laplace_lift_rest!(zeros(Float64, d), -(Zp * y), b, blocks, rest, roff,
+            leaves, X)
+        for i in 1:nb
+            vk[blocks[b].offset + i] = y[i]
+        end
+        vl = zeros(Float64, d)
+        u = el.primal.vectors[:, 1]
+        for i in 1:nb
+            vl[blocks[b].offset + i] = u[i]
+        end
+        # dc = s' t dkappa + s t' (dkappa / lambda - kappa dlambda / lambda^2).
+        push!(cs, c)
+        push!(cps, sv * tv)
+        push!(dks, sl * tv + sv * tl / lp)
+        push!(dls, -sv * tl * kp / lp^2)
+        push!(vks, vk)
+        push!(vls, vl)
+    end
+    keep = one(T)
+    for c in cs
+        keep *= 1 - c
+    end
+    w = 1 - (1 - wE) * keep
+    # dw = prod_b (1 - c_b) dw_E + (1 - w_E) sum_b prod_{c != b} (1 - c_c) dc_b.
+    coefs = Float64[]
+    vs = Vector{Float64}[]
+    keepp = 1.0
+    for c in cps
+        keepp *= 1 - c
+    end
+    wEp != 0 && (push!(coefs, keepp * wEp); push!(vs, vE))
+    for k in eachindex(cps)
+        f = 1 - _laplace_deepvalue(wE)
+        for j in eachindex(cps)
+            j == k || (f *= 1 - cps[j])
+        end
+        dks[k] != 0 && (push!(coefs, f * dks[k]); push!(vs, vks[k]))
+        dls[k] != 0 && (push!(coefs, f * dls[k]); push!(vs, vls[k]))
+    end
+    return (w=w, coefs=coefs, vs=vs)
+end
+
+"""`vR`, a vector on a nested unit's rest's coordinates (offsets `roff`),
+lifted into `v`: itself on the rest, `-M_cc^-1 M_cR vR` on each leaf `c` but
+`skip` (`X[c]` that solve's matrix, `_laplace_block_soft_weight`)."""
+function _laplace_lift_rest!(v::Vector{Float64}, vR::Vector{Float64}, skip::Int,
+    blocks::Vector{CTSEMLaplaceBlock}, rest::Vector{Int}, roff::Vector{Int},
+    leaves::Vector{Int}, X)
+    for b in rest, i in 1:blocks[b].size
+        v[blocks[b].offset + i] = vR[roff[b] + i]
+    end
+    r = length(vR)
+    for c in leaves
+        c == skip && continue
+        Xc = X[c]
+        @inbounds for i in 1:blocks[c].size
             acc = 0.0
             for j in 1:r
-                acc += _laplace_deepvalue(Xb[i, j]) * w[j]
+                acc += _laplace_deepvalue(Xc[i, j]) * vR[j]
             end
-            v[blocks[b].offset + i] = -acc
+            v[blocks[c].offset + i] = -acc
         end
     end
-    return (lambda=lambda, v=v)
+    return v
 end
 
 """`D \\ B` for a symmetric positive definite `D` by the engine's own Cholesky
@@ -321,8 +470,7 @@ function _laplace_block_soft_term(laplace::CTSEMLaplaceObjective, U::Integer,
         S += r.S
         push!(soft, b)
     end
-    rest = _laplace_rest_lowest(M, blocks, leaves)
-    w = rest === nothing ? zero(lap) : _laplace_smoothstep_weight(rest.lambda, lo, hi)
+    w = _laplace_block_soft_weight(M, blocks, leaves, lo, hi).w
     term = lap + S
     if !iszero(_laplace_deepvalue(w))
         g = _laplace_soft_quadrature_term(laplace, U, values, Ls, u, aws; M=M,
@@ -501,7 +649,7 @@ The gradient of `_laplace_block_soft_term` at the unit's maximum
 dw`, `T_lap` by the seeded route, each leaf's `S_b` by its own reverse pass,
 the rest's coordinates they move carried through the unit's maximum, `T_whole`
 by the whole unit's soft reverse, and `dw` through `v' dM v`
-(`_laplace_rest_lowest`). `false` where a piece fails.
+(`_laplace_block_soft_weight`). `false` where a piece fails.
 """
 function _laplace_block_soft_gradient!(row::Vector{Float64},
     laplace::CTSEMLaplaceObjective, U::Integer, theta::Vector{Float64},
@@ -516,9 +664,8 @@ function _laplace_block_soft_gradient!(row::Vector{Float64},
     positions = [_laplace_level_positions(spec, l) for l in eachindex(spec.levels)]
     factors, elim = curvature
     leaves = _laplace_leaves(blocks)
-    rest = _laplace_rest_lowest(M, blocks, leaves)
-    w, wp = rest === nothing ? (0.0, 0.0) :
-        _laplace_smoothstep_weight_slope(rest.lambda, lo, hi)
+    wt = _laplace_block_soft_weight(M, blocks, leaves, lo, hi)
+    w = wt.w
     fill!(row, 0.0)
     S = 0.0
     if w < 1
@@ -570,28 +717,29 @@ function _laplace_block_soft_gradient!(row::Vector{Float64},
             M, factors, elim) || return false
     end
     row .+= w .* gw
-    if wp != 0
-        coef = (whole.value - (inner.value - logdetM / 2) - S) * wp
-        glam = _laplace_rest_lambda_gradient(laplace, U, theta, Ls, dLlevels, positions,
-            z, M, rest.v)
-        glam === nothing && return false
-        row .+= coef .* glam
+    if !isempty(wt.coefs)
+        coef = whole.value - (inner.value - logdetM / 2) - S
+        gwt = _laplace_block_soft_weight_gradient(laplace, U, theta, Ls, dLlevels,
+            positions, z, M, wt)
+        gwt === nothing && return false
+        row .+= coef .* gwt
     end
     return all(isfinite, row)
 end
 
-"""The derivative of `_laplace_rest_lowest`'s eigenvalue in the raw vector,
-`v' dM v` along its lifted eigenvector with the unit's maximum moving: the soft
-rule's closing pass seeded with `v v'`."""
-function _laplace_rest_lambda_gradient(laplace::CTSEMLaplaceObjective, U::Integer,
+"""The derivative of `_laplace_block_soft_weight`'s `w` in the raw vector, the
+unit's maximum moving: `sum_k c_k v_k' dM v_k` over its seeds, the soft rule's
+closing pass seeded with `sum_k c_k v_k v_k'`."""
+function _laplace_block_soft_weight_gradient(laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls, dLlevels, positions, z::Vector{Float64},
-    M::CTSEMBlockMatrix{Float64}, v::Vector{Float64})
+    M::CTSEMBlockMatrix{Float64}, wt)
     blocks = laplace.units.blocks[U]
     F = _soft_shifted_factor(M, blocks, 0.0)
     F === nothing && return nothing
     Gw = _SoftQuadratureThetaGradient(laplace, U, theta, Ls, dLlevels, positions, nothing)
     out = zeros(Float64, length(theta))
-    _soft_factored_close!(out, Gw, z, 0.0, _SoftGamma(0.0, F, blocks, [1.0], [v], [v]),
+    _soft_factored_close!(out, Gw, z, 0.0,
+        _SoftGamma(0.0, F, blocks, wt.coefs, wt.vs, wt.vs),
         zeros(Float64, length(z)), F, blocks) === nothing && return nothing
     return out
 end
