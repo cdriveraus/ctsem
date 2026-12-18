@@ -516,11 +516,12 @@ ctModelLatexMathElement <- function(x){
 }
 
 # What tform{} in the parameter distribution does to each of its rows: the
-# transform of the parameter's cell in `model`, of r, the parameter's raw
-# value, and nothing for a row of `pars` that is not in `raw`, an initial state
-# shown on its own scale. Named by parameter. NULL where a transform is not an
-# expression, or the model is not there, as in an old fit.
-.ctLatexTransforms <- function(model, pars, raw, digits=3) {
+# transform of the parameter's cell in `model`, as written there with `param`
+# for the raw value, and `param` alone for a row of `pars` that is not in
+# `raw`, an initial state shown on its own scale. Named by parameter. NULL
+# where a transform is not an expression, or the model is not there, as in an
+# old fit.
+.ctLatexTransforms <- function(model, pars, raw) {
   if(is.null(model[['pars']])) return(NULL)
   transform <- rep('param', length(pars))
   israw <- pars %in% raw
@@ -528,8 +529,7 @@ ctModelLatexMathElement <- function(x){
     model[['pars']]$transform[.ctParamRows(model, pars[israw])])
   if(anyNA(transform) || any(!is.na(suppressWarnings(as.numeric(transform)))))
     return(NULL)
-  vapply(stats::setNames(transform, pars), function(tf)
-    .ctLatexMath(tf, c(param='r'), digits=digits), character(1))
+  stats::setNames(transform, pars)
 }
 
 # The parameter distribution: the first line of the equations.
@@ -546,17 +546,26 @@ ctModelLatexMathElement <- function(x){
 # variance can round to zero. A parameter with covariate effects and no random
 # effect at any level is a function of the covariates, and is shown on a line
 # of its own below the distribution, for the same reason. `relabel` numbers a
-# model's symbolic entries by their place in the matrix shown. `transforms`,
-# named by parameter, are written out below the distribution, where it is on
-# the raw scale: `tform` alone does not say what the distribution of a
-# parameter is. Parameters that share a transform share its line, so the
-# lines are as many as the distinct transforms.
-# `initial`: whether the initial states are in the distribution too.
+# model's symbolic entries by their place in the matrix shown.
+#
+# `transforms`, named by parameter, say what each parameter is of its raw
+# value, where the distribution is on the raw scale: `tform` alone does not
+# say what the distribution of a parameter is. `shown` places them:
+# 'inline' writes each parameter as its transform of r_k, the k-th of the raw
+# values the same line distributes, so a parameter and its transform share a
+# row; 'below' lists them below the distribution of r, the parameter's raw
+# value, with parameters that share a transform on one line; 'none', or no
+# transforms, keeps tform{}. `initial`: whether the initial states are in the
+# distribution too.
 .ctLatexPopulationBlock <- function(popcov, extracov, popmeans, timat, members,
-  ctmodel, linearise, relabel, transforms=NULL, initial=TRUE) {
+  ctmodel, linearise, relabel, transforms=NULL, initial=TRUE, shown='inline',
+  digits=3) {
+  if(linearise) transforms <- NULL
+  inline <- !is.null(transforms) && shown %in% 'inline'
+  below <- !is.null(transforms) && shown %in% 'below'
   rel <- ifelse(linearise, "\\approx", "\\sim")
-  open <- ifelse(linearise, "", "\\textrm{tform}\\left\\{")
-  close <- ifelse(linearise, "", "\\right\\}")
+  open <- ifelse(linearise || inline, "", "\\textrm{tform}\\left\\{")
+  close <- ifelse(linearise || inline, "", "\\right\\}")
 
   # The parameters with a random effect first, then those the covariates
   # alone give.
@@ -570,6 +579,14 @@ ctModelLatexMathElement <- function(x){
   givenmeans <- popmeans[length(random) + seq_along(given)]
   popcov <- popcov[random, random, drop=FALSE]
   extracov <- lapply(extracov, function(cov) cov[random, random, drop=FALSE])
+
+  # Inline: parameters `p` as their transforms of the raw values r_k, k from
+  # `from` + 1, then the raw values themselves, before what gives them.
+  raws <- function(p, from) paste0('r_{', from + seq_along(p), '}')
+  ofraw <- function(p, from, relation) if(!inline) relation else paste0("= ",
+    bmatrix(matrix(vapply(seq_along(p), function(k) .ctLatexMath(transforms[[p[k]]],
+      c(param=raws(p, from)[k]), digits=digits), character(1))), nottext=TRUE),
+    ", \\quad ", bmatrix(matrix(raws(p, from)), nottext=TRUE), " ", relation)
 
   # The covariate effects on `rows`, without the covariates that have none there.
   beta <- function(rows, z) {
@@ -586,11 +603,12 @@ ctModelLatexMathElement <- function(x){
   head <- paste0("\\parbox{10em}{\\centering{", if(initial) "Initial\\linebreak and subject" else "Subject",
     "\\linebreak parameter\\linebreak distribution:}}
              &")
-  # Without transforms, a blank row before the next block, as after them.
+  # Without transforms listed, a blank row before the next block, as after them.
   tform <- " \\\\"
-  if(!linearise && !is.null(transforms)){
-    shown <- transforms[c(random, given)]
-    groups <- split(names(shown), factor(shown, levels=unique(shown)))
+  if(below){
+    listed <- vapply(transforms[c(random, given)], function(tf)
+      .ctLatexMath(tf, c(param='r'), digits=digits), character(1))
+    groups <- split(names(listed), factor(listed, levels=unique(listed)))
     tform <- paste0(" \\\\
   \\parbox{10em}{\\centering{Parameter\\linebreak transforms:}}
   &\\begin{aligned}", paste0(vapply(groups, function(p)
@@ -603,13 +621,14 @@ ctModelLatexMathElement <- function(x){
   givenline <- function(sub, psi, z) if(!length(given)) "" else paste0(
     if(length(random)) " \\\\
   ", "\\parbox{10em}{\\centering{Parameters\\linebreak given by\\linebreak covariates:}}
-  &\\underbrace{", rowNames(given, sub), "}_{", psi, "} ", ifelse(linearise, "\\approx", "="),
+  &\\underbrace{", rowNames(given, sub), "}_{", psi, "} ",
+    ofraw(given, length(random), ifelse(linearise, "\\approx", "=")),
     open, " ", bmatrix(givenmeans), beta(given, z), close, " \\\\")
 
   if(!length(extracov)) return(paste0(
     if(length(random)) paste0(head, "\\underbrace{",
     rowNames(random, 'i'),"
-            }_{\\vect{\\phi}(i)} ", rel, open, " \\mathrm{N} \\left(
+            }_{\\vect{\\phi}(i)} ", ofraw(random, 0, rel), open, " \\mathrm{N} \\left(
               ",bmatrix(randommeans),", ", bmatrix(popcov)," \\right) ", beta(random, ""),
       close, " \\\\"),
     givenline('i', "\\vect{\\psi}(i)", ""), tform))
@@ -641,7 +660,8 @@ ctModelLatexMathElement <- function(x){
   nesting <- paste0(index, "\\textrm{: ", texPrep(levels), "}",
     collapse = "\\textrm{, within }")
   paste0(head, "\\underbrace{", rowNames(random, paste0("{", sub[1], "}")),
-    "}_{\\vect{\\phi}_{", sub[1], "}} ", rel, open, " \\underbrace{",
+    "}_{\\vect{\\phi}_{", sub[1], "}} ", ofraw(random, 0, if(inline) "=" else rel),
+    open, " \\underbrace{",
     bmatrix(randommeans), "}_{\\vect{\\mu}}", paste(terms, collapse = ""),
     beta(random, paste0("_{", sub[1], "}")), close, " \\\\
   \\parbox{10em}{\\centering{Random effects\\linebreak by level:}}
@@ -1247,9 +1267,8 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #'
 #' @details The first equations give the distribution of the parameters that
 #' vary between subjects. With \code{linearise = FALSE} it is on the raw scale,
-#' and the lines below it give the transform of each parameter from its raw
-#' value \eqn{r} to the reported value, with parameters that share a transform
-#' on one line. A parameter with the transform \code{exp(r)} is lognormal.
+#' and each parameter is written as its transform of its raw value. A
+#' parameter with the transform \code{exp(r)} is lognormal.
 #' The initial state of a process
 #' that does not vary between subjects is in the same distribution. If the
 #' mean of an initial state has a covariate effect but no random effect over
@@ -1315,9 +1334,12 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' matrices they give, wherever all their cells are numbers, as in a fit. If
 #' FALSE, they are shown as specified, with standard deviations on the
 #' diagonal.
-#' @param transforms Logical. If TRUE, the transform of each parameter in the
-#' parameter distribution is listed below it, with parameters that share a
-#' transform on one line. Set to FALSE to leave the list out of a long model.
+#' @param transforms Where the transform of each parameter in the parameter
+#' distribution is shown. \code{'inline'} writes each parameter as its
+#' transform of a raw value \eqn{r_k}{r_k}, in the distribution itself.
+#' \code{'below'} lists the transforms below the distribution, with parameters
+#' that share a transform on one line, for transforms too long to fit inline.
+#' \code{'none'} leaves them out.
 #'
 #' @return character string of latex code. Side effects include saving a .tex, .pdf, and displaying the pdf. 
 #' @export
@@ -1341,7 +1363,8 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStanFit'),textsize='normalsize',folder=tempdir(),
   filename=paste0('ctsemTex',as.numeric(Sys.time())),tex=TRUE, equationonly=FALSE, compile=TRUE, open=TRUE, includeNote=TRUE,
   minimal=FALSE, splitDynamics=TRUE, splitMeasurement=TRUE, savepng=FALSE,
-  covariances=TRUE, transforms=TRUE){
+  covariances=TRUE, transforms=c('inline', 'below', 'none')){
+  transforms <- match.arg(transforms)
   #library(ctsem)
   dopopcov <- FALSE
   t0cov <- NULL
@@ -1646,9 +1669,9 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
       popcov <- .ctLatexNumber(popcov, digits)
       extracov <- lapply(extracov, .ctLatexNumber, digits=digits)
       timat <- .ctLatexNumber(timat, digits)
-      if(!linearise && isTRUE(transforms)) tforms <- .ctLatexTransforms(
+      if(!linearise && !transforms %in% 'none') tforms <- .ctLatexTransforms(
         if(isfit) .ctFitBaseModel(x) else ctmodel,
-        rownames(popcov), rawpars, digits)
+        rownames(popcov), rawpars)
       dopopcov <- as.logical(nrow(popcov))
       doti <- as.logical(nrow(timat))
     }
@@ -1793,7 +1816,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
   ",if(dopop) .ctLatexPopulationBlock(popcov, extracov, popmeans, timat,
         levelmembers, ctmodel, linearise,
         relabel = !isfit, transforms = tforms,
-        initial = !t0separate), initialStateLatex,
+        initial = !t0separate, shown = transforms, digits = digits), initialStateLatex,
       ctModelLatexDynamicsBlock(ctmodel=ctmodel, showd=showd,
         continuoustime=continuoustime, matrixnames=matrixnames,
         splitDynamics=splitDynamics, covform=covform),

@@ -162,12 +162,9 @@ test_that("an intoverpop julia fit writes the unaugmented system", {
 
   # Two latent processes, not four: no carrier state reaches the equations.
   expect_false(grepl('eta_{3}', tex, fixed = TRUE))
-  # The varying parameters are named in the subject distribution and its
-  # transforms, and nowhere else.
+  # The varying parameters are named once, in the subject distribution.
   expect_true(grepl('vect{\\phi}(i)', tex, fixed = TRUE))
-  expect_equal(lengths(regmatches(tex, gregexpr('cint1', tex, fixed = TRUE))), 2L)
-  transformlines <- regmatches(tex, regexpr('transforms:\\}\\}\\n[^\\n]*', tex, perl = TRUE))
-  expect_match(transformlines, '\\text{cint1}', fixed = TRUE)
+  expect_equal(lengths(regmatches(tex, gregexpr('cint1', tex, fixed = TRUE))), 1L)
 })
 
 
@@ -594,13 +591,21 @@ test_that("the equations of indicators that are not Gaussian hold their matrices
 test_that("the transforms of the varying parameters are written out on the raw scale", {
   ddm <- ctModelDDM(name = "rt")
   tex <- function(...) ctModelLatex(ddm, tex = FALSE, compile = FALSE, open = FALSE, ...)
-  expect_match(tex(), paste0("\\begin{aligned}\\text{drift\\_mean} &= 10 \\cdot r \\\\ ",
+  # Inline, each parameter is its transform of a raw value on the same row,
+  # and those values are what the normal distributes.
+  expect_match(tex(), paste0("}_{\\vect{\\phi}(i)} = \\begin{bmatrix}\n10 \\cdot r_{1}\\\\ \n",
+    "\\mathrm{exp}(r_{2})\\\\ \n\\mathrm{exp}(r_{3}-2.303)\n\\end{bmatrix}, \\quad ",
+    "\\begin{bmatrix}\nr_{1}\\\\ \nr_{2}\\\\ \nr_{3}\n\\end{bmatrix} \\sim \\mathrm{N}"), fixed = TRUE)
+  expect_no_match(tex(), "tform", fixed = TRUE)
+  # Below, named by parameter.
+  expect_match(tex(transforms = "below"), paste0("\\begin{aligned}\\text{drift\\_mean} &= 10 \\cdot r \\\\ ",
     "\\text{boundary} &= \\mathrm{exp}(r) \\\\ \\text{ndt} &= \\mathrm{exp}(r-2.303)\\end{aligned}"),
     fixed = TRUE)
-  expect_match(tex(), "&r\\textrm{: the parameter's value before its transform", fixed = TRUE)
-  # Optional, with a note on tform in their place.
-  expect_no_match(tex(transforms = FALSE), "transforms:", fixed = TRUE)
-  expect_match(tex(transforms = FALSE), "applies each parameter's transform", fixed = TRUE)
+  expect_match(tex(transforms = "below"), "&r\\textrm{: the parameter's value before its transform",
+    fixed = TRUE)
+  # Or left out, with a note on tform in their place.
+  expect_no_match(tex(transforms = "none"), "transforms:", fixed = TRUE)
+  expect_match(tex(transforms = "none"), "applies each parameter's transform", fixed = TRUE)
   # The linearised distribution is of the transformed parameters.
   expect_no_match(tex(linearise = TRUE), "transforms", fixed = TRUE)
   # Which of them the process starts at.
@@ -846,7 +851,7 @@ test_that("parameters that only covariates change are not in the covariances", {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),
     MANIFESTMEANS = 0, CINT = "ci", tipredDefault = TRUE, silent = TRUE)))
-  out <- tex(m)
+  out <- tex(m, transforms = "below")
   # The distribution is over the two varying parameters; the others have a
   # line of their own, with their covariate effects.
   expect_match(out, "rawPCov\\_2\\_2}\n\\end{bmatrix}", fixed = TRUE)
@@ -859,6 +864,8 @@ test_that("parameters that only covariates change are not in the covariances", {
   # lines.
   expect_match(out, "\\text{T0m\\_eta}, \\text{ci} &= 10 \\cdot r", fixed = TRUE)
   expect_match(out, "\\text{mvarY1} &= 10^{-10}", fixed = TRUE)
+  # Inline, their raw values count on from the distribution's.
+  expect_match(tex(m), "\\begin{bmatrix}\nr_{3}\\\\ \nr_{4}\\\\ \nr_{5}\n\\end{bmatrix} =", fixed = TRUE)
   # A covariate with no effect on the varying parameters is not beside them.
   some <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),
@@ -871,7 +878,7 @@ test_that("parameters that only covariates change are not in the covariances", {
   none <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = "age", MANIFESTMEANS = 0,
     T0MEANS = 0, DRIFT = "dr||FALSE||age", silent = TRUE)))
-  out <- tex(none)
+  out <- tex(none, transforms = "below")
   expect_match(out, "\\begin{bmatrix}\n\\text{T0MEANS\\_eta}_i\n\\end{bmatrix}", fixed = TRUE)
   expect_match(out, "\\begin{bmatrix}\n\\text{dr}_i\n\\end{bmatrix}}_{\\vect{\\psi}(i)}", fixed = TRUE)
   expect_match(out, "\\text{dr} &= -(10^{-6}+2 \\cdot \\mathrm{log1p\\_exp}(-(2 \\cdot r)))",

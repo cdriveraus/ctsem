@@ -22,7 +22,7 @@ ctModelLatex(
   splitMeasurement = TRUE,
   savepng = FALSE,
   covariances = TRUE,
-  transforms = TRUE
+  transforms = c("inline", "below", "none")
 )
 }
 \arguments{
@@ -77,9 +77,12 @@ matrices they give, wherever all their cells are numbers, as in a fit. If
 FALSE, they are shown as specified, with standard deviations on the
 diagonal.}
 
-\item{transforms}{Logical. If TRUE, the transform of each parameter in the
-parameter distribution is listed below it, with parameters that share a
-transform on one line. Set to FALSE to leave the list out of a long model.}
+\item{transforms}{Where the transform of each parameter in the parameter
+distribution is shown. \code{'inline'} writes each parameter as its
+transform of a raw value \eqn{r_k}{r_k}, in the distribution itself.
+\code{'below'} lists the transforms below the distribution, with parameters
+that share a transform on one line, for transforms too long to fit inline.
+\code{'none'} leaves them out.}
 }
 \value{
 character string of latex code. Side effects include saving a .tex, .pdf, and displaying the pdf.
@@ -90,9 +93,8 @@ Generate and optionally compile latex equation of subject level ctsem model.
 \details{
 The first equations give the distribution of the parameters that
 vary between subjects. With \code{linearise = FALSE} it is on the raw scale,
-and the lines below it give the transform of each parameter from its raw
-value \eqn{r} to the reported value, with parameters that share a transform
-on one line. A parameter with the transform \code{exp(r)} is lognormal.
+and each parameter is written as its transform of its raw value. A
+parameter with the transform \code{exp(r)} is lognormal.
 The initial state of a process
 that does not vary between subjects is in the same distribution. If the
 mean of an initial state has a covariate effect but no random effect over
