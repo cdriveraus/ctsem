@@ -840,6 +840,11 @@ test_that("the raw vector reaches every index the layout references", {
   broken$levels[[2]]$sd_index <- 999L
   expect_error(ctsem:::.ctJuliaCheckLayout(spec$parameter_table, broken,
     spec$ti_effects, laplace$npar), "reach raw parameter 999")
+  # And where two blocks share a position.
+  broken <- laplace
+  broken$levels[[2]]$sd_index[1] <- broken$levels[[1]]$sd_index[1]
+  expect_error(ctsem:::.ctJuliaCheckLayout(spec$parameter_table, broken,
+    spec$ti_effects, laplace$npar), "is held by the")
 })
 
 test_that("ctKalman on a Laplace fit selects which levels it conditions on", {

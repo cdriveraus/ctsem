@@ -618,11 +618,12 @@ end
 """
 A block's level covariance at `values` in the order `h.perm`, factored in
 place into `Lb` (`_ctsem_cholesky!`, the upper factor); false where it does
-not factor. The construction is the layer's own (`_level_popcov`).
+not factor. The construction is the layer's own (`_laplace_popcov_full`).
 """
 function _hybrid_block_factor!(Lb::AbstractMatrix, h::CTSEMHybrid, values::AbstractVector)
-    Sigma = _level_popcov(values, h.lv_sd, h.lv_cor, h.lv_sdfix, h.lv_corfix,
-        h.lv_scale, h.lv_code)
+    Sigma = isempty(h.lv_load) ? _level_popcov(values, h.lv_sd, h.lv_cor, h.lv_sdfix,
+        h.lv_corfix, h.lv_scale, h.lv_code) :
+        _level_loadcov(values, h.lv_load, h.lv_row, h.lv_col, h.lv_sd, h.lv_scale)
     k = length(h.perm)
     perm = h.perm
     @inbounds for j in 1:k, i in 1:k
@@ -1192,8 +1193,8 @@ end
 struct _HybridFactorTag end
 
 """
-`lpbar[j] = sum(Gbar .* dG/dtheta_j)` over the level's free scales and
-correlations (`h.lparams`, raw values `rec.lvals`), `G` a block's factor
+`lpbar[j] = sum(Gbar .* dG/dtheta_j)` over the level's free parameters
+(`h.lparams`, raw values `rec.lvals`), `G` a block's factor
 (`_hybrid_factor!`) for the subject's columns `rec.item[1:q]`, from the
 factor's derivatives (`_hybrid_block_derivatives!`).
 """

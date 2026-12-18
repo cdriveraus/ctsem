@@ -2580,6 +2580,9 @@ function _jmap_reflect!(m::CTSEMJointMap, theta::AbstractVector, x::AbstractVect
             theta[j] = -theta[j]
             j <= length(x) && (x[j] = -x[j])
         end
+        # Where the loadings set a level's correlations its root is its
+        # covariance's, which a column's sign leaves alone.
+        _laplace_loading_correlations(laplace.spec.levels[l]) && continue
         for U in 1:sampler.nunits
             r = _sample_urange(sampler, U)
             isempty(r) && continue

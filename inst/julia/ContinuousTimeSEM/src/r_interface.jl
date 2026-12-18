@@ -442,7 +442,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     wiener_hidden=Bool[], mixture_item=Int[], mixture_body=Int[],
     mixture_value=Float64[], mixture_proportion=Int[], mixture_cell=Int[],
     mixture_replace=Int[], mixture_source=Int[], drawn_kind=Int[], drawn_slot=Int[],
-    drawn_mark::Integer=0)
+    drawn_mark::Integer=0, categorical_order=Int[])
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -599,6 +599,12 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     sp.measurement.drawn = _ctsem_drawn(sp, drawn_kind, drawn_slot, drawn_mark)
     sp.measurement.mixtures = _ctsem_item_mixtures(sp, mixture_item, mixture_body,
         mixture_value, mixture_proportion, mixture_cell, mixture_replace, mixture_source)
+    if !isempty(categorical_order)
+        order = collect(Int, categorical_order)
+        sort(order) == collect(1:length(sp.manifesttype)) || throw(ArgumentError(
+            "categorical_order is an order of the $(length(sp.manifesttype)) manifests"))
+        sp.measurement.order = order
+    end
     return sp
 end
 

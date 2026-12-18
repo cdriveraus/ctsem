@@ -882,7 +882,7 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
   id <- fit$identifiability
   if (!length(id$directions)) return(FALSE)
   held <- unlist(lapply(c('zero', 'weak'), function(w) .ctEffectRows(id$effects, w)$coordinate))
-  .ctReduceCovarianceMass(.ctReduceFlat(id, held)$share) >= 0.5
+  .ctReduceCovarianceMass(.ctReduceFlat(id, held, .ctReduceOwnLengths(fit))$share) >= 0.5
 }
 
 # Rank-r loadings with L L' the best rank-r approximation of the covariance S:
@@ -907,8 +907,10 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
 #
 # With `unique`, the covariance as r shared dimensions plus an own variance for
 # each effect (`popunique`): a factor model of its correlations
-# (`.ctReduceFactor()`), the shared part in echelon loadings and each own sd
-# on the raw sd scale (`.ctImprovePopsdStart()`).
+# (`.ctReduceFactor()`). Where that is TRUE the refit has an sd for each effect
+# and loadings that set the correlations (`.ctLoadingCorrelations()`), and where
+# it names some effects, echelon loadings of the shared part and the own sds of
+# those.
 .ctImproveRankStart <- function(current, r, unique = FALSE) {
   S <- .ctImprovePopcov(current)
   nm <- as.character(.ctFitRawParNames(current))
@@ -917,16 +919,22 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
   model <- .ctFitBaseModel(current)
   scale <- suppressWarnings(as.numeric(model$pars$sdscale[.ctParamRows(model, pars)]))
   scale[!is.finite(scale) | scale <= 0] <- 1
-  own <- NULL
-  if (isTRUE(unique)) {
-    fa <- .ctReduceFactor(S, r)
-    if (!is.null(fa)) {
-      S <- fa$shared
-      own <- unlist(lapply(seq_along(pars), function(i) stats::setNames(
-        .ctImprovePopsdStart(model, pars[i], fa$own[i]), paste0('popunique_', pars[i]))))
-    }
+  matrices <- model$pars$matrix[.ctParamRows(model, pars)]
+  own <- if (is.character(unique)) pars %in% unique | matrices %in% unique else
+    rep(isTRUE(unique), length(pars))
+  fa <- if (any(own)) .ctReduceFactor(S, r)
+  L <- .ctImproveEchelonLoadings(if (is.null(fa)) S else fa$shared, r)
+  # The raw sds of the effects `at`, named `<name>_<parameter>`.
+  sds <- function(name, at, sd) unlist(lapply(at, function(i) stats::setNames(
+    .ctImprovePopsdStart(model, pars[i], sd[i]), paste0(name, '_', pars[i]))))
+  if (all(own)) {
+    sd <- sqrt(diag(S))
+    L <- .ctLoadingFromShares(L / sd)
+    own <- sds('popsd', seq_along(pars), sd)
+  } else {
+    L <- L / scale
+    own <- if (!is.null(fa)) sds('popunique', which(own), fa$own)
   }
-  L <- .ctImproveEchelonLoadings(S, r) / scale
   out <- unlist(lapply(seq_len(r), function(q) stats::setNames(L[q:nrow(L), q],
     paste0('poploading_', pars[q:nrow(L)], '_dim', q))))
   c(out, own)
@@ -1091,7 +1099,7 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
     rebuilt <- try(.ctImproveRebuild(base, startdata, c(nonrank, list(change)), covariates),
       silent = TRUE)
     start <- if (inherits(rebuilt, 'try-error')) NULL else
-      tryCatch(.ctImproveRankStart(current, target, unique = fa), error = function(e) NULL)
+      tryCatch(.ctImproveRankStart(current, target, unique = unique), error = function(e) NULL)
     refit <- if (inherits(rebuilt, 'try-error')) rebuilt else try(.ctImproveRefit(current,
       rebuilt$model, rebuilt$data, cores, start, rebuilt$args), silent = TRUE)
     verdict <- if (inherits(refit, 'try-error')) list(accept = TRUE, dloglik = NA_real_,
@@ -1322,26 +1330,48 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
     lv2 <- spec2$laplace$levels[[l]]
     if (!loads(lv2)) next
     old <- list()
+    factor1 <- NULL
     lv1 <- Find(function(lv) identical(as.character(lv$name), as.character(lv2$name)),
       levels1)
     if (loads(lv1)) {
       if (is.null(est)) est <- .ctFitRawEstimate(current)
-      ent <- .ctJuliaLoadingEntries(lv1)
-      L1 <- matrix(0, length(lv1$param), lv1$rank,
-        dimnames = list(as.character(lv1$param), NULL))
-      L1[cbind(ent$row, ent$col)] <- est[lv1$load_index] * as.numeric(lv1$sd_scale)[ent$row]
+      factor1 <- .ctLevelFactor(lv1, est)
+      L1 <- factor1$shared
       at <- 0L
       for (b in asblocks(lv1)) {
         old[[b$name]] <- L1[as.character(b$param), at + seq_len(b$rank), drop = FALSE]
         at <- at + b$rank
       }
     }
+    # A level the fit holds at full rank: its sds, which have the same raw
+    # coordinates as a correlation level's, and its correlations, whose leading
+    # eigenvectors start the loadings of a level without blocks.
+    sd1 <- NULL
+    R1 <- NULL
+    if (!is.null(lv1) && !loads(lv1) &&
+        length(lv1$sd_index) == length(lv1$param)) {
+      if (is.null(est)) est <- .ctFitRawEstimate(current)
+      k1 <- length(lv1$param)
+      fixed <- if (length(lv1$sd_fixed) == k1) as.numeric(lv1$sd_fixed) else
+        rep(NA_real_, k1)
+      raw1 <- ifelse(lv1$sd_index > 0L, est[pmax(lv1$sd_index, 1L)], fixed)
+      sd1 <- stats::setNames(log1p(exp(2 * raw1 - 1)) * as.numeric(lv1$sd_scale),
+        as.character(lv1$param))
+      b1 <- Find(function(b) identical(as.character(b$level), as.character(lv1$name)) &&
+        b$code %in% c(0L, 2L), .ctCorBoundSpec(current$model_spec))
+      if (!is.null(b1)) {
+        R1 <- .ctCorBoundMatrix(b1, est)
+        dimnames(R1) <- list(as.character(b1$names), as.character(b1$names))
+      }
+      if (!all(is.finite(sd1))) sd1 <- NULL
+      if (!is.null(R1) && !all(is.finite(R1))) R1 <- NULL
+    }
     # The block tests' directions are the subject level's.
     toadd <- if (l == 1L) add
     param2 <- as.character(lv2$param)
     scale2 <- stats::setNames(as.numeric(lv2$sd_scale), param2)
     ent2 <- .ctJuliaLoadingEntries(lv2)
-    raw <- rep(NA_real_, length(lv2$load_index))
+    shared <- matrix(0, length(param2), lv2$rank, dimnames = list(param2, NULL))
     at <- 0L
     for (b in asblocks(lv2)) {
       members <- param2[param2 %in% b$param]
@@ -1352,6 +1382,15 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
         had <- min(ncol(o), b$rank)
         k <- intersect(members, rownames(o))
         L[k, seq_len(had)] <- o[k, seq_len(had), drop = FALSE]
+      }
+      if (is.null(o) && !is.null(R1) && !is.null(sd1) && is.null(toadd) &&
+          length(lv2$blocks) == 0L && b$rank > 0L &&
+          all(members %in% rownames(R1))) {
+        e <- eigen(R1[members, members], symmetric = TRUE)
+        r <- seq_len(b$rank)
+        L[] <- (e$vectors[, r, drop = FALSE] %*%
+          diag(sqrt(pmax(e$values[r], 0)), b$rank)) * sd1[members]
+        had <- b$rank
       }
       gained <- setdiff(members, rownames(o))
       used <- character()
@@ -1372,12 +1411,25 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
         L[e, j] <- 0.1 * scale2[[e]]
       }
       L <- .ctImproveGivens(L)
-      for (k in which(ent2$col > at & ent2$col <= at + b$rank)) {
-        e <- param2[ent2$row[k]]
-        raw[k] <- L[e, ent2$col[k] - at] / scale2[[e]]
-      }
+      shared[members, at + seq_len(b$rank)] <- L
       at <- at + b$rank
     }
+    # Where the loadings set correlations (`.ctLoadingCorrelations()`), shares of
+    # each effect's sd: the current fit's, or at least what the loadings need.
+    if (.ctLoadingCorrelations(lv2)) {
+      sd <- scale2 * log1p(exp(-1))
+      if (!is.null(factor1)) {
+        kept <- intersect(param2, rownames(L1))
+        sd[kept] <- sqrt(rowSums(L1^2) + factor1$own^2)[match(kept, rownames(L1))]
+      } else if (!is.null(sd1)) {
+        kept <- intersect(param2, names(sd1))
+        sd[kept] <- sd1[kept]
+      }
+      sd <- pmax(sd, sqrt(rowSums(shared^2)) / 0.95)
+      shared <- .ctLoadingFromShares(shared / sd)
+      out <- c(out, stats::setNames(.ctJuliaRawPopSd(sd, scale2), names2[lv2$sd_index]))
+    } else shared <- shared / scale2
+    raw <- shared[cbind(ent2$row, ent2$col)]
     ok <- is.finite(raw)
     out <- c(out, stats::setNames(raw[ok], names2[lv2$load_index[ok]]))
   }

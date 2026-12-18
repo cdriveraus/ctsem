@@ -112,8 +112,10 @@ no packing anywhere.
     `cor_index` describe it as above and `load_index` is empty. Below `k` it is
     a reduced-rank level: `load_index` holds the `k*rank - rank*(rank-1)/2`
     entries of a `k x rank` loading matrix in column-major lower-triangular
-    order, `sd_index` and `cor_index` are empty, and the covariance is
-    `L * L'`. Its latent block is `nlatent(level)`-dimensional, not
+    order, `cor_index` is empty, and where `sd_index` is too the covariance is
+    `L * L'`. With `sd_index`, the effects' scales are parameters as a full-rank
+    level's are and the loadings set the correlations
+    (`_laplace_loading_correlations`). Without, its latent block is `nlatent(level)`-dimensional, not
     `k`-dimensional: the deviation a unit contributes is `F * u` for
     `u ~ N(0, I)` (see `_laplace_member_values!`) with `F` the level's root,
     `k x nlatent`, and every site that indexes `u` asks `nlatent`.
@@ -146,11 +148,12 @@ struct CTSEMLaplaceLevel
     sd_fixed::Vector{Float64}
     cor_fixed::Vector{Float64}
     # Effects the subject filter integrates rather than this level
-    # (`CTSEMHybrid`): on a reduced level their own variances, which then have
-    # no column of the root; on a full-rank level the effects themselves (a
-    # block, `_laplace_block`), whose columns of the root, taken with them
-    # last, the level drops. No coordinate of its block either way. Empty
-    # when there are none.
+    # (`CTSEMHybrid`): where the root is the covariance's factor
+    # (`_laplace_full_root`), the effects themselves (a block,
+    # `_laplace_block`), whose columns of the root, taken with them last, the
+    # level drops; on another level their own variances, which then have no
+    # column of the root. No coordinate of its block either way. Empty when
+    # there are none.
     hybrid::Vector{Bool}
     # The effect and dimension of each loading, when the level states a
     # pattern (`_laplace_loading_entries`); empty for the triangle.
@@ -188,18 +191,10 @@ struct CTSEMLaplaceLevel
                 "each effect loads on a dimension at most once"))
             all(q -> q in lcol, 1:r) || throw(ArgumentError(
                 "every dimension of a patterned level needs a loading"))
-            (isempty(sd) && isempty(cor)) || throw(ArgumentError(
-                "a reduced-rank level is described by load_index alone; sd_index and cor_index must be empty"))
         elseif r < k
             expected = k * r - div(r * (r - 1), 2)
             length(load) == expected || throw(DimensionMismatch(
                 "expected $(expected) loading parameters for rank $(r) over $(k) random effects, got $(length(load))"))
-            # Refused rather than ignored: a level carrying both descriptions
-            # would leave which one the covariance came from decided by the
-            # order of two branches, which is the kind of thing that stays
-            # wrong for months because both produce a perfectly ordinary matrix.
-            (isempty(sd) && isempty(cor)) || throw(ArgumentError(
-                "a reduced-rank level is described by load_index alone; sd_index and cor_index must be empty"))
         else
             length(sd) == k ||
                 throw(DimensionMismatch("one population scale parameter per random effect is required"))
@@ -209,14 +204,24 @@ struct CTSEMLaplaceLevel
             isempty(load) || throw(ArgumentError(
                 "load_index applies to a reduced-rank level only; this level is full rank"))
         end
+        # Refused rather than ignored: a level carrying both descriptions would
+        # leave which one the covariance came from decided by the order of two
+        # branches, which is the kind of thing that stays wrong for months
+        # because both produce a perfectly ordinary matrix.
+        if patterned || r < k
+            isempty(cor) || throw(ArgumentError(
+                "a reduced-rank level's correlations come from load_index; cor_index must be empty"))
+            isempty(sd) || (length(sd) == k && r > 0) || throw(DimensionMismatch(
+                "a reduced-rank level has a population scale for every effect, with loadings, or for none"))
+        end
         allunique(re) || throw(ArgumentError("random-effect parameter indices must be distinct within a level"))
         uniq = Vector{Int}(collect(unique_index))
         if !isempty(uniq)
             length(uniq) == k || throw(DimensionMismatch(
                 "unique_index holds one entry per random effect, 0 for none"))
             all(>=(0), uniq) || throw(ArgumentError("unique_index entries are raw positions or 0"))
-            any(>(0), uniq) && r == k && !patterned && throw(ArgumentError(
-                "own variances need a reduced-rank level: on a full-rank level they are not identified"))
+            any(>(0), uniq) && ((r == k && !patterned) || !isempty(sd)) && throw(ArgumentError(
+                "own variances need a reduced-rank level without population scales: elsewhere they are not identified"))
             all(iszero, uniq) && (uniq = Int[])
         end
         r == 0 && isempty(uniq) && k > 0 && throw(ArgumentError(
@@ -225,7 +230,7 @@ struct CTSEMLaplaceLevel
         if !isempty(hyb)
             length(hyb) == k || throw(DimensionMismatch(
                 "hybrid holds one entry per random effect"))
-            (r == k && !patterned) ||
+            !isempty(sd) ||
                 all(p -> !hyb[p] || (!isempty(uniq) && uniq[p] > 0), 1:k) ||
                 throw(ArgumentError("on a reduced-rank level, an effect the filter integrates needs an own variance"))
             any(hyb) || (hyb = Bool[])
@@ -250,10 +255,37 @@ fewer dimensions than it has random effects, or it states a pattern."""
 isreducedrank(level::CTSEMLaplaceLevel) =
     level.rank < length(level.re_index) || !isempty(level.load_row)
 
-"""Whether the subject filter integrates some of this full-rank level's effects
-(`hybrid`): the level then keeps only the leading columns of its root taken in
+"""
+    _laplace_loading_correlations(level)
+
+Whether a loading level has a population scale for each effect (`sd_index`) and
+its loadings set the correlations alone (`_level_loadcov`): the factor model
+with an own variance on every effect. The covariance is then of full rank, and
+the level is evaluated as a full-rank level at the same covariance is, with the
+same value. As loadings and own variances side by side, `[L Psi]`, it spanned
+the rank on top of that, and the filter integrated the own part of an effect
+and Laplace's method the shared part, so the value at one covariance depended
+on how it was split: 60 log units on a model of couples with ordinal items,
+whose fits then found maxima that far apart (2026-12-17).
+
+A level with own variances on some effects only has a column for each
+(`unique_index`, `_laplace_poploading`): without one on every effect the
+covariance can be singular, and a loading carries its effect's scale.
+"""
+_laplace_loading_correlations(level::CTSEMLaplaceLevel) =
+    isreducedrank(level) && !isempty(level.sd_index)
+
+"""Whether the level's root is its covariance's Cholesky factor
+(`_laplace_popcov_full`) rather than its loadings: a full-rank level, or one
+whose loadings set its correlations (`_laplace_loading_correlations`)."""
+_laplace_full_root(level::CTSEMLaplaceLevel) =
+    !isreducedrank(level) || _laplace_loading_correlations(level)
+
+"""Whether the subject filter integrates some of the effects (`hybrid`) of a
+level whose root is its covariance's factor (`_laplace_full_root`): the level
+then keeps only the leading columns of its root taken in
 `_laplace_block_order`, and the filter the conditional rest (`CTSEMHybrid`)."""
-_laplace_block(level::CTSEMLaplaceLevel) = !isreducedrank(level) && any(level.hybrid)
+_laplace_block(level::CTSEMLaplaceLevel) = any(level.hybrid) && _laplace_full_root(level)
 
 """A block level's root order: the effects it keeps, then those the filter
 integrates, each in effect order."""
@@ -309,15 +341,16 @@ nrandomeffects(level::CTSEMLaplaceLevel) = length(level.re_index)
 """
 Dimensions this level's latent block spans.
 
-The same as `nrandomeffects` for an ordinary level and equal to the rank for a
-reduced one, and keeping the two apart is the whole of what makes a reduced
-level cheap. They were one number until a rank could differ from an effect
+The same as `nrandomeffects` for a level whose root is its covariance's factor
+(`_laplace_full_root`), less the effects the filter integrates, and the rank
+plus the own variances for another, and keeping the two apart is the whole of
+what makes a reduced level cheap. They were one number until a rank could differ from an effect
 count, and every site that used it meant one or the other: `re_index[p]` is
 indexed by the parameter count, `u[offset + q]` by the block dimension. A site
 that takes the wrong one still runs and still returns a number.
 """
-nlatent(level::CTSEMLaplaceLevel) = level.rank + nunique(level) -
-    (_laplace_block(level) ? count(level.hybrid) : 0)
+nlatent(level::CTSEMLaplaceLevel) = _laplace_full_root(level) ?
+    nrandomeffects(level) - count(level.hybrid) : level.rank + nunique(level)
 
 """
 Number of this level's effects with an own variance (`unique_index`) that the
@@ -467,11 +500,12 @@ nlevels(spec::CTSEMLaplaceSpec) = length(spec.levels)
 """Total latent dimensions across every level, per subject."""
 nlatent(spec::CTSEMLaplaceSpec) = sum(nlatent(l) for l in spec.levels; init=0)
 
-"""True when every level's root is square -- full rank, and no block the filter
-integrates (`_laplace_block`), whose root keeps only its leading columns: what
-`L \\ dL` needs to mean anything."""
+"""True when every level's root is square -- its covariance's factor
+(`_laplace_full_root`), and no block the filter integrates (`_laplace_block`),
+whose root keeps only its leading columns: what `L \\ dL` needs to mean
+anything."""
 _laplace_square_roots(spec::CTSEMLaplaceSpec) =
-    !any(l -> isreducedrank(l) || _laplace_block(l), spec.levels)
+    all(l -> _laplace_full_root(l) && !_laplace_block(l), spec.levels)
 
 """
     CTSEMLaplaceBlock(offset, size, members, level, ancestors)
@@ -580,48 +614,63 @@ CTSEMLaplaceUnits(members, offsets, dims, blocks) = CTSEMLaplaceUnits(members,
     offsets, dims, blocks, [collect(1:d) for d in dims], [Int[] for _ in dims])
 
 """
-    _laplace_coordinate_inert(level, q, inert)
+    _laplace_root_pattern(level)
 
-Whether coordinate `q` of `level`'s block loads only on effects in `inert`
-(sorted effect indices). Read from the root's structural pattern in its natural
-order: a loading column, or a full-rank Cholesky column, has rows `q:k`; an own
-variance's column has its one effect's row.
+Which entries of the level's root (`_laplace_popchol`), effects by
+coordinates, can be other than zero: a loading where the level states one, an
+own variance's column its one effect; and for a covariance's Cholesky factor
+(`_laplace_full_root`), the effects from the column's own on in the root's
+order, less those a patterned covariance leaves at zero (the factor's fill-in
+included).
 """
-function _laplace_coordinate_inert(level::CTSEMLaplaceLevel, q::Integer,
-    inert::AbstractVector{Int})
-    isempty(inert) && return false
+function _laplace_root_pattern(level::CTSEMLaplaceLevel)
     k = nrandomeffects(level)
-    if isreducedrank(level) && q > level.rank
-        t = q - level.rank
-        seen = 0
+    r = nlatent(level)
+    out = fill(false, k, r)
+    rows, cols = isreducedrank(level) ? _laplace_loading_entries(level) : (Int[], Int[])
+    if !_laplace_full_root(level)
+        for t in eachindex(rows)
+            out[rows[t], cols[t]] = true
+        end
+        column = level.rank
         for p in eachindex(level.unique_index)
             _laplace_own(level, p) || continue
-            seen += 1
-            seen == t && return insorted(p, inert)
+            column += 1
+            out[p, column] = true
         end
-        return false
+        return out
     end
-    # A pattern's dimension is loaded by the effects it names, not by `q:k`.
+    order = _laplace_block(level) ? _laplace_block_order(level) : collect(1:k)
+    C = fill(isempty(level.load_row), k, k)
     if !isempty(level.load_row)
-        for t in eachindex(level.load_col)
-            level.load_col[t] == q || continue
-            insorted(level.load_row[t], inert) || return false
+        for a in eachindex(rows), b in eachindex(rows)
+            cols[a] == cols[b] && (C[rows[a], rows[b]] = true)
         end
-        return true
-    end
-    # A block's column `q` has the rows of its order from `q` on: the effects
-    # kept after it and every integrated one.
-    if _laplace_block(level)
-        order = _laplace_block_order(level)
-        for t in q:k
-            insorted(order[t], inert) || return false
+        C = C[order, order]
+        for q in 1:k
+            C[q, q] = true
+            for j in (q + 1):k, i in (q + 1):k
+                C[i, q] && C[j, q] && (C[i, j] = true)
+            end
         end
-        return true
     end
-    for p in q:k
-        insorted(p, inert) || return false
+    for q in 1:r, t in q:k
+        C[t, q] && (out[order[t], q] = true)
     end
-    return true
+    return out
+end
+
+"""
+    _laplace_coordinate_inert(pattern, q, inert)
+
+Whether coordinate `q` of a level's block loads only on effects in `inert`
+(sorted effect indices), by the level's root `pattern`
+(`_laplace_root_pattern`).
+"""
+function _laplace_coordinate_inert(pattern::AbstractMatrix{Bool}, q::Integer,
+    inert::AbstractVector{Int})
+    isempty(inert) && return false
+    return all(p -> !pattern[p, q] || insorted(p, inert), axes(pattern, 1))
 end
 
 """
@@ -666,6 +715,7 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
     offsets = Vector{Vector{CTSEMMemberLayout}}(undef, nunits)
     dims = zeros(Int, nunits)
     inactive = [Int[] for _ in 1:nunits]
+    patterns = inert === nothing ? Matrix{Bool}[] : [_laplace_root_pattern(lv) for lv in levels]
     for U in 1:nunits
         cursor = 0
         seen = Dict{Tuple{Int,Int},Int}()
@@ -686,7 +736,7 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
                     if inert !== nothing
                         groupinert = inert[l][levels[l].group[i]]
                         for q in 1:k
-                            _laplace_coordinate_inert(levels[l], q, groupinert) &&
+                            _laplace_coordinate_inert(patterns[l], q, groupinert) &&
                                 push!(inactive[U], slot + q)
                         end
                     end
@@ -1193,6 +1243,11 @@ single-level form and none of it needs sending.
 `cor_index`: the raw value of a scale or correlation coordinate the model
 states, at an index of 0, and `NaN` beside a free one.
 
+`level_nsd`, when sent, is each level's number of population scales. Without
+it a full-rank level has one for each effect and a reduced one none; a reduced
+level with one for each has its correlations from its loadings
+(`_laplace_loading_correlations`).
+
 `inert_level`, `inert_group` and `inert_effect`, when sent, are parallel: each
 triple says that effect `inert_effect` (an index into that level's effects)
 cannot reach group `inert_group`'s data at level `inert_level`
@@ -1232,7 +1287,7 @@ enter means affinely. The objective's subjects read them through their
 function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     sd_index=Int[], cor_index=Int[], sd_scale=Float64[], level_nre=Int[],
     group=Int[], level_ngroups=Int[], level_covmatcode=Int[],
-    level_rank=Int[], load_index=Int[], sd_fixed=Float64[], cor_fixed=Float64[],
+    level_rank=Int[], level_nsd=Int[], load_index=Int[], sd_fixed=Float64[], cor_fixed=Float64[],
     unique_index=Int[], inert_level=Int[], inert_group=Int[], inert_effect=Int[],
     hybrid_effect=Int[], hybrid_kind=Int[], hybrid_target=Int[], hybrid_slope=Float64[],
     hybrid_pred=Int[], hybrid_veffect=Int[], level_nload=Int[], load_row=Int[], load_col=Int[],
@@ -1291,7 +1346,7 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
         patterned = patterns && level_nload[l] > 0
         reduced = r < k || patterned
         ncor = reduced ? 0 : div(k * (k - 1), 2)
-        nsd = reduced ? 0 : k
+        nsd = isempty(level_nsd) ? (reduced ? 0 : k) : Int(level_nsd[l])
         nload = patterns ? Int(level_nload[l]) :
             reduced ? k * r - div(r * (r - 1), 2) : 0
         push!(levels, CTSEMLaplaceLevel(
@@ -1350,8 +1405,12 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
             hyb.lv_sd = copy(lv.sd_index); hyb.lv_cor = copy(lv.cor_index)
             hyb.lv_sdfix = copy(lv.sd_fixed); hyb.lv_corfix = copy(lv.cor_fixed)
             hyb.lv_scale = copy(lv.sd_scale); hyb.lv_code = lv.covmatcode
+            hyb.lv_load = copy(lv.load_index)
+            hyb.lv_row, hyb.lv_col = isempty(lv.load_index) ? (Int[], Int[]) :
+                map(copy, _laplace_loading_entries(lv))
             hyb.perm = vcat(findall(p -> !(p in heffects), 1:nrandomeffects(lv)), heffects)
-            hyb.lparams = sort!(unique!(filter(>(0), vcat(lv.sd_index, lv.cor_index))))
+            hyb.lparams = sort!(unique!(filter(>(0), vcat(lv.sd_index, lv.cor_index,
+                lv.load_index))))
         else
             hyb.psi_index = [lv.unique_index[p] for p in heffects]
             hyb.sd_scale = [lv.sd_scale[p] for p in heffects]
@@ -1586,7 +1645,7 @@ used to spell the code=0 route out by hand, and so silently ignored the model's
 function _laplace_popchol(values::AbstractVector{T}, level::CTSEMLaplaceLevel) where {T}
     k = nrandomeffects(level)
     k == 0 && return zeros(T, 0, 0)
-    isreducedrank(level) && return _laplace_poploading(values, level)
+    _laplace_full_root(level) || return _laplace_poploading(values, level)
     Sigma = _laplace_popcov_full(values, level)
     if _laplace_block(level)
         # `[[C_LL, 0], [C_FL, C_FF]]` in the block order: the leading columns
@@ -1606,15 +1665,89 @@ end
 """
     _laplace_popcov_full(values, level)
 
-A full-rank level's raw-scale population covariance, by the model's own
-construction and without a factor: what `_laplace_popchol` factors, and what a
-report reads. A report must not factor it -- a draw from an estimate's
-uncertainty can fall far enough past the correlation bound that the matrix,
-valid but near singular, no longer factors in floating point.
+The raw-scale population covariance of a level whose root is its factor
+(`_laplace_full_root`), by the model's own construction, or from its scales
+and loadings (`_level_loadcov`), without a factor: what `_laplace_popchol`
+factors, and what a report reads. A report must not factor it -- a draw from
+an estimate's uncertainty can fall far enough past the correlation bound that
+the matrix, valid but near singular, no longer factors in floating point.
 """
-_laplace_popcov_full(values::AbstractVector, level::CTSEMLaplaceLevel) =
-    _level_popcov(values, level.sd_index, level.cor_index, level.sd_fixed,
+function _laplace_popcov_full(values::AbstractVector, level::CTSEMLaplaceLevel)
+    if isreducedrank(level)
+        rows, cols = _laplace_loading_entries(level)
+        return _level_loadcov(values, level.load_index, rows, cols, level.sd_index,
+            level.sd_scale)
+    end
+    return _level_popcov(values, level.sd_index, level.cor_index, level.sd_fixed,
         level.cor_fixed, level.sd_scale, level.covmatcode)
+end
+
+"""
+    _level_loadcov(values, load_index, rows, cols, sd_index, sd_scale)
+
+The covariance of a level whose loadings set its correlations
+(`_laplace_loading_correlations`), from its arrays: effect `p` has the sd `s`
+of `values[sd_index[p]]`, as a full-rank level's (`_level_popcov`), and the
+loadings `l` (loading `t` at `values[load_index[t]]`, on effect `rows[t]` and
+dimension `cols[t]`) split it: the dimensions give it the part
+`s tanh(|l|) l / |l|`, and its own part has sd `s / cosh(|l|)`
+(`_loading_shares`). `|l|` is Fisher's z of the effect's correlation with its
+dimensions, so every correlation matrix with that structure has loadings, one
+that is nearly singular at a distance of a few units, and loadings of zero are
+independent effects. For the level (`_laplace_popcov_full`) and for the effects
+the subject filter integrates on one (`CTSEMHybrid`).
+"""
+function _level_loadcov(values::AbstractVector{T}, load_index::AbstractVector{<:Integer},
+    rows::AbstractVector{<:Integer}, cols::AbstractVector{<:Integer},
+    sd_index::AbstractVector{<:Integer}, sd_scale::AbstractVector) where {T}
+    k = length(sd_index)
+    r = maximum(cols; init=0)
+    L = zeros(T, r, k)
+    @inbounds for t in eachindex(rows)
+        L[cols[t], rows[t]] = values[load_index[t]]
+    end
+    own = Vector{T}(undef, k)
+    @inbounds for j in 1:k
+        n = zero(T)
+        for q in 1:r
+            n += L[q, j] * L[q, j]
+        end
+        s = log1p_exp(2 * values[sd_index[j]] - 1) * sd_scale[j] + 1e-10
+        shared, alone = _loading_shares(n)
+        own[j] = s * alone
+        for q in 1:r
+            L[q, j] *= s * shared
+        end
+    end
+    Sigma = zeros(T, k, k)
+    @inbounds for j in 1:k
+        for i in j:k
+            acc = zero(T)
+            for q in 1:r
+                acc += L[q, i] * L[q, j]
+            end
+            Sigma[i, j] = Sigma[j, i] = acc
+        end
+        Sigma[j, j] += own[j] * own[j]
+    end
+    return Sigma
+end
+
+"""
+    _loading_shares(n)
+
+`tanh(x) / x` and `1 / cosh(x)` at `x = sqrt(n)`, `n` the squared norm of an
+effect's loadings: what its loadings are multiplied by, and its own part's
+share, of its sd. Both are analytic in `n`, and near zero are their series.
+"""
+function _loading_shares(n::T) where {T}
+    if n < 1e-3
+        return 1 - n / 3 * (1 - 2n / 5 * (1 - 17n / 42)),
+            1 - n / 2 * (1 - 5n / 12 * (1 - 61n / 150))
+    end
+    x = sqrt(n)
+    return tanh(x) / x, 2 / (exp(x) + exp(-x))
+end
 
 """
     _level_popcov(values, sd_index, cor_index, sd_fixed, cor_fixed, sd_scale, covmatcode)
@@ -1668,8 +1801,9 @@ end
 """
     _laplace_poploading(values, level)
 
-A reduced-rank level's factor: `k x nlatent`, the loading itself followed by
-one column per own variance (`unique_index`), so that `F * F'` is the
+A reduced-rank level's factor where it is not its covariance's
+(`_laplace_full_root`): `k x nlatent`, the loading itself followed by one
+column per own variance (`unique_index`), so that `F * F'` is the
 population covariance and `F * u` is the deviation for `u ~ N(0, I)` of
 dimension `nlatent` (the rank plus the own variances).
 
@@ -1760,19 +1894,14 @@ end
 """
     _laplace_level_covariance(level, x)
 
-A level's raw-scale population covariance at `x`: its root's `L L'`, plus the
-squared own sd of every effect whose deviation the subject filter integrates
-(`hybrid`), which has no column of the root.
+A level's raw-scale population covariance at `x`: its root's `L L'`, plus, on
+a level whose root is its loadings, the squared own sd of every effect whose
+deviation the subject filter integrates (`hybrid`), which has no column there.
 """
 function _laplace_level_covariance(lv::CTSEMLaplaceLevel, x::Vector{Float64})
-    Sigma = if isreducedrank(lv)
-        L = _laplace_poploading(x, lv)
-        L * transpose(L)
-    else
-        _laplace_popcov_full(x, lv)
-    end
-    # A block's integrated effects are in the full covariance already.
-    isreducedrank(lv) || return Sigma
+    _laplace_full_root(lv) && return _laplace_popcov_full(x, lv)
+    L = _laplace_poploading(x, lv)
+    Sigma = L * transpose(L)
     for p in eachindex(lv.hybrid)
         lv.hybrid[p] || continue
         psi = log1p_exp(2 * x[lv.unique_index[p]] - 1) * lv.sd_scale[p] + 1e-10
@@ -10804,8 +10933,9 @@ function _laplace_hybrid_full_gradients(laplace::CTSEMLaplaceObjective, U::Integ
     return ok ? out : nothing
 end
 
-"""Raw positions of one level's free population parameters, scales then
-correlations. A stated entry (index 0) is not a parameter and has no position."""
+"""Raw positions of one level's free population parameters: scales, correlations,
+loadings and own variances, whichever it has. A stated entry (index 0) is not a
+parameter and has no position."""
 _laplace_level_positions(spec::CTSEMLaplaceSpec, l::Integer) =
     _laplace_level_positions!(Int[], spec, l)
 
@@ -10813,17 +10943,9 @@ _laplace_level_positions(spec::CTSEMLaplaceSpec, l::Integer) =
 function _laplace_level_positions!(dest::Vector{Int}, spec::CTSEMLaplaceSpec, l::Integer)
     level = spec.levels[l]
     empty!(dest)
-    if isreducedrank(level)
-        append!(dest, level.load_index)
-        for i in level.unique_index
+    for index in (level.sd_index, level.cor_index, level.load_index, level.unique_index)
+        for i in index
             i > 0 && push!(dest, i)
-        end
-    else
-        for i in level.sd_index
-            i != 0 && push!(dest, i)
-        end
-        for i in level.cor_index
-            i != 0 && push!(dest, i)
         end
     end
     return dest

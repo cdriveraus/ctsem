@@ -1,5 +1,9 @@
-# A flat prior on each parameter's natural scale, for the densities the
-# uncertainty methods integrate over.
+# The terms of a density that is integrated over, beyond the objective a fit
+# maximises (`.ctJuliaDensityPrior()`): the Jacobian of a reduced-rank level's
+# loading triangle (`.ctLoadingJacobian()`, R/ctPopBlocks.R), and where asked
+# for a flat prior on each parameter's natural scale.
+#
+# The flat prior on the natural scale:
 #
 # A fit without priors (`priors = FALSE`) leaves its raw parameters flat. A
 # raw parameter is the unbounded coordinate a transform maps to the model's
@@ -16,7 +20,7 @@
 #
 # The terms are written here, symbolically, from each parameter's own
 # transform, and evaluated by the engine as expressions beside its other prior
-# terms (`_ctsem_natural_prior`): a user's transform -- a drift that may be
+# terms (`_ctsem_density_prior`): a user's transform -- a drift that may be
 # positive, say -- gets its own Jacobian, constant if the transform is linear.
 
 # `log |e|` for a derivative `e`, split over products, quotients and powers,
@@ -113,11 +117,26 @@
     slope = character(), curvature = character()) else out
 }
 
-# The natural-scale prior's curvature at `x`, one value per row of `natural`,
-# for the uncertainty methods' Hessian: the terms are separable, so this is
-# the diagonal they add.
-.ctNaturalCurvature <- function(natural, x) {
+# The terms a density over the raw parameters has and the objective a fit of
+# `spec` maximises does not, a row for each raw parameter a term reads: `index`,
+# the parameter, the text of the term's `value`, empty on all but one row of a
+# term of several parameters, of its `slope` along the parameter, and of
+# `curvature`, what the uncertainty methods add for it to the objective's
+# curvature. A reduced-rank level's loadings' terms always, the flat
+# natural-scale prior where `flat` is 'natural'. Put in a specification's `densityprior`, they are
+# in the objective built from it. A sampler (`.ctBackendSampleObjective()`) and
+# the methods that integrate over a density (`.ctBackendUncertainty()`) put
+# them there; a fit's own specification never holds them, so its estimate, its
+# Hessian and its log posterior are of the objective without them.
+.ctJuliaDensityPrior <- function(spec, flat = "raw") {
+  rbind(.ctLoadingJacobian(spec),
+    if (identical(flat, "natural")) .ctJuliaNaturalPrior(spec))
+}
+
+# Those terms' curvature at `x`, one value per row of `density`, the diagonal
+# the uncertainty methods add to their Hessian.
+.ctDensityCurvature <- function(density, x) {
   env <- list(param = as.numeric(x))
-  vapply(natural$curvature, function(text) as.numeric(eval(str2lang(text), env,
+  vapply(density$curvature, function(text) as.numeric(eval(str2lang(text), env,
     asNamespace("ctsem"))), numeric(1), USE.NAMES = FALSE)
 }

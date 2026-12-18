@@ -254,9 +254,12 @@ struct TanCatPlan
     nbase::Vector{Int}
     mixfirst::Vector{Int}
     mix::Vector{CTSEMItemMixture}
+    # The manifests in the order the filter applies a row's categorical items
+    # (`CTSEMMeasurementRule.order`), all of them.
+    order::Vector{Int}
 end
 TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1,
-    Int[], Int[], Int[], CTSEMItemMixture[])
+    Int[], Int[], Int[], CTSEMItemMixture[], Int[])
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
@@ -295,8 +298,9 @@ function _tan_cat_plan(sp, m::Int)
         end
         ne[i] = isempty(mix[i].body) ? nbase[i] : _mixture_extras_count(mix[i], nbase[i])
     end
+    order = isempty(sp.measurement.order) ? collect(1:m) : copy(sp.measurement.order)
     return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
-        sp.measurement.nodes, base, nbase, mixfirst, mix)
+        sp.measurement.nodes, base, nbase, mixfirst, mix, order)
 end
 
 """
@@ -775,7 +779,7 @@ function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, sw, mod, y::AbstractVector{Fl
     any(k -> isfinite(y[k]) && kind[k] > 0, eachindex(y)) || return _TAN_OK
     cs = _tan_cat_scratch!(sw.cat::TanCatScratch{W}, plan.emax)
     _tan_copy!(rec.prior, x)
-    for k in eachindex(y)
+    for k in plan.order
         (isfinite(y[k]) && kind[k] > 0) || continue
         st = _tan_cat_obs!(x, P, rec, cs, mod, k, y[k], sw.ll)
         st == _TAN_OK || return st

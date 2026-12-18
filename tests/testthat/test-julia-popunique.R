@@ -2,10 +2,12 @@
 #
 # A level's covariance under `poprank = r` with own variances is
 # `L L' + diag(psi^2)`, the factor-analytic form; `poprank = 0` with every
-# effect selected is a diagonal covariance. The engine builds it as one root,
-# `F = [L | Psi]` (`_laplace_poploading`), each own variance transformed as a
-# full-rank sd. These tests check the covariance against one computed here from
-# the raw values, the diagonal case against a full-rank level whose
+# effect selected is a diagonal covariance. With own variances on every effect
+# its parameters are an sd for each effect and loadings that set the
+# correlations (`.ctLoadingCorrelations()`); with them on some, loadings and own
+# sds, which the engine builds as one root, `F = [L | Psi]`
+# (`_laplace_poploading`). These tests check the covariance against one computed
+# here from the raw values, the diagonal case against a full-rank level whose
 # correlations are stated zero (the same model by another route), the
 # gradient against forward mode, the names, and the refusals.
 
@@ -112,35 +114,113 @@ test_that("poprank 0 with own variances is the diagonal covariance", {
     tolerance = 1e-7)
 })
 
-test_that("rank 1 with own variances builds L L' + diag(psi^2), and its gradient matches forward mode", {
+test_that("each population parameter has a raw position of its own", {
+  # The loadings of a level with an own variance on every effect once took its
+  # sds' positions: the fit moved both as one, and nothing read the rest.
+  d <- .pu_data()
+  for (pu in list(TRUE, "MANIFESTMEANS", c("mm1", "mm3"), FALSE)) {
+    for (rank in 1:2) {
+      s <- .pu_spec(d, .pu_model(), poprank = rank, popunique = pu)
+      at <- unlist(lapply(s$laplace$levels, function(x) c(x$sd_index, x$cor_index,
+        x$load_index, x$unique_index)))
+      at <- at[at > 0L]
+      expect_false(anyDuplicated(at) > 0L)
+      model <- unique(s$parameter_table$parnumber)
+      expect_setequal(c(at, model[!is.na(model) & model > 0L]), seq_len(s$laplace$npar))
+    }
+  }
+})
+
+test_that("a reduced level started from a full-rank fit takes its sds and leading correlations", {
   skip_without_julia()
   d <- .pu_data()
-  spec <- .pu_spec(d, .pu_model(), poprank = 1, popunique = "MANIFESTMEANS")
-  nm <- .pu_names(spec)
-  set.seed(5)
-  x <- rnorm(length(nm), 0, 0.3)
-  level <- spec$laplace$levels[[1]]
-  expect_equal(level$rank, 1L)
-  expect_true(all(level$unique_index > 0L))
-  # The covariance the engine builds against one written out here from the raw
-  # values: loadings times sdscale, own sds through the full-rank sd transform.
-  L <- x[level$load_index] * level$sd_scale
-  psi <- log1p(exp(2 * x[level$unique_index] - 1)) * level$sd_scale + 1e-10
-  expected <- tcrossprod(L) + diag(psi^2)
-  module <- ctsem:::.ctJuliaModule(spec$project)
-  handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
-  got <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_popcov(
-    ctsem:::.ctJuliaObjective(handle), ctsem:::.ctJuliaNumericVector(x), 1L))
-  expect_equal(unname(as.matrix(got)), unname(expected), tolerance = 1e-10)
-  adjoint <- .pu_eval(spec, x, "adjoint")
-  forward <- .pu_eval(spec, x, "forward")
-  expect_equal(adjoint$value, forward$value, tolerance = 1e-10)
-  expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient),
-    tolerance = 1e-6)
-  # Each own variance moves the objective: a coordinate the engine ignored
-  # would have a gradient of exactly zero.
-  own <- grep("^popunique_", nm)
-  expect_true(all(abs(as.numeric(adjoint$gradient)[own]) > 0))
+  full <- suppressMessages(suppressWarnings(ctFit(d, .pu_model(), backend = "julia",
+    intoverpop = "laplace", priors = TRUE, cores = 1,
+    optimcontrol = list(estonly = TRUE))))
+  lv1 <- full$model_spec$laplace$levels[[1]]
+  module <- ctsem:::.ctJuliaModule(full$model_spec$project)
+  popcov <- function(of, x) {
+    P <- as.matrix(ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_popcov(
+      ctsem:::.ctJuliaObjective(of), ctsem:::.ctJuliaNumericVector(x), 1L)))
+    dimnames(P) <- list(as.character(lv1$param), as.character(lv1$param))
+    P
+  }
+  P1 <- popcov(full, ctsem:::.ctFitRawEstimate(full))
+  e <- eigen(stats::cov2cor(P1), symmetric = TRUE)
+  W <- e$vectors[, 1] * sqrt(e$values[1])
+  expected <- tcrossprod(W)
+  diag(expected) <- 1
+  s <- .pu_spec(d, .pu_model(), poprank = 1, popunique = TRUE)
+  npar <- ctsem:::.ctBackendNpar(s)
+  init <- suppressMessages(ctsem:::.ctJuliaInitsFromFit(full, s, npar))
+  P2 <- popcov(structure(s, class = c("ctJuliaModel", "ctFitModel")), init)
+  expect_equal(sqrt(diag(P2)), sqrt(diag(P1)), tolerance = 1e-8)
+  expect_equal(unname(stats::cov2cor(P2)), expected, tolerance = 1e-8)
+})
+
+test_that("a level whose loadings set its correlations sits beside a level with a stated sd", {
+  skip_without_julia()
+  # Its sds are free, one for each effect, and the engine splits the stated
+  # values level by level by the count of sds.
+  d <- .pu_data(study = TRUE)
+  m <- ctsem:::.ctModelRawPopVarSync(.pu_model(c("id", "study")))
+  m$RAWPOPVAR_study["mm1", "mm1"] <- 0.3
+  s <- .pu_spec(d, m, poprank = c(id = 1), popunique = list(id = TRUE))
+  levels <- s$laplace$levels
+  expect_true(ctsem:::.ctLoadingCorrelations(levels[[1]]))
+  expect_length(levels[[1]]$sd_fixed, 3L)
+  handle <- structure(s, class = c("ctJuliaModel", "ctFitModel"))
+  npar <- ctsem:::.ctBackendNpar(s)
+  pop <- ctsem:::.ctJuliaModule(s$project)$ctsem_laplace_popcov(
+    ctsem:::.ctJuliaObjective(handle), ctsem:::.ctJuliaNumericVector(rep(0.4, npar)), 2L)
+  expect_equal(sqrt(as.numeric(ctsem:::.ctBackendJuliaValue(pop))[1]), 0.3, tolerance = 1e-8)
+  expect_true(is.finite(ctFitObjective(handle, rep(0.1, npar), cores = 1)$value))
+})
+
+test_that("rank 1 with own variances builds the factor covariance, and its gradient matches forward mode", {
+  skip_without_julia()
+  d <- .pu_data()
+  softplus <- function(x) log1p(exp(2 * x - 1))
+  for (own in list("MANIFESTMEANS", c("mm1", "mm3"))) {
+    every <- identical(own, "MANIFESTMEANS")
+    spec <- .pu_spec(d, .pu_model(), poprank = 1, popunique = own)
+    nm <- .pu_names(spec)
+    set.seed(5)
+    x <- rnorm(length(nm), 0, 0.3)
+    level <- spec$laplace$levels[[1]]
+    expect_equal(level$rank, 1L)
+    sds <- if (every) paste0("popsd_mm", 1:3) else paste0("popunique_mm", c(1, 3))
+    expect_setequal(setdiff(grep("^pop", nm, value = TRUE), paste0("poploading_mm",
+      1:3, "_dim1")), sds)
+    # The covariance the engine builds against one written out here from the raw
+    # values. With every effect's own variance: sds through the full-rank sd
+    # transform, and each effect's correlation with the dimension the hyperbolic
+    # tangent of its loading. Else loadings and own sds.
+    l <- x[level$load_index]
+    expected <- if (every) {
+      R <- tcrossprod(tanh(l))
+      diag(R) <- 1
+      R * tcrossprod(softplus(x[level$sd_index]) * level$sd_scale + 1e-10)
+    } else tcrossprod(l * level$sd_scale) + diag(ifelse(level$unique_index > 0,
+      softplus(x[pmax(level$unique_index, 1)]) * level$sd_scale + 1e-10, 0)^2)
+    module <- ctsem:::.ctJuliaModule(spec$project)
+    handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+    got <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_popcov(
+      ctsem:::.ctJuliaObjective(handle), ctsem:::.ctJuliaNumericVector(x), 1L))
+    expect_equal(unname(as.matrix(got)), unname(expected), tolerance = 1e-10)
+    # As R reads the level where another model starts from it.
+    parts <- ctsem:::.ctLevelFactor(level, x)
+    expect_equal(unname(tcrossprod(parts$shared)) + diag(parts$own^2), unname(expected),
+      tolerance = 1e-8)
+    adjoint <- .pu_eval(spec, x, "adjoint")
+    forward <- .pu_eval(spec, x, "forward")
+    expect_equal(adjoint$value, forward$value, tolerance = 1e-10)
+    expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient),
+      tolerance = 1e-6)
+    # Each sd moves the objective: a coordinate the engine ignored would have a
+    # gradient of exactly zero.
+    expect_true(all(abs(as.numeric(adjoint$gradient)[nm %in% sds]) > 0))
+  }
 })
 
 test_that("own variances are named per level and selected by matrix or parameter", {
@@ -149,8 +229,10 @@ test_that("own variances are named per level and selected by matrix or parameter
   spec <- .pu_spec(d, .pu_model(c("id", "study")), poprank = c(id = 1, study = 1),
     popunique = list(id = "MANIFESTMEANS", study = "mm2"))
   nm <- .pu_names(spec)
-  expect_setequal(grep("^popunique_", nm, value = TRUE),
-    c(paste0("popunique_", c("mm1", "mm2", "mm3"), ".id"), "popunique_mm2.study"))
+  # Own variances on every effect leave an sd each, the level's loadings its
+  # correlations; on one effect of two, that effect's own.
+  expect_setequal(grep("^pop(sd|unique)_", nm, value = TRUE),
+    c(paste0("popsd_", c("mm1", "mm2", "mm3"), ".id"), "popunique_mm2.study"))
   # The layout is contiguous: every raw position is named exactly once.
   expect_false(anyNA(nm))
   expect_false(any(duplicated(nm)))
@@ -281,10 +363,16 @@ test_that("the check's draws and the refined rules span only the coordinates a u
   # their end went into the refined objective's gradient, 8 to 310 off here and
   # NaN on the pilot. Over two coordinates and three the units take different
   # rules, so the value agrees to the rules' error, and the gradient is
-  # checked as the value's own.
+  # checked as the value's own. The drift varies without an own variance: with
+  # one on every effect the level has a coordinate for each effect, and none of
+  # the shared dimension's own.
   own <- data
   own[c("Y1", "Y2")] <- data[c("Y2", "Y1")]
-  ospec <- .pu_spec(own, model, poprank = 1, popunique = "MANIFESTMEANS")
+  omodel <- model
+  omodel$pars$indvarying <- omodel$pars$param %in% c("mm1", "mm2") |
+    omodel$pars$matrix %in% "DRIFT"
+  ospec <- .pu_spec(own, omodel, poprank = 1, popunique = "MANIFESTMEANS")
+  expect_false(ctsem:::.ctJuliaFullRoot(ospec$laplace$levels[[1]]))
   ohandle <- structure(ospec, class = c("ctJuliaModel", "ctFitModel"))
   set.seed(3)
   ox <- stats::rnorm(ctsem:::.ctBackendNpar(ospec), 0, 0.2)

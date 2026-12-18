@@ -1373,7 +1373,9 @@
 # are cached per process and keyed on content, so a worker pays for the build
 # once and the parent's own handle is reused rather than rebuilt.
 #
-# Every sampler samples the fit's objective: on the joint target the effects
+# Every sampler samples the fit's objective with the terms a density over the
+# parameters has beyond it (`.ctJuliaDensityPrior()`), so a sample's log
+# posterior is not the estimate's: on the joint target the effects
 # its filter integrates are integrated in the density, whichever sampler
 # draws it, and reported from their exact conditional (`report` in
 # `.ctBackendSampleEngine()`).
@@ -1385,6 +1387,8 @@
     # effects, and the chains start at the variational estimate. Its bound is
     # never sampled (`.ctBackendSampleRoute()`).
     if (.ctBackendVariational(fit$model_spec)) fit$model_spec$laplace$variational <- NULL
+    density <- .ctJuliaDensityPrior(fit$model_spec)
+    if (nrow(density)) fit$model_spec$densityprior <- density
     .ctJuliaObjective(fit)
   }
 }
@@ -2525,6 +2529,14 @@ print.ctSampleDiagnostics <- function(x, ...) {
     initsd = .ctJuliaOr(optimcontrol$initsd, .01), spec = model_spec)
   if (is.null(inits)) start <- .ctWithDataStart(start, datalong, model,
     model_spec, optimcontrol, say = verbose > 0)
+  if (is.null(inits) || identical(inits, "random")) {
+    led <- .ctLoadingGradientStart(model_spec, start, gradient, cores)
+    if (!is.null(led)) {
+      if (!identical(led$spec, model_spec)) .ctJuliaForgetObjective(model_spec)
+      model_spec <- led$spec
+      start <- led$values
+    }
+  }
   substeps <- NULL
   mesh <- function(values) {
     if (is.null(model_spec$substeps)) return(NULL)
