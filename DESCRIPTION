@@ -93,7 +93,7 @@ Suggests:
 VignetteBuilder: 
     knitr, 
     R.rsp
-SystemRequirements: GNU make; Julia (>= 1.10), optional, for backend =
+SystemRequirements: GNU make; Julia (>= 1.11), optional, for backend =
     'julia' (ctJuliaInstall() can install it)
 NeedsCompilation: yes
 Biarch: true
