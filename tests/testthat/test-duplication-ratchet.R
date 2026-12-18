@@ -125,8 +125,12 @@ test_that("the number of two-implementation forks does not grow", {
   # kept the walk from seeing it. 39 since ctNetworkPlot() became
   # ctNetwork(plot = TRUE) (2026-12-14): ctNetwork hands a plotting call to
   # .ctNetworkPlot, which computes each network through ctNetwork, so one
-  # implementation is reached from both ends.
-  expect_lte(nforks, 39L)
+  # implementation is reached from both ends. 40 since ctModelLatex's
+  # equations show every kind of cell (2026-12-18): two early returns the walk
+  # counts and that are not two implementations, a number in .ctLatexMath's
+  # walk over an expression (.ctLatexNumber) and a T0VAR of numbers in
+  # ctModelLatexT0DisplayCov (.ctCovForward), each one value computed once.
+  expect_lte(nforks, 40L)
 })
 
 test_that("the duplication detectors are present and runnable", {
