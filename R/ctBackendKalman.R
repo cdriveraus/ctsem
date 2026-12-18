@@ -1095,12 +1095,26 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
 # supplied.
 .ctFitLongData <- function(fit) {
   if (!is.null(fit$standata)) {
-    long <- standatatolong(standata = fit$standata, ctm = .ctFitModelObject(fit),
+    model <- .ctFitModelObject(fit)
+    long <- standatatolong(standata = fit$standata, ctm = model,
       origstructure = TRUE)
-    idname <- .ctFitModelObject(fit)$subjectIDname
+    idname <- model$subjectIDname
     idmap <- fit$standata$idmap
     if (!is.null(idmap) && idname %in% names(long)) {
       long[[idname]] <- idmap$original[match(long[[idname]], idmap$new)]
+    }
+    # The ids of the levels above the subject, which `standata` does not
+    # carry: one value per subject, from the data the fit was prepared from.
+    # Without them a refit of a model with nested ids stopped at "Grouping id
+    # column not found".
+    groups <- setdiff(as.character(model$groupIDnames), names(long))
+    if (length(groups) && idname %in% names(long)) {
+      dat <- tryCatch(.ctBackendSpec(fit)$data, error = function(e) NULL)
+      rows <- if (is.null(dat) || !idname %in% names(dat)) NULL else
+        match(long[[idname]], dat[[idname]])
+      if (!is.null(rows)) for (nm in intersect(groups, names(dat))) {
+        long[[nm]] <- dat[[nm]][rows]
+      }
     }
     return(long)
   }
