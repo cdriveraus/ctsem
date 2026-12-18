@@ -4453,7 +4453,6 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
          gain=vcat(spent.history.gain, finish.history.gain),
          alpha=vcat(spent.history.alpha, finish.history.alpha),
          value=vcat(spent.history.value, finish.history.value))
-    verbose && _ctsem_optimise_verbose_report(objective, call_log)
     # Which subjects are explosive at the estimate, recorded only when some
     # evaluation of the run had an explosive pass -- none did otherwise, and
     # the final point's gradient was among them.
@@ -4468,6 +4467,13 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
         ctsem_evaluate(objective, minimizer; gradient=true, contributions=true,
             gradient_method=gradient_method), Int[]
     end
+    # After the evaluation at the minimizer: the report reads the route's state
+    # at the last evaluation, and before it that can be a trial the run
+    # rejected. A flat walk's last trial on the couples' model of
+    # scripts/loading-prior-start-2026-12 put a population covariance past
+    # what factors, and the report's conditioning check stopped the fit there
+    # after five hours.
+    verbose && _ctsem_optimise_verbose_report(objective, call_log)
 
     # A `converged` that is the disjunction of the L-BFGS's three flags (Optim's
     # definition) is wrong here: a line search that fails on its first try
