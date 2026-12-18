@@ -41,10 +41,10 @@
   # anything below reads the cells.
   ctm <- .ctStateSmoothExpand(ctm)
 
-  # A model saved before the correlation squash moved into the covariance
-  # construction still carries it in its own parameter table, so it would be
-  # applied twice. Both backends come through here.
-  .ctCheckLegacyCovTransformModel(ctm$pars)
+  # A model saved by ctsem 3.x carries the correlation squash in its own
+  # parameter table, which this version applies in the covariance
+  # construction. Both backends come through here.
+  ctm$pars <- .ctLegacyCovTransformDrop(ctm$pars)
   # Covariances given as ctCov(), rewritten for the construction in force now.
   ctm <- .ctCovRefresh(ctm)
 

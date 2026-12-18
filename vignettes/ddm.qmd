@@ -197,9 +197,9 @@ pp <- ctPostPredPlots(fit, panels = 'QuantileProbability', by = ~ hard + speed)
 pp$QuantileProbability_rt
 ```
 
-The crosses are the observed quantiles and the vertical lines beside them the
-95% intervals of the same quantiles over the generated datasets. The shaded
-columns show the 95% interval of each proportion. Errors are on the left and
+The crosses are the observed quantiles, and each sits on a vertical line that
+shows the 95% interval of the same quantile over the generated datasets. The
+shaded columns show the 95% interval of each proportion. Errors are on the left and
 correct responses on the right. The hard condition sits nearer the middle
 because it has more errors, and responses are faster under speed
 instructions. Observed quantiles outside their intervals show where the model

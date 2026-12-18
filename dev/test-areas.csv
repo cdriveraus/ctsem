@@ -171,3 +171,4 @@
 "test-optimcontrol-names.R","source","core"
 "test-rd-parse.R","source","core"
 "test-julia-mixture.R","filter","core"
+"test-ctsem3-saved-fit.R","stan","core"

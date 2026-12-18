@@ -23,7 +23,8 @@ while the engine compiles.
 - A saved fit can be summarised without Julia: `summary()`,
   `ctSummaryMatrices()`, `ctDiscretePars()`, `ctExtract()`, `ctModelLatex()`
   and `ctNetwork()` work on it. `ctsemtestfit` is an example fit.
-- `backend = 'stan'` fits as ctsem 3 did.
+- `backend = 'stan'` fits as ctsem 3 did. Where Julia is not available,
+  `ctFit()` fits with Stan and warns.
 
 ## Random effects
 
@@ -254,7 +255,8 @@ values, and of persons with chosen values of a time independent predictor, as
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |
 | one subject, initial sd of a latent measured without measurement error | 0.001 | a hundredth of the variable's sd | `T0VAR` set in the model |
 
-A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
+Fits saved with ctsem 3 work with the functions of version 4. A fit saved
+with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 
 ## Renamed and removed
 
