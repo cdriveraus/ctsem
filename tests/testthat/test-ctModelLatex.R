@@ -124,7 +124,7 @@ test_that("a state dependent cell keeps its expression for a julia fit", {
     digits = 2))), collapse = '')
 
   expect_true(grepl('eta_{2}', tex, fixed = TRUE))
-  expect_true(grepl('keep their expression', tex, fixed = TRUE))
+  expect_true(grepl('keeps its expression', tex, fixed = TRUE))
   # The coordinate the parameter table holds is resolved to the parameter, and
   # then to its estimate, rather than being printed as `PARS[1,1]`.
   expect_false(grepl('PARS[', tex, fixed = TRUE))
@@ -617,6 +617,7 @@ test_that("processes with a stationary start each have a row", {
   expect_match(tex, "\\text{T0MEANS\\_x}_i\\\\ \n\\text{T0MEANS\\_y}_i", fixed = TRUE)
   expect_match(tex, "\\text{stationary}\\\\ \n\\text{stationary}", fixed = TRUE)
   expect_no_match(tex, "T0cov", fixed = TRUE)
+  expect_match(tex, "stationary: the processes start from the distribution they settle into", fixed = TRUE)
 })
 
 # T0MEANS holds the transformed value, and a varying initial state's mean
@@ -786,7 +787,105 @@ test_that("a julia fit's cells keep what they read", {
   expect_no_match(tex, "PARS", fixed = TRUE)
   expect_equal(ctsem:::.ctBackendRawTipredEffects(fit),
     matrix(c(0, 0.5), 1, dimnames = list("t0", c("age", "sex"))))
-  # Its initial variance, beside a mean that depends on a covariate.
-  expect_match(tex, paste0("\\mathrm{cov} \\left\\{\n        \\begin{bmatrix}\n",
-    shown(ctCollapse(ctExtract(fit)$pop_T0VAR, 1, mean))), fixed = TRUE)
+  # Its initial variance, beside a mean that depends on a covariate: as a
+  # variance, and as the standard deviation the model holds.
+  sd <- ctCollapse(ctExtract(fit)$pop_T0VAR, 1, mean)
+  expect_match(tex, paste0("\\begin{bmatrix}\n", shown(sd^2), "\n\\end{bmatrix}"), fixed = TRUE)
+  expect_match(tex, "\\textrm{T0cov}", fixed = TRUE)
+  cells <- ctModelLatex(fit, tex = FALSE, compile = FALSE, open = FALSE, covariances = FALSE)
+  expect_match(cells, paste0("\\mathrm{cov}\\left\\{\\begin{bmatrix}\n", shown(sd)), fixed = TRUE)
+})
+
+test_that("covariance matrices are shown as covariances where their cells are numbers", {
+  tex <- function(m, ...) ctModelLatex(m, tex = FALSE, compile = FALSE, open = FALSE, ...)
+  fixed <- suppressMessages(ctModel(type = "ct", manifestNames = c("Y1", "Y2"),
+    latentNames = c("e1", "e2"), LAMBDA = diag(2), silent = TRUE,
+    DIFFUSION = matrix(c(1, 0.3, 0, 0.5), 2), MANIFESTVAR = diag(0.5, 2),
+    MANIFESTMEANS = matrix(0, 2, 1), T0MEANS = matrix(0, 2, 1), T0VAR = diag(2)))
+  diffusion <- ctsem:::.ctCovForward(matrix(c(1, 0.3, 0, 0.5), 2), fixed$covmattransform,
+    matrix(FALSE, 2, 2))
+  out <- tex(fixed)
+  expect_match(out, paste0("\\mathrm{root}\\left\\{\n      \\begin{bmatrix}\n1 & ",
+    ctsem:::.ctLatexNumber(diffusion[1, 2])), fixed = TRUE)
+  expect_match(out, "\\textrm{DIFFUSIONcov}", fixed = TRUE)
+  expect_match(out, "\\vect{\\epsilon}(t) \\sim \\mathrm{N}\\left(\\mathbf{0}, \\vect{\\Theta}\\right)",
+    fixed = TRUE)
+  expect_match(out, "0.25 & 0\\\\ \n0 & 0.25", fixed = TRUE)
+  expect_match(out, "\\textrm{MANIFESTcov}", fixed = TRUE)
+  expect_match(out, "\\textrm{T0cov}", fixed = TRUE)
+  # Only the operators shown are defined.
+  expect_no_match(out, "mathrm{cov}", fixed = TRUE)
+  expect_match(out, "\\mathrm{root}\\textrm{ gives", fixed = TRUE)
+  # The cells as specified.
+  cells <- tex(fixed, covariances = FALSE)
+  expect_match(cells, "\\mathrm{root}\\left\\{\n      \\mathrm{cov}\\left\\{", fixed = TRUE)
+  expect_match(cells, "\\textrm{MANIFESTVAR}", fixed = TRUE)
+  expect_match(cells, "\\mathrm{cov}\\textrm{ gives", fixed = TRUE)
+  # Parameters: as specified, inside cov{}.
+  free <- tex(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
+    latentNames = "eta", LAMBDA = diag(1), silent = TRUE)))
+  expect_match(free, "\\vect{\\Theta} = \\underbrace{\\mathrm{cov}\\left\\{", fixed = TRUE)
+  expect_no_match(free, "MANIFESTcov", fixed = TRUE)
+  # A stan fit's covariances are its own.
+  fit <- ctstantestfit
+  shown <- ctsem:::.ctLatexNumber(ctCollapse(ctExtract(fit)$pop_DIFFUSIONcov, 1, mean), 3)
+  expect_match(tex(fit), paste0("\\begin{bmatrix}\n", shown[1, 1], " & ", shown[1, 2],
+    "\\\\ \n", shown[2, 1], " & ", shown[2, 2], "\n\\end{bmatrix}"), fixed = TRUE)
+})
+
+test_that("parameters that only covariates change are not in the covariances", {
+  tex <- function(m, ...) ctModelLatex(m, tex = FALSE, compile = FALSE, open = FALSE, ...)
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
+    latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),
+    MANIFESTMEANS = 0, CINT = "ci", tipredDefault = TRUE, silent = TRUE)))
+  out <- tex(m)
+  # The distribution is over the two varying parameters; the others have a
+  # line of their own, with their covariate effects.
+  expect_match(out, "rawPCov\\_2\\_2}\n\\end{bmatrix}", fixed = TRUE)
+  expect_match(out, "Parameters\\linebreak given by\\linebreak covariates", fixed = TRUE)
+  expect_match(out, paste0("\\text{drift\\_eta}_i\\\\ \n\\text{diff\\_eta}_i\\\\ \n",
+    "\\text{mvarY1}_i\n\\end{bmatrix}"), fixed = TRUE)
+  expect_match(out, "\\text{raw\\_drift\\_eta\\_age} & \\text{raw\\_drift\\_eta\\_sex}",
+    fixed = TRUE)
+  # The transforms count down both lines.
+  expect_match(out, "r_{5}", fixed = TRUE)
+  # A covariate with no effect on the varying parameters is not beside them.
+  some <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
+    latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),
+    MANIFESTMEANS = 0, CINT = "ci||TRUE||age", DRIFT = "dr||FALSE||sex", silent = TRUE)))
+  out <- tex(some)
+  expect_match(out, "\\text{raw\\_ci\\_age}", fixed = TRUE)
+  expect_match(out, "\\begin{bmatrix}\n\\text{age}\n\\end{bmatrix}", fixed = TRUE)
+  expect_match(out, "\\begin{bmatrix}\n\\text{sex}\n\\end{bmatrix}", fixed = TRUE)
+  # Without random effects, the distribution is of the initial state alone,
+  # and each transform is of its own row.
+  none <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
+    latentNames = "eta", LAMBDA = diag(1), TIpredNames = "age", MANIFESTMEANS = 0,
+    T0MEANS = 0, DRIFT = "dr||FALSE||age", silent = TRUE)))
+  out <- tex(none)
+  expect_match(out, "\\begin{bmatrix}\n\\text{T0MEANS\\_eta}_i\n\\end{bmatrix}", fixed = TRUE)
+  expect_match(out, "\\begin{bmatrix}\n\\text{dr}_i\n\\end{bmatrix}}_{\\vect{\\psi}(i)}", fixed = TRUE)
+  expect_match(out, "\\begin{bmatrix}\nr_{1}\\\\ \n-(10^{-6}+2 \\cdot \\mathrm{log1p\\_exp}(-(2 \\cdot r_{2})))",
+    fixed = TRUE)
+})
+
+test_that("a fitted cell keeps its expression where it reads a parameter that varies", {
+  fit <- ctstantestfit
+  pars <- fit$ctstanmodelbase$pars
+  cell <- which(pars$matrix == "CINT" & pars$row == 1)
+  expect_true(pars$param[cell] %in% rownames(ctCollapse(ctExtract(fit)$rawpopcov, 1, mean)) ||
+    isTRUE(pars$indvarying[cell]))
+  name <- pars$param[cell]
+  pars$param[cell] <- paste0(name, " * DRIFT[1,1] / expm1(DRIFT[1,1])")
+  pars$transform[cell] <- NA
+  fit$ctstanmodelbase$pars <- pars
+  found <- ctsem:::.ctLatexDistributionCells(pars, name)
+  expect_equal(found[, c("matrix", "row", "col")],
+    data.frame(matrix = "CINT", row = 1L, col = 1L, stringsAsFactors = FALSE))
+  expect_equal(nrow(ctsem:::.ctLatexDistributionCells(pars, "other")), 0L)
+  tex <- ctModelLatex(fit, linearise = FALSE, tex = FALSE, compile = FALSE, open = FALSE)
+  raw <- ctsem:::.ctLatexRawEstimates(fit)[[name]]
+  expect_match(tex, paste0(ctsem:::.ctLatexNumber(raw), " \\cdot \\vect{A}_{1,1}/\\mathrm{expm1}(\\vect{A}_{1,1})"),
+    fixed = TRUE)
+  expect_match(tex, "keeps its expression", fixed = TRUE)
 })

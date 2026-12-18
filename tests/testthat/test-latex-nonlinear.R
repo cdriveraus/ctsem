@@ -90,7 +90,7 @@ test_that('a linear fit renders exactly as before, with no caveat', {
   skip_if_not(exists('ctstantestfit'))
   tex <- paste(ctModelLatex(ctstantestfit, equationonly = TRUE, compile = FALSE,
     open = FALSE, tex = FALSE), collapse = '')
-  expect_false(grepl('keep their expression', tex, fixed = TRUE))
+  expect_false(grepl('keeps its expression', tex, fixed = TRUE))
 })
 
 test_that('a context-dependent cell survives into the equation', {
@@ -106,5 +106,5 @@ test_that('a context-dependent cell survives into the equation', {
     open = FALSE, tex = FALSE), collapse = '')
   # The point of the whole exercise: the equation still says it depends on eta2.
   expect_true(grepl('eta_{2}', tex, fixed = TRUE))
-  expect_true(grepl('keep their expression', tex, fixed = TRUE))
+  expect_true(grepl('keeps its expression', tex, fixed = TRUE))
 })

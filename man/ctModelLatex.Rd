@@ -20,7 +20,8 @@ ctModelLatex(
   minimal = FALSE,
   splitDynamics = TRUE,
   splitMeasurement = TRUE,
-  savepng = FALSE
+  savepng = FALSE,
+  covariances = TRUE
 )
 }
 \arguments{
@@ -68,6 +69,12 @@ If FALSE, show the full measurement equation on one line.}
 
 \item{savepng}{Logical. If TRUE, renders the equation as a png file instead of a pdf, viewing the png in RStudio viewer when available.
 Saves the .tex file as well.}
+
+\item{covariances}{Logical. If TRUE, \code{DIFFUSION}, \code{T0VAR} and
+the \code{MANIFESTVAR} of Gaussian indicators are shown as the covariance
+matrices they give, wherever all their cells are numbers, as in a fit. If
+FALSE, they are shown as specified, with standard deviations on the
+diagonal.}
 }
 \value{
 character string of latex code. Side effects include saving a .tex, .pdf, and displaying the pdf.
@@ -83,7 +90,9 @@ reported value. A parameter with the transform \code{exp(r)} is lognormal.
 The initial state of a process
 that does not vary between subjects is in the same distribution. If the
 mean of an initial state has a covariate effect but no random effect over
-subjects, the initial states have an equation of their own.
+subjects, the initial states have an equation of their own. Parameters with
+covariate effects and no random effects are given below the distribution,
+as functions of the covariates.
 
 A time dependent predictor is shown with the dynamics if it has an effect
 there, and otherwise in the cells that read it. In continuous time it acts as
@@ -92,9 +101,9 @@ an impulse at each observation time.
 A cell written as an expression is shown as math, with the latent processes
 as \eqn{\eta_1, \eta_2, \ldots}{eta_1, eta_2, ...} and references to
 \code{PARS} replaced by the cells they refer to. Given a fit, a cell that
-depends on a state or a predictor keeps its expression, with the estimates in
-place of the parameters. The other cells show their value. A smooth of a
-state is shown as \code{s()}.
+depends on a state, a predictor or a parameter that differs between subjects
+keeps its expression, with the estimates in place of the parameters. The
+other cells show their value. A smooth of a state is shown as \code{s()}.
 
 The indicators that are not Gaussian have their own observation equations,
 with the matrices that belong to them: \code{ASYMPTOTES} for binary,
