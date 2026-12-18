@@ -577,8 +577,10 @@ function _laplace_block_sums(laplace::CTSEMLaplaceObjective, U::Integer,
     # correction, weighted as the unit's term weights them, `1 - w`.
     softw = nothing
     if _laplace_block_soft_on(laplace, U)
-        softw = 1 - _laplace_block_soft_weight(Mstar, blocks, _laplace_leaves(blocks),
-            laplace.soft_blend_lo, laplace.soft_blend_hi).w
+        rest = _laplace_rest_lowest(Mstar, blocks, _laplace_leaves(blocks))
+        softw = 1 - (rest === nothing ? 0.0 :
+            _laplace_smoothstep_weight(rest.lambda, laplace.soft_blend_lo,
+                laplace.soft_blend_hi))
     end
     kept = CTSEMBlockMode[]
     parts = Any[]
@@ -908,18 +910,21 @@ function _laplace_unit_combo_gradient!(row::Vector{Float64},
         _laplace_block_sum_gradient!(thetabar, zbar, laplace, U, theta, Ls, dLlevels,
             positions, lead.z, r) || return false
     end
-    # The leaves' corrections move with the whole unit's weight
-    # (`_laplace_block_soft_weight`), through its eigenvalues at `z*`.
+    # The leaves' corrections move with the rest's weight
+    # (`_laplace_block_soft_term`), through its eigenvalue at `z*`.
     wcoef = sum(r.dwcoef for r in combo.blocks; init=0.0)
     if wcoef != 0
         blocks = laplace.units.blocks[U]
-        wt = _laplace_block_soft_weight(lead.M, blocks, _laplace_leaves(blocks),
-            laplace.soft_blend_lo, laplace.soft_blend_hi)
-        if !isempty(wt.coefs)
-            gwt = _laplace_block_soft_weight_gradient(laplace, U, theta, Ls, dLlevels,
-                positions, lead.z, lead.M, wt)
-            gwt === nothing && return false
-            thetabar .+= wcoef .* gwt
+        rest = _laplace_rest_lowest(lead.M, blocks, _laplace_leaves(blocks))
+        if rest !== nothing
+            _, wp = _laplace_smoothstep_weight_slope(rest.lambda, laplace.soft_blend_lo,
+                laplace.soft_blend_hi)
+            if wp != 0
+                glam = _laplace_rest_lambda_gradient(laplace, U, theta, Ls, dLlevels,
+                    positions, lead.z, lead.M, rest.v)
+                glam === nothing && return false
+                thetabar .+= (wcoef * wp) .* glam
+            end
         end
     end
     if any(!iszero, zbar)

@@ -226,8 +226,8 @@ test_that("a nested unit's leaves integrate their own soft directions", {
     "        lc = C._laplace_leaf_lifted_curvature(M, blocks, b, rs, st, einv)",
     "        C._laplace_leaf_lifted_gate(lc.C, st, o.soft_blend_hi) && (soft += 1)",
     "      end",
-    "      push!(w, C._laplace_block_soft_weight(M, blocks, leaves, o.soft_blend_lo,",
-    "        o.soft_blend_hi).w)",
+    "      push!(w, C._laplace_smoothstep_weight(C._laplace_rest_lowest(M, blocks, leaves).lambda,",
+    "        o.soft_blend_lo, o.soft_blend_hi))",
     "    end",
     "    nested = C.ctsem_laplace_evaluate(o, x; gradient = true, nested_gradient = true)",
     "    was = C.ctsem_set_block_soft!(false)",
@@ -239,8 +239,7 @@ test_that("a nested unit's leaves integrate their own soft directions", {
     "    o.soft_blend_hi = top",
     "  end",
     "end", sep = "\n"))(obj, ctsem:::.ctJuliaNumericVector(x)))
-  # Exercised: persons soft given the study, and the study's blend between
-  # its ends.
+  # Exercised: soft persons, and the study's blend between its ends.
   expect_gt(r$soft, 0)
   expect_true(any(r$w > 0 & r$w < 1))
   expect_equal(as.numeric(r$g), as.numeric(r$nested), tolerance = 1e-7)
@@ -255,9 +254,9 @@ test_that("a nested unit's leaves integrate their own soft directions", {
 # integrates its direction on its lifted problem, the study free
 # (`_laplace_leaf_lifted`). Checked: the lifted curvature against the dense
 # curvature's Schur complement, the problem's maximum and curvature at the
-# unit's, the weight against a dense reading of the rest's eigenvalue and its
-# seeds against central differences along a random curvature perturbation, and
-# the objective's gradient against forward mode.
+# unit's, the weight against a dense reading of the rest's eigenvalue and the
+# eigenvalue's slope against central differences along a random curvature
+# perturbation, and the objective's gradient against forward mode.
 test_that("a nested unit's soft leaf integrates its direction with the rest free", {
   skip_without_julia()
   withr::local_options(ctsem.laplace.hybrid = FALSE)
@@ -293,8 +292,8 @@ test_that("a nested unit's soft leaf integrates its direction with the rest free
     "      u = collect(Float64, o.modes[U])",
     "      M = C._laplace_copy_blockmatrix(C._laplace_unit_curvature(o, U, theta, Ls, u))",
     "      blocks = o.units.blocks[U]; leaves = C._laplace_leaves(blocks)",
-    "      wt = C._laplace_block_soft_weight(M, blocks, leaves, lo, hi)",
-    "      push!(w, wt.w)",
+    "      rest = C._laplace_rest_lowest(M, blocks, leaves)",
+    "      push!(w, C._laplace_smoothstep_weight(rest.lambda, lo, hi))",
     "      d = sum(b.size for b in blocks)",
     "      A = C._laplace_block_dense(M, blocks, d); A = (A .+ A') ./ 2",
     "      Ai = inv(A)",
@@ -324,7 +323,8 @@ test_that("a nested unit's soft leaf integrates its direction with the rest free
     "      E = A[R, R] .- A[R, Lf] * (A[Lf, Lf] \\ A[Lf, R])",
     "      push!(dense, C._laplace_smoothstep_weight(C.eigmin(C.Symmetric((E .+ E') ./ 2)),",
     "        lo, hi))",
-    "      # The seeds against central differences along a random perturbation.",
+    "      # The rest's eigenvalue's slope against central differences along a",
+    "      # random perturbation.",
     "      P = C._laplace_copy_blockmatrix(M)",
     "      for b in eachindex(blocks)",
     "        Q = randn(rng, size(P.diag[b])); P.diag[b] .= (Q .+ Q') ./ 2",
@@ -333,8 +333,7 @@ test_that("a nested unit's soft leaf integrates its direction with the rest free
     "        end",
     "      end",
     "      dA = C._laplace_block_dense(P, blocks, d); dA = (dA .+ dA') ./ 2",
-    "      push!(slope, sum(wt.coefs[k] * (wt.vs[k]' * dA * wt.vs[k]) for k in eachindex(wt.coefs);",
-    "        init = 0.0))",
+    "      push!(slope, rest.v' * dA * rest.v)",
     "      h = 1e-6",
     "      shifted(sg) = begin",
     "        S = C._laplace_copy_blockmatrix(M)",
@@ -344,7 +343,7 @@ test_that("a nested unit's soft leaf integrates its direction with the rest free
     "            S.coupling[b][t] .+= sg * h .* P.coupling[b][t]",
     "          end",
     "        end",
-    "        C._laplace_block_soft_weight(S, blocks, leaves, lo, hi).w",
+    "        C._laplace_rest_lowest(S, blocks, leaves).lambda",
     "      end",
     "      push!(diff, (shifted(1) - shifted(-1)) / (2h))",
     "    end",
