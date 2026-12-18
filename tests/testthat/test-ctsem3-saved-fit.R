@@ -12,7 +12,7 @@
 # default transform on DIFFUSION[2,1]. The compiled program object, rstan's
 # fit object, the generated data and most stored draws were removed to keep
 # the file small; `kalman` holds 3.11.1's own ctKalman() priors for subjects
-# 1 and 2. How it was made: CT-SEM/scripts/ctsem3-saved-fit-fixture/.
+# 1 and 2. How it was made: CT-SEM/scripts/ctsem3-saved-fit-fixture-2026-12/.
 
 if (requireNamespace('testthat', quietly = TRUE)) {
 
