@@ -30,9 +30,19 @@ jobs:
   engine-tests:
     runs-on: ubuntu-latest
     # The suite takes about 22 minutes on a 23-core box, and on a hosted
-    # runner about 82 after 8 of setup (2026-10-15; test_laplace.jl alone 46).
+    # runner 95 to 112 after 15 to 19 of setup with two image threads
+    # (2026-12-15 and 16). One image thread adds about 15 minutes to the setup.
     # This cap is a guard against a hang: at 90 it cut ordinary runs off.
-    timeout-minutes: 150
+    timeout-minutes: 180
+    # The engine image's build peaks at 18.6 GB with two image threads,
+    # Julia's default on a four-CPU runner (half the CPUs), and at 14.0 GB
+    # with one (dev2, juliaFit ddb56133, 2026-12-18, GNU time over
+    # Base.compilecache). A hosted runner has 16 GB. At two threads, every run
+    # from 2026-12-16 but one lost its runner in the build ("The runner has
+    # received a shutdown signal", or "lost communication with the server").
+    # julia-tests builds the same image at one thread, from a cores = 1 fit.
+    env:
+      JULIA_IMAGE_THREADS: '1'
     steps:
       - uses: actions/checkout@v5
 
