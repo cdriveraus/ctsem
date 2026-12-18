@@ -366,9 +366,8 @@ test_that("ctJuliaSetup declines to instantiate the engine's Julia dependencies 
   # in this suite -- it is never reached at all, because the environment loads
   # on the first try. To exercise the consent gate this test has to simulate an
   # environment that does *not* yet load, and it does that with the smallest
-  # possible mock: every call to ctsem's .ctJuliaEval() -- the one route
-  # ctJuliaSetup() evaluates Julia code by -- is real except the one it uses to
-  # test readiness, which is made to report "not ready". Consent is explicitly
+  # possible mock: every call into Julia is real except the engine's load
+  # (`.ctJuliaUseEngine()`), which is made to report "not ready". Consent is explicitly
   # declined (CTSEM_JULIA_AGREE="no"), so the
   # function must stop before ever reaching Pkg.instantiate() -- this test
   # cannot itself trigger a download either way.
@@ -379,14 +378,10 @@ test_that("ctJuliaSetup declines to instantiate the engine's Julia dependencies 
   # Worded as Julia words a missing package, because only that failure reaches
   # the gate: any other is an engine that is broken, which installing cannot
   # fix, and ctJuliaSetup() says so instead of asking.
-  real_juliaEval <- ctsem:::.ctJuliaEval
   testthat::local_mocked_bindings(
-    .ctJuliaEval = function(expr) {
-      if (identical(expr, "using ContinuousTimeSEM")) {
-        stop("simulated: ArgumentError: Package ContinuousTimeSEM not found in ",
-          "current path.")
-      }
-      real_juliaEval(expr)
+    .ctJuliaUseEngine = function() {
+      stop("simulated: ArgumentError: Package ContinuousTimeSEM not found in ",
+        "current path.")
     },
     .package = "ctsem")
 
