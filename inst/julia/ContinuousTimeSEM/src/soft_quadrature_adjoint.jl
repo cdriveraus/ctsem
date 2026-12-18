@@ -477,7 +477,7 @@ coordinates. Where the floor at the nodes is the identity
 factorizations, and this is its oracle.
 """
 function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Vector{Float64},
-    objf, curvf, G, npar::Integer)
+    objf, curvf, G, npar::Integer; restrict=nothing)
     D = length(z0)
     lo, hi = laplace.soft_blend_lo, laplace.soft_blend_hi
     r0 = objf(z0)
@@ -491,17 +491,26 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
     Ld = indefinite ? NaN : logdet(F0)
     E0 = _ctsem_symeig(M0)
     lam, V = E0.values, E0.vectors
+    # Held to `restrict` (`_laplace_soft_restricted`): the direction is the Schur
+    # complement's, its eigenpairs' derivatives `L' dM L` along the lifted
+    # eigenvectors (`_soft_restricted_pieces`).
+    R = restrict === nothing ? nothing :
+        indefinite ? nothing : _soft_restricted_pieces(M0, restrict)
+    restrict === nothing || R !== nothing || return nothing
     # The pair hand-off's share and its derivatives in the two smallest
     # eigenvalues, as the forward rule (`_laplace_soft_pair_weight`).
-    k2 = (D > 1 && !indefinite) ? _laplace_soft_partner(lam) : 0
-    slope = k2 > 0 ? _laplace_soft_pair_slope(lam[1], lam[k2], lo,
+    lamp = R === nothing ? lam : R.lamK
+    k2 = (length(lamp) > 1 && !indefinite) ? _laplace_soft_partner(lamp) : 0
+    slope = k2 > 0 ? _laplace_soft_pair_slope(lamp[1], lamp[k2], lo,
         laplace.soft_pair_lo, laplace.soft_pair_hi) : (p=1.0, d1=0.0, d2=0.0)
     pair = (p=slope.p, d1=slope.d1, d2=slope.d2, k2=k2)
     (indefinite && D > 1 && (lam[2] - lam[1]) <= 1e-3 * max(abs(lam[2]), 1.0)) &&
         return nothing
     p = pair.p
-    lam1 = lam[1]
-    v1 = V[:, 1]
+    lam1 = lamp[1]
+    v1 = R === nothing ? V[:, 1] : R.v1
+    # Where the nodes start: `v1`, or held, where the others follow it.
+    vt = R === nothing ? v1 : R.vt
     # The smoothstep weight and its derivative.
     w, wp = if lam1 <= lo
         (1.0, 0.0)
@@ -513,12 +522,22 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
     end
     lap = indefinite ? NaN : g0 - Ld / 2
     # The Laplace term floored as the nodes are, which the rule hands off to.
-    Tc = indefinite ? NaN : lap - _laplace_soft_floor_logratio_sum(lam) / 2
+    Tc = indefinite ? NaN : R === nothing ?
+        lap - _laplace_soft_floor_logratio_sum(lam) / 2 :
+        lap - (_laplace_soft_floor_logratio_sum([lam1]) +
+            _laplace_soft_floor_logratio_sum(R.mu0)) / 2
     thetabar = zeros(Float64, npar)
     gbar0 = 0.0
     Mbar0 = zeros(Float64, D, D)
     zbar0 = zeros(Float64, D)
     M0inv = _dense_spectral(V, [1 / l for l in lam])
+    if (iszero(w) || iszero(p)) && R !== nothing
+        Vhbar = zeros(Float64, D, max(D - 1, 0))
+        hb = _soft_restricted_handoff!(Mbar0, Vhbar, M0, M0inv, R, lap, Tc, pair)
+        Mbar0 .-= (p / 2) .* M0inv
+        return _soft_restricted_close!(thetabar, G, z0, p + hb.g, Mbar0, zbar0, M0,
+            M0inv, R, hb.lam1, zeros(Float64, D), zeros(Float64, D), Vhbar, hb.lam2)
+    end
     if (iszero(w) || iszero(p)) && !indefinite
         # The forward rule returns the plain term, or the floored one, handed off.
         gbar0 = p + _soft_handoff_dense!(Mbar0, M0inv, V, lam, lap, Tc, pair)
@@ -526,7 +545,7 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
         return _laplace_soft_quadrature_close!(thetabar, G, z0, gbar0, Mbar0, zbar0, M0inv)
     end
     lam1c = max(lam1, 1.0)
-    Vh = V[:, 2:D]
+    Vh = R === nothing ? V[:, 2:D] : R.Vh
     xs, ws = _gauss_hermite(3)
     nn = length(xs)
     terms = zeros(Float64, nn)
@@ -537,7 +556,7 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
         if abs(x) < 1e-12 || D == 1
             if D == 1
                 a = sqrt(2) * x / sqrt(lam1c)
-                ub = z0 .+ a .* v1
+                ub = z0 .+ a .* vt
                 if abs(x) < 1e-12
                     h = g0
                     nodes[j] = (kind=:centre1,)
@@ -560,7 +579,7 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
             end
         else
             a = sqrt(2) * x / sqrt(lam1c)
-            ub = z0 .+ a .* v1
+            ub = z0 .+ a .* vt
             rb = objf(ub)
             if _laplace_soft_node_outside(rb.value)
                 terms[j] = -Inf
@@ -597,6 +616,7 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
     lam1 > 1.0 && (lam1bar -= softbar / (2 * lam1c))
     Vhbar = zeros(Float64, D, max(D - 1, 0))
     v1bar = zeros(Float64, D)
+    vtbar = R === nothing ? v1bar : zeros(Float64, D)
     for j in 1:nn
         hbar = softbar * ex[j] / total
         node = nodes[j]
@@ -617,8 +637,8 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
             ubbar = _laplace_soft_quadrature_vjp!(thetabar, G, node.ub, hbar, nothing, nothing)
             ubbar === nothing && return nothing
             zbar0 .+= ubbar
-            v1bar .+= node.a .* ubbar
-            lam1 > 1.0 && (lam1bar += dot(v1, ubbar) * (-node.a / (2 * lam1c)))
+            vtbar .+= node.a .* ubbar
+            lam1 > 1.0 && (lam1bar += dot(vt, ubbar) * (-node.a / (2 * lam1c)))
         else
             # The stepped point's share of the node's value and the node's own
             # point the rest (`_laplace_soft_node_stepped`): a step taken back
@@ -651,9 +671,17 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
             ub2 === nothing && return nothing
             ubbar .+= ub2
             zbar0 .+= ubbar
-            v1bar .+= node.a .* ubbar
-            lam1 > 1.0 && (lam1bar += dot(v1, ubbar) * (-node.a / (2 * lam1c)))
+            vtbar .+= node.a .* ubbar
+            lam1 > 1.0 && (lam1bar += dot(vt, ubbar) * (-node.a / (2 * lam1c)))
         end
+    end
+    if R !== nothing
+        gbar0 += lapbar
+        Mbar0 .-= (lapbar / 2) .* M0inv
+        hb = _soft_restricted_handoff!(Mbar0, Vhbar, M0, M0inv, R, lap + w * (soft - lap),
+            Tc, pair)
+        return _soft_restricted_close!(thetabar, G, z0, gbar0 + hb.g, Mbar0, zbar0, M0,
+            M0inv, R, lam1bar + hb.lam1, v1bar, vtbar, Vhbar, hb.lam2)
     end
     # The complement basis moves with v1 alone: dVh = -v1 dv1' Vh.
     if D > 1
@@ -676,6 +704,125 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
         Mbar0 .-= (lapbar / 2) .* M0inv
         gbar0 += _soft_handoff_dense!(Mbar0, M0inv, V, lam, lap + w * (soft - lap), Tc,
             pair)
+    end
+    return _laplace_soft_quadrature_close!(thetabar, G, z0, gbar0, Mbar0, zbar0, M0inv)
+end
+
+"""
+    _soft_restricted_pieces(M0, restrict)
+
+`_laplace_soft_restricted` at Float64 for the reverse pass: the Schur
+complement's eigenpairs (`lamK`, `VK`), each eigenvector lifted, `L u = (u on
+restrict, X u on the others)` with `X = -M_rr^-1 M_rs`, so that `dK = L' dM L`
+(`lift`), `v1`, `vt` (`lift[1]`), the complement's basis `Vh` in the forward's
+order, the complement's eigenpairs at the mode (`mu0`, `Q0`), and the pair's
+partner `k2`. `nothing` where `M_rr` does not factor.
+"""
+function _soft_restricted_pieces(M0::Matrix{Float64}, restrict)
+    D = size(M0, 1)
+    soft = collect(Int, restrict)
+    rest = setdiff(1:D, soft)
+    ns, nr = length(soft), length(rest)
+    K = M0[soft, soft]
+    X = zeros(Float64, nr, ns)
+    if nr > 0
+        Xs = _laplace_spd_solve(M0[rest, rest], M0[rest, soft])
+        Xs === nothing && return nothing
+        X .= .-Xs
+        K .+= _dense_mul(M0[soft, rest], X)
+    end
+    E = _ctsem_symeig(_dense_sym(K))
+    lamK, VK = E.values, E.vectors
+    lift = Vector{Vector{Float64}}(undef, ns)
+    for k in 1:ns
+        l = zeros(Float64, D)
+        l[soft] .= view(VK, :, k)
+        nr > 0 && (l[rest] .= _dense_mulvec(X, view(VK, :, k)))
+        lift[k] = l
+    end
+    v1 = zeros(Float64, D)
+    v1[soft] .= view(VK, :, 1)
+    Vh = zeros(Float64, D, max(D - 1, 0))
+    for k in 2:ns
+        Vh[soft, k - 1] .= view(VK, :, k)
+    end
+    for (k, r) in enumerate(rest)
+        Vh[r, ns - 1 + k] = 1.0
+    end
+    B0 = _dense_sym(_dense_mul(_dense_t(Vh), _dense_mul(M0, Vh)))
+    Eb = _ctsem_symeig(B0)
+    k2 = ns > 1 ? _laplace_soft_partner(lamK) : 0
+    return (soft=soft, lamK=lamK, VK=VK, lift=lift, v1=v1, vt=lift[1], Vh=Vh,
+        mu0=Eb.values, Q0=Eb.vectors, k2=k2)
+end
+
+"""
+The restricted rule's hand-off share (`_soft_handoff_dense!` where the
+direction is held, `_soft_restricted_pieces`): `(1 - p) T_c`, `T_c` flooring
+`kappa` and the complement's eigenvalues at the mode, and the share's own
+derivative `(R - T_c) (d1 dkappa + d2 dkappa2)`. Adds what it has in `M` to
+`Mbar` and in the complement's basis to `Vhbar`, and returns the shares of the
+mode value's cotangent (`g`), `kappa`'s (`lam1`) and the partner's (`lam2`).
+"""
+function _soft_restricted_handoff!(Mbar::Matrix{Float64}, Vhbar::Matrix{Float64},
+    M0::Matrix{Float64}, M0inv::Matrix{Float64}, R, Rv::Float64, Tc::Float64, pair)
+    isone(pair.p) && return (g=0.0, lam1=0.0, lam2=0.0)
+    q = 1 - pair.p
+    Mbar .-= (q / 2) .* M0inv
+    top = _laplace_soft_node_curvature_floor_top()
+    c = Rv - Tc
+    l1 = R.lamK[1]
+    a1 = (l1 < top ? -(q / 2) * _soft_floor_logratio_slope(l1) : 0.0) + c * pair.d1
+    cb = [m < top ? -(q / 2) * _soft_floor_logratio_slope(m) : 0.0 for m in R.mu0]
+    if any(!iszero, cb)
+        Bbar = _dense_spectral(R.Q0, cb)
+        Mbar .+= _dense_mul(R.Vh, _dense_mul(Bbar, _dense_t(R.Vh)))
+        Vhbar .+= 2 .* _dense_mul(M0, _dense_mul(R.Vh, Bbar))
+    end
+    return (g=q, lam1=a1, lam2=c * pair.d2)
+end
+
+"""
+The restricted rule's reverse from its direction on (`_soft_restricted_pieces`):
+`vt = kappa M^-1 v1` into `kappa`, `v1` and `M`; the complement's basis into
+`v1`; `kappa`'s and `v1`'s cotangents into `M` through `dK = L' dM L`, along the
+lifted eigenvectors, and the partner's; then the mode's own terms
+(`_laplace_soft_quadrature_close!`).
+"""
+function _soft_restricted_close!(thetabar, G, z0, gbar0, Mbar0, zbar0, M0, M0inv, R,
+    lam1bar, v1bar, vtbar, Vhbar, lam2bar)
+    D = length(z0)
+    lam1 = R.lamK[1]
+    if any(!iszero, vtbar)
+        s = _dense_mulvec(M0inv, vtbar)
+        lam1bar += dot(R.vt, vtbar) / lam1
+        v1bar .+= lam1 .* s
+        @inbounds for jj in 1:D, ii in 1:D
+            Mbar0[ii, jj] -= (s[ii] * R.vt[jj] + R.vt[ii] * s[jj]) / 2
+        end
+    end
+    if D > 1
+        t = _dense_tmulvec(Vhbar, R.v1)
+        v1bar .-= _dense_mulvec(R.Vh, t)
+    end
+    vb = v1bar[R.soft]
+    L1 = R.lift[1]
+    @inbounds for jj in 1:D, ii in 1:D
+        Mbar0[ii, jj] += lam1bar * L1[ii] * L1[jj]
+    end
+    for k in 2:length(R.lamK)
+        c = dot(vb, view(R.VK, :, k)) / (lam1 - R.lamK[k])
+        iszero(c) && continue
+        Lk = R.lift[k]
+        @inbounds for jj in 1:D, ii in 1:D
+            Mbar0[ii, jj] += c * (Lk[ii] * L1[jj] + L1[ii] * Lk[jj]) / 2
+        end
+    end
+    if !iszero(lam2bar) && R.k2 > 0
+        L2 = R.lift[R.k2]
+        @inbounds for jj in 1:D, ii in 1:D
+            Mbar0[ii, jj] += lam2bar * L2[ii] * L2[jj]
+        end
     end
     return _laplace_soft_quadrature_close!(thetabar, G, z0, gbar0, Mbar0, zbar0, M0inv)
 end
