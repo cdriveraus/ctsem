@@ -40,8 +40,8 @@
 # the rule on those few persons alone. A couple's effects are fixed by two
 # persons and move with either: on the couples' model
 # (CT-SEM/review/REDUCEDRANK-correlation-loadings-2026-12-18.md) a soft
-# person's ratio was 0.29-0.53 on seven couples, where the leaf's rule lay
-# 0.70-1.09 above the integral and the whole unit's 0.04-0.34.
+# person's ratio was 0.29 to 0.42 on seven couples, where the leaf's rule lay
+# 0.70 to 1.09 above the integral and the whole unit's 0.04 to 0.34.
 #
 # A leaf's correction depends on the rest only through its members' shifted
 # values, `v = theta + L_b y + sum_a L_a z_a`, so its derivative in an
@@ -179,8 +179,9 @@ The coupling band (`_laplace_block_soft_weight`): a leaf whose smallest
 eigenvalue with the rest of its unit free is at most the first of these times
 its smallest given the rest hands the unit to the whole unit's rule, and one at
 or above the second leaves it to the leaves' rules. On the couples' model the
-leaf's rule lay 0.7-1.1 above the integral at ratios of 0.29-0.53, 0.1-0.4
-above the whole unit's rule at 0.67-0.81, and within 0.1 of it from 0.93.
+leaf's rule lay 0.55 to 0.76 above the whole unit's at ratios of 0.29 to 0.42,
+0.05 to 0.34 above at 0.67 to 0.81, at most 0.16 at 0.84 to 0.89, and at most
+0.05 from 0.9.
 """
 const _LAPLACE_LEAF_COUPLING_BAND = (0.7, 0.9)
 

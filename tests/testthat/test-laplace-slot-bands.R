@@ -242,6 +242,111 @@ test_that("a nested unit's leaves integrate their own soft directions", {
   expect_gt(abs(r$value - r$whole), 1e-3)
 })
 
+# A leaf's rule holds the rest at its mode, so where a person's soft direction
+# drags the study along, the whole unit's rule takes over
+# (`_laplace_block_soft_weight`). Two persons a study, each with their own
+# noise under the study's, as a couple's two partners: on unit 3 a person's
+# smallest eigenvalue with the study free is about 0.8 of that given it.
+# Checked: the weight against a dense reading of its eigenvalues, its seeds
+# against central differences of the weight along a random curvature
+# perturbation, and the objective's gradient against forward mode.
+test_that("a nested unit whose soft leaf moves its rest takes the whole unit's rule", {
+  skip_without_julia()
+  withr::local_options(ctsem.laplace.hybrid = FALSE)
+  m <- .nested_panel_model("drift")
+  free <- is.na(m$pars$value)
+  m$pars$indvarying <- ifelse(m$pars$matrix == "DIFFUSION" & m$pars$row == m$pars$col &
+    free, "id,study", FALSE)
+  spec <- suppressMessages(ctFit(.nested_panel_data(3, 2, 8), m, backend = "julia",
+    intoverpop = "laplace", fit = FALSE, cores = 1))
+  obj <- ctsem:::.ctJuliaObjective(spec, layer = TRUE)
+  set.seed(1)
+  x <- rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.3)
+  sds <- c(id = 1, study = 2)
+  for (lv in spec$laplace$levels) {
+    i <- lv$sd_index[lv$sd_index > 0]
+    x[i] <- sds[[lv$name]] + rnorm(length(i), 0, 0.1)
+  }
+  r <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval(paste(
+    "(o, x) -> begin",
+    "  C = ContinuousTimeSEM",
+    "  top = o.soft_blend_hi",
+    "  o.soft_blend_hi = 5.0",
+    "  try",
+    "    lo, hi = o.soft_blend_lo, o.soft_blend_hi",
+    "    clo, chi = C._LAPLACE_LEAF_COUPLING_BAND",
+    "    theta = C._laplace_extend(o, collect(Float64, x))",
+    "    g = C.ctsem_laplace_evaluate(o, x; gradient = true)",
+    "    Ls = C._laplace_popchols(theta, o.spec)",
+    "    pulls = 0; w = Float64[]; dense = Float64[]; slope = Float64[]; diff = Float64[]",
+    "    rng = C.Random.Xoshiro(2)",
+    "    for U in eachindex(o.units.members)",
+    "      M = C._laplace_copy_blockmatrix(C._laplace_unit_curvature(o, U, theta, Ls, o.modes[U]))",
+    "      blocks = o.units.blocks[U]; leaves = C._laplace_leaves(blocks)",
+    "      wt = C._laplace_block_soft_weight(M, blocks, leaves, lo, hi)",
+    "      push!(w, wt.w)",
+    "      d = sum(b.size for b in blocks)",
+    "      A = C._laplace_block_dense(M, blocks, d); A = (A .+ A') ./ 2",
+    "      Ai = inv(A)",
+    "      inleaf = falses(d)",
+    "      keep = 1.0",
+    "      for b in leaves",
+    "        ib = blocks[b].offset .+ (1:blocks[b].size)",
+    "        inleaf[ib] .= true",
+    "        lam = C.eigmin(C.Symmetric(A[ib, ib]))",
+    "        kap = 1 / C.eigmax(C.Symmetric((Ai[ib, ib] .+ Ai[ib, ib]') ./ 2))",
+    "        c = C._laplace_smoothstep_weight(kap, lo, hi) *",
+    "          C._laplace_smoothstep_weight(kap / lam, clo, chi)",
+    "        c > 0 && (pulls += 1)",
+    "        keep *= 1 - c",
+    "      end",
+    "      R = findall(.!inleaf); Lf = findall(inleaf)",
+    "      E = A[R, R] .- A[R, Lf] * (A[Lf, Lf] \\ A[Lf, R])",
+    "      wE = C._laplace_smoothstep_weight(C.eigmin(C.Symmetric((E .+ E') ./ 2)), lo, hi)",
+    "      push!(dense, 1 - (1 - wE) * keep)",
+    "      # The seeds against central differences along a random perturbation.",
+    "      P = C._laplace_copy_blockmatrix(M)",
+    "      for b in eachindex(blocks)",
+    "        Q = randn(rng, size(P.diag[b])); P.diag[b] .= (Q .+ Q') ./ 2",
+    "        for t in eachindex(P.coupling[b])",
+    "          P.coupling[b][t] .= randn(rng, size(P.coupling[b][t]))",
+    "        end",
+    "      end",
+    "      dA = C._laplace_block_dense(P, blocks, d); dA = (dA .+ dA') ./ 2",
+    "      push!(slope, sum(wt.coefs[k] * (wt.vs[k]' * dA * wt.vs[k]) for k in eachindex(wt.coefs);",
+    "        init = 0.0))",
+    "      h = 1e-6",
+    "      shifted(sg) = begin",
+    "        S = C._laplace_copy_blockmatrix(M)",
+    "        for b in eachindex(blocks)",
+    "          S.diag[b] .+= sg * h .* P.diag[b]",
+    "          for t in eachindex(S.coupling[b])",
+    "            S.coupling[b][t] .+= sg * h .* P.coupling[b][t]",
+    "          end",
+    "        end",
+    "        C._laplace_block_soft_weight(S, blocks, leaves, lo, hi).w",
+    "      end",
+    "      push!(diff, (shifted(1) - shifted(-1)) / (2h))",
+    "    end",
+    "    nested = C.ctsem_laplace_evaluate(o, x; gradient = true, nested_gradient = true)",
+    "    was = C.ctsem_set_block_soft!(false)",
+    "    whole = try C.ctsem_laplace_evaluate(o, x; gradient = false).value finally",
+    "      C.ctsem_set_block_soft!(was) end",
+    "    (g = g.gradient, value = g.value, nested = nested.gradient, pulls = pulls, w = w,",
+    "     dense = dense, slope = slope, diff = diff, whole = whole)",
+    "  finally",
+    "    o.soft_blend_hi = top",
+    "  end",
+    "end", sep = "\n"))(obj, ctsem:::.ctJuliaNumericVector(x)))
+  # Exercised: a person pulls, and the blend is between its ends there.
+  expect_gt(r$pulls, 0)
+  expect_true(any(r$w > 0 & r$w < 1))
+  expect_equal(as.numeric(r$w), as.numeric(r$dense), tolerance = 1e-8)
+  expect_equal(as.numeric(r$slope), as.numeric(r$diff), tolerance = 1e-5)
+  expect_equal(as.numeric(r$g), as.numeric(r$nested), tolerance = 1e-7)
+  expect_gt(abs(r$value - r$whole), 1e-3)
+})
+
 # A nested unit whose curvature does not factor at its mode floors the pivots
 # of its block elimination (`_laplace_pivot_floor_term`) rather than taking the
 # whole unit's rule densely, which on the affect pilot's study units took hours
