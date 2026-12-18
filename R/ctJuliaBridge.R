@@ -754,6 +754,24 @@
   invisible(width)
 }
 
+# `using ContinuousTimeSEM`, which builds the engine's package image first
+# when it is stale, in a process that inherits the session's environment. On
+# Linux glibc gives each of the image writer's threads a malloc arena of its
+# own: the module the main thread frees before the threads start stays in its
+# arena, and the threads allocate new memory beside it. Built at two image
+# threads the image peaked at 18.4 GB, and at 13.4 GB with one arena at two
+# to eight threads (review/PRECOMPILE-memory-week-2026-10-26.md in the CT-SEM
+# project). So the build gets one arena, and the variable goes again once the
+# engine has loaded, so that processes the session starts later keep glibc's
+# default. A value set outside ctsem wins; other platforms ignore it.
+.ctJuliaUseEngine <- function() {
+  .ctJuliaEval(paste0(
+    "let set = !haskey(ENV, \"MALLOC_ARENA_MAX\"); ",
+    "set && (ENV[\"MALLOC_ARENA_MAX\"] = \"1\"); ",
+    "try; Core.eval(Main, :(using ContinuousTimeSEM)); ",
+    "finally; set && delete!(ENV, \"MALLOC_ARENA_MAX\"); end; nothing; end"))
+}
+
 # "Starting Julia 1.12.5 with 2 threads ...", in place of JuliaConnectoR's
 # "Starting Julia ...", and a line when a newer Julia worth having is known to
 # exist. Offline throughout: the version is the binary's own, and what is newer
