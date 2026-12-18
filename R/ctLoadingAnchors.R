@@ -260,10 +260,10 @@
 # effects by name (`.ctLoadingLeadByName()`): the same effects go together in
 # any order of the model's effects, and the start is the same to rounding.
 # Taken by position, the start's covariance moved with the order by 1e-3 at one
-# step, and by about 1e-7 after the extrapolation, which was enough for the
-# couples' model's two orders to part at L-BFGS's third iteration. `G` is
-# taken at `eps` and `2 eps` and extrapolated (Richardson), which leaves a
-# term of order `eps^4` in the start.
+# step, and by about 1e-7 after the extrapolation; by name, the couples'
+# model's two orders' start correlations agree to 4e-11. `G` is taken at `eps`
+# and `2 eps` and extrapolated (Richardson), which leaves a term of order
+# `eps^4` in the start.
 .ctLoadingGradientStart <- function(spec, values, gradient, cores, eps = 0.02) {
   spec <- .ctLoadingLeadByName(spec)
   blocks <- unlist(lapply(spec$laplace$levels, function(level) {
