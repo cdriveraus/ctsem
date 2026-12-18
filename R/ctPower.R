@@ -22,7 +22,7 @@
 #' @param targets The quantities to report, named. A target is a row of
 #'   \code{summary(fit)}, written as:
 #'   \itemize{
-#'     \item a parameter name, for its population mean;
+#'     \item a parameter name, for its population-level value;
 #'     \item \code{popsd_} and a parameter name, for its population sd;
 #'     \item \code{a__b}, for the correlation of two parameters' random effects;
 #'     \item \code{tip_<predictor>_<parameter>}, for a TI predictor effect;
@@ -36,7 +36,7 @@
 #'   are computed for each draw by \code{\link{ctCalcPerDraw}} and must return
 #'   one number, or a list of such a function and further
 #'   \code{ctCalcPerDraw} arguments, such as \code{list(f, timeinterval = 5)}.
-#'   \code{NULL} reports every population mean and sd, random effect
+#'   \code{NULL} reports every population-level value and sd, random effect
 #'   correlation and TI predictor effect.
 #' @param rule A function of one target's result, returning \code{TRUE} when
 #'   the rule succeeds, \code{FALSE} when it fails, or \code{NA}. It receives a

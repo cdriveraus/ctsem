@@ -432,7 +432,7 @@ In Mplus style the blocks are `%BETWEEN person%` and `%BETWEEN school%`.
 # Other ctsem features
 
 A cell of a ctsem model can also carry a transform, a prior scale for its
-random effect, a stated population mean, or an expression of the latent
+random effect, a stated population-level value, or an expression of the latent
 states. Wherever a label can be written, a `ctPar()` call or a quoted ctsem
 cell can be written instead.
 

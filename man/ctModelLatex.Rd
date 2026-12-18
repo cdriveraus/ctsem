@@ -112,7 +112,8 @@ as \eqn{\eta_1, \eta_2, \ldots}{eta_1, eta_2, ...} and references to
 \code{PARS} replaced by the cells they refer to. Given a fit, a cell that
 depends on a state, a predictor or a parameter that differs between subjects
 keeps its expression, with the estimates in place of the parameters. The
-other cells show their value. These values are the parameters of a subject
+other cells show their value. These values are the population-level
+parameters, those of a subject
 whose random effects are zero and whose covariates are zero. A smooth of a
 state is shown as \code{s()}.
 

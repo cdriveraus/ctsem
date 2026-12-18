@@ -702,7 +702,7 @@
       if (length(qcols) == 2L) {
         keep <- sign(pm[, qcols[1]]) == sign(pm[, qcols[2]])
         keep[is.na(keep)] <- FALSE
-        extra <- c(extra, "", "Population means whose interval excludes zero:",
+        extra <- c(extra, "", "Population-level parameters whose interval excludes zero:",
           if (any(keep)) .ctReportCapture(print(pm[keep, , drop = FALSE])) else "  none")
       }
     }

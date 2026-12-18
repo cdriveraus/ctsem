@@ -198,7 +198,7 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
   free <- setdiff(.ctModelFreeNames(pars, x$latentNames, x$TDpredNames), names(stated))
   cat("\n", length(free), " free parameter", if (length(free) != 1L) "s" else "",
     "\n", sep = "")
-  if (length(stated)) cat("  Population means stated, not estimated: ",
+  if (length(stated)) cat("  Population-level values stated, not estimated: ",
     paste0(names(stated), " = ", format(stated), collapse = ", "), "\n", sep = "")
 
   # The implication, stated rather than left to be inferred from a column --
@@ -236,7 +236,7 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
     cat("  Set the levels with indvarying, in a cell or in pars$indvarying: TRUE,",
       " FALSE or level names (see ?ctPar).\n", sep = "")
   } else {
-    cat("\nNo individually varying parameters: a fixed effects model.\n")
+    cat("\nNo individually varying parameters.\n")
   }
 
   # Which parameters the time independent predictors act on, which otherwise

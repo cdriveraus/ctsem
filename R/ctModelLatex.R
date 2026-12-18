@@ -457,8 +457,8 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
 # The cells written as expressions that read a parameter of the parameter
 # distribution (`popnames`), as a CINT that `driftScaled` writes reads its
 # PARS cell. In a fit they keep their expression, with the estimates in place
-# of the parameters: the number alone is the cell at the population mean,
-# and nothing tied it to the parameter's distribution. A cell that is the
+# of the parameters: the number alone is the cell at the population-level
+# values, and nothing tied it to the parameter's distribution. A cell that is the
 # parameter and its transform is a number, as the transforms line ties it.
 .ctLatexDistributionCells <- function(pars, popnames) {
   out <- data.frame(matrix = character(), row = integer(), col = integer(),
@@ -1290,7 +1290,8 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
 #' \code{PARS} replaced by the cells they refer to. Given a fit, a cell that
 #' depends on a state, a predictor or a parameter that differs between subjects
 #' keeps its expression, with the estimates in place of the parameters. The
-#' other cells show their value. These values are the parameters of a subject
+#' other cells show their value. These values are the population-level
+#' parameters, those of a subject
 #' whose random effects are zero and whose covariates are zero. A smooth of a
 #' state is shown as \code{s()}.
 #'
@@ -1842,7 +1843,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
 &\\textrm{from their distribution some time after a start at zero (see ?ctFit).} \\\\",
         if(dopop) paste0(if(length(extracov)) "&\\textrm{The units of each level are subscripted only in the parameter distribution.} \\\\
 " else "&\\textrm{Subscript i, the subject, is shown only in the parameter distribution.} \\\\
-", if(isfit) paste0("&\\textrm{The other equations show the parameters of a subject whose ",
+", if(isfit) paste0("&\\textrm{The other equations show the population-level parameters, those of a subject whose ",
             paste(c(if(length(.ctLatexNonzeroRows(popcov)) || length(unlist(levelmembers)))
               "random effects", if(doti) "covariates"), collapse=" and "), " are zero.} \\\\"),
           if(holds("transforms:}}")) "&r\\textrm{: the parameter's value before its transform, as inside tform}\\{\\}\\textrm{ above.} \\\\",

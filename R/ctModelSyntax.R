@@ -200,7 +200,7 @@
 #' ctsem cell or a \code{\link{ctPar}} call can be written instead, such as
 #' \code{ctPar("a", transform = "exp(param)", sdscale = 0.5)*eta2} in lavaan
 #' and formula style, or \code{eta1 ON eta2 (a|exp(param));} in Mplus style.
-#' This gives transforms, prior scales, stated population means and state
+#' This gives transforms, prior scales, stated population-level values and state
 #' dependent expressions. The result is an ordinary model, so
 #' \code{model$pars}, \code{\link{ctModelMatrices}},
 #' \code{\link{ctModelHigherOrder}} and the other model functions apply to it.
