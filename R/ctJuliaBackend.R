@@ -619,7 +619,7 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
   .ct_julia_cache$build_cores <- NULL
   loadfail <- NULL
   ready <- tryCatch({
-    .ctJuliaEval("using ContinuousTimeSEM")
+    .ctJuliaUseEngine()
     TRUE
   }, error = function(e) { loadfail <<- conditionMessage(e); FALSE })
 
@@ -685,12 +685,12 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
       TRUE
     }, error = function(e) FALSE)
     if (!instantiated) reresolve()
-    loaded <- tryCatch({ .ctJuliaEval("using ContinuousTimeSEM"); TRUE },
+    loaded <- tryCatch({ .ctJuliaUseEngine(); TRUE },
       error = function(e) e)
     if (!isTRUE(loaded)) {
       if (!instantiated || !other) stop(loaded)
       reresolve()
-      .ctJuliaEval("using ContinuousTimeSEM")
+      .ctJuliaUseEngine()
     }
   }
   .ctJuliaTuneBridge()
