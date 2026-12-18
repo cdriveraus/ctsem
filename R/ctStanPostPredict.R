@@ -894,7 +894,7 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
   if(1 == 99) Group <- cell <- value <- share <- n <- q <- prob <- QLo <- NULL
   if(1 == 99) QMid <- QHi <- Share <- ShareLo <- ShareMid <- ShareHi <- NULL
   if(1 == 99) Observed <- x <- y <- label <- ly <- lvjust <- xmin <- xmax <- ymin <- ymax <- NULL
-  if(1 == 99) Panel <- pan <- wide <- hj <- left <- right <- lrow <- NULL
+  if(1 == 99) Panel <- pan <- wide <- hj <- left <- right <- lrow <- XPos <- NULL
 
   S <- arr$ndraws
   N <- nrow(arr$Yobs)
@@ -985,12 +985,14 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
     by = Group]
 
   if(split){
-    # Each group's model bars stand a fixed step right of its observed
-    # quantiles, so that each cross reads with its own bar; the model's
-    # shares are the shaded column behind the group. Lines join each
-    # quantile's model median across the groups of a panel, in order of
-    # share, as a quantile probability plot draws them.
-    step <- .009
+    # Each quantile's cross sits on its own bar, and a group's quantiles stand
+    # side by side around its share, a small step apart, so that intervals of
+    # neighbouring quantiles that overlap stay apart. The model's shares are
+    # the shaded column behind the group. Lines join each quantile's model
+    # median across the groups of a panel, in order of share, as a quantile
+    # probability plot draws them.
+    tab[, XPos := ifelse(is.na(Share), ShareMid, Share) +
+      (match(prob, probs) - (length(probs) + 1) / 2) * .006]
     col <- tab[, .(xmin = ShareLo[1], xmax = ShareHi[1],
       x = if(is.na(Share[1])) ShareMid[1] else Share[1],
       ymin = min(c(QLo, Observed), na.rm = TRUE),
@@ -1021,11 +1023,11 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
     ggplot(tab) +
       geom_rect(data = col, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax,
         fill = 'Model'), alpha = .12) +
-      geom_line(aes(x = ifelse(is.na(Share), ShareMid, Share) + step, y = QMid,
-        group = prob, colour = 'Model'), linewidth = .35, alpha = .6) +
-      geom_linerange(aes(x = ifelse(is.na(Share), ShareMid, Share) + step,
-        ymin = QLo, ymax = QHi, colour = 'Model'), linewidth = .7) +
-      geom_point(aes(x = Share, y = Observed, colour = 'Observed'), shape = 4,
+      geom_line(aes(x = XPos, y = QMid, group = prob, colour = 'Model'),
+        linewidth = .35, alpha = .6) +
+      geom_linerange(aes(x = XPos, ymin = QLo, ymax = QHi, colour = 'Model'),
+        linewidth = .7) +
+      geom_point(aes(x = XPos, y = Observed, colour = 'Observed'), shape = 4,
         size = 1.6, stroke = .7) +
       geom_text(data = col, aes(x = x, y = ly, label = label, vjust = lvjust,
         hjust = hj), size = 2.6, colour = 'grey30') +
