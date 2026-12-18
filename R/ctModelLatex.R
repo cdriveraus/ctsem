@@ -126,6 +126,38 @@ ctModelLatexT0DisplayCov <- function(t0var, covmattransform=NULL){
   out
 }
 
+# The latents that start from their stationary distribution: `mean`, those
+# whose T0MEANS cell is 'stationary'; `cov`, the T0VAR cells (lower triangle)
+# that are; `full`, every initial condition. A model names the cells; a fit's
+# cells hold placeholders, and its model carries the marks ctFit's setup left:
+# `stationary` for all of them, `t0stationary` for single cells
+# (`.ctStationaryElements()`), whose T0VAR blocks are marked throughout.
+.ctLatexStationaryMarks <- function(ctm) {
+  nl <- ctm$n.latent
+  cov <- matrix(FALSE, nl, nl)
+  out <- list(mean = logical(nl), cov = cov, full = FALSE)
+  if(!nl) return(out)
+  if(isTRUE(as.logical(ctm[['stationary']]))) {
+    out$mean[] <- TRUE
+    out$cov[lower.tri(cov, diag = TRUE)] <- TRUE
+  } else if(!is.null(ctm[['t0stationary']])) {
+    s <- ctm[['t0stationary']]
+    out$mean <- as.logical(s$means)[seq_len(nl)]
+    block <- as.integer(s$block)[seq_len(nl)]
+    out$cov <- outer(block, block, '==') & outer(block > 0, block > 0, '&') &
+      lower.tri(cov, diag = TRUE)
+  } else {
+    p <- ctm$pars
+    mark <- p$param %in% 'stationary' & p$row <= nl & p$col <= nl
+    out$mean[p$row[mark & p$matrix %in% 'T0MEANS']] <- TRUE
+    v <- mark & p$matrix %in% 'T0VAR' & p$row >= p$col
+    out$cov[cbind(p$row[v], p$col[v])] <- TRUE
+  }
+  out$mean[is.na(out$mean)] <- FALSE
+  out$full <- all(out$mean) && all(out$cov[lower.tri(cov, diag = TRUE)])
+  out
+}
+
 ctModelLatexAugmentT0 <- function(popmeans, popcov, timat, ctm,
   t0means=NULL, t0cov=NULL, latentPopNames=NULL, t0covIsTotal=FALSE){
   
@@ -1610,25 +1642,26 @@ ctModelLatex<- function(x,matrixnames=TRUE,digits=3,linearise=inherits(x,'ctStan
       ctmodel <- c(ctmodel,.ctLatexModelCells(listOfMatrices(ctmodel$pars), ctmodel))
     }
 
-    # The processes a fit starts from their stationary distribution hold a
-    # placeholder in T0VAR.
-    stationary <- FALSE
-    if(isfit){
-      base <- .ctFitBaseModel(x)$pars
-      base <- base[base$param %in% 'stationary' & base$row <= ctmodel$n.latent,,drop=FALSE]
-      stationary <- seq_len(ctmodel$n.latent) %in%
-        base$row[base$matrix %in% 'T0VAR' & base$row == base$col]
-    }
+    # The processes that start from their stationary distribution. In a fit
+    # their cells hold placeholders. Their initial state is no parameter of
+    # the subject's, so it is written beside the distribution, not in it.
+    marks <- .ctLatexStationaryMarks(ctmodel)
+    anystationary <- any(marks$mean) || any(marks$cov)
+    nl <- ctmodel$n.latent
     t0covIsTotal <- !is.null(t0cov)
     if(!t0covIsTotal) {
       t0cov <- ctModelLatexT0DisplayCov(
-        as.matrix(ctmodel$T0VAR)[seq_len(ctmodel$n.latent), seq_len(ctmodel$n.latent), drop=FALSE],
+        as.matrix(ctmodel$T0VAR)[seq_len(nl), seq_len(nl), drop=FALSE],
         covmattransform=ctmodel$covmattransform)
-      t0cov[stationary,stationary] <- 'stationary'
+      t0cov[marks$cov | t(marks$cov)] <- 'stationary'
     }
-    if(isfit) for(mi in c('T0MEANS','T0VAR')){
-      cells <- base[base$matrix %in% mi,,drop=FALSE]
-      if(nrow(cells)) ctmodel[[mi]][cbind(cells$row,cells$col)] <- 'stationary'
+    if(anystationary) {
+      t0m <- as.matrix(ctmodel$T0MEANS)
+      t0m[which(marks$mean), 1] <- 'stationary'
+      ctmodel$T0MEANS <- t0m
+      t0v <- as.matrix(ctmodel$T0VAR)
+      t0v[seq_len(nl), seq_len(nl)][marks$cov] <- 'stationary'
+      ctmodel$T0VAR <- t0v
     }
 
     dopopcov <- as.logical(nrow(popcov))
@@ -1662,7 +1695,7 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
       t0labels <- ctModelLatexT0Labels(ctmodel, rawpars)
       ownvariance <- t0labels %in% rawpars & !t0labels %in% levelmembers[[1]] &
         !suppressWarnings(as.numeric(diag(as.matrix(t0cov)))) %in% 0
-      t0separate <- !t0covIsTotal && any(ownvariance)
+      t0separate <- (!t0covIsTotal && any(ownvariance)) || anystationary
       if(!t0separate){
         t0aug <- ctModelLatexAugmentT0(popmeans=popmeans, popcov=popcov,
           timat=timat, ctm=ctmodel, t0means=t0means,
@@ -1799,7 +1832,10 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
     t0labels <- if(dopop) unname(ctModelLatexT0Labels(ctmodel, rawpars))
     t0mean <- as.matrix(ctmodel$T0MEANS)
     if(t0separate) t0mean[t0labels %in% rawpars,1] <- t0labels[t0labels %in% rawpars]
-    initialStateLatex <- if(!dopop || t0separate) paste0("\\parbox{10em}{\\centering{Initial\\linebreak latent\\linebreak state:}}
+    initialStateLatex <- if(marks$full) paste0("\\parbox{10em}{\\centering{Initial\\linebreak latent\\linebreak state:}}
+  &\\underbrace{",bmatrix(matrix(paste0(ctmodel$latentNames))),"
+    \\big(t_0\\big)}_{\\vect{\\eta} (t_0)}	\\sim \\mathrm{N} \\left(\\vect{\\eta}_{\\infty}, \\vect{\\Sigma}_{\\infty}\\right) \\\\ \\\\
+") else if(!dopop || t0separate) paste0("\\parbox{10em}{\\centering{Initial\\linebreak latent\\linebreak state:}}
   &\\underbrace{",bmatrix(matrix(paste0(ctmodel$latentNames)))," 
     \\big(t_0\\big)}_{\\vect{\\eta} (t_0)}	\\sim \\mathrm{N} \\left(
               \\underbrace{
@@ -1839,6 +1875,9 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         if(holds("\\mathrm{cov}")) "&\\mathrm{cov}\\textrm{ gives the covariance from the standard deviations on a matrix's diagonal and the parameters below it,} \\\\
 &\\textrm{as the model's covmattransform sets (see ?ctCov).} \\\\",
         if(holds("\\mathrm{root}")) "&\\mathrm{root}\\textrm{ gives a matrix whose product with its own transpose is the matrix in its braces.} \\\\",
+        if(holds("\\vect{\\eta}_{\\infty}")) "&\\vect{\\eta}_{\\infty}, \\vect{\\Sigma}_{\\infty}\\textrm{: the mean and covariance the processes settle into given the subject's parameters,} \\\\
+&\\vect{A}\\vect{\\eta}_{\\infty} + \\vect{b} = \\vect{0} \\textrm{ and } \\vect{A}\\vect{\\Sigma}_{\\infty} + \\vect{\\Sigma}_{\\infty}\\vect{A}^{\\top} + \\vect{G}\\vect{G}^{\\top} = \\vect{0}\\textrm{, or, where the processes are slow, their distribution} \\\\
+&\\textrm{some time after a start at zero (see ?ctFit).} \\\\",
         if(holds("\\text{stationary}")) "&\\textrm{stationary: the processes start from the distribution they settle into given the subject's parameters, or, where they are slow,} \\\\
 &\\textrm{from their distribution some time after a start at zero (see ?ctFit).} \\\\",
         if(dopop) paste0(if(length(extracov)) "&\\textrm{The units of each level are subscripted only in the parameter distribution.} \\\\
