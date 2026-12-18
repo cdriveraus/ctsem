@@ -163,6 +163,9 @@ the choice and one for the response time given the choice.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.
+- `summary()` prints the population values (`$popmeans`) as population-level
+  parameters. For a parameter that varies between subjects, this is the value
+  of a subject whose random effects are zero.
 - `ctCalcPerDraw()` computes a quantity from the model's matrices for each draw,
   such as an explained variance or an indirect effect, and gives its median and
   interval.
