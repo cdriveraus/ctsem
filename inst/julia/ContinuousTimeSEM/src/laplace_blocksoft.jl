@@ -592,7 +592,7 @@ end
 
 """`vR`, a vector on a nested unit's rest's coordinates (offsets `roff`),
 lifted into `v`: itself on the rest, `-M_cc^-1 M_cR vR` on each leaf `c` but
-`skip` (`X[c]` that solve's matrix, `_laplace_block_soft_weight`)."""
+`skip` (`X[c]` that solve's matrix, `_laplace_block_rest`)."""
 function _laplace_lift_rest!(v::Vector{Float64}, vR::Vector{Float64}, skip::Int,
     blocks::Vector{CTSEMLaplaceBlock}, rest::Vector{Int}, roff::Vector{Int},
     leaves::Vector{Int}, X)
