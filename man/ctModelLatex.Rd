@@ -21,7 +21,8 @@ ctModelLatex(
   splitDynamics = TRUE,
   splitMeasurement = TRUE,
   savepng = FALSE,
-  covariances = TRUE
+  covariances = TRUE,
+  transforms = TRUE
 )
 }
 \arguments{
@@ -75,6 +76,10 @@ the \code{MANIFESTVAR} of Gaussian indicators are shown as the covariance
 matrices they give, wherever all their cells are numbers, as in a fit. If
 FALSE, they are shown as specified, with standard deviations on the
 diagonal.}
+
+\item{transforms}{Logical. If TRUE, the transform of each parameter in the
+parameter distribution is listed below it, with parameters that share a
+transform on one line. Set to FALSE to leave the list out of a long model.}
 }
 \value{
 character string of latex code. Side effects include saving a .tex, .pdf, and displaying the pdf.
@@ -85,8 +90,9 @@ Generate and optionally compile latex equation of subject level ctsem model.
 \details{
 The first equations give the distribution of the parameters that
 vary between subjects. With \code{linearise = FALSE} it is on the raw scale,
-and the next line gives the transform of each parameter from the raw to the
-reported value. A parameter with the transform \code{exp(r)} is lognormal.
+and the lines below it give the transform of each parameter from its raw
+value \eqn{r} to the reported value, with parameters that share a transform
+on one line. A parameter with the transform \code{exp(r)} is lognormal.
 The initial state of a process
 that does not vary between subjects is in the same distribution. If the
 mean of an initial state has a covariate effect but no random effect over
@@ -103,7 +109,9 @@ as \eqn{\eta_1, \eta_2, \ldots}{eta_1, eta_2, ...} and references to
 \code{PARS} replaced by the cells they refer to. Given a fit, a cell that
 depends on a state, a predictor or a parameter that differs between subjects
 keeps its expression, with the estimates in place of the parameters. The
-other cells show their value. A smooth of a state is shown as \code{s()}.
+other cells show their value. These values are the parameters of a subject
+whose random effects are zero and whose covariates are zero. A smooth of a
+state is shown as \code{s()}.
 
 The indicators that are not Gaussian have their own observation equations,
 with the matrices that belong to them: \code{ASYMPTOTES} for binary,

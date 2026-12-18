@@ -162,9 +162,12 @@ test_that("an intoverpop julia fit writes the unaugmented system", {
 
   # Two latent processes, not four: no carrier state reaches the equations.
   expect_false(grepl('eta_{3}', tex, fixed = TRUE))
-  # The varying parameters are named once, in the subject distribution.
+  # The varying parameters are named in the subject distribution and its
+  # transforms, and nowhere else.
   expect_true(grepl('vect{\\phi}(i)', tex, fixed = TRUE))
-  expect_equal(lengths(regmatches(tex, gregexpr('cint1', tex, fixed = TRUE))), 1L)
+  expect_equal(lengths(regmatches(tex, gregexpr('cint1', tex, fixed = TRUE))), 2L)
+  transformlines <- regmatches(tex, regexpr('transforms:\\}\\}\\n[^\\n]*', tex, perl = TRUE))
+  expect_match(transformlines, '\\text{cint1}', fixed = TRUE)
 })
 
 
@@ -591,8 +594,13 @@ test_that("the equations of indicators that are not Gaussian hold their matrices
 test_that("the transforms of the varying parameters are written out on the raw scale", {
   ddm <- ctModelDDM(name = "rt")
   tex <- function(...) ctModelLatex(ddm, tex = FALSE, compile = FALSE, open = FALSE, ...)
-  expect_match(tex(), "10 \\cdot r_{1}\\\\ \n\\mathrm{exp}(r_{2})\\\\ \n\\mathrm{exp}(r_{3}-2.303)",
+  expect_match(tex(), paste0("\\begin{aligned}\\text{drift\\_mean} &= 10 \\cdot r \\\\ ",
+    "\\text{boundary} &= \\mathrm{exp}(r) \\\\ \\text{ndt} &= \\mathrm{exp}(r-2.303)\\end{aligned}"),
     fixed = TRUE)
+  expect_match(tex(), "&r\\textrm{: the parameter's value before its transform", fixed = TRUE)
+  # Optional, with a note on tform in their place.
+  expect_no_match(tex(transforms = FALSE), "transforms:", fixed = TRUE)
+  expect_match(tex(transforms = FALSE), "applies each parameter's transform", fixed = TRUE)
   # The linearised distribution is of the transformed parameters.
   expect_no_match(tex(linearise = TRUE), "transforms", fixed = TRUE)
   # Which of them the process starts at.
@@ -847,8 +855,10 @@ test_that("parameters that only covariates change are not in the covariances", {
     "\\text{mvarY1}_i\n\\end{bmatrix}"), fixed = TRUE)
   expect_match(out, "\\text{raw\\_drift\\_eta\\_age} & \\text{raw\\_drift\\_eta\\_sex}",
     fixed = TRUE)
-  # The transforms count down both lines.
-  expect_match(out, "r_{5}", fixed = TRUE)
+  # One line for each transform, naming the parameters that share it, on both
+  # lines.
+  expect_match(out, "\\text{T0m\\_eta}, \\text{ci} &= 10 \\cdot r", fixed = TRUE)
+  expect_match(out, "\\text{mvarY1} &= 10^{-10}", fixed = TRUE)
   # A covariate with no effect on the varying parameters is not beside them.
   some <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),
@@ -857,16 +867,16 @@ test_that("parameters that only covariates change are not in the covariances", {
   expect_match(out, "\\text{raw\\_ci\\_age}", fixed = TRUE)
   expect_match(out, "\\begin{bmatrix}\n\\text{age}\n\\end{bmatrix}", fixed = TRUE)
   expect_match(out, "\\begin{bmatrix}\n\\text{sex}\n\\end{bmatrix}", fixed = TRUE)
-  # Without random effects, the distribution is of the initial state alone,
-  # and each transform is of its own row.
+  # Without random effects, the distribution is of the initial state alone.
   none <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = "age", MANIFESTMEANS = 0,
     T0MEANS = 0, DRIFT = "dr||FALSE||age", silent = TRUE)))
   out <- tex(none)
   expect_match(out, "\\begin{bmatrix}\n\\text{T0MEANS\\_eta}_i\n\\end{bmatrix}", fixed = TRUE)
   expect_match(out, "\\begin{bmatrix}\n\\text{dr}_i\n\\end{bmatrix}}_{\\vect{\\psi}(i)}", fixed = TRUE)
-  expect_match(out, "\\begin{bmatrix}\nr_{1}\\\\ \n-(10^{-6}+2 \\cdot \\mathrm{log1p\\_exp}(-(2 \\cdot r_{2})))",
+  expect_match(out, "\\text{dr} &= -(10^{-6}+2 \\cdot \\mathrm{log1p\\_exp}(-(2 \\cdot r)))",
     fixed = TRUE)
+  expect_match(out, "\\text{T0MEANS\\_eta} &= r", fixed = TRUE)
 })
 
 test_that("a fitted cell keeps its expression where it reads a parameter that varies", {
