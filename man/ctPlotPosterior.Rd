@@ -49,7 +49,7 @@ With \code{plot = TRUE}, \code{NULL} invisibly, having drawn the
 }
 \description{
 Plots, for each free population parameter of a fit, its prior and its
-posterior on the natural scale. This covers the population mean, and for
+posterior on the natural scale. This covers the population-level parameter, and for
 an individually varying parameter the population standard deviation at
 each level it varies at. Works for fits from either backend. The prior is
 ctsem's \code{normal(0,1)} raw prior passed through each parameter's

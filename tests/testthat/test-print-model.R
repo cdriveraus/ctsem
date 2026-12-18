@@ -25,13 +25,13 @@ test_that("it states the model's size and what will be estimated", {
   expect_true(any(grepl("^eta1 ", out)))
 })
 
-test_that("a fixed effects model says so rather than staying silent", {
+test_that("a model without random effects says so rather than staying silent", {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
     manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
     T0MEANS = matrix(0), CINT = matrix(0), MANIFESTMEANS = matrix(0),
     Tpoints = 5))
   text <- paste(capture.output(print(m)), collapse = "\n")
-  expect_match(text, "fixed effects model")
+  expect_match(text, "No individually varying parameters")
   expect_false(grepl("multilevel", text))
 })
 

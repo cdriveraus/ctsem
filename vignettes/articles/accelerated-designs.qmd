@@ -174,7 +174,7 @@ A random effect has one standard deviation for everyone. To let the size of
 the individual differences differ between cohorts too, the stable
 differences can be written as a second latent process instead. That process,
 `intercept`, never changes (its drift and diffusion are 0) and drives `eta`
-with a fixed effect of 1. Its starting value differs between children through
+with an effect fixed at 1. Its starting value differs between children through
 `T0VAR`, and the cohorts can then affect that variance. The random effects
 are turned off, since `T0VAR` now holds the individual differences.
 

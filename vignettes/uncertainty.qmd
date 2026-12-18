@@ -399,7 +399,7 @@ drift_rows <- function(fit, label, secs) {
   s <- summary(fit)
   cols <- c("mean", "2.5%", "97.5%")
   data.frame(route = label, seconds = round(secs),
-    quantity = c("population mean", "population sd"),
+    quantity = c("population-level", "population sd"),
     rbind(s$popmeans["drift", cols], s$popsd["drift", cols]),
     check.names = FALSE, row.names = NULL)
 }

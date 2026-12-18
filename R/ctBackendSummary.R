@@ -2547,11 +2547,11 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     .ctBackendPopCellsFromFlat(part$flat, fixed, layout), identity)
   offdiagonal <- fixed[fixed$matrix %in% .ctCovSystemMatrices &
     fixed$row != fixed$col, , drop = FALSE]
-  out$popNote <- paste0("Population values on the transformed scale.",
+  out$popNote <- paste0("Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.",
     .ctCovParameterNote(.ctBackendParameterNames(offdiagonal), offdiagonal$matrix))
   anchors <- .ctBackendSpec(object)$anchors
   if (length(anchors$index)) out$popNote <- paste0(out$popNote,
-    " Population means stated in the model, not estimated: ",
+    " Population-level values stated in the model, not estimated: ",
     paste0(anchors$param, " = ", format(anchors$value), collapse = ", "), ".")
 
   # Immediately after the parameters it re-expresses, because the `threshold_`
@@ -2562,7 +2562,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$thresholds <- table(thresholds)
     out$thresholdsNote <- paste(c(paste0("Where each category boundary sits on the ",
       "latent process: 'y1 2|3' is the point above which y1 is answered 3 ",
-      "rather than 2. The threshold_ rows in the population means are the ",
+      "rather than 2. The threshold_ rows in the population-level parameters are the ",
       "estimated gaps between these, which is what keeps them ordered."),
       .ctNoWidthNote(out$thresholds)), collapse = " ")
   }

@@ -32,7 +32,7 @@ for all subject level prior plots - the plots in dotted blue or red.}
 
 \item{inddifdevs}{numeric vector of length 2, setting the means for the individual differences distributions.}
 
-\item{inddifsd}{numeric, setting the standard deviation of the population means used to generate individual
+\item{inddifsd}{numeric, setting the standard deviation of the raw population means used to generate individual
 difference distributions.}
 
 \item{plot}{If FALSE, ouputs list of GGplot objects that can be further modified.}
@@ -43,11 +43,11 @@ difference distributions.}
 Plots priors for free model parameters in a ctStanModel.
 }
 \details{
-Plotted in black is the prior for the population mean. In red and blue are the subject level priors that result
-given that the population mean is estimated as 1 std deviation above the mean of the prior, or 1 std deviation below. 
+Plotted in black is the prior for the population-level parameter. In red and blue are the subject level priors that result
+given that the raw population mean is estimated as 1 std deviation above the mean of the prior, or 1 std deviation below. 
 The distributions around these two points are then obtained by marginalising over the prior for the raw population std deviation - 
 so the red and blue distributions do not represent any specific subject level prior, but rather characterise the general amount
-and shape of possible subject level priors at the specific points of the population mean prior.
+and shape of possible subject level priors at the specific points of the population-level prior.
 }
 \examples{
 model <- ctModel(type='ct',

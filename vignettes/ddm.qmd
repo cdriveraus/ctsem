@@ -213,12 +213,15 @@ their decisions rises and falls with it. Alertness is also rated now and then.
 
 ## The model
 
-The alertness $\eta_i(t)$ of person $i$ is a mean reverting process around zero
-that starts from its stationary distribution:
+The alertness $\eta_i(t)$ of person $i$ is a mean reverting process around zero:
 
 $$
 \mathrm{d}\eta_i(t) = \text{alert\_auto} \cdot \eta_i(t)\,\mathrm{d}t + \text{alert\_diffusion}\,\mathrm{d}W_i(t)
 $$
+
+At the start of the session, alertness has the mean `alert_start` and the
+standard deviation `alert_start_sd` over people. In the data generated below,
+people start more alert than they are later in the session.
 
 Both measures load on it. The rating has a loading of 1, which sets the scale
 of alertness, and the drift has the loading `drift_alert`:
@@ -238,7 +241,9 @@ over people. The other parameters are the same for everyone.
 A model with more than one kind of indicator is written with `ctModel()`. The
 choice and response time indicator has `manifesttype = 5`, with its boundary,
 nondecision time and bias in `WIENER`. The `TRUE` in `'boundary||TRUE'` makes
-the parameter vary between people.
+the parameter vary between people. The `FALSE` in `'alert_start||FALSE'` gives
+everyone the same mean start, and `T0VAR` gives the spread of the starts around
+it.
 
 ```{r model2}
 model2 <- ctModel(type = 'ct', manifestNames = c('rating', 'rt'),
@@ -247,7 +252,8 @@ model2 <- ctModel(type = 'ct', manifestNames = c('rating', 'rt'),
   MANIFESTMEANS = matrix(c('rating_mean||FALSE', 'drift_mean||TRUE'), 2, 1),
   MANIFESTVAR = matrix(c('rating_sd', 0, 0, 0), 2, 2),
   DRIFT = matrix('alert_auto'), DIFFUSION = matrix('alert_diffusion'),
-  CINT = matrix(0), T0MEANS = matrix('stationary'), T0VAR = matrix('stationary'),
+  CINT = matrix(0), T0MEANS = matrix('alert_start||FALSE'),
+  T0VAR = matrix('alert_start_sd'),
   WIENER = c('boundary||TRUE', 'ndt||TRUE', 0.5))
 ```
 
@@ -269,7 +275,7 @@ design2 <- do.call(rbind, lapply(1:20, function(i) {
 }))
 truth2 <- list(popmeans = c(alert_auto = -0.4, alert_diffusion = 0.6,
   rating_mean = 0, rating_sd = 0.3, drift_mean = 1.2, drift_alert = 0.8,
-  boundary = 1.3, ndt = 0.3),
+  boundary = 1.3, ndt = 0.3, alert_start = 1, alert_start_sd = 0.5),
   popsd = c(drift_mean = 0.3, boundary = 0.2, ndt = 0.04))
 gen2 <- ctGenerate(model2, datastruct = design2, backend = 'julia',
   values = truth2)
