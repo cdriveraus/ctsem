@@ -222,7 +222,10 @@ values, and of persons with chosen values of a time independent predictor, as
   depends on its level in any smooth way.
 - `ctModelLatex()` writes the equations of any model, including the distribution
   and transforms of the parameters that vary between subjects, and the
-  observation model of each kind of indicator.
+  observation model of each kind of indicator. Given a fit, it shows the
+  diffusion, initial and measurement error covariance matrices. Use
+  `covariances = FALSE` for the standard deviations and correlation
+  parameters instead.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
