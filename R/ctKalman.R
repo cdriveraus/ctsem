@@ -233,7 +233,7 @@ ctKalmanArray <- function(fit,nsamples=NA,pointest=TRUE, collapsefunc=NA,cores=g
   if(!is.null(newdata)) fit <- .ctFitReplaceData(fit, newdata)
   if(isTRUE(linearPredictor) && !.ctFitIsJulia(fit)) stop(
     "linearPredictor = TRUE needs a fit from ctFit(backend = 'julia').", call. = FALSE)
-  if(!identical(subjects,'all') && inherits(fit,'ctFit'))
+  if(!identical(subjects,'all') && .ctIsFit(fit))
     subjects <- sort(as.vector(.ctResolveSubjects(fit, subjects, realid)))
   
   # The julia engine produces the same four arrays from its own forward pass;

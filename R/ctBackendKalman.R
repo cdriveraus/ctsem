@@ -33,6 +33,10 @@
 # ordering, silently.
 .ctFitIsJulia <- function(fit) !is.null(fit$model_spec)
 
+# Whether `x` is a fit. A fit saved by ctsem 3.x carries the class ctStanFit
+# alone.
+.ctIsFit <- function(x) inherits(x, c('ctFit', 'ctStanFit'))
+
 # The original-id to internal-index mapping, for the backends that do not carry
 # a `standata`. ctPredict() speaks in the user's own subject ids and the filter
 # speaks in positions, so something has to hold the correspondence.

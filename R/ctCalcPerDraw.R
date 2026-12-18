@@ -45,7 +45,7 @@
 #' @export
 ctCalcPerDraw <- function(fit, FUN, ..., timeinterval = 1, state = NULL,
   nsamples = 'all') {
-  if (!inherits(fit, 'ctFit')) stop('fit must be a fit from ctFit().', call. = FALSE)
+  if (!.ctIsFit(fit)) stop('fit must be a fit from ctFit().', call. = FALSE)
   FUN <- match.fun(FUN)
   samples <- NULL
   if (.ctFitIsJulia(fit)) {
