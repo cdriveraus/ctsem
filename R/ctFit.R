@@ -995,8 +995,9 @@ T0VARredundancies <- function(ctm) {
 #' \code{intoverpop='laplace'}, grouping levels above the subject, and
 #' ordinal, count and censored indicators, and it handles binary indicators
 #' more accurately. It needs Julia, which \code{\link{ctJuliaInstall}} sets up
-#' (see also \code{\link{ctJuliaSetup}}). The stan backend needs no other
-#' software, and will be deprecated.
+#' (see also \code{\link{ctJuliaSetup}}). If \code{backend} is not given and
+#' Julia is not available, the fit uses 'stan', with a warning. The stan
+#' backend needs no other software, and will be deprecated.
 #' @param sampleControl Used when \code{sample=TRUE}: a list of sampler
 #' settings. \code{chains} is the number of chains (4 on julia, 2 on stan).
 #' \code{iter} is the number of iterations including warmup (1000).
@@ -1325,6 +1326,14 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
     'ctModelConvertOMX(model), or build the model with ctModel(type=\'ct\') ',
     'instead.', call.=FALSE)
 
+  # The default backend without Julia: the fit runs on stan, and says so. A
+  # julia fit asked for by name still offers to install what is missing.
+  if(missing(backend) && isTRUE(fit) && !.ctJuliaFitReady()) {
+    warning("Julia is not available, so this fit uses backend = 'stan'. ",
+      "Run ctJuliaInstall() to set up the default backend, or set ",
+      "backend = 'stan' to fit with stan without this warning.", call. = FALSE)
+    backend <- 'stan'
+  }
   backend <- match.arg(backend)
   # Starting values matched by name from another fit are the julia path's.
   if(inherits(inits, 'ctFit') && !(backend %in% 'julia' && .ctFitIsJulia(inits)))

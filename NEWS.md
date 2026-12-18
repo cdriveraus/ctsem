@@ -5,7 +5,7 @@
 ## 14/10/2026
 ### 4.0.0
 
-A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour.
+A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour. Where Julia is not available, `ctFit()` uses Stan, with a warning.
 
 - New `backend='julia'` for `ctFit()`, with exact gradients and Hessians, using multiple cores. `ctJuliaInstall()` installs Julia and the engine, asking before each download, and `ctJuliaStatus()`, `ctJuliaSetup()`, `ctJuliaProcesses()` and `ctJuliaKill()` manage Julia sessions.
 - Random effects on any parameter, including variances, nonlinear dynamics and non-Gaussian indicators, are integrated with a Laplace approximation (`intoverpop='laplace'`, the default when optimising). Each fit checks the approximation, and `intoverpop='quadrature'` refines the fit where needed. Julia backend only.
