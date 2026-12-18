@@ -116,7 +116,10 @@ variable's values in each group of rows, against the central interval of
 the same quantiles over the generated datasets. Without \code{by} there is
 one group. When \code{by} splits the rows by their values, the x axis is
 each group's share of the rows that have the same values of the other
-terms. For a choice and response time variable (\code{manifesttype = 5}) the
+terms. If two or more terms do not read a manifest variable, the second and
+later of these give one panel for each combination of their values, for
+example one panel per instruction with \code{by = ~ difficulty + speed}.
+For a choice and response time variable (\code{manifesttype = 5}) the
 panel shows the response time, with the rows also split by the boundary
 reached. With accuracy coding and \code{by} naming the condition, this is the
 quantile probability plot of a drift diffusion model.
