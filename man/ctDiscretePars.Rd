@@ -26,7 +26,7 @@ ctDiscretePars(
 \arguments{
 \item{fit}{model fit from \code{\link{ctFit}}}
 
-\item{subjects}{Either 'popmean', to use the population mean parameter, or the
+\item{subjects}{Either 'popmean', to use the population-level parameters, or the
 subjects to use, as ids in the data (see \code{realid}).}
 
 \item{times}{Numeric vector of positive values, discrete time parameters will be calculated for each. If the fit

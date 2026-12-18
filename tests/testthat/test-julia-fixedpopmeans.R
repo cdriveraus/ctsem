@@ -52,7 +52,7 @@ test_that("a stated mean is written in a cell, by name, by ctPar or on the model
   expect_error(suppressMessages(ctModel(type = "ct", manifestNames = c("Y1", "Y2"),
     latentNames = c("eta1", "eta2"), LAMBDA = diag(2),
     MANIFESTMEANS = matrix(c("lev=0||TRUE", "lev=1||TRUE"), 2))),
-    "Two population means")
+    "Two population-level values")
   # The value is on summary()'s scale: through the cell's own transform.
   m <- .stated_model()
   expect_equal(ctsem:::.ctFixedPopMeans(m)$raw, 0.07)

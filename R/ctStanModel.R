@@ -682,8 +682,8 @@ ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=FALSE){
       namemean <- .ctCellSpecNameMean(split[1])
       if(!is.na(namemean$mean)){
         stated <- fixedpopmeans[namemean$name]
-        if(!is.na(stated) && stated != namemean$mean) stop('Two population ',
-          'means stated for ', namemean$name, ': ', stated, ' and ',
+        if(!is.na(stated) && stated != namemean$mean) stop('Two population-level ',
+          'values stated for ', namemean$name, ': ', stated, ' and ',
           namemean$mean, '.', call.=FALSE)
         fixedpopmeans[[namemean$name]] <- namemean$mean
         split[1] <- namemean$name

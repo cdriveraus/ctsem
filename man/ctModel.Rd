@@ -477,7 +477,7 @@ the raw scale, parameters with different transforms cannot share it. The
 same effect name under two predictors gives two coefficients. A number
 instead of a name (\code{'mypar||||age=0.5'}) fixes the effect, shifting
 each subject's raw parameter value by 0.5 times their \code{age} before the
-transform. Fixed effects are fitted by \code{backend = 'julia'}
+transform. Fixed covariate effects are fitted by \code{backend = 'julia'}
 and used by \code{ctGenerate}. The stan backend refuses them.
 
 A cell that is exactly a latent state or time dependent predictor name is

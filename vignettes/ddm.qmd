@@ -213,41 +213,49 @@ their decisions rises and falls with it. Alertness is also rated now and then.
 
 ## The model
 
-The alertness $\eta_i(t)$ of person $i$ is a mean reverting process around zero
-that starts from its stationary distribution:
+The alertness $\eta_i(t)$ of person $i$ is their deviation from their own usual
+level, a mean reverting process around zero:
 
 $$
 \mathrm{d}\eta_i(t) = \text{alert\_auto} \cdot \eta_i(t)\,\mathrm{d}t + \text{alert\_diffusion}\,\mathrm{d}W_i(t)
 $$
+
+At the start of the session, the deviation has the mean `alert_start` and the
+standard deviation `alert_start_sd` over people. In the data generated below,
+people start more alert than usual.
 
 Both measures load on it. The rating has a loading of 1, which sets the scale
 of alertness, and the drift has the loading `drift_alert`:
 
 $$
 \begin{aligned}
-\text{rating}_i(t) &= \text{rating\_mean} + \eta_i(t) + \epsilon_i(t), \qquad \epsilon_i(t) \sim \mathrm{N}(0, \text{rating\_sd}^2) \\
+\text{rating}_i(t) &= \text{rating\_mean}_i + \eta_i(t) + \epsilon_i(t), \qquad \epsilon_i(t) \sim \mathrm{N}(0, \text{rating\_sd}^2) \\
 \nu_i(t) &= \text{drift\_mean}_i + \text{drift\_alert} \cdot \eta_i(t)
 \end{aligned}
 $$
 
-The boundary and nondecision time are constant within a person, and the start
-point is midway between the boundaries. As in the first model, `drift_mean`
-and the logs of `boundary` and `ndt` have a multivariate normal distribution
-over people. The other parameters are the same for everyone.
+Each person has their own mean rating, `rating_mean`, and mean drift,
+`drift_mean`. The boundary and nondecision time are constant within a person,
+and the start point is midway between the boundaries. `rating_mean`,
+`drift_mean` and the logs of `boundary` and `ndt` have a multivariate normal
+distribution over people. The other parameters are the same for everyone.
 
 A model with more than one kind of indicator is written with `ctModel()`. The
 choice and response time indicator has `manifesttype = 5`, with its boundary,
 nondecision time and bias in `WIENER`. The `TRUE` in `'boundary||TRUE'` makes
-the parameter vary between people.
+the parameter vary between people. The `FALSE` in `'alert_start||FALSE'` gives
+everyone the same mean start, and `T0VAR` gives the spread of the starts around
+it.
 
 ```{r model2}
 model2 <- ctModel(type = 'ct', manifestNames = c('rating', 'rt'),
   manifesttype = c(0, 5), latentNames = 'alert',
   LAMBDA = matrix(c(1, 'drift_alert'), 2, 1),
-  MANIFESTMEANS = matrix(c('rating_mean||FALSE', 'drift_mean||TRUE'), 2, 1),
+  MANIFESTMEANS = matrix(c('rating_mean||TRUE', 'drift_mean||TRUE'), 2, 1),
   MANIFESTVAR = matrix(c('rating_sd', 0, 0, 0), 2, 2),
   DRIFT = matrix('alert_auto'), DIFFUSION = matrix('alert_diffusion'),
-  CINT = matrix(0), T0MEANS = matrix('stationary'), T0VAR = matrix('stationary'),
+  CINT = matrix(0), T0MEANS = matrix('alert_start||FALSE'),
+  T0VAR = matrix('alert_start_sd'),
   WIENER = c('boundary||TRUE', 'ndt||TRUE', 0.5))
 ```
 
@@ -269,8 +277,8 @@ design2 <- do.call(rbind, lapply(1:20, function(i) {
 }))
 truth2 <- list(popmeans = c(alert_auto = -0.4, alert_diffusion = 0.6,
   rating_mean = 0, rating_sd = 0.3, drift_mean = 1.2, drift_alert = 0.8,
-  boundary = 1.3, ndt = 0.3),
-  popsd = c(drift_mean = 0.3, boundary = 0.2, ndt = 0.04))
+  boundary = 1.3, ndt = 0.3, alert_start = 1, alert_start_sd = 0.5),
+  popsd = c(rating_mean = 0.5, drift_mean = 0.3, boundary = 0.2, ndt = 0.04))
 gen2 <- ctGenerate(model2, datastruct = design2, backend = 'julia',
   values = truth2)
 dat2 <- data.frame(gen2)
@@ -288,15 +296,18 @@ data.frame(estimate = s2$popsd[names(truth2$popsd), '50%'],
 The loading `drift_alert` says how much the drift changes per unit of
 alertness. Because the drift is filtered together with the ratings, every
 trial also informs the estimate of alertness, between ratings as well as at
-them. The smoothed alertness of the first person, against the alertness the
-data were generated from and the ratings:
+them. The smoothed alertness of the first person on the scale of the ratings,
+which adds the person's mean rating, against the alertness the data were
+generated from and the ratings:
 
 ```{r plot2, fig.height = 3.5}
 k <- ctKalmanArray(fit2, timestep = 'asdata', subjects = 1)
 states <- attr(gen2, 'states')
-one <- data.frame(time = k$time[, 1], smooth = k$etasmooth[1, , 1],
+mean1 <- attr(gen2, 'subjectpars')$rating_mean[1]
+one <- data.frame(time = k$time[, 1], smooth = k$ysmooth[1, , 'rating'],
   sd = sqrt(k$etasmoothcov[1, , 1, 1]),
-  generated = states$alert[states$id == 1], rating = dat2$rating[dat2$id == 1])
+  generated = mean1 + states$alert[states$id == 1],
+  rating = dat2$rating[dat2$id == 1])
 ggplot(one, aes(time)) +
   geom_ribbon(aes(ymin = smooth - 1.96 * sd, ymax = smooth + 1.96 * sd),
     fill = 'steelblue', alpha = 0.25) +

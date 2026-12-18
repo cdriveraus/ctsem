@@ -338,7 +338,7 @@
     }
     stated <- intersect(names(means), spec$anchors$param)
     if (length(stated)) {
-      stop("values gives a population mean for ", paste(stated, collapse = ", "),
+      stop("values gives a population-level value for ", paste(stated, collapse = ", "),
         ", which the model states (fixedpopmeans); change it there.", call. = FALSE)
     }
     for (nm in names(means)) {

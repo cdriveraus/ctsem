@@ -593,9 +593,9 @@ test_that("the transforms of the varying parameters are written out on the raw s
   tex <- function(...) ctModelLatex(ddm, tex = FALSE, compile = FALSE, open = FALSE, ...)
   # Inline, each parameter is its transform of a raw value on the same row,
   # and those values are what the normal distributes.
-  expect_match(tex(), paste0("}_{\\vect{\\phi}(i)} = \\begin{bmatrix}\n10 \\cdot r_{1}\\\\ \n",
-    "\\mathrm{exp}(r_{2})\\\\ \n\\mathrm{exp}(r_{3}-2.303)\n\\end{bmatrix}, \\quad ",
-    "\\begin{bmatrix}\nr_{1}\\\\ \nr_{2}\\\\ \nr_{3}\n\\end{bmatrix} \\sim \\mathrm{N}"), fixed = TRUE)
+  expect_match(tex(), paste0("}_{\\vect{\\phi}(i)} = \\begin{bmatrix}\n10 \\cdot \\tilde{\\phi}_{1}\\\\ \n",
+    "\\mathrm{exp}(\\tilde{\\phi}_{2})\\\\ \n\\mathrm{exp}(\\tilde{\\phi}_{3}-2.303)\n\\end{bmatrix}, \\quad ",
+    "\\tilde{\\vect{\\phi}}(i) \\sim \\mathrm{N}"), fixed = TRUE)
   expect_no_match(tex(), "tform", fixed = TRUE)
   # Below, named by parameter.
   expect_match(tex(transforms = "below"), paste0("\\begin{aligned}\\text{drift\\_mean} &= 10 \\cdot r \\\\ ",
@@ -620,16 +620,27 @@ test_that("the transforms of the varying parameters are written out on the raw s
     "2.5 \\cdot 10^{-4} \\cdot r+\\text{other}")
 })
 
-# 'stationary' is a setting that several processes can share: as a label it
-# gave two processes one row between them.
-test_that("processes with a stationary start each have a row", {
+# A stationary start is no parameter of the subject's: as a row of the
+# distribution it read as a random effect with a mean called 'stationary'.
+test_that("a stationary start is written beside the parameter distribution", {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", LAMBDA = diag(2),
     manifestNames = c("a", "b"), latentNames = c("x", "y"), silent = TRUE,
     T0MEANS = matrix("stationary", 2, 1), T0VAR = matrix("stationary", 2, 2))))
   tex <- ctModelLatex(m, tex = FALSE, compile = FALSE, open = FALSE)
-  expect_match(tex, "\\text{T0MEANS\\_x}_i\\\\ \n\\text{T0MEANS\\_y}_i", fixed = TRUE)
-  expect_match(tex, "\\text{stationary}\\\\ \n\\text{stationary}", fixed = TRUE)
-  expect_no_match(tex, "T0cov", fixed = TRUE)
+  expect_no_match(tex, "T0MEANS\\_", fixed = TRUE)
+  expect_no_match(tex, "\\text{stationary}", fixed = TRUE)
+  expect_match(tex, "Subject\\linebreak parameter", fixed = TRUE)
+  expect_match(tex, "\\sim \\mathrm{N} \\left(\\vect{\\eta}_{\\infty}, \\vect{\\Sigma}_{\\infty}\\right)", fixed = TRUE)
+  expect_match(tex, "the mean and covariance the processes settle into", fixed = TRUE)
+  # Some initial conditions stationary: those cells say so, the others are
+  # as written.
+  part <- suppressWarnings(suppressMessages(ctModel(type = "ct", LAMBDA = diag(2),
+    manifestNames = c("a", "b"), latentNames = c("x", "y"), silent = TRUE,
+    T0MEANS = matrix(c("stationary", "t0y"), 2, 1))))
+  tex <- ctModelLatex(part, tex = FALSE, compile = FALSE, open = FALSE)
+  expect_match(tex, "\\text{stationary}\\\\ \n\\text{t0y}", fixed = TRUE)
+  expect_no_match(tex, "T0MEANS\\_x", fixed = TRUE)
+  expect_no_match(tex, "\\vect{\\eta}_{\\infty}", fixed = TRUE)
   expect_match(tex, "stationary: the processes start from the distribution they settle into", fixed = TRUE)
 })
 
@@ -731,13 +742,27 @@ test_that("the initial variance of each process is shown", {
   expect_match(two, "\\text{T0cov\\_2\\_1} & \\text{T0cov\\_2\\_2}", fixed = TRUE)
 })
 
+# A fit's T0 cells are placeholders; its model carries what ctFit's setup
+# marked: every initial condition under stationary = TRUE, single cells in
+# t0stationary, whose T0VAR blocks are marked throughout.
+test_that("a fit's stationary marks are read from its model", {
+  all <- ctsem:::.ctLatexStationaryMarks(list(n.latent = 2, stationary = 1L))
+  expect_true(all$full)
+  part <- ctsem:::.ctLatexStationaryMarks(list(n.latent = 3, stationary = 0L,
+    t0stationary = list(means = c(TRUE, FALSE, FALSE), block = c(1L, 1L, 0L))))
+  expect_false(part$full)
+  expect_equal(part$mean, c(TRUE, FALSE, FALSE))
+  expect_equal(which(part$cov, arr.ind = TRUE), cbind(row = c(1L, 2L, 2L), col = c(1L, 1L, 2L)))
+})
+
 test_that("a fit's stationary start is not shown as the placeholder it holds", {
   fit <- ctstantestfit
   start <- fit$ctstanmodelbase$pars$matrix %in% c("T0MEANS", "T0VAR")
   fit$ctstanmodelbase$pars$param[start] <- "stationary"
   fit$ctstanmodelbase$pars$value[start] <- NA
   tex <- ctModelLatex(fit, linearise = FALSE, tex = FALSE, compile = FALSE, open = FALSE)
-  expect_match(tex, "\\text{stationary}", fixed = TRUE)
+  expect_match(tex, "\\vect{\\eta}_{\\infty}, \\vect{\\Sigma}_{\\infty}", fixed = TRUE)
+  expect_no_match(tex, "T0MEANS\\_", fixed = TRUE)
 })
 
 test_that("the reduced form has the model's time, dimensions and indicators", {
@@ -864,8 +889,9 @@ test_that("parameters that only covariates change are not in the covariances", {
   # lines.
   expect_match(out, "\\text{T0m\\_eta}, \\text{ci} &= 10 \\cdot r", fixed = TRUE)
   expect_match(out, "\\text{mvarY1} &= 10^{-10}", fixed = TRUE)
-  # Inline, their raw values count on from the distribution's.
-  expect_match(tex(m), "\\begin{bmatrix}\nr_{3}\\\\ \nr_{4}\\\\ \nr_{5}\n\\end{bmatrix} =", fixed = TRUE)
+  # Inline, their raw values are a vector of their own.
+  expect_match(tex(m), "10^{-10}+5 \\cdot \\mathrm{log1p\\_exp}(2 \\cdot \\tilde{\\psi}_{3})", fixed = TRUE)
+  expect_match(tex(m), "\\tilde{\\vect{\\psi}}(i) =", fixed = TRUE)
   # A covariate with no effect on the varying parameters is not beside them.
   some <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
     latentNames = "eta", LAMBDA = diag(1), TIpredNames = c("age", "sex"),

@@ -28,7 +28,7 @@
   # Done in ctFit() before it called this, the conversion never reached the
   # generator, which drew persons about ten times a MANIFESTMEANS mean.
   if(length(ctstanmodel[['fixedpopmeans']])){
-    if(!backend %in% 'julia') stop("Stated population means, ctPar(mean=), ",
+    if(!backend %in% 'julia') stop("Stated population-level values, ctPar(mean=), ",
       "need backend='julia'.", call.=FALSE)
     ctstanmodel[['fixedpopmeansraw']] <- .ctFixedPopMeans(ctstanmodel)
   }

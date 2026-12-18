@@ -688,7 +688,7 @@ test_that("summary reports fixed effects and system matrices, with intervals onl
   expect_match(interval$uncertaintyNote, flat, fixed = TRUE)
 
   expect_output(print(interval), "System Matrices")
-  expect_output(print(interval), "Fixed-effects")
+  expect_output(print(interval), "Population-level parameters")
 })
 
 test_that("a default julia fit carries uncertainty, as an optimized Stan fit does", {

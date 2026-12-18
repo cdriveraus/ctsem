@@ -39,8 +39,8 @@
   }
   if (!is.numeric(means) || is.null(names(means)) || any(!nzchar(names(means))) ||
       any(!is.finite(means)) || anyDuplicated(names(means))) {
-    stop("fixedpopmeans must be a named numeric vector: one finite population ",
-      "mean per parameter name.", call. = FALSE)
+    stop("fixedpopmeans must be a named numeric vector: one finite ",
+      "population-level value per parameter name.", call. = FALSE)
   }
   pars <- model$pars
   unknown <- setdiff(names(means), pars$param)
@@ -56,17 +56,17 @@
     row <- .ctParamRows(model, name)
     transform <- pars$transform[row]
     if (is.na(transform) || !nzchar(transform)) {
-      stop("A population mean is stated for ", name, ", which is not a free ",
+      stop("A population-level value is stated for ", name, ", which is not a free ",
         "parameter with a transform of its own.", call. = FALSE)
     }
     if (!name %in% varying) {
-      stop("A population mean is stated for ", name, ", which does not vary ",
-        "(indvarying). A stated mean is for a parameter with random effects ",
+      stop("A population-level value is stated for ", name, ", which does not vary ",
+        "(indvarying). A stated value is for a parameter with random effects ",
         "about it; to fix the parameter itself, write its value in the cell.",
         call. = FALSE)
     }
     raw[i] <- .ctGenerateRawFor(transform, means[[i]],
-      paste0("the population mean of ", name))
+      paste0("the population-level value of ", name))
   }
   data.frame(param = names(means), value = as.numeric(means), raw = raw,
     stringsAsFactors = FALSE)
@@ -83,7 +83,7 @@
   rows <- match(means$param, table$param)
   old <- as.integer(table$parnumber[rows])
   if (anyNA(old) || any(old < 1L) || any(old > nfull)) {
-    stop("Internal layout error: a stated population mean has no raw position. ",
+    stop("Internal layout error: a stated population-level value has no raw position. ",
       "This is a bug in ctsem rather than in the model; please report it.",
       call. = FALSE)
   }
@@ -200,7 +200,7 @@
   now <- .ctBackendNpar(spec)
   if (nfree == now) return(spec)
   if (is.na(nfree) || nfree < now || !identical(index, now + seq_along(index))) {
-    stop("Internal layout error: stated population means at ",
+    stop("Internal layout error: stated population-level values at ",
       paste(index, collapse = ", "), " cannot follow ", nfree, " free ",
       "parameters. This is a bug in ctsem; please report it.", call. = FALSE)
   }
@@ -233,7 +233,7 @@
   if (width == nfree + na) return(raw)
   if (width != nfree) {
     stop("Internal layout error: a raw vector of ", width, " for a model with ",
-      nfree, " free parameters and ", na, " stated population means. This is ",
+      nfree, " free parameters and ", na, " stated population-level values. This is ",
       "a bug in ctsem; please report it.", call. = FALSE)
   }
   if (is.matrix(raw)) {

@@ -5,9 +5,9 @@
 #' @param x ctStanFit object, sampled (\code{ctFit(backend = 'stan', sample = TRUE)}).
 #' @param substrings vector of character strings, parameter names of the stan model
 #' containing any of these strings will be returned. Useful strings may be 'pop_' for
-#' population means, 'popsd' for population standard deviations,
-#'  or specific combinations such as 'pop_DRIFT' for the population
-#' means of temporal dynamics parameters
+#' population-level parameters, 'popsd' for population standard deviations,
+#'  or specific combinations such as 'pop_DRIFT' for the population-level
+#' temporal dynamics parameters
 #' @return vector of character strings.
 #' @examples
 #' \donttest{
@@ -55,7 +55,7 @@ ctRawParnames <- function(x,substrings=c('pop_','popsd')){
 #'
 #'@param fit model fit from \code{\link{ctFit}}
 #'@param ctstanfitobj Deprecated. Use \code{fit}.
-#'@param subjects Either 'popmean', to use the population mean parameter, or the
+#'@param subjects Either 'popmean', to use the population-level parameters, or the
 #'subjects to use, as ids in the data (see \code{realid}).
 #'@param realid If TRUE (the default), subjects are read as the ids in the data,
 #' and integers that are not ids there are read as ctsem's numbering of the

@@ -121,7 +121,7 @@
 #'       such as 0 for an auto-effect or a variance, and at 0 where 0 is inside
 #'       its range. If none of these is kept, the parameter stays free. For a
 #'       parameter that varies over subjects, a value inside its range fixes
-#'       the population mean and keeps the random effect.}
+#'       the population-level value and keeps the random effect.}
 #'     \item{A population standard deviation or own variance}{Removed: the
 #'       effect no longer varies, or loses its own variance
 #'       (\code{popunique} in \code{\link{ctFit}}).}

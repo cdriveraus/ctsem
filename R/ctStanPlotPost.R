@@ -1,7 +1,7 @@
 #' Prior and posterior distributions of a fit's parameters
 #'
 #' Plots, for each free population parameter of a fit, its prior and its
-#' posterior on the natural scale. This covers the population mean, and for
+#' posterior on the natural scale. This covers the population-level parameter, and for
 #' an individually varying parameter the population standard deviation at
 #' each level it varies at. Works for fits from either backend. The prior is
 #' ctsem's \code{normal(0,1)} raw prior passed through each parameter's
@@ -120,7 +120,7 @@ ctPlotPosterior<-function(obj, rows='all', npp=4,priorwidth=TRUE,
   posteriors <- ctExtract(obj)
   lapply(seq_len(nrow(ps)), function(ri) {
     pari <- ps[ri,'param']
-    out <- list(name = ps$parname[ri], quantities = list(list(type = 'Pop. Mean',
+    out <- list(name = ps$parname[ri], quantities = list(list(type = 'Population-level',
       cut = TRUE, post = posteriors$popmeans[,pari], prior = priors$popmeans[,pari])))
     if(ps[ri,'indvarying'] > 0) out$quantities[[2L]] <- list(type = 'Pop. SD',
       cut = FALSE, post = posteriors$popsd[,ps$indvarying[ri]],
@@ -146,7 +146,7 @@ ctPlotPosterior<-function(obj, rows='all', npp=4,priorwidth=TRUE,
   levelsprior <- .ctBackendConstrain(fit, prior)$randomeffectlevels
   multilevel <- length(levelspost) > 1L
   lapply(colnames(meanpost), function(p) {
-    out <- list(name = p, quantities = list(list(type = 'Pop. Mean', cut = TRUE,
+    out <- list(name = p, quantities = list(list(type = 'Population-level', cut = TRUE,
       post = meanpost[,p], prior = meanprior[,p])))
     for(l in seq_along(levelspost)) {
       sdpost <- levelspost[[l]]$popsd
