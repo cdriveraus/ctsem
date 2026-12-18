@@ -345,10 +345,11 @@ end
     u = randn(rng, 2)
     @test LA * (exp(-E) * u) ≈ L * u
     # A coordinate is inert where every effect loading on it is.
-    @test !_S._laplace_coordinate_inert(level, 2, [2, 3])
-    @test _S._laplace_coordinate_inert(level, 2, [1, 2, 3])
-    @test _S._laplace_coordinate_inert(level, 1, [1, 4])
-    @test !_S._laplace_coordinate_inert(level, 1, [4])
+    pattern = _S._laplace_root_pattern(level)
+    @test !_S._laplace_coordinate_inert(pattern, 2, [2, 3])
+    @test _S._laplace_coordinate_inert(pattern, 2, [1, 2, 3])
+    @test _S._laplace_coordinate_inert(pattern, 1, [1, 4])
+    @test !_S._laplace_coordinate_inert(pattern, 1, [4])
 end
 
 _saem_twolevel() = ctsem_laplace_objective(_saem_prior_objective(9);

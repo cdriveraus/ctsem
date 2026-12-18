@@ -276,6 +276,54 @@ test_that("the ordinal adjoint is exact with more than one latent state", {
   expect_equal(adjoint, forward, tolerance = 1e-9)
 })
 
+test_that("a row's ordinal items give the same likelihood in either order they are written", {
+  skip_without_julia()
+  # A row's categorical items are applied one at a time, with a Gaussian
+  # projection between, so their order changes the likelihood a little. They
+  # are applied in the order of the manifests' names, whatever order the model
+  # lists them in. Checked on both routes the sweep serves: the augmented
+  # filter, with its exact Hessian, and the Laplace route, whose units'
+  # curvature comes from the tangent sweep.
+  d <- .jord_data(nsubjects = 15, nobs = 12, nindicators = 2, seed = 11)
+  build <- function(order, intoverpop) {
+    m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
+      n.manifest = 2, manifestNames = c("o1", "o2")[order], latentNames = "eta1",
+      manifesttype = c(2L, 2L), ncategories = c(4L, 4L),
+      LAMBDA = matrix(c("lam_o1", "lam_o2")[order], 2, 1),
+      MANIFESTMEANS = matrix(0, 2, 1), CINT = matrix("cint"),
+      T0MEANS = matrix(0), MANIFESTVAR = diag(0, 2))))
+    m$pars$indvarying <- FALSE
+    m$pars$indvarying[m$pars$param %in% "cint"] <- intoverpop == "laplace"
+    handle <- structure(ctsem:::.ctJuliaPrepare(d, m, priors = FALSE,
+      intoverpop = intoverpop), class = c("ctJuliaModel", "ctFitModel"))
+    npar <- ctsem:::.ctBackendNpar(handle)
+    list(handle = handle, names = ctsem:::.ctBackendRawParameterNames(
+      list(model_spec = handle), npar))
+  }
+  for (intoverpop in c("augmented", "laplace")) {
+    a <- build(1:2, intoverpop)
+    b <- build(2:1, intoverpop)
+    expect_setequal(b$names, a$names)
+    set.seed(3)
+    x <- stats::setNames(stats::rnorm(length(a$names), 0, 0.4), a$names)
+    x[grepl("^lam_", a$names)] <- c(0.3, -0.5)
+    va <- ctFitObjective(a$handle, unname(x), gradient = TRUE)
+    vb <- ctFitObjective(b$handle, unname(x[b$names]), gradient = TRUE)
+    expect_equal(vb$value, va$value, tolerance = 1e-10)
+    expect_equal(stats::setNames(as.numeric(vb$gradient), b$names)[a$names],
+      stats::setNames(as.numeric(va$gradient), a$names), tolerance = 1e-8)
+    if (intoverpop == "augmented") {
+      hessian <- function(h, at) ctsem:::.ctBackendJuliaValue(
+        ctsem:::.ctJuliaModule(h$project)$ctsem_hessian_progress(
+          ctsem:::.ctJuliaObjective(h), ctsem:::.ctJuliaVector(at)))
+      ha <- hessian(a$handle, unname(x))
+      hb <- hessian(b$handle, unname(x[b$names]))
+      k <- match(a$names, b$names)
+      expect_equal(unname(hb[k, k]), unname(ha), tolerance = 1e-8)
+    }
+  }
+})
+
 test_that("a fit recovers the thresholds it generated from", {
   skip_without_julia()
   d <- .jord_data(nsubjects = 120, nobs = 15, nindicators = 3, seed = 5)

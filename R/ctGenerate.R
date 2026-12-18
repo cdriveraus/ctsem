@@ -275,18 +275,19 @@ ctModeltoNumeric <- function(ctmodelobj){
   draws <- matrix(0, nrow = nsamples, ncol = npar)
   draws[, spec$index] <- stats::rnorm(nsamples * length(spec$index)) *
     rep(sdvec, each = nsamples)
-  # A reduced-rank level's loadings under the triangle's Jacobian
-  # (`.ctLoadingLeaders()`): a loading matrix with no zeros, each row at its
-  # prior scale, rotated onto the triangle, its anchors' rows first.
-  for (M in spec$loadblocks) {
-    r <- ncol(M)
-    s <- sdvec[match(M[, 1L], spec$index)]
-    if (r < 2L || anyNA(s)) next
+  # A reduced-rank level's loadings from their density (`.ctLoadingJacobian()`).
+  levels <- vapply(spec$loadblocks, function(b) as.integer(b$level), integer(1))
+  for (l in unique(levels)) {
+    blocks <- spec$loadblocks[levels == l]
+    span <- integer(max(unlist(lapply(blocks, `[[`, "rows"))))
+    for (b in blocks) span[b$rows] <- span[b$rows] + ncol(b$index)
+    sd <- sdvec[match(blocks[[1L]]$index[1L, 1L], spec$index)]
+    radius <- vapply(span, function(d) if (d) .ctLoadingRadius(nsamples, d, sd) else
+      numeric(nsamples), numeric(nsamples))
+    dim(radius) <- c(nsamples, length(span))
     for (t in seq_len(nsamples)) {
-      X <- matrix(stats::rnorm(length(M)), nrow(M), r) * s
-      Q <- qr.Q(qr(t(X[seq_len(r), , drop = FALSE])))
-      L <- X %*% Q
-      draws[t, M[M > 0L]] <- L[M > 0L]
+      L <- .ctLoadingDraw(blocks, radius[t, ])
+      draws[t, L$index] <- L$value
     }
   }
   draws

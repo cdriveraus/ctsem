@@ -782,12 +782,17 @@ T0VARredundancies <- function(ctm) {
 #' unrestricted, and a rank has to be given explicitly. Requires
 #' \code{backend='julia'}.
 #'
-#' Under \code{'laplace'} and \code{'none'} a rank may be given per grouping
-#' level by name, as \code{poprank=c(study=2)}, and it may not be lower than
-#' the number of individually varying T0MEANS with a free T0VAR. Under
+#' With nested ids, each grouping level has its own population covariance. A
+#' single number applies to each level separately, and a named vector gives
+#' levels their own ranks, as \code{poprank=c(subject=4, study=2)}. A level
+#' that is not named keeps an unrestricted covariance. A rank may not be lower
+#' than the number of individually varying T0MEANS with a free T0VAR. Under
 #' \code{'augmented'} a model with a varying T0MEANS keeps full rank, and an
 #' explicit rank is refused. A reduced covariance is \code{L \%*\% t(L)} for a
-#' loading matrix \code{L}, reported as
+#' loading matrix \code{L}. Under \code{priors=TRUE} its prior is about as wide
+#' as the unrestricted covariance's, and the order of the parameters does not
+#' change the fit.
+#' The loadings are reported as
 #' \code{poploading_<parameter>_dim<j>.<level>}. The sign of a loading is
 #' arbitrary, so interpret the standard deviations and correlations that
 #' \code{summary()} reports. A stated \code{RAWPOPVAR} cell switches the
@@ -798,16 +803,19 @@ T0VARredundancies <- function(ctm) {
 #' @param popunique Parameters that get a variance of their own on a
 #' reduced-rank level, in addition to the \code{poprank} shared dimensions.
 #' That level's covariance is then \code{L \%*\% t(L)} plus a diagonal, as in
-#' factor analysis. \code{TRUE} selects every parameter varying at a level,
-#' \code{FALSE} none, and names select matrices or parameters, e.g.
+#' factor analysis. With every parameter selected, the standard deviations are
+#' estimated as for an unrestricted covariance, and the shared dimensions
+#' determine the correlations. \code{TRUE} selects every parameter varying at
+#' a level, \code{FALSE} none, and names select matrices or parameters, e.g.
 #' \code{popunique = c(subject = 'MANIFESTMEANS')}. An unnamed value applies
 #' to every level, and named entries, or a named list, apply per level. Each
 #' selected level needs a \code{poprank} below its number of varying
 #' parameters. \code{poprank = 0} with every parameter selected gives
-#' independent random effects. Reported as
-#' \code{popunique_<parameter>.<level>}, on the same raw scale as a full-rank
-#' sd. Requires \code{backend = 'julia'} and \code{intoverpop = 'laplace'} or
-#' sampling (\code{'none'}).
+#' independent random effects. Own variances of some parameters only are
+#' reported as \code{popunique_<parameter>.<level>}, on the same raw scale as
+#' a standard deviation of an unrestricted covariance. Requires
+#' \code{backend = 'julia'} and \code{intoverpop = 'laplace'} or sampling
+#' (\code{'none'}).
 #' @param popblocks Shared dimensions in blocks, on a reduced-rank level. A
 #' list of blocks, each a list with \code{rank}, the number of shared
 #' dimensions, and \code{effects}, the parameters that load on them:
@@ -1367,6 +1375,12 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   if(!(is.numeric(verbose) || is.logical(verbose)) || length(verbose) != 1L ||
       is.na(verbose) || verbose < 0 || verbose != round(verbose))
     stop("verbose must be 0, 1 or 2.", call.=FALSE)
+  # A smooth term's smoothness is estimated by the fit that places the chains,
+  # so a run with no such fit would hold it at its starting value.
+  if(sample && !isTRUE(optimize) && (length(ctstanmodel$TIsmooths) ||
+      .ctStateSmoothHas(ctstanmodel))) stop("Smooth terms, s(), need ",
+    "optimize=TRUE with sample=TRUE: their smoothness is estimated before ",
+    "sampling.", call.=FALSE)
   if(backend %in% 'julia') {
     dots <- if(length(.standots)) {
       dotnames <- .dotnames[!.dotnames %in% .ctFitOldArgs]
@@ -1422,13 +1436,6 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   priors <- !priorscope %in% 'none'
 
   datalong <- data.frame(datalong)
-
-  # A smooth term's smoothness is estimated by the fit that places the chains,
-  # so a run with no such fit would hold it at its starting value.
-  if(sample && !isTRUE(optimize) && (length(ctstanmodel$TIsmooths) ||
-      .ctStateSmoothHas(ctstanmodel))) stop("Smooth terms, s(), need ",
-    "optimize=TRUE with sample=TRUE: their smoothness is estimated before ",
-    "sampling.", call.=FALSE)
 
   # Optimising before sampling is the recommended way (Charles, 2026-12-17).
   # Both arguments are named, since optimize=TRUE alone does not sample. Stan's

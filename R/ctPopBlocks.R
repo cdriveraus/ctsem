@@ -106,19 +106,13 @@
 
 # A level's loading pattern from its blocks: the effect (`row`, an index into
 # `names`, the level's varying parameters in order) and dimension (`col`) of
-# each loading, dimension by dimension, and each loading's prior scale. Block
-# `b` takes the next `rank` dimensions; its effects with its anchors first and
-# the rest in level order, the first `rank` of them its basis: dimension `j` of
-# the block is loaded by its effects from the `j`-th on. With one block naming
-# every effect and no anchors that is the triangle a level without blocks has,
-# in the same order. The prior scale is `1/sqrt(n)`, `n` the dimensions the
-# loading's effect shares, as `1/sqrt(rank)` is for the triangle: with the
-# triangle's Jacobian (`.ctLoadingLeaders()`) each effect's implied prior
-# variance is then 1 whichever effects lead.
+# each loading, dimension by dimension. Block `b` takes the next `rank`
+# dimensions; its effects with its anchors first and the rest in level order,
+# the first `rank` of them its basis: dimension `j` of the block is loaded by
+# its effects from the `j`-th on. With one block naming every effect and no
+# anchors that is the triangle a level without blocks has, in the same order.
 .ctJuliaBlockPattern <- function(blocks, names) {
   rows <- integer(); cols <- integer()
-  span <- numeric(length(names))
-  for (b in blocks) span[names %in% b$param] <- span[names %in% b$param] + b$rank
   start <- 0L
   for (b in blocks) {
     members <- which(names %in% b$param)
@@ -133,8 +127,7 @@
     }
     start <- start + b$rank
   }
-  list(row = as.integer(rows), col = as.integer(cols),
-    prior = 1 / sqrt(span[rows]))
+  list(row = as.integer(rows), col = as.integer(cols))
 }
 
 # The effect and dimension of each loading of a reduced-rank level of a
@@ -154,6 +147,77 @@
   }
   n <- length(level$load_index)
   list(row = rows[seq_len(n)], col = cols[seq_len(n)])
+}
+
+# Whether a level's loadings set its effects' correlations alone, each effect's
+# sd being a parameter beside them as on a full-rank level (`sd_index`): a
+# reduced-rank level with an own variance (`popunique`) on every effect. The
+# engine's `_laplace_loading_correlations`. On another reduced-rank level the
+# loadings carry the effects' sds too, and an own variance is a parameter of
+# its own (`unique_index`).
+#
+# As parameters beside the loadings, an effect's own sd and its loadings trade
+# off along the curve that leaves its total sd as it is, which is what most data
+# inform best: on a model of couples with ordinal items (150 occasions, 60
+# couples) the 95% interval of an initial level's sd came out at 24 to 76 where
+# the full covariance's, and this form's, was 21 to 30 (2026-12-17).
+.ctLoadingCorrelations <- function(level) {
+  length(level$load_index) > 0L && length(level$sd_index) > 0L
+}
+
+# Whether the engine factors a level's covariance as one matrix, its root as
+# wide as the level has effects (`_laplace_full_root`): a full-rank level, or
+# one whose loadings set its correlations. Another reduced-rank level's root is
+# its loadings, and a column for each own variance.
+.ctJuliaFullRoot <- function(level) {
+  if (length(level$load_index)) return(.ctLoadingCorrelations(level))
+  is.null(level$rank) || as.integer(level$rank) == as.integer(level$nrandom)
+}
+
+# Which of a level's effects have a variance of their own beside its shared
+# dimensions.
+.ctLevelOwnVariances <- function(level) {
+  k <- as.integer(level$nrandom)
+  if (.ctLoadingCorrelations(level)) return(rep(TRUE, k))
+  own <- as.integer(level$unique_index) > 0L
+  if (length(own) == k) own else logical(k)
+}
+
+# An effect's loadings, where they set correlations (`.ctLoadingCorrelations()`),
+# are on the scale of Fisher's z: for a row `l` of norm `|l|`, the dimensions
+# give the effect the share `tanh(|l|) l / |l|` of its sd, and its own part is
+# `1 / cosh(|l|)` of it (the engine's `_loading_shares`). `.ctLoadingShares()`
+# takes the rows of `L` to shares, and `.ctLoadingFromShares()` back, a row with
+# no own part left held at a multiple correlation of 0.99.
+.ctLoadingShares <- function(L) {
+  n <- sqrt(rowSums(L^2))
+  L * ifelse(n > 0, tanh(n) / n, 1)
+}
+
+.ctLoadingFromShares <- function(W) {
+  n <- sqrt(rowSums(W^2))
+  W * ifelse(n > 0, atanh(pmin(n, 0.99)) / n, 1)
+}
+
+# A reduced-rank level's loadings at raw values, on the scale of its raw
+# deviations: `shared`, effects by dimensions, and `own`, each effect's own sd.
+.ctLevelFactor <- function(level, values) {
+  sdof <- function(index) {
+    out <- numeric(as.integer(level$nrandom))
+    use <- as.integer(index) > 0L
+    out[use] <- log1p(exp(2 * values[index[use]] - 1)) * as.numeric(level$sd_scale)[use]
+    out
+  }
+  e <- .ctJuliaLoadingEntries(level)
+  L <- matrix(0, as.integer(level$nrandom), as.integer(level$rank),
+    dimnames = list(as.character(level$param), NULL))
+  L[cbind(e$row, e$col)] <- values[as.integer(level$load_index)]
+  if (.ctLoadingCorrelations(level)) {
+    sd <- sdof(level$sd_index)
+    return(list(shared = .ctLoadingShares(L) * sd, own = sd / cosh(sqrt(rowSums(L^2)))))
+  }
+  list(shared = L * as.numeric(level$sd_scale),
+    own = if (length(level$unique_index)) sdof(level$unique_index) else numeric(nrow(L)))
 }
 
 # A reduced-rank level's loadings as blocks of shared dimensions: for each, its
@@ -181,32 +245,143 @@
   out
 }
 
-# The loading triangle's Jacobian, part of a reduced-rank level's loading prior
-# under `priors = TRUE`: each dimension's leading loading and its power, the
-# block's rank less the dimension's place in it, so that the prior adds
-# `sum power * log|loading|` (`prior_logabs_index` in the engine).
+# The prior on a reduced-rank level's loadings under `priors = TRUE`: normal
+# about zero, at one scale for every loading whatever the rank, so that an
+# effect's loadings cost what their norm does, which no rotation of the
+# dimensions or order of the effects changes, and a dimension added at zero
+# costs nothing. The scales are those at which a covariance costs about what
+# it costs a full-rank level.
 #
-# The zeros of the triangle remove the rotation `L Q` that leaves `L L'`
-# unchanged. Independent normal loadings on the triangle alone gave the j-th
-# leading effect `j` loadings where the rest have `rank`, so its implied prior
-# variance was `j / rank` of theirs on average, and which effects that shrank
-# was the model's order of parameters. A loading matrix with no zeros and
-# rows `Normal(0, scale)` has an implied prior on `L L'` that depends on no
-# order. Mapped to the triangle and a rotation, its density picks up the
-# Jacobian of that change of variables, `prod |L_jj|^(rank - j)` (the LQ
-# decomposition's, Bartlett's in the square case), and with it the prior on
-# the covariance is that one, whichever effects lead.
-.ctLoadingLeaders <- function(level) {
-  index <- integer()
-  power <- numeric()
-  for (b in .ctLoadingBlocks(level)) {
-    r <- ncol(b$index)
-    for (j in seq_len(r - 1L)) {
-      index <- c(index, b$index[j, j])
-      power <- c(power, r - j)
+# `sd`, for loadings that carry their effects' sds, in units of each effect's
+# sdscale. An effect's loadings cost `s^2 / (2 * 1.5^2)`, `s` the sd they give
+# it. A full-rank level's sd costs `x^2 / 2` with `s = log1p(exp(2 x - 1))`, and
+# at 1.5 the two agree within 0.15 up to an sd of 3, where either is 2, and at
+# an sd of 4 are 3.6 against 3.1. The full-rank cost also rises as an sd goes to
+# zero, which keeps its raw value finite; a loading passes through zero, and
+# needs none. The scale was `1 / sqrt(rank)` from the start of reduced ranks
+# until 2026-12-17, which gives an effect a prior mean variance of 1 but costs
+# `rank * s^2 / 2`: at rank 4 an sd of 2 cost 8, where full rank's costs 1.
+#
+# `correlation`, for loadings that set correlations
+# (`.ctLoadingCorrelations()`), whose effects' sds have a full-rank level's own
+# prior. Over correlation matrices of 4 to 20 effects with 1, 2 or 4 shared
+# dimensions, the scale at which the loadings cost what the matrix costs a
+# full-rank level (normal about zero at scale 1 on each cell of its 'z'
+# coordinates) was 1.9 to 2.1 for most and 1.7 to 2.5 for all.
+.ctLoadingPriorSd <- c(sd = 1.5, correlation = 2)
+
+.ctLoadingPriorScale <- function(level) {
+  unname(.ctLoadingPriorSd[if (.ctLoadingCorrelations(level)) "correlation" else "sd"])
+}
+
+# Where the row term of `.ctLoadingJacobian()` levels off, in the same units.
+.ctLoadingRowFloor <- 0.1
+
+# How many dimensions each effect of a level shares, its blocks' ranks summed:
+# the loadings it would have were no rotation removed.
+.ctLoadingSpan <- function(level) {
+  span <- integer(as.integer(level$nrandom))
+  for (b in .ctLoadingBlocks(level)) span[b$rows] <- span[b$rows] + ncol(b$index)
+  span
+}
+
+# What the density over a reduced-rank level's loadings has beside the normal
+# prior a fit's objective holds (`.ctJuliaDensityPrior()`), so that each
+# effect's sd -- or its multiple correlation with the dimensions, where the
+# loadings set correlations (`.ctLoadingCorrelations()`) -- has the same prior
+# whatever the rank, and whichever effects lead. The likelihood reads either
+# kind of loadings through `L L'`, which is all the reasons below use.
+#
+# * The rows: `-(d - 1) / 2 * log(s^2 + f^2)` for an effect that shares `d`
+#   dimensions, `s` its loadings' norm and `f` `.ctLoadingRowFloor`. Normal
+#   loadings on `d` dimensions put `s` at `s^(d - 1)` times the normal's
+#   density, the volume of a sphere's surface, which keeps it off zero and
+#   moves it up with `d`. Without that volume `s` is half normal at any rank.
+#   `f` bounds the term at zero, where the density would otherwise be a spike.
+# * The triangle: `power * log|loading|` for each dimension's leading loading,
+#   `power` the block's rank less the dimension's place in it. The zeros of the
+#   triangle remove the rotation `L Q` that leaves `L L'` unchanged, and a
+#   loading matrix with no zeros, mapped to the triangle and a rotation, picks
+#   up the Jacobian of that change of variables, `prod |L_jj|^(rank - j)` (the
+#   LQ decomposition's, Bartlett's in the square case). Without it the j-th
+#   leading effect has `j` loadings where the rest have `rank`.
+#
+# A sampler and the methods that integrate over a density need these; a fit's
+# objective leaves them out. The normal prior on the loadings is a function of
+# `L L'` alone, as the likelihood is, so the maximum without them is the
+# same covariance whichever effects lead, and writing it with others leading
+# (R/ctLoadingAnchors.R) leaves it a maximum. With the triangle's term in it, as
+# from 2026-12-03 to 12-16, the maximum moved with the order of the effects, and
+# a fit that changed the leaders had to optimise again.
+#
+# `curvature`, which an uncertainty method adds to the objective's for its
+# normal, is none. The terms' own is slight beside the prior's where a loading
+# stands clear of zero, and at a dimension the data give no support, whose
+# loading is estimated near zero, it is the curvature of the density's notch
+# or bump there, where its width is the prior's.
+.ctLoadingJacobian <- function(spec) {
+  out <- list()
+  for (level in spec$laplace$levels) {
+    if (!all(as.integer(level$load_index) %in% spec$priors$index)) next
+    span <- .ctLoadingSpan(level)
+    entries <- .ctJuliaLoadingEntries(level)
+    for (p in which(span > 1L)) {
+      at <- as.integer(level$load_index)[entries$row == p]
+      norm2 <- paste0("(", .ctLoadingRowFloor^2, " + ",
+        paste0("param[", at, "]^2", collapse = " + "), ")")
+      out[[length(out) + 1L]] <- data.frame(index = at,
+        value = c(sprintf("-%g * log%s", (span[p] - 1) / 2, norm2),
+          rep("", length(at) - 1L)),
+        slope = sprintf("-%g * param[%d] / %s", span[p] - 1, at, norm2))
+    }
+    for (b in .ctLoadingBlocks(level)) {
+      r <- ncol(b$index)
+      j <- seq_len(r - 1L)
+      at <- b$index[cbind(j, j)]
+      out[[length(out) + 1L]] <- data.frame(index = at,
+        value = sprintf("%d * log(abs(param[%d]))", r - j, at),
+        slope = sprintf("%d / param[%d]", r - j, at))
     }
   }
-  list(index = as.integer(index), power = as.numeric(power))
+  out <- do.call(rbind, out)
+  if (!NROW(out)) return(data.frame(index = integer(), value = character(),
+    slope = character(), curvature = character(), stringsAsFactors = FALSE))
+  out$curvature <- "0"
+  out
+}
+
+# Loadings of one level drawn with no effect or dimension favoured: `blocks` its
+# blocks (`.ctLoadingBlocks()`), `radius` the norm of each effect's loadings. A
+# loading matrix with no zeros, each effect's loadings in a direction of their
+# own, uniform over the dimensions it shares, and each block rotated onto its
+# triangle. The raw positions (`index`) and their values.
+.ctLoadingDraw <- function(blocks, radius) {
+  ranks <- vapply(blocks, function(b) ncol(b$index), integer(1))
+  mask <- do.call(cbind, lapply(blocks, function(b)
+    matrix(seq_along(radius) %in% b$rows, length(radius), ncol(b$index))))
+  X <- matrix(stats::rnorm(length(mask)), nrow(mask)) * mask
+  X <- X * radius / pmax(sqrt(rowSums(X^2)), .Machine$double.xmin)
+  out <- lapply(seq_along(blocks), function(b) {
+    M <- blocks[[b]]$index
+    cols <- sum(ranks[seq_len(b - 1L)]) + seq_len(ranks[b])
+    L <- .ctLoadingRotate(X[blocks[[b]]$rows, cols, drop = FALSE], seq_len(ranks[b]))
+    list(index = M[M > 0L], value = L[M > 0L])
+  })
+  list(index = unlist(lapply(out, `[[`, "index")),
+    value = unlist(lapply(out, `[[`, "value")))
+}
+
+# `n` draws of a loading row's norm under that density, `d` the dimensions its
+# effect shares and `sd` its normal's scale: half normal draws, kept with the
+# probability the floor leaves them.
+.ctLoadingRadius <- function(n, d, sd) {
+  out <- numeric()
+  while (length(out) < n) {
+    s <- abs(stats::rnorm(2L * (n - length(out)) + 10L, 0, sd))
+    keep <- stats::runif(length(s)) < (s^2 / (s^2 + .ctLoadingRowFloor^2))^((d - 1) / 2)
+    out <- c(out, s[keep])
+  }
+  out[seq_len(n)]
 }
 
 # What the summary says about the structure a reduced-rank level assumes for
@@ -220,8 +395,7 @@
   for (lv in spec$laplace$levels) {
     params <- as.character(lv$param)
     rank <- as.integer(.ctJuliaOr(lv$rank, length(params)))
-    own <- if (length(lv$unique_index)) params[as.integer(lv$unique_index) > 0L] else
-      character()
+    own <- params[.ctLevelOwnVariances(lv)]
     if (!length(lv$load_index) && !length(own)) next
     # A level whose one block is the triangle the fit chose effects to lead
     # (`.ctLoadingAnchorsChoose()`) is a plain reduced rank.

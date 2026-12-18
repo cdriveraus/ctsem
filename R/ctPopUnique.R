@@ -15,12 +15,15 @@
 # per item says what the data support: each is informed by everyone who
 # answers that item, and cross-item covariance comes through `L` alone.
 #
-# In the engine an own variance is one column of the level's root,
-# `F = [L | Psi]`, with a single entry in its effect's row
-# (`_laplace_poploading`), transformed as a full-rank level's sd. It is built
-# where the loadings are, so it reaches `'laplace'` and `'none'` (which prepare
-# the same engine specification) and nothing else: the augmented route would
-# need a carrier state per own variance, and stan builds no loading matrix.
+# With an own variance on every effect the level has an sd for each effect, as a
+# full-rank level does, and loadings that set the correlations
+# (`.ctLoadingCorrelations()`). With one on some effects only, an own variance is
+# one column of the level's root, `F = [L | Psi]`, with a single entry in its
+# effect's row (`_laplace_poploading`), transformed as a full-rank level's sd.
+# Either is built where the loadings are, so it reaches `'laplace'` and
+# `'none'` (which prepare the same engine specification) and nothing else: the
+# augmented route would need a carrier state per own variance, and stan builds
+# no loading matrix.
 # A full-rank level is refused, since an own variance on top of an unrestricted
 # covariance is not identified.
 

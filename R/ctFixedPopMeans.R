@@ -170,10 +170,10 @@
   }
   if (!is.null(x[["priors"]])) {
     x$priors$index <- remap(x$priors$index)
-    if (length(x$priors$logabs_index)) x$priors$logabs_index <- remap(x$priors$logabs_index)
-    x$priors$loadblocks <- lapply(x$priors$loadblocks, function(M) {
-      M[M > 0L] <- remap(M[M > 0L])
-      M
+    x$priors$loadblocks <- lapply(x$priors$loadblocks, function(b) {
+      used <- b$index > 0L
+      b$index[used] <- remap(b$index[used])
+      b
     })
   }
   if (NROW(x[["penalty"]])) {
