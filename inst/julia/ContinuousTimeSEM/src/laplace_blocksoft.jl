@@ -64,7 +64,7 @@
 # curvature. At a node the leaf's curvature falls, and the step then gains
 # along the quadratic without bound. On a path of the couples' model `I + P`
 # had eigenvalues of -18 to -1326, corrections reached 2e3 to 9e8 nats, and 4
-# fits of 20 ran away. So `I + P`, the ancestors' prior and quadratic
+# fits of 24 ran away. So `I + P`, the ancestors' prior and quadratic
 # together, is floored as the nodes' curvature is (`_laplace_lifted_floored`).
 # At 12 of the model's estimates its smallest eigenvalue was 0.15 to 0.92 and the
 # floor moved a unit's term by at most 0.006.
