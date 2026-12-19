@@ -371,6 +371,82 @@ test_that("a nested unit's soft leaf integrates its direction with the rest free
   expect_gt(abs(r$value - r$whole), 1e-3)
 })
 
+# The rest of a unit enters a leaf's lifted problem as a quadratic, which can
+# curve upward: two persons a study, one with noise 50 times the other's, and
+# the study's noise held far above the quiet person's, where that person's
+# likelihood is convex in it. A node's step then gained along the quadratic
+# without bound, up to 9e8 nats on a couples' model. The ancestors' prior and
+# the quadratic together are floored as the nodes' curvature is
+# (`_laplace_lifted_floored`). Checked: the floor binds on one eigenvalue and
+# leaves another where the correction is not zero, nothing lies under it, and
+# the gradient agrees with forward mode.
+test_that("a nested unit's stand-in quadratic for a leaf's rest is floored", {
+  skip_without_julia()
+  withr::local_options(ctsem.laplace.hybrid = FALSE)
+  m <- .nested_panel_model("drift")
+  noise <- m$pars$matrix == "DIFFUSION" & m$pars$row == m$pars$col & is.na(m$pars$value)
+  m$pars$indvarying <- ifelse(noise, ifelse(m$pars$row == 1, "id,study", "study"), FALSE)
+  nt <- 14
+  d <- .nested_panel_data(3, 2, nt)
+  persons <- unique(d$id)
+  for (k in seq_along(persons)) {
+    set.seed(100 + k)
+    i <- which(d$id == persons[k])
+    d$Y1[i] <- rnorm(nt, 0, if (k %% 2 == 1) 25 else 0.5)
+    d$Y2[i] <- rnorm(nt, 0, if (k %% 2 == 1) 5 else 0.5)
+  }
+  spec <- suppressMessages(ctFit(d, m, backend = "julia", intoverpop = "laplace",
+    fit = FALSE, cores = 1))
+  obj <- ctsem:::.ctJuliaObjective(spec, layer = TRUE)
+  set.seed(2)
+  x <- rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.1)
+  sds <- c(id = -0.2, study = 1.5)
+  for (lv in spec$laplace$levels) x[lv$sd_index[lv$sd_index > 0]] <- sds[[lv$name]]
+  r <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval(paste(
+    "(o, x) -> begin",
+    "  C = ContinuousTimeSEM",
+    "  top = o.soft_blend_hi",
+    "  o.soft_blend_hi = 5.0",
+    "  try",
+    "    theta = C._laplace_extend(o, collect(Float64, x))",
+    "    g = C.ctsem_laplace_evaluate(o, x; gradient = true)",
+    "    Ls = C._laplace_popchols(theta, o.spec)",
+    "    aws = C._laplace_workspace!(o, Float64, length(theta))",
+    "    floored = 0; S = 0.0; raw = Float64[]; kept = Float64[]",
+    "    for U in eachindex(o.units.members)",
+    "      u = collect(Float64, o.modes[U])",
+    "      M = C._laplace_copy_blockmatrix(C._laplace_unit_curvature(o, U, theta, Ls, u))",
+    "      blocks = o.units.blocks[U]; leaves = C._laplace_leaves(blocks)",
+    "      rs = C._laplace_block_rest(M, blocks, leaves)",
+    "      einv = Ref{Union{Nothing,Matrix{Float64}}}(nothing)",
+    "      for b in leaves",
+    "        st = C._laplace_ancestry(blocks, b)",
+    "        lc = C._laplace_leaf_lifted_curvature(M, blocks, b, rs, st, einv)",
+    "        C._laplace_leaf_lifted_gate(lc.C, st, o.soft_blend_hi) || continue",
+    "        lr = C._laplace_leaf_lifted(o, U, theta, Ls, aws, u, st, lc.C)",
+    "        lr.floored || continue",
+    "        floored += 1; S = max(S, abs(lr.S))",
+    "        append!(raw, 1 .+ C._ctsem_symeig(Matrix(C._dense_sym(lr.P0))).values)",
+    "        append!(kept, 1 .+ C._ctsem_symeig(Matrix(C._dense_sym(lr.P))).values)",
+    "      end",
+    "    end",
+    "    nested = C.ctsem_laplace_evaluate(o, x; gradient = true, nested_gradient = true)",
+    "    (g = g.gradient, nested = nested.gradient, floored = floored, S = S, raw = raw,",
+    "     kept = kept, floor = C._LAPLACE_SOFT_NODE_CURVATURE_FLOOR)",
+    "  finally",
+    "    o.soft_blend_hi = top",
+    "  end",
+    "end", sep = "\n"))(obj, ctsem:::.ctJuliaNumericVector(x)))
+  # Exercised: upward-curving quadratics, with an eigenvalue above the floor
+  # beside them, on corrections that count.
+  expect_gt(r$floored, 0)
+  expect_lt(min(r$raw), -1)
+  expect_gt(max(r$raw), 1)
+  expect_gt(r$S, 1e-3)
+  expect_gt(min(r$kept), r$floor - 1e-8)
+  expect_equal(as.numeric(r$g), as.numeric(r$nested), tolerance = 1e-7)
+})
+
 # A nested unit whose curvature does not factor at its mode floors the pivots
 # of its block elimination (`_laplace_pivot_floor_term`) rather than taking the
 # whole unit's rule densely, which on the affect pilot's study units took hours
