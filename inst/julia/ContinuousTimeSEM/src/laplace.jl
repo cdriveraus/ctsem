@@ -8399,7 +8399,10 @@ caller already has them at `u`.
 
 `objective`, `curvature` and `blocks` evaluate the unit somewhere else than its
 own coordinates -- `(value, gradient, hlogdet)` and the curvature at a point of
-that space, and its block layout. With none given, an objective whose filter
+that space, and its block layout. `restrict`, where given, holds the rule's
+direction to those coordinates (`_laplace_soft_restricted`): a nested unit's
+leaf with its ancestors free (`_laplace_leaf_lifted`). The rule is then taken
+densely. With none given, an objective whose filter
 integrates deviations (`CTSEMHybrid`) is scored by `_hybrid_soft_quadrature_term`, which
 decides on the joint curvature and comes back here in joint coordinates;
 `cross` is the `CTSEMHybridCross` a caller read with `M`.
@@ -8430,7 +8433,7 @@ hour at zero gain.
 function _laplace_soft_quadrature_term(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{T}, Ls::Vector{<:AbstractMatrix}, u::AbstractVector{T},
     aws; M=nothing, logdetM=nothing, inner=nothing, cross=nothing, objective=nothing,
-    curvature=nothing, blocks=nothing, flagged::Bool=false) where {T}
+    curvature=nothing, blocks=nothing, restrict=nothing, flagged::Bool=false) where {T}
     objective === nothing && _laplace_joint_hybrid(laplace) &&
         return _hybrid_soft_quadrature_term(laplace, U, values, Ls, u, aws; M=M,
             logdetM=logdetM, inner=inner, cross=cross, flagged=flagged)
@@ -8467,12 +8470,15 @@ function _laplace_soft_quadrature_term(laplace::CTSEMLaplaceObjective, U::Intege
         store=_laplace_factor_store!(laplace, T, U, blocks)) &&
         return (value=lap, flagged=false, logdet_floor=false)
     d = length(u)
-    if T === Float64 && !indefinite && _LAPLACE_SOFT_QUADRATURE_FACTORED[]
+    if T === Float64 && !indefinite && restrict === nothing &&
+            _LAPLACE_SOFT_QUADRATURE_FACTORED[]
         factored = _laplace_soft_quadrature_factored(laplace, M, blocks, logdetM, g, u,
             objf, curvf)
         factored === nothing || return factored
     end
     dense = _laplace_block_dense(M, blocks, d)
+    restrict === nothing || return _laplace_soft_quadrature_restricted(laplace, dense, restrict,
+        g, lap, total, indefinite, u, objf, curvf, blocks)
     E = _laplace_eig_first_order(dense)
     lam = E.primal.values
     # The rule's share against the floored Laplace term `Tc` as the two
@@ -8552,6 +8558,154 @@ function _laplace_soft_quadrature_term(laplace::CTSEMLaplaceObjective, U::Intege
     soft = peak + log(sum(exp.(terms .- peak))) - log(lam1c) / 2 - log(pi) / 2
     indefinite && return (value=soft, flagged=true, logdet_floor=false)
     return (value=_laplace_soft_handoff(lap + w * (soft - lap), Tc, p), flagged=true,
+        logdet_floor=false)
+end
+
+"""
+    _laplace_soft_restricted(dense, soft)
+
+A curvature's soft direction held to the coordinates `soft`, the others free:
+the eigenpairs of its Schur complement onto them, `K = M_ss - M_sr M_rr^-1
+M_rs`, `kappa` the smallest, exact to first order in dual parts. Returns `K`'s
+eigenvalues (`values`) and primal eigenvectors (`vectors`), the direction `v1`
+(`K`'s first eigenvector on `soft`, zero elsewhere), `vt = kappa M^-1 v1` (the
+same direction with the others at their maximum given it, `v1' vt = 1`), and
+`Vh`, an orthonormal basis of `v1`'s complement. Along `v1` the profile of a
+quadratic with curvature `M` has curvature `1 / (v1' M^-1 v1) = kappa`.
+`nothing` where `M` or `M_rr` does not factor.
+"""
+function _laplace_soft_restricted(dense::AbstractMatrix{T},
+    soft::AbstractVector{Int}) where {T}
+    d = size(dense, 1)
+    schur = _laplace_schur_onto(dense, soft)
+    schur === nothing && return nothing
+    rest, ns = schur.rest, length(soft)
+    E = _laplace_eig_first_order(schur.K)
+    v1 = zeros(T, d)
+    @inbounds for (i, s) in enumerate(soft)
+        v1[s] = E.vectors[i, 1]
+    end
+    y = _laplace_spd_solve(dense, reshape(v1, d, 1))
+    y === nothing && return nothing
+    vt = E.values[1] .* y[:, 1]
+    # The complement's basis: Gram-Schmidt against `v1` from `K`'s other primal
+    # eigenvectors on `soft` and the others' unit vectors, orthogonal to the
+    # primal `v1` already.
+    Vh = Matrix{T}(undef, d, d - 1)
+    c = Vector{T}(undef, d)
+    for k in 2:d
+        fill!(c, zero(T))
+        if k <= ns
+            @inbounds for (i, s) in enumerate(soft)
+                c[s] = E.primal.vectors[i, k]
+            end
+        else
+            c[rest[k - ns]] = one(T)
+        end
+        c .= c .- v1 .* sum(v1 .* c)
+        for j in 1:(k - 2)
+            vj = view(Vh, :, j)
+            c .= c .- vj .* sum(vj .* c)
+        end
+        Vh[:, k - 1] .= c ./ sqrt(sum(c .* c))
+    end
+    return (values=E.values, vectors=E.primal.vectors, v1=v1, vt=vt, Vh=Vh)
+end
+
+"""`V' A V` by loops: no BLAS lock in a unit's rule."""
+function _laplace_congruence(V::AbstractMatrix, A::AbstractMatrix)
+    n, m = size(V)
+    S = promote_type(eltype(V), eltype(A))
+    AV = zeros(S, n, m)
+    @inbounds for j in 1:m, k in 1:n
+        v = V[k, j]
+        for i in 1:n
+            AV[i, j] += A[i, k] * v
+        end
+    end
+    B = zeros(S, m, m)
+    @inbounds for j in 1:m, i in 1:m
+        acc = zero(S)
+        for k in 1:n
+            acc += V[k, i] * AV[k, j]
+        end
+        B[i, j] = acc
+    end
+    return B
+end
+
+"""
+    _laplace_soft_quadrature_restricted(laplace, dense, soft, g, lap, total,
+        indefinite, u, objf, curvf, blocks)
+
+`_laplace_soft_quadrature_term`'s rule with its direction held to the
+coordinates `soft` (`_laplace_soft_restricted`): the quadrature runs along
+`v1` with `kappa` as its eigenvalue, each node starts at `vt` times its
+offset, on the same hyperplane, and takes its Newton step on `v1`'s
+complement, where the other coordinates follow. The pair hand-off is `K`'s
+two smallest eigenvalues, and `T_c` floors `kappa` and the complement's
+eigenvalues at the mode, as the centre node does.
+"""
+function _laplace_soft_quadrature_restricted(laplace::CTSEMLaplaceObjective,
+    dense::AbstractMatrix{T}, soft, g, lap, total, indefinite::Bool, u, objf, curvf,
+    blocks) where {T}
+    indefinite && return (value=total, flagged=false, logdet_floor=true)
+    d = length(u)
+    lo, hi = laplace.soft_blend_lo, laplace.soft_blend_hi
+    R = _laplace_soft_restricted(dense, soft)
+    R === nothing && return (value=total, flagged=false, logdet_floor=true)
+    lamK = [Float64(_laplace_deepvalue(x)) for x in R.values]
+    k2 = length(lamK) > 1 ? _laplace_soft_partner(lamK) : 0
+    p = k2 > 0 ? _laplace_soft_pair_weight(
+        _laplace_soft_pair_gap(R.values[1], R.values[k2], lo), laplace.soft_pair_lo,
+        laplace.soft_pair_hi) : one(T)
+    lam1 = R.values[1]
+    v1, vt, Vh = R.v1, R.vt, R.Vh
+    B0 = d > 1 ? _laplace_symmetrise(_laplace_congruence(Vh, dense)) : zeros(T, 0, 0)
+    mu0 = d > 1 ? _laplace_eig_first_order(B0).values : T[]
+    Tc = lap - (_laplace_soft_floor_logratio_sum([lam1]) +
+        _laplace_soft_floor_logratio_sum(mu0)) / 2
+    iszero(_laplace_deepvalue(p)) && return (value=Tc, flagged=true, logdet_floor=false)
+    w = _laplace_smoothstep_weight(lam1, lo, hi)
+    iszero(_laplace_deepvalue(w)) &&
+        return (value=_laplace_soft_handoff(lap, Tc, p), flagged=true, logdet_floor=false)
+    lam1c = max(lam1, one(lam1))
+    xs, ws = _gauss_hermite(3)
+    terms = Vector{T}(undef, length(xs))
+    for j in eachindex(xs)
+        x = xs[j]
+        local h
+        if abs(x) < 1e-12
+            if d == 1
+                h = g
+            else
+                F = _ctsem_cholesky(Matrix(_laplace_symmetrise(
+                    _laplace_soft_node_floored_curvature(B0))), d - 1)
+                h = g - logdet(F) / 2
+            end
+        else
+            ub = u .+ (sqrt(2) * x / sqrt(lam1c)) .* vt
+            r = objf(ub)
+            _laplace_soft_node_outside(r.value) && (terms[j] = T(-Inf); continue)
+            if d == 1
+                h = r.value
+            else
+                Mb = _laplace_block_dense(curvf(ub), blocks, d)
+                Bc = _laplace_soft_node_floored_curvature(
+                    _laplace_symmetrise(_laplace_congruence(Vh, Mb)))
+                F = _ctsem_cholesky(Matrix(_laplace_symmetrise(Bc)), d - 1)
+                issuccess(F) || return (value=T(NaN), flagged=true, logdet_floor=false)
+                z = F \ (transpose(Vh) * r.gradient)
+                h = _laplace_soft_node_stepped(r.value, objf(ub .+ Vh * z).value) -
+                    logdet(F) / 2
+            end
+        end
+        terms[j] = h + log(ws[j]) + x^2
+    end
+    peak = maximum(t -> Float64(_laplace_deepvalue(t)), terms)
+    isfinite(peak) || return (value=T(NaN), flagged=true, logdet_floor=false)
+    softv = peak + log(sum(exp.(terms .- peak))) - log(lam1c) / 2 - log(pi) / 2
+    return (value=_laplace_soft_handoff(lap + w * (softv - lap), Tc, p), flagged=true,
         logdet_floor=false)
 end
 
