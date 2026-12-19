@@ -7,12 +7,6 @@
 #' @param mat input square matrix with std dev on diagonal and lower tri of partial correlations.
 #' @param coronly if TRUE, ignores everything except the lower triangle and outputs correlation.
 #' @param cholesky Logical. To return the cholesky decomposition instead of full covariance, set to TRUE.
-#' @examples
-#' testmat <- diag(exp(rnorm(5,-3,2)),5) #generate arbitrary std deviations
-#' testmat[row(testmat) > col(testmat)] <- runif((5^2-5)/2, -1, 1) 
-#' print(testmat)
-#' covmat <- sdpcor2cov(testmat) #convert to covariance
-#' cov2cor(covmat) #convert covariance to correlation
 #' @return A covariance matrix, or its lower Cholesky factor with
 #'   \code{cholesky = TRUE}, or a correlation matrix with \code{coronly = TRUE}.
 #' @keywords internal
