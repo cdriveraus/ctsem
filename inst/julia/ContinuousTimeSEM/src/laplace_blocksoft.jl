@@ -57,6 +57,18 @@
 # where the whole unit's rule moved Laplace's term by 0.03, and three fits of
 # four ran away to log posteriors of 1e12 and more.
 #
+# The quadratic stands for a likelihood, which has a maximum, and can have
+# none itself: where the rest of the unit curves upward in the ancestors'
+# coordinates (other members' dynamics near instability) and the leaf's
+# members alone hold the maximum there, `P` is negative beyond the prior's
+# curvature. At a node the leaf's curvature falls, and the step then gains
+# along the quadratic without bound. On a path of the couples' model `I + P`
+# had eigenvalues of -18 to -1326, corrections reached 2e3 to 9e8 nats, and 4
+# fits of 20 ran away. So `I + P`, the ancestors' prior and quadratic
+# together, is floored as the nodes' curvature is (`_laplace_lifted_floored`).
+# At 12 of the model's estimates its smallest eigenvalue was 0.15 to 0.92 and the
+# floor moved a unit's term by at most 0.006.
+#
 # The leaf's rule given the rest held at its mode, which this replaced, was
 # right where the rest holds still as the leaf moves. On the affect pilot `E`'s
 # smallest eigenvalue was 2.4-10.5, 0-3 persons a study were soft, and their
@@ -77,7 +89,8 @@
 # taken through the unit's maximum: `c` moves with it, `g` is the leaf's
 # members' slope there (a directional pass over them), and `P` is `M`'s Schur
 # complement less the leaf's members' curvature (seeds on `M` along lifted
-# vectors, and a trace pass over the leaf's members). What lands on the unit's
+# vectors, and a trace pass over the leaf's members), through the floor below
+# where it binds. What lands on the unit's
 # coordinates is carried through its maximum by one solve and one pass for all
 # the leaves together (`_soft_factored_close!`).
 #
@@ -537,6 +550,28 @@ function _laplace_lifted_closures(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
+    _laplace_lifted_floored(P)
+
+A lifted problem's quadratic `P` with `I + P`, the ancestors' prior and the
+rest of the unit's quadratic, floored eigenvalue by eigenvalue as a node's
+curvature is (`_laplace_soft_node_floored_curvature`), and whether the floor
+binds. `P` itself where it does not, to the last bit.
+"""
+function _laplace_lifted_floored(P::Matrix{T}) where {T}
+    n = size(P, 1)
+    top = _LAPLACE_SOFT_NODE_CURVATURE_FLOOR * (1 + _LAPLACE_SOFT_NODE_CURVATURE_BLEND)
+    A = Float64[(_laplace_deepvalue(P[i, j]) + _laplace_deepvalue(P[j, i])) / 2 +
+        (i == j ? 1 - top : 0.0) for i in 1:n, j in 1:n]
+    _ctsem_cholesky!(A, n) && return (P, false)
+    B = T[P[i, j] + (i == j) for i in 1:n, j in 1:n]
+    F = Matrix{T}(_laplace_soft_node_floored_curvature(B))
+    @inbounds for i in 1:n
+        F[i, i] -= 1
+    end
+    return (F, true)
+end
+
+"""
     _laplace_leaf_lifted(laplace, U, values, Ls, aws, base, st, C)
 
 Leaf `st.b`'s correction `S_b` (the file's header) at the unit's maximum `base`,
@@ -544,7 +579,8 @@ Leaf `st.b`'s correction `S_b` (the file's header) at the unit's maximum `base`,
 soft rule's term on the lifted problem less its Laplace term. Also whether the
 rule scored it (`flagged`) or floored a degenerate pair (`floor`), the
 problem's Laplace logdet, its closures, its maximum in its own coordinates
-(`q`) and curvature there (`M`), and its quadratic (`P`, `g`, `c`). The rule's
+(`q`) and curvature there (`M`), and its quadratic (`P`, `g`, `c`; `P0` before
+its floor, `floored` whether that binds, `_laplace_lifted_floored`). The rule's
 direction is held to the leaf's coordinates (`restrict`). `nothing` where its
 value is not finite or its curvature does not factor.
 """
@@ -555,11 +591,12 @@ function _laplace_leaf_lifted(laplace::CTSEMLaplaceObjective, U::Integer,
     na = length(st.ai)
     Cb = _laplace_block_dense(_laplace_subtree_curvature(laplace, U, values, Ls, base, st),
         st.sub, n)
-    P = Matrix{T}(undef, na, na)
+    P0 = Matrix{T}(undef, na, na)
     @inbounds for l in 1:na, k in 1:na
         i, j = st.ai[k], st.ai[l]
-        P[k, l] = (C[i, j] + C[j, i]) / 2 - (Cb[i, j] + Cb[j, i]) / 2
+        P0[k, l] = (C[i, j] + C[j, i]) / 2 - (Cb[i, j] + Cb[j, i]) / 2
     end
+    P, floored = _laplace_lifted_floored(P0)
     r0 = _laplace_unit_loglik_gradient(laplace, U, values, Ls, base, aws, st.members)
     isfinite(_laplace_deepvalue(r0.value)) || return nothing
     g = T[base[st.idx[k]] - r0.gradient[st.idx[k]] for k in st.ai]
@@ -578,7 +615,7 @@ function _laplace_leaf_lifted(laplace::CTSEMLaplaceObjective, U::Integer,
         blocks=st.sub, restrict=st.bi)
     S = (rr.flagged || rr.logdet_floor) ? rr.value - lap : zero(lap)
     return (S=S, flagged=rr.flagged, floor=rr.logdet_floor, logdet=logdetM, cl=cl, q=q,
-        M=MT, P=P, g=g, c=c)
+        M=MT, P=P, P0=P0, floored=floored, g=g, c=c)
 end
 
 """`e`, a vector on leaf `st.b`'s ancestors' coordinates, lifted to the unit along
@@ -1045,10 +1082,15 @@ function _laplace_leaf_lifted_gradient!(thetabar::Vector{Float64},
         thetabar .-= rd.theta
         zbar .-= rd.z
     end
-    # `P = C_AA - Cb_AA`: the members' curvature by a trace pass over them, the
-    # lifted curvature's block along each eigenvector of `Pbar` lifted to `M`.
+    # `P = C_AA - Cb_AA`, through its floor where that binds: the members'
+    # curvature by a trace pass over them, the lifted curvature's block along
+    # each eigenvector of `Pbar` lifted to `M`.
     Pb = reshape(tb[(npar + 2 * na + 1):nx], na, na)
     Pbar = (Pb .+ transpose(Pb)) ./ 2
+    if r.floored
+        E0 = _ctsem_symeig(Matrix{Float64}(_dense_sym(r.P0 + I)))
+        Pbar = _dense_sym(_soft_node_floored_curvature_adjoint(E0.vectors, E0.values, Pbar))
+    end
     if any(!iszero, Pbar)
         n = length(st.idx)
         Gq = zeros(Float64, n, n)
