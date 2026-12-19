@@ -721,23 +721,16 @@ partner `k2`. `nothing` where `M_rr` does not factor.
 function _soft_restricted_pieces(M0::Matrix{Float64}, restrict)
     D = size(M0, 1)
     soft = collect(Int, restrict)
-    rest = setdiff(1:D, soft)
-    ns, nr = length(soft), length(rest)
-    K = M0[soft, soft]
-    X = zeros(Float64, nr, ns)
-    if nr > 0
-        Xs = _laplace_spd_solve(M0[rest, rest], M0[rest, soft])
-        Xs === nothing && return nothing
-        X .= .-Xs
-        K .+= _dense_mul(M0[soft, rest], X)
-    end
-    E = _ctsem_symeig(_dense_sym(K))
+    schur = _laplace_schur_onto(M0, soft)
+    schur === nothing && return nothing
+    rest, ns = schur.rest, length(soft)
+    E = _ctsem_symeig(schur.K)
     lamK, VK = E.values, E.vectors
     lift = Vector{Vector{Float64}}(undef, ns)
     for k in 1:ns
         l = zeros(Float64, D)
         l[soft] .= view(VK, :, k)
-        nr > 0 && (l[rest] .= _dense_mulvec(X, view(VK, :, k)))
+        l[rest] .= .-_dense_mulvec(schur.X, view(VK, :, k))
         lift[k] = l
     end
     v1 = zeros(Float64, D)

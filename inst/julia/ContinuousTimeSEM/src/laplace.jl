@@ -8577,21 +8577,10 @@ quadratic with curvature `M` has curvature `1 / (v1' M^-1 v1) = kappa`.
 function _laplace_soft_restricted(dense::AbstractMatrix{T},
     soft::AbstractVector{Int}) where {T}
     d = size(dense, 1)
-    rest = setdiff(1:d, soft)
-    ns, nr = length(soft), length(rest)
-    K = Matrix{T}(dense[soft, soft])
-    if nr > 0
-        X = _laplace_spd_solve(dense[rest, rest], dense[rest, soft])
-        X === nothing && return nothing
-        @inbounds for j in 1:ns, i in 1:ns
-            acc = zero(T)
-            for k in 1:nr
-                acc += dense[soft[i], rest[k]] * X[k, j]
-            end
-            K[i, j] -= acc
-        end
-    end
-    E = _laplace_eig_first_order(_laplace_symmetrise!(K))
+    schur = _laplace_schur_onto(dense, soft)
+    schur === nothing && return nothing
+    rest, ns = schur.rest, length(soft)
+    E = _laplace_eig_first_order(schur.K)
     v1 = zeros(T, d)
     @inbounds for (i, s) in enumerate(soft)
         v1[s] = E.vectors[i, 1]

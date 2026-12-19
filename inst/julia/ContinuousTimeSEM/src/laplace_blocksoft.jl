@@ -439,21 +439,10 @@ on the leaf's coordinates with the ancestors free (`K_b`,
 function _laplace_leaf_lifted_gate(C::AbstractMatrix, st, hi::Real)
     n = size(C, 1)
     A = Float64[_laplace_deepvalue(C[i, j]) for i in 1:n, j in 1:n]
-    b, a = st.bi, st.ai
-    nb, na = length(b), length(a)
-    K = A[b, b]
-    if na > 0
-        X = _laplace_spd_solve(A[a, a], A[a, b])
-        X === nothing && return true
-        @inbounds for j in 1:nb, i in 1:nb
-            acc = 0.0
-            for k in 1:na
-                acc += A[b[i], a[k]] * X[k, j]
-            end
-            K[i, j] -= acc
-        end
-    end
-    _laplace_symmetrise!(K)
+    schur = _laplace_schur_onto(A, st.bi)
+    schur === nothing && return true
+    K = schur.K
+    nb = size(K, 1)
     @inbounds for i in 1:nb
         K[i, i] -= hi
     end
@@ -608,6 +597,30 @@ function _laplace_leaf_lift(blocks::Vector{CTSEMLaplaceBlock}, st, rs, lc,
     return _laplace_lift_rest!(zeros(Float64, d), vR, st.b, blocks, rs.rest, rs.roff,
         leaves, rs.X)
 end
+
+"""
+    _laplace_schur_onto(A, keep)
+
+A symmetric `A`'s Schur complement onto the coordinates `keep`, `K = A_kk -
+A_kr A_rr^-1 A_rk` with `r` the others (`rest`), and `X = A_rr^-1 A_rk`.
+Generic in the element type; `nothing` where `A_rr` does not factor.
+"""
+function _laplace_schur_onto(A::AbstractMatrix{T}, keep::AbstractVector{Int}) where {T}
+    rest = Int[i for i in 1:size(A, 1) if !(i in keep)]
+    nk, nr = length(keep), length(rest)
+    K = Matrix{T}(A[keep, keep])
+    X = nr > 0 ? _laplace_spd_solve(A[rest, rest], A[rest, keep]) : zeros(T, 0, nk)
+    X === nothing && return nothing
+    @inbounds for j in 1:nk, i in 1:nk
+        acc = zero(T)
+        for k in 1:nr
+            acc += A[keep[i], rest[k]] * X[k, j]
+        end
+        K[i, j] -= acc
+    end
+    return (K=_laplace_symmetrise!(K), X=X, rest=rest)
+end
+
 """`D \\ B` for a symmetric positive definite `D` by the engine's own Cholesky
 (no LAPACK lock: `small_linalg.jl`), `nothing` where `D` does not factor."""
 function _laplace_spd_solve(D::AbstractMatrix{T}, B::AbstractMatrix{T}) where {T}
