@@ -249,7 +249,7 @@ test_that("a nested unit's leaves integrate their own soft directions", {
 
 # A leaf's soft direction moves the rest of its unit with it where few persons
 # fix the rest: two persons a study, each with their own noise under the
-# study's, as a couple's two partners, where a person's smallest eigenvalue
+# study's, as a couple's few interactions, where a person's smallest eigenvalue
 # with the study free is about 0.8 of that given it. Each person's rule
 # integrates its direction on its lifted problem, the study free
 # (`_laplace_leaf_lifted`). Checked: the lifted curvature against the dense

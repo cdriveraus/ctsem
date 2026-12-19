@@ -60,13 +60,17 @@
 # The leaf's rule given the rest held at its mode, which this replaced, was
 # right where the rest holds still as the leaf moves. On the affect pilot `E`'s
 # smallest eigenvalue was 2.4-10.5, 0-3 persons a study were soft, and their
-# `kappa_b` was 0.85-0.99 of their eigenvalue given the study. A couple's
-# effects are fixed by two persons and move with either: on the couples'
-# model (CT-SEM/review/REDUCEDRANK-correlation-loadings-2026-12-18.md) the
+# `kappa_b` was 0.85-0.99 of their eigenvalue given the study. On a model of
+# couples observed in two or three interactions each (the leaves), a couple's
+# effects are fixed by those few and move with any of them
+# (CT-SEM/review/REDUCEDRANK-correlation-loadings-2026-12-18.md): the
 # ratio was 0.29 to 0.42 on seven couples, where the rule given the rest lay
 # 0.70 to 1.09 above the integral. Over 30 couples the errors against the
 # random-effects check's integral summed to 16.4 under the rule given the
-# rest, 9.3 under the whole unit's rule and 9.5 under the lifted one.
+# rest, 9.3 under the whole unit's rule and 9.5 under the lifted one. The
+# whole unit's rule hands off to Laplace where its two softest directions
+# near a tie, as two soft leaves' do: such a couple lay 1.03 above its integral
+# under it and 0.26 under the lifted one.
 #
 # The gradient is the soft rule's reverse pass on the lifted problem, with `c`,
 # `g` and `P` parameters of their own (`_LiftedThetaGradient`), each then
