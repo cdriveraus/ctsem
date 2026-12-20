@@ -1,12 +1,11 @@
-# `ctLaplaceCheck()`: measuring how much of a Laplace fit is the approximation.
+# `.ctLaplaceQuadratureGap()`: how much of a Laplace fit is the approximation,
+# by product quadrature, the reference the random-effects check is compared with.
 #
 # The engine's own suite proves the quadrature -- that it is a Gauss-Hermite
 # rule, that one node reproduces the Laplace value exactly, and that the
 # correction is the Newton step it claims to be. What is left for here is the
-# R side: that the wiring reaches the right engine entry points, that the
-# parameter labels line up with the raw vector the correction is expressed in,
-# and that every unsupported way of asking refuses rather than returning
-# something that looks like an answer.
+# R side: that the wiring reaches the right engine entry points, and that the
+# parameter labels line up with the raw vector the correction is expressed in.
 
 # A model with a random effect on an *identity-transformed* parameter. Laplace
 # is exact for that integrand, so the quadrature must find essentially nothing
@@ -54,9 +53,8 @@
 test_that("the check finds nothing to correct where Laplace is exact", {
   skip_without_julia()
   fit <- .check_fit()
-  check <- ctLaplaceCheck(fit, nodes = 5)
+  check <- .ctLaplaceQuadratureGap(fit, nodes = 5)
 
-  expect_s3_class(check, "ctLaplaceCheck")
   expect_equal(check$nsubjects, 25L)
   # An identity-transformed random effect entering the state mean linearly makes
   # the integrand exactly Gaussian in z. The rule integrates the same Gaussian
@@ -70,7 +68,7 @@ test_that("the check finds nothing to correct where Laplace is exact", {
 test_that("the correction table describes the raw vector it corrects", {
   skip_without_julia()
   fit <- .check_fit()
-  check <- ctLaplaceCheck(fit, nodes = 3)
+  check <- .ctLaplaceQuadratureGap(fit, nodes = 3)
   pars <- check$parameters
 
   expect_equal(nrow(pars), length(fit$estimate$raw))
@@ -89,29 +87,19 @@ test_that("the correction table describes the raw vector it corrects", {
 test_that("more nodes cost more and change nothing here", {
   skip_without_julia()
   fit <- .check_fit()
-  one <- ctLaplaceCheck(fit, nodes = 1, correction = FALSE)
-  nine <- ctLaplaceCheck(fit, nodes = 9, correction = FALSE)
+  one <- .ctLaplaceQuadratureGap(fit, nodes = 1, correction = FALSE)
+  nine <- .ctLaplaceQuadratureGap(fit, nodes = 9, correction = FALSE)
   # One node *is* Laplace, by construction rather than by approximation.
   expect_equal(one$quadrature, one$laplace, tolerance = 1e-9)
   expect_equal(nine$quadrature, one$quadrature, tolerance = 1e-6)
 })
 
-test_that("the check refuses what it cannot do", {
+test_that("without a Hessian there is a gap and no correction", {
   skip_without_julia()
-  fit <- .check_fit()
-  expect_error(ctLaplaceCheck(list()), "backend='julia'")
-
-  augmented <- suppressMessages(ctFit(.check_test_data(), .check_test_model(),
-    backend = "julia", intoverpop = "augmented", optimcontrol = list(estonly = TRUE)))
-  expect_error(ctLaplaceCheck(augmented), "intoverpop='laplace'")
-
-  # Without a Hessian the correction cannot be formed, and saying so beats
-  # returning a table of zeros.
-  bare <- fit
-  # Backend fits keep it at `fit$uncertainty`; the Stan path at `fit$stanfit`.
+  bare <- .check_fit()
   bare$uncertainty$hessian <- NULL
-  bare$stanfit$uncertainty$hessian <- NULL
-  expect_warning(result <- ctLaplaceCheck(bare, nodes = 3), "Hessian")
+  result <- .ctLaplaceQuadratureGap(bare, nodes = 3)
+  expect_true(is.finite(result$gap))
   expect_null(result$parameters)
 })
 
@@ -161,7 +149,7 @@ test_that("the check works when subjects are nested in studies", {
     optimcontrol = list(finishsamples = 50)))
   expect_equal(as.integer(fit$model_spec$laplace$nlevels), 2L)
 
-  check <- ctLaplaceCheck(fit, nodes = 3)
+  check <- .ctLaplaceQuadratureGap(fit, nodes = 3)
   expect_lt(abs(check$gap), 1e-5)
   # Per *unit*, not per subject: a study's integral does not decompose over its
   # members, so there are six terms for twenty-four subjects.
@@ -204,8 +192,8 @@ test_that("a correction is not invented along directions the data cannot identif
 
   # Twice, because the failure was that these two disagreed by eighteen orders
   # of magnitude while describing the same fit.
-  first <- ctLaplaceCheck(fit, nodes = 3)
-  second <- ctLaplaceCheck(fit, nodes = 3)
+  first <- .ctLaplaceQuadratureGap(fit, nodes = 3)
+  second <- .ctLaplaceQuadratureGap(fit, nodes = 3)
   for (check in list(first, second)) {
     expect_lt(max(abs(check$parameters$delta_se)), 0.05)
     expect_true(all(is.finite(check$parameters$delta)))

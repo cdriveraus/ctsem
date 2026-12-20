@@ -522,7 +522,7 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         end
     end
 
-    @testset "ctLaplaceCheck's gap is against the bound" begin
+    @testset "the quadrature gap is against the bound" begin
         # The quadrature's integral less the bound (here within the
         # quadrature's own error of zero).
         laplace, values = _fresh_nonlinear()

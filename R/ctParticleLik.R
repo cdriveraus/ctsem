@@ -48,8 +48,8 @@
 #'   from the spread of the runs.
 #' @param cores Engine threads. Each subject has its own random stream, so
 #'   the result does not depend on the number of cores.
-#' @return A list: \code{verdict}, the comparison in the form
-#'   \code{\link{ctLaplaceCheck}} also reports; \code{loglik}, the particle
+#' @return A list: \code{verdict}, a summary of the comparison that prints
+#'   the difference and its standard error; \code{loglik}, the particle
 #'   estimate, the log of the mean of the runs' likelihoods; \code{se};
 #'   \code{fit_loglik}, the filter's log likelihood from the fit;
 #'   \code{difference}, particle minus filter; \code{rows}, a data frame with
@@ -136,11 +136,10 @@ ctParticleLik <- function(fit, particles = 2000, substeps = 20,
     particle = rowmean, filter = filter_rows, difference = rowmean - filter_rows)
   fit_loglik <- as.numeric(fit$estimate$loglik)
   # The one place in this function that says what the number means rather than
-  # what it is. `$difference` is the same quantity `ctLaplaceCheck()` calls
-  # `$gap` and the curvature certification calls `$gap`; `$verdict` is the
-  # shape all three now share. See R/ctFitGap.R.
+  # what it is. `$difference` is the same quantity the curvature certification
+  # calls `$gap`; `$verdict` is the shape both share. See R/ctFitGap.R.
   #
-  # This is the only one of the three whose reference is stochastic, so it is
+  # This is the only one of the two whose reference is stochastic, so it is
   # the only one whose verdict can say whether the gap is distinguishable from
   # its own noise -- which `$se` allowed and nothing previously asked.
   verdict <- .ctFitGap("particle",

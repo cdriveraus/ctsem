@@ -398,7 +398,7 @@ test_that("the continuation lands at the exact marginal's optimum", {
   # coordinate. Measured 0.107 for the refined fit, which maximises the 5-node
   # rules' value placed at every point, 0.07 for the fixed point of the frozen
   # rules' score the removed rounds reached (0.14 for that value's maximum, by
-  # ctLaplaceCheck's step, below), and 1.29 for the uncorrected Laplace
+  # the quadrature gap's step, below), and 1.29 for the uncorrected Laplace
   # optimum. The exact log likelihood below is the comparison that decides.
   expect_lt(distance(cont$estimate$raw), 0.15)
   expect_lt(distance(cont$estimate$raw), distance(off$estimate$raw))
@@ -709,27 +709,21 @@ test_that("ctsem_hessian_progress reports the same way, for the caller with no f
   expect_equal(dim(direct), c(npar, npar))
 })
 
-test_that("ctLaplaceCheck agrees with a continued fit and refines by continuing", {
+test_that("the quadrature gap's step from a continued fit is small", {
   skip_without_julia()
   fits <- .lc_fits("nonlinear")
-  cont <- fits$quadrature; off <- fits$off
+  cont <- fits$quadrature
   # At the continuation's estimate the further first-order step is small but
   # not zero, and it should not be: the check steps towards the maximum of the
   # quadrature VALUE with its nodes re-placed at every point, and the
   # continuation stops at the zero of the quadrature estimate of the score,
   # which on this fixture is the nearer of the two to the exact optimum (0.07
   # against 0.14 standard errors). Measured 0.057.
-  check <- ctLaplaceCheck(cont, nodes = 5L)
+  check <- .ctLaplaceQuadratureGap(cont, nodes = 5L)
   expect_identical(check$at, "corrected")
   expect_lt(max(abs(check$parameters$delta_se), na.rm = TRUE), 0.1)
   # The two reports count the same directions.
   expect_identical(check$dropped_directions, as.integer(cont$identifiability$nweak))
-  # refine = TRUE on the uncorrected fit is the same continuation, from the
-  # same start and with the same curvature, so it lands where the fit did.
-  refined <- ctLaplaceCheck(off, nodes = 5L, refine = TRUE)
-  expect_identical(refined$refined_status, "converged")
-  expect_true(refined$refined_converged)
-  expect_equal(refined$refined, as.numeric(cont$estimate$raw), tolerance = 1e-8)
 })
 
 test_that("the guard reverts a continuation that moves the objective too far", {

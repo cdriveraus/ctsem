@@ -69,7 +69,7 @@ choice with its response time, in any mix, set for each variable with
 | 4 | censored | `censormin`, `censormax` |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
 
-`TDrandom` adds values that are drawn at each occasion and not observed. A
+`TDrandom` (experimental) adds values that are drawn at each occasion and not observed. A
 value is binary, with an estimated proportion, or standard normal. A cell of
 the measurement model can read a value by its name, so
 `MANIFESTVAR = 'sd + extra * outlier'` with `TDrandom = list(name = 'outlier')`
@@ -190,6 +190,10 @@ the choice and one for the response time given the choice.
 `ctModelHigherOrder()`, `ctModelSlowComponent()`, `ctModelPeriodicComponent()`
 and `ctModelUniqueProcess()` extend a model with second order dynamics, a slow
 process, a cycle, or a process specific to one indicator.
+`ctModelLatentLevel()` moves subjects' levels from the indicators to the latent
+processes, and `ctModelImproveProposals()` lists the changes `ctModelImprove()`
+would try. `ctFitObjective()` gives a fit's objective and gradient at any
+parameter values.
 
 ## Plots
 
@@ -275,6 +279,7 @@ with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `uncertainty = 'surrogate'` | `'checked'` |
 | `ctFit(vb = TRUE)` | removed |
 | `ctEmpiricalBayesFit()` | `ctFit()` with random effects, and `ctSubjectPars()` for each subject's estimates |
+| `ctFitAddSamples()`, `ctAddSamples()` | `ctFitUncertainty(fit, 'redraw', finishsamples = n)` (deprecated) |
 | `ctPlotArray()` | `ctTIpredEffects(plot = TRUE)` (deprecated) |
 | `ctPoly()`, `sdpcor2cov()`, `stanWplot()`, `test_isclose()` | deprecated |
 | `ctDocs()` | removed. The manual is linked from https://github.com/cdriveraus/ctsem |

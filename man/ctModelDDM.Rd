@@ -37,7 +37,10 @@ separation from the lower boundary. A number fixes it, and a one sided
 formula estimates it, with predictors on the logit scale.}
 
 \item{random}{Which of \code{'drift'}, \code{'boundary'}, \code{'ndt'} and
-\code{'bias'} vary over subjects.}
+\code{'bias'} vary over subjects. The \code{sdscale} (see
+\code{\link{ctModel}}) of the last three is 0.3, which for boundary and
+nondecision time is a spread between subjects of about 30 percent of the
+mean, and that of the drift is 1. Change them in the model's \code{pars}.}
 
 \item{dynamic}{Whether the drift changes over the session. \code{FALSE}
 keeps each subject's drift constant. \code{TRUE} makes it a mean

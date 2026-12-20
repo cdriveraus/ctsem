@@ -287,11 +287,16 @@ ctDiscretePars<-function(fit, subjects='popmean',
     standardise <- FALSE
   }
 
+  # A stan fit stores subject matrices only where subjects differ, so a covariate
+  # or random effect on the intercepts alone leaves each with the population's.
+  if(is.null(e$subj_DRIFT) && !'popmean' %in% subjects){
+    message('DRIFT does not differ between subjects, so each has the population value.')
+    e$subj_DRIFT <- aperm(array(e$pop_DRIFT, c(dim(e$pop_DRIFT), length(subjects))),
+      c(1,4,2,3))
+  }
   nsubjects <- dim(e$subj_DRIFT)[2]
   if(is.null(nsubjects)) nsubjects=1
   if('popmean' %in% subjects) subjects='popmean'
-
-  if(is.null(e$subj_DRIFT) && any(!subjects %in% 'popmean')) stop('No individual variation in DRIFT matrix found?? Try subjects="popmean"')
 
   niter=dim(e$pop_DRIFT)[1]
   latentNames=ctm$latentNames

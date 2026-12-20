@@ -5492,7 +5492,7 @@ term -- so the unit's term depended on where Newton stopped.
 It is still a search: a better mode no probe reaches is not found, and where a
 probe starts to reach one the objective changes by that mode's gain. A unit
 with two modes of comparable mass is one no single-mode term approximates, and
-the quadrature correction is the remedy there (`ctLaplaceCheck`).
+integrating it by quadrature is the remedy there (`laplace_placed.jl`).
 
 A unit of nested blocks whose curvature factors at the mode is searched a
 block at a time instead (`_laplace_probe_nested`).
@@ -7757,8 +7757,8 @@ are below 0.5 and one is at 2.6e-6.
 Not that the floored term is closer to the truth, and not that it is a bound on
 it -- only that it obeys the same upper bound the exact integral does, so it
 cannot diverge, and that where it binds the reported term is a bound rather
-than the Laplace value. `ctLaplaceCheck()` measures the remaining gap against
-quadrature, which is the question "how good is this approximation" and is not
+than the Laplace value. `ctsem_laplace_check` measures the remaining gap to
+the integral, which is the question "how good is this approximation" and is not
 this function's to answer.
 
 `max` rather than a smoothed one: the term is `C0` at the crossing, with a kink
@@ -13542,7 +13542,7 @@ function _ctsem_optimise_verbose_report(o::CTSEMLaplaceObjective,
         nfloored, "/", length(o.logdet_floored), " unit(s) at the last ",
         "evaluation -- their posterior is wider than the prior in some ",
         "direction, so the term reported for them is a bound rather than the ",
-        "Laplace value. ctLaplaceCheck() measures the gap.")
+        "Laplace value.")
     println(_console(), "Laplace: inner modes ",
         count(o.inner_converged), "/", length(o.inner_converged),
         " converged, max |dg/dz| ",

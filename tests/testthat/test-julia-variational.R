@@ -245,11 +245,10 @@ test_that("leave-one-out and the score tests read a variational fit's bound", {
   R <- ctsem:::.ctBackendRowScores(vf, est, diag(length(est)), 2)
   S <- ctsem:::.ctBackendScoreMatrix(vf, est, prior = FALSE)
   expect_lt(max(abs(rowsum(R, ctsem:::.ctFitRowSubject(vf)) - S)), 1e-3)
-  # A sample takes the joint; ctLaplaceCheck reads the integral against the
-  # bound.
+  # A sample takes the joint; the quadrature gap is against the bound.
   expect_identical(ctsem:::.ctBackendSampleRoute(
     ctsem:::.ctBackendIntOverPop(vf$model_spec)), "none")
-  chk <- suppressWarnings(suppressMessages(ctLaplaceCheck(vf, cores = 2)))
+  chk <- .ctLaplaceQuadratureGap(vf, cores = 2)
   expect_identical(chk$approximation, "variational")
   expect_equal(chk$laplace, vf$estimate$loglik_lowerbound, tolerance = 1e-6)
   expect_equal(chk$gap, chk$quadrature - chk$laplace)

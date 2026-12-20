@@ -475,8 +475,8 @@
       " log likelihood of this estimate"))
 }
 
-# The certification's number, in the shape `ctLaplaceCheck()` and
-# `ctParticleLik()` also report -- see R/ctFitGap.R for why one shape.
+# The certification's number, in the shape `ctParticleLik()` also reports --
+# see R/ctFitGap.R for why one shape.
 #' @keywords internal
 .ctBackendCertifyGap <- function(gap, tolerance = 0.01) {
   .ctFitGap("curvature", gap = if (is.null(gap)) NA_real_ else gap$gap,
@@ -902,8 +902,7 @@
     saddle = saddle)
   out <- list(status = verdict$status, certified = verdict$certified,
     reason = verdict$reason, tolerance = tolerance,
-    # The same `$verdict` shape `ctLaplaceCheck()` and `ctParticleLik()` report;
-    # see R/ctFitGap.R.
+    # The same `$verdict` shape `ctParticleLik()` reports; see R/ctFitGap.R.
     verdict = .ctBackendCertifyGap(gap, tolerance),
     gap = gap$gap, lambda = gap$lambda)
   c(out, .ctBackendProbeRecord(probe, parnames),

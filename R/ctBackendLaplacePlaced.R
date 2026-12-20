@@ -7,8 +7,7 @@
 # review/SURVEY-quadrature-2026-10-30.md, which replaced the rounds
 # (review/PLACED-rules-race-2026-10-30.md).
 
-# The climb alone, shared by the fit and `ctLaplaceCheck(refine = TRUE)`: the
-# placed objective `placed` from `est`, to the fit's certification tolerance
+# The refined fit's climb alone: the placed objective `placed` from `est`, to the fit's certification tolerance
 # `tol`. `hessian`, the fit's curvature at `est` where it has one, lets the
 # engine size each lattice rule for the estimate before it climbs
 # (`ctsem_laplace_placed_optimize`'s slope check). Returns the engine's result

@@ -47,8 +47,8 @@ from the spread of the runs.}
 the result does not depend on the number of cores.}
 }
 \value{
-A list: \code{verdict}, the comparison in the form
-  \code{\link{ctLaplaceCheck}} also reports; \code{loglik}, the particle
+A list: \code{verdict}, a summary of the comparison that prints
+  the difference and its standard error; \code{loglik}, the particle
   estimate, the log of the mean of the runs' likelihoods; \code{se};
   \code{fit_loglik}, the filter's log likelihood from the fit;
   \code{difference}, particle minus filter; \code{rows}, a data frame with

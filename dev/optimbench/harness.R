@@ -27,7 +27,7 @@
 #      start is default:<seed>, with every call to the optimiser, the Hessian
 #      and the post-fit stages recorded by thin wrappers in the namespace;
 #   5. the end point re-scored on a freshly built objective (cold inner modes);
-#      for Laplace cells the 5-node quadrature there (ctLaplaceCheck) and the
+#      for Laplace cells the 5-node quadrature there (.ctLaplaceQuadratureGap) and the
 #      exact reference where the cell's units allow one (BENCH_REF); and one
 #      overshoot probe at the end point, timed (5c);
 #   6. one .rds per cell in <outdir>, with a one-row data frame `row` of
@@ -517,11 +517,14 @@ if (DOREF && !isTRUE(V$costs) && !is.null(est) && length(est) == npar &&
         fresh_objectives()
         x <- if (!is.null(fit)) fit else NULL
         if (is.null(x)) stop("no fit")
-        ch <- ctLaplaceCheck(x, nodes = 5L, correction = FALSE)
+        # `ctLaplaceCheck()` in a build from before 2026-12-20.
+        gapof <- get0(".ctLaplaceQuadratureGap", asNamespace("ctsem"),
+          ifnotfound = get0("ctLaplaceCheck", asNamespace("ctsem")))
+        ch <- gapof(x, nodes = 5L, correction = FALSE)
         list(quadrature = .num1(ch$quadrature), laplace = .num1(ch$laplace),
           gap = .num1(ch$gap))
       }, error = function(e) {
-        # evalonly cells have no fit: the same two calls ctLaplaceCheck makes.
+        # evalonly cells have no fit: the same two calls that function makes.
         q <- tryCatch(.num1(jget(jcall("ctsem_laplace_quadrature", obj, jvec(est),
           nodes = 5L))$value), error = function(e2) NA_real_)
         list(quadrature = q, laplace = out$rescored, gap = q - out$rescored,

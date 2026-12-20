@@ -90,6 +90,10 @@ test_that("ctModelDDM writes the drift, boundary, ndt and bias cells", {
   s <- ctModelDDM(name = "rt")$pars
   expect_identical(s$param[s$matrix %in% "T0MEANS"], "drift_mean")
   expect_equal(s$value[s$matrix %in% "WIENER" & s$col == 3], 0.5)
+  # Persons spread by about 30 percent in the cells on the log and logit scales.
+  sds <- ctModelDDM(name = "rt", bias = ~ 1, random = c("drift", "boundary", "ndt", "bias"))$pars
+  expect_equal(sds$sdscale[match(c("drift_mean", "boundary", "ndt", "bias"), sds$param)],
+    c(1, 0.3, 0.3, 0.3))
   hm <- ctModelDDM(name = "rt", ndtrange = TRUE, biasrange = 0.2, contaminant = TRUE)
   h <- hm$pars[hm$pars$matrix %in% "WIENER", ]
   h <- h[order(h$col), ]

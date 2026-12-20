@@ -100,6 +100,11 @@ test_that("named routes, stan, sampling and the state-explicit target", {
   # MANIFESTVAR with intoverstates = FALSE before it gets that far.
   expect_identical(ctsem:::.ctIntOverPopAuto(drift, backend = "julia",
     intoverstates = FALSE)$route, "augmented")
+  # Sampling the states too, where the effects are states themselves.
+  expect_identical(ctsem:::.ctIntOverPopAuto(drift, backend = "julia",
+    sample = TRUE, intoverstates = FALSE)$route, "augmented")
+  expect_identical(ctsem:::.ctIntOverPopAuto(drift, backend = "stan",
+    sample = TRUE, intoverstates = FALSE)$route, "none")
   # The automatic substep mesh does not change the route: the laplace route
   # chooses its mesh at the random-effect modes.
   expect_identical(.auto_resolve(drift,

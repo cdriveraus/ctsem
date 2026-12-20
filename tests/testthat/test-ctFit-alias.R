@@ -129,7 +129,7 @@ test_that("optimize and sample say whether a fit is optimised, sampled, both or 
     optimize = FALSE)), 'Smooth terms, s(), need optimize=TRUE with sample=TRUE', fixed = TRUE)
 })
 
-test_that("ctFit stan backend rejects the retired optimcontrol$is flag with a clear error", {
+test_that("ctFit rejects the retired optimcontrol$is flag with a clear error", {
   model <- ctModel(type='ct',
     n.latent=1, latentNames='eta1',
     n.manifest=1, manifestNames='Y1',
@@ -137,8 +137,8 @@ test_that("ctFit stan backend rejects the retired optimcontrol$is flag with a cl
     silent=TRUE)
   dat <- data.frame(id=1, time=1:2, Y1=c(0, NA))
 
-  expect_error(
-    ctFit(datalong=dat, model=model, fit=FALSE, backend='stan',
+  for(backend in c('stan', 'julia')) expect_error(
+    ctFit(datalong=dat, model=model, fit=FALSE, backend=backend,
       optimcontrol=list(is=TRUE)),
     regexp="optimcontrol\\$uncertainty")
 })
