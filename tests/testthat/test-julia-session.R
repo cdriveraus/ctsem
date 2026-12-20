@@ -497,6 +497,10 @@ test_that("a control name the sampler does not read is refused, not ignored", {
 
 test_that("a worker pool left busy by an interrupted run is seen as stale", {
   skip_if_not_installed("future")
+  # Stopping the busy worker below ends it by force. On Windows its Rscript
+  # launcher then leaves its script file in the temp directory, which
+  # R CMD check --as-cran reports.
+  skip_on_cran()
   # An interrupted sample leaves its chains running in the pool. R is single
   # threaded, so a busy worker at the moment a fit starts warming can only be
   # an orphan -- and `future::future()` waits for a free worker rather than

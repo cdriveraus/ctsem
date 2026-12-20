@@ -81,6 +81,13 @@ September 2026: its workers loaded whichever ctsem was installed rather than the
 tree in hand, so it may have been testing something else entirely. Fixed now,
 but historical results from it prove less than they appear to.
 
+**A CRAN-tier test does not end a worker by force.** On Windows a worker's
+Rscript launcher leaves its script file in the temp directory when the worker
+is killed, and `--as-cran` reports it as detritus. CRAN's Windows check, and
+the routine Windows run of `check-standard.yaml`, showed it from the test of a
+busy worker pool, now skipped on CRAN. Run the tests with `TMPDIR` set to an
+empty directory and list it afterwards to find such a test.
+
 **Run the release tier.** Checks that cannot be made cheap -- a recovery that
 needs hundreds of subjects, a stan program compiled at test time -- skip
 unless `CTSEM_SLOW_TESTS=true` (`skip_unless_slow()`); `dev/test-areas.csv`
