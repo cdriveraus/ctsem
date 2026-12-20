@@ -588,9 +588,6 @@ install it to a throwaway library before running any of these:
 R CMD INSTALL --library=<scratch> --no-multiarch --no-docs --no-byte-compile ctsem
 ```
 
-and point `CTSEM_JULIA_PROJECT` at a Julia checkout if you want to test engine
-changes before vendoring them.
-
 ---
 
 ## Deployment
