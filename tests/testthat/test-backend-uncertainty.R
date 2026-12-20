@@ -255,6 +255,11 @@ test_that("uncertainty='redraw' redraws a julia fit without touching the engine"
   expect_identical(redrawn$uncertainty$settings$method,
     fit$uncertainty$settings$method)
   expect_true(isTRUE(redrawn$uncertainty$settings$redrawn))
+  # The deprecated function gives a julia fit the same redraw.
+  expect_warning(added <- suppressMessages(ctFitAddSamples(fit, nsamples = 20,
+    cores = 1)), "deprecated")
+  expect_equal(nrow(added$estimate$rawposterior),
+    nrow(fit$estimate$rawposterior) + 20L)
   expect_identical(colnames(redrawn$estimate$rawposterior),
     colnames(fit$estimate$rawposterior))
 

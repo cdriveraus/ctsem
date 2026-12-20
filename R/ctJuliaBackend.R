@@ -1580,13 +1580,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   optimcontrol = list(), savescores = FALSE, savesubjectmatrices = FALSE,
   dots = character()) {
   failures <- character()
-  # `optimcontrol$is` selects Stan's optimization-plus-importance-sampling
-  # route (see R/ctFit.R's estimation-method message); the julia path's only
-  # uncertainty methods are the Hessian and ctOptimUncertainty()'s sampling,
-  # neither of which is importance sampling, so silently ignoring it would
-  # leave the user told one thing happened when another did.
+  # 3.11.1's setting for importance sampling, as the stan path answers it.
   if (isTRUE(optimcontrol$is)) {
-    failures <- c(failures, "optimcontrol$is (importance sampling)")
+    stop("optimcontrol$is is no longer supported; use ",
+      "optimcontrol$uncertainty='is' instead.", call. = FALSE)
   }
   # `intoverstates=FALSE` fits over the joint density of parameters and states
   # (see `state_sampling.jl`), which composes with the augmented route --

@@ -1,6 +1,7 @@
 #' Append pseudo-posterior samples to an optimized ctStanFit object (deprecated)
 #'
-#' Appends normal draws from the fit's covariance to its raw posterior.
+#' Appends normal draws from the fit's covariance to its raw posterior. For a
+#' julia fit, the whole sample is drawn again with \code{nsamples} more draws.
 #' Deprecated, use \code{\link{ctFitUncertainty}} with
 #' \code{method = 'redraw'}, which works on both backends.
 #'
@@ -41,6 +42,11 @@ ctFitAddSamples <- function(fit,nsamples,cores=2){
     "ctFitAddSamples() is deprecated. Use ctFitUncertainty(fit, ",
     "'redraw', finishsamples = n), which redraws from the same ",
     "covariance and works on both backends."))
+
+  # A julia fit has no stan program to push the draws through. ctFitUncertainty()
+  # draws the whole sample again, at the size this would have given.
+  if(inherits(fit, 'ctJuliaFit')) return(ctFitUncertainty(fit, 'redraw',
+    finishsamples = .ctFitNsamples(fit) + nsamples, cores = cores))
 
   if(length(fit$stanfit$stanfit@sim) > 0) stop('ctStanFit object was sampled and not optimized, cannot add samples!')
 

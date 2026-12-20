@@ -18,7 +18,8 @@ ctFitAddSamples(fit, nsamples, cores = 2)
 fit object with extra samples
 }
 \description{
-Appends normal draws from the fit's covariance to its raw posterior.
+Appends normal draws from the fit's covariance to its raw posterior. For a
+julia fit, the whole sample is drawn again with \code{nsamples} more draws.
 Deprecated, use \code{\link{ctFitUncertainty}} with
 \code{method = 'redraw'}, which works on both backends.
 }
