@@ -44,7 +44,9 @@ ctFitAddSamples <- function(fit,nsamples,cores=2){
 
   if(length(fit$stanfit$stanfit@sim) > 0) stop('ctStanFit object was sampled and not optimized, cannot add samples!')
 
-  mchol <- t(chol(fit$stanfit$cov))
+  # A direction the data do not identify has no variance in the covariance, so
+  # chol() needs the same floor the fit's own draws take.
+  mchol <- t(chol(ctOptimSafeCov(fit$stanfit$cov)))
   resamples <- matrix(unlist(lapply(1:nsamples,function(x){
     fit$stanfit$rawest + (mchol) %*% t(matrix(rnorm(length(fit$stanfit$rawest)),nrow=1))
   } )),byrow=TRUE,ncol=length(fit$stanfit$rawest))

@@ -279,6 +279,7 @@ with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `uncertainty = 'surrogate'` | `'checked'` |
 | `ctFit(vb = TRUE)` | removed |
 | `ctEmpiricalBayesFit()` | `ctFit()` with random effects, and `ctSubjectPars()` for each subject's estimates |
+| `ctFitAddSamples()`, `ctAddSamples()` | `ctFitUncertainty(fit, 'redraw', finishsamples = n)` (deprecated) |
 | `ctPlotArray()` | `ctTIpredEffects(plot = TRUE)` (deprecated) |
 | `ctPoly()`, `sdpcor2cov()`, `stanWplot()`, `test_isclose()` | deprecated |
 | `ctDocs()` | removed. The manual is linked from https://github.com/cdriveraus/ctsem |

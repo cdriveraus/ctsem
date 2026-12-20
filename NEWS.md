@@ -60,6 +60,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - `ctFitUpdateModel()` and `ctStanUpdModel()` are defunct. Use `ctFitUpdate()`.
 - The `vb` argument of `ctFit()` (Stan's variational inference) is removed.
 - `ctEmpiricalBayesFit()` is defunct. Fit random effects with `ctFit()` and get each subject's estimates with `ctSubjectPars()`.
+- `ctFitAddSamples()` and `ctAddSamples()` are deprecated. Use `ctFitUncertainty(fit, 'redraw', finishsamples=n)`.
 - `ctPlotArray()`, `ctPoly()`, `sdpcor2cov()`, `stanWplot()` and `test_isclose()` are deprecated. Use `ctTIpredEffects(plot=TRUE)` in place of `ctPlotArray()`.
 - `ctDocs()` is removed. The manual is linked from https://github.com/cdriveraus/ctsem.
 - `ctRawParnames()`, `ctStanParnames()`, `ctWideNames()`, `stan_reinitsf()`, `stan_unconstrainsamples()` and `standatact_specificsubjects()` are no longer exported.
