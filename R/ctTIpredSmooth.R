@@ -447,6 +447,23 @@
     hessian = -information, iterations = iter)
 }
 
+# Where the pass after a smoothing step starts: where the step's quadratic model
+# puts the optimum (`point`), halved back toward the last pass's optimum
+# (`theta`) while the new objective (`value`) is lower there than at `theta`.
+# The model is the curvature at `theta`, and a term in the dynamics can leave it
+# far behind: on a cubic drift fitted as one monotone curve the first pass's
+# point gave explosive dynamics, a log posterior of -44149 against -1419 at
+# `theta` from one random start and none at all from another, which stopped the
+# fit.
+.ctTIsmoothStart <- function(theta, point, value, halvings = 10L) {
+  least <- value(theta)
+  for (h in 0:halvings) {
+    start <- theta + (point - theta) / 2^h
+    if (isTRUE(value(start) >= least)) return(start)
+  }
+  theta
+}
+
 # How far a smoothing step moved the model: the largest change in any term's
 # effective degrees of freedom, which is what a smoothing parameter sets. Not
 # the change in the parameters themselves: a term at its linear limit, or with

@@ -8985,9 +8985,11 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # Smoothing parameters (R/ctTIpredSmooth.R): the generalised Fellner-Schall
   # fixed point on the quadratic model the curvature gives, and the fit
   # re-optimised at it, until no term's effective degrees of freedom moves by
-  # more than a hundredth (`.ctTIsmoothMoved()`). A pass starts where that quadratic model puts the optimum, with its
-  # Hessian, so it is mostly a finish. Without a certification (`estonly`) the
-  # smoothing parameters stay where they started.
+  # more than a hundredth (`.ctTIsmoothMoved()`). A pass starts where that
+  # quadratic model puts the optimum, or back toward the last one where the
+  # objective is lower there (`.ctTIsmoothStart()`), with its Hessian, so it is
+  # mostly a finish. Without a certification (`estonly`) the smoothing
+  # parameters stay where they started.
   #
   # Each pass changes the objective, so the stages before the parameters
   # settle are not certified: the first (`walkfirst`) and each pass end where
@@ -9100,7 +9102,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           # what L-BFGS made an hour once it had built one, 41 minutes.
           before <- model_spec
           model_spec$penalty$lambda <- gfs$lambda
-          step <- gfs$point - theta
+          from <- .ctTIsmoothStart(theta, gfs$point, function(x)
+            .ctJuliaEvaluate(structure(model_spec, class = c("ctJuliaModel",
+              "ctFitModel")), x, gradient = FALSE, cores = cores)$value)
+          step <- from - theta
           .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_carry!",
             heldobjective(model_spec), heldobjective(before),
             .ctJuliaVector(as.integer(unlist(model_spec$penalty$index))),
@@ -9126,7 +9131,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           # parameters (`.ctJuliaCheckpointState()`), so a resume goes on from
           # this pass rather than from the first stage's.
           walk <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec,
-            gfs$point, optimcontrol = stagecontrol, gradient = gradient,
+            from, optimcontrol = stagecontrol, gradient = gradient,
             cores = cores, verbose = verbose, callback = optimcontrol$callback,
             hessian = gfs$hessian, hessian_at = theta, walked = TRUE,
             checkpoint = checkpoint, pairs = TRUE), result))
