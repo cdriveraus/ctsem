@@ -1058,9 +1058,12 @@ ctStanModel <- ctModelConvertOMX
 .ctIntOverPopAuto <- function(model, backend = 'julia', sample = FALSE,
   intoverstates = TRUE){
   choose <- function(route, reason) list(route = route, reason = reason)
-  # Sampling integrates nothing: the effects are sampled with the rest.
-  if(isTRUE(sample)) return(choose('none',
-    'sample=TRUE samples the individual differences'))
+  # Sampling integrates nothing: the effects are sampled with the rest. Where
+  # julia samples the states too, the effects are states of the augmented model,
+  # the only form the state-explicit target takes.
+  if(isTRUE(sample) && (!identical(backend, 'julia') || isTRUE(intoverstates) ||
+      !.ctAnyVarying(model) || .ctAnyVarying(model, .ctOuterVaryingColumns(model))))
+    return(choose('none', 'sample=TRUE samples the individual differences'))
   if(!.ctAnyVarying(model)) return(choose('none', 'no parameter varies'))
   # The augmented layout gives a carrier state to every `indvarying` cell and
   # knows nothing about the columns a grouping level uses, so a model with
