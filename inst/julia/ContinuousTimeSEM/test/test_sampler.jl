@@ -814,6 +814,11 @@ end
         min_ess=1e5, max_draws=1100)
     @test full.budget
     @test full.wanted == 0
+    # A batch is at least a twentieth of the run so far: a check reads every
+    # draw. R-hat alone is short here, for which the rule asks its fewest.
+    long = ctsem_sample_verdict(reshape(ar, 1, :), lengths; ndraws=20,
+        min_ess=1, rhat_target=0, max_draws=10_000)
+    @test long.wanted == floor(Int, sum(lengths) / length(lengths) / 20) > 5
 end
 
 @testset "the adaptation schedule brackets its windows the way Stan does" begin

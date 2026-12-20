@@ -611,14 +611,16 @@ ctStanFitUpdate <- ctFitUpdate
   # the fit is 3.11.1's, which had nothing else -- they go into
   # `sampleControl`, where the list is silent, so the replay samples as the
   # fit did without the deprecation warning. A chain count the caller left to
-  # the default is not frozen at 2 (`chainsgiven`): julia's default is 4.
+  # the default is not frozen at 2 (`chainsgiven`): julia's default is 4. Nor
+  # is an iteration count left to the default (`itergiven`).
   sampling <- c('iter', 'chains', 'control')
   if(any(sampling %in% names(args))) {
     sc <- if(is.list(args$sampleControl)) args$sampleControl else list()
     if(!isTRUE(all.equal(.ctSampleControlResolve(sc), args[sampling]))) {
       control <- if(is.list(args$control)) args$control else list()
       for(name in setdiff(names(control), names(sc))) sc[[name]] <- control[[name]]
-      if(is.null(sc$iter) && !is.null(args$iter)) sc$iter <- args$iter
+      if(is.null(sc$iter) && !is.null(args$iter) && !isFALSE(args$itergiven))
+        sc$iter <- args$iter
       if(is.null(sc$chains) && !is.null(args$chains) && !isFALSE(args$chainsgiven))
         sc$chains <- args$chains
       args$sampleControl <- sc
@@ -1018,9 +1020,10 @@ T0VARredundancies <- function(ctm) {
 #' \code{\link{ctFitUncertainty}}. \code{'smc'} needs \code{optimize=TRUE}.
 #' Sampling stops when the effective
 #' sample size of the worst parameter reaches \code{minESS} (200) and R-hat
-#' is below \code{rhatTarget} (1.01), and may run to four times the requested
-#' number of draws to get there. \code{meanESS}, \code{maxDraws}, and the
-#' NUTS settings \code{maxdepth}, \code{target_accept}, \code{maxdelta},
+#' is below \code{rhatTarget} (1.01), or after \code{maxDraws} draws per
+#' chain. \code{maxDraws} is 10000 by default, or four times the requested
+#' number of draws if \code{iter} or \code{draws} is given.
+#' \code{meanESS} and the NUTS settings \code{maxdepth}, \code{target_accept}, \code{maxdelta},
 #' \code{init_scale} and \code{adapt_metric} are described under
 #' \code{uncertainty = 'sample'} in \code{\link{ctFitUncertainty}}, along
 #' with lower targets for a quicker approximate posterior. An unknown setting
@@ -1260,6 +1263,10 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   # as ctFitUncertainty(fit, 'sample') does, and 2 is stan's.
   chainsgiven <- !is.null(sampleControl$chains) || !is.null(.old$control$chains) ||
     !is.null(.old$chains)
+  # And the number of iterations: the julia sampler's cap is its own where
+  # none was chosen (`.ctSampleDefaultCap()`).
+  itergiven <- !is.null(sampleControl$iter) || !is.null(.old$control$iter) ||
+    !is.null(.old$iter)
   .ctsample_resolved <- .ctSampleControlResolve(sampleControl,
     given = names(.old), iter = .ctJuliaOr(.old$iter, 1000L),
     chains = .ctJuliaOr(.old$chains, 2L), control = .old$control)
@@ -1719,7 +1726,8 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
       cores=cores, optimcontrol=optimcontrol, forcerecompile=forcerecompile,
       verbose=verbose, fit=fit, priors=priors, priorscope=priorscope,
       optimize=isTRUE(optimize), sample=sample,
-      chains=if(chainsgiven) chains else NULL, iter=iter, control=control,
+      chains=if(chainsgiven) chains else NULL, iter=if(itergiven) iter else NULL,
+      control=control,
       intoverpop=juliaintoverpop, intoverstates=intoverstates, weights=weights)
     # What a sampled fit sampled, where its route says otherwise: a Laplace
     # route is sampled as the joint posterior.

@@ -28,19 +28,29 @@ test_that("the sampler's budget reaches past the draws asked for only with a tar
   # Small targets keep the 50-draw floor; a count below it is respected.
   expect_identical(budget(500L, 1L, list(min_ess = 200))$first, 200L)
   expect_identical(budget(30L, 4L, list(min_ess = 200))$first, 30L)
-  # maxDraws given is the budget, and the run starts with the count asked for.
+  # maxDraws given is the budget, and the first batch is sized as without it.
   given <- budget(500L, 4L, list(min_ess = 200, max_draws = 900L))
-  expect_identical(given$first, 500L)
+  expect_identical(given$first, 50L)
   expect_identical(given$max_draws, 900L)
-  # A maxDraws below the count asked for caps the first batch too: the engine
-  # runs to the larger of the two.
-  capped <- budget(800L, 4L, list(min_ess = 200, max_draws = 300L))
-  expect_identical(capped$first, 300L)
-  expect_identical(capped$max_draws, 300L)
+  # It caps the first batch too, with a target or without one: the engine runs
+  # to the larger of the two.
+  expect_identical(budget(800L, 4L, list(min_ess = 200, max_draws = 30L)),
+    list(first = 30L, max_draws = 30L))
+  expect_identical(budget(800L, 4L, list(max_draws = 300L)),
+    list(first = 300L, max_draws = 300L))
   # No target (minESS = 0): exactly the count asked for.
   none <- budget(500L, 4L, ctsem:::.ctBackendSampleControl(list(minESS = 0)))
   expect_identical(none$first, 500L)
   expect_null(none$max_draws)
+})
+
+test_that("a call that states no number of draws runs to the default cap", {
+  cap <- ctsem:::.ctSampleDefaultCap
+  expect_identical(cap(list(), FALSE)$maxDraws, ctsem:::.ctSampleMaxDraws)
+  # A count the caller wrote sets the cap (four times it), and a cap they wrote
+  # is kept.
+  expect_null(cap(list(draws = 100L), TRUE)$maxDraws)
+  expect_identical(cap(list(maxDraws = 900L), FALSE)$maxDraws, 900L)
 })
 
 test_that("a sample that ends short of its target says so, and one without a target keeps the old floor", {

@@ -415,6 +415,7 @@
   # entry points to this sampler mean the same thing when nothing is said:
   # 200 is where step-size adaptation has converged and the chains agree.
   warmup <- max(0L, as.integer(.ctJuliaOr(control$warmup, 200L))[1L])
+  control <- .ctSampleDefaultCap(control, !is.null(control$draws))
   draws <- max(1L, as.integer(.ctJuliaOr(control$draws, 800L))[1L])
   seed <- as.integer(.ctJuliaOr(control$seed, 20260828L))
   saveEffects <- isTRUE(.ctJuliaOr(control$saveEffects, FALSE))
@@ -1123,9 +1124,8 @@
   #
   # `.ctEssTarget` (200) by default, the target every draw-producing route
   # shares: "stop once every parameter has 200 effective draws and the chains
-  # agree", within a budget of `.ctSampleBudgetMultiple` times the draws asked
-  # for (see `.ctBackendSampleBudget()`), and a run that ends short of it says
-  # so (`.ctSampleWarn()`).
+  # agree", within the run's cap (see `.ctBackendSampleBudget()`), and a run
+  # that ends short of it says so (`.ctSampleWarn()`).
   #
   # It is the *worst* coordinate that has to reach it, not the mean, which is
   # what makes 200 a defensible floor rather than a loose one -- the 2.5% and
@@ -1400,15 +1400,18 @@
 # take. It used to be inert without `maxDraws`: the engine takes `ndraws` and
 # then extends towards `max_draws`, which defaulted to `ndraws` itself, so
 # there was nothing to extend into and the target could only ever be reported
-# after the fact. Then the count asked for became the budget, which could only
-# shorten a run -- and at the defaults it stopped short on most models that
-# needed sampling at all: job M's runs (dev2, 2026-09-29) ended at min ESS 100
-# (cf6), 70 (gA1p), 165 (gD1p), 107 (gN1p) and 32 (smallp) against the target
-# of 200. So the budget is `.ctSampleBudgetMultiple` times the count asked
-# for, which those numbers would have reached on all but smallp -- whose
-# chains disagreed (R-hat 1.12), where more draws are not the answer and the
-# shortfall is warned about instead (`.ctSampleWarn()`). `maxDraws`, given,
-# is the budget instead; `minESS = 0` takes exactly the count asked for.
+# after the fact. The cap is `maxDraws` where given and
+# `.ctSampleBudgetMultiple` times a count the caller stated. A call that states
+# neither runs to `.ctSampleMaxDraws` draws a chain
+# (`.ctSampleDefaultCap()`), and one that reaches its cap short of the targets
+# says so (`.ctSampleWarn()`). `minESS = 0` takes exactly the count asked for.
+#
+# `.ctSampleMaxDraws` is set from the stored runs of two sampler races
+# (review/SAMPLING-draw-cap-2026-12.md). At 3200, the cap before, 2 of 409 runs
+# of the default sampler stopped short, and 36 over every variant of NUTS.
+# Projected from their ESS and R-hat, 30 of the 36 finish by 10000 and 34 by
+# 20000; the chains of the last two disagreed (R-hat 1.3), where more draws are
+# not the answer.
 #
 # The first batch is sized from the *target*, not from the budget, and that
 # distinction is the whole of whether the target does anything. A quarter of
@@ -1430,6 +1433,16 @@
 # asked for `minESS = 100` stops when the chains agree, with whatever
 # effective size that took, which is usually far more than 100.
 .ctSampleBudgetMultiple <- 4L
+.ctSampleMaxDraws <- 10000L
+
+# The sampler settings of a call, with the default cap where it states neither
+# a number of draws (`stated`) nor a cap.
+#' @keywords internal
+.ctSampleDefaultCap <- function(control, stated) {
+  if (!isTRUE(stated) && is.null(control$maxDraws))
+    control$maxDraws <- .ctSampleMaxDraws
+  control
+}
 
 #' @keywords internal
 .ctBackendSampleBudget <- function(draws, chains, settings) {
@@ -1437,16 +1450,14 @@
   # Not `target`: that name is the sampling target elsewhere in this file, and
   # shadowing it once replaced the target with a number.
   ess_target <- max(.ctJuliaOr(settings$min_ess, 0), .ctJuliaOr(settings$mean_ess, 0))
-  # A stated `maxDraws` caps the run, the first batch included: the engine runs
-  # to the larger of the two, so a first batch past it was the run's length.
-  if (!is.null(settings$max_draws)) {
-    cap <- max(1L, as.integer(settings$max_draws)[1L])
-    return(list(first = min(draws, cap), max_draws = cap))
-  }
-  if (!isTRUE(ess_target > 0)) return(list(first = draws, max_draws = NULL))
+  cap <- if (!is.null(settings$max_draws))
+    max(1L, as.integer(settings$max_draws)[1L]) else NULL
+  # The first batch stays within the cap: the engine runs to the larger of the
+  # two, so a first batch past it was the run's length.
+  if (!isTRUE(ess_target > 0)) return(list(first = min(draws, cap), max_draws = cap))
+  if (is.null(cap)) cap <- .ctSampleBudgetMultiple * draws
   first <- max(50L, ceiling(ess_target / max(1L, as.integer(chains))))
-  list(first = max(1L, min(draws, as.integer(first))),
-    max_draws = .ctSampleBudgetMultiple * draws)
+  list(first = max(1L, min(draws, as.integer(first), cap)), max_draws = cap)
 }
 
 # The target a run aimed for, as recorded on the fit (`$sample$ess_target`), or
@@ -2682,6 +2693,11 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # it, is read by every sampler.
   given <- .ctSampleSettingsGiven(control)
   chains <- as.integer(.ctJuliaOr(chains, 4L))[1L]
+  # `iter` is NULL too where the caller did not set it, which is what gives
+  # the run its default cap rather than one read off a count.
+  control <- .ctSampleDefaultCap(control,
+    !is.null(iter) || !is.null(control$draws))
+  iter <- .ctJuliaOr(iter, 1000L)
 
   # First, because everything after it takes minutes and this takes none.
   # Named as the caller wrote it: ctFit takes these as sampleControl.
