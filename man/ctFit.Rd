@@ -92,7 +92,9 @@ integrated out of the likelihood, or sampled with the other parameters.
 
 \code{'auto'}, the default, integrates them out when optimizing, as
 \code{TRUE} does, and samples them (\code{'none'}) when
-\code{sample=TRUE}.
+\code{sample=TRUE}. With \code{intoverstates=FALSE} on
+\code{backend='julia'} it is \code{'augmented'}, and the random effects are
+sampled with the states.
 
 \code{TRUE} integrates them out, by \code{'laplace'} on
 \code{backend='julia'} and by \code{'augmented'} on \code{backend='stan'}
