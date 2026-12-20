@@ -29,6 +29,7 @@
 ^\.claude$
 .*\.bak
 ^NEW-IN-4\.md$
+^cran-comments\.md$
 ^tools$
 ^dev$
 ^\.gitattributes$
