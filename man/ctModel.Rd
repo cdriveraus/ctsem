@@ -292,7 +292,8 @@ moves to a new cell of \code{PARS}, and its original cell becomes an
 expression of that cell and the drift diagonal. Not available with
 \code{covmattransform = 'cholesky'}.}
 
-\item{TDrandom}{A list of values that are drawn at each occasion and not
+\item{TDrandom}{Experimental: the arguments may change in a later version.
+A list of values that are drawn at each occasion and not
 observed, such as a lapse on a trial or an outlying measurement. Each value
 is a list with a \code{name}, and a single value can be given without the
 outer list. A value is drawn independently at every row of the data. Rows

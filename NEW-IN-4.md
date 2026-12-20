@@ -69,7 +69,7 @@ choice with its response time, in any mix, set for each variable with
 | 4 | censored | `censormin`, `censormax` |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
 
-`TDrandom` adds values that are drawn at each occasion and not observed. A
+`TDrandom` (experimental) adds values that are drawn at each occasion and not observed. A
 value is binary, with an estimated proportion, or standard normal. A cell of
 the measurement model can read a value by its name, so
 `MANIFESTVAR = 'sd + extra * outlier'` with `TDrandom = list(name = 'outlier')`

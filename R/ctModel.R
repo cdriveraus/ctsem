@@ -173,7 +173,8 @@
 #' the first three, and a vector of length 3 or 5 fills every choice and
 #' response time row. Contaminant trials are a uniform density under a value
 #' of \code{TDrandom}. Julia backend only.
-#' @param TDrandom A list of values that are drawn at each occasion and not
+#' @param TDrandom Experimental: the arguments may change in a later version.
+#' A list of values that are drawn at each occasion and not
 #' observed, such as a lapse on a trial or an outlying measurement. Each value
 #' is a list with a \code{name}, and a single value can be given without the
 #' outer list. A value is drawn independently at every row of the data. Rows
