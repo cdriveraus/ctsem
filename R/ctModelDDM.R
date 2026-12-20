@@ -21,7 +21,10 @@
 #'   separation from the lower boundary. A number fixes it, and a one sided
 #'   formula estimates it, with predictors on the logit scale.
 #' @param random Which of \code{'drift'}, \code{'boundary'}, \code{'ndt'} and
-#'   \code{'bias'} vary over subjects.
+#'   \code{'bias'} vary over subjects. The \code{sdscale} (see
+#'   \code{\link{ctModel}}) of the last three is 0.3, which for boundary and
+#'   nondecision time is a spread between subjects of about 30 percent of the
+#'   mean, and that of the drift is 1. Change them in the model's \code{pars}.
 #' @param dynamic Whether the drift changes over the session. \code{FALSE}
 #'   keeps each subject's drift constant. \code{TRUE} makes it a mean
 #'   reverting (Ornstein-Uhlenbeck) process in the data's time column around
@@ -81,7 +84,16 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     if (!length(x)) return('')
     paste(paste0(par, '_', x, ' * ', x), collapse = ' + ')
   }
-  vary <- function(par) if (par %in% random) 'TRUE' else 'FALSE'
+  # A cell's random effect. The drift keeps ctsem's sdscale of 1. Boundary and
+  # nondecision time are on the log scale and bias on the logit scale, where an
+  # sd of 1 between persons puts two thirds of them within a factor of e of the
+  # mean: 0.3 spreads them by about 30 percent. sdscale is the sd ctGenerate()
+  # draws with where none is stated, and the scale of the sd's prior and start
+  # in a fit (Charles, 2026-12-20).
+  vary <- function(par) {
+    if (!par %in% random) return('FALSE')
+    if (par == 'drift') 'TRUE' else 'TRUE|0.3'
+  }
   pars <- character()
   cell <- function(par, transform) {
     if (!length(preds[[par]])) return(paste0(par, '|', transform, '|', vary(par)))
