@@ -6707,9 +6707,16 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           any(krylov != 0)) return((krylov + t(krylov)) / 2)
     }
   }
+  .ctJuliaExactHessian(spec, values, cores)
+}
+
+# The exact Hessian of `spec`'s objective at `values`, each unit held on `modes`
+# where they are given; NULL where it cannot be formed.
+.ctJuliaExactHessian <- function(spec, values, cores = NA_integer_, modes = NULL) {
+  .ctJuliaHoldModes(spec, modes)
   exact <- try(.ctBackendWithMaxChunks(cores,
-    .ctBackendHessianColumns(spec, values, seq_len(npar))), silent = TRUE)
-  if (inherits(exact, "try-error")) return(NULL)
+    .ctBackendHessianColumns(spec, values, seq_along(values))), silent = TRUE)
+  if (inherits(exact, "try-error") || !all(is.finite(exact))) return(NULL)
   (exact + t(exact)) / 2
 }
 
@@ -8470,8 +8477,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # without a finish go to near the optimum on ever finer meshes until a
   # finer one no longer moves the estimates by more than the target, and the
   # fit finishes on the last mesh that did not need refining (`targeted`,
-  # below). Chosen at the start alone, the mesh was chosen for dynamics the
-  # fit then left. Otherwise -- the state-explicit
+  # below); with smoothing parameters to estimate, those stages follow the
+  # smoothing passes. Chosen at the start alone, the mesh was chosen for
+  # dynamics the fit then left. Otherwise -- the state-explicit
   # target, which has one innovation per substep, so its objective and start
   # vector are rebuilt whenever the mesh changes, or a resume holding a
   # Hessian -- the mesh is chosen again at the optimum and the fit redone
@@ -8586,6 +8594,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # the log likelihood once the fit has ended; and which meshes did.
   finerat <- NULL
   metat <- c(time = FALSE, nodes = FALSE)
+  chooselevels <- NULL
   if (targeted || leading) {
     # L-BFGS stages with no finish, which place the choices a fit makes near
     # its optimum -- the filter's meshes (`targeted`) and the effects that lead
@@ -8695,92 +8704,113 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     targets <- c(time = as.numeric(.ctJuliaOr(model_spec$substeps$target, NA_real_)),
       nodes = as.numeric(.ctJuliaOr(model_spec$measurement$target, NA_real_)))
     levels <- c(time = 0L, nodes = 0L)
-    top <- if (!targeted) levels else
-      c(time = .ctTimeMeshLevels(model_spec), nodes = .ctNodeMeshLevels(model_spec))
-    point <- runstage(model_spec, start, first = TRUE)
-    pointmodes <- lastmodes
-    # Dynamics the filter integrates exactly need no time mesh levels: the
-    # indicator, identically zero there, refines nothing even at the finest
-    # tolerance.
-    if (top[["time"]] > 0L && isTRUE(.ctJuliaAutoSubsteps(.ctTimeMeshLevel(model_spec,
-        0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L))
-      top[["time"]] <- 0L
-    # The start's mesh was chosen for dynamics the fit has left: level 0
-    # chosen again where the fit is, before any is judged.
-    placed <- if (targeted) remeshat(model_spec, point, levels, NULL)
-    if (!is.null(placed)) {
-      model_spec <- placed$spec
-      substeps <- placed$summary
-      point <- runstage(model_spec, point, modes = pointmodes)
-      pointmodes <- lastmodes
-    }
     shifts <- c(time = NA_real_, nodes = NA_real_)
     compared <- c(time = FALSE, nodes = FALSE)
-    repeat {
-      raised <- list()
-      for (mesh in names(levels)) {
-        if (metat[[mesh]] || levels[[mesh]] >= top[[mesh]]) next
-        up <- levels
-        up[[mesh]] <- up[[mesh]] + 1L
-        finer <- remeshat(model_spec, point, up, levels)
-        # A level whose objective cannot be evaluated from here verifies
-        # nothing: the mesh stays on the level it has.
-        moved <- if (!is.null(finer)) tryCatch(runstage(finer$spec, point,
-          modes = pointmodes), error = function(e) NULL)
-        if (is.null(moved)) {
-          top[[mesh]] <- levels[[mesh]]
-          next
+    point <- runstage(model_spec, start, first = TRUE)
+    pointmodes <- lastmodes
+    # The mesh at the levels in force chosen again where the fit is (`point`),
+    # and the levels themselves where they have not been: one whose stage met
+    # its target is not judged again. Changes the fit's `model_spec`,
+    # `substeps` and `point`, and returns whether the objective changed.
+    chooselevels <- function() {
+      top <- c(time = .ctTimeMeshLevels(model_spec), nodes = .ctNodeMeshLevels(model_spec))
+      # Dynamics the filter integrates exactly need no time mesh levels: the
+      # indicator, identically zero there, refines nothing even at the finest
+      # tolerance.
+      if (top[["time"]] > 0L && isTRUE(.ctJuliaAutoSubsteps(.ctTimeMeshLevel(model_spec,
+          0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L))
+        top[["time"]] <- 0L
+      # The mesh was chosen for dynamics the fit has left: chosen again where
+      # the fit is, before any level is judged.
+      placed <- remeshat(model_spec, point, levels, NULL)
+      changed <- !is.null(placed)
+      if (changed) {
+        model_spec <<- placed$spec
+        substeps <<- placed$summary
+        point <<- runstage(model_spec, point, modes = pointmodes)
+        pointmodes <<- lastmodes
+      }
+      repeat {
+        raised <- list()
+        for (mesh in names(levels)) {
+          if (metat[[mesh]] || levels[[mesh]] >= top[[mesh]]) next
+          up <- levels
+          up[[mesh]] <- up[[mesh]] + 1L
+          finer <- remeshat(model_spec, point, up, levels)
+          # A level whose objective cannot be evaluated from here verifies
+          # nothing: the mesh stays on the level it has.
+          moved <- if (!is.null(finer)) tryCatch(runstage(finer$spec, point,
+            modes = pointmodes), error = function(e) NULL)
+          if (is.null(moved)) {
+            top[[mesh]] <- levels[[mesh]]
+            next
+          }
+          movedmodes <- lastmodes
+          # The coarser level's error, from the move to the next: both levels'
+          # gradients and the curvature on the modes the finer stage ended
+          # with, so the move is the levels' and not a unit's change of maximum.
+          curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores, modes = movedmodes)
+          shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
+            curvature, cores, modes = movedmodes)
+          shifts[[mesh]] <<- shift
+          compared[[mesh]] <<- TRUE
+          if (is.finite(shift) && shift <= targets[[mesh]]) {
+            metat[[mesh]] <<- TRUE
+            next
+          }
+          raised[[mesh]] <- list(finer = finer, moved = moved, modes = movedmodes)
         }
-        movedmodes <- lastmodes
-        # The coarser level's error, from the move to the next: both levels'
-        # gradients and the curvature on the modes the finer stage ended
-        # with, so the move is the levels' and not a unit's change of maximum.
-        curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores, modes = movedmodes)
-        shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
-          curvature, cores, modes = movedmodes)
-        shifts[[mesh]] <- shift
-        compared[[mesh]] <- TRUE
-        if (is.finite(shift) && shift <= targets[[mesh]]) {
-          metat[[mesh]] <- TRUE
-          next
+        if (!length(raised)) break
+        # The meshes over their targets go a level up; where both do, the next
+        # round starts on both from where the last of their stages ended.
+        before <- levels
+        for (mesh in names(raised)) {
+          levels[[mesh]] <<- levels[[mesh]] + 1L
+          shifts[[mesh]] <<- shifts[[mesh]] / 2
         }
-        raised[[mesh]] <- list(finer = finer, moved = moved, modes = movedmodes)
+        last <- raised[[length(raised)]]
+        now <- if (length(raised) == 1L) last$finer else
+          remeshat(model_spec, last$moved, levels, before)
+        if (is.null(now)) {
+          levels <<- before
+          break
+        }
+        model_spec <<- now$spec
+        substeps <<- now$summary
+        point <<- last$moved
+        pointmodes <<- last$modes
+        changed <- TRUE
       }
-      if (!length(raised)) break
-      # The meshes over their targets go a level up; where both do, the next
-      # round starts on both from where the last of their stages ended.
-      before <- levels
-      for (mesh in names(raised)) {
-        levels[[mesh]] <- levels[[mesh]] + 1L
-        shifts[[mesh]] <- shifts[[mesh]] / 2
+      if (!is.null(model_spec$substeps)) {
+        substeps$level <<- levels[["time"]]
+        substeps$target <<- targets[["time"]]
+        if (compared[["time"]]) substeps$shift <<- shifts[["time"]]
       }
-      last <- raised[[length(raised)]]
-      now <- if (length(raised) == 1L) last$finer else
-        remeshat(model_spec, last$moved, levels, before)
-      if (is.null(now)) {
-        levels <- before
-        break
+      if (nodelevels) {
+        substeps$nodelevel <<- levels[["nodes"]]
+        substeps$nodetarget <<- targets[["nodes"]]
+        if (compared[["nodes"]]) substeps$nodeshift <<- shifts[["nodes"]]
       }
-      model_spec <- now$spec
-      substeps <- now$summary
-      point <- last$moved
-      pointmodes <- last$modes
+      changed
     }
-    if (targeted && !is.null(model_spec$substeps)) {
-      substeps$level <- levels[["time"]]
-      substeps$target <- targets[["time"]]
-      if (compared[["time"]]) substeps$shift <- shifts[["time"]]
+    # Smoothing parameters to estimate shape the dynamics the levels are judged
+    # on, so the levels wait until those have settled (below), and only the
+    # level the fit starts on is placed here. Judged at the starting
+    # parameters, a monotone curve still its line needed no substeps, and the
+    # fit kept none: on a cubic drift it ended up to 1.9 standard errors from
+    # its own refit, which started at the curve (CT-SEM
+    # scripts/smooth-refit-settles-2026-12/).
+    if (targeted && !walkfirst) chooselevels() else if (targeted) {
+      placed <- remeshat(model_spec, point, levels, NULL)
+      if (!is.null(placed)) {
+        model_spec <- placed$spec
+        substeps <- placed$summary
+      }
     }
-    if (nodelevels) {
-      substeps$nodelevel <- levels[["nodes"]]
-      substeps$nodetarget <- targets[["nodes"]]
-      if (compared[["nodes"]]) substeps$nodeshift <- shifts[["nodes"]]
-    }
-    keptlevels <- levels
     finerat <- function(at, mesh) {
-      up <- keptlevels
+      up <- levels
       up[[mesh]] <- up[[mesh]] + 1L
-      meshat(model_spec, at, up, keptlevels)
+      meshat(model_spec, at, up, levels)
     }
     # The measurement update's plan where the fit is, which a level above
     # brings with it.
@@ -8872,36 +8902,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     correction <- correct(result)
     result <- correction$result
   }
-  # Each kept level's error in the log likelihood: twice the next level's
-  # value at the estimate less its own, as the move in the estimates is twice
-  # the move to the next, for each mesh that stopped on a comparison. Read at
-  # a rough stage's end it was 2 nats on a DDM where at the estimate it was
-  # 0.013 (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten
-  # loadings are other coordinates than the next level's.
-  if (!is.null(finerat) && any(metat) && !reanchored) {
-    at <- as.numeric(result$minimizer)[seq_len(npar)]
-    # Both levels on the modes the fit ended with, as every reader of a fit
-    # holds them (R/ctJuliaFitModes.R): searched afresh, a unit that lands on
-    # another maximum at one level reads as that level's error.
-    endmodes <- .ctJuliaResultModes(result)
-    value <- function(spec) {
-      .ctJuliaHoldModes(spec, endmodes)
-      tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
-        class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
-        cores = cores)$value)[1L], error = function(e) NA_real_)
-    }
-    here <- value(model_spec)
-    for (mesh in names(metat)[metat]) {
-      finer <- finerat(at, mesh)
-      shift <- if (is.null(finer)) NA_real_ else 2 * abs(value(finer$spec) - here)
-      if (mesh == "time") substeps$llshift <- shift else substeps$nodellshift <- shift
-    }
-  }
-  # The widest group of states on the lattice, which the message names.
-  if (isTRUE(substeps$points > 0L))
-    substeps$lattice <- as.integer(.ctJuliaCall("ContinuousTimeSEM.ctsem_mixture_lattice",
-      heldobjective(model_spec)))
-  if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # Random restarts, when asked for, only for a fit still not converged -- see
   # R/ctBackendRestarts.R for when they run and when they deliberately do not
   # (supplied inits or a set maxiter: the fit asked for). Not the prior retry
@@ -8984,24 +8984,29 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   }
   # Smoothing parameters (R/ctTIpredSmooth.R): the generalised Fellner-Schall
   # fixed point on the quadratic model the curvature gives, and the fit
-  # re-optimised at it, until no term's effective degrees of freedom moves by
-  # more than a hundredth (`.ctTIsmoothMoved()`). A pass starts where that
+  # re-optimised at it, until a step gains less than a tenth of a standard
+  # error (`.ctTIsmoothSettled()`). A pass starts where that
   # quadratic model puts the optimum, or back toward the last one where the
   # objective is lower there (`.ctTIsmoothStart()`), with its Hessian, so it is
   # mostly a finish. Without a certification (`estonly`) the smoothing
   # parameters stay where they started.
   #
   # Each pass changes the objective, so the stages before the parameters
-  # settle are not certified: the first (`walkfirst`) and each pass end where
-  # their finish's walk ends, and the next pass reads the matrix that walk
-  # stepped on (`walked`, `.ctJuliaWalkedHessian()`) rather than an exact
-  # Hessian formed for a point it leaves. Once the parameters settle on that
+  # settle are not certified: each ends where its finish's walk ends. What
+  # curvature the next step reads there depends on what it costs (`modelled`,
+  # below). Where the exact Hessian is dear the first stage ends on its walk
+  # too (`walkfirst`), and the steps read the matrix the walk stepped on
+  # (`walked`, `.ctJuliaWalkedHessian()`); once the parameters settle on that
   # curvature, one certified stage forms the exact Hessian, and the fixed
   # point is checked on it. Certified after every pass, each formed its own:
   # on a large Laplace model 11-16 hours a pass (the affect pilot,
   # review/PILOT-curvature-coresets-2026-10-25.md); certified after the first
   # stage alone, the pilot formed one there for starting parameters its first
   # pass moved (8.2 hours, review/HANDOFF-pilot-fit-2026-11-04.md).
+  #
+  # The filter's levels are chosen once the parameters have settled
+  # (`chooselevels()`), and a fit whose parameters have not settled in
+  # `.ctTIsmoothMaxPasses` passes is certified where it is, with a warning.
   if (!is.null(model_spec$penalty) && nrow(model_spec$penalty)) {
     smoothpasses <- 0L
     stagecontrol <- utils::modifyList(optimcontrol, list(batch = FALSE,
@@ -9020,7 +9025,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # Its checkpoints say which stage it is (`settled`), for a resume.
     settledcheckpoint <- if (is.null(checkpoint)) NULL else
       utils::modifyList(checkpoint, list(settled = TRUE))
-    certified_stage <- function(from, hessian = NULL, hessian_at = NULL) {
+    certified_stage <- function(from, hessian = NULL, hessian_at = NULL,
+      probed = !is.null(hessian)) {
       stage <- keepknown(.ctJuliaOptimise(model_spec, from,
         optimcontrol = stagecontrol, gradient = gradient, cores = cores,
         verbose = verbose, callback = optimcontrol$callback,
@@ -9028,7 +9034,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         checkpoint = settledcheckpoint,
         # A stage handed the last certified stage's Hessian starts beside
         # where that stage probed for an overshoot.
-        probed = !is.null(hessian), pairs = TRUE, resumed = TRUE))
+        probed = probed, pairs = TRUE, resumed = TRUE))
       correct(.ctJuliaAddRunCounts(stage, result))
     }
     curvature <- NULL
@@ -9063,11 +9069,67 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     }
     # The first stage ended on the Krylov model's walk, so every curvature
     # before the certified stage is that model: each smoothing step then takes
-    # the smooths' own columns exactly (`.ctTIsmoothExactColumns()`). Where
-    # the stages walk an exact Hessian the matrix in hand is one already.
+    # the smooths' own columns exactly (`.ctTIsmoothExactColumns()`). Where the
+    # exact Hessian is cheap the first stage formed one, and the steps go on
+    # from exact ones: the Hessian a pass started on where the pass ended within
+    # the distance one is kept over (`hessianreuse`), which the last passes do,
+    # else one formed where it ended. The matrix a pass's walk stepped on was
+    # formed where the pass started, however far that is, and a smooth's degrees
+    # of freedom on it were up to 1.8 from the exact ones: the passes settled on
+    # it, left again on the certified stage's and met the limit. The smooths'
+    # own columns alone, in the Hessian the pass started on, are too few after a
+    # long pass: the rest of it is the curvature of where the pass began, and
+    # the passes crept to the limit, on a covariate's smooth with a random drift
+    # as on a state's (CT-SEM scripts/smooth-refit-settles-2026-12/).
     modelled <- !certified
+    # A pass from `from` on the objective in force: its walk, and the curvature
+    # the next step reads where it ended. Handed no Hessian, it starts on one
+    # formed at `from`, which the walk would form anyway and not hand back.
+    runpass <- function(from, spent, hessian = NULL, hessian_at = NULL,
+      keep = TRUE, modes = NULL) {
+      formed <- 0
+      if (is.null(hessian) && !modelled) {
+        hessian <- .ctJuliaExactHessian(model_spec, from, cores, modes)
+        hessian_at <- if (!is.null(hessian)) from
+        formed <- 1
+      }
+      walk <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec,
+        from, optimcontrol = stagecontrol, gradient = gradient,
+        cores = cores, verbose = verbose, callback = optimcontrol$callback,
+        hessian = hessian, hessian_at = hessian_at, walked = TRUE,
+        checkpoint = checkpoint, pairs = TRUE, resume = modes), spent))
+      at <- as.numeric(walk$minimizer)
+      if (modelled) return(list(result = walk,
+        curvature = .ctJuliaWalkedHessian(walk), at = at))
+      spenthessians <- as.numeric(.ctJuliaOr(walk$newton_hessians, 0))[1L] + formed
+      walk$newton_hessians <- spenthessians
+      if (keep && !is.null(hessian) && !.ctBackendSaddleCurvature(hessian) &&
+          isTRUE(.ctBackendHessianDistance(hessian, hessian_at, at) <=
+            .ctBackendHessianReuse(optimcontrol)))
+        return(list(result = walk, curvature = hessian, at = hessian_at))
+      walk$newton_hessians <- spenthessians + 1
+      list(result = walk, curvature = .ctJuliaExactHessian(model_spec, at, cores,
+        .ctJuliaResultModes(walk)), at = at)
+    }
+    # Where the curvature in hand was formed.
+    formedat <- NULL
+    # The smoothing parameters the filter's levels were last looked at, and
+    # whether the mesh in force is still the one the levels would place here: to
+    # within what the levels themselves are held to (`substeptol`), by the move
+    # in the estimates from one to the other. Chosen again after every move of
+    # the smoothing parameters instead, the mesh moved a smooth by about 0.1
+    # effective degrees of freedom each time, and the passes met their limit.
+    levelsat <- NULL
+    meshholds <- function(at, hessian, modes) {
+      if (is.null(levelsat)) return(FALSE)
+      placed <- meshat(model_spec, at, levels, NULL)
+      if (is.null(placed)) return(TRUE)
+      isTRUE(2 * .ctJuliaSubstepMove(model_spec, placed$spec, at, at, hessian,
+        cores, modes = modes) <= targets[["time"]])
+    }
+    unsettled <- NULL
     if (!is.null(curvature)) {
-      for (pass in seq_len(10L)) {
+      repeat {
         theta <- as.numeric(result$minimizer)
         if (modelled && !certified && is.null(exact)) curvature <-
           .ctTIsmoothExactColumns(model_spec, curvature, theta, cores)
@@ -9076,7 +9138,35 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           gradient = as.numeric(result$gradient),
           loosen = !(modelled && !certified && is.null(exact)))
         model_spec$penalty$edf <- gfs$edf
-        settled <- .ctTIsmoothMoved(gfs) < 0.01
+        settled <- .ctTIsmoothSettled(gfs)
+        # Out of passes: certified where it is, and said.
+        unsettled <- if (!settled && smoothpasses >= .ctTIsmoothMaxPasses) gfs
+        if (!is.null(unsettled)) settled <- TRUE
+        # The filter's levels, at parameters that have settled; the passes go
+        # on from there, on the new mesh's objective, and the levels are chosen
+        # again where those passes left the mesh behind (`meshholds()`). Once
+        # the certified stage has run, what is left to move is less. A fit out of
+        # passes chooses them once, where it is.
+        if (settled && !checked && targeted && (is.null(levelsat) ||
+            (is.null(unsettled) && !identical(levelsat, model_spec$penalty$lambda)))) {
+          pointmodes <- .ctJuliaResultModes(result)
+          held <- meshholds(theta, curvature, pointmodes)
+          levelsat <- model_spec$penalty$lambda
+          point <- theta
+          rough <- NULL
+          if (!held) metat[] <- FALSE
+          changed <- !held && chooselevels()
+          # The levels' stages count as the fit's, wherever they ended.
+          if (!is.null(rough)) result <- .ctJuliaAddRunCounts(result, rough)
+          if (changed) {
+            pass <- runpass(point, result, modes = pointmodes)
+            result <- pass$result
+            curvature <- pass$curvature
+            formedat <- pass$at
+            certified <- FALSE
+            if (!is.null(curvature)) next
+          }
+        }
         if (settled && certified) break
         if (!settled) {
           # The objective at the new parameters is the old one with more or
@@ -9112,7 +9202,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
             .ctJuliaVector(as.numeric(rep(model_spec$penalty$lambda -
               before$penalty$lambda, lengths(model_spec$penalty$index)))),
             isTRUE(-sum(step * (gfs$hessian %*% step)) <= 1))
-          smoothpasses <- pass
+          smoothpasses <- smoothpasses + 1L
           # The exact Hessian the settled parameters were checked on moved
           # them a little further. The penalty is quadratic, so that Hessian
           # with the new precisions (`gfs$hessian`) is the new objective's
@@ -9125,48 +9215,81 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           # tied fit a flat ladder and a pullback check each time, four
           # hours, and its second check moved one term by 0.02 degrees of
           # freedom (2026-11-17, dev3).
-          if (certified && checked) exact <- list(hessian = gfs$hessian,
-            at = theta, lambda = model_spec$penalty$lambda)
+          if (certified && checked && modelled) exact <- list(hessian =
+            gfs$hessian, at = theta, lambda = model_spec$penalty$lambda)
           # Checkpointed as every stage is: the record carries the smoothing
           # parameters (`.ctJuliaCheckpointState()`), so a resume goes on from
           # this pass rather than from the first stage's.
-          walk <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec,
-            from, optimcontrol = stagecontrol, gradient = gradient,
-            cores = cores, verbose = verbose, callback = optimcontrol$callback,
-            hessian = gfs$hessian, hessian_at = theta, walked = TRUE,
-            checkpoint = checkpoint, pairs = TRUE), result))
-          walked <- .ctJuliaWalkedHessian(walk)
-          result <- walk
-          if (!is.null(walked)) {
-            curvature <- walked
+          pass <- runpass(from, result, gfs$hessian,
+            if (is.null(formedat)) theta else formedat,
+            # A step stopped at the last parameters its model has a maximum at
+            # leaves a model with almost no curvature along a term, which reads
+            # as negative degrees of freedom: every pass is near by its standard
+            # errors, and the next steps on it went nowhere.
+            keep = all(gfs$edf > -0.01))
+          result <- pass$result
+          if (!is.null(pass$curvature)) {
+            curvature <- pass$curvature
+            formedat <- pass$at
             certified <- FALSE
             next
           }
         }
-        # Settled on a walked curvature, or a pass whose finish left no walk
-        # to read: certified here, on the exact Hessian in hand where there
-        # is one, at the precisions the parameters settled on.
+        # Settled, or a pass that left no curvature to read: certified here, on
+        # the exact Hessian in hand where there is one, at the precisions the
+        # parameters settled on.
         held <- exactnow()
+        own <- settled && !modelled && !certified && !is.null(curvature)
         correction <- certified_stage(as.numeric(result$minimizer),
-          hessian = held$hessian, hessian_at = held$at)
+          hessian = if (own) curvature else held$hessian,
+          hessian_at = if (own) formedat else held$at,
+          probed = !own && !is.null(held$hessian))
         exact <- NULL
+        formedat <- NULL
         result <- correction$result
         curvature <- correction$hessian
         certified <- TRUE
         checked <- TRUE
-        if (is.null(curvature)) break
+        if (is.null(curvature) || !is.null(unsettled)) break
       }
-      if (!certified) {
-        held <- exactnow()
-        correction <- certified_stage(as.numeric(result$minimizer),
-          hessian = held$hessian, hessian_at = held$at)
-        result <- correction$result
-      }
+      if (!is.null(unsettled)) warning(.ctTIsmoothUnsettledText(
+        model_spec$penalty, unsettled, smoothpasses), call. = FALSE)
     } else message("Smoothing parameters held at their starting values: ",
       "estimating them needs the certified Hessian, which this fit does not ",
       "form (estonly, certify = FALSE or intoverstates = FALSE).")
     model_spec$penalty$passes <- smoothpasses
+    model_spec$penalty$settled <- if (certifying) is.null(unsettled) else NA
   }
+  # Each kept level's error in the log likelihood: twice the next level's
+  # value at the estimate less its own, as the move in the estimates is twice
+  # the move to the next, for each mesh that stopped on a comparison. Read at
+  # a rough stage's end it was 2 nats on a DDM where at the estimate it was
+  # 0.013 (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten
+  # loadings are other coordinates than the next level's.
+  if (!is.null(finerat) && any(metat) && !reanchored) {
+    at <- as.numeric(result$minimizer)[seq_len(npar)]
+    # Both levels on the modes the fit ended with, as every reader of a fit
+    # holds them (R/ctJuliaFitModes.R): searched afresh, a unit that lands on
+    # another maximum at one level reads as that level's error.
+    endmodes <- .ctJuliaResultModes(result)
+    value <- function(spec) {
+      .ctJuliaHoldModes(spec, endmodes)
+      tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
+        class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
+        cores = cores)$value)[1L], error = function(e) NA_real_)
+    }
+    here <- value(model_spec)
+    for (mesh in names(metat)[metat]) {
+      finer <- finerat(at, mesh)
+      shift <- if (is.null(finer)) NA_real_ else 2 * abs(value(finer$spec) - here)
+      if (mesh == "time") substeps$llshift <- shift else substeps$nodellshift <- shift
+    }
+  }
+  # The widest group of states on the lattice, which the message names.
+  if (isTRUE(substeps$points > 0L))
+    substeps$lattice <- as.integer(.ctJuliaCall("ContinuousTimeSEM.ctsem_mixture_lattice",
+      heldobjective(model_spec)))
+  if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # The engine maximises the log posterior, so its `maximum_loglik` is the log
   # posterior and the per-subject objectives (which carry no prior term) sum to
   # the log likelihood. Without priors the two are the same number; with them

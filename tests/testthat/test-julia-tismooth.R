@@ -83,11 +83,15 @@ test_that("the Fellner-Schall update reaches the REML smoothing parameter", {
     XtVi <- crossprod(X0, Vi)
     beta <- solve(XtVi %*% X0, XtVi %*% y)
     r <- y - X0 %*% beta
-    -0.5 * (determinant(V)$modulus + determinant(XtVi %*% X0)$modulus +
+    -0.5 * as.numeric(determinant(V)$modulus + determinant(XtVi %*% X0)$modulus +
       crossprod(r, Vi %*% r))
   }
   best <- stats::optimize(function(l) -reml(l), c(-15, 10), tol = 1e-10)$minimum
   expect_equal(gfs$lambda, exp(-best), tolerance = 1e-4)
+  # The step's gain is the restricted likelihood's, and what theta had still to
+  # gain at the smoothing parameter it came with.
+  expect_equal(gfs$gain, reml(-log(gfs$lambda)) - reml(-log(penalty$lambda)) +
+    sum(gradient * solve(info, gradient)) / 2, tolerance = 1e-6)
   # And the quadratic model's optimum is the penalised fit at that lambda.
   info2 <- crossprod(C)
   info2[cbind(pen, pen)] <- info2[cbind(pen, pen)] + gfs$lambda
@@ -244,15 +248,15 @@ test_that("the imputation model is each person's, from all they have", {
   list(data = do.call(rbind, rows), curve = curve)
 }
 
+.tismooth_model <- function() ctModel(type = "ct", n.latent = 1, n.manifest = 1,
+  LAMBDA = diag(1), DRIFT = matrix("drift"), DIFFUSION = matrix("diff"),
+  MANIFESTVAR = matrix("mvar"), CINT = matrix("cint||||age"),
+  T0MEANS = matrix("t0m||||"), T0VAR = matrix("t0v"),
+  MANIFESTMEANS = matrix(0), TIpredNames = ~ s(age, k = 8), silent = TRUE)
+
 .tismooth_fit <- function() fit_cached("tismooth_fit", {
-  dat <- .tismooth_data()$data
-  m <- ctModel(type = "ct", n.latent = 1, n.manifest = 1, LAMBDA = diag(1),
-    DRIFT = matrix("drift"), DIFFUSION = matrix("diff"),
-    MANIFESTVAR = matrix("mvar"), CINT = matrix("cint||||age"),
-    T0MEANS = matrix("t0m||||"), T0VAR = matrix("t0v"),
-    MANIFESTMEANS = matrix(0), TIpredNames = ~ s(age, k = 8), silent = TRUE)
-  suppressWarnings(suppressMessages(ctFit(dat, m, backend = "julia",
-    cores = 1)))
+  suppressWarnings(suppressMessages(ctFit(.tismooth_data()$data,
+    .tismooth_model(), backend = "julia", cores = 1)))
 })
 
 test_that("a curve in age is recovered, with its smoothness estimated", {
@@ -265,11 +269,11 @@ test_that("a curve in age is recovered, with its smoothness estimated", {
   # Neither a line nor every column: the curve is a sine.
   expect_gt(fit$smooths$edf, 2)
   expect_lt(fit$smooths$edf, 7)
-  # The smoothing parameter is at its fixed point at the reported estimate.
+  # The smoothing parameter has nothing left to gain at the reported estimate.
   penalty <- fit$model_spec$penalty
   again <- ctsem:::.ctTIsmoothLambda(penalty, fit$uncertainty$hessian,
     as.numeric(fit$estimate$raw), as.numeric(fit$optim$gradient))
-  expect_equal(again$lambda, penalty$lambda, tolerance = 0.02)
+  expect_true(ctsem:::.ctTIsmoothSettled(again))
   # The fitted curve against the true one, both centred over the grid: CINT is
   # the parameter's own value at the average person.
   grid <- seq(25, 75, by = 5)
@@ -297,6 +301,29 @@ test_that("a curve in age is recovered, with its smoothness estimated", {
 # (which `newton_hessians` does not count) and a certified stage followed each
 # pass; and the pass after the certified stage's check walked and certified
 # again, where it now starts on that stage's Hessian and keeps it.
+test_that("a fit with a curve in a covariate is refitted from what it kept", {
+  skip_without_julia()
+  # The fit keeps the curve's columns, not the covariate.
+  fit <- .tismooth_fit()
+  again <- suppressWarnings(suppressMessages(ctFitUpdate(fit, refit = TRUE,
+    cores = 1)))
+  expect_true(again$optim$converged)
+  expect_equal(again$model_spec$penalty$passes, 0L)
+  expect_equal(again$model_spec$penalty$lambda, fit$model_spec$penalty$lambda)
+  expect_equal(again$estimate$loglik, fit$estimate$loglik, tolerance = 1e-5)
+})
+
+test_that("a fit whose smoothing parameters meet the pass limit says so", {
+  skip_without_julia()
+  fit <- .tismooth_fit()
+  testthat::local_mocked_bindings(.ctTIsmoothMaxPasses = 0L, .package = "ctsem")
+  expect_warning(stopped <- suppressMessages(ctFit(.tismooth_data()$data,
+    .tismooth_model(), backend = "julia", cores = 1)), "had not settled")
+  expect_false(stopped$model_spec$penalty$settled)
+  expect_true(stopped$optim$converged)
+  expect_true(fit$model_spec$penalty$settled)
+})
+
 test_that("a smooth fit on the Krylov finish forms no exact Hessian before its smoothing settles", {
   skip_without_julia()
   dat <- .tismooth_data()$data
@@ -353,7 +380,7 @@ test_that("a smooth fit on the Krylov finish forms no exact Hessian before its s
   expect_identical(resumed, certified)
   again <- ctsem:::.ctTIsmoothLambda(penalty, fit$uncertainty$hessian,
     as.numeric(fit$estimate$raw), as.numeric(fit$optim$gradient))
-  expect_equal(again$lambda, penalty$lambda, tolerance = 0.02)
+  expect_true(ctsem:::.ctTIsmoothSettled(again))
 })
 
 # A resume from a checkpoint that holds the certified stage's Hessian goes on
@@ -422,7 +449,7 @@ test_that("a resumed smooth fit takes its kept Hessian's check as the run that f
   expect_true(any(walked))
   expect_true(all(vapply(stages, function(s) s$held, NA)))
   expect_gte(second$model_spec$penalty$passes, 1L)
-  expect_equal(second$model_spec$penalty$lambda, penalty$lambda, tolerance = 0.05)
+  expect_equal(second$model_spec$penalty$edf, penalty$edf, tolerance = 0.05)
   expect_equal(second$estimate$loglik, first$estimate$loglik, tolerance = 1e-3)
 })
 
@@ -526,11 +553,10 @@ test_that("the Laplace Hessian takes a smooth's columns from its target's", {
   expect_equal(as.matrix(fast), as.matrix(slow), tolerance = 1e-5)
 })
 
-test_that("smoothing parameters are settled when the curve's degrees of freedom are", {
+test_that("smoothing parameters are settled when a step gains nothing", {
   # A term at its linear limit: its coefficients at zero. From anywhere
   # beyond the limit its lambda runs to its bound at no change in the curve,
-  # which the effective degrees of freedom say and a change in lambda does
-  # not. No fit.
+  # which the gain says and a change in lambda does not. No fit.
   penalty <- data.frame(lambda = 1e3)
   penalty$index <- list(1:3)
   info <- diag(c(1, 1, 1, 5e5))
@@ -538,7 +564,7 @@ test_that("smoothing parameters are settled when the curve's degrees of freedom 
   gfs <- ctsem:::.ctTIsmoothLambda(penalty,
     -(info + diag(c(rep(penalty$lambda, 3), 0))), theta)
   expect_gt(abs(log(gfs$lambda / penalty$lambda)), 1)
-  expect_lt(ctsem:::.ctTIsmoothMoved(gfs), 0.01)
+  expect_true(ctsem:::.ctTIsmoothSettled(gfs))
   # The bound is the sharpest curvature of the rest of the model, so the
   # penalised information's largest eigenvalue stays the data's to a factor
   # of two, and a rule relative to it reads what it did without the smooth.
@@ -549,7 +575,16 @@ test_that("smoothing parameters are settled when the curve's degrees of freedom 
   penalty$lambda <- 1
   gfs <- ctsem:::.ctTIsmoothLambda(penalty,
     -(info + diag(c(rep(penalty$lambda, 3), 0))), theta)
-  expect_gt(ctsem:::.ctTIsmoothMoved(gfs), 1)
+  expect_false(ctsem:::.ctTIsmoothSettled(gfs))
+  expect_equal(gfs$gain, 1.5 * log(2), tolerance = 1e-4)
+  # A fit that ended short of its optimum has that to gain too.
+  short <- ctsem:::.ctTIsmoothLambda(penalty,
+    -(info + diag(c(rep(penalty$lambda, 3), 0))), theta, c(0, 0, 0, 1e3))
+  expect_equal(short$gain - gfs$gain, 1e6 / 5e5 / 2, tolerance = 1e-6)
+  # Nor is it settled where the quadratic model has no maximum.
+  rising <- ctsem:::.ctTIsmoothLambda(penalty,
+    -(diag(c(-2, 1, 1, 5e5)) + diag(c(rep(penalty$lambda, 3), 0))), theta)
+  expect_false(ctsem:::.ctTIsmoothSettled(rising))
 })
 
 test_that("a smoothing step on a model of the curvature only tightens", {
@@ -571,6 +606,24 @@ test_that("a smoothing step on a model of the curvature only tightens", {
   expect_equal(held$lambda[1], penalty$lambda[1])
   expect_equal(held$lambda[2], 5e5)
   expect_equal(free$lambda[2], 5e5)
+})
+
+test_that("a smoothing step stops where the quadratic model has a maximum", {
+  # No fit. The data's curvature along the second term's coefficients is
+  # negative, so under a precision of 0.2 the quadratic model rises without
+  # bound along them, and the step stays above that. The first term's is
+  # positive.
+  penalty <- data.frame(lambda = c(1, 1))
+  penalty$index <- list(1:3, 4:6)
+  data <- diag(c(2, 2, 2, -0.2, 1, 1, 500))
+  theta <- c(1, 1, 1, 4, 3, 3, 0.3)
+  information <- data + diag(c(rep(penalty$lambda, each = 3), 0))
+  gfs <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta)
+  expect_lt(gfs$lambda[2], 1)
+  expect_gt(gfs$lambda[2], 0.2 - 1e-4)
+  # To within the curvature that is read as none, 1e-8 of the sharpest.
+  expect_gt(min(eigen(-gfs$hessian, symmetric = TRUE, only.values = TRUE)$values), -1e-4)
+  expect_gt(gfs$edf[2], 0)
 })
 
 test_that("a curvature model takes the smooths' own columns exactly", {

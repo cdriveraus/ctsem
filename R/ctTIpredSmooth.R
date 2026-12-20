@@ -208,9 +208,14 @@
 # value is held at the value the imputation model predicts for them
 # (`.ctTIImpute()`: their other predictors and smooth covariates, their data's
 # means and sds with `includeOutcome`, and their group), as a missing linear
-# predictor is held at its imputed value when optimising.
+# predictor is held at its imputed value when optimising. A smooth whose
+# covariate the data lack and whose columns they hold, as the data a fit kept do
+# (`.ctFitLongData()`, for a refit), keeps those columns.
 .ctTIsmoothData <- function(model, data, includeOutcome = FALSE) {
   smooths <- model$TIsmooths
+  evaluated <- vapply(smooths, function(s) !is.null(s$basis) &&
+    !s$covariate %in% names(data) && all(s$columns %in% names(data)), logical(1))
+  smooths <- smooths[!evaluated]
   if (!length(smooths)) return(list(model = model, data = data))
   ids <- data[[model$subjectIDname]]
   subjects <- unique(ids)
@@ -270,7 +275,7 @@
     columns <- .ctTIsmoothEval(s$basis, value[row])
     for (j in seq_along(s$columns)) data[[s$columns[j]]] <- columns[, j]
   }
-  model$TIsmooths <- smooths
+  model$TIsmooths[names(smooths)] <- smooths
   list(model = model, data = data)
 }
 
@@ -372,9 +377,20 @@
 # posterior's at `theta`, with the penalties at `penalty$lambda`, and
 # `gradient` its gradient there. Returns the new lambdas, each term's
 # effective degrees of freedom at them (`edf`) and at the lambdas it came
-# with (`edf0`), and where the quadratic model puts the optimum at them. A
+# with (`edf0`), where the quadratic model puts the optimum at them, and what
+# going there gains (`gain`, `.ctTIsmoothGain()`). A
 # parameter stays between 1e-8 and the data's sharpest curvature
 # (`.ctTIsmoothLambdaMax()`).
+#
+# An update is taken back toward the last one, half way in logs, while the
+# quadratic model at it has no maximum: where the data's curvature is negative
+# along a term's coefficients, the penalty alone holds the model up, and below
+# the parameter that does, the model says nothing. Unchecked, the fixed point of
+# a monotone curve in a drift went from 0.1 to the floor of 1e-8, and the next
+# passes started from there. On the recorded optima of five models
+# (CT-SEM scripts/smooth-refit-settles-2026-12/smoothing_rules.R) the passes so
+# settled within 5 from every start between 1e-3 and 1e5; unchecked they cycled
+# on one model from 13 starts of 17.
 #
 # `loosen = FALSE` is for a `hessian` that is a model of the curvature, not
 # the curvature (the finish's Krylov model with the smooths' own columns
@@ -404,6 +420,15 @@
   upper <- .ctTIsmoothLambdaMax(data)
   lambda <- penalty$lambda
   edf <- edf0 <- rep(NA_real_, length(lambda))
+  # The directions the quadratic model rises without bound along, at `lambda`.
+  rising <- function(lambda) {
+    information <- data
+    information[cbind(at, at)] <- information[cbind(at, at)] +
+      rep(lambda, lengths(index))
+    split <- .ctBackendInformationSplit(-information)
+    if (is.null(split)) 0L else sum(split$negative)
+  }
+  most <- NULL
   for (iter in seq_len(maxiter)) {
     precision <- rep(lambda, lengths(index))
     information <- data
@@ -424,6 +449,19 @@
     if (iter == 1L) edf0 <- edf
     if (!loosen) updated <- pmax(updated, penalty$lambda)
     updated <- pmin(pmax(updated, 1e-8), upper)
+    if (any(updated < lambda)) {
+      if (is.null(most)) most <- rising(lambda)
+      if (rising(updated) > most) {
+        # Each term that comes down on its own, the rest where they were.
+        taken <- pmax(updated, lambda)
+        for (g in which(updated < lambda)) {
+          taken[g] <- updated[g]
+          while (log(lambda[g]) - log(taken[g]) >= tol && rising(taken) > most)
+            taken[g] <- sqrt(taken[g] * lambda[g])
+        }
+        updated <- taken
+      }
+    }
     change <- max(abs(log(updated) - log(lambda)))
     lambda <- updated
     if (change < tol) break
@@ -439,12 +477,42 @@
   if (is.null(V)) return(list(lambda = penalty$lambda,
     edf = rep(NA_real_, length(penalty$lambda)),
     edf0 = rep(NA_real_, length(penalty$lambda)), point = theta,
-    hessian = -information, iterations = 0L))
+    hessian = -information, iterations = 0L, gain = 0))
   point <- theta + as.numeric(V %*% pengradient)
   edf <- vapply(seq_along(lambda), function(g)
     length(index[[g]]) - lambda[g] * sum(diag(V)[index[[g]]]), numeric(1))
   list(lambda = lambda, edf = edf, edf0 = edf0, point = point,
-    hessian = -information, iterations = iter)
+    hessian = -information, iterations = iter,
+    gain = .ctTIsmoothGain(penalty, lambda, data, datagradient, theta))
+}
+
+# What a smoothing step gains, on the quadratic model: the log posterior at its
+# optimum less half the log determinant of the information, which the fixed
+# point climbs (the marginal likelihood of the smoothing parameters, by
+# Laplace's approximation), at `lambda` less at the parameters the step came
+# with, and with it what the fit's own optimum still had to gain at those.
+.ctTIsmoothGain <- function(penalty, lambda, data, datagradient, theta) {
+  at <- unlist(penalty$index)
+  # A direction with less curvature than this is read as having none, at both.
+  floor <- .ctFlatDirectionRtol() * .ctTIsmoothLambdaMax(data)
+  criterion <- function(lambda) {
+    precision <- rep(lambda, lengths(penalty$index))
+    information <- data
+    information[cbind(at, at)] <- information[cbind(at, at)] + precision
+    gradient <- datagradient
+    gradient[at] <- gradient[at] - precision * theta[at]
+    split <- .ctBackendInformationSplit(-information)
+    if (is.null(split)) return(NULL)
+    keep <- split$values > floor
+    along <- as.numeric(crossprod(split$vectors[, keep, drop = FALSE], gradient))
+    c(value = sum(log(precision)) / 2 - sum(precision * theta[at]^2) / 2 -
+      sum(log(pmax(split$values, floor))) / 2,
+      gap = sum(along^2 / split$values[keep]) / 2)
+  }
+  from <- criterion(penalty$lambda)
+  to <- criterion(lambda)
+  if (is.null(from) || is.null(to)) return(0)
+  to[["value"]] + to[["gap"]] - from[["value"]]
 }
 
 # Where the pass after a smoothing step starts: where the step's quadratic model
@@ -464,16 +532,31 @@
   theta
 }
 
-# How far a smoothing step moved the model: the largest change in any term's
-# effective degrees of freedom, which is what a smoothing parameter sets. Not
-# the change in the parameters themselves: a term at its linear limit, or with
-# no penalty left, takes any lambda beyond it at the same curve, and judged
-# by lambda its passes went on until the bound (four of the affect pilot's six
-# terms ended at it) or the pass limit. Zero where the step had no curvature
-# to read.
-.ctTIsmoothMoved <- function(gfs) {
-  moved <- suppressWarnings(max(abs(gfs$edf - gfs$edf0)))
-  if (is.finite(moved)) moved else 0
+# Whether the smoothing parameters have settled: the step gains less than a tenth
+# of a standard error on its objective, where an estimate's error stops being
+# negligible against its uncertainty (`.ctSubstepRoughGap`, the engine's
+# `_CTSEM_RESOLUTION_CAP`). The passes end at that bar too. Judged by the change
+# in a term's effective degrees of freedom instead, at a hundredth, the passes
+# were asked for more than they resolve: on a monotone drift one ended 0.001
+# from its optimum read 0.1 degrees of freedom from the next, and the fit met
+# the pass limit on steps that gained under 0.003 (CT-SEM
+# scripts/smooth-refit-settles-2026-12/). Not the change in the smoothing
+# parameters themselves: a term at its linear limit takes any value beyond it at
+# the same curve.
+.ctTIsmoothSettled <- function(gfs) isTRUE(abs(gfs$gain) < .ctSubstepRoughGap)
+
+# The most passes a fit's smoothing parameters take to settle, after which it is
+# certified at those it has and says so (`.ctTIsmoothUnsettledText()`).
+.ctTIsmoothMaxPasses <- 10L
+
+.ctTIsmoothUnsettledText <- function(penalty, gfs, passes) {
+  moved <- abs(gfs$edf - gfs$edf0)
+  at <- which.max(moved)
+  paste0("The smoothing parameters had not settled after ", passes, " passes: ",
+    "the next would move ", penalty$term[at], " on ", penalty$param[at], " by ",
+    signif(moved[at], 2), " effective degrees of freedom. The estimates are a ",
+    "maximum at the parameters reached; ctFitUpdate(fit, refit = TRUE) goes on ",
+    "from them.")
 }
 
 # The parameters whose curvature a smoothing step rests on: the parameters the
