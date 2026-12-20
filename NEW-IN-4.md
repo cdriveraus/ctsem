@@ -190,6 +190,10 @@ the choice and one for the response time given the choice.
 `ctModelHigherOrder()`, `ctModelSlowComponent()`, `ctModelPeriodicComponent()`
 and `ctModelUniqueProcess()` extend a model with second order dynamics, a slow
 process, a cycle, or a process specific to one indicator.
+`ctModelLatentLevel()` moves subjects' levels from the indicators to the latent
+processes, and `ctModelImproveProposals()` lists the changes `ctModelImprove()`
+would try. `ctFitObjective()` gives a fit's objective and gradient at any
+parameter values.
 
 ## Plots
 
