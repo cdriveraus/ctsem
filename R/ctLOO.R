@@ -329,7 +329,7 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
         }
       }#end if refit
       if(!refit) e <- list(rawest=init) #if not refitting, just compute out of sample likelihood using estimated parameters
-      if('try-error' %in% class(e)) return(NA) else{
+      if('try-error' %in% class(e)) return(list(error=conditionMessage(attr(e,'condition')))) else{
         # sdat$savescores <- 1L
         if(all(is.na(leaveOutN)) || refit) sdat$dokalmanrows <- fit$standata$dokalmanrows #if leaveOutN and not refitting, the in sample likelihoods are what we want!
         smf <- stan_reinitsf(smodel,sdat)
@@ -341,6 +341,10 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
   }, cores = ifelse(parallelFolds, cores, 1))
   
   folded <- do.call(c, folded)
+  failed <- which(vapply(folded, function(x) !is.null(x$error), logical(1)))
+  if (length(failed)) stop("ctLOO() could not refit ", length(failed), " of ",
+    length(folded), " folds. The first error was: ", folded[[failed[1]]]$error,
+    call. = FALSE)
   
   llrowoos=unlist(lapply(1:folds,function(x) folded[[x]]$llrow[samplerows[[x]] ]))
   llrowoos=llrowoos[match(1:(fit$standata$ndatapoints),unlist(samplerows))]

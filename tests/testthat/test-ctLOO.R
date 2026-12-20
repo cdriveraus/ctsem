@@ -131,3 +131,12 @@ skip_on_32bit()
   })
   
 }
+
+# A fold whose refit stops used to surface as "$ operator is invalid for atomic
+# vectors", with the refit's own error nowhere in it.
+test_that("a fold that cannot be refitted is reported with its error", {
+  local_mocked_bindings(stanoptimis = function(...) stop("no finite start"),
+    .package = "ctsem")
+  expect_error(suppressMessages(ctLOO(ctstantestfit, folds = 2, cores = 1)),
+    "could not refit 2 of 2 folds.*no finite start")
+})
