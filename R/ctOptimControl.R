@@ -274,7 +274,9 @@
 #'  \code{loglik_method} \code{'checked'}. Models whose random effects enter
 #'  linearly pass at once. If the optimiser stopped where the Laplace
 #'  approximation for some subjects jumps, the fit warns instead and names
-#'  them. \code{fit$laplace$correction} records the check. With
+#'  them. \code{fit$laplace$correction} records the check, and
+#'  \code{fit$laplace$correction$check$shift} the move of each parameter in
+#'  standard errors. With
 #'  \code{sample = TRUE}, sampling the joint posterior, the check is made
 #'  on the fit that places the chains, and where it finds a move of a
 #'  standard error or more the model is fitted again with

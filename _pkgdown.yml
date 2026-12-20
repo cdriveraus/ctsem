@@ -159,7 +159,6 @@ reference:
   - ctFitProfile
   - plot.ctFitProfile
   - print.ctFitProfile
-  - ctLaplaceCheck
   - ctParticleLik
 - title: Generate data
   contents:

@@ -5,8 +5,8 @@
 # `intoverpop='laplace'` approximates each unit's integral by a Gaussian at its
 # mode. That is exact when the integrand is Gaussian in the random effects and
 # otherwise wrong by an amount that grows with the population scale, which tilts
-# the profile and shrinks the scale estimate -- `ctLaplaceCheck()` measures that
-# error and corrects it to first order. Sampling removes it: the joint
+# the profile and shrinks the scale estimate -- the random-effects check
+# measures that error and the refined fit corrects it. Sampling removes it: the joint
 # posterior over population parameters *and* random effects makes no Gaussian
 # assumption anywhere, and the fit is then used only to place the chains,
 # from its estimate and Hessian.

@@ -123,16 +123,12 @@ the quadrature log likelihood, and `ctFit(intoverpop = 'quadrature')` does
 the same when fitting. This is more exact than the variational fit and
 usually slower. `print(fit)` says when the estimate moved, or should have.
 
-`ctLaplaceCheck()` is a separate check for any Laplace fit. It computes each
-unit's integral by quadrature over its random effects, and reports how far the
-estimate would move if the integral were computed that way. Values of
-`delta_se` well below one mean the approximation does not limit the result,
-and values near or above one mean it does. Read `dropped_directions` as well.
-A direction the data do not identify well enough to correct along is also
-reported as a zero correction in `delta_se`, which then means the correction
-could not be estimated. `ctFitUncertainty(fit, 'is', intoverpop =
-'quadrature')` importance samples against the quadrature posterior, which
-corrects the shape of the intervals as well as their centre.
+The check is stored with the fit. `fit$laplace$correction$check$shift` gives the
+move of each parameter in standard errors, and `shift_noise` the standard error
+of that number. Values well below one mean the approximation does not limit the
+result, and values near or above one mean it does. `ctFitUncertainty(fit, 'is',
+intoverpop = 'quadrature')` importance samples against the quadrature
+posterior, which corrects the shape of the intervals as well as their centre.
 
 The refined fit has its own estimate and curvature, but its intervals are
 still a normal approximation at a mode, which understates the skew of a

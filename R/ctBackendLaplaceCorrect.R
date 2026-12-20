@@ -804,7 +804,8 @@
     if (!is.null(checkfailed) || !is.null(.ctBackendStoredHessian(fit, est))) {
       warning("The Laplace approximation's error could not be checked at this ",
         "estimate", if (!is.null(checkfailed)) paste0(" (", checkfailed, ")"),
-        ". ctLaplaceCheck(fit) measures it.", call. = FALSE)
+        ". ctFitUncertainty(fit, intoverpop = 'quadrature') gives estimates ",
+        "with the random effects integrated by quadrature.", call. = FALSE)
     }
     fit$laplace$correction <- list(method = "quadrature", status = "unchecked",
       applied = FALSE, message = checkfailed, laplace_estimate = est,

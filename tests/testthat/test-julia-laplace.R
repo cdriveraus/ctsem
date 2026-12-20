@@ -1637,8 +1637,8 @@ test_that("a fit under the soft-direction quadrature carries its rule to post-fi
   expect_gte(as.integer(JuliaConnectoR::juliaCall("getfield",
     .ctJuliaObjective(quad), as.symbol("soft_quadrature_units"))), 1L)
 
-  # ctLaplaceCheck evaluates the fit's own term, which is the quadrature's.
-  check <- suppressWarnings(ctLaplaceCheck(quad, nodes = 3L, correction = FALSE))
+  # The quadrature gap is against the fit's own term, which is the quadrature's.
+  check <- .ctLaplaceQuadratureGap(quad, nodes = 3L, correction = FALSE)
   expect_equal(check$laplace, under(quad, quad$estimate$raw), tolerance = 1e-10)
 
   # ctKalman re-prepares the specification, and the floor goes with it.
@@ -1657,7 +1657,7 @@ test_that("a fit under the soft-direction quadrature carries its rule to post-fi
   lspec <- ctsem:::.ctBackendKalmanSpec(legacy)
   expect_null(lspec$laplace$inner$soft_directions)
   expect_equal(.laplace_objective_rule(.ctJuliaObjective(lspec)), "logdet_floor")
-  lcheck <- suppressWarnings(ctLaplaceCheck(legacy, nodes = 3L, correction = FALSE))
+  lcheck <- .ctLaplaceQuadratureGap(legacy, nodes = 3L, correction = FALSE)
   expect_equal(lcheck$laplace, under(before, legacy$estimate$raw), tolerance = 1e-10)
   # One saved before the rename records `floor = 'gated'`, which is the
   # quadrature.

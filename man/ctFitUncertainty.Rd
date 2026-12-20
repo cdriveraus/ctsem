@@ -541,8 +541,7 @@ if (isTRUE(ctJuliaStatus()$available)) {
 \seealso{
 \code{\link{ctFitAddSamples}}, the deprecated stan only
 predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
-\code{sample = TRUE} samples when fitting. \code{\link{ctLaplaceCheck}}
-and \code{\link{ctParticleLik}} measure the approximations a julia fit
-makes, which \code{intoverpop = 'quadrature'} and
-\code{filter = 'particle'} correct.
+\code{sample = TRUE} samples when fitting. \code{\link{ctParticleLik}}
+measures the approximation a julia fit's filter makes, which
+\code{filter = 'particle'} corrects.
 }

@@ -1133,9 +1133,10 @@
 #'   \code{\link[=anova.ctJuliaFit]{anova}} for nested models, \code{\link{ctLOO}} for
 #'   out-of-sample prediction.}
 #' \item{How much do the julia engine's approximations cost?}{
-#'   \code{\link{ctLaplaceCheck}} for the Laplace approximation of random
-#'   effects, \code{\link{ctParticleLik}} for the filter's Gaussian
-#'   approximation of the states.}
+#'   The random-effects check each fit makes (\code{optimcontrol$checks} in
+#'   \code{\link{ctFit}}) for the Laplace approximation of random effects,
+#'   \code{\link{ctParticleLik}} for the filter's Gaussian approximation of
+#'   the states.}
 #' \item{Do the intervals cover as often as they claim?}{
 #'   \code{\link{ctPower}} on the fit, by simulation.}
 #' }

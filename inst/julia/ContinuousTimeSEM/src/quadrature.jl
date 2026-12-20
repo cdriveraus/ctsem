@@ -44,7 +44,7 @@ approximation rather than the estimand or the data.
     fit; large entries say the estimate is meaningfully approximation-limited.
   * `ctsem_laplace_refine` -- the estimate that maximises the quadrature
     objective by L-BFGS on finite-difference gradients. Nothing in R calls it
-    any more: `ctLaplaceCheck(refine = TRUE)` runs the continuation of
+    any more: the refined fit runs the continuation of
     `laplace_continuation.jl`, which has an exact gradient. It stays as the
     tests' independent reference for that continuation.
 
@@ -611,7 +611,7 @@ a single point at the mode and the result is the Laplace value to machine
 precision, the cheapest available check that the two agree about what they are
 integrating. Where one is below one, `nodes = 1` gives the eigenwise-floored
 term `g(uhat) - sum log max(lambda, 1) / 2` rather than the fit's own, so the
-gap `ctLaplaceCheck` reports is no longer zero at one node on such a unit.
+gap between them is no longer zero at one node on such a unit.
 
 Cost is `nodes^k` process log likelihoods per block. At one level that is
 `nodes^k` per subject -- 5 or 25 for the common one or two random effects. With
@@ -680,7 +680,7 @@ function ctsem_laplace_quadrature(laplace::CTSEMLaplaceObjective,
             # entirely. When the worker pool removed the `slot` argument from
             # the unit functions, two call sites here kept passing one; every
             # chunk raised `MethodError`, every chunk was marked failed, and
-            # `ctLaplaceCheck` reported a NaN gap that read exactly like a
+            # the R side reported a NaN gap that read exactly like a
             # quadrature that could not be computed for this model. Nothing
             # errored, nothing warned, and the only reason it was found is that
             # a test asserted the result was finite.

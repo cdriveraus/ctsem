@@ -6075,8 +6075,8 @@ summary.ctJuliaFit <- function(object, timeinterval = 1, digits = NULL, parmatri
   if(!missing(priorcheck) && isTRUE(priorcheck)) stop(
     "priorcheck compares the posterior against ctsem's raw-scale priors, which ",
     "needs the stan model's prior block; a backend='julia' fit does not carry ",
-    "one. Drop the argument, or pass priorcheck=FALSE. ctLaplaceCheck() and ",
-    "fit$priorerrors are what this backend reports instead.", call.=FALSE)
+    "one. Drop the argument, or pass priorcheck=FALSE. fit$priorerrors is ",
+    "what this backend reports instead.", call.=FALSE)
   .ctBackendSummary(object, timeinterval = timeinterval, digits = digits,
     parmatrices = parmatrices, residualcov = residualcov, ...)
 }
@@ -6163,7 +6163,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # Set the ceiling, and report the one that was there.
 #
 # Three places cap the ceiling for the duration of some work and put it back:
-# the wrapper above, the uncertainty phase, and ctLaplaceCheck. Each had its own
+# the wrapper above, the uncertainty phase, and the quadrature gap
+# (`.ctLaplaceQuadratureGap()`). Each had its own
 # copy of read-set-restore and the copies had drifted -- one set only for
 # `chunks >= 1`, one only for `chunks > 1`, one for any non-NULL `cores`; two
 # wrapped the set in `try` and the third let a failure abort the caller. The

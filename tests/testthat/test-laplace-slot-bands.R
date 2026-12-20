@@ -12,7 +12,7 @@
 #
 # The width leaked between routes. Slots were derived from the global chunk
 # count, which the fit tuner *pins* for the rest of the session, so a fit
-# followed by a `ctLaplaceCheck()` asked for slots the quadrature route had
+# followed by a quadrature asked for slots the quadrature route had
 # never budgeted. Nothing in the suite caught it, because the quadrature tests
 # fit on one core and so never set a width above one.
 #
@@ -95,9 +95,7 @@ test_that("a fit's pool width leaves the other routes working", {
   # rather than inheriting a count it never budgeted for. Before the pool this
   # either indexed past the workspace vector or took a slot another chunk was
   # using.
-  chk <- suppressWarnings(suppressMessages(
-    ctLaplaceCheck(fit, nodes = 3L, correction = FALSE)))
-  expect_s3_class(chk, "ctLaplaceCheck")
+  chk <- .ctLaplaceQuadratureGap(fit, nodes = 3L, correction = FALSE)
   expect_true(all(is.finite(unlist(chk[vapply(chk, is.numeric, logical(1))]))))
 })
 

@@ -1,4 +1,4 @@
-# How much of a Laplace fit is the approximation.
+# A Laplace fit's error by a quadrature independent of the fit's own checks.
 #
 # `intoverpop='laplace'` replaces each subject's integral over its random
 # effects by a single Gaussian fitted at the mode. That is exact when the
@@ -18,149 +18,45 @@
 # gradient is zero, so the quadrature objective's gradient there is the
 # derivative of the *gap* between them, and one Newton step against the
 # curvature already computed for the standard errors gives the shift. That
-# costs `2 * npar` quadrature evaluations; a full refit against the quadrature
-# objective costs the same per gradient and many gradients.
+# costs `2 * npar` quadrature evaluations.
+#
+# What a user reads is the random-effects check every fit makes
+# (`.ctLaplaceShiftCheck()`), which scores every unit at draws at any width,
+# and the refined fit, `ctFitUncertainty(fit, intoverpop = 'quadrature')`. This
+# was exported as `ctLaplaceCheck()` beside them until 2026-12-20, which left a
+# user two checks of one thing (D02, CT-SEM/review/API-HELP-VIGNETTES-2026-12-11.md).
+# It stays as the reference the tests and dev/optimbench compare those with: a
+# product rule over every unit's effects, sharing neither the check's draws nor
+# the refined fit's choice of units and rules.
+#
+# The rule is centred at each unit's mode and scaled by the curvature there,
+# whose eigenvalues are floored at one, the prior's, so that its nodes stay
+# within the prior where the likelihood is flat. It costs `nodes^k` filter
+# passes a unit at `k` effects, and with nested levels recurses over them. The
+# gap is against what the fit maximised, the Laplace objective or a variational
+# fit's bound. `parameters` has one row a raw parameter: the step `delta`
+# towards the quadrature's maximum, and `delta_se` the same in standard errors.
+# On a refined fit (`at` 'corrected') that is a further step from its estimate.
+# `dropped_directions` counts the directions the data do not identify, along
+# which no step is taken.
+.ctLaplaceQuadratureGap <- function(fit, nodes = 5L, correction = TRUE,
+  step = 1e-3, cores = getOption("mc.cores", 2L)) {
 
-#' Measure, and optionally correct, the Laplace approximation error in a fit
-#'
-#' Recomputes the log marginal likelihood of a \code{backend='julia'},
-#' \code{intoverpop='laplace'} fit by adaptive Gauss-Hermite quadrature over
-#' the random effects, and reports how far the estimate would move if the
-#' random effects were integrated exactly.
-#'
-#' The quadrature is centred at each subject's random-effect mode and scaled
-#' by the curvature there, both taken from the fit. The curvature's
-#' eigenvalues are floored at one, the curvature of the prior, so that the
-#' quadrature nodes stay within the prior where the likelihood is flat in some
-#' direction.
-#'
-#' The gap is the quadrature log likelihood minus the Laplace log likelihood
-#' that the fit maximised, or on a fit with \code{intoverpop = 'variational'}
-#' minus its variational lower bound. With \code{nodes = 1} the gap is zero
-#' wherever the curvature is at least the prior's.
-#'
-#' The correction is a single Newton step, \code{delta = solve(-hessian,
-#' gradient of (quadrature - laplace))}, at the estimate. Compare it with the
-#' standard errors. \code{delta / se} well below one means the approximation
-#' does not limit the estimate. Near or above one, it does, and the interval
-#' may not cover the true value.
-#'
-#' To refine the fit with the random effects integrated by quadrature, use
-#' \code{ctFit(intoverpop = 'quadrature')}, or
-#' \code{ctFitUncertainty(fit, intoverpop = 'quadrature')} after fitting. On
-#' a refined fit the correction reported here is the further Newton step from
-#' the refined estimate, and \code{at} in the result is \code{'corrected'}. A
-#' small further step means the refinement converged.
-#'
-#' Nested grouping levels are supported. The quadrature runs over each level
-#' given the levels above it, so the cost grows linearly with the number of
-#' groups.
-#'
-#' @param fit A \code{ctJuliaFit} fitted with \code{intoverpop='laplace'}.
-#' @param nodes Quadrature nodes per random effect. The cost is
-#'   \code{nodes^k} likelihood evaluations per subject or group, where
-#'   \code{k} is the number of random effects at that level. 5 is usually
-#'   enough to locate the maximum, and 9 to settle the value.
-#' @param correction Compute the first-order correction to the estimate. Costs
-#'   \code{2 * npar} quadrature evaluations and needs the fit's Hessian, so it
-#'   is skipped when the fit has no uncertainty computed.
-#' @param step Finite-difference step for the gap gradient, on the raw scale.
-#' @param refine Continue the fit on the quadrature objective instead of
-#'   correcting linearly. This runs the refined fit of
-#'   \code{intoverpop = 'quadrature'} (see \code{\link{ctFit}}) from this
-#'   fit's estimate, and reports the point it reaches in \code{refined}.
-#' @param maxiter Iteration limit for \code{refine}.
-#' @param cores Engine threads for the quadrature.
-#' @param verbose Integer. 1 or more prints progress.
-#'
-#' @return A list with \code{gap} (quadrature minus Laplace log marginal
-#'   likelihood at the estimate), \code{gap_per_subject}, \code{nodes}, and,
-#'   when \code{correction} is \code{TRUE}, a \code{parameters} data frame
-#'   with one row per raw parameter giving \code{estimate}, \code{delta},
-#'   \code{corrected}, \code{se} and \code{delta_se}. With \code{refine} it
-#'   also contains \code{refined}. \code{at} says whether the estimate checked
-#'   was the Laplace optimum (\code{'laplace'}) or a refined estimate
-#'   (\code{'corrected'}).
-#'
-#'   \code{dropped_directions} counts the directions in which the data give
-#'   little or no information, those named in \code{fit$identifiability}. The
-#'   correction is not computed along them, and is reported as zero there.
-#'
-#' @seealso \code{\link{ctFitUncertainty}} with \code{method = 'sample'} and
-#'   \code{intoverpop = 'none'} samples the joint posterior of parameters and
-#'   random effects, which avoids the approximation. It is much slower, and
-#'   the better choice when \code{delta_se} is large. If the fit's
-#'   random-effects check finds a move of a standard error or more, it refines
-#'   the fit first and starts the chains there.
-#'
-#' @examples
-#' \dontrun{
-#' data <- ctsemtestdat
-#' model <- ctModel(type = 'ct', manifestNames = 'Y1', latentNames = 'eta1',
-#'   LAMBDA = matrix(1))
-#' model$pars$indvarying <- model$pars$matrix %in% 'MANIFESTMEANS'
-#' fit <- ctFit(data, model, backend = 'julia', intoverpop = 'laplace')
-#'
-#' check <- ctLaplaceCheck(fit)
-#' check                     # gap, and the largest corrections in standard errors
-#' check$parameters          # the full per-parameter table
-#' }
-#' @export
-ctLaplaceCheck <- function(fit, nodes = 5L, correction = TRUE, step = 1e-3,
-  refine = FALSE, maxiter = 50L, cores = getOption("mc.cores", 2L), verbose = 0L) {
-
-  if (!inherits(fit, "ctJuliaFit")) {
-    stop("ctLaplaceCheck applies to backend='julia' fits.", call. = FALSE)
-  }
-  if (is.null(fit$model_spec$laplace)) {
-    stop("ctLaplaceCheck applies to fits made with intoverpop='laplace'. ",
-      "The augmented route carries the random effects in the state and has no ",
-      "separate integral to check.", call. = FALSE)
-  }
+  stopifnot(inherits(fit, "ctJuliaFit"), !is.null(fit$model_spec$laplace))
   est <- as.numeric(fit$estimate$raw)
   module <- .ctJuliaModule(fit$model_spec$project)
   # The objective the fit maximised: the quadrature integrates the deviations
   # its filter integrates exactly at every node, and spans only the rest.
   objective <- .ctJuliaObjective(fit)
-  # Restored on exit: this is a diagnostic, and it has no business changing how
-  # fast everything else in the session runs afterwards.
   if (!is.null(cores)) {
     previous <- .ctBackendSetMaxChunks(max(1L, cores))
     on.exit(.ctBackendRestoreMaxChunks(previous), add = TRUE)
   }
-
   nsubjects <- length(fit$model_spec$subject_starts)
-
-  # Where `ctOptimUncertainty()` leaves it. A `fit$stanfit$uncertainty$hessian`
-  # fallback used to sit here "so this reads either without the caller knowing
-  # which" -- but the caller is known: this function refuses anything that is
-  # not a ctJuliaFit thirty lines above, and nothing ever puts a `$stanfit` on
-  # one, so the fallback could not fire.
   hessian <- fit$uncertainty$hessian
-  if (isTRUE(correction) && is.null(hessian)) {
-    warning("No Hessian on the fit, so the correction cannot be formed. ",
-      "Run ctFitUncertainty(fit) first, or use correction=FALSE.",
-      call. = FALSE)
-  }
   do_correction <- isTRUE(correction) && !is.null(hessian)
 
-  # Say what it will cost before starting. The quadrature recurses over the
-  # levels, so one evaluation is a subject filter pass per node of every
-  # level's grid above it: nsubjects * nodes^(sum of each level's random
-  # effects). A nested model multiplies the exponents, and the correction
-  # repeats the whole thing 2 * npar times -- a two-level model of 48
-  # subjects with 4 + 3 effects and 33 parameters ran for hours, silently.
-  ks <- vapply(fit$model_spec$laplace$levels, function(l)
-    max(0L, as.integer(l$nrandom)), 1L)
-  passes <- nsubjects * as.numeric(nodes)^sum(ks)
-  total <- passes * if (do_correction) 2 * length(est) + 1 else 1
-  if (total > 1e6) message("ctLaplaceCheck: about ", signif(total, 2),
-    " subject filter passes (", nodes, " nodes per random effect",
-    if (do_correction) paste0(", ", 2 * length(est) + 1,
-      " quadrature evaluations for the correction") else "", "). ",
-    if (do_correction) "correction=FALSE or " else "", "fewer nodes is quicker.")
-
-  # A fit the default correction already moved is not at a Laplace optimum, so
+  # A fit the refinement already moved is not at a Laplace optimum, so
   # the gap gradient alone is not the quadrature objective's gradient there:
   # the Laplace gradient is added, and `delta` is a further step from the
   # corrected point rather than the step the fit has already taken. The metric
@@ -168,12 +64,8 @@ ctLaplaceCheck <- function(fit, nodes = 5L, correction = TRUE, step = 1e-3,
   corrected <- .ctLaplaceIsCorrected(fit)
 
   if (do_correction) {
-    # `ctsem_laplace_correction` makes this same quadrature and Laplace
-    # evaluation itself and returns both, along with their difference -- so
-    # take `quadrature`, `laplace` and `gap` from its result rather than
-    # evaluating both a second time. The `correction=FALSE` path below still
-    # needs to make these two calls itself.
-    if (verbose > 0) message("Gap gradient (", 2 * length(est), " quadrature evaluations)")
+    # `ctsem_laplace_correction` makes the quadrature and the Laplace
+    # evaluation itself and returns both, along with their difference.
     result <- .ctJuliaGet(module$ctsem_laplace_correction(
       objective, .ctJuliaNumericVector(est),
       .ctJuliaPut(as.matrix(hessian)),
@@ -189,7 +81,6 @@ ctLaplaceCheck <- function(fit, nodes = 5L, correction = TRUE, step = 1e-3,
       as.numeric(result$gap_gradient),
       screen = fit$uncertainty$details$flatdirections)
   } else {
-    if (verbose > 0) message("Quadrature at the estimate (", nodes, " nodes)")
     quadrature <- .ctBackendJuliaValue(module$ctsem_laplace_quadrature(
       objective, .ctJuliaNumericVector(est), nodes = as.integer(nodes))$value)
     laplacevalue <- .ctBackendJuliaValue(module$ctsem_laplace_evaluate(
@@ -197,71 +88,22 @@ ctLaplaceCheck <- function(fit, nodes = 5L, correction = TRUE, step = 1e-3,
     gap <- quadrature - laplacevalue
   }
 
-  # `$verdict` is the same shape the curvature certification and
-  # `ctParticleLik()` report, so "how good is this approximation" has one answer
-  # shape whichever reference it was asked against. The fields beside it are
-  # unchanged; see R/ctFitGap.R.
-  # A Laplace fit is pointed to a variational fit first, as its check's
-  # message points it (`.ctLaplaceShiftMessage()`); a variational fit to the
-  # refined fit.
-  variational <- .ctBackendVariational(fit$model_spec)
-  verdict <- .ctFitGap("quadrature", gap = gap, nsubjects = nsubjects,
-    remedy = paste0("A gap that matters means the ",
-      if (variational) "variational" else "Laplace", " approximation is ",
-      "limiting the fit rather than the data; ",
-      if (variational) paste0("ctFitUncertainty(fit, intoverpop = ",
-        "'quadrature') refines the estimates with the units integrated by quadrature, ")
-      else paste0(.ctLaplaceVariationalCall, " fits a more accurate approximation, "),
-      "and ctFitUncertainty(fit, 'sample', intoverpop = 'none') samples the ",
-      "posterior without the approximation, for intervals to report."))
-  out <- list(verdict = verdict,
-    gap = gap, quadrature = quadrature, laplace = laplacevalue,
-    approximation = if (variational) "variational" else "laplace",
+  out <- list(gap = gap, quadrature = quadrature, laplace = laplacevalue,
+    approximation = if (.ctBackendVariational(fit$model_spec)) "variational" else
+      "laplace",
     gap_per_subject = gap / max(1L, nsubjects),
     nodes = as.integer(nodes), nsubjects = nsubjects,
     at = if (corrected) "corrected" else "laplace")
-  class(out) <- "ctLaplaceCheck"
-
   if (!do_correction) return(out)
-  covariance <- fit$estimate$cov
-  se <- sqrt(abs(diag(as.matrix(covariance))))
+  se <- sqrt(abs(diag(as.matrix(fit$estimate$cov))))
   delta <- identified$delta
   out$parameters <- data.frame(
     parameter = .ctBackendRawParameterNames(fit, length(est)),
     estimate = est, delta = delta, corrected = est + delta,
     se = se, delta_se = ifelse(se > 0, delta / se, NA_real_),
     stringsAsFactors = FALSE)
-  out$corrected <- est + delta
   out$gap_gradient <- as.numeric(result$gap_gradient)
-  # How many directions the information matrix did not identify well enough to
-  # correct along. Reported rather than silently absorbed: a dropped direction
-  # means "no estimable correction here", which is a different statement from
-  # "the correction is zero", and the difference matters to anyone reading the
-  # table to decide whether the estimate is approximation-limited.
   out$dropped_directions <- identified$dropped
-
-  if (refine) {
-    if (verbose > 0) message("Continuing on the quadrature objective")
-    control <- .ctLaplaceContinueDefaults
-    control$nodes <- as.integer(nodes)
-    control$maxiter <- as.integer(maxiter)
-    cont <- do.call(module$ctsem_laplace_continuation,
-      c(list(objective, .ctJuliaNumericVector(est)),
-        .ctLaplaceContinuationArgs(control, force = fit$laplace$jump$units)))
-    # The refined fit's own climb, its rules placed at every evaluation
-    # (`.ctLaplacePlacedClimb()`), and its log likelihood as the fit reports
-    # it, every unit by quadrature.
-    placed <- module$ctsem_laplace_placed(cont)
-    res <- .ctLaplacePlacedClimb(module, placed, est, .ctBackendGapTolerance(fit),
-      control, verbose = verbose)
-    out$refined <- as.numeric(res$minimizer)
-    out$refined_converged <- isTRUE(res$converged)
-    out$refined_status <- if (out$refined_converged) "converged" else "stopped"
-    out$refined_loglik <- sum(as.numeric(.ctJuliaGet(
-      module$ctsem_laplace_placed_quadrature(placed,
-        .ctJuliaNumericVector(out$refined)))$unit_loglik))
-    out$parameters$refined <- out$refined
-  }
   out
 }
 
@@ -300,45 +142,6 @@ ctLaplaceCheck <- function(fit, nodes = 5L, correction = TRUE, step = 1e-3,
     e$values[keep])) else rep(0, n)
   list(delta = delta, dropped = as.integer(n - sum(keep)),
     nweak = as.integer(report$nweak))
-}
-
-#' @export
-print.ctLaplaceCheck <- function(x, ...) {
-  variational <- identical(x$approximation, "variational")
-  cat(if (variational) "Variational approximation check," else "Laplace approximation check,",
-    x$nodes, "quadrature nodes per effect\n")
-  if (identical(x$at, "corrected")) {
-    cat("  at the fit's quadrature-corrected estimate; corrections are further ",
-      "steps from it\n", sep = "")
-  }
-  cat("  log marginal:", if (variational) "variational bound" else "laplace",
-    format(x$laplace, digits = 8),
-    " quadrature", format(x$quadrature, digits = 8), "\n")
-  # Through the shared formatter, so this comparison reads the same as the
-  # curvature certification's and ctParticleLik()'s. One question -- how far is
-  # the reported answer from a better one -- asked against three references and,
-  # until now, answered in three shapes. See R/ctFitGap.R.
-  if (!is.null(x$verdict)) print(x$verdict) else
-    cat("  gap:", format(x$gap, digits = 4), "log units over", x$nsubjects,
-      "subjects (", format(x$gap_per_subject, digits = 3), "each )\n")
-  if (!is.null(x$parameters)) {
-    worst <- x$parameters[order(-abs(x$parameters$delta_se)), ]
-    cat("  largest first-order corrections, in standard errors:\n")
-    print(utils::head(worst[, c("parameter", "estimate", "corrected", "se",
-      "delta_se")], 6), row.names = FALSE, digits = 3)
-    if (isTRUE(x$dropped_directions > 0L)) {
-      cat("  ", x$dropped_directions, " direction(s) of the information matrix ",
-        "were too weakly
-  identified to correct along, and are reported as zero.
-",
-        sep = "")
-    }
-    if (max(abs(worst$delta_se), na.rm = TRUE) > 0.5) {
-      cat("  A correction near or above one standard error means the point ",
-        "estimate is\n  limited by the approximation, not by the data.\n", sep = "")
-    }
-  }
-  invisible(x)
 }
 
 # A name for every element of the raw (unconstrained) parameter vector.

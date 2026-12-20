@@ -1,7 +1,7 @@
 # Readers of a variational fit's objective per unit -----------------------------
 #
 # What reads the fit's objective unit by unit -- leave-one-out's unit terms,
-# the score tests' row scores and Hessian columns, ctLaplaceCheck's gap --
+# the score tests' row scores and Hessian columns, the quadrature gap --
 # reads each unit's bound, the term the fit
 # maximised. None of it moves the approximations the fit holds: each
 # evaluation starts from them and leaves them as it found them (`keep =
@@ -278,7 +278,7 @@ function _vf_draw_copy(V::CTSEMVariational)
     return draw
 end
 
-# ---- ctLaplaceCheck ----------------------------------------------------------------
+# ---- the gap to quadrature ---------------------------------------------------------
 #
 # No coreset of the units' bounds for the samplers' densities: with one the
 # interval check took as long or longer, on gD3 81-98 s against 55-81 without
@@ -289,7 +289,7 @@ end
     ctsem_laplace_correction(V::CTSEMVariational, values, hessian; nodes, step,
         laplace_gradient)
 
-`ctLaplaceCheck`'s gap and correction on a variational fit: the units'
+The quadrature gap and its correction on a variational fit: the units'
 integral by product quadrature on the Laplace objective the bound is built on,
 against the bound the fit maximised, and the step `-H^-1` times the gap's
 gradient. With `laplace_gradient` (a fit not at the bound's optimum) the

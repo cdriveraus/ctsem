@@ -75,7 +75,7 @@ columns) and the rest the full record:
   conditioning, the identifiability count, the engine's operation counts
   (`ctsem_opcounts()`), every warning and the first 200 messages;
 - the end point **re-scored on a freshly built objective** (cold inner modes);
-  for Laplace cells the 5-node quadrature there (`ctLaplaceCheck`), and the
+  for Laplace cells the 5-node quadrature there (`.ctLaplaceQuadratureGap()`), and the
   **exact reference**: per unit, `bench_probe_reference` (softcut 3.5, as the
   gaps note settled) when units have dimension at most 3, else importance
   sampling with two proposals (the nested configs, d = 11); plus the prior
