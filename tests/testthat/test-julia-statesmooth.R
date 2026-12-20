@@ -247,3 +247,97 @@ test_that("a cubic drift is fitted as a line and a smooth, and reported", {
   # the penalty shrinks the curve where few states go.
   expect_gt(fit$estimate$loglik - .statesmooth_linear()$estimate$loglik, 3)
 })
+
+test_that("a monotone curve is the whole drift of a fit, from a start whose first pass overshoots", {
+  skip_without_julia()
+  data <- .statesmooth_data()$data
+  data <- data[data$id <= 30, ]
+  model <- suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
+    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix(0),
+    CINT = "s(eta1, k = 8, monotone = TRUE)", MANIFESTMEANS = matrix("mm||FALSE"),
+    T0MEANS = matrix("t0m||FALSE"), silent = TRUE))
+  # From this start the step after the first pass gives explosive dynamics,
+  # where the engine has no value to start from (`.ctTIsmoothStart()`).
+  set.seed(4)
+  fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    cores = 1)))
+  expect_true(fit$optim$converged)
+  linear <- suppressWarnings(suppressMessages(ctFit(data, .statesmooth_model("0"),
+    backend = "julia", cores = 1, optimcontrol = list(estonly = TRUE))))
+  expect_gt(fit$estimate$loglik, linear$estimate$loglik)
+  s <- summary(fit)
+  expect_equal(rownames(s$smooths), "s(eta1, monotone = TRUE) in CINT[1,1]")
+  # The scale is negative, so the process returns to its mean.
+  table <- fit$model_spec$parameter_table
+  scale <- table$parnumber[table$matrix %in% "PARS" & table$param %in% "smooth1_scale"]
+  expect_lt(fit$estimate$raw[scale], 0)
+  # Prediction and generation evaluate the curve kept on the fit.
+  expect_s3_class(suppressWarnings(suppressMessages(ctPredict(fit, subjects = 1))),
+    "data.frame")
+  expect_length(dim(suppressMessages(ctGenerateFromFit(fit, nsamples = 2,
+    cores = 1))$generated$Y), 3L)
+})
+
+test_that("a shared curve and its slope are fitted together", {
+  skip_without_julia()
+  # eta1 follows the cubic and eta2 is driven by the cubic term's slope.
+  set.seed(12)
+  data <- do.call(rbind, lapply(1:25, function(i) {
+    times <- cumsum(c(0, stats::rexp(14, 2) + 0.05))
+    x <- stats::rnorm(2, 0, 0.8)
+    y <- matrix(x, 15, 2, byrow = TRUE)
+    for (t in 2:15) {
+      steps <- ceiling((times[t] - times[t - 1]) / 0.01)
+      h <- (times[t] - times[t - 1]) / steps
+      for (s in seq_len(steps)) x <- x + c(-0.5 * x[1] - x[1]^3,
+        -0.6 * x[2] - 3 * x[1]^2) * h + sqrt(h) * stats::rnorm(2)
+      y[t, ] <- x
+    }
+    y <- y + stats::rnorm(30, 0, 0.2)
+    data.frame(id = i, time = times, Y1 = y[, 1], Y2 = y[, 2])
+  }))
+  fit <- function(cint2) suppressWarnings(suppressMessages(ctFit(data, ctModel(
+    type = "ct", manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2), DRIFT = c("a1", 0, 0, "a2"),
+    CINT = c("c1 + s(eta1, k = 5, name = 'f')", cint2), PARS = c("c1", "c2"),
+    DIFFUSION = c("d1", 0, 0, "d2"), MANIFESTVAR = c("r1", 0, 0, "r2"),
+    T0VAR = c("v1", 0, 0, "v2"), MANIFESTMEANS = matrix(0, 2, 1),
+    T0MEANS = matrix(c("m1||FALSE", "m2||FALSE"), 2), silent = TRUE),
+    backend = "julia", cores = 1, nlcontrol = list(maxtimestep = Inf),
+    optimcontrol = list(estonly = TRUE))))
+  with <- fit("c2 + ds(eta1, name = 'f')")
+  without <- fit("c2")
+  expect_length(unique(with$model_spec$penalty$term), 1L)
+  # One set of coefficients either way, and the slope explains eta2.
+  expect_length(with$estimate$raw, length(without$estimate$raw))
+  expect_gt(with$estimate$loglik - without$estimate$loglik, 10)
+})
+
+test_that("a censored item's response transform is fitted with its shape", {
+  skip_without_julia()
+  # Integers 0 to 10 whose distance on the latent scale bends with the value.
+  latent <- function(r) (r + 1.5 * sin(r / 2)) / 1.75
+  grid <- seq(0, 30, 0.01)
+  set.seed(13)
+  data <- do.call(rbind, lapply(1:40, function(i) {
+    eta <- as.numeric(stats::filter(stats::rnorm(15, 0, 1), 0.6, method = "recursive"))
+    y <- vapply(c(2.5, 2), function(m) {
+      l <- m + eta + stats::rnorm(15, 0, 0.4)
+      pmin(round(ifelse(l <= 0, 0, stats::approx(latent(grid), grid, l, rule = 2)$y)), 10)
+    }, numeric(15))
+    data.frame(id = i, time = 0:14, Y1 = y[, 1], Y2 = y[, 2])
+  }))
+  fit <- function(power, ...) suppressWarnings(suppressMessages(ctFit(data, ctModel(
+    type = "ct", manifestNames = c("Y1", "Y2"), latentNames = "eta1",
+    LAMBDA = matrix(c("1", "l2"), 2), CINT = matrix(0), T0MEANS = matrix(0),
+    MANIFESTMEANS = matrix(c("mm1||FALSE", "mm2||FALSE"), 2),
+    MANIFESTVAR = c("r1", 0, 0, "r2"), manifesttype = c(4, 4), censormin = c(0, 0),
+    censormax = c(10, 10), RESPONSE = matrix(c(0.5, 0.5, power, power), 2),
+    silent = TRUE), backend = "julia", cores = 1, ...)))
+  shaped <- fit("s(k = 5, name = 'face')")
+  expect_true(shaped$optim$converged)
+  expect_equal(rownames(summary(shaped)$smooths),
+    "s(Y1, Y2, name = 'face') in RESPONSE[1,2], RESPONSE[2,2]")
+  power <- fit("power", optimcontrol = list(estonly = TRUE))
+  expect_gt(shaped$estimate$loglik - power$estimate$loglik, 5)
+})
