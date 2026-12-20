@@ -2,7 +2,7 @@
 
 
 
-## 14/10/2026
+## 20/12/2026
 ### 4.0.0
 
 A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour. Where Julia is not available, `ctFit()` uses Stan, with a warning.
@@ -68,6 +68,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - Fixed: standard errors for combinations of parameters the data do not identify came from numerical rounding, and could inflate the standard errors of other parameters. Such parameters are now reported as unidentified, and the reports and plots of a julia fit give no standard error or interval for them or for the quantities that depend on them.
 - Fixed: computing quantities over several posterior draws with `cores > 1` could stop with a Stan exception, or return draws out of order, in `ctGenerateFromPriors()`, `ctKalman()`, `ctPredict()` and `plot()`.
 - Fixed: `backend='stan'` with `optimcontrol$estonly=TRUE` failed for models with time independent predictors, which also stopped `ctLOO()`.
+- Fixed: `ctLOO()` failed with version 0.3.0 of the mize package.
 - Fixed: a time independent predictor effect fixed to a value, such as `age=0.5`, was ignored by `backend='stan'`. Stan now gives an error for such effects, and `backend='julia'` fits them.
 - Fixed: with `backend='stan'`, a continuous time model whose DIFFUSION differed between subjects while DRIFT did not used the previous subject's diffusion for a subject whose first time interval equalled the previous subject's last.
 - Fixed: `ctACF()` and `ctACFresiduals()` dropped lag 0 from cross correlations.

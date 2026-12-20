@@ -55,7 +55,8 @@
 #'
 #'       test <- anova(f1, f2)
 #'       print(test)
-#'       test$Chisq[2]
+#'       print(test$Chisq[2])
+#'       ctJuliaKill("session")
 #'     }
 #' }
 #' @export
@@ -204,7 +205,8 @@ anova.ctStanFit <- function(object, ...) {
 #'       f1 <- ctFit(df,m1,cores=1)
 #'       f2 <- ctFit(df,m2,cores=1)
 #'
-#'       ctChisqTest(f1,f2)
+#'       print(ctChisqTest(f1,f2))
+#'       ctJuliaKill("session")
 #'     }
 #' }
 

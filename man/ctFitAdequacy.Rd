@@ -251,6 +251,7 @@ fit <- ctFit(ctsemtestdat, model, priors = TRUE)
 adequacy <- ctFitAdequacy(fit)
 print(adequacy)     # one row per family of tests
 print(plot(adequacy))
+ctJuliaKill("session")
 }
 }
 }

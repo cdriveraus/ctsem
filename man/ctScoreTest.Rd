@@ -422,6 +422,7 @@ print(st$fixed$cells)
 stc <- ctScoreTest(fit,
   covariates = ctsemtestdat[, c('id', 'TI1', 'TI2', 'TI3')])
 print(stc$covariates$TI1$joint)
+ctJuliaKill("session")
 }
 }
 }

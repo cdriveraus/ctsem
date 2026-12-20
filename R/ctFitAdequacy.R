@@ -270,6 +270,7 @@
 #' adequacy <- ctFitAdequacy(fit)
 #' print(adequacy)     # one row per family of tests
 #' print(plot(adequacy))
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export
@@ -1710,6 +1711,7 @@ ctFitAdequacy <- function(fit, covariates = NULL,
 #' # the family's adjusted p-value, which allows for the number of
 #' # correlations, is the test.
 #' print(plot(adequacy, family = 'residuals'))
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export

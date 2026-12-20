@@ -46,6 +46,7 @@ print(plot(adequacy))
 # the family's adjusted p-value, which allows for the number of
 # correlations, is the test.
 print(plot(adequacy, family = 'residuals'))
+ctJuliaKill("session")
 }
 }
 }

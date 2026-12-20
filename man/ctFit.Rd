@@ -546,11 +546,12 @@ growth <- ctModel(LAMBDA = matrix(1),
   CINT = 'slope', T0MEANS = 'initial')
 fitgrowth <- ctFit(ctsemtestdat, growth, priors = TRUE)
 print(summary(fitgrowth)$popmeans)
-summary(fitgrowth)$popsd
+print(summary(fitgrowth)$popsd)
 
 # Sampling the posterior instead of optimising:
 # ctFit(ctsemtestdat, model, sample = TRUE)
 # or, after a fit, ctFitUncertainty(fit, 'sample').
+ctJuliaKill("session")
 }
 }
 }

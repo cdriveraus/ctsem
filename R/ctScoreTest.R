@@ -456,6 +456,7 @@
 #' stc <- ctScoreTest(fit,
 #'   covariates = ctsemtestdat[, c('id', 'TI1', 'TI2', 'TI3')])
 #' print(stc$covariates$TI1$joint)
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export
@@ -2864,6 +2865,7 @@ ctScoreTest <- function(fit, covariates = NULL,
 #'
 #' # Two of the families, with the three strongest relaxations of each.
 #' print(plot(st, family = c('fixed', 'heterogeneity'), top = 3))
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export

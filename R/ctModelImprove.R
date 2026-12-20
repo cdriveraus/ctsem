@@ -273,6 +273,7 @@
 #'
 #' # Only simplify parts of the model the data do not identify.
 #' reduced <- ctModelImprove(fit, reduceOnly = TRUE)
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export
@@ -643,6 +644,7 @@ ctModelImprove <- function(fit, covariates = NULL,
 #' # With an adequacy check as well, the structural changes its families
 #' # point to are listed too, such as a slow process or a cycle.
 #' print(ctModelImproveProposals(fit, score = score, adequacy = ctFitAdequacy(fit)))
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export
@@ -2504,6 +2506,7 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
 #' # starting fit. Here round 1 keeps the freed innovation covariance (filled
 #' # point), and round 2 tries further changes and keeps none (open points).
 #' print(plot(improved))
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export

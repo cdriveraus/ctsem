@@ -317,6 +317,7 @@ print(summary(improved$fit))
 
 # Only simplify parts of the model the data do not identify.
 reduced <- ctModelImprove(fit, reduceOnly = TRUE)
+ctJuliaKill("session")
 }
 }
 }

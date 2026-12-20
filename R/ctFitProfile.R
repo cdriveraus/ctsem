@@ -630,6 +630,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
 #' # Each parameter's estimate and the limits of its 95 per cent profile
 #' # likelihood interval, on the raw scale, and whether the data identify it.
 #' print(result)
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export
@@ -706,6 +707,7 @@ print.ctFitProfile <- function(x, digits = 3, ...) {
 #'
 #' # One parameter only.
 #' plot(result, parameters = 'drift_eta1')
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export

@@ -22,3 +22,18 @@ test_that("every Rd file in man/ parses without a warning", {
   }
   expect_identical(problems, character(0))
 })
+
+# `R CMD check --as-cran` stops at an example that leaves a connection open, and
+# a Julia session is one. CRAN's machines have no Julia, so only a check on a
+# machine with it shows this.
+test_that("an example that uses Julia ends its session", {
+  man <- testthat::test_path("..", "..", "man")
+  skip_if_not(dir.exists(man), "the source tree's man directory")
+  open <- Filter(function(file) {
+    text <- readLines(file, encoding = "UTF-8", warn = FALSE)
+    text <- text[cumsum(grepl("^\\\\examples\\{", text)) > 0]
+    any(grepl("if (isTRUE(ctJuliaStatus()$available))", text, fixed = TRUE)) &&
+      !any(grepl("ctJuliaKill(\"session\")", text, fixed = TRUE))
+  }, list.files(man, "[.]Rd$", full.names = TRUE))
+  expect_identical(basename(as.character(open)), character(0))
+})

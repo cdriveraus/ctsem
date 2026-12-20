@@ -16,7 +16,7 @@ home:
   - text: Questions and discussion
     href: https://github.com/cdriveraus/ctsem/discussions
   - text: Tutorial preprint
-    href: https://osf.io/preprints/psyarxiv/4q9ex_v3
+    href: https://doi.org/10.31234/osf.io/4q9ex
 
 navbar:
   structure:
