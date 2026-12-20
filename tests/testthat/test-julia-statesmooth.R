@@ -258,10 +258,31 @@ test_that("a monotone curve is the whole drift of a fit, from a start whose firs
     T0MEANS = matrix("t0m||FALSE"), silent = TRUE))
   # From this start the step after the first pass gives explosive dynamics,
   # where the engine has no value to start from (`.ctTIsmoothStart()`).
+  # The filter's levels are judged where the passes have settled, at the last on
+  # the fit's curve: at the starting smoothing parameter of 10 it is nearly a
+  # line, which needs no substeps.
+  judged <- numeric()
+  move <- ctsem:::.ctJuliaSubstepMove
+  testthat::local_mocked_bindings(.ctJuliaSubstepMove = function(coarse, ...) {
+    judged <<- c(judged, coarse$penalty$lambda)
+    move(coarse, ...)
+  }, .package = "ctsem")
   set.seed(4)
   fit <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
     cores = 1)))
   expect_true(fit$optim$converged)
+  expect_true(fit$model_spec$penalty$settled)
+  expect_gte(length(judged), 1L)
+  expect_false(any(judged == 10))
+  expect_lt(judged[length(judged)], 10)
+  # A refit goes on from the smoothing parameter the fit kept and lands where
+  # the fit did: 0.13 standard errors away at most when written.
+  set.seed(5)
+  again <- suppressWarnings(suppressMessages(ctFitUpdate(fit, refit = TRUE,
+    cores = 1)))
+  expect_true(again$model_spec$penalty$settled)
+  expect_lt(max(abs(again$estimate$raw - fit$estimate$raw) /
+    sqrt(diag(fit$estimate$cov))), 0.5)
   linear <- suppressWarnings(suppressMessages(ctFit(data, .statesmooth_model("0"),
     backend = "julia", cores = 1, optimcontrol = list(estonly = TRUE))))
   expect_gt(fit$estimate$loglik, linear$estimate$loglik)
