@@ -18,6 +18,18 @@
 # are cells of the layer (`TanModel.XC`, `_tan_cat_each`), assembled for each
 # row as `_ordinal_thresholds!` assembles them (`TanCatPlan`).
 
+"""The last column of its row of MIXTURE that a manifest's components read."""
+function _mixture_ncols(mx::CTSEMItemMixture)
+    most = 0
+    for k in eachindex(mx.body)
+        most = max(most, mx.proportion[k], mx.cell[k])
+        for c in mx.col[k]
+            most = max(most, c)
+        end
+    end
+    return most
+end
+
 """A scalar with `W` tangents and a jet's second part, as a `TanVec`'s entry."""
 struct TanS{W}
     v::Float64
@@ -176,10 +188,10 @@ function _tan_cat_each(f::F, sp) where {F}
                 s = _layout_index(l, :WIENER)
                 s == 0 && continue
                 nr = l.nrows[s]
-                # Variability, a contaminant and delayed decisions too where
+                # The nondecision time's and the start's ranges too where
                 # the item has them (`_ordinal_thresholds!`).
                 hidden = sp.measurement.wienerhidden
-                for j in 1:(i <= length(hidden) && hidden[i] ? 9 : 3)
+                for j in 1:(i <= length(hidden) && hidden[i] ? 5 : 3)
                     k += 1
                     f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
                 end
@@ -192,6 +204,19 @@ function _tan_cat_each(f::F, sp) where {F}
             # A shaped transform's knot values follow (`_ordinal_thresholds!`).
             knots = sp.measurement.responseknots
             for j in 1:(2 + (i <= length(knots) ? knots[i] : 0))
+                k += 1
+                f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
+            end
+        end
+    end
+    # Then each manifest's mixture components' cells, its row of MIXTURE up
+    # to the last column a component reads (`_mixture_extras!`).
+    s = _layout_index(l, :MIXTURE)
+    if s != 0
+        mx = sp.measurement.mixtures
+        nr = l.nrows[s]
+        @inbounds for i in eachindex(mx)
+            for j in 1:_mixture_ncols(mx[i])
                 k += 1
                 f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
             end
@@ -222,46 +247,73 @@ struct TanCatPlan
     # A Wiener row with variability carries the rule's node count after its
     # cells, a constant (`_ordinal_thresholds!`).
     nodes::Int
+    # A manifest with mixture components (component_mixture.jl): `kind` is
+    # then its mixed kind, which the row functions take, `base` its type and
+    # `nbase` the extras of its own, which `first` and `ncell` describe; its
+    # components' cells start at `mixfirst` on `XC` (0-based), `mix` says
+    # which each is, and `ne` counts the components' extras too.
+    base::Vector{Int}
+    nbase::Vector{Int}
+    mixfirst::Vector{Int}
+    mix::Vector{CTSEMItemMixture}
+    # The manifests in the order the filter applies a row's categorical items
+    # (`CTSEMMeasurementRule.order`), all of them.
+    order::Vector{Int}
     # A censored row with a shaped transform carries its first knot and step
     # after its cells, constants; a step of zero where it has none.
     rstart::Vector{Float64}
     rstep::Vector{Float64}
 end
 TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1,
-    Float64[], Float64[])
+    Int[], Int[], Int[], CTSEMItemMixture[], Int[], Float64[], Float64[])
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
     any(t -> t != 0, types) || return TanCatPlan()
     kind, first, ncell, ne = zeros(Int, m), zeros(Int, m), zeros(Int, m), zeros(Int, m)
+    base, nbase, mixfirst = zeros(Int, m), zeros(Int, m), fill(-1, m)
     lo, hi = fill(-Inf, m), fill(Inf, m)
     for i in 1:min(m, length(types))
-        kind[i] = types[i]
+        base[i] = types[i]
+        kind[i] = _item_kind(sp, i)
     end
+    # A cell of MIXTURE is a component's; any other the manifest's own.
+    l = sp.parameter_axis
+    ms = _layout_index(l, :MIXTURE)
+    mixlo = ms == 0 ? 0 : l.first[ms]
+    mixhi = ms == 0 ? -1 : l.first[ms] + l.nrows[ms] * l.ncols[ms] - 1
     nxc = _tan_cat_each(sp) do k, cell, i
-        ncell[i] == 0 && (first[i] = k - 1)
-        ncell[i] += 1
+        if mixlo <= cell <= mixhi
+            mixfirst[i] < 0 && (mixfirst[i] = k - 1)
+        else
+            ncell[i] == 0 && (first[i] = k - 1)
+            ncell[i] += 1
+        end
     end
+    mx = sp.measurement.mixtures
+    mix = [i <= length(mx) ? mx[i] : CTSEMItemMixture() for i in 1:m]
     rstart, rstep = zeros(m), zeros(m)
     knots = sp.measurement.responseknots
     for i in 1:m
-        if kind[i] == CTSEM_OBS_CENSORED
-            ne[i] = 2 + ncell[i]
+        if base[i] == CTSEM_OBS_CENSORED
+            nbase[i] = 2 + ncell[i]
             i <= length(sp.censormin) && (lo[i] = sp.censormin[i])
             i <= length(sp.censormax) && (hi[i] = sp.censormax[i])
             if i <= length(knots) && knots[i] > 0
-                ne[i] += 2
+                nbase[i] += 2
                 rstart[i] = sp.measurement.responsestart[i]
                 rstep[i] = sp.measurement.responsestep[i]
             end
-        elseif kind[i] == CTSEM_OBS_WIENER && ncell[i] == _WIENER_HIDDEN_EXTRAS - 1
-            ne[i] = ncell[i] + 1
+        elseif base[i] == CTSEM_OBS_WIENER && ncell[i] == _WIENER_HIDDEN_EXTRAS - 1
+            nbase[i] = ncell[i] + 1
         else
-            ne[i] = ncell[i]
+            nbase[i] = ncell[i]
         end
+        ne[i] = isempty(mix[i].body) ? nbase[i] : _mixture_extras_count(mix[i], nbase[i])
     end
+    order = isempty(sp.measurement.order) ? collect(1:m) : copy(sp.measurement.order)
     return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
-        sp.measurement.nodes, rstart, rstep)
+        sp.measurement.nodes, base, nbase, mixfirst, mix, order, rstart, rstep)
 end
 
 """
@@ -269,7 +321,7 @@ Manifest `i`'s extras into `tau` from the layer's `XC`, as
 `_ordinal_thresholds!` assembles them; how many.
 """
 function _tan_cat_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int) where {W}
-    f, e, kind = plan.first[i], plan.ne[i], plan.kind[i]
+    f, e, kind = plan.first[i], plan.nbase[i], plan.base[i]
     if kind == CTSEM_OBS_CENSORED
         _ts_set!(tau, 1, TanS{W}(plan.lo[i]))
         _ts_set!(tau, 2, TanS{W}(plan.hi[i]))
@@ -291,7 +343,62 @@ function _tan_cat_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int) 
         end
         e > plan.ncell[i] && _ts_set!(tau, e, TanS{W}(Float64(plan.nodes)))
     end
-    return e
+    isempty(plan.mix[i].body) && return e
+    return _tan_mix_tau!(tau, XC, plan, i, e)
+end
+
+"""
+Manifest `i`'s mixture components after its own `nb` extras in `tau`, as
+`_mixture_extras!` assembles them; how many extras in all.
+"""
+function _tan_mix_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int,
+    nb::Int) where {W}
+    mx = plan.mix[i]
+    f = plan.mixfirst[i]
+    K = length(mx.body)
+    Z = TanS{W}(0.0)
+    for k in 1:K
+        _ts_set!(tau, nb + k, _ts_get(XC, f + mx.proportion[k]))
+    end
+    o = nb + K
+    for k in 1:K
+        _ts_set!(tau, o + 1, mx.cell[k] > 0 ? _ts_get(XC, f + mx.cell[k]) : Z)
+        if mx.body[k] == _MIX_CELLS
+            _ts_set!(tau, o + 2, Z)
+            for j in 1:nb
+                _ts_set!(tau, o + 2 + j, _ts_get(tau, j))
+            end
+            pos, col = mx.pos[k], mx.col[k]
+            for q in eachindex(pos)
+                _ts_set!(tau, o + 2 + pos[q], _ts_get(XC, f + col[q]))
+            end
+            o += 2 + nb
+        else
+            o += 1
+        end
+    end
+    R = 0
+    for k in 1:K
+        _ts_set!(tau, o + 1, TanS{W}(Float64(mx.body[k])))
+        _ts_set!(tau, o + 2, TanS{W}(mx.value[k]))
+        _ts_set!(tau, o + 3, TanS{W}(Float64(mx.proportion[k])))
+        _ts_set!(tau, o + 4, TanS{W}(Float64(mx.cell[k])))
+        o += 4
+    end
+    for k in 1:K
+        pos, col = mx.pos[k], mx.col[k]
+        for q in eachindex(pos)
+            _ts_set!(tau, o + 1, TanS{W}(Float64(k)))
+            _ts_set!(tau, o + 2, TanS{W}(Float64(pos[q])))
+            _ts_set!(tau, o + 3, TanS{W}(Float64(col[q])))
+            o += 3
+            R += 1
+        end
+    end
+    _ts_set!(tau, o + 1, TanS{W}(Float64(R)))
+    _ts_set!(tau, o + 2, TanS{W}(Float64(K)))
+    _ts_set!(tau, o + 3, TanS{W}(Float64(nb)))
+    return o + 3
 end
 
 """
@@ -301,7 +408,14 @@ cell at or below it, an asymptote's and a censored row's to their own.
 """
 function _tan_cat_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
     tb::Vector{TanS{W}}, e::Int, w::Float64) where {W}
-    f, kind = plan.first[i], plan.kind[i]
+    f, kind = plan.first[i], plan.base[i]
+    if !isempty(plan.mix[i].body)
+        # The components' cells take theirs, and a copy of an extra a
+        # component does not replace is the manifest's own, so its cotangent
+        # joins that one's (`_mixture_extras_cotangent!`). The dispersion is
+        # an extra of a mixed row and its cell the first of the manifest's.
+        e = _tan_mix_extras_bar!(XCbar, plan, i, tb, w)
+    end
     if kind == CTSEM_OBS_ORDINAL
         running = TanS{W}(0.0)
         for j in e:-1:1
@@ -318,6 +432,39 @@ function _tan_cat_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
         end
     end
     return XCbar
+end
+
+"""
+The cotangents `tb` of manifest `i`'s mixture components onto their cells in
+`XCbar`, times `w`, those of the copies' extras that are the manifest's own
+added to its own in `tb`; the manifest's own count of extras.
+"""
+function _tan_mix_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
+    tb::Vector{TanS{W}}, w::Float64) where {W}
+    mx = plan.mix[i]
+    f = plan.mixfirst[i]
+    nb = plan.nbase[i]
+    K = length(mx.body)
+    for k in 1:K
+        _ts_addat!(XCbar, f + mx.proportion[k], _ts_scale(tb[nb + k], w))
+    end
+    o = nb + K
+    for k in 1:K
+        mx.cell[k] > 0 && _ts_addat!(XCbar, f + mx.cell[k], _ts_scale(tb[o + 1], w))
+        if mx.body[k] == _MIX_CELLS
+            pos, col = mx.pos[k], mx.col[k]
+            for q in eachindex(pos)
+                _ts_addat!(XCbar, f + col[q], _ts_scale(tb[o + 2 + pos[q]], w))
+            end
+            for p in 1:nb
+                p in pos || (tb[p] = _ts_add(tb[p], tb[o + 2 + p]))
+            end
+            o += 2 + nb
+        else
+            o += 1
+        end
+    end
+    return nb
 end
 
 struct _TanCatTag end
@@ -367,8 +514,8 @@ end
 TanCatRec(n::Int, ::Val{W}) where {W} = TanCatRec{W}(0, TanCatObs{W}[], TanVec{W}(n),
     TanVec{W}(n))
 
-"""The dual of `_tan_cat_moments_lanes!`: its partials two lanes, the most a
-unit's coordinate or two carry."""
+"""The dual of a pass along at most two lanes (`_tan_cat_lane_pass!`), the
+most a unit's coordinate or two carry."""
 const _TanCatDual2 = ForwardDiff.Dual{ForwardDiff.Tag{_TanCatTag,Float64},Float64,2}
 
 """A sweep's scratch for its categorical rows, the extras' grown to the model
@@ -407,8 +554,7 @@ end
 
 """
 The last lane along which observation `o`'s inputs move -- `a`, `b`, the
-extras it reads (`tau`) -- 0 where none: a unit with one coordinate has one,
-and its moments are cheaper along that lane alone than in every input.
+extras it reads (`tau`) -- 0 where none: a unit with one coordinate has one.
 """
 function _tan_cat_live(o::TanCatObs{W}, tau::TanVec{W}) where {W}
     a, b = o.a, o.b
@@ -424,57 +570,73 @@ function _tan_cat_live(o::TanCatObs{W}, tau::TanVec{W}) where {W}
 end
 
 """
-`_tan_cat_moments!` where at most two lanes move the inputs
-(`_tan_cat_live`): the moment function at `_TanCatDual2` seeded with those
-lanes, whose partials are then the moments' and the Jacobian's tangents
-themselves. Needs `W >= 2`.
+One pass of the moment function along lanes `w0:(w0 + K - 1)`: each input
+`a`, `b` and the extras read is a dual of `K` partials holding its tangents
+along those lanes (zero past the sweep's `W`), so the moments' and the
+Jacobian's partials are their tangents along the same lanes. The first pass
+writes the values and zeroes every lane's tangents. A status code, as
+`_tan_cat_moments!`.
 """
-function _tan_cat_moments_lanes!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W},
-    e::Int) where {W}
-    D = _TanCatDual2
+function _tan_cat_lane_pass!(o::TanCatObs{W}, taud::Vector{D}, Jd::Matrix{D},
+    tau::TanVec{W}, e::Int, w0::Int, first::Bool, ::Val{K}) where {W,D,K}
     p = 2 + o.nr
     a, b = o.a, o.b
-    taud = cs.taud2
+    lanes(d::NTuple{W,Float64}) = ForwardDiff.Partials(ntuple(k -> (w = w0 + k - 1;
+        w <= W ? @inbounds(d[w]) : 0.0), Val(K)))
     @inbounds for t in 1:e
         taud[t] = o.lo <= t < o.lo + o.nr ?
-            D(tau.v[t], ForwardDiff.Partials((tau.d[1, t], tau.d[2, t]))) : D(tau.v[t])
+            D(tau.v[t], ForwardDiff.Partials(ntuple(k -> (w = w0 + k - 1;
+                w <= W ? tau.d[w, t] : 0.0), Val(K)))) : D(tau.v[t])
     end
-    Jd = cs.Jd2
     fill!(Jd, zero(D))
     nodes, weights = _binary_rule()
-    logZ, m, v, handled = _binary_moment_partials!(Jd,
-        D(a.v, ForwardDiff.Partials((a.d[1], a.d[2]))),
-        D(b.v, ForwardDiff.Partials((b.d[1], b.d[2]))), o.y, nodes, weights,
-        view(taud, 1:e), o.kind)
-    handled || return _TAN_REFUSED
-    isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
-    lanes(x) = ntuple(w -> w <= 2 ? ForwardDiff.partials(x, w) : 0.0, Val(W))
-    o.logZ = TanS{W}(ForwardDiff.value(logZ), lanes(logZ), 0.0)
-    o.m = TanS{W}(ForwardDiff.value(m), lanes(m), 0.0)
-    o.v = TanS{W}(ForwardDiff.value(v), lanes(v), 0.0)
+    logZ, m, v, handled = _binary_moment_partials!(Jd, D(a.v, lanes(a.d)),
+        D(b.v, lanes(b.d)), o.y, nodes, weights, view(taud, 1:e), o.kind)
+    handled && isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
+    put(s::TanS{W}, x) = TanS{W}(ForwardDiff.value(x), ntuple(w -> w0 <= w < w0 + K ?
+        ForwardDiff.partials(x, w - w0 + 1) : first ? 0.0 : s.d[w], Val(W)), 0.0)
+    o.logZ = put(o.logZ, logZ)
+    o.m = put(o.m, m)
+    o.v = put(o.v, v)
     @inbounds for cc in 1:p, r in 1:3
         x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
-        o.Jv[r, cc] = ForwardDiff.value(x)
-        for w in 1:W
-            o.Jd[w, r, cc] = w <= 2 ? ForwardDiff.partials(x, w) : 0.0
+        if first
+            o.Jv[r, cc] = ForwardDiff.value(x)
+            o.Js[r, cc] = 0.0
+            for w in 1:W
+                o.Jd[w, r, cc] = 0.0
+            end
         end
-        o.Js[r, cc] = 0.0
+        for k in 1:K
+            w = w0 + k - 1
+            w <= W && (o.Jd[w, r, cc] = ForwardDiff.partials(x, k))
+        end
     end
     return _TAN_OK
 end
 
 """
 Observation `o`'s moments and their Jacobian at its `a`, `b` and the row's
-`e` assembled extras `tau`: the moment function at `_TanCatDual`, an input it
-reads a partial, its moments' tangents along the lanes and its Jacobian's
-contracted from the partials. A row reading more than five inputs (a Wiener
-row with variability) takes them five at a time, each pass seeding its own.
-A status code: `_TAN_REFUSED` where the partials are not the rule's own
-(`_binary_moment_partials!`), `_TAN_INVALID` where the observation has no
-support.
+`e` assembled extras `tau`, with their tangents along the sweep's lanes, of
+which `live` is the last that moves them (`_tan_cat_live`). Each pass runs the
+moment function once at a dual of five partials (two where at most two lanes
+move), seeded one of two ways, whichever takes fewer passes:
+- by lane (`_tan_cat_lane_pass!`), five lanes a pass: the partials are the
+  tangents. A unit of up to five coordinates takes one pass whatever the row
+  reads.
+- by input, five of the inputs that move a pass: the partials are derivatives
+  in those inputs, contracted with their tangents. An input with no tangent
+  adds nothing to a contraction, so a Hessian's twelve lanes take one pass
+  where a row reads few moving inputs.
+A status code: `_TAN_INVALID` where the observation has no support, or where
+the partials are not the rule's own (`_binary_moment_partials!`). The second is
+a mode search that used its budget, at a prediction some 1e12 units wide that a
+trial point with explosive dynamics makes, so the point is invalid. Refused
+there, it stopped the fit.
 """
 function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W},
-    e::Int) where {W}
+    e::Int, live::Int) where {W}
+    live <= 2 && return _tan_cat_lane_pass!(o, cs.taud2, cs.Jd2, tau, e, 1, true, Val(2))
     D = _TanCatDual
     p = 2 + o.nr
     taud = cs.taud
@@ -483,42 +645,67 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
     a, b = o.a, o.b
     # The inputs' tangents: `a`'s, `b`'s, the extras read.
     du(j::Int, w::Int) = j == 1 ? a.d[w] : j == 2 ? b.d[w] : @inbounds(tau.d[w, o.lo + j - 3])
-    seed(j::Int, j0::Int) = ForwardDiff.Partials(ntuple(q -> q == j - j0 + 1 ? 1.0 : 0.0, Val(5)))
+    moves(j::Int) = any(w -> !iszero(du(j, w)), 1:W)
+    if cld(live, 5) <= cld(count(moves, 1:p), 5)
+        for w0 in 1:5:live
+            st = _tan_cat_lane_pass!(o, taud, Jd, tau, e, w0, w0 == 1, Val(5))
+            st == _TAN_OK || return st
+        end
+        return _TAN_OK
+    end
+    seed(r::Int) = ForwardDiff.Partials(ntuple(q -> q == r ? 1.0 : 0.0, Val(5)))
     zl = ntuple(_ -> 0.0, Val(W))
     dlogZ, dm, dv = zl, zl, zl
-    for j0 in 1:5:p
-        j1 = min(j0 + 4, p)
+    next = 1
+    pass = 0
+    while true
+        # This pass's inputs, `sel[1:ns]`: the next five that move. The first
+        # pass runs whether or not any does, for the moments themselves.
+        sel = (0, 0, 0, 0, 0)
+        ns = 0
+        while next <= p && ns < 5
+            if moves(next)
+                ns += 1
+                sel = Base.setindex(sel, next, ns)
+            end
+            next += 1
+        end
+        pass += 1
+        ns == 0 && pass > 1 && break
         @inbounds for t in 1:e
             q = t - o.lo + 3
-            taud[t] = 3 <= q <= p && j0 <= q <= j1 ? D(tau.v[t], seed(q, j0)) : D(tau.v[t])
+            r = 3 <= q <= p ? _tan_cat_slot(sel, ns, q) : 0
+            taud[t] = r > 0 ? D(tau.v[t], seed(r)) : D(tau.v[t])
         end
         fill!(Jd, zero(D))
-        ad = j0 <= 1 <= j1 ? D(a.v, seed(1, j0)) : D(a.v)
-        bd = j0 <= 2 <= j1 ? D(b.v, seed(2, j0)) : D(b.v)
+        ra = _tan_cat_slot(sel, ns, 1)
+        rb = _tan_cat_slot(sel, ns, 2)
+        ad = ra > 0 ? D(a.v, seed(ra)) : D(a.v)
+        bd = rb > 0 ? D(b.v, seed(rb)) : D(b.v)
         logZ, m, v, handled = _binary_moment_partials!(Jd, ad, bd, o.y, nodes, weights,
             view(taud, 1:e), o.kind)
-        handled || return _TAN_REFUSED
-        isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
-        dlogZ = _tan_cat_contract(dlogZ, logZ, du, j0, j1)
-        dm = _tan_cat_contract(dm, m, du, j0, j1)
-        dv = _tan_cat_contract(dv, v, du, j0, j1)
-        if j0 == 1
+        handled && isfinite(ForwardDiff.value(logZ)) || return _TAN_INVALID
+        dlogZ = _tan_cat_contract(dlogZ, logZ, du, sel, ns)
+        dm = _tan_cat_contract(dm, m, du, sel, ns)
+        dv = _tan_cat_contract(dv, v, du, sel, ns)
+        if pass == 1
             o.logZ = TanS{W}(ForwardDiff.value(logZ), zl, 0.0)
             o.m = TanS{W}(ForwardDiff.value(m), zl, 0.0)
             o.v = TanS{W}(ForwardDiff.value(v), zl, 0.0)
         end
         @inbounds for cc in 1:p, r in 1:3
             x = Jd[r, cc <= 2 ? cc : o.lo + cc - 1]
-            j0 == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
+            pass == 1 && (o.Jv[r, cc] = ForwardDiff.value(x); o.Js[r, cc] = 0.0)
             h = ForwardDiff.partials(x)
             for w in 1:W
-                acc = j0 == 1 ? 0.0 : o.Jd[w, r, cc]
-                for j in j0:j1
-                    acc = muladd(h[j - j0 + 1], du(j, w), acc)
+                acc = pass == 1 ? 0.0 : o.Jd[w, r, cc]
+                for k in 1:ns
+                    acc = muladd(h[k], du(sel[k], w), acc)
                 end
                 o.Jd[w, r, cc] = acc
             end
         end
+        next > p && break
     end
     o.logZ = TanS{W}(o.logZ.v, dlogZ, 0.0)
     o.m = TanS{W}(o.m.v, dm, 0.0)
@@ -527,17 +714,26 @@ function _tan_cat_moments!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVec{W}
 end
 
 """A moment at the dual's tangents along the lanes, `d` plus its partials for
-inputs `j0:j1` contracted with their tangents `du`."""
-@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F, j0::Int,
-    j1::Int) where {W,F}
+the inputs `sel[1:ns]` contracted with their tangents `du`."""
+@inline function _tan_cat_contract(d::NTuple{W,Float64}, x::_TanCatDual, du::F,
+    sel::NTuple{5,Int}, ns::Int) where {W,F}
     h = ForwardDiff.partials(x)
     return ntuple(Val(W)) do w
         acc = d[w]
-        for j in j0:j1
-            acc = muladd(h[j - j0 + 1], du(j, w), acc)
+        for k in 1:ns
+            acc = muladd(h[k], du(@inbounds(sel[k]), w), acc)
         end
         acc
     end
+end
+
+"""Where input `q` is seeded in a pass of `_tan_cat_moments!` that seeds the
+inputs `sel[1:ns]`; 0 where it is not."""
+@inline function _tan_cat_slot(sel::NTuple{5,Int}, ns::Int, q::Int)
+    for r in 1:ns
+        @inbounds(sel[r]) == q && return r
+    end
+    return 0
 end
 
 """
@@ -568,8 +764,7 @@ function _tan_cat_moments_jet!(o::TanCatObs{W}, cs::TanCatScratch{W}, tau::TanVe
     a, b = o.a, o.b
     logZ, m, v, handled = _binary_moment_partials!(Jm, jet(a.v, a.d, a.s),
         jet(b.v, b.d, b.s), o.y, nodes, weights, view(tauj, 1:e), o.kind)
-    handled || return _TAN_REFUSED
-    isfinite(logZ.v) || return _TAN_INVALID
+    handled && isfinite(logZ.v) || return _TAN_INVALID
     lanes(x) = ntuple(w -> w <= JW ? x.d[w] : 0.0, Val(W))
     o.logZ = TanS{W}(logZ.v, lanes(logZ), logZ.s)
     o.m = TanS{W}(m.v, lanes(m), m.s)
@@ -601,7 +796,7 @@ function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, sw, mod, y::AbstractVector{Fl
     any(k -> isfinite(y[k]) && kind[k] > 0, eachindex(y)) || return _TAN_OK
     cs = _tan_cat_scratch!(sw.cat::TanCatScratch{W}, plan.emax)
     _tan_copy!(rec.prior, x)
-    for k in eachindex(y)
+    for k in plan.order
         (isfinite(y[k]) && kind[k] > 0) || continue
         st = _tan_cat_obs!(x, P, rec, cs, mod, k, y[k], sw.ll)
         st == _TAN_OK || return st
@@ -661,14 +856,14 @@ function _tan_cat_obs!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
     # At the floor the filter adds the likelihood at `a` and moves nothing
     # (`_binary_moments`, `_ekf_binary_update!`).
     o.floor = !(b.v > _CTSEM_MIN_VARIANCE[])
-    # Along at most two lanes, the moments at two partials; otherwise in every
-    # input they read, or along the jet sweep's lanes.
-    narrow = W >= 2 && _tan_cat_live(o, cs.tau) <= 2
+    # A jet sweep's moments along its lanes, two where at most two move.
+    live = _tan_cat_live(o, cs.tau)
     st = if x.jet
-        narrow ? _ctsem_barrier(_tan_cat_moments_jet!, o, cs, cs.tau, e, Val(2))::Int :
+        W >= 2 && live <= 2 ?
+            _ctsem_barrier(_tan_cat_moments_jet!, o, cs, cs.tau, e, Val(2))::Int :
             _ctsem_barrier(_tan_cat_moments_jet!, o, cs, cs.tau, e, Val(W))::Int
     else
-        narrow ? _tan_cat_moments_lanes!(o, cs, cs.tau, e) : _tan_cat_moments!(o, cs, cs.tau, e)
+        _tan_cat_moments!(o, cs, cs.tau, e, live)
     end
     st == _TAN_OK || return st
     ll[1] += o.logZ.v

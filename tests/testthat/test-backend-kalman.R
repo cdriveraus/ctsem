@@ -109,14 +109,14 @@ test_that("tracing does not change the filter", {
   raw <- stats::rnorm(npar, 0, .3)
   asmodel <- ctsem:::.ctBackendAsModel(spec)
 
-  plain <- ctJuliaEvaluate(asmodel, raw, gradient = FALSE)$value
+  plain <- ctFitObjective(asmodel, raw, gradient = FALSE)$value
   traced <- ctsem:::.ctBackendKalmanRaw(asmodel, raw)
   # Same likelihood two ways: summed per subject, and summed per row.
   expect_equal(sum(traced$subject_loglik), plain, tolerance = 1e-12)
   expect_equal(sum(traced$llrow), plain, tolerance = 1e-10)
 
   # And the gradient is untouched by the recording code existing at all.
-  expect_equal(ctJuliaEvaluate(asmodel, raw, gradient = TRUE)$value, plain,
+  expect_equal(ctFitObjective(asmodel, raw, gradient = TRUE)$value, plain,
     tolerance = 1e-14)
 
   # A row with nothing observed cannot update anything, and must contribute
@@ -375,6 +375,19 @@ test_that("standardised residuals feed ctResiduals and ctACFresiduals", {
   expect_true(all(c("Subject", "Time", "Y1") %in% names(residuals)))
   expect_equal(stats::sd(as.numeric(residuals[["Y1"]])), 1, tolerance = .1)
   expect_equal(mean(as.numeric(residuals[["Y1"]])), 0, tolerance = .1)
+
+  # residuals() gives the same standardised errors, and by default the raw
+  # ones: each observation minus its prediction from the earlier rows.
+  expect_equal(suppressMessages(residuals(fit, type = "standardised")), residuals)
+  raw <- suppressMessages(residuals(fit))
+  k <- data.table::as.data.table(meltkalman(suppressMessages(ctKalmanArray(fit))))
+  pred <- k[Element %in% "yprior" & Row %in% "Y1",
+    list(Subject = as.character(Subject), Time, yprior = value)]
+  both <- merge(merge(data.frame(Subject = as.character(raw$Subject), Time = raw$Time,
+    res = raw$Y1), pred), data.frame(Subject = as.character(data$id),
+      Time = data$time, Y1 = data$Y1))
+  expect_equal(nrow(both), nrow(data))
+  expect_equal(both$res, both$Y1 - both$yprior)
 })
 
 # Three things the engines now do exactly where Stan is knowingly approximate.
@@ -404,7 +417,7 @@ test_that("the measurement model is re-evaluated at the updated state", {
   data <- .kalman_indvarmeans_data()
   expect_true(all(model$pars$indvarying[model$pars$matrix == "MANIFESTMEANS"]))
 
-  # No priors, so ctJuliaEvaluate() below is the likelihood the trace reports:
+  # No priors, so ctFitObjective() below is the likelihood the trace reports:
   # 'randomCorr' puts a prior on the two intercepts' correlation, and the
   # evaluated objective would then be a posterior.
   # Augmented by name: the trace is checked on carrier states, and 'auto'
@@ -438,7 +451,7 @@ test_that("the measurement model is re-evaluated at the updated state", {
 
   # None of which may touch the likelihood.
   expect_equal(sum(traced$subject_loglik),
-    ctJuliaEvaluate(asmodel, raw, gradient = FALSE)$value, tolerance = 1e-12)
+    ctFitObjective(asmodel, raw, gradient = FALSE)$value, tolerance = 1e-12)
 })
 
 test_that("the interval transition is the Jacobian of the interval", {
@@ -684,7 +697,7 @@ test_that('the integration method is read from the fit rather than guessed', {
   cases <- list(
     augmented = list(intoverpop = "augmented", optimize = TRUE),
     laplace = list(intoverpop = 'laplace', optimize = TRUE),
-    none = list(intoverpop = FALSE, optimize = FALSE))
+    none = list(intoverpop = FALSE, sample = TRUE))
 
   for (nm in names(cases)) {
     args <- c(list(datalong = dat, model = model, backend = 'julia', cores = 1,
@@ -718,9 +731,9 @@ test_that('the integration method is read from the fit rather than guessed', {
 
 .kalman_ti_model <- function() {
   model <- suppressMessages(ctModel(type = "ct", manifestNames = "Y1",
-    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix("drift"),
-    DIFFUSION = matrix("diffusion"), MANIFESTVAR = matrix(.3),
-    MANIFESTMEANS = matrix("mm"), T0VAR = matrix(1), T0MEANS = matrix(0),
+    latentNames = "eta1", LAMBDA = matrix(1), DRIFT = matrix("drift||||TI1"),
+    DIFFUSION = matrix("diffusion||||TI1"), MANIFESTVAR = matrix(.3),
+    MANIFESTMEANS = matrix("mm||||TI1"), T0VAR = matrix(1), T0MEANS = matrix(0),
     CINT = matrix(0), TIpredNames = "TI1"))
   model$pars$indvarying <- model$pars$param %in% "mm"
   model

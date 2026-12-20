@@ -155,9 +155,10 @@ It accumulates `S = sum V' S_t^-1 V` and `s = sum V' S_t^-1 y_t` with
 Exact for a linear Gaussian model; the R side sends it for no other.
 
 Two sources of `G`. Own variances (`block` false): each item its own sd on a
-reduced-rank level (`popunique`), `G` diagonal, the items' sds times their
-slopes, the level's shared loadings left to the Laplace layer. A full-rank
-level's effects (`block` true): the level's covariance taken in the order
+reduced-rank level whose root is its loadings, `G` diagonal, the items' sds
+times their slopes, the level's shared loadings left to the Laplace layer. The
+effects of a level whose root is its covariance's factor
+(`_laplace_full_root`; `block` true): the level's covariance taken in the order
 `perm` -- the effects the layer keeps first, the items last -- and factored,
 `[[C_LL, 0], [C_FL, C_FF]]`; the layer keeps the leading columns as its
 coordinates, so the items' conditional mean `C_FL u_L` is in the member's
@@ -183,11 +184,28 @@ deviations are its own is built after the `EKFParameters` it wraps:
     `slope * (log1p_exp(2 raw - 1) sd_scale + 1e-10) * u`, `u ~ N(0, 1)`.
   * `block`, and for it the level's construction (`_level_popcov`'s
     arguments: `lv_sd`, `lv_cor`, `lv_sdfix`, `lv_corfix`, `lv_scale`,
-    `lv_code`), the order `perm` (the layer's effects, then the items in item
-    order), and `lparams`, the raw positions of the level's free scales and
-    correlations, which the closing term's cotangent reaches; `version`,
+    `lv_code`; or where `lv_load` is not empty `_level_loadcov`'s: `lv_load`,
+    `lv_row`, `lv_col`, `lv_sd`, `lv_scale`), the order `perm` (the
+    layer's effects, then the items in item order), and `lparams`, the raw
+    positions of the level's free scales and correlations or loadings, which
+    the closing term's cotangent reaches; `version`,
     counted up each time the fields are set, which the filter's cached factor
     is checked against (`_hybrid_block_cached!`).
+
+Items and the effects they read are one to one, item `h` reading effect
+`effect[h]` with its constant `slope[h]`, unless `varying`: then an item may
+also be a mean cell that is affine in several integrated effects jointly, with
+slopes that depend on the unit's coordinates and the population parameters
+(a latent interaction's `w * xi1 * xi2`, with `xi1` a coordinate). The effects
+are then a list of their own, `effect`, `psi_index`, `sd_scale` and `vpos`
+(the subject value each shifts) indexed by effect, and the items' slopes are
+the matrix `J` (items by effects): `slope[h]` on effect `ieff[h]` for an item
+whose cell is the effect's own (`cell[h]` 0), else, for the item's cell at
+position `cell[h]` of the parameter vector, `J[h, e] = cell(v + e_e) - cell(v)`
+at the subject's values `v`, exact since the cell is affine in each effect
+(`_hybrid_slopes!`). The columns' factor is then `G = J F`, `F` the effects'
+own sds or the trailing block of the level's factor (`_hybrid_factor!`).
+`want` marks the item cells among the parameter vector's.
 """
 mutable struct CTSEMHybrid
     kind::Vector{Int}
@@ -207,12 +225,28 @@ mutable struct CTSEMHybrid
     lparams::Vector{Int}
     version::Int
     pred::Vector{Int}
+    varying::Bool
+    ieff::Vector{Int}
+    cell::Vector{Int}
+    vpos::Vector{Int}
+    want::Vector{Bool}
+    lv_load::Vector{Int}
+    lv_row::Vector{Int}
+    lv_col::Vector{Int}
 end
 CTSEMHybrid() = CTSEMHybrid(Int[], Int[], Int[], Int[], Float64[], Float64[], false,
-    Int[], Int[], Float64[], Float64[], Float64[], 0, Int[], Int[], 0, Int[])
+    Int[], Int[], Float64[], Float64[], Float64[], 0, Int[], Int[], 0, Int[], false,
+    Int[], Int[], Int[], Bool[], Int[], Int[], Int[])
 _hybrid_on(h::CTSEMHybrid) = !isempty(h.effect)
-"""The model's hybrid item count, the capacity every per-item array is sized by."""
-_hybrid_items(h::CTSEMHybrid) = length(h.effect)
+"""The model's hybrid item count: the columns a pass can carry."""
+_hybrid_items(h::CTSEMHybrid) = length(h.kind)
+"""The integrated effects' count: the dimension of the deviations `u`."""
+_hybrid_neff(h::CTSEMHybrid) = length(h.effect)
+"""The capacity every per-item and per-deviation array is sized by."""
+_hybrid_cap(h::CTSEMHybrid) = max(length(h.kind), length(h.effect))
+"""An item's constant slope in effect space: 1 for the effects' own factor
+where the slopes are a matrix (`varying`), the item's own otherwise."""
+@inline _hybrid_eslope(h::CTSEMHybrid, k::Integer) = h.varying ? 1.0 : h.slope[k]
 
 """
     CTSEMStationaryElements
@@ -252,6 +286,17 @@ is the whole of both, and the two are not combined.
     latents whose start is as written, the first run is already at the start
     mean and this is off. R refuses it beside `given_mean`, whose
     conditioning reads the covariance the noise builds.
+  * `horizon` -- for `stationary = TRUE` as for the elements: the longest
+    time `H` the start's moments are integrated over,
+    `int_0^h e^{A s} Q e^{A' s} ds` and `int_0^h e^{A s} ds c`
+    (`_ctsem_stationary_noise!`, `_ctsem_stationary_solve!`). R sets it to
+    ten times the longest subject span in the fit's data
+    (`.ctStationaryHorizon()`). The start takes the stationary moments,
+    `h = Inf`, while the drift's time scale is under a tenth of `H`, and
+    `h` falls smoothly to `H` as the time scale reaches `H`
+    (`_ctsem_horizon_of_timescale`), so the moments exist for every drift.
+    `Inf`, the default, is the stationary moments always, which a singular or
+    unstable drift does not have.
 
 Empty, and off, unless R sent the marks (`ekf_from_columns`).
 """
@@ -263,9 +308,10 @@ mutable struct CTSEMStationaryElements
     given_mean::Vector{Int}
     given_cov::Vector{Int}
     reevaluate::Bool
+    horizon::Float64
 end
 CTSEMStationaryElements() = CTSEMStationaryElements(Bool[], Int[], Vector{Int}[], Int[],
-    Int[], Int[], false)
+    Int[], Int[], false, Inf)
 _stationary_elements_on(s::CTSEMStationaryElements) = !isempty(s.inclosure)
 # None, for callers that have no model's to pass. Never filled.
 const _CTSEM_NO_STATIONARY_ELEMENTS = CTSEMStationaryElements()
@@ -334,7 +380,7 @@ axis used to view the flattened parameter vector as named model matrices.
 
 const _CTSEM_MATRIX_SLOTS = (:PARS, :T0MEANS, :LAMBDA, :DRIFT, :DIFFUSION,
     :MANIFESTVAR, :MANIFESTMEANS, :CINT, :T0VAR, :TDPREDEFFECT, :JAx, :Jy, :Jtd,
-    :THRESHOLDS, :ASYMPTOTES, :RESPONSE, :RAWPOPVAR, :WIENER)
+    :THRESHOLDS, :ASYMPTOTES, :RESPONSE, :RAWPOPVAR, :WIENER, :MIXTURE, :TDRANDOM)
 
 @eval @inline function _matrix_slot(s::Symbol)
     $([:(s === $(QuoteNode(n)) && return $i) for (i, n) in enumerate(_CTSEM_MATRIX_SLOTS)]...)
@@ -499,6 +545,52 @@ end
 CTSEMCovZeros() = CTSEMCovZeros(CTSEMZeroCells(), CTSEMZeroCells(), CTSEMZeroCells())
 
 """
+One manifest variable's mixture components (what the binary values of
+ctModel's `TDrandom` make of it, component_mixture.jl), from the
+specification; no components for a variable without any. Component `k` has
+`body[k]`: 1 the variable's own density at replaced cells, 2 a uniform
+density, 3 all mass at the recorded value `value[k]` (a uniform over
+categories keeps their number there).
+`proportion[k]` is the column of the variable's row of MIXTURE that holds its
+proportion,
+`cell[k]` the column of its intercept's shift (body 1) or of a fixed
+density's parameter (a choice and response time's longest contaminant time),
+0 for none. `pos[k]` and `col[k]`, for body 1: the assembled extras it
+replaces (`_ordinal_thresholds!`) and the columns that hold their values.
+`source[k]` is the drawn value the component belongs to (`CTSEMDrawn`), 0 for
+none: a row run at a held value of it takes the component's proportion as
+that value (`_mixture_extras!`).
+"""
+struct CTSEMItemMixture
+    body::Vector{Int}
+    value::Vector{Float64}
+    proportion::Vector{Int}
+    cell::Vector{Int}
+    pos::Vector{Vector{Int}}
+    col::Vector{Vector{Int}}
+    source::Vector{Int}
+end
+CTSEMItemMixture() = CTSEMItemMixture(Int[], Float64[], Int[], Int[], Vector{Int}[],
+    Vector{Int}[], Int[])
+
+"""
+The values drawn at each row (ctModel's `TDrandom`, drawn_update.jl), from the
+specification; none for a model without any. Value `v` has `kind[v]`: 1
+binary, 1 with the probability in its row of TDRANDOM and 0 otherwise, or 2
+standard normal. `slot[v]` is its place among a row's TD predictors, where a
+cell reads it and the data hold zero. `mark` is the TD predictor that says
+where the values are drawn (`_drawn_here`): not zero at a row of the data, and
+zero, as every TD predictor is, at a row a function adds for a time grid; 0,
+none, and every row draws.
+"""
+struct CTSEMDrawn
+    kind::Vector{Int}
+    slot::Vector{Int}
+    mark::Int
+end
+CTSEMDrawn() = CTSEMDrawn(Int[], Int[], 0)
+
+"""
 How a row integrates what its measurement does not take as a mean: `nodes`,
 the quadrature nodes per state a variance, threshold, asymptote or Wiener cell
 reads (`_ekf_mixture_update!`; one is the plug-in update, at the predicted
@@ -506,8 +598,12 @@ state) and per Wiener variability (`_wiener_mixture!`); `points`, where
 positive, the points a shift of a lattice rule a group of states the mixture
 integrates together takes where its product rule, `nodes` to the power of its
 states, has more (`_mixture_rule!`); `wienerhidden`,
-per manifest, whether a Wiener item has variability, contaminant or delay
-cells (WIENER's fourth to ninth columns), whose extras then carry them; and
+per manifest, whether a Wiener item has a range of its nondecision time or
+start (WIENER's fourth and fifth columns), whose extras then carry them;
+`mixtures`, per manifest, its mixture components (`CTSEMItemMixture`), empty
+for a model without any; `drawn`, the values drawn at each row
+(`CTSEMDrawn`), whose normal ones a row takes at `nodes` too
+(`_ekf_drawn_update!`); and
 per manifest a censored item's shaped response transform (`_ResponseSpline`):
 `responseknots` its knot count, 0 for none, whose values are RESPONSE's
 columns from the third, and `responsestart` and `responsestep` its first knot
@@ -518,11 +614,24 @@ mutable struct CTSEMMeasurementRule
     nodes::Int
     points::Int
     wienerhidden::Vector{Bool}
+    mixtures::Vector{CTSEMItemMixture}
+    drawn::CTSEMDrawn
+    # The order a row's categorical items are applied in, as manifest indices,
+    # or empty for the manifests' own order. The items are applied one at a
+    # time with a Gaussian projection between (`_ekf_categorical_rows!`), so
+    # their order changes the likelihood a little; R sends the manifests in the
+    # order of their names, so the order a model lists them in does not matter.
+    # Every loop over a row's categorical items takes it: the filter's
+    # (`_ekf_binary_subset`, whose list the reverse pass and the item PIT
+    # replay) and the tangent sweep's (`TanCatPlan.order`).
+    order::Vector{Int}
+    # Shaped response transforms, per manifest (the docstring above).
     responseknots::Vector{Int}
     responsestart::Vector{Float64}
     responsestep::Vector{Float64}
 end
-CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], Int[], Float64[], Float64[])
+CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[],
+    CTSEMDrawn(), Int[], Int[], Float64[], Float64[])
 
 """
 A covariance construction code with the matrix's solved zero cells, which

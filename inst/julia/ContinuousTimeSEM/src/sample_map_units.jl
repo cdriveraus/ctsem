@@ -1,32 +1,33 @@
 ################################################################################
-# Learnt functions of theta on the map's units
+# The units' learnt parts: their scale and the members' functions of theta
 ################################################################################
 #
-# The members' summaries are fixed in their raw effects, so where a unit's
-# conditional moves with theta the map's units do not follow, and their latent
-# coordinates swing with theta (review/SAMPLING-map-learnt-units-2026-12-06.md).
-# Placing each unit at its mode (`_jmap_place`) follows it exactly at 9 to 20
-# times a gradient. Two cheaper ways follow it approximately, learnt once the
-# windows have learnt everything else; both are functions of theta applied to
-# the units, so the change of variables stays exact whatever they are and they
-# decide only the geometry.
+# A member's fixed summary follows theta only through its cells and its line,
+# so where a unit's conditional moves with theta otherwise the map's units do
+# not follow, and their latent coordinates swing with theta
+# (review/SAMPLING-map-learnt-units-2026-12-06.md). Placing each unit at its
+# mode (`_jmap_place`) follows it exactly at 9 to 20 times a gradient. Two
+# parts learnt from posterior draws follow it approximately, once the windows
+# have learnt the rest and again at each refit during the kept draws
+# (`_jmap_learn_units`). Each is a fixed function of theta once learnt, so the
+# change of variables stays exact whatever they are and they decide only the
+# geometry.
 #
-# - A common scale (`_JMapScale`, `_jmap_learn_scale`): every unit's latent
+# - The units' scale (`_JMapScale`, `_jmap_learn_scale`): every unit's latent
 #   coordinates times `exp(e / 2)`, `e` linear in theta's features, regressed
-#   from the last window's draws carried into the final map and the check
-#   window's. No solve.
+#   on draws carried into the map. No solve.
 # - Unit functions (`_JMapUnitFns`, `_jmap_fit_unitfns`): each member's
 #   summary written by where it is expanded -- its raw effects at its unit's
 #   mode and its own gradient there, and its curvature as a log size and a
 #   symmetric matrix in the few directions its shape varies in -- each linear
 #   in a few combinations of theta's features that every member shares, fitted
 #   to exact solves at a few hundred of the last window's draws of theta. A
-#   unit keeps today's summaries unless the functions describe posterior draws
+#   unit keeps its fixed summaries unless the functions describe posterior draws
 #   better (`_jmap_choose_unitfns`). Chosen instead by how close the functions
 #   came to the normal at the unit's mode on held-out solves, they took nearly
 #   every unit and widened the kept draws' latent spread on most of the race's
 #   models (gA14 12 against 2.2): where a unit's posterior has heavy tails,
-#   today's summaries, score-matched to draws, describe it better than that
+#   the fixed summaries, score-matched to draws, describe it better than that
 #   normal does. Until 2026-12-08 each member's functions read every feature,
 #   and its curvature took one of two forms, a scale or the whole matrix
 #   (review/SAMPLING-map-corrections-cost-2026-12-08.md).
@@ -177,31 +178,6 @@ function _jmap_spread_columns(Th::AbstractMatrix, n::Int)
     return Matrix{Float64}(Th[:, pick])
 end
 
-"""Chains' latent states under `m` carried to `m2` (`_jmap_carry`). A function
-of its own, so that the caller's maps are not captured by a comprehension."""
-_jmap_carry_all(m::CTSEMJointMap, m2::CTSEMJointMap, starts) =
-    [_jmap_carry(m, m2, s) for s in starts]
-
-"""The common scale on `m` (`_jmap_learn_scale`) from the last full window's
-draws carried into `m` and the check window's (`stage`s, each its map and
-chains, `nothing` where there was none)."""
-function _jmap_scale_stage(m::CTSEMJointMap, stages...)
-    cols = Vector{Float64}[]
-    for st in stages
-        st === nothing && continue
-        for r in st.results, t in axes(r.draws, 2)
-            x = r.draws[:, t]
-            try
-                push!(cols, st.map === m ? x : _jmap_carry(st.map, m, x))
-            catch err
-                _ctsem_must_propagate(err) && rethrow()
-            end
-        end
-    end
-    isempty(cols) && return m, nothing
-    return _jmap_learn_scale(m, reduce(hcat, cols))
-end
-
 ################################################################################
 # The common scale
 ################################################################################
@@ -233,6 +209,44 @@ function _jmap_scaled(m::CTSEMJointMap, theta::AbstractVector, xt::AbstractVecto
         zt[i] *= f
     end
     return zt, e
+end
+
+"""`_jmap_scaled` undone: the units' coordinates in `xt` divided by
+`exp(e / 2)` at theta, in place."""
+function _jmap_unscaled!(xt::AbstractVector, m::CTSEMJointMap, theta::AbstractVector)
+    m.scale === nothing && return xt
+    f = exp(-_jmap_scale_exponent(m.scale, theta) / 2)
+    sampler = m.sampler
+    for U in 1:sampler.nunits, i in _sample_urange(sampler, U)
+        xt[i] *= f
+    end
+    return xt
+end
+
+"""
+    _jmap_scale_reverse!(g, gtheta, m, theta, zt, e)
+
+The scale in the map's reverse pass (`_jmap_reverse!`), for `z = z' exp(e / 2)`
+on every unit coordinate and the log Jacobian's `D e / 2`: `g` holds the
+gradient in `z` on the units' coordinates, which becomes the gradient in `z'`,
+`g_z exp(e / 2)`, and `e`'s gradient in theta times `(g_z' z + D) / 2` is
+added into `gtheta`. Nothing without a scale.
+"""
+function _jmap_scale_reverse!(g::AbstractVector{Float64}, gtheta::Vector{Float64},
+    m::CTSEMJointMap, theta::AbstractVector, zt::AbstractVector, e::Float64)
+    m.scale === nothing && return g
+    sampler = m.sampler
+    nz = sum(sampler.udims; init=0)
+    dz = 0.0
+    for U in 1:sampler.nunits, i in _sample_urange(sampler, U)
+        dz += g[i] * zt[i]
+    end
+    _jmap_scale_pullback!(gtheta, m.scale, theta, (dz + nz) / 2)
+    f = exp(e / 2)
+    for U in 1:sampler.nunits, i in _sample_urange(sampler, U)
+        g[i] *= f
+    end
+    return g
 end
 
 """
@@ -279,70 +293,8 @@ end
 # The members' summaries as functions of theta
 ################################################################################
 
-"""The members' learnt summaries at one theta, kept for the reverse pass
-(`_jmap_at_pullback!`): the features' combinations, each function's raw
-effects at the mode, its curvature and that curvature's log size before it is
-held to its range, and the eigenpairs of its `M` (none where `q` is 0)."""
-struct _JMapFnAt
-    z::Vector{Float64}
-    b::Vector{Vector{Float64}}
-    L::Vector{Matrix{Float64}}
-    t::Vector{Float64}
-    vals::Vector{Vector{Float64}}
-    vecs::Vector{Matrix{Float64}}
-end
-
-"""The cotangents of the members' learnt summaries, a curvature and a linear
-term each, and of the linear terms of the members coupled through their cells
-(`cellh`, empty for a member that is not), filled by the units' reverse pass
-(`_jmap_fnbar_record!`)."""
-struct _JMapFnBar
-    slot::Vector{Int}
-    L::Vector{Matrix{Float64}}
-    h::Vector{Vector{Float64}}
-    cellh::Vector{Vector{Float64}}
-end
-
-function _jmap_fnbar(m::CTSEMJointMap)
-    (m.fns === nothing && m.cells === nothing) && return nothing
-    nP = length(m.P)
-    nflat = length(m.G)
-    slot = m.fns === nothing ? zeros(Int, nflat) : m.fns.slot
-    nf = m.fns === nothing ? 0 : length(m.fns.fns)
-    cellh = m.cells === nothing ? Vector{Float64}[] :
-        [(m.cells[s] === nothing || slot[s] != 0) ? Float64[] : zeros(nP) for s in 1:nflat]
-    return _JMapFnBar(slot, [zeros(nP, nP) for _ in 1:nf], [zeros(nP) for _ in 1:nf], cellh)
-end
-
-# Member `s`'s cotangents where its summary is learnt: from `Q += J' Lam J` the
-# curvature takes `J S J'`, from `lin = h - Lam mu` the linear term `linb` and
-# the curvature `-linb mu'`. Where it is coupled through its cells, its linear
-# term takes `linb`.
-_jmap_fnbar_record!(::Nothing, s, J, S, linb, mu) = nothing
-function _jmap_fnbar_record!(fb::_JMapFnBar, s::Int, J, S, linb, mu)
-    if !isempty(fb.cellh) && !isempty(fb.cellh[s])
-        hb = fb.cellh[s]
-        @inbounds for a in eachindex(hb)
-            hb[a] = linb[a]
-        end
-    end
-    k = fb.slot[s]
-    k == 0 && return nothing
-    nP, d = size(J)
-    JS = zeros(nP, d)
-    _ctsem_mul!(JS, J, S)
-    Lb = fb.L[k]
-    _ctsem_mulNT!(Lb, JS, J)
-    @inbounds for c in 1:nP, a in 1:nP
-        Lb[a, c] -= linb[a] * mu[c]
-    end
-    @inbounds for a in 1:nP
-        fb.h[k][a] = linb[a]
-    end
-    return nothing
-end
-
-_jmap_vech(L::AbstractMatrix) = [L[a, c] for c in axes(L, 2) for a in c:size(L, 1)]
+"""The symmetric `nP x nP` matrix whose lower triangle, column by column, is
+`v`."""
 function _jmap_unvech(v::AbstractVector, nP::Int)
     L = zeros(nP, nP)
     k = 0
@@ -358,8 +310,8 @@ end
 _jmap_qv(q::Int) = q * (q + 1) ÷ 2
 
 """Where the leading `q x q` block's lower triangle sits in a `qmax x qmax`
-matrix's (`_jmap_vech`'s order), in the block's own order, and whether each
-entry is on the diagonal."""
+matrix's (column by column, `_jmap_unvech`'s order), in the block's own
+order, and whether each entry is on the diagonal."""
 function _jmap_vech_block(qmax::Int, q::Int)
     pos = Int[]
     diag = Bool[]
@@ -428,20 +380,17 @@ function _jmap_fn_eval(f::_JMapUnitFn, z::Vector{Float64}, nP::Int)
     return y[1:nP], y[(nP + 1):end], t, L, vals, vecs
 end
 
-"""The map at theta: each member with a learnt summary takes it there, with no
-coupling, each other member coupled through its cells takes its linear term
-there through them (`_jmap_cells_at!`), and the map's scale, functions and cells
-are dropped from the copy, which is read in its own coordinates. Also returns
-what the reverse pass needs (`_JMapAt`), `nothing` without learnt summaries or
-cells."""
-function _jmap_at(m::CTSEMJointMap, theta::AbstractVector)
-    fns = m.fns
-    (fns === nothing && m.cells === nothing) && return m, nothing
-    if fns === nothing
-        hc = copy(m.h)
-        cat = _jmap_cells_at!(hc, m, theta)
-        return _jmap_with(m; h=hc, scale=nothing, cells=nothing), _JMapAt(nothing, cat)
-    end
+"""
+    _jmap_fns_at!(Lam, h, G, m, theta)
+
+Each member with a learnt summary takes it at theta into `Lam` and `h` (copies
+of the map's, its entries replaced), with no coupling in `G` (likewise): its
+part of the map at theta (`_jmap_at`). Returns the tape its reverse pass reads
+(`_JMapFnAt`).
+"""
+function _jmap_fns_at!(Lam::Vector{Matrix{Float64}}, h::Vector{Vector{Float64}},
+    G::Vector{Matrix{Float64}}, m::CTSEMJointMap, theta::AbstractVector)
+    fns = m.fns::_JMapUnitFns
     nP = length(m.P)
     z = _jmap_combinations(fns, theta)
     nf = length(fns.fns)
@@ -450,9 +399,6 @@ function _jmap_at(m::CTSEMJointMap, theta::AbstractVector)
     ts = zeros(nf)
     vals = Vector{Vector{Float64}}(undef, nf)
     vecs = Vector{Matrix{Float64}}(undef, nf)
-    Lam = copy(m.Lam)
-    h = copy(m.h)
-    G = copy(m.G)
     _laplace_partition(m.sampler.laplace, nf) do mine, _w
         for k in mine
             f = fns.fns[k]
@@ -470,9 +416,7 @@ function _jmap_at(m::CTSEMJointMap, theta::AbstractVector)
         end
         return true
     end
-    cat = m.cells === nothing ? nothing : _jmap_cells_at!(h, m, theta)
-    return _jmap_with(m; Lam=Lam, h=h, G=G, scale=nothing, fns=nothing, cells=nothing),
-        _JMapAt(_JMapFnAt(z, bs, Ls, ts, vals, vecs), cat)
+    return _JMapFnAt(z, bs, Ls, ts, vals, vecs)
 end
 
 """The divided difference of `exp(clamp(x, lo, hi))` between `x` and `y`."""
@@ -484,15 +428,15 @@ function _jmap_expclamp_dd(x::Float64, y::Float64, lo::Float64, hi::Float64)
     return lo < c < hi ? exp(c) : 0.0
 end
 
-"""Member `k`'s cotangents (`fb`) carried back through its function `f` to the
-combinations, added into `zb`."""
+"""Function `k`'s member's cotangents (`bar`) carried back through the
+function `f` to the combinations, added into `zb`."""
 function _jmap_fn_pullback!(zb::Vector{Float64}, f::_JMapUnitFn, at::_JMapFnAt, k::Int,
-    fb::_JMapFnBar, nP::Int)
-    hb = fb.h[k]
+    bar::_JMapSummaryBar, nP::Int)
+    hb = bar.h[f.s]
     b = at.b[k]
     L = at.L[k]
     # h = g0 + L b: g0 takes hb, b takes L hb, L takes hb b'.
-    Lb = (fb.L[k] .+ transpose(fb.L[k])) ./ 2
+    Lb = (bar.L[f.s] .+ transpose(bar.L[f.s])) ./ 2
     @inbounds for c in 1:nP, a in 1:nP
         Lb[a, c] += (hb[a] * b[c] + b[a] * hb[c]) / 2
     end
@@ -536,10 +480,10 @@ function _jmap_fn_pullback!(zb::Vector{Float64}, f::_JMapUnitFn, at::_JMapFnAt, 
     return zb
 end
 
-"""The learnt summaries' cotangents (`fb`, from the units' reverse pass)
+"""The learnt summaries' cotangents (`bar`, from the units' reverse pass)
 carried back through their functions to theta, added into `gtheta`."""
-function _jmap_at_pullback!(gtheta::Vector{Float64}, m::CTSEMJointMap, theta::AbstractVector,
-    at::_JMapFnAt, fb::_JMapFnBar)
+function _jmap_fns_pullback!(gtheta::Vector{Float64}, m::CTSEMJointMap,
+    theta::AbstractVector, at::_JMapFnAt, bar::_JMapSummaryBar)
     fns = m.fns
     nP = length(m.P)
     nz = length(at.z)
@@ -548,7 +492,7 @@ function _jmap_at_pullback!(gtheta::Vector{Float64}, m::CTSEMJointMap, theta::Ab
     _laplace_partition(m.sampler.laplace, length(fns.fns)) do mine, _w
         zb = zeros(nz)
         for k in mine
-            _jmap_fn_pullback!(zb, fns.fns[k], at, k, fb, nP)
+            _jmap_fn_pullback!(zb, fns.fns[k], at, k, bar, nP)
         end
         Base.@lock reduction begin
             zbar .+= zb
@@ -610,15 +554,17 @@ function _jmap_exact_summaries(m::CTSEMJointMap, theta::AbstractVector)
 end
 
 """
-    _jmap_fn_rows(stages, n, npar)
+    _jmap_fn_rows(stages, n, npar; batches = 1)
 
 Draws of theta to solve at, from the moving chains of each stage (`(map,
-results)`), at most `n` spread through each chain's share, and which are held
-out: the last quarter of each chain's, a contiguous block, since a draw
-between two fitted neighbours of its chain says little about a new one. The
-chains' draws are taken in turn, so that the first solves, which fix the
-members' bases (`_jmap_cache_freeze!`), come from every chain."""
-function _jmap_fn_rows(stages, n::Int, npar::Int)
+results)`), at most `n` spread through each chain's share, which are held
+out, and the batch each is solved in. Held out: the last quarter of each
+chain's, a contiguous block, since a draw between two fitted neighbours of its
+chain says little about a new one. Each chain's draws are dealt to the
+`batches` in turn, so that every batch is spread through every chain and holds
+out a quarter. The chains' draws are taken in turn, so that the first solves,
+which fix the members' bases (`_jmap_cache_freeze!`), come from every chain."""
+function _jmap_fn_rows(stages, n::Int, npar::Int; batches::Int=1)
     chains = Tuple{CTSEMJointMap,_ChainResult}[]
     for st in stages
         st === nothing && continue
@@ -627,21 +573,23 @@ function _jmap_fn_rows(stages, n::Int, npar::Int)
             moved[c] && push!(chains, (st.map, r))
         end
     end
-    isempty(chains) && return zeros(npar, 0), Bool[]
+    isempty(chains) && return zeros(npar, 0), Bool[], Int[]
     k = cld(n, length(chains))
     per = Matrix{Float64}[_jmap_spread_columns(_jmap_fit_theta(mp, [r]), k)
                           for (mp, r) in chains]
     cols = Vector{Float64}[]
     held = Bool[]
-    for t in 1:maximum(Th -> size(Th, 2), per)
+    batch = Int[]
+    for b in 1:batches, t in b:batches:maximum(Th -> size(Th, 2), per)
         for Th in per
             nk = size(Th, 2)
             t <= nk || continue
             push!(cols, Th[:, t])
             push!(held, nk >= 4 && t > nk - cld(nk, 4))
+            push!(batch, b)
         end
     end
-    return reduce(hcat, cols), held
+    return reduce(hcat, cols), held, batch
 end
 
 ################################################################################
@@ -677,6 +625,12 @@ row, and a member whose summary could not be formed at some solve is left out
 of every fit after (`failed`, by flat member). A solve's summaries hold every
 member's curvature (21 MB at 46 effects a person on the affect pilot); its
 targets about a sixteenth of that.
+
+It also keeps the run's account of the solves (`_jmap_fn_pays!`): the seconds
+spent on the functions (`secs`: solving, fitting, scoring) and a solve's share
+of the last batch's (`persolve`), whether the run has stopped solving
+(`stopped`), the functions' gain on the draws at the last fit (`gain`), and
+the share of the sampling to come the last batch is taken to save (`value`).
 """
 mutable struct _JMapSolveCache
     theta::Vector{Vector{Float64}}
@@ -688,11 +642,16 @@ mutable struct _JMapSolveCache
     rows::Vector{Vector{Float64}}
     failed::Vector{Bool}
     frozen::Bool
+    secs::Float64
+    persolve::Float64
+    stopped::Bool
+    gain::Float64
+    value::Float64
 end
 
 """An empty store of exact solves for `_jmap_fit_unitfns`'s `cache`."""
 _jmap_solve_cache() = _JMapSolveCache(Vector{Float64}[], Bool[], NamedTuple[], Int[],
-    _JMapBasis[], Int[], Vector{Float64}[], Bool[], false)
+    _JMapBasis[], Int[], Vector{Float64}[], Bool[], false, 0.0, 0.0, false, 0.0, 0.0)
 
 _jmap_cache_empty(c::_JMapSolveCache) = isempty(c.theta)
 
@@ -1151,8 +1110,9 @@ on the held solves, and the coefficients from all of them. Expanded at the
 mode, the unit's centre is right whatever the curvature, so centre and width
 are fitted apart. Which units take the functions is chosen on draws
 (`_jmap_choose_unitfns`). With a `cache` (`_jmap_solve_cache`) the solves join
-those it holds and the functions are fitted to all of them. Returns the fit
-(`nothing` where fewer than 40 solves succeed) and a summary.
+those it holds and the functions are fitted to all of them; with no columns,
+to those it holds. Returns the fit (`nothing` where fewer than 40 solves
+succeed) and a summary.
 """
 function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::AbstractVector{Bool};
     progress=nothing, cache=nothing)
@@ -1161,8 +1121,9 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
     nP = length(m.P)
     n0 = size(Theta, 2)
     t0 = time()
-    (isempty(flat) || nP == 0 || n0 == 0) && return nothing, nothing
     store = cache === nothing ? _jmap_solve_cache() : cache
+    (isempty(flat) || nP == 0 || (n0 == 0 && _jmap_cache_empty(store))) &&
+        return nothing, nothing
     solved = 0
     for t in 1:n0
         ex = try
@@ -1230,7 +1191,7 @@ function _jmap_fit_unitfns(m::CTSEMJointMap, Theta::AbstractMatrix, held::Abstra
 end
 
 """The units' functions as `fit` gives them, each unit `U` taking them where
-`form[U]` is 2 and keeping today's summaries where it is 1."""
+`form[U]` is 2 and keeping its fixed summaries where it is 1."""
 function _jmap_unitfns_build(m::CTSEMJointMap, fit, form::AbstractVector{Int})
     nflat = length(m.sampler.flat_unit)
     fnlist = _JMapUnitFn[]
@@ -1252,12 +1213,12 @@ end
     _jmap_choose_unitfns(m, fit, stages; maxdraws, progress)
 
 Which units take the functions `fit` holds, judged on posterior draws (each
-stage's moving chains, at most `maxdraws`): each unit keeps today's summaries
+stage's moving chains, at most `maxdraws`): each unit keeps its fixed summaries
 or takes its functions by the draws' log density under the map's conditional
 normal at their theta, `log det R_U - |z_U|^2 / 2`. A proper score, so the map
 that describes the draws best wins, heavy tails and all, where a comparison
 with the normal at each unit's mode prefers whatever matches that normal.
-Today's summaries were refitted from the last window's draws, so on those
+The fixed summaries were refitted from the last window's draws, so on those
 they are scored in sample: the choice leans their way. A unit takes whichever
 scores higher. Held to a gain of twice its standard error over the chains, as
 from 2026-12-06 to 12-08, the choice was level on the 11 test models and
@@ -1265,41 +1226,28 @@ needed up to ten times the kept gradients an effective draw on the
 hc-wellbeing stand-ins, where many units sit near that bar
 (review/SAMPLING-map-corrections-race-2026-12-07.md). Draws are read in the
 loadings' signs at the estimate (`_jmap_reflect!`), where the map is used:
-today's summaries couple a member to the loadings linearly and the functions
-do not, so a flipped draw would count against today's alone. Returns the map
-and a summary (scores a draw, summed over units).
+the fixed summaries couple a member to the loadings linearly and the functions
+do not, so a flipped draw would count against the fixed summaries alone.
+Returns the map and a summary (scores a draw, summed over units).
 """
 function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
     progress=nothing)
     sampler = m.sampler
     laplace = sampler.laplace
     t0 = time()
-    picks = Tuple{CTSEMJointMap,_ChainResult,Int,Int}[]
-    nchain = 0
-    for st in stages
-        st === nothing && continue
-        moved = _jmap_moved(st.results, m.npar)
-        nchain = max(nchain, length(st.results))
-        for (c, r) in enumerate(st.results)
-            moved[c] || continue
-            for t in axes(r.draws, 2)
-                push!(picks, (st.map, r, t, c))
-            end
-        end
-    end
+    picks = _jmap_picks(stages, maxdraws, m.npar)
     isempty(picks) && return m, nothing
-    nd = length(picks)
-    keep = nd > maxdraws ? unique(round.(Int, range(1, nd; length=maxdraws))) : collect(1:nd)
+    nchain = maximum(st -> st === nothing ? 0 : length(st.results), stages)
     units = [U for U in 1:sampler.nunits if sampler.udims[U] > 0 &&
              any(s -> fit.kof[s] > 0, m.members[U])]
     m0 = _jmap_with(m; fns=nothing)
     cands = (m0, _jmap_unitfns_build(m0, fit, fill(2, sampler.nunits)))
     score = zeros(2, sampler.nunits, nchain)
     drawn = zeros(Int, nchain)
-    for (i, j) in enumerate(keep)
-        mp, r, t, ch = picks[j]
+    for (i, (k, ch, t)) in enumerate(picks)
+        mp = stages[k].map
         point = try
-            _jmap_point(mp, view(r.draws, :, t))
+            _jmap_point(mp, view(stages[k].results[ch].draws, :, t))
         catch err
             _ctsem_must_propagate(err) && rethrow()
             nothing
@@ -1332,7 +1280,7 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
             return true
         end
         drawn[ch] += 1
-        _ctsem_call_hook(progress, i, length(keep))
+        _ctsem_call_hook(progress, i, length(picks))
     end
     chains = findall(>(0), drawn)
     used = sum(drawn)
@@ -1356,10 +1304,55 @@ function _jmap_choose_unitfns(m::CTSEMJointMap, fit, stages; maxdraws::Int=400,
         end
     end
     totals ./= used
-    info = (units=length(units), taken=count(==(2), form), draws=used,
-        chains=length(chains), score_today=totals[1], score_functions=totals[2],
-        score_chosen=totals[3], choose_secs=time() - t0)
+    info = (units=length(units), taken=count(==(2), form),
+        coordinates=sum(U -> form[U] == 2 ? sampler.udims[U] : 0, units; init=0),
+        draws=used, chains=length(chains), score_today=totals[1],
+        score_functions=totals[2], score_chosen=totals[3], choose_secs=time() - t0)
     return _jmap_unitfns_build(m0, fit, form), info
+end
+
+"""
+    _jmap_fn_pays!(c, chose, solves, secs, ahead, elapsed)
+
+Whether the next batch of `ahead` exact solves pays, from the choice just made
+(`chose`, `_jmap_choose_unitfns`) on the run's store `c`, whose account it
+updates. The fit before it took `secs`, solving, fitting and scoring, and
+added `solves` solves; with none, a fit from the solves held alone, it sets
+the gain the next batch is measured from. `elapsed` is the run's time so far.
+
+A unit's misfit of size `e` (its scale off by a share `e`, or its centre off
+by `e` sds as theta moves) costs the sampler about a share `e` of its steps,
+and removing it raises the draws' log density by about `e^2` a coordinate. So
+a batch that raised the chosen map's gain on the draws by `dG` nats a draw, in
+units with `D` coordinates in all that take the functions, is taken to save a
+share `sqrt(dG / D)` of the sampling still to come: as if spread evenly over
+those coordinates, the least it can save. The sampling still to come is taken
+as the run's time so far without the functions' own, which the kept draws
+outlast. The next batch is made where that share is at least its cost, the
+last batch's time as a share of the same; never where no unit takes the
+functions or the batch lowered their gain. At a refit the functions are
+scored on newer draws without new solves; a gain lower than the last one is
+misfit those draws expose, valued in the same way, since solves at the newer
+draws are what can remove it. Charles ruled out a rule by model size
+(2026-12-14); this one reads only what the solves bought and cost.
+"""
+function _jmap_fn_pays!(c::_JMapSolveCache, chose, solves::Int, secs::Float64,
+    ahead::Int, elapsed::Float64)
+    gain = chose.score_chosen - chose.score_today
+    gain = isfinite(gain) ? gain : 0.0
+    if solves > 0
+        step = gain - c.gain
+        c.value = (chose.taken > 0 && step > 0) ?
+            sqrt(step / max(chose.coordinates, 1)) : 0.0
+        c.persolve = secs / solves
+    elseif gain < c.gain && chose.taken > 0
+        c.value = max(c.value, sqrt((c.gain - gain) / max(chose.coordinates, 1)))
+    end
+    c.gain = gain
+    cost = ahead * c.persolve / max(elapsed - c.secs, 1e-3)
+    pays = chose.taken > 0 && c.value >= cost
+    c.stopped = !pays
+    return (pays=pays, value=c.value, cost=cost, gain=gain)
 end
 
 """A random scale and random learnt summaries on `m`, for the exactness check

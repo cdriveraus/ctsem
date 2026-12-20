@@ -10,7 +10,10 @@ ctPostPredict(fit, ...)
 \arguments{
 \item{fit}{A fitted ctsem model.}
 
-\item{...}{Passed to \code{\link{ctPostPredPlots}}.}
+\item{...}{Passed to \code{\link{ctPostPredPlots}}. Arguments given without
+names are read in the order of version 3's \code{ctPostPredict}:
+\code{diffsize}, \code{jitter}, \code{wait}, \code{probs},
+\code{datarows}, \code{nsamples}, \code{resolution}, \code{plot}.}
 }
 \value{
 A named list of ggplot objects, invisibly.

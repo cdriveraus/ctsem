@@ -18,13 +18,10 @@ A covariance matrix, or its lower Cholesky factor with
   \code{cholesky = TRUE}, or a correlation matrix with \code{coronly = TRUE}.
 }
 \description{
+This function is deprecated and will be removed in a later version.
+}
+\details{
 Converts a lower triangular matrix with standard deviations on the diagonal and partial correlations on
 lower triangle, to a covariance (or cholesky decomposed covariance)
 }
-\examples{
-testmat <- diag(exp(rnorm(5,-3,2)),5) #generate arbitrary std deviations
-testmat[row(testmat) > col(testmat)] <- runif((5^2-5)/2, -1, 1) 
-print(testmat)
-covmat <- sdpcor2cov(testmat) #convert to covariance
-cov2cor(covmat) #convert covariance to correlation
-}
+\keyword{internal}

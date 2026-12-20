@@ -216,6 +216,41 @@ test_that("the default panel set includes both, and each is skippable (stan)", {
   expect_false(any(grepl("MeanTrajectory|LaggedCovariance", names(cal))))
 })
 
+# A density's bandwidth falls with the number of values, so the generated ones
+# drew taller peaks than the observed at the same proportions.
+test_that("Density shows a categorical variable as proportions (stan)", {
+  skip_on_cran()
+  withr::local_pdf(NULL)
+  set.seed(6)
+  f <- suppressMessages(ctGenerateFromFit(ctstantestfit, nsamples = 6, cores = 1))
+  model <- .ctFitModelObject
+  table_ <- .ctPostPredTable
+  local_mocked_bindings(
+    .ctFitModelObject = function(...) {
+      m <- model(...)
+      m$manifesttype <- c(2L, rep(0L, length(m$manifestNames) - 1L))
+      m
+    },
+    .ctPostPredTable = function(...) {
+      d <- table_(...)
+      d[as.character(variable) == "Y1",
+        `:=`(value = round(value), obsValue = round(obsValue))]
+      d
+    })
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f, panels = "Density")))$Density
+  geoms <- vapply(p$layers, function(l) class(l$geom)[1], "")
+  expect_setequal(geoms, c("GeomDensity", "GeomCol"))
+  bars <- p$layers[[which(geoms == "GeomCol")]]$data
+  expect_equal(unique(as.character(bars$variable)), "Y1")
+  expect_false("Y1" %in% p$layers[[which(geoms == "GeomDensity")]]$data$variable)
+  expect_equal(bars[, sum(m), by = DataType]$V1, c(1, 1))
+  y <- round(as.numeric(f$data$Y[, "Y1"]))
+  y <- y[y < 90]  # 99999 marks a missing value
+  want <- prop.table(table(y))
+  got <- bars[DataType == "Observed"][order(value)]
+  expect_equal(got$m, as.numeric(want))
+})
+
 
 # The extreme-predictive guard (R/ctPlotView.R). A posterior predictive can be
 # orders of magnitude wider than the data, and one draw in that tail otherwise
@@ -477,10 +512,55 @@ test_that("QuantileProbability splits a choice-RT item by the boundary reached (
   }
   expect_match(p$QuantileProbability_rt$labels$subtitle, "rows with the same x")
 
+  # A second condition: a panel for each of its values, the groups labelled
+  # without it, shares within both conditions, and each quantile's cross on
+  # its own bar, the quantiles side by side around the group's share.
+  long <- ctsem:::.ctFitLongData(f)
+  bd <- data.frame(id = long$id, time = long$time,
+    half = ifelse(long$time > 25, "late", "early"))
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability", by = ~ x + half, bydata = bd)))
+  g <- p$QuantileProbability_rt
+  tab <- data.table::as.data.table(g$data)
+  expect_identical(levels(tab$Panel), c("half: early", "half: late"))
+  expect_identical(as.character(tab$Panel),
+    sub("^x: [^,]+, (half: [a-z]+), .*$", "\\1", as.character(tab$Group)))
+  shares <- unique(tab[, .(Group, Share, cell = sub(", [a-z]+$", "", Group))])
+  expect_equal(shares[, sum(Share), by = cell]$V1, rep(1, 4))
+  expect_s3_class(g$facet, "FacetWrap")
+  text <- ggplot2::layer_data(g, 5)$label
+  expect_length(text, nrow(shares))
+  expect_false(any(grepl("half", text)))
+  bars <- ggplot2::layer_data(g, 3)$x
+  expect_equal(bars - ifelse(is.na(tab$Share), tab$ShareMid, tab$Share),
+    (match(tab$prob, probs) - 3) * .006)
+  crosses <- ggplot2::layer_data(g, 4)
+  expect_equal(crosses$x[!is.na(crosses$y)], bars[!is.na(tab$Observed)])
+
   # A by term that reads the item replaces the split by the boundary.
   p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
     panels = "QuantileProbability", by = ~ I(rt > 0))))
   tab <- data.table::as.data.table(p$QuantileProbability_rt$data)
   expect_identical(levels(tab$Group), c("rt > 0: FALSE", "rt > 0: TRUE"))
   expect_true(all(tab$Observed > 0))
+})
+
+test_that("ctPostPredict() reads unnamed arguments in version 3's order", {
+  # 3.11.1's ctPostPredict(fit, diffsize, jitter, wait, probs, datarows,
+  # nsamples, resolution, plot): passed on as they stood, a 2 in second place
+  # reached ctPostPredPlots() as panels = 2.
+  seen <- NULL
+  testthat::local_mocked_bindings(ctPostPredPlots = function(fit, panels = 'all',
+    diffsize = 1, jitter = 0, wait = FALSE, datarows = 'all', nsamples = NA,
+    resolution = 100, plot = FALSE) {
+    seen <<- list(panels = panels, diffsize = diffsize, jitter = jitter,
+      wait = wait, plot = plot)
+    invisible(NULL)
+  })
+  ctPostPredict(list(), 2, 0.1)
+  expect_equal(seen[c('panels', 'diffsize', 'jitter', 'plot')],
+    list(panels = 'all', diffsize = 2, jitter = 0.1, plot = TRUE))
+  # A named argument takes its own place, and the unnamed fill the rest.
+  ctPostPredict(list(), 3, diffsize = 2)
+  expect_equal(seen[c('diffsize', 'jitter')], list(diffsize = 2, jitter = 3))
 })

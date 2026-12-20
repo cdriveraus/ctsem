@@ -84,11 +84,9 @@ reference:
   - ctModelHigherOrder
   - ctModelSlowComponent
   - ctModelPeriodicComponent
-  - ctPeriodicPhases
   - ctModelUniqueProcess
   - ctModelLatentLevel
   - ctModelConvertOMX
-  - ctModelIsNonlinear
   - ctIdentify
   - print.ctStanModel
   - plot.ctStanModel
@@ -96,7 +94,6 @@ reference:
   contents:
   - ctWideToLong
   - ctLongToWide
-  - ctWideNames
   - ctIntervalise
   - ctDeintervalise
   - ctDiscretiseData
@@ -119,7 +116,6 @@ reference:
   - summary.ctCalcPerDraw
   - ctSubjectPars
   - ctExtract
-  - ctRawParnames
   - ctPlotPosterior
   - ctTIpredEffects
   - ctPredictTIP
@@ -128,17 +124,16 @@ reference:
   - ctDiscreteParsPlot
   - summary.ctDiscretePars
   - ctNetwork
-  - ctNetworkPlot
   - ctPhasePortrait
   - ctStateDependencePlot
   - ctContextDependence
   - ctVarianceDecomposition
-  - ctTracePlot
 - title: Predict
   contents:
   - ctPredict
   - plot.ctKalmanDF
   - ctKalmanArray
+  - residuals.ctStanFit
   - ctResiduals
 - title: Check, compare and improve
   contents:
@@ -149,7 +144,7 @@ reference:
   - plot.ctFitAdequacy
   - ctModelImprove
   - plot.ctModelImprove
-  - ctModelProposals
+  - ctModelImproveProposals
   - ctPostPredPlots
   - ctPostPredict
   - ctPostPredData
@@ -164,9 +159,7 @@ reference:
   - ctFitProfile
   - plot.ctFitProfile
   - print.ctFitProfile
-  - ctLaplaceCheck
   - ctParticleLik
-  - ctCoverageCheck
 - title: Generate data
   contents:
   - ctGenerate
@@ -179,7 +172,7 @@ reference:
   - ctJuliaSetup
   - ctJuliaProcesses
   - ctJuliaKill
-  - ctJuliaEvaluate
+  - ctFitObjective
 - title: Datasets
   contents:
   - ctExample1
@@ -198,23 +191,19 @@ reference:
 - title: Utilities
   contents:
   - ctsem-package
-  - ctDocs
   - ctCollapse
-  - ctPlotArray
-  - ctPoly
   - inv_logit
   - log1p_exp
-  - sdpcor2cov
-  - test_isclose
 - title: Stan internals
   desc: Lower level functions of the Stan backend.
   contents:
   - stanoptimis
-  - stan_reinitsf
-  - stan_unconstrainsamples
-  - standatact_specificsubjects
-  - stanWplot
 - title: Deprecated
   contents:
   - ctFitAddSamples
   - ctGenerateFromPriors
+  - ctPlotArray
+  - ctPoly
+  - sdpcor2cov
+  - stanWplot
+  - test_isclose

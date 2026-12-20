@@ -198,8 +198,8 @@ test_that("a ct model raised with a short inertia time is the first order model"
   # An inertia time of 1e-6 against intervals near one: the derivative follows
   # the level within the step.
   raw2[['inertia_eta1']] <- log(expm1(1e-6)) / 2
-  ll1 <- ctJuliaEvaluate(first, unname(raw1), gradient = FALSE, cores = 1)$value
-  ll2 <- ctJuliaEvaluate(second, unname(raw2), gradient = FALSE, cores = 1)$value
+  ll1 <- ctFitObjective(first, unname(raw1), gradient = FALSE, cores = 1)$value
+  ll2 <- ctFitObjective(second, unname(raw2), gradient = FALSE, cores = 1)$value
   expect_equal(as.numeric(ll2), as.numeric(ll1), tolerance = 1e-4)
 })
 
@@ -417,11 +417,20 @@ test_that("a cycle's drift is its Jacobian exactly", {
 })
 
 test_that("the phase predictors are the clock at each subject's first row", {
-  d <- data.frame(id = rep(1:2, each = 3), time = c(8, 12, 20, 30, 34, 42))
-  out <- ctPeriodicPhases(d, period = 24)
+  d <- data.frame(id = rep(1:2, each = 3), time = c(8, 12, 20, 30, 34, 42),
+    Y1 = 0, Y2 = 0)
+  m <- ctModelPeriodicComponent(ctModel(type = 'ct', silent = TRUE,
+    manifestNames = c('Y1', 'Y2'), latentNames = c('eta1', 'eta2'),
+    LAMBDA = diag(2)), period = 24)
+  out <- ctsem:::.ctFitDataCheck(d, m)
   expect_equal(out$cycle_cos0, rep(cos(2 * pi * c(8, 30) / 24), each = 3))
   expect_equal(out$cycle_sin0, rep(sin(2 * pi * c(8, 30) / 24), each = 3))
-  expect_error(ctPeriodicPhases(d, 24, id = 'subject'), 'subject')
+  # Phases the data hold are kept.
+  d$cycle_cos0 <- 1; d$cycle_sin0 <- 0
+  expect_equal(ctsem:::.ctFitDataCheck(d, m)$cycle_cos0, rep(1, 6))
+  # A generated design gets the clock too.
+  sk <- ctsem:::.ctGenerateDesign(m, d[c('id', 'time')], quiet = TRUE)$skeleton
+  expect_equal(sk$cycle_sin0, rep(sin(2 * pi * c(8, 30) / 24), each = 3))
 })
 
 # ctModelUniqueProcess: a persistent process loading on one item alone.
@@ -556,7 +565,7 @@ test_that("an innovation sd is scaled by a state through PARS, other cells untou
 
 test_that("a model's cycles are not proposed again, nor given slow processes or a second order", {
   cm <- ctModelPeriodicComponent(.ho_ct(), 24, indices = 1:2, individual = FALSE)
-  expect_equal(ctsem:::.ctModelCyclePeriods(cm), 24)
+  expect_equal(unname(ctsem:::.ctModelCyclePeriods(cm)), 24)
   expect_equal(ctsem:::.ctModelCyclePeriods(.ho_ct()), numeric())
   ad <- list(families = data.frame(family = 'periodic', p = 1e-4),
     statistics = data.frame(family = 'periodic',
@@ -586,9 +595,11 @@ test_that("cells a change adds take effects of the user's predictors, not a cloc
   expect_gt(sum(added), 3L)
   for (p in cm$statedTIpreds)
     expect_true(all(m2$pars[[paste0(p, '_effect')]][added] %in% 'FALSE'))
-  # A predictor of the user's own still follows tipredDefault.
+  # A predictor of the user's own still follows tipredDefault, here TRUE so
+  # that following it differs from the clock's FALSE.
   u <- suppressMessages(ctModel(type = 'ct', silent = TRUE, manifestNames = c('Y1', 'Y2'),
-    latentNames = c('eta1', 'eta2'), LAMBDA = diag(2), n.TIpred = 1, TIpredNames = 'g'))
+    latentNames = c('eta1', 'eta2'), LAMBDA = diag(2), n.TIpred = 1, TIpredNames = 'g',
+    tipredDefault = TRUE))
   u2 <- ctModelHigherOrder(u, 1L, diffusion = FALSE)
   added <- !is.na(u2$pars$param) & grepl('deta1', u2$pars$param)
   expect_gt(sum(added), 0L)

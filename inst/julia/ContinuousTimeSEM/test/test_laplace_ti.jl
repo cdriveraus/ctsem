@@ -149,6 +149,41 @@ end
     end
 end
 
+@testset "subject values at draws with missing values, a reduced rank and a hybrid" begin
+    # As test_laplace.jl's check of subject values at draws, here with each
+    # subject's integrated TI value, a loading level and deviations the filter
+    # integrates.
+    configs = [
+        (drift_effect=true,),
+        (drift_effect=true, levelkw=(re_index=[1, 2], sd_index=Int[], cor_index=Int[],
+            sd_scale=[1.0, 1.0], level_rank=[1], load_index=[6, 7])),
+        (drift_effect=true, levelkw=(re_index=[1, 5], sd_index=[6, 7], cor_index=[8],
+            sd_scale=[1.0, 1.0], hybrid_effect=[2], hybrid_kind=[1], hybrid_target=[1],
+            hybrid_slope=[1.0])),
+    ]
+    for kw in configs
+        f = _ti_fixture(; kw...)
+        r = _draws_values_check(f.lap, f.theta)
+        @test r.change > 1e-3
+        @test r.gap < 1e-10 * max(1.0, r.change)
+        @test r.errors[2] < 0.15 * r.change
+        # With the hybrid the linearisation is first-order right only: the
+        # integrated TI value's mode derivative (`_laplace_hybrid_mode_jacobian`)
+        # is off by about 0.7% of the step, which shows below a step of 0.05.
+        @test r.errors[3] < r.errors[1] / 10
+        e = _draws_values_check(f.lap, f.theta; tolerance=1e-6, steps=(1.0, 0.5, 0.2))
+        @test maximum(e.errors) < 1e-5
+        # The default within about a tenth of each value's conditional sd. At
+        # the loading level the linearised deviation leaves the draw's
+        # loadings, by 33 sd at a step of 1.
+        r = _draws_values_check(f.lap, f.theta; steps=(1.0, 0.5, 0.2), sds=true)
+        d = _draws_values_check(f.lap, f.theta; tolerance=0.1, steps=(1.0, 0.5, 0.2),
+            sds=true)
+        @test r.ratios[1] > 0.5
+        @test maximum(d.ratios) < 0.2
+    end
+end
+
 @testset "units without a missing value keep their layout and the filter route" begin
     f = _ti_fixture(drift_effect=true, levelkw=(re_index=[5], sd_index=[6],
         cor_index=Int[], sd_scale=[1.0], hybrid_effect=[1], hybrid_kind=[1],
@@ -215,11 +250,58 @@ end
     @test maximum(abs.(r.gradient[1:g.nfree] .- fd)) < 1e-6
 end
 
+@testset "the variational bound integrates the values" begin
+    # Affine values on Gaussian units: the bound is the integral, which is
+    # Laplace's term there. A member chain without the values holds them at
+    # their means and misses it.
+    f = _ti_fixture(drift_effect=false)
+    exact = ctsem_laplace_evaluate(f.lap, f.theta; gradient=false)
+    V = ctsem_variational(f.lap; family="gauss", tol=1e-12)
+    r = _TIC.ctsem_variational_evaluate(V, f.theta)
+    @test r.converged
+    @test r.unit_loglik ≈ exact.unit_loglik atol = 1e-8
+    # A value on the drift, at one level and two: the gradient is the value's.
+    for kw in ((drift_effect=true,),
+        (drift_effect=true, twolevel=true, nsub=8, missing=[2, 3, 7]))
+        g = _ti_fixture(; kw...)
+        V = ctsem_variational(g.lap; tol=1e-14)
+        r = _TIC.ctsem_variational_evaluate(V, g.theta)
+        @test r.converged
+        h = 1e-4
+        for j in 1:g.nfree
+            up = copy(g.theta); up[j] += h
+            dn = copy(g.theta); dn[j] -= h
+            fd = (_TIC.ctsem_variational_evaluate(V, up; gradient=false).value -
+                  _TIC.ctsem_variational_evaluate(V, dn; gradient=false).value) / (2h)
+            @test r.gradient[j] ≈ fd rtol = 1e-4 atol = 1e-6
+        end
+    end
+end
+
+@testset "the one-step term takes the values" begin
+    # Beside a mean effect the filter integrates, the one-step term is Laplace
+    # over every coordinate together, the layer's, with the values among them.
+    hyb = (re_index=[1, 5], sd_index=[6, 7], cor_index=[8], sd_scale=[1.0, 1.0],
+        hybrid_effect=[2], hybrid_kind=[1], hybrid_target=[1], hybrid_slope=[1.0])
+    lay = (re_index=[1, 5], sd_index=[6, 7], cor_index=[8], sd_scale=[1.0, 1.0])
+    for soft in (false, true)
+        fh = _ti_fixture(drift_effect=true, levelkw=hyb, soft=soft, hi=soft ? 50.0 : 0.7)
+        fl = _ti_fixture(drift_effect=true, levelkw=lay, soft=soft, hi=soft ? 50.0 : 0.7)
+        ctsem_set_hybrid_term!(fh.lap, :onestep)
+        rh = ctsem_laplace_evaluate(fh.lap, fh.theta)
+        rl = ctsem_laplace_evaluate(fl.lap, fl.theta)
+        nf = fh.nfree
+        @test rh.value ≈ rl.value atol = 1e-10
+        @test maximum(abs.(rh.gradient[1:nf] .- rl.gradient[1:nf])) < 1e-9
+        c = _ti_gradcheck(fh)
+        @test maximum(abs.(c.g[1:nf] .- c.fd)) < 1e-7
+    end
+end
+
 @testset "what does not integrate the values refuses them" begin
     f = _ti_fixture(drift_effect=true)
     @test_throws ArgumentError _TIC.ctsem_sampler(f.lap, f.nfree)
     @test_throws ArgumentError _TIC.ctsem_saem_init(f.lap, f.theta)
-    @test_throws ArgumentError _TIC.ctsem_variational(f.lap)
     # A recipe that does not read the position the unit writes.
     @test_throws ArgumentError ctsem_laplace_objective(f.lap.objective; f.kw...,
         ti_subject=[3], ti_position=[f.nfree + 2], ti_mu=[0.0], ti_sigma=[1.0])

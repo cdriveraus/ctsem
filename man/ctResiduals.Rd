@@ -34,5 +34,7 @@ residuals <- ctResiduals(ctstantestfit)
 
 }
 \seealso{
-\code{\link{ctKalmanArray}}
+\code{\link{ctKalmanArray}}, and
+\code{\link[=residuals.ctStanFit]{residuals}}, which also gives the
+unstandardised residuals.
 }

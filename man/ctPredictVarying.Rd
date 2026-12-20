@@ -127,3 +127,7 @@ names(p$Process$Observed)
 }
 }
 }
+\seealso{
+\code{\link{ctPredict}} for the predictions of persons with
+  observations, those in the data or in new data.
+}

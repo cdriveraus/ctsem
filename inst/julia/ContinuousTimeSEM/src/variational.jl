@@ -455,7 +455,9 @@ struct CTSEMVLayout
     rule::Symbol
 end
 
-# Each member's chain of coordinates, outermost level first.
+# Each member's chain of coordinates, outermost level first, and last its
+# missing TI predictor values (`CTSEMLaplaceTI`), which sit after the subject
+# level's coordinates in its block.
 function _vf_chains(laplace::CTSEMLaplaceObjective, U::Int)
     spec = laplace.spec
     out = Vector{Vector{Int}}()
@@ -467,6 +469,7 @@ function _vf_chains(laplace::CTSEMLaplaceObjective, U::Int)
             r == 0 && continue
             append!(chain, offs[l] .+ (1:r))
         end
+        append!(chain, offs.ti_start .+ (1:_laplace_nti(offs)))
         push!(out, chain)
     end
     return out
@@ -1229,7 +1232,6 @@ function ctsem_variational(laplace::CTSEMLaplaceObjective; family::AbstractStrin
     family in ("auto", "gauss", "skew", "bend") ||
         throw(ArgumentError("family: auto, gauss, skew or bend"))
     rule in ("auto", "product", "rot") || throw(ArgumentError("rule: auto, product or rot"))
-    _laplace_refuse_ti(laplace, "The variational bound")
     _laplace_ensure_pool!(laplace)
     n = length(laplace.units.dims)
     layouts = CTSEMVLayout[]
@@ -2215,6 +2217,11 @@ function _vf_hessian_differenced(V::CTSEMVariational, values::AbstractVector;
     return (H .+ transpose(H)) ./ 2
 end
 
+"""The Laplace objective's stationary start at `values`
+(`ctsem_stationary_horizon`)."""
+ctsem_stationary_horizon(V::CTSEMVariational, values::AbstractVector) =
+    ctsem_stationary_horizon(V.laplace, values)
+
 """Each unit's gradient (its weight applied) with its share of the prior, as
 the Laplace route's rows carry theirs."""
 function ctsem_subject_gradients(V::CTSEMVariational, values::AbstractVector;
@@ -2245,8 +2252,12 @@ _ctsem_lbfgs_hold!(V::CTSEMVariational, memory::CTSEMLBFGSMemory) =
 _ctsem_params(V::CTSEMVariational) = _ctsem_params(V.laplace)
 _ctsem_saturated_for(V::CTSEMVariational, minimizer) =
     _laplace_saturated_parameters(V.laplace, minimizer)
+# `inner_converged` and `inner_failures` as the Laplace route reports them, for
+# each unit's maximisation of its bound: R warns when the first is not true,
+# and a result without it read as not converged on every variational fit.
 _ctsem_optimise_result_extra(V::CTSEMVariational, final, log) =
-    (variational=ctsem_variational_info(V),)
+    (variational=ctsem_variational_info(V), inner_converged=all(V.converged),
+        inner_failures=count(!, V.converged))
 
 # Within an optimisation each evaluation starts from the approximations the
 # last accepted point left; the per-step callback accepts the last
@@ -2533,7 +2544,8 @@ to its bound in the objective. The smoothed rows take the approximation given
 the whole record.
 """
 ctsem_laplace_sequential(V::CTSEMVariational, values::AbstractVector;
-    compact::Bool=false) = _laplace_sequential_run(V, V.laplace, values, compact)
+    compact::Bool=false, linear::Bool=false) =
+    _laplace_sequential_run(V, V.laplace, values, compact, linear)
 
 function _laplace_sequential_prep(V::CTSEMVariational, theta::Vector{Float64})
     spec = V.laplace.spec

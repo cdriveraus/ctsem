@@ -238,8 +238,8 @@ test_that("Laplace and augmented agree in discrete time too", {
 
   set.seed(2)
   raw <- stats::rnorm(npar, 0, .25)
-  a <- ctJuliaEvaluate(augmented, raw, gradient = TRUE)
-  l <- ctJuliaEvaluate(laplace, raw, gradient = TRUE)
+  a <- ctFitObjective(augmented, raw, gradient = TRUE)
+  l <- ctFitObjective(laplace, raw, gradient = TRUE)
 
   # Measured at 8e-10 relative on the value and 8e-9 on the gradient, which is
   # the inner optimisation's own convergence tolerance rather than anything
@@ -784,7 +784,7 @@ test_that("a varying grouping level chooses its own route", {
     backend = "julia", intoverpop = "augmented")), "mmean")
   # Same for the backend that has one grouping level, whatever the route.
   expect_error(suppressMessages(ctFit(dat, .laplace_studyonly_model(),
-    backend = "stan", optimize = FALSE, fit = FALSE)), "mmean")
+    backend = "stan", sample = TRUE, fit = FALSE)), "mmean")
 })
 
 
@@ -840,6 +840,11 @@ test_that("the raw vector reaches every index the layout references", {
   broken$levels[[2]]$sd_index <- 999L
   expect_error(ctsem:::.ctJuliaCheckLayout(spec$parameter_table, broken,
     spec$ti_effects, laplace$npar), "reach raw parameter 999")
+  # And where two blocks share a position.
+  broken <- laplace
+  broken$levels[[2]]$sd_index[1] <- broken$levels[[1]]$sd_index[1]
+  expect_error(ctsem:::.ctJuliaCheckLayout(spec$parameter_table, broken,
+    spec$ti_effects, laplace$npar), "is held by the")
 })
 
 test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
@@ -931,9 +936,9 @@ test_that("intoverpop values mean what they say", {
 
   # 'none' is FALSE's name: sampling only, refused when optimizing.
   expect_error(suppressMessages(ctFit(dat, model, backend = "julia",
-    intoverpop = "none", optimize = TRUE, fit = FALSE)), "optimize=FALSE to sample")
+    intoverpop = "none", optimize = TRUE, fit = FALSE)), "sample=TRUE to sample")
   expect_error(suppressMessages(ctFit(dat, model, backend = "julia",
-    intoverpop = FALSE, optimize = TRUE, fit = FALSE)), "optimize=FALSE to sample")
+    intoverpop = FALSE, optimize = TRUE, fit = FALSE)), "sample=TRUE to sample")
 })
 
 # ---------------------------------------------------------------------------
@@ -1632,8 +1637,8 @@ test_that("a fit under the soft-direction quadrature carries its rule to post-fi
   expect_gte(as.integer(JuliaConnectoR::juliaCall("getfield",
     .ctJuliaObjective(quad), as.symbol("soft_quadrature_units"))), 1L)
 
-  # ctLaplaceCheck evaluates the fit's own term, which is the quadrature's.
-  check <- suppressWarnings(ctLaplaceCheck(quad, nodes = 3L, correction = FALSE))
+  # The quadrature gap is against the fit's own term, which is the quadrature's.
+  check <- .ctLaplaceQuadratureGap(quad, nodes = 3L, correction = FALSE)
   expect_equal(check$laplace, under(quad, quad$estimate$raw), tolerance = 1e-10)
 
   # ctKalman re-prepares the specification, and the floor goes with it.
@@ -1652,7 +1657,7 @@ test_that("a fit under the soft-direction quadrature carries its rule to post-fi
   lspec <- ctsem:::.ctBackendKalmanSpec(legacy)
   expect_null(lspec$laplace$inner$soft_directions)
   expect_equal(.laplace_objective_rule(.ctJuliaObjective(lspec)), "logdet_floor")
-  lcheck <- suppressWarnings(ctLaplaceCheck(legacy, nodes = 3L, correction = FALSE))
+  lcheck <- .ctLaplaceQuadratureGap(legacy, nodes = 3L, correction = FALSE)
   expect_equal(lcheck$laplace, under(before, legacy$estimate$raw), tolerance = 1e-10)
   # One saved before the rename records `floor = 'gated'`, which is the
   # quadrature.
@@ -1692,7 +1697,7 @@ test_that("the default rule and an explicit 'quadrature' build and cache the sam
   # it gets the same default. It used to record none, which that objective is
   # built as -- 'logdet_floor'.
   samplewith <- function(...) suppressWarnings(suppressMessages(ctFit(dat,
-    model, backend = "julia", intoverpop = FALSE, optimize = FALSE, fit = FALSE,
+    model, backend = "julia", intoverpop = FALSE, sample = TRUE, fit = FALSE,
     optimcontrol = list(...))))
   none <- samplewith()
   expect_equal(none$laplace$inner$soft_directions, "quadrature")

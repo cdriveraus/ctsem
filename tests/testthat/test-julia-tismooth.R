@@ -9,11 +9,11 @@
 test_that("TIpredNames takes a formula of names and smooths", {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
     LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
-    TIpredNames = ~ s(age, k = 6) + female))
+    TIpredNames = ~ s(age, k = 6) + female, tipredDefault = TRUE))
   expect_equal(m$TIpredNames, c("age_lin", paste0("age_s", 1:4), "female"))
   expect_equal(m$TIsmooths$age$penalised, paste0("age_s", 1:4))
-  # A smooth reaches the parameters that vary between persons by default; a
-  # linear predictor every free one, as before.
+  # Under tipredDefault = TRUE a smooth reaches the parameters that vary
+  # between persons; a linear predictor every free one.
   pars <- m$pars[!is.na(m$pars$param), ]
   varies <- pars$indvarying %in% TRUE
   expect_true(all(pars$age_s1_effect[varies] == "TRUE"))
@@ -110,7 +110,7 @@ test_that("smooths are refused where they cannot be estimated", {
   dat <- data.frame(id = rep(1:3, each = 3), time = rep(0:2, 3), Y1 = rnorm(9),
     age = rep(c(20, 30, 40), each = 3))
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
+    LAMBDA = diag(1), CINT = matrix("cint||||age"), MANIFESTMEANS = matrix(0),
     TIpredNames = ~ s(age, k = 4)))
   expect_error(suppressMessages(ctFit(dat, m, backend = "stan", fit = FALSE)),
     "backend='julia'")
@@ -131,7 +131,7 @@ test_that("smooths are refused where they cannot be estimated", {
   long$Y1 <- rnorm(24)
   long$age[3] <- NA
   nested <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
+    LAMBDA = diag(1), CINT = matrix("cint||||age"), MANIFESTMEANS = matrix(0),
     id = c("id", "study"), TIpredNames = ~ s(age, k = 4)))
   out <- suppressWarnings(expect_message(ctsem:::.ctTIsmoothData(nested, long,
     includeOutcome = FALSE), "5 persons"))
@@ -166,7 +166,7 @@ test_that("a smooth covariate is imputed from the person's other data", {
   long$Y1 <- rnorm(3 * n)
   long$TD1 <- rep(td, each = 3)
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
-    LAMBDA = diag(1), CINT = matrix("cint"), MANIFESTMEANS = matrix(0),
+    LAMBDA = diag(1), CINT = matrix("cint||||age"), MANIFESTMEANS = matrix(0),
     TDpredNames = "TD1", TIpredNames = ~ s(age, k = 5)))
   out <- suppressMessages(ctsem:::.ctTIsmoothData(m, long,
     includeOutcome = FALSE))
@@ -414,11 +414,27 @@ test_that("a resumed smooth fit takes its kept Hessian's check as the run that f
   expect_equal(second$estimate$loglik, first$estimate$loglik, tolerance = 1e-3)
 })
 
+test_that("a smooth's test reads the curvature on the directions that have any", {
+  # Three parameters, the second with no curvature and alone on its direction,
+  # as an error sd at zero is.
+  A <- matrix(c(4, 0, 1, 0, 0, 0, 1, 0, 3), 3, 3)
+  out <- ctsem:::.ctTIsmoothCovariance(-A)
+  expect_equal(out$V[c(1, 3), c(1, 3)], solve(A[c(1, 3), c(1, 3)]))
+  expect_equal(out$flat, c(0, 1, 0))
+  # With curvature everywhere it is the inverse.
+  full <- ctsem:::.ctTIsmoothCovariance(-(A + diag(c(0, 2, 0))))
+  expect_equal(full$V, solve(A + diag(c(0, 2, 0))))
+  expect_equal(full$flat, c(0, 0, 0))
+  expect_null(ctsem:::.ctTIsmoothCovariance(matrix(NA_real_, 2, 2)))
+})
+
 test_that("summary() and ctTIpredEffects() report a smooth whole", {
   skip_without_julia()
   fit <- .tismooth_fit()
   s <- suppressMessages(summary(fit))
   expect_equal(rownames(s$smooths), "s(age) on cint")
+  # Also where the fit ends with the error sd at zero, which this model's
+  # likelihood allows within 0.2 of its interior maximum.
   expect_lt(s$smooths$p, 0.01)
   # Most of the person differences in cint are the curve's: a sine of
   # amplitude 0.6 against a random sd of 0.2.

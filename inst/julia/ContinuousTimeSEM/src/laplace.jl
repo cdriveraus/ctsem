@@ -112,8 +112,10 @@ no packing anywhere.
     `cor_index` describe it as above and `load_index` is empty. Below `k` it is
     a reduced-rank level: `load_index` holds the `k*rank - rank*(rank-1)/2`
     entries of a `k x rank` loading matrix in column-major lower-triangular
-    order, `sd_index` and `cor_index` are empty, and the covariance is
-    `L * L'`. Its latent block is `nlatent(level)`-dimensional, not
+    order, `cor_index` is empty, and where `sd_index` is too the covariance is
+    `L * L'`. With `sd_index`, the effects' scales are parameters as a full-rank
+    level's are and the loadings set the correlations
+    (`_laplace_loading_correlations`). Without, its latent block is `nlatent(level)`-dimensional, not
     `k`-dimensional: the deviation a unit contributes is `F * u` for
     `u ~ N(0, I)` (see `_laplace_member_values!`) with `F` the level's root,
     `k x nlatent`, and every site that indexes `u` asks `nlatent`.
@@ -143,19 +145,15 @@ struct CTSEMLaplaceLevel
     covmatcode::Int
     rank::Int
     unique_index::Vector{Int}
-    # The order this level's effects take in the Cholesky root that standardises
-    # them, `d = S u` (`_laplace_popchol`); empty for the natural order. Set by
-    # the samplers for the run (`_laplace_order_roots!`) and cleared after it,
-    # so nothing outside a sampling run sees permuted coordinates.
-    order::Vector{Int}
     sd_fixed::Vector{Float64}
     cor_fixed::Vector{Float64}
     # Effects the subject filter integrates rather than this level
-    # (`CTSEMHybrid`): on a reduced level their own variances, which then have
-    # no column of the root; on a full-rank level the effects themselves (a
-    # block, `_laplace_block`), whose columns of the root, taken with them
-    # last, the level drops. No coordinate of its block either way. Empty
-    # when there are none.
+    # (`CTSEMHybrid`): where the root is the covariance's factor
+    # (`_laplace_full_root`), the effects themselves (a block,
+    # `_laplace_block`), whose columns of the root, taken with them last, the
+    # level drops; on another level their own variances, which then have no
+    # column of the root. No coordinate of its block either way. Empty when
+    # there are none.
     hybrid::Vector{Bool}
     # The effect and dimension of each loading, when the level states a
     # pattern (`_laplace_loading_entries`); empty for the triangle.
@@ -193,18 +191,10 @@ struct CTSEMLaplaceLevel
                 "each effect loads on a dimension at most once"))
             all(q -> q in lcol, 1:r) || throw(ArgumentError(
                 "every dimension of a patterned level needs a loading"))
-            (isempty(sd) && isempty(cor)) || throw(ArgumentError(
-                "a reduced-rank level is described by load_index alone; sd_index and cor_index must be empty"))
         elseif r < k
             expected = k * r - div(r * (r - 1), 2)
             length(load) == expected || throw(DimensionMismatch(
                 "expected $(expected) loading parameters for rank $(r) over $(k) random effects, got $(length(load))"))
-            # Refused rather than ignored: a level carrying both descriptions
-            # would leave which one the covariance came from decided by the
-            # order of two branches, which is the kind of thing that stays
-            # wrong for months because both produce a perfectly ordinary matrix.
-            (isempty(sd) && isempty(cor)) || throw(ArgumentError(
-                "a reduced-rank level is described by load_index alone; sd_index and cor_index must be empty"))
         else
             length(sd) == k ||
                 throw(DimensionMismatch("one population scale parameter per random effect is required"))
@@ -214,14 +204,24 @@ struct CTSEMLaplaceLevel
             isempty(load) || throw(ArgumentError(
                 "load_index applies to a reduced-rank level only; this level is full rank"))
         end
+        # Refused rather than ignored: a level carrying both descriptions would
+        # leave which one the covariance came from decided by the order of two
+        # branches, which is the kind of thing that stays wrong for months
+        # because both produce a perfectly ordinary matrix.
+        if patterned || r < k
+            isempty(cor) || throw(ArgumentError(
+                "a reduced-rank level's correlations come from load_index; cor_index must be empty"))
+            isempty(sd) || (length(sd) == k && r > 0) || throw(DimensionMismatch(
+                "a reduced-rank level has a population scale for every effect, with loadings, or for none"))
+        end
         allunique(re) || throw(ArgumentError("random-effect parameter indices must be distinct within a level"))
         uniq = Vector{Int}(collect(unique_index))
         if !isempty(uniq)
             length(uniq) == k || throw(DimensionMismatch(
                 "unique_index holds one entry per random effect, 0 for none"))
             all(>=(0), uniq) || throw(ArgumentError("unique_index entries are raw positions or 0"))
-            any(>(0), uniq) && r == k && !patterned && throw(ArgumentError(
-                "own variances need a reduced-rank level: on a full-rank level they are not identified"))
+            any(>(0), uniq) && ((r == k && !patterned) || !isempty(sd)) && throw(ArgumentError(
+                "own variances need a reduced-rank level without population scales: elsewhere they are not identified"))
             all(iszero, uniq) && (uniq = Int[])
         end
         r == 0 && isempty(uniq) && k > 0 && throw(ArgumentError(
@@ -230,7 +230,7 @@ struct CTSEMLaplaceLevel
         if !isempty(hyb)
             length(hyb) == k || throw(DimensionMismatch(
                 "hybrid holds one entry per random effect"))
-            (r == k && !patterned) ||
+            !isempty(sd) ||
                 all(p -> !hyb[p] || (!isempty(uniq) && uniq[p] > 0), 1:k) ||
                 throw(ArgumentError("on a reduced-rank level, an effect the filter integrates needs an own variance"))
             any(hyb) || (hyb = Bool[])
@@ -246,7 +246,7 @@ struct CTSEMLaplaceLevel
                 "a stated $(what) has index 0 and a finite value; a free one a raw position and NaN"))
         end
         return new(re, sd, cor, load, scale, grp, Int(ngroups), Int(covmatcode), r, uniq,
-            Int[], sdfix, corfix, hyb, lrow, lcol)
+            sdfix, corfix, hyb, lrow, lcol)
     end
 end
 
@@ -255,10 +255,37 @@ fewer dimensions than it has random effects, or it states a pattern."""
 isreducedrank(level::CTSEMLaplaceLevel) =
     level.rank < length(level.re_index) || !isempty(level.load_row)
 
-"""Whether the subject filter integrates some of this full-rank level's effects
-(`hybrid`): the level then keeps only the leading columns of its root taken in
+"""
+    _laplace_loading_correlations(level)
+
+Whether a loading level has a population scale for each effect (`sd_index`) and
+its loadings set the correlations alone (`_level_loadcov`): the factor model
+with an own variance on every effect. The covariance is then of full rank, and
+the level is evaluated as a full-rank level at the same covariance is, with the
+same value. As loadings and own variances side by side, `[L Psi]`, it spanned
+the rank on top of that, and the filter integrated the own part of an effect
+and Laplace's method the shared part, so the value at one covariance depended
+on how it was split: 60 log units on a model of couples with ordinal items,
+whose fits then found maxima that far apart (2026-12-17).
+
+A level with own variances on some effects only has a column for each
+(`unique_index`, `_laplace_poploading`): without one on every effect the
+covariance can be singular, and a loading carries its effect's scale.
+"""
+_laplace_loading_correlations(level::CTSEMLaplaceLevel) =
+    isreducedrank(level) && !isempty(level.sd_index)
+
+"""Whether the level's root is its covariance's Cholesky factor
+(`_laplace_popcov_full`) rather than its loadings: a full-rank level, or one
+whose loadings set its correlations (`_laplace_loading_correlations`)."""
+_laplace_full_root(level::CTSEMLaplaceLevel) =
+    !isreducedrank(level) || _laplace_loading_correlations(level)
+
+"""Whether the subject filter integrates some of the effects (`hybrid`) of a
+level whose root is its covariance's factor (`_laplace_full_root`): the level
+then keeps only the leading columns of its root taken in
 `_laplace_block_order`, and the filter the conditional rest (`CTSEMHybrid`)."""
-_laplace_block(level::CTSEMLaplaceLevel) = !isreducedrank(level) && any(level.hybrid)
+_laplace_block(level::CTSEMLaplaceLevel) = any(level.hybrid) && _laplace_full_root(level)
 
 """A block level's root order: the effects it keeps, then those the filter
 integrates, each in effect order."""
@@ -314,15 +341,16 @@ nrandomeffects(level::CTSEMLaplaceLevel) = length(level.re_index)
 """
 Dimensions this level's latent block spans.
 
-The same as `nrandomeffects` for an ordinary level and equal to the rank for a
-reduced one, and keeping the two apart is the whole of what makes a reduced
-level cheap. They were one number until a rank could differ from an effect
+The same as `nrandomeffects` for a level whose root is its covariance's factor
+(`_laplace_full_root`), less the effects the filter integrates, and the rank
+plus the own variances for another, and keeping the two apart is the whole of
+what makes a reduced level cheap. They were one number until a rank could differ from an effect
 count, and every site that used it meant one or the other: `re_index[p]` is
 indexed by the parameter count, `u[offset + q]` by the block dimension. A site
 that takes the wrong one still runs and still returns a number.
 """
-nlatent(level::CTSEMLaplaceLevel) = level.rank + nunique(level) -
-    (_laplace_block(level) ? count(level.hybrid) : 0)
+nlatent(level::CTSEMLaplaceLevel) = _laplace_full_root(level) ?
+    nrandomeffects(level) - count(level.hybrid) : level.rank + nunique(level)
 
 """
 Number of this level's effects with an own variance (`unique_index`) that the
@@ -381,9 +409,8 @@ _laplace_has_ti(spec) = !isempty(spec.ti.subject)
 
 Refuse a route that does not integrate missing TI predictor values with a
 unit's coordinates (`CTSEMLaplaceTI`): the joint samplers and SAEM draw a
-unit's effects through its levels' roots alone, and the variational bound and
-the one-step hybrid term are built over the levels' coordinates. A sample
-takes the values as parameters instead (R's `tipredMissing = 'sample'`).
+unit's effects through its levels' roots alone. A sample takes the values as
+parameters instead (R's `.ctJuliaTIMissingSampled()`).
 """
 function _laplace_refuse_ti(laplace, what::AbstractString)
     _laplace_has_ti(laplace.spec) && throw(ArgumentError(string(what,
@@ -473,11 +500,12 @@ nlevels(spec::CTSEMLaplaceSpec) = length(spec.levels)
 """Total latent dimensions across every level, per subject."""
 nlatent(spec::CTSEMLaplaceSpec) = sum(nlatent(l) for l in spec.levels; init=0)
 
-"""True when every level's root is square -- full rank, and no block the filter
-integrates (`_laplace_block`), whose root keeps only its leading columns: what
-`L \\ dL` needs to mean anything."""
+"""True when every level's root is square -- its covariance's factor
+(`_laplace_full_root`), and no block the filter integrates (`_laplace_block`),
+whose root keeps only its leading columns: what `L \\ dL` needs to mean
+anything."""
 _laplace_square_roots(spec::CTSEMLaplaceSpec) =
-    !any(l -> isreducedrank(l) || _laplace_block(l), spec.levels)
+    all(l -> _laplace_full_root(l) && !_laplace_block(l), spec.levels)
 
 """
     CTSEMLaplaceBlock(offset, size, members, level, ancestors)
@@ -586,48 +614,63 @@ CTSEMLaplaceUnits(members, offsets, dims, blocks) = CTSEMLaplaceUnits(members,
     offsets, dims, blocks, [collect(1:d) for d in dims], [Int[] for _ in dims])
 
 """
-    _laplace_coordinate_inert(level, q, inert)
+    _laplace_root_pattern(level)
 
-Whether coordinate `q` of `level`'s block loads only on effects in `inert`
-(sorted effect indices). Read from the root's structural pattern in its natural
-order: a loading column, or a full-rank Cholesky column, has rows `q:k`; an own
-variance's column has its one effect's row.
+Which entries of the level's root (`_laplace_popchol`), effects by
+coordinates, can be other than zero: a loading where the level states one, an
+own variance's column its one effect; and for a covariance's Cholesky factor
+(`_laplace_full_root`), the effects from the column's own on in the root's
+order, less those a patterned covariance leaves at zero (the factor's fill-in
+included).
 """
-function _laplace_coordinate_inert(level::CTSEMLaplaceLevel, q::Integer,
-    inert::AbstractVector{Int})
-    isempty(inert) && return false
+function _laplace_root_pattern(level::CTSEMLaplaceLevel)
     k = nrandomeffects(level)
-    if isreducedrank(level) && q > level.rank
-        t = q - level.rank
-        seen = 0
+    r = nlatent(level)
+    out = fill(false, k, r)
+    rows, cols = isreducedrank(level) ? _laplace_loading_entries(level) : (Int[], Int[])
+    if !_laplace_full_root(level)
+        for t in eachindex(rows)
+            out[rows[t], cols[t]] = true
+        end
+        column = level.rank
         for p in eachindex(level.unique_index)
             _laplace_own(level, p) || continue
-            seen += 1
-            seen == t && return insorted(p, inert)
+            column += 1
+            out[p, column] = true
         end
-        return false
+        return out
     end
-    # A pattern's dimension is loaded by the effects it names, not by `q:k`.
+    order = _laplace_block(level) ? _laplace_block_order(level) : collect(1:k)
+    C = fill(isempty(level.load_row), k, k)
     if !isempty(level.load_row)
-        for t in eachindex(level.load_col)
-            level.load_col[t] == q || continue
-            insorted(level.load_row[t], inert) || return false
+        for a in eachindex(rows), b in eachindex(rows)
+            cols[a] == cols[b] && (C[rows[a], rows[b]] = true)
         end
-        return true
-    end
-    # A block's column `q` has the rows of its order from `q` on: the effects
-    # kept after it and every integrated one.
-    if _laplace_block(level)
-        order = _laplace_block_order(level)
-        for t in q:k
-            insorted(order[t], inert) || return false
+        C = C[order, order]
+        for q in 1:k
+            C[q, q] = true
+            for j in (q + 1):k, i in (q + 1):k
+                C[i, q] && C[j, q] && (C[i, j] = true)
+            end
         end
-        return true
     end
-    for p in q:k
-        insorted(p, inert) || return false
+    for q in 1:r, t in q:k
+        C[t, q] && (out[order[t], q] = true)
     end
-    return true
+    return out
+end
+
+"""
+    _laplace_coordinate_inert(pattern, q, inert)
+
+Whether coordinate `q` of a level's block loads only on effects in `inert`
+(sorted effect indices), by the level's root `pattern`
+(`_laplace_root_pattern`).
+"""
+function _laplace_coordinate_inert(pattern::AbstractMatrix{Bool}, q::Integer,
+    inert::AbstractVector{Int})
+    isempty(inert) && return false
+    return all(p -> !pattern[p, q] || insorted(p, inert), axes(pattern, 1))
 end
 
 """
@@ -672,6 +715,7 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
     offsets = Vector{Vector{CTSEMMemberLayout}}(undef, nunits)
     dims = zeros(Int, nunits)
     inactive = [Int[] for _ in 1:nunits]
+    patterns = inert === nothing ? Matrix{Bool}[] : [_laplace_root_pattern(lv) for lv in levels]
     for U in 1:nunits
         cursor = 0
         seen = Dict{Tuple{Int,Int},Int}()
@@ -692,7 +736,7 @@ function _laplace_build_units(spec::CTSEMLaplaceSpec, nsubjects::Integer;
                     if inert !== nothing
                         groupinert = inert[l][levels[l].group[i]]
                         for q in 1:k
-                            _laplace_coordinate_inert(levels[l], q, groupinert) &&
+                            _laplace_coordinate_inert(patterns[l], q, groupinert) &&
                                 push!(inactive[U], slot + q)
                         end
                     end
@@ -1143,14 +1187,11 @@ end
     _laplace_active_columns(laplace, U)
 
 Unit `U`'s active coordinates, or `nothing` when all of them are to be
-evaluated: none is inactive, pruning is off, or a level's root is permuted for
-a sampling run (`_laplace_order_roots!`), whose structural pattern the inactive
-set was not computed for.
+evaluated: none is inactive, or pruning is off.
 """
 @inline function _laplace_active_columns(laplace::CTSEMLaplaceObjective, U::Integer)
     _LAPLACE_PRUNE[] || return nothing
     isempty(laplace.units.inactive[U]) && return nothing
-    any(level -> !isempty(level.order), laplace.spec.levels) && return nothing
     return laplace.units.active[U]
 end
 
@@ -1202,6 +1243,11 @@ single-level form and none of it needs sending.
 `cor_index`: the raw value of a scale or correlation coordinate the model
 states, at an index of 0, and `NaN` beside a free one.
 
+`level_nsd`, when sent, is each level's number of population scales. Without
+it a full-rank level has one for each effect and a reduced one none; a reduced
+level with one for each has its correlations from its loadings
+(`_laplace_loading_correlations`).
+
 `inert_level`, `inert_group` and `inert_effect`, when sent, are parallel: each
 triple says that effect `inert_effect` (an index into that level's effects)
 cannot reach group `inert_group`'s data at level `inert_level`
@@ -1216,7 +1262,11 @@ dependent predictor's effect), the manifest or latent it moves, that cell's
 transform's slope in the raw value, and a predictor effect's predictor, 0 for
 the others (`CTSEMHybrid`). They leave the level's
 root and its block, and fill the wrapped objective's `params.hybrid`, which
-every subject's filter shares.
+every subject's filter shares. An item whose `hybrid_effect` is 0 is a mean
+cell affine in the integrated effects jointly given the unit's coordinates,
+its slopes computed per subject from the cell (`CTSEMHybrid`'s `varying`);
+`hybrid_veffect` lists the effects such items read beyond the items' own,
+and the integrated effects are the items' own in item order, then these.
 
 `quadratic`, when sent, says every unit's inner problem is a concave quadratic,
 so the mode probes are skipped (`CTSEMLaplaceObjective`'s field of that name).
@@ -1237,10 +1287,10 @@ enter means affinely. The objective's subjects read them through their
 function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     sd_index=Int[], cor_index=Int[], sd_scale=Float64[], level_nre=Int[],
     group=Int[], level_ngroups=Int[], level_covmatcode=Int[],
-    level_rank=Int[], load_index=Int[], sd_fixed=Float64[], cor_fixed=Float64[],
+    level_rank=Int[], level_nsd=Int[], load_index=Int[], sd_fixed=Float64[], cor_fixed=Float64[],
     unique_index=Int[], inert_level=Int[], inert_group=Int[], inert_effect=Int[],
     hybrid_effect=Int[], hybrid_kind=Int[], hybrid_target=Int[], hybrid_slope=Float64[],
-    hybrid_pred=Int[], level_nload=Int[], load_row=Int[], load_col=Int[],
+    hybrid_pred=Int[], hybrid_veffect=Int[], level_nload=Int[], load_row=Int[], load_col=Int[],
     inner_maxiter::Integer=_LAPLACE_INNER_MAXITER[], inner_tol::Real=1e-10,
     soft_directions="logdet_floor", soft_blend_lo::Real=0.2, soft_blend_hi::Real=0.7, quadratic::Bool=false,
     hybrid_term="twostep", affine_level=Int[], affine_effect=Int[], known_unit=Int[],
@@ -1277,6 +1327,9 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     length(ranks) == length(counts) || throw(DimensionMismatch(
         "level_rank must hold one rank per level"))
 
+    # The integrated effects: the items' own, then those computed items read.
+    heffects = vcat(Int[e for e in hybrid_effect if e > 0], Int.(hybrid_veffect))
+    allunique(heffects) || throw(ArgumentError("an integrated effect is listed twice"))
     levels = CTSEMLaplaceLevel[]
     # Four cursors rather than one reused for two things: a reduced level
     # consumes loadings and no scales or correlations, so the scale cursor and
@@ -1293,7 +1346,7 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
         patterned = patterns && level_nload[l] > 0
         reduced = r < k || patterned
         ncor = reduced ? 0 : div(k * (k - 1), 2)
-        nsd = reduced ? 0 : k
+        nsd = isempty(level_nsd) ? (reduced ? 0 : k) : Int(level_nsd[l])
         nload = patterns ? Int(level_nload[l]) :
             reduced ? k * r - div(r * (r - 1), 2) : 0
         push!(levels, CTSEMLaplaceLevel(
@@ -1310,8 +1363,8 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
                 Float64.(cor_fixed[(cor_at + 1):(cor_at + ncor)]),
             unique_index=isempty(unique_index) ? Int[] :
                 Int.(unique_index[(re_at + 1):(re_at + k)]),
-            hybrid=(l == 1 && !isempty(hybrid_effect)) ?
-                [p in hybrid_effect for p in 1:k] : Bool[],
+            hybrid=(l == 1 && !isempty(heffects)) ?
+                [p in heffects for p in 1:k] : Bool[],
             load_row=patterned ? Int.(load_row[(load_at + 1):(load_at + nload)]) : Int[],
             load_col=patterned ? Int.(load_col[(load_at + 1):(load_at + nload)]) : Int[]))
         re_at += k; sd_at += nsd; cor_at += ncor; load_at += nload
@@ -1320,6 +1373,8 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
     hyb = objective.params.hybrid
     hyb.block = false
     hyb.version += 1
+    hyb.varying = false
+    hyb.ieff = Int[]; hyb.cell = Int[]; hyb.vpos = Int[]; hyb.want = Bool[]
     if isempty(hybrid_effect)
         hyb.kind = Int[]; hyb.target = Int[]; hyb.psi_index = Int[]; hyb.effect = Int[]
         hyb.sd_scale = Float64[]; hyb.slope = Float64[]; hyb.pred = Int[]
@@ -1336,23 +1391,29 @@ function ctsem_laplace_objective(objective::CTSEMObjective; re_index=Int[],
         hyb.kind = Int.(hybrid_kind)
         hyb.pred = pred
         hyb.target = Int.(hybrid_target)
-        hyb.effect = Int.(hybrid_effect)
+        hyb.effect = heffects
         hyb.slope = Float64.(hybrid_slope)
+        if any(==(0), hybrid_effect) || !isempty(hybrid_veffect)
+            _hybrid_set_varying!(hyb, objective.params, Int.(hybrid_effect), lv)
+        end
         if _laplace_block(lv)
             # The level's construction, in the block order with the items last
             # in item order, and its free scales and correlations.
             hyb.block = true
-            hyb.psi_index = zeros(Int, length(hybrid_effect))
-            hyb.sd_scale = zeros(length(hybrid_effect))
+            hyb.psi_index = zeros(Int, length(heffects))
+            hyb.sd_scale = zeros(length(heffects))
             hyb.lv_sd = copy(lv.sd_index); hyb.lv_cor = copy(lv.cor_index)
             hyb.lv_sdfix = copy(lv.sd_fixed); hyb.lv_corfix = copy(lv.cor_fixed)
             hyb.lv_scale = copy(lv.sd_scale); hyb.lv_code = lv.covmatcode
-            hyb.perm = vcat(findall(p -> !(p in hybrid_effect), 1:nrandomeffects(lv)),
-                Int.(hybrid_effect))
-            hyb.lparams = sort!(unique!(filter(>(0), vcat(lv.sd_index, lv.cor_index))))
+            hyb.lv_load = copy(lv.load_index)
+            hyb.lv_row, hyb.lv_col = isempty(lv.load_index) ? (Int[], Int[]) :
+                map(copy, _laplace_loading_entries(lv))
+            hyb.perm = vcat(findall(p -> !(p in heffects), 1:nrandomeffects(lv)), heffects)
+            hyb.lparams = sort!(unique!(filter(>(0), vcat(lv.sd_index, lv.cor_index,
+                lv.load_index))))
         else
-            hyb.psi_index = [lv.unique_index[p] for p in hybrid_effect]
-            hyb.sd_scale = [lv.sd_scale[p] for p in hybrid_effect]
+            hyb.psi_index = [lv.unique_index[p] for p in heffects]
+            hyb.sd_scale = [lv.sd_scale[p] for p in heffects]
         end
     end
     inert = nothing
@@ -1584,7 +1645,7 @@ used to spell the code=0 route out by hand, and so silently ignored the model's
 function _laplace_popchol(values::AbstractVector{T}, level::CTSEMLaplaceLevel) where {T}
     k = nrandomeffects(level)
     k == 0 && return zeros(T, 0, 0)
-    isreducedrank(level) && return _laplace_poploading(values, level)
+    _laplace_full_root(level) || return _laplace_poploading(values, level)
     Sigma = _laplace_popcov_full(values, level)
     if _laplace_block(level)
         # `[[C_LL, 0], [C_FL, C_FF]]` in the block order: the leading columns
@@ -1598,28 +1659,95 @@ function _laplace_popchol(values::AbstractVector{T}, level::CTSEMLaplaceLevel) w
         S[order, :] = view(Lp, :, 1:nL)
         return S
     end
-    order = level.order
-    if length(order) == k
-        Lp = cholesky(Symmetric(Sigma[order, order])).L
-        S = similar(Sigma)
-        S[order, :] = Lp
-        return S
-    end
     return Matrix(cholesky(Symmetric(Sigma, :L)).L)
 end
 
 """
     _laplace_popcov_full(values, level)
 
-A full-rank level's raw-scale population covariance, by the model's own
-construction and without a factor: what `_laplace_popchol` factors, and what a
-report reads. A report must not factor it -- a draw from an estimate's
-uncertainty can fall far enough past the correlation bound that the matrix,
-valid but near singular, no longer factors in floating point.
+The raw-scale population covariance of a level whose root is its factor
+(`_laplace_full_root`), by the model's own construction, or from its scales
+and loadings (`_level_loadcov`), without a factor: what `_laplace_popchol`
+factors, and what a report reads. A report must not factor it -- a draw from
+an estimate's uncertainty can fall far enough past the correlation bound that
+the matrix, valid but near singular, no longer factors in floating point.
 """
-_laplace_popcov_full(values::AbstractVector, level::CTSEMLaplaceLevel) =
-    _level_popcov(values, level.sd_index, level.cor_index, level.sd_fixed,
+function _laplace_popcov_full(values::AbstractVector, level::CTSEMLaplaceLevel)
+    if isreducedrank(level)
+        rows, cols = _laplace_loading_entries(level)
+        return _level_loadcov(values, level.load_index, rows, cols, level.sd_index,
+            level.sd_scale)
+    end
+    return _level_popcov(values, level.sd_index, level.cor_index, level.sd_fixed,
         level.cor_fixed, level.sd_scale, level.covmatcode)
+end
+
+"""
+    _level_loadcov(values, load_index, rows, cols, sd_index, sd_scale)
+
+The covariance of a level whose loadings set its correlations
+(`_laplace_loading_correlations`), from its arrays: effect `p` has the sd `s`
+of `values[sd_index[p]]`, as a full-rank level's (`_level_popcov`), and the
+loadings `l` (loading `t` at `values[load_index[t]]`, on effect `rows[t]` and
+dimension `cols[t]`) split it: the dimensions give it the part
+`s tanh(|l|) l / |l|`, and its own part has sd `s / cosh(|l|)`
+(`_loading_shares`). `|l|` is Fisher's z of the effect's correlation with its
+dimensions, so every correlation matrix with that structure has loadings, one
+that is nearly singular at a distance of a few units, and loadings of zero are
+independent effects. For the level (`_laplace_popcov_full`) and for the effects
+the subject filter integrates on one (`CTSEMHybrid`).
+"""
+function _level_loadcov(values::AbstractVector{T}, load_index::AbstractVector{<:Integer},
+    rows::AbstractVector{<:Integer}, cols::AbstractVector{<:Integer},
+    sd_index::AbstractVector{<:Integer}, sd_scale::AbstractVector) where {T}
+    k = length(sd_index)
+    r = maximum(cols; init=0)
+    L = zeros(T, r, k)
+    @inbounds for t in eachindex(rows)
+        L[cols[t], rows[t]] = values[load_index[t]]
+    end
+    own = Vector{T}(undef, k)
+    @inbounds for j in 1:k
+        n = zero(T)
+        for q in 1:r
+            n += L[q, j] * L[q, j]
+        end
+        s = log1p_exp(2 * values[sd_index[j]] - 1) * sd_scale[j] + 1e-10
+        shared, alone = _loading_shares(n)
+        own[j] = s * alone
+        for q in 1:r
+            L[q, j] *= s * shared
+        end
+    end
+    Sigma = zeros(T, k, k)
+    @inbounds for j in 1:k
+        for i in j:k
+            acc = zero(T)
+            for q in 1:r
+                acc += L[q, i] * L[q, j]
+            end
+            Sigma[i, j] = Sigma[j, i] = acc
+        end
+        Sigma[j, j] += own[j] * own[j]
+    end
+    return Sigma
+end
+
+"""
+    _loading_shares(n)
+
+`tanh(x) / x` and `1 / cosh(x)` at `x = sqrt(n)`, `n` the squared norm of an
+effect's loadings: what its loadings are multiplied by, and its own part's
+share, of its sd. Both are analytic in `n`, and near zero are their series.
+"""
+function _loading_shares(n::T) where {T}
+    if n < 1e-3
+        return 1 - n / 3 * (1 - 2n / 5 * (1 - 17n / 42)),
+            1 - n / 2 * (1 - 5n / 12 * (1 - 61n / 150))
+    end
+    x = sqrt(n)
+    return tanh(x) / x, 2 / (exp(x) + exp(-x))
+end
 
 """
     _level_popcov(values, sd_index, cor_index, sd_fixed, cor_fixed, sd_scale, covmatcode)
@@ -1670,130 +1798,12 @@ function _level_popcov(values::AbstractVector{T}, sd_index::AbstractVector{<:Int
     return Matrix(Symmetric(buffer.out, :L))
 end
 
-# Which square root of a full-rank level's covariance standardises its effects,
-# `d = S u`, is a choice: every root gives the same population distribution, the
-# same Laplace objective (det(I + S'HS) = det(I + H Sigma)) and the same joint
-# posterior over the deviations, with no Jacobian between them. What it decides
-# is which deviations move when a sampler moves theta with `u` held. A Cholesky
-# writes each correlation into the later effect's row, so the order matters:
-# with a strongly determined effect after a weakly determined one, moving their
-# correlation shifts the strong effect's deviations, which the data pin -- on
-# bigre (CINT effects 0.9 determined, DRIFT 0.1-0.25) every chain kept its own
-# correlations, R-hat about 2. Strongest first puts each mixed correlation in
-# the weaker effect's row; there, R-hat 1.11 at the same draws and three times
-# the effective draws a second. The equivariant root of covmattransform 'z',
-# `D rownormalise(exp(A/2))`, was tried as well and was no better than the
-# Cholesky on the 20-model check (review/HANDOFF-sampler-checks-2026-10-03.md).
-
-"""
-    _laplace_determined_shares(laplace, theta)
-
-Per full-rank level, the share of each effect's variation the data determine,
-averaged over the level's units: `1 - Var(d_p | data) / Var(d_p)` on the
-natural deviations, from each unit's curvature at its mode -- the quantity the
-identifiability report's `determined` column gives. On the deviations, so it
-does not depend on the root the curvature was formed in. Reduced-rank levels
-are left at zero.
-"""
-function _laplace_determined_shares(laplace::CTSEMLaplaceObjective,
-    theta::AbstractVector)
-    theta = _laplace_extend(laplace, collect(Float64, theta))
-    spec = laplace.spec
-    _laplace_ensure_pool!(laplace)
-    Ls = _laplace_popchols(theta, spec)
-    for U in eachindex(laplace.units.members)
-        _laplace_solve_unit_mode!(laplace, U, theta, Ls)
-    end
-    totals = [zeros(nrandomeffects(lv)) for lv in spec.levels]
-    counts = [zeros(Int, nrandomeffects(lv)) for lv in spec.levels]
-    for U in eachindex(laplace.units.members)
-        blocks = laplace.units.blocks[U]
-        isempty(blocks) && continue
-        Cdiag = try
-            M = _laplace_unit_curvature(laplace, U, theta, Ls, laplace.modes[U])
-            fac = _laplace_factor_repaired!(M, blocks)
-            fac.ok ? first(_laplace_selected_inverse(fac.factors, fac.coupling,
-                blocks)) : nothing
-        catch err
-            _ctsem_must_propagate(err) && rethrow()
-            nothing
-        end
-        Cdiag === nothing && continue
-        for (b, blk) in enumerate(blocks)
-            l = blk.level
-            isreducedrank(spec.levels[l]) && continue
-            L = Ls[l]
-            posterior = L * Matrix(Cdiag[b]) * transpose(L)
-            for p in axes(L, 1)
-                prior = sum(abs2, view(L, p, :))
-                (prior > 0 && isfinite(posterior[p, p])) || continue
-                totals[l][p] += 1 - posterior[p, p] / prior
-                counts[l][p] += 1
-            end
-        end
-    end
-    return [totals[l] ./ max.(counts[l], 1) for l in eachindex(spec.levels)]
-end
-
-"""
-    _laplace_order_roots!(laplace, theta)
-
-Order each full-rank level's effects strongest first by
-`_laplace_determined_shares` at `theta`, the order `_laplace_popchol` then takes
-its Cholesky root in. The stored modes are reset, since their coordinates
-change. Returns the orders.
-"""
-function _laplace_order_roots!(laplace::CTSEMLaplaceObjective, theta::AbstractVector)
-    _laplace_clear_root_orders!(laplace)
-    shares = _laplace_determined_shares(laplace, theta)
-    for (l, level) in enumerate(laplace.spec.levels)
-        k = nrandomeffects(level)
-        (k < 2 || isreducedrank(level) || _laplace_block(level)) && continue
-        order = sortperm(shares[l]; rev=true)
-        resize!(level.order, k)
-        copyto!(level.order, order)
-    end
-    for U in eachindex(laplace.modes)
-        fill!(laplace.modes[U], 0.0)
-    end
-    return [copy(level.order) for level in laplace.spec.levels]
-end
-
-"""Every level back to the natural order, and the stored modes reset."""
-function _laplace_clear_root_orders!(laplace::CTSEMLaplaceObjective)
-    for level in laplace.spec.levels
-        empty!(level.order)
-    end
-    for U in eachindex(laplace.modes)
-        fill!(laplace.modes[U], 0.0)
-    end
-    return laplace
-end
-
-"""
-    _with_root_orders(f, laplace, theta, natural)
-
-`f()` with each level's root ordered by `_laplace_order_roots!` for the call,
-the natural order restored afterwards whatever happens. `natural = true` -- a
-caller that supplied its own starts or SAEM state, expressed in the natural
-order -- runs `f()` unordered.
-"""
-function _with_root_orders(f, laplace::CTSEMLaplaceObjective, theta::AbstractVector,
-    natural::Bool)
-    natural && return f()
-    _laplace_order_roots!(laplace, theta)
-    try
-        return f()
-    finally
-        _laplace_clear_root_orders!(laplace)
-    end
-end
-
 """
     _laplace_poploading(values, level)
 
-A reduced-rank level's factor: `k x nlatent`, the loading itself followed by
-one column per own variance (`unique_index`), so that `F * F'` is the
+A reduced-rank level's factor where it is not its covariance's
+(`_laplace_full_root`): `k x nlatent`, the loading itself followed by one
+column per own variance (`unique_index`), so that `F * F'` is the
 population covariance and `F * u` is the deviation for `u ~ N(0, I)` of
 dimension `nlatent` (the rank plus the own variances).
 
@@ -1884,19 +1894,14 @@ end
 """
     _laplace_level_covariance(level, x)
 
-A level's raw-scale population covariance at `x`: its root's `L L'`, plus the
-squared own sd of every effect whose deviation the subject filter integrates
-(`hybrid`), which has no column of the root.
+A level's raw-scale population covariance at `x`: its root's `L L'`, plus, on
+a level whose root is its loadings, the squared own sd of every effect whose
+deviation the subject filter integrates (`hybrid`), which has no column there.
 """
 function _laplace_level_covariance(lv::CTSEMLaplaceLevel, x::Vector{Float64})
-    Sigma = if isreducedrank(lv)
-        L = _laplace_poploading(x, lv)
-        L * transpose(L)
-    else
-        _laplace_popcov_full(x, lv)
-    end
-    # A block's integrated effects are in the full covariance already.
-    isreducedrank(lv) || return Sigma
+    _laplace_full_root(lv) && return _laplace_popcov_full(x, lv)
+    L = _laplace_poploading(x, lv)
+    Sigma = L * transpose(L)
     for p in eachindex(lv.hybrid)
         lv.hybrid[p] || continue
         psi = log1p_exp(2 * x[lv.unique_index[p]] - 1) * lv.sd_scale[p] + 1e-10
@@ -1992,6 +1997,21 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
     _laplace_nti(offsets) == 0 || (checkbounds(values, maximum(offsets.ti_pos));
         checkbounds(u, offsets.ti_start + _laplace_nti(offsets)))
     copyto!(shifted, values)
+    _laplace_level_shift!(shifted, spec, Ls, u, offsets)
+    _laplace_ti_shift!(shifted, u, offsets)
+    return shifted
+end
+
+"""
+    _laplace_level_shift!(shifted, spec, Ls, u, offsets)
+
+Adds every level's `L u` for one member to `shifted`, at the parameters the
+level moves: `_laplace_member_values!` without the copy of the population
+vector and without the missing TI values. Bounds are the caller's to check.
+"""
+@inline function _laplace_level_shift!(shifted::AbstractVector, spec::CTSEMLaplaceSpec,
+    Ls::Vector{<:AbstractMatrix}, u::AbstractVector, offsets::AbstractVector{Int})
+    S = eltype(shifted)
     @inbounds for l in eachindex(spec.levels)
         level = spec.levels[l]
         k = nrandomeffects(level)
@@ -2009,7 +2029,6 @@ function _laplace_member_values!(shifted::AbstractVector, values::AbstractVector
             shifted[level.re_index[p]] += acc
         end
     end
-    _laplace_ti_shift!(shifted, u, offsets)
     return shifted
 end
 
@@ -2279,9 +2298,9 @@ function _laplace_partition(f, laplace::CTSEMLaplaceObjective, n::Int)
     n <= 0 && return true
     # Sizing the store is this function's job, not its callers'.
     #
-    # It used to be "called at the top of every entry point", and three entry
-    # points did not: the dense unit Hessian, `ctsem_sample_start` and
-    # `ctsem_sample_metric`, each of which is reached on an objective this
+    # It used to be "called at the top of every entry point", and two entry
+    # points did not: the dense unit Hessian and `ctsem_sample_start`, each
+    # of which is reached on an objective this
     # session may never have evaluated -- `ctFitUncertainty(fit, uncertainty =
     # 'sample')` on a reloaded fit builds a fresh one. The band lives on the
     # task and the store lives on the object, so a task carrying a band from
@@ -2358,11 +2377,9 @@ The same, for a region whose caller has already sized the store.
 
 One caller: the chain runner in `sample_run.jl`, which is generic over a
 density closure and has no objective to hand -- deliberately, since that is
-what lets it run the same chains for the marginal and the state-explicit
-targets. It reaches here only when the caller passed `parallel = true`, which
-`ctsem_sample` does after sizing the store, so the region below is never the
-outermost one. `ctsem_sample_marginal` passes `false` and never reaches here:
-its chains share one objective, and run one after another.
+what lets it run the same chains whatever their target. It reaches here only
+when the caller passed `parallel = true`, which `ctsem_sample_map` does after
+sizing the store, so the region below is never the outermost one.
 
 This is the hole the objective argument closes everywhere else, kept open here
 on purpose and watched by `_laplace_check_slot`, which turns a slot past the
@@ -2792,7 +2809,8 @@ function _laplace_subject_value_gradient!(gradient::AbstractVector{T},
         _ctsem_parameter_layer!(gradient, aws.theta_bar, tape.subject_values,
             subject_objective.params, aws, subject_objective.tipreds, values)
         _hybrid_scatter_pass!(aws.ekf_ws, gradient, tape.hyb,
-            subject_objective.params.hybrid)
+            subject_objective.params.hybrid, aws, tape.subject_values,
+            subject_objective.tipreds, values)
         _ctsem_tipred_scatter!(gradient, aws, subject_objective.tipreds)
         _laplace_charge!(_LAPLACE_BYTES_REV, br)
         return loglik
@@ -3759,6 +3777,22 @@ and reached 1.1e-12 three iterations later.
 const _LAPLACE_INNER_MAXITER = Ref(200)
 
 """
+The longest step, in prior sds, of each retry of a unit's inner solve that did
+not end (`_laplace_solve_unit_mode!`). Of 386 solves that failed on persons with
+a random drift and an ordinal item, limits of 0.125, 0.25, 0.5, 1 and 2 found
+386, 359, 160, 51 and 28 modes, the same one wherever two did. Where every
+person of a large unit explodes at the origin (the nested panel of
+test-laplace-slot-bands.R) the short steps stopped and 0.5 or 1 found the mode.
+"""
+const _LAPLACE_RETRY_REACH = (0.125, 0.5, 1.0)
+
+"""
+A retry's iterations. Those that found a mode took at most 37; at a point no
+step improves, a retry can stand still until it is stopped.
+"""
+const _LAPLACE_RETRY_MAXITER = 50
+
+"""
     ctsem_set_warm_start!(warm)
 
 Start each unit's inner Newton from the retained mode (`true`) or from the
@@ -4491,6 +4525,44 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
             fromwarm = false
         end
     end
+    # Where Newton from the origin does not end, the search goes on from the
+    # first of the unit's known modes from which it does (`known`: the fit's,
+    # and those a run is handed for its opening search). Taken only after the
+    # origin's solve had ended, they could not help the unit that needed them
+    # most. On a choice and response time model with contaminant trials, a
+    # person answering faster than the population's nondecision time had no
+    # solve from the origin at a finer rule's nodes, where the stage before
+    # held its mode, and that level could not start (CT-SEM
+    # scripts/ddm-eval-cost-2026-12/stage_starts.R).
+    if !best.converged && !isempty(laplace.known[U])
+        for start in laplace.known[U]
+            length(start) == d || continue
+            r = _laplace_newton_unit_mode(laplace, U, values, Ls, aws, start)
+            (r.converged && isfinite(r.value)) || continue
+            best = r
+            fromwarm = false
+            break
+        end
+    end
+    # Then from the origin again in limited steps (`_LAPLACE_RETRY_REACH`).
+    # Where the curvature is indefinite, the repaired one's step can be many
+    # prior sds long and end where a person's dynamics explode. The value there
+    # is rounding error: on an ordinal model of couples, -2465 or -8.9e24 at
+    # points 1e-14 apart. Accepted by chance, such a point has a curvature of
+    # 1e40, no step from it gains, and one couple of 116 refused the fit's
+    # start (CT-SEM scripts/ordinal-wide-categories-2026-12/).
+    if !best.converged
+        for reach in _LAPLACE_RETRY_REACH
+            r = _laplace_newton_unit_mode(laplace, U, values, Ls, aws,
+                fill!(origin, 0.0); reach=reach,
+                maxiter=min(laplace.inner_maxiter, _LAPLACE_RETRY_MAXITER))
+            (r.converged && isfinite(r.value)) || continue
+            _CTSEM_OPCOUNT.inner_limited[] += 1
+            best = r
+            fromwarm = false
+            break
+        end
+    end
     # Not where every unit's inner problem is a concave quadratic: there is no
     # second maximum to find, and screening for one cost 25-50% of an
     # evaluation on random-intercept models, values unchanged
@@ -4937,11 +5009,14 @@ Newton on `g_U` from one given starting point, reporting what happened rather
 than writing anything back.
 
 Split out of `_laplace_solve_unit_mode!` so that the same iteration can be run
-twice from different starts -- see the cold retry there.
+twice from different starts -- see the cold retry there. `reach` is the longest
+step it tries, in prior sds, and `maxiter` its iterations, for the retry there
+with limited steps.
 """
 function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}}, aws,
-    start::AbstractVector{Float64}; warm::Bool=false)
+    start::AbstractVector{Float64}; warm::Bool=false, reach::Float64=Inf,
+    maxiter::Int=laplace.inner_maxiter)
     d = laplace.units.dims[U]
     blocks = laplace.units.blocks[U]
     # The current point and the trial, with their gradients, swapped when a step
@@ -5065,7 +5140,7 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         current = _laplace_unit_objective_gradient(laplace, U, values, Ls, u, aws,
             gcur; chains=psr1 ? pcur : nothing, chain_start=psr1 ? cstart : nothing)
     end
-    for iteration in 1:laplace.inner_maxiter
+    for iteration in 1:maxiter
         iterations = iteration
         small = d == 0 || maximum(abs, current.gradient) <
             _laplace_inner_tolerance(laplace, current.value)
@@ -5178,6 +5253,8 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
             end
             # Not evaluable at its full length: the line search halves it.
         end
+        longest = maximum(abs, step)
+        longest > reach && (step .*= reach / longest)
         # A step too short to move the point moves it at no scale, and the next
         # iteration forms the same curvature and takes the same step: the
         # solve is stuck, at a mode only where the bound says so. The line
@@ -5415,7 +5492,7 @@ term -- so the unit's term depended on where Newton stopped.
 It is still a search: a better mode no probe reaches is not found, and where a
 probe starts to reach one the objective changes by that mode's gain. A unit
 with two modes of comparable mass is one no single-mode term approximates, and
-the quadrature correction is the remedy there (`ctLaplaceCheck`).
+integrating it by quadrature is the remedy there (`laplace_placed.jl`).
 
 A unit of nested blocks whose curvature factors at the mode is searched a
 block at a time instead (`_laplace_probe_nested`).
@@ -6402,10 +6479,11 @@ Returns the modes, their primals, the term, each mode's share `pi` and the
 weight `route` of its own gradient, what the closing passes are seeded with
 (`gbar`, `Mbar` and the valley points `pts`; `_laplace_mode_sum_gradient!`)
 with each mode's geometry `E` (`_laplace_modes_geometry`), the index of the
-records' mode, `dominant`, and the fades (`fades`, with each mode's `f`), which the
-refined fit ranks its own rules by (`_placed_mode_sum!`). Where one share
-takes the whole term, every mode is returned all the same, for that ranking;
-the unit's gradient is then the one mode's.
+records' mode, `dominant`, and the fades (`fades`, with each mode's `f`), which
+with the terms weigh the refined fit's share of the integrand at each maximum
+(`_placed_mode_sum!`). Where one share takes the whole term, every mode is
+returned all the same, for those weights; the unit's gradient is then the one
+mode's.
 """
 function _laplace_mode_sum(laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls, aws, primal)
@@ -6512,8 +6590,7 @@ small only where that maximum is at a fold too.
 A best maximum at full weight takes the whole term, and one that fades hands
 what it loses to the rest. The combination `sum_k pi_k a_k` is continuous
 where two ranks swap only if their `a` are equal there, so the values
-combined are the values ranked: the Laplace terms in the mode sum, the
-placed rules' integrals in the refined fit (`_placed_mode_sum!`), a block's
+combined are the values ranked: the Laplace terms in the mode sum, a block's
 configurations (`_laplace_block_sum`). Returns `pi`, the ranking `order`,
 `rest`, the best, and `claimed`, `sum(w)` (zero where the best took the
 term unclaimed).
@@ -6584,8 +6661,9 @@ What `_laplace_mode_sum_gradient!`'s closing passes are seeded with for
 weighted by `c`: each mode's fading eigenvalues' `Mbar`, as weights and
 vectors (`w`, `v`; `_laplace_mode_close`), and each valley's point with the
 weight its depth's derivative takes (`gbar`, `pts`). The mode sum weights
-them by `f_k dT/df_k` of its terms, the refined fit's combination of placed
-rules by the same of their integrals (`_laplace_mode_fade_coefficients`).
+them by `f_k dT/df_k` of its terms (`_laplace_mode_fade_coefficients`), the
+refined fit by what its shares of the integrand ask of each `log f_k`
+(`_placed_mode_sum!`).
 """
 function _laplace_mode_seeds(fades, c::Vector{Float64})
     geo, x, y = fades.geo, fades.x, fades.y
@@ -7679,8 +7757,8 @@ are below 0.5 and one is at 2.6e-6.
 Not that the floored term is closer to the truth, and not that it is a bound on
 it -- only that it obeys the same upper bound the exact integral does, so it
 cannot diverge, and that where it binds the reported term is a bound rather
-than the Laplace value. `ctLaplaceCheck()` measures the remaining gap against
-quadrature, which is the question "how good is this approximation" and is not
+than the Laplace value. `ctsem_laplace_check` measures the remaining gap to
+the integral, which is the question "how good is this approximation" and is not
 this function's to answer.
 
 `max` rather than a smoothed one: the term is `C0` at the crossing, with a kink
@@ -8321,7 +8399,10 @@ caller already has them at `u`.
 
 `objective`, `curvature` and `blocks` evaluate the unit somewhere else than its
 own coordinates -- `(value, gradient, hlogdet)` and the curvature at a point of
-that space, and its block layout. With none given, an objective whose filter
+that space, and its block layout. `restrict`, where given, holds the rule's
+direction to those coordinates (`_laplace_soft_restricted`): a nested unit's
+leaf with its ancestors free (`_laplace_leaf_lifted`). The rule is then taken
+densely. With none given, an objective whose filter
 integrates deviations (`CTSEMHybrid`) is scored by `_hybrid_soft_quadrature_term`, which
 decides on the joint curvature and comes back here in joint coordinates;
 `cross` is the `CTSEMHybridCross` a caller read with `M`.
@@ -8352,7 +8433,7 @@ hour at zero gain.
 function _laplace_soft_quadrature_term(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{T}, Ls::Vector{<:AbstractMatrix}, u::AbstractVector{T},
     aws; M=nothing, logdetM=nothing, inner=nothing, cross=nothing, objective=nothing,
-    curvature=nothing, blocks=nothing, flagged::Bool=false) where {T}
+    curvature=nothing, blocks=nothing, restrict=nothing, flagged::Bool=false) where {T}
     objective === nothing && _laplace_joint_hybrid(laplace) &&
         return _hybrid_soft_quadrature_term(laplace, U, values, Ls, u, aws; M=M,
             logdetM=logdetM, inner=inner, cross=cross, flagged=flagged)
@@ -8389,12 +8470,15 @@ function _laplace_soft_quadrature_term(laplace::CTSEMLaplaceObjective, U::Intege
         store=_laplace_factor_store!(laplace, T, U, blocks)) &&
         return (value=lap, flagged=false, logdet_floor=false)
     d = length(u)
-    if T === Float64 && !indefinite && _LAPLACE_SOFT_QUADRATURE_FACTORED[]
+    if T === Float64 && !indefinite && restrict === nothing &&
+            _LAPLACE_SOFT_QUADRATURE_FACTORED[]
         factored = _laplace_soft_quadrature_factored(laplace, M, blocks, logdetM, g, u,
             objf, curvf)
         factored === nothing || return factored
     end
     dense = _laplace_block_dense(M, blocks, d)
+    restrict === nothing || return _laplace_soft_quadrature_restricted(laplace, dense, restrict,
+        g, lap, total, indefinite, u, objf, curvf, blocks)
     E = _laplace_eig_first_order(dense)
     lam = E.primal.values
     # The rule's share against the floored Laplace term `Tc` as the two
@@ -8474,6 +8558,154 @@ function _laplace_soft_quadrature_term(laplace::CTSEMLaplaceObjective, U::Intege
     soft = peak + log(sum(exp.(terms .- peak))) - log(lam1c) / 2 - log(pi) / 2
     indefinite && return (value=soft, flagged=true, logdet_floor=false)
     return (value=_laplace_soft_handoff(lap + w * (soft - lap), Tc, p), flagged=true,
+        logdet_floor=false)
+end
+
+"""
+    _laplace_soft_restricted(dense, soft)
+
+A curvature's soft direction held to the coordinates `soft`, the others free:
+the eigenpairs of its Schur complement onto them, `K = M_ss - M_sr M_rr^-1
+M_rs`, `kappa` the smallest, exact to first order in dual parts. Returns `K`'s
+eigenvalues (`values`) and primal eigenvectors (`vectors`), the direction `v1`
+(`K`'s first eigenvector on `soft`, zero elsewhere), `vt = kappa M^-1 v1` (the
+same direction with the others at their maximum given it, `v1' vt = 1`), and
+`Vh`, an orthonormal basis of `v1`'s complement. Along `v1` the profile of a
+quadratic with curvature `M` has curvature `1 / (v1' M^-1 v1) = kappa`.
+`nothing` where `M` or `M_rr` does not factor.
+"""
+function _laplace_soft_restricted(dense::AbstractMatrix{T},
+    soft::AbstractVector{Int}) where {T}
+    d = size(dense, 1)
+    schur = _laplace_schur_onto(dense, soft)
+    schur === nothing && return nothing
+    rest, ns = schur.rest, length(soft)
+    E = _laplace_eig_first_order(schur.K)
+    v1 = zeros(T, d)
+    @inbounds for (i, s) in enumerate(soft)
+        v1[s] = E.vectors[i, 1]
+    end
+    y = _laplace_spd_solve(dense, reshape(v1, d, 1))
+    y === nothing && return nothing
+    vt = E.values[1] .* y[:, 1]
+    # The complement's basis: Gram-Schmidt against `v1` from `K`'s other primal
+    # eigenvectors on `soft` and the others' unit vectors, orthogonal to the
+    # primal `v1` already.
+    Vh = Matrix{T}(undef, d, d - 1)
+    c = Vector{T}(undef, d)
+    for k in 2:d
+        fill!(c, zero(T))
+        if k <= ns
+            @inbounds for (i, s) in enumerate(soft)
+                c[s] = E.primal.vectors[i, k]
+            end
+        else
+            c[rest[k - ns]] = one(T)
+        end
+        c .= c .- v1 .* sum(v1 .* c)
+        for j in 1:(k - 2)
+            vj = view(Vh, :, j)
+            c .= c .- vj .* sum(vj .* c)
+        end
+        Vh[:, k - 1] .= c ./ sqrt(sum(c .* c))
+    end
+    return (values=E.values, vectors=E.primal.vectors, v1=v1, vt=vt, Vh=Vh)
+end
+
+"""`V' A V` by loops: no BLAS lock in a unit's rule."""
+function _laplace_congruence(V::AbstractMatrix, A::AbstractMatrix)
+    n, m = size(V)
+    S = promote_type(eltype(V), eltype(A))
+    AV = zeros(S, n, m)
+    @inbounds for j in 1:m, k in 1:n
+        v = V[k, j]
+        for i in 1:n
+            AV[i, j] += A[i, k] * v
+        end
+    end
+    B = zeros(S, m, m)
+    @inbounds for j in 1:m, i in 1:m
+        acc = zero(S)
+        for k in 1:n
+            acc += V[k, i] * AV[k, j]
+        end
+        B[i, j] = acc
+    end
+    return B
+end
+
+"""
+    _laplace_soft_quadrature_restricted(laplace, dense, soft, g, lap, total,
+        indefinite, u, objf, curvf, blocks)
+
+`_laplace_soft_quadrature_term`'s rule with its direction held to the
+coordinates `soft` (`_laplace_soft_restricted`): the quadrature runs along
+`v1` with `kappa` as its eigenvalue, each node starts at `vt` times its
+offset, on the same hyperplane, and takes its Newton step on `v1`'s
+complement, where the other coordinates follow. The pair hand-off is `K`'s
+two smallest eigenvalues, and `T_c` floors `kappa` and the complement's
+eigenvalues at the mode, as the centre node does.
+"""
+function _laplace_soft_quadrature_restricted(laplace::CTSEMLaplaceObjective,
+    dense::AbstractMatrix{T}, soft, g, lap, total, indefinite::Bool, u, objf, curvf,
+    blocks) where {T}
+    indefinite && return (value=total, flagged=false, logdet_floor=true)
+    d = length(u)
+    lo, hi = laplace.soft_blend_lo, laplace.soft_blend_hi
+    R = _laplace_soft_restricted(dense, soft)
+    R === nothing && return (value=total, flagged=false, logdet_floor=true)
+    lamK = [Float64(_laplace_deepvalue(x)) for x in R.values]
+    k2 = length(lamK) > 1 ? _laplace_soft_partner(lamK) : 0
+    p = k2 > 0 ? _laplace_soft_pair_weight(
+        _laplace_soft_pair_gap(R.values[1], R.values[k2], lo), laplace.soft_pair_lo,
+        laplace.soft_pair_hi) : one(T)
+    lam1 = R.values[1]
+    v1, vt, Vh = R.v1, R.vt, R.Vh
+    B0 = d > 1 ? _laplace_symmetrise(_laplace_congruence(Vh, dense)) : zeros(T, 0, 0)
+    mu0 = d > 1 ? _laplace_eig_first_order(B0).values : T[]
+    Tc = lap - (_laplace_soft_floor_logratio_sum([lam1]) +
+        _laplace_soft_floor_logratio_sum(mu0)) / 2
+    iszero(_laplace_deepvalue(p)) && return (value=Tc, flagged=true, logdet_floor=false)
+    w = _laplace_smoothstep_weight(lam1, lo, hi)
+    iszero(_laplace_deepvalue(w)) &&
+        return (value=_laplace_soft_handoff(lap, Tc, p), flagged=true, logdet_floor=false)
+    lam1c = max(lam1, one(lam1))
+    xs, ws = _gauss_hermite(3)
+    terms = Vector{T}(undef, length(xs))
+    for j in eachindex(xs)
+        x = xs[j]
+        local h
+        if abs(x) < 1e-12
+            if d == 1
+                h = g
+            else
+                F = _ctsem_cholesky(Matrix(_laplace_symmetrise(
+                    _laplace_soft_node_floored_curvature(B0))), d - 1)
+                h = g - logdet(F) / 2
+            end
+        else
+            ub = u .+ (sqrt(2) * x / sqrt(lam1c)) .* vt
+            r = objf(ub)
+            _laplace_soft_node_outside(r.value) && (terms[j] = T(-Inf); continue)
+            if d == 1
+                h = r.value
+            else
+                Mb = _laplace_block_dense(curvf(ub), blocks, d)
+                Bc = _laplace_soft_node_floored_curvature(
+                    _laplace_symmetrise(_laplace_congruence(Vh, Mb)))
+                F = _ctsem_cholesky(Matrix(_laplace_symmetrise(Bc)), d - 1)
+                issuccess(F) || return (value=T(NaN), flagged=true, logdet_floor=false)
+                z = F \ (transpose(Vh) * r.gradient)
+                h = _laplace_soft_node_stepped(r.value, objf(ub .+ Vh * z).value) -
+                    logdet(F) / 2
+            end
+        end
+        terms[j] = h + log(ws[j]) + x^2
+    end
+    peak = maximum(t -> Float64(_laplace_deepvalue(t)), terms)
+    isfinite(peak) || return (value=T(NaN), flagged=true, logdet_floor=false)
+    softv = peak + log(sum(exp.(terms .- peak))) - log(lam1c) / 2 - log(pi) / 2
+    return (value=_laplace_soft_handoff(lap + w * (softv - lap), Tc, p), flagged=true,
         logdet_floor=false)
 end
 
@@ -8936,7 +9168,7 @@ less what its ancestors' draws carry down through its couplings.
 `K = Lbar D^1/2`, `Lbar` the elimination's unit block lower triangle (`B_b' D_b^-1`
 below block `b`'s diagonal, `B_b` its couplings to its ancestors after its
 descendants' elimination, `D_b = U_b'U_b` its pivot) and `D^1/2` the pivots'
-lower factors `U_b'`, so `K' = blockdiag(U_b) Lbar'`. The map sampler takes
+lower factors `U_b'`, so `K' = blockdiag(U_b) Lbar'`. NUTS's map takes
 `K'` as a unit's root (`_jmap_unit`), with `_laplace_block_lsolve` and
 `_laplace_block_rmul` the rest of its algebra.
 """
@@ -10855,8 +11087,9 @@ function _laplace_hybrid_full_gradients(laplace::CTSEMLaplaceObjective, U::Integ
     return ok ? out : nothing
 end
 
-"""Raw positions of one level's free population parameters, scales then
-correlations. A stated entry (index 0) is not a parameter and has no position."""
+"""Raw positions of one level's free population parameters: scales, correlations,
+loadings and own variances, whichever it has. A stated entry (index 0) is not a
+parameter and has no position."""
 _laplace_level_positions(spec::CTSEMLaplaceSpec, l::Integer) =
     _laplace_level_positions!(Int[], spec, l)
 
@@ -10864,17 +11097,9 @@ _laplace_level_positions(spec::CTSEMLaplaceSpec, l::Integer) =
 function _laplace_level_positions!(dest::Vector{Int}, spec::CTSEMLaplaceSpec, l::Integer)
     level = spec.levels[l]
     empty!(dest)
-    if isreducedrank(level)
-        append!(dest, level.load_index)
-        for i in level.unique_index
+    for index in (level.sd_index, level.cor_index, level.load_index, level.unique_index)
+        for i in index
             i > 0 && push!(dest, i)
-        end
-    else
-        for i in level.sd_index
-            i != 0 && push!(dest, i)
-        end
-        for i in level.cor_index
-            i != 0 && push!(dest, i)
         end
     end
     return dest
@@ -12102,11 +12327,11 @@ exactly as it does in the fit.
 """
 function ctsem_kalman(laplace::CTSEMLaplaceObjective, values::AbstractVector;
     from_level::Integer=1, subject_matrices::Bool=true, fields=String[], compact::Bool=false,
-    subject_values::Union{Nothing,AbstractMatrix}=nothing)
+    subject_values::Union{Nothing,AbstractMatrix}=nothing, linear::Bool=false)
     persubject = _laplace_filter_values(laplace, values; from_level=from_level,
         subject_values=subject_values)
     return ctsem_kalman(laplace.objective, persubject;
-        subject_matrices=subject_matrices, fields=fields, compact=compact)
+        subject_matrices=subject_matrices, fields=fields, compact=compact, linear=linear)
 end
 
 # One draw of `ctsem_kalman_subject_matrices` on the Laplace route.
@@ -12238,7 +12463,7 @@ function _laplace_mode_jacobian(laplace::CTSEMLaplaceObjective, theta::Vector{Fl
     positions = [_laplace_level_positions(laplace.spec, l)
         for l in eachindex(laplace.spec.levels)]
     hyb = laplace.objective.params.hybrid
-    nh = _hybrid_on(hyb) ? _hybrid_items(hyb) : 0
+    nh = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     slot = nh > 0 ? invperm(sortperm(hyb.effect)) : Int[]
     out = Vector{Matrix{Float64}}(undef, nunits)
     modes = Vector{Vector{Float64}}(undef, nunits)
@@ -12375,21 +12600,41 @@ function _laplace_hybrid_mode_jacobian(laplace::CTSEMLaplaceObjective, U::Intege
 end
 
 """
-    ctsem_laplace_subject_values(laplace, draws, thetahat)
+    ctsem_laplace_subject_values(laplace, draws, thetahat; tolerance = 0.1)
 
 Each subject's own raw parameter vector at every posterior draw.
 
-The population Cholesky factors are rebuilt exactly at each draw, because they
-are `k x k` and cost nothing. Only the *mode* is approximated, by
+Each subject's deviation from the population, `L u` at its mode, is
+linearised about `thetahat` on the raw scale, the population root with the
+mode:
 
-    uhat(theta) ~= uhat + (duhat/dtheta) (theta - thetahat)
+    L(theta) uhat(theta) ~= Lhat uhat + Lhat J step + dL(step) uhat
 
-rather than re-solved. That is deliberate and it is an approximation: solving a
-mode per draw is a Newton iteration per unit per draw, where this is a
-matrix-vector product, and the linearisation is accurate exactly where a
-normal-approximation posterior puts its draws. It degrades for draws far from
-the estimate, which is also where the normal approximation the draws come from
-is itself least trustworthy.
+with `step = theta - thetahat`, `J` the mode's derivative
+(`_laplace_mode_jacobian`) and `dL` the root's
+(`_laplace_level_chol_derivatives`). The population vector itself is each
+draw's own. The deviation, not the mode's coordinates, is what is linearised:
+a person whose data determine its values keeps them when a draw moves a
+population sd, while its coordinates go as one over that sd. With the root
+rebuilt exactly at each draw and only the coordinates linearised, the
+deviation scaled with each draw's sd: on a DDM fit of 17 persons with 1800
+trials each, draws of one person's speed effect on the boundary reached 3.8
+where the modes re-solved at those draws stayed between -0.18 and -0.12.
+
+The linearisation's error is second order in the step, and the step is a
+posterior draw's: on `ctsemtestfit` it was 7 where the values moved 12 over
+the draws, and on the DDM fit up to 0.04 for the speed effect on the boundary
+and 0.23 on the drift. So each unit's linearisation is checked at each draw
+and moved where it is not within `tolerance` of the unit's mode there, in the
+Newton decrement `sqrt(g' M^-1 g)`: the distance to the mode in the unit's own
+posterior standard deviations (`_laplace_draw_refine`), on each unit's
+curvature at the estimate taken to the draw. The check costs a gradient of the
+unit at the draw, a tenth of a Newton step's cost on the DDM fit, and so does
+each step on that curvature. A raw value
+is then within `tolerance` times its conditional posterior sd of its value at
+that draw's modes. `tolerance = Inf` keeps the linearisation unchecked, and a
+small `tolerance` solves the modes. A unit not brought within `tolerance`
+keeps its best point, and the count of such unit draws is warned about.
 
 `ti_effects` and `from_level` mean what they do for the other methods:
 `from_level = l` leaves out the effects of the levels inside `l`, so a draw at
@@ -12398,27 +12643,33 @@ jointly over its levels and the inner ones then dropped, which leaves a draw
 from the group's marginal posterior; the same `seed` at two `from_level`s
 makes the same joint draw, so their difference is one level's share of it.
 
-Deviations each member's filter integrates (`CTSEMHybrid`) are linearised with
-the effects (`ctsem_laplace_mode_jacobian`) and enter at each draw's own
-variances, as the layer holding them as coordinates would have them.
+Deviations each member's filter integrates (`CTSEMHybrid`) are at their
+conditional modes at the draw given the unit's effects
+(`_hybrid_member_modes`), mapped by the draw's `B` (`_hybrid_dev_map`), a
+filter pass per member and draw. With `tolerance = Inf` they are linearised as
+the effects are, `B` to first order with their coordinates
+(`ctsem_laplace_mode_jacobian`).
 
 With `conditional = true` each draw also carries a draw of every unit's
-effects from their conditional posterior given its data, `N(0, M^-1)` about
-the linearised mode in the unit's coordinates (`_laplace_effect_posterior`,
-deviations included): plausible values, whose spread is the population
+effects from their conditional posterior given its data, `N(0, M^-1)` in the
+unit's coordinates (`_laplace_effect_posterior`, deviations included), added
+to its values: plausible values, whose spread is the population
 parameters' uncertainty and each person's own. Without it the spread is the
 population parameters' alone, which for a person with little data is far too
 narrow. The posterior's covariance is taken at `thetahat`, as the mode's
-Jacobian is. `seed` makes those draws reproducible from the R side's seed. A
+Jacobian is, and mapped to the raw scale by the root at `thetahat`. `seed`
+makes those draws reproducible from the R side's seed. A
 unit whose curvature cannot be factorized keeps its linearised mode, and the
 count of such units is warned about.
 
 Returns `ndraws x nsubjects x npar`, NaN at a draw whose population covariance
-does not factor (`_laplace_draw_popchols`).
+does not factor (`_laplace_draw_popchols`, and the hybrid's block,
+`_hybrid_dev_map`).
 """
 function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     draws::AbstractMatrix, thetahat::AbstractVector; ti_effects::Bool=true,
-    conditional::Bool=false, seed::Integer=1, from_level::Integer=1)
+    conditional::Bool=false, seed::Integer=1, from_level::Integer=1,
+    tolerance::Real=0.1)
     # The Jacobian is computed here rather than handed in: it is a vector of
     # matrices, and round-tripping one through the R bridge only to send it
     # straight back costs two marshalling steps for no gain.
@@ -12430,47 +12681,380 @@ function ctsem_laplace_subject_values(laplace::CTSEMLaplaceObjective,
     nsubjects = length(laplace.objective.subject_objectives)
     units = laplace.units
     hyb = laplace.objective.params.hybrid
-    nh = _hybrid_on(hyb) ? _hybrid_items(hyb) : 0
+    nh = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     items = nh > 0 ? sortperm(hyb.effect) : Int[]
     lv = laplace.spec.levels[1]
     factors = conditional ? _laplace_conditional_factors(laplace, centre, linear, nh) :
         nothing
+    # The roots at the estimate and their derivatives, and each unit's modes
+    # with the levels inside `from_level` left out, for the first-order terms.
+    Ls = _laplace_popchols(centre, laplace.spec)
+    dL = _laplace_level_chol_derivatives(centre, laplace.spec)
+    positions = [_laplace_level_positions(laplace.spec, l)
+        for l in eachindex(laplace.spec.levels)]
+    modes = [_laplace_restrict_levels(laplace, U, linear.modes[U][1:units.dims[U]],
+        from_level) for U in eachindex(units.members)]
+    hybrid = nh > 0 && from_level <= 1
+    B = hybrid ? _hybrid_dev_map(hyb, lv, centre) : zeros(Float64, 0, 0)
+    dB = hybrid ? _ctsem_jacobian(t -> vec(_hybrid_dev_map(hyb, lv, t)), centre) :
+        zeros(Float64, 0, 0)
     rng = MersenneTwister(seed)
     out = zeros(Float64, ndraws, nsubjects, npar)
-    for s in 1:ndraws
-        theta = collect(Float64, view(draws, s, :))
-        step = theta .- centre
-        w = [linear.modes[U] .+ linear.jacobians[U] * step for U in eachindex(units.members)]
-        if factors !== nothing
-            for U in eachindex(units.members)
-                F = factors[U]
-                F === nothing && continue
-                w[U] .+= F * randn(rng, size(F, 1))
+    nunits = length(units.members)
+    checked = isfinite(tolerance)
+    tol = Float64(tolerance)
+    # Each unit's curvature at the estimate, which the check takes to each draw
+    # through the roots' pseudo-inverses (`_laplace_draw_curvature`).
+    Lpinv = Matrix{Float64}[pinv(L) for L in Ls]
+    curvatures = Vector{Union{Nothing,CTSEMBlockMatrix{Float64}}}(nothing, nunits)
+    checked && _laplace_parallel(laplace, eachindex(units.members)) do U
+        dU = units.dims[U]
+        dU == 0 && return true
+        Mc = _laplace_unit_curvature(laplace, U, centre, Ls,
+            linear.modes[U][1:dU])::CTSEMBlockMatrix{Float64}
+        curvatures[U] = _laplace_copy_blockmatrix(Mc)
+        return true
+    end
+    # Draws are checked a batch at a time, every unit of every draw in the batch
+    # on the pool at once, so a unit that takes Newton steps holds one worker
+    # rather than its whole draw: about 16 units a worker.
+    batch = checked ? clamp(cld(16 * _laplace_pool_size(), max(nunits, 1)), 1,
+        max(ndraws, 1)) : 1
+    unsettled = 0
+    for lead in 1:batch:ndraws
+        span = lead:min(lead + batch - 1, ndraws)
+        nb = length(span)
+        thetas = Vector{Vector{Float64}}(undef, nb)
+        noises = Vector{Union{Nothing,Vector{Union{Nothing,Vector{Float64}}}}}(nothing, nb)
+        rootsets = Vector{Union{Nothing,Vector{Matrix{Float64}}}}(nothing, nb)
+        rootsteps = Vector{Vector{Matrix{Float64}}}(undef, nb)
+        linears = Vector{Vector{Vector{Float64}}}(undef, nb)
+        maps = Vector{Matrix{Float64}}(undef, nb)
+        # Each draw's pieces, in draw order, so the effects' stream is drawn as
+        # one draw at a time draws it.
+        for (j, s) in enumerate(span)
+            theta = collect(Float64, view(draws, s, :))
+            step = theta .- centre
+            thetas[j] = theta
+            noises[j] = factors === nothing ? nothing :
+                Union{Nothing,Vector{Float64}}[F === nothing ? nothing :
+                    F * randn(rng, size(F, 1)) for F in factors]
+            # After the effects' draws, so a draw left out does not move the
+            # others' stream. A draw outside the support stays NaN: a level's
+            # covariance, or the block the filter integrates, does not factor
+            # there.
+            roots = _laplace_draw_popchols(theta, laplace.spec)
+            Bt = nh > 0 ? _hybrid_dev_map(hyb, lv, theta) : zeros(Float64, 0, 0)
+            if roots === nothing || any(isnan, Bt)
+                out[s, :, :] .= NaN
+                continue
             end
+            rootsets[j] = roots
+            rootsteps[j] = _laplace_root_step(laplace.spec, dL, positions, step)
+            linears[j] = [linear.modes[U] .+ linear.jacobians[U] * step
+                for U in eachindex(units.members)]
+            maps[j] = Bt
         end
-        # After the effects' draws, so a draw left out does not move the
-        # others' stream.
-        Ls = _laplace_draw_popchols(theta, laplace.spec)
-        if Ls === nothing
-            out[s, :, :] .= NaN
-            continue
+        # Each unit's linearisation checked at the draw and moved where it is
+        # not within `tolerance` of the mode there, and its values built at the
+        # draw from the coordinates checked: at a reduced-rank level the
+        # linearised deviation leaves the draw's loadings, and only its part in
+        # them is what the check measures. `nothing` keeps the linearised
+        # values. The region's locals are named apart from the loop's, which a
+        # closure would otherwise share.
+        stepped = Matrix{Union{Nothing,Vector{Float64}}}(nothing, nb, nunits)
+        hooks = Matrix{Union{Nothing,_HybridModeHook{Float64}}}(nothing, nb, nunits)
+        settled = fill(true, nb, nunits)
+        if checked
+            work = [(j, U) for j in 1:nb if rootsets[j] !== nothing
+                for U in eachindex(units.members)]
+            _laplace_parallel(laplace, work) do item
+                jd, U = item
+                slotws = _laplace_workspace!(laplace, Float64, npar)
+                Ld = rootsets[jd]::Vector{Matrix{Float64}}
+                dU = units.dims[U]
+                ustart = dU == 0 ? Float64[] :
+                    _laplace_draw_start(laplace, U, linear.modes[U][1:dU],
+                        linears[jd][U][1:dU], Ls, rootsteps[jd], Ld)
+                if ustart === nothing
+                    settled[jd, U] = false
+                    return true
+                end
+                found = dU == 0 ? (u=ustart, how=0) :
+                    _laplace_draw_refine(laplace, U, thetas[jd], Ld, Lpinv, ustart,
+                        curvatures[U], slotws, tol)
+                settled[jd, U] = found.how < 8
+                if hybrid
+                    hk = _hybrid_member_modes(laplace, U, thetas[jd], Ld, found.u,
+                        slotws)
+                    hk === nothing && (settled[jd, U] = false)
+                    hooks[jd, U] = hk
+                    stepped[jd, U] = hk === nothing ? nothing : found.u
+                else
+                    stepped[jd, U] = found.u
+                end
+                return true
+            end
+            unsettled += count(!, settled)
         end
-        shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
-            _laplace_restrict_levels(laplace, U, w[U][1:units.dims[U]], from_level))
-        # The integrated deviations are the subject level's own.
-        if nh > 0 && from_level <= 1
-            B = _hybrid_dev_map(hyb, lv, theta)
+        for (j, s) in enumerate(span)
+            rootsets[j] === nothing && continue
+            theta = thetas[j]
+            step = theta .- centre
+            noise = noises[j]
+            Lt = rootsets[j]::Vector{Matrix{Float64}}
+            dLs = rootsteps[j]
+            w = linears[j]
+            Bt = maps[j]
+            # The linearisation, which a unit within `tolerance` keeps.
+            shifted = _laplace_shifted_values(laplace, theta, Ls, U ->
+                _laplace_restrict_levels(laplace, U, w[U][1:units.dims[U]], from_level))
             for U in eachindex(units.members), (m, i) in enumerate(units.members[U])
-                at = units.dims[U] + (m - 1) * nh
-                for (c, k) in enumerate(items), p in axes(B, 1)
-                    b = B[p, k]
-                    iszero(b) || (shifted[i, lv.re_index[p]] += b * w[U][at + c])
+                _laplace_level_shift!(view(shifted, i, :), laplace.spec, dLs, modes[U],
+                    units.offsets[U][m])
+            end
+            # The integrated deviations are the subject level's own.
+            if hybrid
+                dBs = reshape(dB * step, size(B))
+                for U in eachindex(units.members), (m, i) in enumerate(units.members[U])
+                    at = units.dims[U] + (m - 1) * nh
+                    for (c, k) in enumerate(items), p in axes(B, 1)
+                        b = B[p, k] * w[U][at + c] + dBs[p, k] * linear.modes[U][at + c]
+                        iszero(b) || (shifted[i, lv.re_index[p]] += b)
+                    end
                 end
             end
+            # The moved units' values, built at the draw.
+            for U in eachindex(units.members)
+                u1 = stepped[j, U]
+                u1 === nothing && continue
+                ur = _laplace_restrict_levels(laplace, U, u1, from_level)
+                for (m, i) in enumerate(units.members[U])
+                    shifted[i, :] = _laplace_member_values(theta, laplace.spec, Lt, ur,
+                        units.offsets[U][m])
+                    hybrid || continue
+                    hook = hooks[j, U]::_HybridModeHook{Float64}
+                    for (c, k) in enumerate(hook.items[m]), p in axes(Bt, 1)
+                        b = Bt[p, k] * hook.dhat[m][c]
+                        iszero(b) || (shifted[i, lv.re_index[p]] += b)
+                    end
+                end
+            end
+            # The conditional draws, on the raw scale through the estimate's roots.
+            if noise !== nothing
+                for U in eachindex(units.members)
+                    z = noise[U]
+                    z === nothing && continue
+                    d = units.dims[U]
+                    zr = _laplace_restrict_levels(laplace, U, z[1:d], from_level)
+                    for (m, i) in enumerate(units.members[U])
+                        row = view(shifted, i, :)
+                        _laplace_level_shift!(row, laplace.spec, Ls, zr, units.offsets[U][m])
+                        _laplace_ti_direction!(row, units.offsets[U][m], zr)
+                        hybrid || continue
+                        at = d + (m - 1) * nh
+                        for (c, k) in enumerate(items), p in axes(B, 1)
+                            b = B[p, k] * z[at + c]
+                            iszero(b) || (shifted[i, lv.re_index[p]] += b)
+                        end
+                    end
+                end
+            end
+            out[s, :, :] = ti_effects ? _laplace_add_ti_effects(laplace, shifted) : shifted
         end
-        out[s, :, :] = ti_effects ? _laplace_add_ti_effects(laplace, shifted) : shifted
+    end
+    unsettled > 0 && @warn string("At ", unsettled, " of ", ndraws * nunits,
+        " unit draws the subject values could not be brought within ", tolerance,
+        " posterior sd of the modes at the draw.")
+    return out
+end
+
+"""
+    _laplace_root_step(spec, dL, positions, step)
+
+Each level's population root's first-order change along `step`,
+`sum_t step[positions[l][t]] * dL[l][t]` (`_laplace_level_chol_derivatives`),
+`k x r` a level and zero for one without free scales.
+"""
+function _laplace_root_step(spec::CTSEMLaplaceSpec, dL, positions, step::AbstractVector)
+    out = Vector{Matrix{Float64}}(undef, length(spec.levels))
+    for l in eachindex(spec.levels)
+        level = spec.levels[l]
+        D = zeros(Float64, nrandomeffects(level), nlatent(level))
+        for (t, position) in enumerate(positions[l])
+            t <= length(dL[l]) || break
+            D .+= step[position] .* dL[l][t]
+        end
+        out[l] = D
     end
     return out
+end
+
+"""
+    _laplace_draw_start(laplace, U, uhat, ulin, Ls, dLs, Lt)
+
+Unit `U`'s coordinates at a draw whose population roots are `Lt`, from the
+raw-scale linearisation of its deviation (`ctsem_laplace_subject_values`): a
+level block's deviation `Lhat ulin + dL(step) uhat`, with `ulin = uhat + J step`
+and `Ls`, `dLs` the roots at the estimate and their change along the step
+(`_laplace_root_step`), solved through `Lt` (least squares at a reduced-rank
+level). Coordinates past the level blocks (missing TI values) keep `ulin`.
+`nothing` where a root at the draw is singular.
+"""
+function _laplace_draw_start(laplace::CTSEMLaplaceObjective, U::Integer,
+    uhat::Vector{Float64}, ulin::Vector{Float64}, Ls::Vector{Matrix{Float64}},
+    dLs::Vector{Matrix{Float64}}, Lt::Vector{Matrix{Float64}})
+    u0 = copy(ulin)
+    units = laplace.units
+    for l in eachindex(laplace.spec.levels)
+        level = laplace.spec.levels[l]
+        r = nlatent(level)
+        (nrandomeffects(level) == 0 || r == 0) && continue
+        # A block above the members' own is shared by them: solved once.
+        seen = Int[]
+        for m in eachindex(units.members[U])
+            base = units.offsets[U][m][l]
+            base in seen && continue
+            push!(seen, base)
+            block = (base + 1):(base + r)
+            deviation = Ls[l] * ulin[block] .+ dLs[l] * uhat[block]
+            coords = try
+                Lt[l] \ deviation
+            catch err
+                err isa LinearAlgebra.SingularException || rethrow()
+                return nothing
+            end
+            all(isfinite, coords) || return nothing
+            u0[block] .= coords
+        end
+    end
+    return u0
+end
+
+"""
+    _laplace_draw_curvature(laplace, U, Mhat, Lt, Lpinv)
+
+Unit `U`'s curvature at a posterior draw whose roots are `Lt`, from its
+curvature `Mhat` at the estimate, in the draw's own coordinates: the prior's
+`I` exactly, and the data's `B' (Mhat - I) B` on each level block, where
+`B = pinv(Ls) Lt` (`Lpinv`) takes coordinates at the draw to those at the
+estimate that give the same deviation, and is the identity on a block's
+missing TI values. The data's part is first order in the step, and exact in
+the deviation where `Ls` has full row rank, which a level with more
+coordinates than effects has. `nothing` where a map is not finite.
+"""
+function _laplace_draw_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
+    Mhat::CTSEMBlockMatrix{Float64}, Lt::Vector{Matrix{Float64}},
+    Lpinv::Vector{Matrix{Float64}})
+    blocks = laplace.units.blocks[U]
+    maps = Vector{Matrix{Float64}}(undef, length(blocks))
+    widths = zeros(Int, length(blocks))
+    for (b, block) in enumerate(blocks)
+        r = nlatent(laplace.spec.levels[block.level])
+        B = Matrix{Float64}(I, block.size, block.size)
+        r > 0 && (B[1:r, 1:r] = Lpinv[block.level] * Lt[block.level])
+        all(isfinite, B) || return nothing
+        maps[b] = B
+        widths[b] = r
+    end
+    M = _laplace_copy_blockmatrix(Mhat)
+    for (b, block) in enumerate(blocks)
+        D = copy(Mhat.diag[b])
+        for j in 1:widths[b]
+            D[j, j] -= 1.0
+        end
+        D = transpose(maps[b]) * D * maps[b]
+        for j in 1:widths[b]
+            D[j, j] += 1.0
+        end
+        M.diag[b] = D
+        for (t, ancestor) in enumerate(block.ancestors)
+            M.coupling[b][t] = transpose(maps[b]) * Mhat.coupling[b][t] * maps[ancestor]
+        end
+    end
+    return M
+end
+
+"""
+    _laplace_draw_refine(laplace, U, theta, Lt, Lpinv, u0, Mhat, aws, tolerance)
+
+Unit `U`'s effects at a posterior draw `theta`, whose roots are `Lt`, within
+`tolerance` of their mode there, from `u0`, the linearisation about the
+estimate taken to the draw's coordinates (`_laplace_draw_start`). Distance is
+the Newton decrement `sqrt(g' M^-1 g)`, the distance to the mode in the unit's
+own posterior standard deviations, so a raw value is within `tolerance` times
+its conditional posterior sd of its value at the mode.
+
+The decrement is measured on the curvature at the estimate `Mhat` taken to the
+draw (`_laplace_draw_curvature`), so the check costs a gradient. Over
+`tolerance`, quasi-Newton steps are taken from that curvature, each a
+gradient, while the decrement at least halves: L-BFGS whose initial inverse
+Hessian is that curvature's (`_ctsem_lbfgs_hmul`), so the decrement measures
+the curvature the steps have met. `how` counts them, 0 keeping `u0`. Failing
+that, Newton steps on the exact curvature until its decrement is under
+`tolerance` (`how = 7`), or `how = 8` with the best point where none reaches
+it. Writes nothing to `laplace` beyond the slot's scratch.
+"""
+function _laplace_draw_refine(laplace::CTSEMLaplaceObjective, U::Integer,
+    theta::Vector{Float64}, Lt::Vector{Matrix{Float64}},
+    Lpinv::Vector{Matrix{Float64}}, u0::Vector{Float64},
+    Mhat::Union{Nothing,CTSEMBlockMatrix{Float64}}, aws, tolerance::Float64)
+    blocks = laplace.units.blocks[U]
+    start = _laplace_unit_objective_gradient(laplace, U, theta, Lt, u0, aws)
+    isfinite(start.value) || return (u=u0, how=8)
+    u = u0
+    value = start.value
+    gradient = copy(start.gradient)
+    Md = Mhat === nothing ? nothing : _laplace_draw_curvature(laplace, U, Mhat, Lt, Lpinv)
+    fac = Md === nothing ? nothing : _laplace_factor_repaired!(Md, blocks)
+    if fac !== nothing && fac.ok && !fac.repaired
+        # The pairs are on the minimised objective, whose gradient is `-gradient`.
+        factors = fac.factors
+        coupling = fac.coupling
+        initial = q -> _laplace_block_solve(factors, coupling, blocks, q)
+        pairs = CTSEMLBFGSMemory(6)
+        previous = Inf
+        for k in 0:6
+            direction = _ctsem_lbfgs_hmul(pairs, gradient, 1.0, Float64[], initial)
+            decrement = dot(gradient, direction)
+            decrement <= tolerance^2 && return (u=u, how=k)
+            (k == 6 || !(decrement <= previous / 2)) && break
+            previous = decrement
+            utry = u .+ direction
+            trial = _laplace_unit_objective_gradient(laplace, U, theta, Lt, utry, aws)
+            (isfinite(trial.value) && trial.value >= value - 1e-12) || break
+            _ctsem_lbfgs_push!(pairs, direction, gradient .- trial.gradient)
+            u = utry
+            value = trial.value
+            gradient = copy(trial.gradient)
+        end
+    end
+    # Newton on the exact curvature, which measures the decrement exactly.
+    for _ in 1:20
+        _CTSEM_OPCOUNT.inner_curvatures[] += 1
+        M = _laplace_unit_curvature(laplace, U, theta, Lt, u)::CTSEMBlockMatrix{Float64}
+        exact = _laplace_factor_repaired!(M, blocks)
+        (exact.ok && !exact.repaired) || return (u=u, how=8)
+        direction = _laplace_block_solve(exact.factors, exact.coupling, blocks, gradient)
+        decrement = dot(gradient, direction)
+        moved = false
+        scale = 1.0
+        for _ in 1:20
+            utry = u .+ scale .* direction
+            trial = _laplace_unit_objective_gradient(laplace, U, theta, Lt, utry, aws)
+            if isfinite(trial.value) && trial.value >= value - 1e-12
+                u = utry
+                value = trial.value
+                gradient = copy(trial.gradient)
+                moved = true
+                break
+            end
+            scale /= 2
+        end
+        decrement <= tolerance^2 && return (u=u, how=7)
+        moved || return (u=u, how=8)
+    end
+    return (u=u, how=8)
 end
 
 """
@@ -12958,7 +13542,7 @@ function _ctsem_optimise_verbose_report(o::CTSEMLaplaceObjective,
         nfloored, "/", length(o.logdet_floored), " unit(s) at the last ",
         "evaluation -- their posterior is wider than the prior in some ",
         "direction, so the term reported for them is a bound rather than the ",
-        "Laplace value. ctLaplaceCheck() measures the gap.")
+        "Laplace value.")
     println(_console(), "Laplace: inner modes ",
         count(o.inner_converged), "/", length(o.inner_converged),
         " converged, max |dg/dz| ",
@@ -14118,6 +14702,11 @@ function ctsem_parameter_matrices(laplace::CTSEMLaplaceObjective, values::Abstra
 end
 ctsem_parameter_matrices(laplace::CTSEMLaplaceObjective, values::AbstractVector; kwargs...) =
     ctsem_parameter_matrices(laplace, reshape(collect(Float64, values), :, 1); kwargs...)
+
+"""The wrapped objective's stationary start at `values`
+(`ctsem_stationary_horizon`)."""
+ctsem_stationary_horizon(laplace::CTSEMLaplaceObjective, values::AbstractVector) =
+    ctsem_stationary_horizon(laplace.objective, values)
 
 """
 Evaluate a Laplace objective through the generic entry point.

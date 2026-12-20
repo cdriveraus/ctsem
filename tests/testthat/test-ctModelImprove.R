@@ -157,7 +157,15 @@ test_that("a covariate the model lacks is added, an unrelated one is not, and th
   search <- function(...) ctModelImprove(x$fit,
     covariates = unique(x$data[, c('id', 'z', 'w')]), relax = c('heterogeneity', 'covariates'),
     nsamples = 40, cores = 1, checkpoint = cp, ...)
+  # The objectives the search builds leave the cache as it goes, all but the
+  # fit it returns: every refit, screen and check builds its own, about a
+  # gigabyte each on a 17-person DDM.
+  cached <- function() ls(ctsem:::.ct_julia_cache$objectives, all.names = TRUE)
+  ours <- function(...) unlist(lapply(list(...), ctsem:::.ctJuliaObjectiveKeys))
+  before <- cached()
   imp <- suppressMessages(search(verbose = FALSE))
+  added <- setdiff(cached(), before)
+  expect_true(all(ctsem:::.ctJuliaKeyIn(added, ours(imp$fit))))
   expect_s3_class(imp, 'ctModelImprove')
   # The checkpoint: a finished search called again resumes past its end and
   # refits nothing, and a search with other settings refuses the file.
@@ -208,23 +216,25 @@ test_that("a covariate the model lacks is added, an unrelated one is not, and th
 
   # The search's first step made by hand: the changes its first screen
   # proposes, and the one it kept refitted alone, to the same gain.
-  props <- ctModelProposals(x$fit, score = imp$screens[[1]],
+  props <- ctModelImproveProposals(x$fit, score = imp$screens[[1]],
     relax = c('heterogeneity', 'covariates'))
-  expect_s3_class(props, 'ctModelProposals')
+  expect_s3_class(props, 'ctModelImproveProposals')
   expect_output(print(props), 'z as a predictor of')
   first <- imp$history[imp$history$round %in% 1 & imp$history$kept, ]
   pick <- props[props$change == first$change, ]
   expect_identical(nrow(pick), 1L)
-  expect_s3_class(pick, 'ctModelProposals')
+  expect_s3_class(pick, 'ctModelImproveProposals')
+  before <- cached()
   step <- ctModelImprove(x$fit, covariates = unique(x$data[, c('id', 'z', 'w')]),
     changes = pick, maxsteps = 1, prune = FALSE, adequacy = FALSE, cores = 1,
     verbose = FALSE)
+  expect_true(all(ctsem:::.ctJuliaKeyIn(setdiff(cached(), before), ours(step$fit))))
   expect_identical(step$history$change, first$change)
   expect_true(step$history$kept)
   expect_equal(step$history$dloglik, first$dloglik, tolerance = 1e-6)
   expect_length(step$screens, 0L)
   expect_error(ctModelImprove(x$fit, changes = data.frame(change = 'x')),
-    'rows of ctModelProposals')
+    'rows of ctModelImproveProposals')
   if (identical(pick$family, 'covariates'))
     expect_error(ctModelImprove(x$fit, changes = pick), 'pass covariates')
 

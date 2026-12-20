@@ -74,7 +74,7 @@ test_that("Julia backend rejects unsupported capabilities before session startup
   # Overriding one entry at a time, rather than passing through `...`, because
   # `...` would supply a second value for a formal the defaults already name.
   unsupported <- function(...) do.call(ctsem:::.ctJuliaUnsupported,
-    utils::modifyList(list(model = model, optimize = TRUE, priors = FALSE,
+    utils::modifyList(list(model = model, priors = FALSE,
       intoverpop = FALSE, gendata = FALSE, stanmodeltext = NA,
       compileArgs = list(), forcerecompile = FALSE), list(...)))
   binary <- model
@@ -103,14 +103,8 @@ test_that("Julia backend rejects unsupported capabilities before session startup
   beyond$manifesttype <- 6L
   expect_error(unsupported(model = beyond), "beyond choice and response time")
 
-  # `optimize = FALSE` used to be on that list and is not any more: the engine
-  # has its own sampler, so the combination has to pass the capability check
-  # rather than be rejected by it. Asserting the absence of the old error keeps
-  # the lifted limitation from quietly coming back.
-  expect_no_error(unsupported(optimize = FALSE))
-
   # Accepted and ignored until 2026-10-05; each now says what computes it.
-  expect_error(unsupported(savescores = TRUE), "ctKalman")
+  expect_error(unsupported(savescores = TRUE), "ctPredict")
   expect_error(unsupported(savesubjectmatrices = TRUE), "ctSubjectPars")
   expect_error(unsupported(dots = "seed"), "seed, which only backend='stan'")
 })
@@ -156,18 +150,19 @@ test_that("arguments a fit would coerce or drop are refused or named before any 
 })
 
 test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
-  # The ?ctFit example: random intercepts, TI predictors, one TI1 value missing.
+  # Random intercepts, TI predictors acting on every parameter, one TI1 value
+  # missing.
   m <- suppressMessages(ctModel(type = "ct", latentNames = c("eta1", "eta2"),
     manifestNames = c("Y1", "Y2"), MANIFESTVAR = diag(.1, 2),
     TDpredNames = "TD1", TIpredNames = c("TI1", "TI2", "TI3"),
-    LAMBDA = diag(2)))
+    tipredDefault = TRUE, LAMBDA = diag(2)))
   prep <- function(...) suppressWarnings(suppressMessages(ctFit(ctsemtestdat,
     m, backend = "julia", fit = FALSE, ...)))
-  # Sampling integrates random intercepts with Gaussian indicators exactly and
-  # samples the exact marginal ('laplace'), and the missing value with it:
-  # imputed for the placement, a parameter of the sample.
-  sampled <- prep(optimize = FALSE)
-  expect_identical(sampled$args$resolved$intoverpop, "laplace")
+  # Sampling takes the joint posterior ('none'), with the random intercepts
+  # integrated exactly by the Kalman filter, and samples the missing value
+  # with it: integrated for the placement, a parameter of the sample.
+  sampled <- prep(sample = TRUE)
+  expect_identical(sampled$args$resolved$intoverpop, "none")
   expect_identical(sampled$ti_imputed$predictor, 1L)
   # The missing TD1 value is zero in the frame the specification keeps, which
   # a prediction over a time grid rebuilds from, as in the prepared data.
@@ -179,14 +174,14 @@ test_that("the defaults a sampled or reduced-rank fit resolves to combine", {
   expect_identical(sampled$args$resolved$priors, TRUE)
   expect_identical(prep()$args$resolved$priors, FALSE)
   expect_no_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE)), message = "without a prior|priors=FALSE")
+    fit = FALSE, sample = TRUE)), message = "without a prior|priors=FALSE")
   expect_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE, priors = FALSE)), "Sampling with priors=FALSE")
+    fit = FALSE, sample = TRUE, priors = FALSE)), "Sampling with priors=FALSE")
   expect_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE, priors = "randomCorr")),
+    fit = FALSE, sample = TRUE, priors = "randomCorr")),
     "population sds without a prior")
   expect_no_warning(suppressMessages(ctFit(ctsemtestdat, m, backend = "julia",
-    fit = FALSE, optimize = FALSE, priors = TRUE)), message = "without a prior")
+    fit = FALSE, sample = TRUE, priors = TRUE)), message = "without a prior")
   # Under laplace a rank below the varying T0MEANS fixed the initial state
   # along a direction (-5481 against -1034, reported converged).
   expect_error(prep(intoverpop = "laplace", poprank = 1),
@@ -485,8 +480,8 @@ test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", 
 
   set.seed(12)
   raw <- stats::rnorm(npar, 0, .3)
-  a <- ctJuliaEvaluate(specA, raw, gradient = FALSE)$value
-  b <- ctJuliaEvaluate(specB, raw, gradient = FALSE)$value
+  a <- ctFitObjective(specA, raw, gradient = FALSE)$value
+  b <- ctFitObjective(specB, raw, gradient = FALSE)$value
 
   expect_true(is.finite(as.numeric(a)))
   expect_equal(as.numeric(a), as.numeric(b), tolerance = 1e-10)
@@ -496,7 +491,7 @@ test_that("a state-dependent MANIFESTVAR is transformed before row 1 reads it", 
   # where MANIFESTVAR never varied at all.
   specC <- suppressMessages(ctFit(dat, .m(as.character(fixedsd * 3)),
     backend = "julia", fit = FALSE))
-  cc <- ctJuliaEvaluate(specC, raw, gradient = FALSE)$value
+  cc <- ctFitObjective(specC, raw, gradient = FALSE)$value
   expect_false(isTRUE(all.equal(as.numeric(a), as.numeric(cc), tolerance = 1e-6)))
 })
 
@@ -616,8 +611,8 @@ test_that("a PARS cell is transformed before row 1's update group reads it", {
     intoverpop = "augmented"))
   expect_equal(npar, max(specB$parameter_table$parnumber, na.rm = TRUE))
 
-  a <- ctJuliaEvaluate(specA, raw, gradient = FALSE)$value
-  b <- ctJuliaEvaluate(specB, raw, gradient = FALSE)$value
+  a <- ctFitObjective(specA, raw, gradient = FALSE)$value
+  b <- ctFitObjective(specB, raw, gradient = FALSE)$value
 
   expect_true(is.finite(as.numeric(a)))
   expect_equal(as.numeric(a), as.numeric(b), tolerance = 1e-10)
@@ -626,7 +621,7 @@ test_that("a PARS cell is transformed before row 1's update group reads it", {
   # model whose MANIFESTVAR never varied.
   specC <- suppressMessages(ctFit(dat, .m("1.2"), backend = "julia", fit = FALSE,
     intoverpop = "augmented"))
-  cc <- ctJuliaEvaluate(specC, raw, gradient = FALSE)$value
+  cc <- ctFitObjective(specC, raw, gradient = FALSE)$value
   expect_false(isTRUE(all.equal(as.numeric(a), as.numeric(cc), tolerance = 1e-6)))
 })
 
@@ -763,7 +758,7 @@ test_that("a model whose Julia session has ended is rebuilt, not reported as a d
     image_model(), backend = "julia", fit = FALSE))
   raw <- rep(0, ctsem:::.ctBackendNpar(spec))
 
-  value <- suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)
+  value <- suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)$value)
   expect_true(is.finite(as.numeric(value)))
   cache <- ctsem:::.ct_julia_cache
   expect_gt(length(ls(cache$objectives)), 0L)
@@ -780,7 +775,7 @@ test_that("a model whose Julia session has ended is rebuilt, not reported as a d
   # And the model rebuilds from its own spec, to the same likelihood -- which is
   # what the reported failure could not do.
   expect_equal(as.numeric(suppressMessages(
-    ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)), as.numeric(value),
+    ctFitObjective(spec, raw, gradient = FALSE)$value)), as.numeric(value),
     tolerance = 1e-10)
 })
 
@@ -791,7 +786,7 @@ test_that("a call into a Julia process that has died errors by name, and the nex
   spec <- suppressMessages(ctFit(image_data(nsub = 3L, nobs = 4L, seed = 4L),
     image_model(), backend = "julia", fit = FALSE))
   raw <- rep(0, ctsem:::.ctBackendNpar(spec))
-  value <- suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)
+  value <- suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)$value)
 
   # Killed rather than stopped: nothing on R's side closes the socket, so it
   # still reads as open, and the next call used to write into it and then wait
@@ -826,7 +821,7 @@ test_that("a call into a Julia process that has died errors by name, and the nex
   expect_null(bridge$con)
   skip_if(!is.null(bridge$con), "the dead session is still attached")
   expect_equal(as.numeric(suppressMessages(
-    ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)), as.numeric(value),
+    ctFitObjective(spec, raw, gradient = FALSE)$value)), as.numeric(value),
     tolerance = 1e-10)
 })
 
@@ -840,7 +835,7 @@ test_that("a session killed mid-call is not replaced until the call returns", {
   spec <- suppressMessages(ctFit(image_data(nsub = 3L, nobs = 4L, seed = 4L),
     image_model(), backend = "julia", fit = FALSE))
   raw <- rep(0, ctsem:::.ctBackendNpar(spec))
-  value <- suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)
+  value <- suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)$value)
   cache <- ctsem:::.ct_julia_cache
   withr::defer(cache$lost <- NULL)
   bridge <- get("pkgLocal", envir = asNamespace("JuliaConnectoR"))
@@ -856,14 +851,14 @@ test_that("a session killed mid-call is not replaced until the call returns", {
   expect_identical(cache$lost, "mainevalcmd")
 
   # Refused rather than started, at whatever entry the next call comes in by.
-  expect_error(suppressMessages(ctJuliaEvaluate(spec, raw, gradient = FALSE)),
+  expect_error(suppressMessages(ctFitObjective(spec, raw, gradient = FALSE)),
     "no new one starts until the call returns")
   expect_null(bridge$con)
 
   # What the task callback does when the call returns.
   cache$lost <- NULL
   expect_equal(as.numeric(suppressMessages(
-    ctJuliaEvaluate(spec, raw, gradient = FALSE)$value)), as.numeric(value),
+    ctFitObjective(spec, raw, gradient = FALSE)$value)), as.numeric(value),
     tolerance = 1e-10)
 })
 

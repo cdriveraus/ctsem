@@ -10,13 +10,18 @@
 #' previous threshold, constrained positive by its transform. The engine
 #' accumulates them.
 #'
-#' Column 1 is fixed at zero. Shifting `mu` and every threshold together leaves
-#' the cumulative logit unchanged, so one location among them is redundant, and
-#' fixing `tau_1` puts that location in MANIFESTMEANS -- which is `indvarying`
-#' where the thresholds are not. A person-level shift of an indicator's whole
-#' category scale is then one random effect rather than one per threshold, which
-#' is the reason for the choice. The free parameters are the gaps, so a K
-#' category variable has K-2 of them plus its mean.
+#' Column 1 is fixed at zero by default. Shifting `mu` and every threshold
+#' together leaves the cumulative logit unchanged, so one location among them is
+#' redundant, and fixing `tau_1` puts that location in MANIFESTMEANS -- which is
+#' `indvarying` where the thresholds are not. A person-level shift of an
+#' indicator's whole category scale is then one random effect rather than one
+#' per threshold, which is the reason for the choice. The free parameters are
+#' the gaps, so a K category variable has K-2 of them plus its mean.
+#'
+#' ctModel(THRESHOLDS = ) states cells on top of these defaults
+#' (`.ctCheckThresholdMatrix()`): names shared across rows give indicators one
+#' set of thresholds, and a model that fixes an indicator's mean may free its
+#' first threshold. Freeing both is refused (`.ctCheckThresholdPars()`).
 #'
 #' Storing gaps rather than thresholds is what makes the ordering constraint
 #' free. Handed K-1 unconstrained cells an optimiser will cross them, and a
@@ -181,19 +186,115 @@ NULL
   for (i in seq_len(n)) {
     if (!manifesttype[i] %in% 2) next
     # Column 1 stays at its initialised zero: see the file header. The location
-    # lives in MANIFESTMEANS, so the ambiguous model -- both free, neither
-    # identified -- cannot be built, and there is nothing left to warn about.
-    #
-    # Unconditional. A model that *also* fixes its manifest mean has made a
-    # choice and it is a coherent one: the thresholds are then pinned to the
-    # category scale and their centre is set from the latent side, by T0MEANS
-    # and CINT. Nothing here second-guesses that.
+    # lives in MANIFESTMEANS. A model that *also* fixes its manifest mean has
+    # made a coherent choice: the thresholds are then pinned to the category
+    # scale and their centre is set from the latent side, by T0MEANS and CINT.
+    # Such a model may free column 1 through ctModel(THRESHOLDS = ).
     for (j in seq_len(ncategories[i] - 1L)) {
       if (j == 1L) next
       out[i, j] <- paste0('threshold_', manifestNames[i], '_', j)
     }
   }
   out
+}
+
+#' Check the THRESHOLDS argument of ctModel and fill in its defaults.
+#'
+#' The same shape `.ctThresholdMatrix()` builds: one row per manifest variable
+#' and a column per threshold of the widest ordinal variable. A cell left NA
+#' takes the default there, so a user states only what differs from it. Rows of
+#' other indicators, and the cells past an ordinal variable's own thresholds,
+#' are never read by the engine and must stay 0, so that nothing a reader sees
+#' there applies to nothing. A vector fills every ordinal row, each up to its
+#' own count, which is how indicators share their thresholds by name.
+#' @noRd
+.ctCheckThresholdMatrix <- function(THRESHOLDS, ncategories, manifesttype,
+    manifestNames) {
+  ordinal <- manifesttype %in% 2L
+  given <- !(is.null(THRESHOLDS) || all(is.na(THRESHOLDS)))
+  if (!any(ordinal)) {
+    if (given) stop('THRESHOLDS applies to ordinal indicators (manifesttype ',
+      '2), and this model has none', call. = FALSE)
+    return(NULL)
+  }
+  out <- .ctThresholdMatrix(ncategories, manifesttype, manifestNames)
+  if (!given) return(out)
+  n <- length(manifestNames)
+  ncol <- ncol(out)
+  if (!is.matrix(THRESHOLDS)) {
+    if (length(THRESHOLDS) != ncol) stop('THRESHOLDS must be a matrix with ',
+      'one row per manifest variable (', n, ') and one column per threshold ',
+      'of the ordinal variable with the most categories (', ncol, '), or a ',
+      'vector of length ', ncol, ' applied to every ordinal indicator',
+      call. = FALSE)
+    fill <- as.character(THRESHOLDS)
+    THRESHOLDS <- matrix(NA_character_, n, ncol)
+    for (i in which(ordinal)) {
+      used <- seq_len(ncategories[i] - 1L)
+      THRESHOLDS[i, used] <- fill[used]
+    }
+  }
+  if (!identical(dim(THRESHOLDS), c(n, ncol))) stop('THRESHOLDS needs one row ',
+    'per manifest variable (', n, ') and one column per threshold of the ',
+    'ordinal variable with the most categories (', ncol, '); got ',
+    paste(dim(THRESHOLDS), collapse = ' * '), call. = FALSE)
+  cells <- matrix(as.character(THRESHOLDS), n, ncol)
+  blank <- is.na(cells) | trimws(cells) %in% 'NA'
+  out[!blank] <- cells[!blank]
+  num <- suppressWarnings(matrix(as.numeric(out), n, ncol))
+  used <- outer(seq_len(n), seq_len(ncol),
+    function(i, j) ordinal[i] & j <= ncategories[i] - 1L)
+  spare <- !used & (is.na(num) | num != 0)
+  if (any(spare)) stop('THRESHOLDS cells past the last threshold of an ',
+    'ordinal variable, and the rows of other variables, must be 0 or NA. ',
+    'Check: ', paste(manifestNames[rowSums(spare) > 0], collapse = ', '),
+    call. = FALSE)
+  gapcol <- matrix(seq_len(ncol) > 1L, n, ncol, byrow = TRUE)
+  closed <- used & gapcol & !is.na(num) & num <= 0
+  if (any(closed)) stop('THRESHOLDS columns 2 onward are the distances ',
+    'between successive thresholds, so a fixed one must be positive. Check: ',
+    paste(manifestNames[rowSums(closed) > 0], collapse = ', '), call. = FALSE)
+  out
+}
+
+#' A free first threshold beside a free manifest mean.
+#'
+#' Shifting both together leaves every category probability unchanged, so
+#' neither is identified. Checked by ctModel and again at fit time, since
+#' `pars` can be edited between them. A cell that reads a state or a time
+#' dependent predictor is not a free location.
+#' @noRd
+.ctCheckThresholdPars <- function(ctm) {
+  ordinal <- which(ctm$manifesttype %in% 2L)
+  if (!length(ordinal)) return(invisible(NULL))
+  p <- ctm$pars
+  refs <- c(ctm$latentNames, ctm$TDpredNames)
+  free <- function(matrix, row) {
+    r <- p[p$matrix %in% matrix & p$row %in% row & p$col %in% 1L, ,
+      drop = FALSE]
+    nrow(r) == 1L && is.na(r$value) && !is.na(r$param) && !r$param %in% refs
+  }
+  both <- ordinal[vapply(ordinal, function(i)
+    free('THRESHOLDS', i) && free('MANIFESTMEANS', i), NA)]
+  if (length(both)) stop('The first threshold of ',
+    paste(ctm$manifestNames[both], collapse = ', '), ' is free and so is ',
+    'its manifest mean, so neither is identified. Fix one of them. By ',
+    'default the first threshold is 0.', call. = FALSE)
+  invisible(NULL)
+}
+
+#' TRUE where a model's THRESHOLDS cells are the ones ctModel() builds from its
+#' category counts, so that a writer can leave the argument out.
+#' @noRd
+.ctThresholdsAtDefault <- function(model) {
+  p <- model$pars[model$pars$matrix %in% 'THRESHOLDS', , drop = FALSE]
+  if (!nrow(p)) return(TRUE)
+  def <- .ctThresholdMatrix(model$ncategories, model$manifesttype,
+    model$manifestNames)[cbind(p$row, p$col)]
+  num <- suppressWarnings(as.numeric(def))
+  fixed <- !is.na(num)
+  all(ifelse(fixed, is.na(p$param) & p$value %in% num,
+    is.na(p$value) & p$param %in% def))
 }
 
 #' Category counts implied by the data, for checking a model against it.
@@ -480,8 +581,10 @@ NULL
 #' glance, which is unbounded as the process slows, absent for a
 #' non-stationary system, and a linearisation wherever DRIFT depends on the
 #' state. Neither version is a diagnostic, so there is none.
+#'
+#' Returns draws x thresholds, NULL for a model with none.
 #' @noRd
-.ctThresholdSummary <- function(object, flat, layout, chains = NULL) {
+.ctThresholdValues <- function(object, flat, layout) {
   model <- .ctFitModelObject(object)
   ordinal <- which(model$manifesttype %in% 2L)
   if (!length(ordinal)) return(NULL)
@@ -514,6 +617,5 @@ NULL
     }
   }
   if (!length(values)) return(NULL)
-
-  .ctBackendSampleSummary(do.call(cbind, values), chains = chains)
+  do.call(cbind, values)
 }

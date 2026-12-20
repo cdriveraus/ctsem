@@ -1,5 +1,5 @@
 ctModelUnlist<-function(ctmodelobj,
-  matnames=c('T0MEANS','LAMBDA','DRIFT','DIFFUSION','MANIFESTVAR','MANIFESTMEANS', 'CINT', 'TDPREDEFFECT', 'T0VAR','PARS','THRESHOLDS','ASYMPTOTES','RESPONSE','WIENER')){
+  matnames=c('T0MEANS','LAMBDA','DRIFT','DIFFUSION','MANIFESTVAR','MANIFESTMEANS', 'CINT', 'TDPREDEFFECT', 'T0VAR','PARS','THRESHOLDS','ASYMPTOTES','RESPONSE','WIENER','MIXTURE','TDRANDOM')){
   # Each matrix's cells by row, gathered and written a column at a time:
   # written a row at a time, a 20-latent model's took a quarter of a second.
   #
@@ -52,9 +52,8 @@ ctModelUnlist<-function(ctmodelobj,
   # they take the same positive transform the variances use. At a raw value of
   # zero a gap is log(2)*2 = 1.39, which is a sane spacing on a logit scale.
   if(matrix %in% c('THRESHOLDS')) {
-    # Column 1 is fixed at zero by `.ctThresholdMatrix()`, so this applies to
-    # nothing a model estimates; it is kept so the column has a coherent
-    # default if anything ever frees it.
+    # Column 1 is fixed at zero by default (`.ctThresholdMatrix()`); this is
+    # its default where ctModel(THRESHOLDS = ) frees it.
     if(col == 1) meanscale <- 10
     if(col > 1) {
       transform <- 1
@@ -88,10 +87,7 @@ ctModelUnlist<-function(ctmodelobj,
   # continuation (wiener_measurement.jl). Its relative start (column 3) is a
   # probability, a raw zero at 0.5. The width of a uniform nondecision time
   # (column 4) is positive, a raw zero at 0.1 s; the width of a uniform start
-  # (5) and the share of contaminants (6) are probabilities, a raw zero at
-  # 0.2 and 0.05; a contaminant's largest response time (7) is positive. The
-  # share of delayed decisions (8) is a probability, a raw zero at 0.05, and
-  # the longest delay (9) positive, a raw zero at 1 s.
+  # (5) is a probability, a raw zero at 0.2.
   if(matrix %in% c('WIENER')) {
     if(col == 1) transform <- 2
     if(col == 2) {
@@ -107,16 +103,14 @@ ctModelUnlist<-function(ctmodelobj,
       transform <- 3
       inneroffset <- log(0.25)
     }
-    if(col == 6) {
-      transform <- 3
-      inneroffset <- log(0.05 / 0.95)
-    }
-    if(col == 7) transform <- 2
-    if(col == 8) {
-      transform <- 3
-      inneroffset <- log(0.05 / 0.95)
-    }
-    if(col == 9) transform <- 2
+  }
+  # A drawn value's proportion (R/ctTDrandom.R), a probability with a raw
+  # zero at 0.05: TDRANDOM's cells, and the copies of them in MIXTURE. The
+  # other cells of MIXTURE, a component's shift and replaced cells, are
+  # written with their transforms by ctModel().
+  if(matrix %in% c('MIXTURE', 'TDRANDOM')) {
+    transform <- 3
+    inneroffset <- log(0.05 / 0.95)
   }
 
   if(matrix %in% c('DIFFUSION','MANIFESTVAR', 'T0VAR')) {
@@ -463,14 +457,16 @@ ctModelMatrices <- function(x){
 #' \code{type='omx'}.
 #' @param type Either \code{'ct'} for continuous time, or \code{'dt'} for
 #' discrete time.
-#' @param tipredDefault Logical. TRUE sets any parameters with unspecified time independent 
-#' predictor effects to have effects estimated, FALSE fixes the effect to zero unless individually specified.
+#' @param tipredDefault Logical. FALSE (the default) gives time independent
+#' predictors effects only on the parameters whose cells name them in their
+#' \code{tipreds} field. TRUE also estimates effects of every predictor on each
+#' free parameter whose cell leaves the field out, the default before ctsem 4.0.
 #'
 #' @return List object of class ctStanModel in the modern ctsem model format,
 #' with a \code{pars} data frame used by \code{\link{ctFit}}. Random effects are
 #' specified for any intercept type parameters (T0MEANS, MANIFESTMEANS, and or
-#' CINT), and time independent predictor effects are specified for all
-#' parameters. Adjust these after initial specification by directly editing the
+#' CINT), and time independent predictor effects for the parameters whose cells
+#' name them (every free parameter under \code{tipredDefault = TRUE}). Adjust these after initial specification by directly editing the
 #' \code{pars} subobject, so \code{model$pars}, or by editing the pars-backed
 #' matrix view, so \code{model$matrices}.
 #' @details
@@ -505,8 +501,10 @@ ctModelMatrices <- function(x){
 #' modernmodel=ctModelConvertOMX(model)
 #' 
 #' 
-ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=TRUE){
+ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=FALSE){
   if(FALSE) rstanconfig() #placeholder to use rstantools
+  if(missing(tipredDefault) && isTRUE(ctmodelobj$n.TIpred > 0))
+    .ctTipredDefaultNote()
   if(type=='stanct' | type=='standt'){
     warning('type should now be specified as simply ct or dt, without the stan prefix')
     type <- gsub('stan','',type)
@@ -684,8 +682,8 @@ ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=TRUE){
       namemean <- .ctCellSpecNameMean(split[1])
       if(!is.na(namemean$mean)){
         stated <- fixedpopmeans[namemean$name]
-        if(!is.na(stated) && stated != namemean$mean) stop('Two population ',
-          'means stated for ', namemean$name, ': ', stated, ' and ',
+        if(!is.na(stated) && stated != namemean$mean) stop('Two population-level ',
+          'values stated for ', namemean$name, ': ', stated, ' and ',
           namemean$mean, '.', call.=FALSE)
         fixedpopmeans[[namemean$name]] <- namemean$mean
         split[1] <- namemean$name
@@ -818,7 +816,9 @@ ctModelConvertOMX<-function(ctmodelobj, type='ct',tipredDefault=TRUE){
   # predictor effect (`.ctSpecDropNoParameterFlags()`).
   ctspec <- .ctSpecDropNoParameterFlags(ctspec, latentNames, TDpredNames)
 
-  if(n.TIpred > 0 && !any(.ctTipredEffectActive(ctspec[,paste0(TIpredNames,'_effect')]))) warning('TI predictors included but no effects specified!')
+  # Predictors with no effect anywhere, which no cell reads either.
+  if(n.TIpred > 0 && !any(.ctTipredActs(ctspec, TIpredNames)))
+    .ctTipredNoEffectsWarning(TIpredNames, TIsmooths)
   
 
   # What each cell is -- a number, a name, a name with fields, or an expression
@@ -1055,12 +1055,12 @@ ctStanModel <- ctModelConvertOMX
 # or a continuous intercept a stationary initial mean reads -- is a coordinate
 # too: exact, and dearer than its carrier state, which `intoverpop =
 # 'augmented'` gives it. Stan has one route and keeps it.
-.ctIntOverPopAuto <- function(model, backend = 'julia', optimize = TRUE,
+.ctIntOverPopAuto <- function(model, backend = 'julia', sample = FALSE,
   intoverstates = TRUE){
   choose <- function(route, reason) list(route = route, reason = reason)
   # Sampling integrates nothing: the effects are sampled with the rest.
-  if(!isTRUE(optimize)) return(choose('none',
-    'optimize=FALSE samples the individual differences'))
+  if(isTRUE(sample)) return(choose('none',
+    'sample=TRUE samples the individual differences'))
   if(!.ctAnyVarying(model)) return(choose('none', 'no parameter varies'))
   # The augmented layout gives a carrier state to every `indvarying` cell and
   # knows nothing about the columns a grouping level uses, so a model with
@@ -1084,4 +1084,42 @@ ctStanModel <- ctModelConvertOMX
     'only T0VAR is flagged, and it cannot vary'))
   choose('laplace', paste0('the julia route: the filter integrates effects ',
     'that shift a mean, a Laplace approximation the rest'))
+}
+
+# ctsem 4.0 changed tipredDefault's default from TRUE to FALSE, so a 3.x
+# script with TI predictors and no tipreds fields now fits no predictor
+# effects. Said once a session, when a model has TI predictors and the call
+# left tipredDefault to its default. Remove once 3.x scripts are rare.
+.ct_tipred_note <- new.env(parent = emptyenv())
+
+.ctTipredDefaultNote <- function() {
+  if (isTRUE(.ct_tipred_note$shown)) return(invisible(NULL))
+  .ct_tipred_note$shown <- TRUE
+  message("Time independent predictors affect only the parameters whose ",
+    "cells name them, such as 'cint||||age'. Before ctsem 4.0 they affected ",
+    "every free parameter; use tipredDefault = TRUE for that.")
+  invisible(NULL)
+}
+
+# A model's TI predictors as its cells name them: a smooth by its covariate.
+.ctTipredCellNames <- function(TIpredNames, TIsmooths = NULL) {
+  smoothcols <- unlist(lapply(TIsmooths, `[[`, 'columns'))
+  c(names(TIsmooths), setdiff(TIpredNames, smoothcols))
+}
+
+# A model with TI predictors and no effect of any of them: the sentence
+# ctModel()'s warning opens with and ctFit() gives as a message.
+.ctTipredNoEffectsText <- function(TIpredNames, TIsmooths = NULL) paste0(
+  "No parameter has an effect of the time independent predictors (",
+  paste(.ctTipredCellNames(TIpredNames, TIsmooths), collapse = ', '), ").")
+
+# ctModel()'s warning of it. The class lets ctModelSyntax()'s check, which
+# rebuilds a model the user has already built, leave it out.
+.ctTipredNoEffectsWarning <- function(TIpredNames, TIsmooths = NULL) {
+  msg <- paste0(.ctTipredNoEffectsText(TIpredNames, TIsmooths), " Name them ",
+    "in the tipreds field of the cells they affect, such as 'cint||||",
+    .ctTipredCellNames(TIpredNames, TIsmooths)[1],
+    "', or use tipredDefault = TRUE for effects on every free parameter.")
+  warning(structure(class = c('ctTipredNoEffects', 'warning', 'condition'),
+    list(message = msg, call = NULL)))
 }

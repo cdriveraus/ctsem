@@ -46,6 +46,27 @@ test_that("the engine version is a hash of the engine source", {
   unlink(altered, recursive = TRUE)
 })
 
+test_that("the engine's hash and the bridge server's do not depend on the locale", {
+  # testthat collates in C and a user's session in the user's locale. Hashed in
+  # the locale's order, one engine had two hashes, so a test run compiled an
+  # image beside the one the session had.
+  old <- Sys.getlocale("LC_COLLATE")
+  on.exit(Sys.setlocale("LC_COLLATE", old), add = TRUE)
+  locales <- c("C", "", "en_US.UTF-8")
+  set <- vapply(locales, function(l)
+    nzchar(suppressWarnings(Sys.setlocale("LC_COLLATE", l))), logical(1))
+  internals <- list(files = system.file("julia", "ContinuousTimeSEM", "src",
+    package = "ctsem"))
+  local_mocked_bindings(.ctJuliaCachedVersion = function(bin) "1.13.3",
+    .package = "ctsem")
+  hashes <- lapply(locales[set], function(l) {
+    Sys.setlocale("LC_COLLATE", l)
+    c(ctsem:::.ctJuliaEngineVersion(),
+      ctsem:::.ctJuliaServerDir(internals, tempdir()))
+  })
+  expect_length(unique(hashes), 1L)
+})
+
 test_that("the vendored engine declares no heavyweight dependencies", {
   # DataFrames, Distributions, StaticArrays and Reexport were loaded for one
   # row-container use and three zero-use `@reexport`s, and cost 44 packages,
@@ -79,7 +100,7 @@ test_that("ctJuliaSetup works from the vendored copy, with no project argument",
 
   # A one-element parameter vector also exercises the scalar-marshalling branch
   # of .ctJuliaVector, which is the one length that must go across as a list.
-  julia_value <- ctJuliaEvaluate(julia_spec, -.7, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, -.7, gradient = TRUE)
   expect_true(is.finite(as.numeric(julia_value$value)))
   expect_length(as.numeric(julia_value$gradient), 1L)
 

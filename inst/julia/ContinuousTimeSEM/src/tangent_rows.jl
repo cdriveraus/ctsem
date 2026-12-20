@@ -140,6 +140,19 @@ mutable struct TanRows{W,DW,A,M}
     P0::TanMat{W}
     x0bar::TanVec{W}
     P0bar::TanMat{W}
+    # The hybrid's slopes where they vary by subject (`_tan_hybrid_slopes!`) at
+    # the engine's element type: the slopes and the cells at the subject
+    # values, a copy of those values and the cells as scratch, and the reverse's
+    # slopes' cotangent, the values' and the cells' cotangents and the raw
+    # values' (`_tan_hybrid_slope_reverse!`).
+    hJ::Matrix{DW}
+    hjb::Vector{DW}
+    hsv::Vector{DW}
+    hap::Vector{DW}
+    hJbar::Matrix{DW}
+    hsvbar::Vector{DW}
+    hapbar::Vector{DW}
+    hvb::Vector{DW}
 end
 function TanRows(awsW, sp, n::Int, m::Int, ntd::Int, ::Val{W}, ::Type{DW}) where {W,DW}
     nall = length(sp.mutables)
@@ -152,7 +165,68 @@ function TanRows(awsW, sp, n::Int, m::Int, ntd::Int, ::Val{W}, ::Type{DW}) where
         0, mats, _tan_mats_alloc(DW, n, m, ntd, nxc),
         zeros(DW, n, n), (_tan_layer_mask(sp, awsW.predict_indices),
             _tan_layer_mask(sp, awsW.td_indices), _tan_layer_mask(sp, awsW.update_indices)),
-        0, 0, 0, TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), TanMat{W}(n, n))
+        0, 0, 0, TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), TanMat{W}(n, n),
+        zeros(DW, 0, 0), DW[], DW[], DW[], zeros(DW, 0, 0), DW[], DW[], DW[])
+end
+
+"""
+Each subject's hybrid factor where the slopes vary (`CTSEMHybrid`'s
+`varying`): the slopes at its subject values `sv` (`_hybrid_slopes!`, at the
+engine's element type, so with the lanes' tangents) into `mod.J`, and
+`G = J F`.
+"""
+function _tan_hybrid_slopes!(mod::TanModel{W}, R::TanRows{W,DW}, sp, sv::AbstractVector,
+    nl::Int) where {W,DW}
+    h = mod.hyb
+    nc = mod.nh
+    size(R.hJ) == (nc, nc) || (R.hJ = zeros(DW, nc, nc))
+    length(R.hjb) == nc || (R.hjb = zeros(DW, nc))
+    length(R.hsv) == length(sv) || (R.hsv = zeros(DW, length(sv)))
+    length(R.hap) == length(sp.mutables) || (R.hap = zeros(DW, length(sp.mutables)))
+    fill!(R.hJ, zero(DW))
+    _hybrid_slopes!(R.hJ, R.hjb, R.hsv, R.hap, h, sv, sp)
+    _tan_rows_from!(mod.J, R.hJ, nl, R)
+    _tan_mul!(mod.G, mod.J, mod.F)
+    return nothing
+end
+
+"""
+The closing's cotangent `Gbar` split where `G = J F` (`_tan_hybrid_slopes!`):
+the effects' factor's, `Fbar = J' Gbar`, and the slopes', `Jbar = Gbar F'`.
+"""
+function _tan_hybrid_split!(mod::TanModel, Gbar::TanMat)
+    _tan_mulTN!(mod.Fbar, mod.J, Gbar)
+    _tan_mulNT!(mod.Jbar, Gbar, mod.F)
+    return nothing
+end
+
+"""
+The slopes' cotangent (`mod.Jbar`) back through the items' cells onto the raw
+values' cotangent `vb`, times `kw`: at the subject values the slopes were
+taken at (`R.hsv`), then through the TI effects (`_ctsem_ti_pullback!`).
+"""
+function _tan_hybrid_slope_reverse!(vb::AbstractVector, mod::TanModel{W},
+    R::TanRows{W,DW}, sp, awsW, tipreds, xw::AbstractVector, kw::Float64) where {W,DW}
+    h = mod.hyb
+    nc = mod.nh
+    size(R.hJbar) == (nc, nc) || (R.hJbar = zeros(DW, nc, nc))
+    _tan_rows_to!(R.hJbar, mod.Jbar, R)
+    nsv = length(R.hsv)
+    length(R.hsvbar) == nsv || (R.hsvbar = zeros(DW, nsv))
+    fill!(R.hsvbar, zero(DW))
+    length(R.hapbar) == length(sp.mutables) ||
+        (R.hapbar = zeros(DW, length(sp.mutables)))
+    fill!(R.hapbar, zero(DW))
+    _hybrid_slope_cells_pullback!(R.hsvbar, R.hapbar, R.hsv, R.hJbar,
+        1:_hybrid_items(h), _hybrid_items(h), h, sp, awsW.regular_supports,
+        awsW.regular_dual_scratch) || return vb
+    length(R.hvb) == length(vb) || (R.hvb = zeros(DW, length(vb)))
+    fill!(R.hvb, zero(DW))
+    _ctsem_ti_pullback!(R.hvb, R.hsvbar, sp, tipreds, xw)
+    @inbounds for j in eachindex(vb)
+        vb[j] += kw * R.hvb[j]
+    end
+    return vb
 end
 
 """`out` the duals of `X`'s values and tangents, lane `w` its `w`-th."""
@@ -513,6 +587,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     awsW.tape.nthetas = 0
     awsW.tape.nrelins = 0
     awsW.tape.nmixchecks = 0
+    awsW.tape.ndrawns = 0
+    awsW.tape.ndshifts = 0
     # The records the engine's own steps push their program entries to; this
     # sweep keeps its own program.
     empty!(awsW.tape.program)
@@ -541,6 +617,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     # none where the first state is stationary.
     mod.fold && _tan_fold_start!(P, hs.C, mod)
     _tan_hcols(mod) && _tan_hybrid_start!(hs, mod.hyb)
+    # Each subject's factor where the slopes vary by subject.
+    _tan_hvarying(mod) && _tan_hybrid_slopes!(mod, R, sp, awsW.ekf_ws.subject_values, nl)
     elements = _stationary_elements_on(sp.stationary_elements)
     if shared && R.bkind != 0
         # The block's stationary moments, taken once for the subjects that
@@ -572,6 +650,8 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     # Rows whose items have a non-mean cell reading a state, as the filter
     # takes them (`_ekf_mixture_row`; none beside the hybrid's columns).
     mixture = _mixture_possible(awsW.ekf_ws) && !_tan_hcols(mod)
+    # Rows run once per drawn value, likewise (`_drawn_row!`).
+    drawn = _drawn_possible(awsW.ekf_ws)
     for t in 1:T
         if t == 1
             # The predict group once at the first row, with no prediction.
@@ -642,7 +722,9 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         # conditioning (`tangent_categorical.jl`), then its Gaussian ones from
         # there.
         rec === nothing || _tan_record!(rec, 1, t, x, P, sw)
-        if mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)
+        if (mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)) ||
+                (drawn && _tan_drawn_row(awsW.ekf_ws, Y, TD, t,
+                    _drawn_reports(_tan_mixture_trace(rec, awsW.tape))))
             _tan_rows_mixture!(x, P, R, sw, sp, so, i, t, times[t], dt, nl, Y, rec) ||
                 return _TAN_INVALID
             push!(R.prog, (12, length(awsW.tape.program), snap))
@@ -780,6 +862,10 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
                     _reverse_mixture_check!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
                         tape.mixchecks[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices,
                         replay)
+                elseif ek === :drawn
+                    e = _reverse_drawn!(R.xbarW, R.PbarW, Thbar, tbar, tcab, tape,
+                        tape.drawns[ei], sp, awsW, n, sw.m, awsW.diffusion_state_indices,
+                        replay, one(DW))
                 else
                     _reverse_entry!(ek, ei, R.xbarW, R.PbarW, Thbar, tbar, tcab, tape, sp,
                         awsW, n, sw.m, awsW.diffusion_state_indices, one(DW))
@@ -851,8 +937,14 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         _tan_fold_reverse!(hs.Gbar, hs.Cbar, rv.Ps, hs.C, mod, 1.0)
     end
     # The hybrid factor's cotangent, kept in `acc` past the flushes, which
-    # leave it.
-    mod.nh > 0 && _tan_comb!(acc.Gbar, ((w, hs.Gbar),), true)
+    # leave it; where the slopes vary, the effects' factor's share of it, the
+    # slopes' share going back through their cells below.
+    if _tan_hvarying(mod)
+        _tan_hybrid_split!(mod, hs.Gbar)
+        _tan_comb!(acc.Gbar, ((w, mod.Fbar),), true)
+    elseif mod.nh > 0
+        _tan_comb!(acc.Gbar, ((w, hs.Gbar),), true)
+    end
     # A shared layer's reverse is the block's.
     shared && return _TAN_OK
     _tan_flush_frechet!(acc, fw, mod, sw.sT)
@@ -863,10 +955,30 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
     # handed `nothing` or the buffers boxed them, a dynamic call each subject.
     vb = rows ? _tan_values_reverse(awsW, sp, xw, R.allbar, so.tipreds) :
         _tan_values_reverse(awsW, sp, xw, R.allbar, so.tipreds, buf)
+    # The slopes' share of the hybrid factor's cotangent, weighted as the
+    # walk's cells are.
+    _tan_hvarying(mod) && _tan_hybrid_slope_reverse!(vb, mod, R, sp, awsW, so.tipreds, xw,
+        rows ? 1.0 : w)
     # What cells reading a sampled TI predictor sent back to it.
     _ctsem_tipred_scatter!(vb, awsW, so.tipreds)
     _tan_rows_out!(Hb, g0, gS, vb, rows ? w : 1.0, nl, R)
     return _TAN_OK
+end
+
+"""Whether row `t` is run once per drawn value (`_drawn_row!`, which leaves
+the values it is run over on the workspace): with nothing observed, where
+values act on the states or the pass reports the row (`report`)."""
+function _tan_drawn_row(ws, Y::AbstractMatrix, TD::AbstractMatrix, t::Int,
+    report::Bool=false)
+    no = 0
+    @inbounds for k in axes(Y, 1)
+        if _ctsem_observed(Y[k, t])
+            no += 1
+            ws.observed_buf[no] = k
+        end
+    end
+    return (no > 0 || ws.drawn.shifts || report) &&
+        _drawn_row!(ws, view(ws.observed_buf, 1:no), view(TD, :, t), report)
 end
 
 """Whether row `t` takes the mixture update: an observed item with a non-mean
@@ -910,8 +1022,14 @@ function _tan_rows_mixture!(x::TanVec{W}, P::TanMat{W}, R::TanRows{W,DW},
     ctx = CTSEMRowContext(ws.state, pars, view(so.tdpreds, :, t),
         _tan_tipreds(awsW.tipreds, so.tipreds), time, dt, subject, t)
     start = length(awsW.tape.program)
-    ll = _ekf_mixture_rows!(ws, pars, Y, t, view(ws.observed_buf, 1:no), log(2π),
-        _tan_mixture_trace(rec, awsW.tape), ctx, _ctsem_relin_steps(so.relin, t))
+    obs = view(ws.observed_buf, 1:no)
+    tr = _tan_mixture_trace(rec, awsW.tape)
+    steps = _ctsem_relin_steps(so.relin, t)
+    # Over its drawn values where it has any, else over the states its cells
+    # read, as the filter takes the row (`_ekf_update_observed!`).
+    ll = _drawn_row!(ws, obs, ctx.tdpreds, _drawn_reports(tr)) ?
+        _ekf_drawn_update!(ws, pars, Y, t, obs, log(2π), tr, ctx, steps) :
+        _ekf_mixture_rows!(ws, pars, Y, t, obs, log(2π), tr, ctx, steps)
     ll === nothing && return false
     _tape_push!(awsW.tape, :mixrow, start)
     _tan_rows_from!(x, view(ws.state, 1:n), nl, R)

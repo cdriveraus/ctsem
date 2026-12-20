@@ -282,15 +282,15 @@ test_that("a model with zero covariances is fitted with them", {
   spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE))
   set.seed(8)
   raw <- stats::rnorm(max(spec$parameter_table$parnumber, na.rm = TRUE), 0, .4)
-  at <- ctJuliaEvaluate(spec, raw, gradient = TRUE)
+  at <- ctFitObjective(spec, raw, gradient = TRUE)
   expect_true(is.finite(at$value))
   # The reverse pass through the solved cells, against central differences of
   # the likelihood.
   finite <- vapply(seq_along(raw), function(i) {
     step <- rep(0, length(raw))
     step[i] <- 1e-5
-    (ctJuliaEvaluate(spec, raw + step, gradient = FALSE)$value -
-        ctJuliaEvaluate(spec, raw - step, gradient = FALSE)$value) / 2e-5
+    (ctFitObjective(spec, raw + step, gradient = FALSE)$value -
+        ctFitObjective(spec, raw - step, gradient = FALSE)$value) / 2e-5
   }, numeric(1))
   expect_equal(as.numeric(at$gradient), finite, tolerance = 1e-6)
   # The matrices the engine builds from the model's table are the ones R's

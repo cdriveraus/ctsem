@@ -23,14 +23,17 @@ while the engine compiles.
 - A saved fit can be summarised without Julia: `summary()`,
   `ctSummaryMatrices()`, `ctDiscretePars()`, `ctExtract()`, `ctModelLatex()`
   and `ctNetwork()` work on it. `ctsemtestfit` is an example fit.
-- `backend = 'stan'` fits as ctsem 3 did.
+- `backend = 'stan'` fits as ctsem 3 did. Where Julia is not available,
+  `ctFit()` fits with Stan and warns.
 
 ## Random effects
 
 - Random effects are integrated with a Laplace approximation. Version 3 carried
   them as extra states of the Kalman filter, which underestimates individual
   differences in the dynamics. In linear models, random intercepts are
-  integrated exactly. `intoverpop = 'augmented'` gives the old method, and
+  integrated exactly, and in a latent interaction all but one of the
+  interacting effects are too. `intoverpop = 'augmented'` gives the old
+  method, and
   `ctFit()` warns when that method meets nonlinear dynamics.
 - Each fit checks the approximation and says if it affects the estimates, with
   a warning when they would move by a standard error or more.
@@ -61,10 +64,26 @@ choice with its response time, in any mix, set for each variable with
 |---|---|---|
 | 0 | continuous | |
 | 1 | binary | optional `ASYMPTOTES` for guessing and ceiling |
-| 2 | ordinal | `ncategories` |
+| 2 | ordinal | `ncategories`, optional `THRESHOLDS` to fix thresholds or share them across variables |
 | 3 | count | |
 | 4 | censored | `censormin`, `censormax`, and optional `RESPONSE` for the width a recorded value stands for and the transform to the latent scale, a power or an estimated monotone shape |
-| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias, their trial to trial ranges, contaminant trials and delayed decisions |
+| 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
+
+`TDrandom` (experimental) adds values that are drawn at each occasion and not observed. A
+value is binary, with an estimated proportion, or standard normal. A cell of
+the measurement model can read a value by its name, so
+`MANIFESTVAR = 'sd + extra * outlier'` with `TDrandom = list(name = 'outlier')`
+gives a proportion of occasions a larger measurement error. A value can act on
+the processes as a time dependent predictor does, so
+`TDrandom = list(name = 'shock', TDPREDEFFECT = c(eta1 = 'jump'))` makes the
+process jump at a proportion of occasions. A binary value can
+also name variables of types 1 to 5 and what they are when it is 1: a uniform
+density, for careless or contaminant responses, a single value, such as the
+structural zeros of a zero inflated count, or the variable itself with a
+shifted intercept or replaced cells. For example
+`TDrandom = list(name = 'zero', manifest = 'y', density = 'point', at = 0)`,
+or one draw for several items,
+`TDrandom = list(name = 'careless', manifest = c('i1', 'i2', 'i3'), density = 'uniform')`.
 
 Nonlinear measurement and dynamics are filtered more accurately than in version
 3. Dynamics that depend on the state are integrated with extra steps between
@@ -81,10 +100,15 @@ the vignettes on
 [item response models](https://cdriveraus.github.io/ctsem/articles/irt-items.html)
 and [ordinal or continuous data](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html).
 
+`ctPredict()` reports these variables on the scale of the observations, as
+the probability of a 1, the expected category or the expected count. With
+`linearPredictor = TRUE` it also gives each one's linear predictor, and the
+probability of each category of a binary or ordinal variable.
+
 `ctModelDDM()` builds a drift diffusion model of choices and response times
 with the drift as a latent process, constant or changing over the session,
-and optionally variable nondecision times and starting points, contaminant
-trials, and delayed decisions (slow responses with the diffusion's accuracy).
+and optionally variable nondecision times and starting points and contaminant
+trials.
 `ctResiduals()` and `ctFitAdequacy()` give each trial two residuals, one for
 the choice and one for the response time given the choice.
 
@@ -92,9 +116,10 @@ the choice and one for the response time given the choice.
 
 - Smooth effects of time independent covariates:
   `TIpredNames = ~ s(age) + sex`.
-- A missing value of a time independent covariate can be integrated with the
-  subject's random effects, for when whether it is missing may depend on the
-  subject's data: `optimcontrol = list(tipredMissing = 'integrate')`.
+- A missing value of a time independent covariate is integrated with the
+  subject's random effects, which allows whether it is missing to depend on
+  the subject's data. Version 3 set it to an imputed value when optimizing:
+  `optimcontrol = list(tipredMissing = 'impute')` does that.
 - Subject weights, for population estimates from a sample that does not
   represent the population: `ctFit(..., weights = w)`. See the
   [sampling weights vignette](https://cdriveraus.github.io/ctsem/articles/sampling-weights.html).
@@ -106,26 +131,42 @@ the choice and one for the response time given the choice.
 - `ctFitUncertainty()`, which replaces `ctOptimUncertainty()`, computes the
   uncertainty by other methods, such as a sandwich estimator, the bootstrap or
   importance sampling.
-- `ctFit(optimize = FALSE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
+- `ctFit(sample = TRUE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
   samples the posterior until the effective sample size reaches its target. See
   the [uncertainty vignette](https://cdriveraus.github.io/ctsem/articles/uncertainty.html).
+- `sample = TRUE` fits the model first and starts the chains there. This is
+  recommended. `optimize = FALSE`, as in scripts from version 3, samples from
+  the starting values with Stan's warmup schedule.
 - When sampling, ctsem checks whether the first draws are centred away from
   the estimate, which can mean the optimiser stopped at a local maximum. If
   optimising from there reaches a higher log posterior,
-  `ctFit(optimize = FALSE)` fits again from that point and
+  `ctFit(sample = TRUE)` fits again from that point and
   `ctFitUncertainty(fit, 'sample')` gives a warning.
 - If the approximation for the random effects would move an estimate by a
   standard error or more, sampling first fits the model again with
   `intoverpop = 'variational'` and starts there.
+- The sampler is NUTS, run through a transformation of the parameters that
+  it learns from its own draws. Random effects that the Kalman filter
+  integrates exactly, such as random intercepts in a linear model, are
+  integrated, and the others are sampled with the parameters.
 - The sampler shortens its steps itself where they would lose accuracy,
   splitting a step into shorter ones inside a trajectory where needed (the
   WALNUTS algorithm), so divergent transitions are rare. `summary()` gives
-  their share. Some models without random effects
-  are sampled by sequential Monte Carlo, which runs as many chains as it needs
-  and does not use `chains`.
+  their share.
+- `sampleControl = list(sampler = 'smc')` samples by sequential Monte Carlo,
+  and `sampleControl = list(map = FALSE)` by NUTS without the learnt
+  transformation.
+- Where no random effects are sampled, most steps use a weighted subset of
+  the subjects, which is faster with many subjects. The draws are exact.
+- `ctFit(sample = TRUE, intoverstates = FALSE)` samples the latent states as
+  well as the parameters, and the fit reports the posterior mean and standard
+  deviation of each state.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.
+- `summary()` prints the population values (`$popmeans`) as population-level
+  parameters. For a parameter that varies between subjects, this is the value
+  of a subject whose random effects are zero.
 - `ctCalcPerDraw()` computes a quantity from the model's matrices for each draw,
   such as an explained variance or an indirect effect, and gives its median and
   interval.
@@ -144,7 +185,7 @@ the choice and one for the response time given the choice.
 | `ctLOO(fit, method = 'psis')` | cross validation without refitting |
 | `ctFitProfile(fit)` | profile likelihood |
 | `ctFitFlatRetry(fit)` | fit again from the other end of the range of a parameter the fit left where the data say little about it, and keep the better fit |
-| `anova()`, `coef()`, `vcov()`, `logLik()` | the standard R generics |
+| `anova()`, `coef()`, `vcov()`, `logLik()`, `residuals()` | the standard R generics |
 
 `ctModelHigherOrder()`, `ctModelSlowComponent()`, `ctModelPeriodicComponent()`
 and `ctModelUniqueProcess()` extend a model with second order dynamics, a slow
@@ -152,12 +193,13 @@ process, a cycle, or a process specific to one indicator.
 
 ## Plots
 
-`ctNetwork()` and `ctNetworkPlot()` draw temporal and contemporaneous networks,
+`ctNetwork()` computes temporal and contemporaneous networks, with a 95%
+interval for each edge, and draws them with `plot = TRUE`,
 `ctPhasePortrait()` a phase portrait, and `ctStateDependencePlot()` how a
 nonlinear model's parameters change with the state. `ctVarianceDecomposition()`
 splits variance into between subject, process and measurement parts and gives
 intraclass correlations, each with a 95% interval from the fit's parameter
-draws, and `ctTracePlot()` shows the path of the optimiser or sampler.
+draws, and `plot(fit, types = 'trace')` shows the path of the optimiser or sampler.
 `ctPredictVarying()` plots the expected trajectories of persons whose random
 effects are one standard deviation either side of the mean, or at other chosen
 values, and of persons with chosen values of a time independent predictor, as
@@ -166,8 +208,7 @@ values, and of persons with chosen values of a time independent predictor, as
 ## Model specification
 
 - A model can be written in lavaan, Mplus or brms style syntax with
-  `ctModelLavaan()`, `ctModelMplus()` and `ctModelFormula()`, and
-  `ctModelSyntax()` translates between them
+  `ctModel(syntax = )`, and `ctModelSyntax()` translates between them
   ([vignette](https://cdriveraus.github.io/ctsem/articles/model-syntax.html)).
 - Parameter options can be named, as in
   `'cint, indvarying=TRUE, tipreds=c(age)'`. `ctPar()` writes these, and
@@ -185,10 +226,18 @@ values, and of persons with chosen values of a time independent predictor, as
   depends on its level in any smooth way. `s(x, name = 'f')` in several cells
   is one function, `ds(x, name = 'f')` its slope, and `s(x, monotone = TRUE)`
   a function that only rises or only falls.
+- `ctModelLatex()` writes the equations of any model, including the distribution
+  and transforms of the parameters that vary between subjects, and the
+  observation model of each kind of indicator. Given a fit, it shows the
+  diffusion, initial and measurement error covariance matrices. Use
+  `covariances = FALSE` for the standard deviations and correlation
+  parameters instead.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
+  Given a fit, `ctPower(fit)` runs it on the design of the fit's data, at the
+  fitted values.
 
 ## Changed defaults
 
@@ -200,6 +249,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | `cores` in `ctFitUncertainty()`, `ctFitCheckCov()`, `ctKalmanArray()` | 1 | `getOption('mc.cores', 2)` | `cores = 1` |
 | `cores` when sampling | one per chain | `getOption('mc.cores', 2)` | `cores = 'maxneeded'` |
 | priors when sampling | none | normal(0,1) on every raw parameter | `priors = FALSE` |
+| time independent predictor effects | on every free parameter | on the parameters whose cells name them | `tipredDefault = TRUE` |
 | integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
 | measurement variance or thresholds that depend on the state | evaluated at the predicted state | averaged over the state | `nlcontrol = list(measurementnodes = 1)` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
@@ -207,7 +257,8 @@ values, and of persons with chosen values of a time independent predictor, as
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |
 | one subject, initial sd of a latent measured without measurement error | 0.001 | a hundredth of the variable's sd | `T0VAR` set in the model |
 
-A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
+Fits saved with ctsem 3 work with the functions of version 4. A fit saved
+with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 
 ## Renamed and removed
 
@@ -217,7 +268,7 @@ A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `ctFitCovCheck()` | `ctFitCheckCov()` (old name still works) |
 | `ctstantestdat` | `ctsemtestdat` (old name still works) |
 | `ctGenerateFromPriors()` | `ctGenerate(fromPriors = TRUE)` |
-| `ctModelCoverage_check()` | `ctCoverageCheck()` |
+| `ctModelCoverage_check()` | `ctPower(fit)` |
 | `ctCheckFit()` | `ctPostPredPlots()` and `ctFitCheckCov()` |
 | `ctFitUpdateModel()`, `ctStanUpdModel()` | `ctFitUpdate()` |
 | `ctGenerate(n.subjects = )` | `ctGenerate(n = )` |
@@ -226,6 +277,10 @@ A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 | `uncertainty = 'surrogate'` | `'checked'` |
 | `ctFit(vb = TRUE)` | removed |
 | `ctEmpiricalBayesFit()` | `ctFit()` with random effects, and `ctSubjectPars()` for each subject's estimates |
+| `ctPlotArray()` | `ctTIpredEffects(plot = TRUE)` (deprecated) |
+| `ctPoly()`, `sdpcor2cov()`, `stanWplot()`, `test_isclose()` | deprecated |
+| `ctDocs()` | removed. The manual is linked from https://github.com/cdriveraus/ctsem |
+| `ctRawParnames()`, `ctStanParnames()`, `ctWideNames()`, `stan_reinitsf()`, `stan_unconstrainsamples()`, `standatact_specificsubjects()` | no longer exported |
 
 ## Later 4.x releases
 

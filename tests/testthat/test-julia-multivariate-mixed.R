@@ -85,9 +85,9 @@ test_that("the adjoint matches forward mode with mixed indicators on two latents
   set.seed(7)
   for (trial in 1:2) {
     at <- stats::rnorm(npar, 0, 0.3)
-    adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-8)
   }
@@ -147,9 +147,8 @@ test_that("the Laplace correction handles more than one random effect", {
   # Two random effects per unit means the quadrature is a `nodes^2` product
   # rule over the block rather than a line of nodes, which is the part of the
   # recursion a one-random-effect model never exercises.
-  check <- suppressWarnings(ctLaplaceCheck(fit, nodes = 5))
-  expect_s3_class(check, "ctLaplaceCheck")
-  expect_true(all(is.finite(as.numeric(check$corrected))))
+  check <- .ctLaplaceQuadratureGap(fit, nodes = 5)
+  expect_true(all(is.finite(check$parameters$corrected)))
 
   # This fixture's random-intercept covariance is rank deficient, and the
   # correction is expected to say so rather than to report 0.
@@ -176,8 +175,7 @@ test_that("the Laplace correction handles more than one random effect", {
   # correct, and a large correction would mean the recursion is not integrating
   # what the fit maximised.
   #
-  # `na.rm`, as `print.ctLaplaceCheck()` uses on the same column, because
-  # `delta_se` is `delta / se` and is documented NA where `se` is 0 -- which
+  # `na.rm`, because `delta_se` is `delta / se` and is documented NA where `se` is 0 -- which
   # is exactly the boundary maximum above. Without it this read NA >= 0.5 and
   # failed for the one parameter the correction could not have scored anyway.
   delta <- check$parameters$delta_se

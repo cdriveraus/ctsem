@@ -18,6 +18,7 @@ vignette: >
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7,
   fig.height = 4, message = FALSE, warning = FALSE)
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -140,23 +141,35 @@ Two arguments make an indicator ordinal. `manifesttype = 2` asks for the
 cumulative logit, and `ncategories` gives the number of categories, so that
 the model knows how many thresholds to estimate before it sees the data.
 
-```{r ordinalfit}
+```{r ordinalmodel}
 ordinalmodel <- ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
   manifestNames = c('y1', 'y2'), latentNames = c('eta1', 'eta2'),
   manifesttype = c(2, 2),             # ordinal
   ncategories = c(5, 5),              # five point scale
   LAMBDA = diag(1, 2))
+```
 
+Everything else is left at its default. `CINT` is zero by default, so each
+process settles at zero. `T0MEANS`, the initial state, is estimated and varies
+over people, and its effect fades over time. `MANIFESTMEANS` also varies over
+people, which gives each person their own level and their own item
+locations. `ctFit()` fixes `MANIFESTVAR` to zero for binary and ordinal
+indicators, because the cumulative logit already supplies the randomness and a
+residual variance would not be identified.
+
+The initial states and item locations of a person are drawn from a
+multivariate normal distribution, the first line of the model's equations. The
+other parameters, the category thresholds among them, are the same for
+everyone:
+
+```{r latex-ordinal, echo = FALSE, out.width = '100%'}
+latexFigure(ordinalmodel)
+```
+
+```{r ordinalfit}
 ordinalfit <- ctFit(d[, c('id', 'time', 'y1', 'y2')], ordinalmodel,
   backend = 'julia')
 ```
-
-Everything else is left at its default. `CINT` is zero by default, so the
-process mean is in `T0MEANS`, which is estimated and varies over people. So
-does `MANIFESTMEANS`, which gives each person their own level and their own
-item locations. `ctFit()` fixes `MANIFESTVAR` to zero for binary and ordinal
-indicators, because the cumulative logit already supplies the randomness and a
-residual variance would not be identified.
 
 ## `ncategories` when the indicators are mixed
 
@@ -231,8 +244,10 @@ invariant to rescaling the latent processes.
 * *`MANIFESTMEANS`*, a location on the latent scale in the Gaussian fit and
   the thresholds' anchor in the ordinal one.
 
-Only the ordinal fit's scale has a meaning outside the questionnaire, so where
-the raw quantities differ, report the ordinal fit.
+Each fit's scale is set by its fixed loadings, so neither is a unit with a
+meaning outside this questionnaire. The ordinal fit describes how the answers
+arise, so where the raw quantities differ, report the ordinal fit, and compare
+with other studies through the quantities expected to agree.
 
 # Comparison
 

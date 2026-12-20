@@ -154,7 +154,12 @@ categorical manifest they are initial means folded into the first state
 (`fold`, `_hybrid_fold!`): `G` and its cotangent without columns
 (`_tan_hcols`). Where manifests are categorical (`gmask`), the cells their
 extras read (`XC`) and how each row's are assembled from them (`cat`,
-`tangent_categorical.jl`).
+`tangent_categorical.jl`). Where the hybrid's slopes vary by subject
+(`CTSEMHybrid`'s `varying`), `G = J F` is each subject's: `F` the effects'
+factor, the parameter layer's, and `J` the slopes at the subject's values
+(`_tan_hybrid_slopes!`); `Fbar` and `Jbar` are the closing's cotangent split
+between them (`_tan_hybrid_split!`). Every one of these is `nh x nh`, `nh` the
+larger of the items' and the effects' counts, the rest zero.
 """
 struct TanModel{W}
     n::Int
@@ -176,6 +181,7 @@ struct TanModel{W}
     aug::Bool
     JAa::TanMat{W}; JAd::TanMat{W}; Qd::TanMat{W}
     ntd::Int
+    tdeye::Bool                 # Jtd the fixed identity (`_ctsem_td_identity`)
     TDE::TanMat{W}; Jtd::TanMat{W}
     nh::Int
     hyb::CTSEMHybrid
@@ -186,18 +192,28 @@ struct TanModel{W}
     XC::TanVec{W}
     cat::TanCatPlan
     fold::Bool
+    F::TanMat{W}
+    J::TanMat{W}
+    Fbar::TanMat{W}
+    Jbar::TanMat{W}
 end
 TanModel(n::Int, m::Int, W::Int; ct::Bool=true, rows::Bool=false, drows::Bool=rows,
     gmask::Vector{Bool}=Bool[], na::Int=n, dyn::Vector{Int}=collect(1:n), ntd::Int=0,
     hyb::CTSEMHybrid=CTSEMHybrid(), nh::Int=0, wlog::Float64=1.0, fixed::Bool=false,
-    cat::TanCatPlan=TanCatPlan()) =
+    cat::TanCatPlan=TanCatPlan(), tdeye::Bool=false) =
     TanModel{W}(n, m, ct, rows, drows, TanMat{W}(n, n), TanMat{W}(n, n), TanMat{W}(n, n),
     TanVec{W}(n), TanMat{W}(n, n), TanMat{W}(m, n), TanMat{W}(m, n), TanVec{W}(m),
     TanMat{W}(m, m), TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), Ref(false), gmask,
     na, dyn, na < n || dyn != 1:n, TanMat{W}(na, na), TanMat{W}(length(dyn), length(dyn)),
-    TanMat{W}(length(dyn), length(dyn)), ntd, TanMat{W}(n, ntd), TanMat{W}(n, n), nh, hyb,
+    TanMat{W}(length(dyn), length(dyn)), ntd, tdeye, TanMat{W}(n, ntd), TanMat{W}(n, n),
+    nh, hyb,
     TanMat{W}(nh, nh), wlog, fixed, _tan_setnz!(TanVec{W}(nh), false), TanVec{W}(cat.nxc),
-    cat, nh > 0 && !isempty(gmask))
+    cat, nh > 0 && !isempty(gmask), TanMat{W}(nh, nh), TanMat{W}(nh, nh), TanMat{W}(nh, nh),
+    TanMat{W}(nh, nh))
+
+"""Whether the sweep builds each subject's hybrid factor from its slopes
+(`TanModel`'s `J`)."""
+@inline _tan_hvarying(mod::TanModel) = mod.nh > 0 && mod.hyb.varying && !mod.fold
 
 """Whether the sweep carries the hybrid's columns: integrated deviations
 that are not folded into the first state (`TanModel.fold`)."""
@@ -995,7 +1011,7 @@ end
 
 const _TAN_OK = 0
 const _TAN_INVALID = 1     # the filter's invalid point: S did not factor, or worse
-const _TAN_REFUSED = 2     # an interval the filter takes as a series
+const _TAN_REFUSED = 2     # a layer the sweep does not take (`_TAN_NOT_JACOBIAN`)
 
 """A worker's sweep: its records, the walk's state, its scratch."""
 struct TanSweep{W}
@@ -1060,11 +1076,13 @@ function _tan_td!(x::TanVec{W}, P::TanMat{W}, sw::TanSweep{W}, mod::TanModel{W},
         tdv.v[j] = td[j]
     end
     _tan_setnz!(tdv, false)
-    t > length(sw.tdP) && push!(sw.tdP, TanMat{W}(sw.n, sw.n))
-    _tan_copy!(sw.tdP[t], P)
     _tan_mulvec!(x, mod.TDE, tdv, true, true)
-    _tan_mul!(sw.tdn1, mod.Jtd, P)
-    _tan_mulNT!(P, sw.tdn1, mod.Jtd)
+    if !mod.tdeye
+        t > length(sw.tdP) && push!(sw.tdP, TanMat{W}(sw.n, sw.n))
+        _tan_copy!(sw.tdP[t], P)
+        _tan_mul!(sw.tdn1, mod.Jtd, P)
+        _tan_mulNT!(P, sw.tdn1, mod.Jtd)
+    end
     if _tan_hcols(mod)
         h = mod.hyb
         @inbounds for k in eachindex(h.kind)
@@ -1090,6 +1108,11 @@ function _tan_reverse_td!(xbar::TanVec{W}, Pbar::TanMat{W}, sw::TanSweep{W},
     _tan_ger!(acc.TDE, w, xbar, tdv, true)
     Ps = sw.rv.Ps
     _tan_sym!(Ps, Pbar)
+    if mod.tdeye
+        # `Jtd' Ps Jtd` is `Ps`, and a fixed Jtd's cotangent reaches nothing.
+        _tan_copy!(Pbar, Ps)
+        return nothing
+    end
     # Jtd_bar = Ps Jtd P' + Ps' Jtd P, P the covariance before the impulse.
     _tan_mul!(sw.tdn1, Ps, mod.Jtd)
     _tan_mulNT!(sw.tdn2, sw.tdn1, sw.tdP[t])

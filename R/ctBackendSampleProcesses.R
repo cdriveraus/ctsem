@@ -33,7 +33,7 @@
 
 #' Run each chain in its own process
 #'
-#' @param fit A `ctJuliaFit`, or the shell `ctFit(optimize = FALSE)` is about to
+#' @param fit A `ctJuliaFit`, or the shell `ctFit(sample = TRUE)` is about to
 #'   fill. Carries the model and data a worker rebuilds its objective from.
 #' @param target From [.ctBackendSampleTarget()]: what to sample, in a form that
 #'   survives serialisation.
@@ -72,8 +72,7 @@
 
   if (is.null(handles)) {
     handles <- .ctBackendWarmWorkers(fit, workers = workers,
-      values = target$estimate, threads = threads,
-      layer = identical(control$sampler, "saem") && !isTRUE(target$marginal))
+      values = target$estimate, threads = threads)
     if (is.null(handles)) return(NULL)
   }
   # `resolved()` does not block, so this can say what the pause is for before
@@ -386,7 +385,7 @@
 # It used to call `ctFitUncertainty(fit, uncertainty = 'sample')`, which fixed
 # the target as well as the code: the joint entry, and a refusal for any fit
 # without a Laplace spec. That is right for its own callers and wrong for two
-# of the three routes `ctFit(optimize = FALSE)` can take, which is why the
+# of the three routes `ctFit(sample = TRUE)` can take, which is why the
 # target now travels explicitly.
 #
 # `progress_file`, when given, replaces `control$callback` for this call: a
@@ -726,11 +725,6 @@
     # What the chains ran before their kept draws (`.ctBackendRanWarmup()`);
     # NA where the warmup asked for is the answer.
     ran_warmup = .ctBackendRanWarmup(result, NA_integer_),
-    # Each worker placed its own chain; the first worker's placement stands for
-    # the run's in the assembled fit.
-    placement = result$placement,
-    scale_accept = as.numeric(result$scale_accept),
-    ncp_accept = as.numeric(result$ncp_accept),
     # The chain's coreset, where it sampled on one (sample_surrogate.jl).
     coreset = isTRUE(result$coreset), nunits = result$nunits,
     coreset_size = as.integer(result$coreset_size),
@@ -797,27 +791,28 @@
   # squares plus the between-block one, over the pooled degrees of freedom.
   # Averaging the blocks' standard deviations instead would understate the
   # spread by exactly the part between chains -- the part R-hat is about.
-  means <- do.call(rbind, lapply(drawn, function(d) as.numeric(d$effect_mean)))
-  sds <- do.call(rbind, lapply(drawn, function(d) as.numeric(d$effect_sd)))
-  effectmean <- numeric(0)
-  effectsd <- numeric(0)
-  if (!is.null(means) && ncol(means) > 0L && identical(dim(means), dim(sds))) {
-    nb <- nblock * nper
-    effectmean <- colSums(means * nb) / sum(nb)
-    total <- colSums((nb - 1) * sds^2) +
-      colSums(nb * sweep(means, 2, effectmean)^2)
-    effectsd <- sqrt(total / max(1, sum(nb) - 1))
+  # The drawn latent states' mean and sd pool as the effects' do.
+  nb <- nblock * nper
+  moments <- function(mean, sd) {
+    means <- do.call(rbind, lapply(drawn, function(d) as.numeric(d[[mean]])))
+    sds <- do.call(rbind, lapply(drawn, function(d) as.numeric(d[[sd]])))
+    if (is.null(means) || ncol(means) < 1L || !identical(dim(means), dim(sds)))
+      return(list(mean = numeric(0), sd = numeric(0)))
+    centre <- colSums(means * nb) / sum(nb)
+    total <- colSums((nb - 1) * sds^2) + colSums(nb * sweep(means, 2, centre)^2)
+    list(mean = centre, sd = sqrt(total / max(1, sum(nb) - 1)), means = means)
   }
+  effects <- moments("effect_mean", "effect_sd")
+  states <- moments("states_mean", "states_sd")
   # Each group's covariance pools the same way, entry by packed entry: the
   # blocks' own products plus the products of their means' departures.
   covs <- do.call(rbind, lapply(drawn, function(d) as.numeric(d$effect_cov)))
   rows <- as.integer(drawn[[1]]$effect_cov_rows)
   cols <- as.integer(drawn[[1]]$effect_cov_cols)
   effectcov <- numeric(0)
-  if (length(effectmean) && !is.null(covs) && ncol(covs) > 0L &&
+  if (length(effects$mean) && !is.null(covs) && ncol(covs) > 0L &&
       ncol(covs) == length(rows)) {
-    nb <- nblock * nper
-    departure <- sweep(means, 2, effectmean)
+    departure <- sweep(effects$means, 2, effects$mean)
     effectcov <- (colSums((nb - 1) * covs) + colSums(nb * departure[, rows, drop = FALSE] *
       departure[, cols, drop = FALSE])) / max(1, sum(nb) - 1)
   }
@@ -853,13 +848,11 @@
     energy = perdraw("energy"),
     walnuts_halvings = perdraw("walnuts_halvings"),
     walnuts_halved = perdraw("walnuts_halved"),
-    effect_mean = effectmean, effect_sd = effectsd,
+    effect_mean = effects$mean, effect_sd = effects$sd,
+    states_mean = states$mean, states_sd = states$sd,
     effect_cov = effectcov, effect_cov_rows = rows, effect_cov_cols = cols,
     # Per chain, like the step size.
     sampler = drawn[[1]]$sampler,
-    placement = drawn[[1]]$placement,
-    scale_accept = unlist(lapply(drawn, function(d) as.numeric(d$scale_accept))),
-    ncp_accept = unlist(lapply(drawn, function(d) as.numeric(d$ncp_accept))),
     coreset = any(vapply(drawn, function(d) isTRUE(d$coreset), logical(1))),
     nunits = drawn[[1]]$nunits,
     coreset_size = unlist(lapply(drawn, function(d) d$coreset_size)),

@@ -28,19 +28,29 @@ test_that("the sampler's budget reaches past the draws asked for only with a tar
   # Small targets keep the 50-draw floor; a count below it is respected.
   expect_identical(budget(500L, 1L, list(min_ess = 200))$first, 200L)
   expect_identical(budget(30L, 4L, list(min_ess = 200))$first, 30L)
-  # maxDraws given is the budget, and the run starts with the count asked for.
+  # maxDraws given is the budget, and the first batch is sized as without it.
   given <- budget(500L, 4L, list(min_ess = 200, max_draws = 900L))
-  expect_identical(given$first, 500L)
+  expect_identical(given$first, 50L)
   expect_identical(given$max_draws, 900L)
-  # A maxDraws below the count asked for caps the first batch too: the engine
-  # runs to the larger of the two.
-  capped <- budget(800L, 4L, list(min_ess = 200, max_draws = 300L))
-  expect_identical(capped$first, 300L)
-  expect_identical(capped$max_draws, 300L)
+  # It caps the first batch too, with a target or without one: the engine runs
+  # to the larger of the two.
+  expect_identical(budget(800L, 4L, list(min_ess = 200, max_draws = 30L)),
+    list(first = 30L, max_draws = 30L))
+  expect_identical(budget(800L, 4L, list(max_draws = 300L)),
+    list(first = 300L, max_draws = 300L))
   # No target (minESS = 0): exactly the count asked for.
   none <- budget(500L, 4L, ctsem:::.ctBackendSampleControl(list(minESS = 0)))
   expect_identical(none$first, 500L)
   expect_null(none$max_draws)
+})
+
+test_that("a call that states no number of draws runs to the default cap", {
+  cap <- ctsem:::.ctSampleDefaultCap
+  expect_identical(cap(list(), FALSE)$maxDraws, ctsem:::.ctSampleMaxDraws)
+  # A count the caller wrote sets the cap (four times it), and a cap they wrote
+  # is kept.
+  expect_null(cap(list(draws = 100L), TRUE)$maxDraws)
+  expect_identical(cap(list(maxDraws = 900L), FALSE)$maxDraws, 900L)
 })
 
 test_that("a sample that ends short of its target says so, and one without a target keeps the old floor", {
@@ -164,29 +174,25 @@ test_that("divergences at the correlation bound are reported and leave the verdi
   expect_identical(ctsem:::.ctSampleBoundRankNote(diag(5L, 5L)), "")
 })
 
-test_that("a sampler with no R-hat is not judged or reported by one", {
-  # Tempered SMC reports no R-hat (rhat_target Inf, every R-hat NA). After an
-  # N = 1 sampled fit, summary() said the chains "have not converged, so any
-  # estimate with an R-hat above Inf is not a posterior summary", and the
-  # divergence warning named a population sd the model did not have.
-  smc <- list(sampler = "smc", chains = 97L, draws = 25L, warmup = 0L,
-    divergent = 72L, rhat = c(a = NaN, b = NaN), ess = c(a = 300, b = 250),
+test_that("divergences are reported beside convergence, by verdict, warning, summary and print", {
+  # Tempered SMC's record, whose kept draws are NUTS's chains from its
+  # particles: judged by their R-hat as any sampler's are.
+  smc <- list(sampler = "smc", chains = 4L, draws = 600L, warmup = 0L,
+    divergent = 72L, rhat = c(a = 1.002, b = 1.004), ess = c(a = 300, b = 250),
     ess_tail = c(a = 280, b = 260), saturated = 0L, max_depth = 10L,
-    unidentified = character(0), ess_target = 200, rhat_target = Inf,
-    stepsize = 0.5, ebfmi = 1, nstages = 3L, nparticles = 97L)
-  # Converged where its tempering reached the posterior; its divergences are
-  # a problem beside that.
+    unidentified = character(0), ess_target = 200, rhat_target = 1.01,
+    stepsize = 0.5, ebfmi = 1, nstages = 3L, nparticles = 200L)
   v <- ctsem:::.ctSampleDiagnosis(smc)
   expect_true(v$converged)
-  expect_false(any(grepl("R-hat", v$problems)))
-  expect_match(v$problems[1L], "72 of 2425 transitions diverged", fixed = TRUE)
+  expect_length(v$problems, 1L)
+  expect_match(v$problems, "72 of 2400 transitions diverged", fixed = TRUE)
   expect_false(ctsem:::.ctSampleDiagnosis(utils::modifyList(smc,
-    list(stage_beta = c(0.5, 0.9))))$converged)
+    list(rhat = c(a = 1.002, b = 1.04))))$converged)
   # The warning gives the share, the target the run ended at, and the next
   # target to try; past 0.99 it points away from shorter steps.
   expect_warning(ctsem:::.ctSampleWarn(utils::modifyList(smc,
-    list(target_accept = rep(0.95, 97L))), randomeffects = FALSE),
-    paste0("72 of 2425 transitions (3%) diverged, at target_accept 0.95. The ",
+    list(target_accept = rep(0.95, 4L))), randomeffects = FALSE),
+    paste0("72 of 2400 transitions (3%) diverged, at target_accept 0.95. The ",
       "draws may under-represent the region the sampler could not follow. A ",
       "higher target shortens the steps and usually removes them: ",
       "sampleControl = list(target_accept = 0.99)"), fixed = TRUE)
@@ -195,21 +201,19 @@ test_that("a sampler with no R-hat is not judged or reported by one", {
   expect_match(ctsem:::.ctSampleDivergentRemedy(list(target_accept = 0.99)),
     "already short", fixed = TRUE)
   expect_warning(ctsem:::.ctSampleWarn(smc), "population standard deviation")
-  # The summary's line names the divergences, not an R-hat it does not have.
   fit <- list(sample = smc,
-    estimate = list(rawposterior = matrix(0, 97L * 25L, 2L)))
-  section <- data.frame(Rhat = c(NA, NA), n_eff = c(300, 250),
+    estimate = list(rawposterior = matrix(0, 2400L, 2L)))
+  section <- data.frame(Rhat = c(1.002, 1.004), n_eff = c(300, 250),
     row.names = c("a", "b"))
-  note <- ctsem:::.ctBackendSampleNote(fit, list(section), 97L)
-  expect_false(grepl("Worst R-hat|R-hat above|converged", note))
-  expect_match(note, "Tempered SMC, which reports no R-hat; smallest n_eff 250 (b)",
+  note <- ctsem:::.ctBackendSampleNote(fit, list(section), 4L)
+  expect_match(note, "The chains converged: worst R-hat 1.004 (b), smallest n_eff 250 (b)",
     fixed = TRUE)
-  expect_match(note, paste0("72 of 2425 transitions (3%) diverged, so the draws ",
+  expect_match(note, paste0("72 of 2400 transitions (3%) diverged, so the draws ",
     "may under-represent where that happened"), fixed = TRUE)
-  # Its print shows effective sizes without an R-hat column.
   printed <- capture.output(print(structure(smc, class = "ctSampleDiagnostics")))
-  expect_true(any(grepl("smallest effective sample size", printed)))
-  expect_false(any(grepl("rhat", printed)))
+  expect_true(any(grepl("4 chains x 600 draws of NUTS through the map, from 200 particles",
+    printed, fixed = TRUE)))
+  expect_true(any(grepl("worst R-hat and effective sample size", printed)))
 })
 
 test_that("a sampled fit says what its starting optimisation found before sampling", {

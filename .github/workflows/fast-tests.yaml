@@ -77,36 +77,8 @@ jobs:
           extra-packages: any::testthat, any::pkgload, any::roxygen2, any::rprojroot
           needs: check
 
-      # The three Stan models are the whole cost of building this package.
-      # ccache keys on the preprocessed source, so an R-only change -- which is
-      # most changes -- recompiles nothing. The cache key covers the inputs that
-      # actually regenerate stanExports_*.h; anything else falls back to the
-      # restore-key and still hits object for object.
-      - name: Compiler cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-ubuntu-release-${{ hashFiles('inst/stan/**', 'inst/include/**', 'configure') }}
-          restore-keys: |
-            ccache-ubuntu-release-
-
-      - name: Point R at ccache
-        run: |
-          command -v ccache >/dev/null || sudo apt-get install -y ccache
-          mkdir -p ~/.R ~/.ccache
-          # Only the compiler driver is replaced. R supplies -std=gnu++17 itself
-          # through CXX17STD, and src/Makevars sets only PKG_* variables, so
-          # nothing here collides with what configure appends.
-          {
-            echo 'CC = ccache gcc'
-            echo 'CXX = ccache g++'
-            echo 'CXX11 = ccache g++'
-            echo 'CXX14 = ccache g++'
-            echo 'CXX17 = ccache g++'
-            echo 'CXX20 = ccache g++'
-          } >> ~/.R/Makevars
-          printf 'max_size = 5.0G\nsloppiness = include_file_ctime,include_file_mtime,time_macros\n' > ~/.ccache/ccache.conf
-          ccache -z
+      - id: compiler-cache
+        uses: ./.github/actions/compiler-cache
 
       - name: Install ctsem
         run: |
@@ -114,7 +86,7 @@ jobs:
           R CMD INSTALL --no-multiarch --no-docs --no-byte-compile .
 
       - name: Compiler cache statistics
-        if: always()
+        if: always() && steps.compiler-cache.outcome == 'success'
         run: ccache -s
 
       # man/ and NAMESPACE are generated and committed, so a roxygen edit that

@@ -53,11 +53,14 @@ List containing summary items, with a \code{print} method for readable console a
   The parameter tables and \code{parmatrices} give the mean, sd and
   quantiles of each quantity's draws. The \code{50\%} column, the median,
   is the point value. For an optimised fit whose draws come from the normal
-  approximation at its estimate, the median of a quantity that depends on a
-  single parameter is that quantity at the estimate, and \code{50\%} holds
-  it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
+  approximation at its estimate, the median of a quantity that is a
+  monotone function of a single parameter is that quantity at the estimate,
+  and \code{50\%} holds it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
 
-  \code{popmeans} reports each free parameter. A \code{T0VAR},
+  \code{popmeans} reports each free parameter at the population level.
+  For a parameter that varies between subjects, this is the value of a
+  subject whose random effects are zero. It differs from the mean of the
+  subjects' values if the parameter's transform is not linear. A \code{T0VAR},
   \code{DIFFUSION} or \code{MANIFESTVAR} parameter on the diagonal is a
   standard deviation. Off the diagonal it is a parameter that the model's
   \code{covmattransform} turns into correlations. Under the default
@@ -88,7 +91,7 @@ s <- summary(ctsemtestfit)
 # Printing shows every section, some with a note on how to read them.
 s
 
-# The population means of the free parameters, and the standard deviations
+# The population-level parameters, and the standard deviations
 # over subjects of those that vary, each with its uncertainty.
 s$popmeans
 s$popsd

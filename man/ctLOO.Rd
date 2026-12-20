@@ -125,13 +125,13 @@ row folds, a held-out row is scored with each subject's random effects at
 their mode given the fold's training rows, at the fold's parameters. With
 subject folds, the out-of-sample quantity is each held-out subject's
 Laplace marginal likelihood at the fold's parameters, returned as
-\code{outsampleLogLikSubject}, and \code{outsampleLogLikRow} is \code{NA},
-because the marginal likelihood does not split into rows. In a multilevel
-model, a subject's marginal likelihood is conditional on the rest of its
-outermost group, and subjects of one group held out together share it
-evenly. \code{insampleLogLik} is the Laplace marginal likelihood at the
-estimate for subject folds, and the sum over rows at the full data modes
-for row folds.
+\code{outsampleLogLikSubject}. The Laplace approximation gives a value for
+each subject and none for its rows, so \code{outsampleLogLikRow} is
+\code{NA}. In a multilevel model, a subject's marginal likelihood is
+conditional on the rest of its outermost group, and subjects of one group
+held out together share it evenly. \code{insampleLogLik} is the Laplace
+marginal likelihood at the estimate for subject folds, and the sum over rows
+at the full data modes for row folds.
 
 \strong{\code{casewiseApproximation}.} Each fold's refit is replaced by one
 Newton step from the full data estimate, \code{est - V \%*\% s}, where
@@ -159,7 +159,7 @@ the estimate. There are two levels:
   random effects integrated out, by the Kalman filter under
   \code{intoverpop = 'augmented'}, by its variational lower bound under
   \code{intoverpop = 'variational'}, and by the Laplace approximation
-  otherwise. On a sampled fit (\code{optimize = FALSE}, or
+  otherwise. On a sampled fit (\code{sample = TRUE}, or
   \code{ctFitUncertainty(fit, 'sample')}) the population parameters are
   its posterior draws. On an optimised fit they are drawn from its normal
   approximation (\code{fit$estimate$cov}, so the fit must have one),

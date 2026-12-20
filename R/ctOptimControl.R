@@ -55,9 +55,10 @@
 #'  \item{\code{datastart}}{Julia. Default TRUE. Starting values for the
 #'  diagonals of DRIFT, DIFFUSION, T0VAR and MANIFESTVAR are set from the scale
 #'  of the data, using \code{log(1 + y)} for counts, and without using binary or
-#'  ordinal indicators. If the objective cannot be evaluated there, the fit
-#'  starts from the default values and says so. Supplied \code{inits} are
-#'  always used as given.}
+#'  ordinal indicators. If the log likelihood cannot be evaluated at the
+#'  starting values, those of state dependent terms and random effect standard
+#'  deviations are changed until it can, and a message says so. Supplied
+#'  \code{inits} are always used as given.}
 #'  \item{\code{flatretry}}{Julia. Default FALSE. When the optimiser leaves a
 #'  parameter far out where the likelihood hardly changes with it, such as an
 #'  auto-effect so fast or so slow that its value no longer matters, or a
@@ -146,7 +147,7 @@
 #'  without SAEM, and keeps the maximum with the higher log posterior after
 #'  the Laplace approximation is corrected by quadrature.
 #'  \code{fit$optim$saem_guard} records both. For a more accurate estimate
-#'  than the Laplace approximation gives, sample with \code{optimize = FALSE}.
+#'  than the Laplace approximation gives, sample with \code{sample = TRUE}.
 #'  A number sets the maximum number of SAEM iterations (TRUE is 10000).
 #'  \code{fit$optim$saem_iterations}, \code{saem_settled}, \code{saem_trend},
 #'  \code{saem_chains}, \code{saem_acceptance} and \code{saem_trace} record
@@ -190,8 +191,10 @@
 #'  \item{\code{hessianreuse}}{Default 0.3. How far, in standard errors, the
 #'  estimate may be from where a Hessian was computed for that Hessian still
 #'  to give the standard errors. A Hessian from this far away adds roughly
-#'  this fraction to the error of the standard errors. Computing a new one
-#'  costs a gradient per parameter, or two with
+#'  this fraction to the error of the standard errors. It is computed again
+#'  at the estimate if the curvature there, along the direction with the
+#'  largest standard error, differs from it by more than this fraction.
+#'  Computing a new one costs a gradient per parameter, or two with
 #'  \code{intoverpop = 'laplace'}. 0 always computes it at the estimate.}
 #'  \item{\code{innergaptol}}{The gain that a less reliable prediction (from
 #'  L-BFGS, or from a Newton step on a Hessian computed elsewhere) must fall
@@ -240,8 +243,8 @@
 #'  0.2 and 0.7. \code{'logdet_floor'} floors the log determinant at zero.
 #'  Recorded in \code{fit$laplace$soft_directions} and used by every function
 #'  that rebuilds the objective, and \code{fit$laplace$conditioning} counts
-#'  such subjects. Also applies when sampling with \code{intoverpop = FALSE}
-#'  and \code{sampleControl$placement = 'fit'}.}
+#'  such subjects. Also applies to the optimisation that a sampled fit
+#'  (\code{sample = TRUE}) starts its chains from.}
 #' }
 #'
 #' @section Uncertainty:
@@ -251,7 +254,7 @@
 #'  computed when the optimiser ends, as in \code{\link{ctFitUncertainty}}.
 #'  The default is meant for building a model, with the checks below. For
 #'  intervals to report, sample with \code{ctFitUncertainty(fit, 'sample')}.
-#'  \code{'sample'} is not accepted here. Use \code{optimize = FALSE}, or
+#'  \code{'sample'} is not accepted here. Use \code{sample = TRUE}, or
 #'  \code{ctFitUncertainty(fit, 'sample')} after the fit.}
 #'  \item{\code{checks}}{Julia. Default \code{TRUE}, which runs the checks
 #'  below, as the \code{checks} argument of \code{\link{ctFitUncertainty}}
@@ -271,21 +274,25 @@
 #'  \code{loglik_method} \code{'checked'}. Models whose random effects enter
 #'  linearly pass at once. If the optimiser stopped where the Laplace
 #'  approximation for some subjects jumps, the fit warns instead and names
-#'  them. \code{fit$laplace$correction} records the check. With
-#'  \code{optimize = FALSE}, sampling the joint posterior, the check is made
+#'  them. \code{fit$laplace$correction} records the check, and
+#'  \code{fit$laplace$correction$check$shift} the move of each parameter in
+#'  standard errors. With
+#'  \code{sample = TRUE}, sampling the joint posterior, the check is made
 #'  on the fit that places the chains, and where it finds a move of a
-#'  standard error or more that fit is refined by quadrature and the chains
-#'  start at the refined estimate. The interval check
+#'  standard error or more the model is fitted again with
+#'  \code{intoverpop = 'variational'} and the chains start there. The interval check
 #'  (with \code{uncertainty = 'hessian'}) tests whether the normal
 #'  approximation from the Hessian matches the posterior, and says so in a
 #'  message and in \code{summary()} where it does not. With
 #'  \code{intoverpop = 'quadrature'} it uses the refined fit, and can then
 #'  take longer than the refinement. \code{checks = 'randomeffects'} leaves it
-#'  out. The maximum check (with \code{optimize = FALSE}, sampling the joint
+#'  out. The maximum check (with \code{sample = TRUE}, sampling the joint
 #'  posterior) looks at where the sampler's first draws are centred. If that
 #'  is far from the estimate it optimises from there, and if this reaches a
 #'  higher log posterior the model is fitted again from that point before
-#'  sampling. \code{fit$sample$maximumcheck} records the check.}
+#'  sampling. \code{fit$sample$maximumcheck} records the check, and
+#'  \code{fit$sample$nomaximumcheck} the reason if it was not made. With
+#'  \code{optimize = FALSE} there is no fit to check and none of these run.}
 #'  \item{\code{uncertaintyDraws}, \code{finishsamples},
 #'  \code{uncertaintyControl}}{Both. The \code{draws} argument of
 #'  \code{ctOptimUncertainty} (default \code{'auto'}), and the
@@ -312,7 +319,7 @@
 #'  intervals and once at the end, for example to show progress in a front
 #'  end. An error inside it disables it, with a warning.
 #'  \code{fit$optim$trace} holds every iteration after the fit, and
-#'  \code{\link{ctTracePlot}} plots it. To save a checkpoint to resume from,
+#'  \code{plot(fit, types = 'trace')} plots it. To save a checkpoint to resume from,
 #'  use \code{checkpoint}.}
 #'  \item{\code{checkpoint}}{A file path. While the fit optimises, its current
 #'  point is saved there every \code{checkpoint_every} seconds (default 60)
@@ -327,16 +334,14 @@
 #'  \item{\code{tipredMissing}}{How missing values of time independent
 #'  predictors are handled. Each missing value gets a normal distribution from
 #'  a regression on the other TI predictors, the means of any time dependent
-#'  predictors, and the group above the subject. \code{'impute'} sets it to the mean
-#'  of that distribution, \code{'sample'} samples it with that distribution as
-#'  its prior and needs \code{optimize = FALSE}, \code{'integrate'} integrates
-#'  it with the subject's random effects in the Laplace approximation, and
-#'  \code{'auto'}, the default, imputes when optimizing and samples when
-#'  sampling. Use \code{'integrate'} when whether a value is missing may
-#'  depend on the subject's data, where an imputed value is biased. It needs
-#'  random effects and \code{intoverpop = 'laplace'}.
-#'  \code{ctFitUncertainty(fit, 'sample')} uses the fit's setting, and its
-#'  \code{control$tipredMissing} overrides it.}
+#'  predictors, and the group above the subject. \code{'integrate'}, the
+#'  default, integrates over that distribution together with the subject's
+#'  random effects, and samples the value when sampling. \code{'impute'} sets
+#'  the value to the mean of the distribution, which is faster but biased when
+#'  whether a value is missing depends on the subject's data. With
+#'  \code{intoverpop = 'augmented'} or SAEM, missing values are set to the mean
+#'  when optimizing. \code{ctFitUncertainty(fit, 'sample')} uses the fit's
+#'  setting, and its \code{control$tipredMissing} overrides it.}
 #'  \item{\code{tipredMissingIncludeOutcome}}{Default FALSE. TRUE adds each
 #'  subject's means and standard deviations of the manifest variables to that
 #'  regression. The data are then used twice, which makes the predictors'
@@ -355,6 +360,6 @@
 #' }
 #'
 #' @seealso \code{\link{ctFit}}, \code{\link{ctFitUncertainty}},
-#' \code{\link{ctTracePlot}}.
+#' \code{\link{plot.ctJuliaFit}}.
 #' @name ctOptimControl
 NULL

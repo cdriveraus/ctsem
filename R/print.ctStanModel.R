@@ -11,9 +11,12 @@
 # covariance their author never asked for and could not see. That was visible in
 # the dump as a logical column, and invisible as a fact.
 
+# The parameters a model estimates: the labels of the cells that hold one. A
+# cell written as an expression, one that refers to a process, a predictor or a
+# PARS label, and the 'stationary' of T0MEANS and T0VAR hold none of their own.
 #' @keywords internal
-.ctModelFreeNames <- function(pars) {
-  free <- is.na(pars$value) & !is.na(pars$param)
+.ctModelFreeNames <- function(pars, latentNames, TDpredNames) {
+  free <- .ctSpecHoldsParameter(pars, latentNames, TDpredNames)
   unique(as.character(pars$param[free]))
 }
 
@@ -28,7 +31,21 @@
   mat <- listOfMatrices(pars[rows, , drop = FALSE])[[name]]
   latent <- model$latentNames
   manifest <- model$manifestNames
+  # A matrix of one kind of indicator has a row for each of them, or for every
+  # manifest variable, of which only that kind's rows are read.
+  kind <- c(THRESHOLDS = 2L, RESPONSE = 4L, WIENER = 5L)[name]
+  if (!is.na(kind)) {
+    if (nrow(mat) != length(manifest)) return(invisible(NULL))
+    read <- model$manifesttype %in% kind
+    if (!any(read)) return(invisible(NULL))
+    mat <- mat[read, , drop = FALSE]
+    manifest <- manifest[read]
+  }
   axes <- switch(name,
+    THRESHOLDS = list(manifest, paste0("threshold", seq_len(ncol(mat)))),
+    ASYMPTOTES = list(manifest[model$manifesttype %in% 1L], c("lower", "upper")),
+    RESPONSE = list(manifest, c("halfwidth", "power")),
+    WIENER = list(manifest, .ctWienerColumns),
     T0MEANS = list(latent, ""),
     CINT = list(latent, ""),
     T0VAR = list(latent, latent),
@@ -43,6 +60,13 @@
       (identical(axes[[2L]], "") || length(axes[[2L]]) == ncol(mat))) {
     dimnames(mat) <- list(axes[[1L]],
       if (identical(axes[[2L]], "")) rep("", ncol(mat)) else axes[[2L]])
+  }
+  # The mark of the rows values are drawn at (R/ctTDrandom.R) has no effect
+  # to show.
+  if (identical(name, "TDPREDEFFECT") && .ctTDrandomMark(model) > 0L &&
+      !is.null(colnames(mat))) {
+    mat <- mat[, !colnames(mat) %in% .ctTDrandomMarkName, drop = FALSE]
+    if (!ncol(mat)) return(invisible(NULL))
   }
   cat("\n", name, "\n", sep = "")
   print(mat, quote = FALSE, right = TRUE)
@@ -91,10 +115,12 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
       if (x$n.TIpred > 1L) "s" else "", ": ",
       paste(x$TIpredNames, collapse = ", "), "\n", sep = "")
   }
-  if (isTRUE(x$n.TDpred > 0)) {
-    cat("  ", x$n.TDpred, " time dependent predictor",
-      if (x$n.TDpred > 1L) "s" else "", ": ",
-      paste(x$TDpredNames, collapse = ", "), "\n", sep = "")
+  # Those in the data: a drawn value is listed with the others below.
+  observedtd <- .ctTDobservedNames(x)
+  if (length(observedtd)) {
+    cat("  ", length(observedtd), " time dependent predictor",
+      if (length(observedtd) > 1L) "s" else "", ": ",
+      paste(observedtd, collapse = ", "), "\n", sep = "")
   }
   if (length(x$groupIDnames)) {
     cat("  grouping above subject: ", paste(x$groupIDnames, collapse = ", "),
@@ -136,6 +162,30 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
     cat("  non-Gaussian indicators: ", paste(described, collapse = ", "),
       "\n", sep = "")
   }
+  # Values drawn at each occasion (R/ctTDrandom.R), each with its
+  # distribution, the cell that holds its proportion, and what it makes of
+  # the manifest variables it names.
+  drawn <- .ctTDrandomValues(x)
+  if (!is.null(drawn)) {
+    comp <- .ctMixtureComponents(x)
+    cells <- x$pars[x$pars$matrix %in% "TDRANDOM", , drop = FALSE]
+    described <- vapply(seq_len(nrow(drawn)), function(v) {
+      if (drawn$distribution[v] %in% "normal") return(paste0(drawn$name[v], " (normal)"))
+      cell <- cells[cells$row == v & cells$col == 1L, ]
+      proportion <- if (!nrow(cell)) "" else if (is.na(cell$param[1L]))
+        format(cell$value[1L]) else cell$param[1L]
+      mine <- if (is.null(comp)) integer() else which(comp$source == v)
+      what <- if (!length(mine)) "" else {
+        body <- ifelse(comp$body[mine] == 2L, "uniform", ifelse(comp$body[mine] == 3L,
+          paste0("point at ", format(comp$value[mine])), "shifted or replaced cells"))
+        paste0("; ", paste(vapply(unique(body), function(b) paste0(paste(
+          x$manifestNames[comp$manifest[mine][body == b]], collapse = ", "), ": ", b),
+          character(1)), collapse = "; "))
+      }
+      paste0(drawn$name[v], " (binary, proportion ", proportion, what, ")")
+    }, character(1))
+    cat("  drawn at each occasion: ", paste(described, collapse = ", "), "\n", sep = "")
+  }
 
   # Counted as ctFit() will see them: T0VAR cells made redundant by a varying
   # T0MEANS are fixed there, and carry neither a parameter nor an effect. The
@@ -145,10 +195,10 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
   # A parameter whose population mean is stated (ctPar(mean=)) has no mean of
   # its own to estimate, only its random effects.
   stated <- x[['fixedpopmeans']]
-  free <- setdiff(.ctModelFreeNames(pars), names(stated))
+  free <- setdiff(.ctModelFreeNames(pars, x$latentNames, x$TDpredNames), names(stated))
   cat("\n", length(free), " free parameter", if (length(free) != 1L) "s" else "",
     "\n", sep = "")
-  if (length(stated)) cat("  Population means stated, not estimated: ",
+  if (length(stated)) cat("  Population-level values stated, not estimated: ",
     paste0(names(stated), " = ", format(stated), collapse = ", "), "\n", sep = "")
 
   # The implication, stated rather than left to be inferred from a column --
@@ -186,7 +236,7 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
     cat("  Set the levels with indvarying, in a cell or in pars$indvarying: TRUE,",
       " FALSE or level names (see ?ctPar).\n", sep = "")
   } else {
-    cat("\nNo individually varying parameters: a fixed effects model.\n")
+    cat("\nNo individually varying parameters.\n")
   }
 
   # Which parameters the time independent predictors act on, which otherwise
@@ -209,7 +259,8 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
   if (is.null(matrices)) matrices <- x$n.latent <= 4L && x$n.manifest <= 6L
   if (isTRUE(matrices)) {
     for (name in c("T0MEANS", "T0VAR", "DRIFT", "DIFFUSION", "CINT",
-      "LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "TDPREDEFFECT", "PARS")) {
+      "LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "THRESHOLDS", "ASYMPTOTES",
+      "RESPONSE", "WIENER", "TDPREDEFFECT", "PARS")) {
       .ctModelPrintMatrix(shownpars, name, x)
     }
   } else {

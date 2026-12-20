@@ -108,7 +108,9 @@ test_that("a latent boundary beside the Wiener item's hidden variables integrate
     DIFFUSION = matrix(c('vdiff', 0, 0, 'lbdiff'), 2, byrow = TRUE),
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix(0), MANIFESTVAR = matrix(0),
-    WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz', 'pc', 3)))
+    WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz'),
+    TDrandom = list(name = 'contaminated', manifest = 'rt', proportion = 'pc',
+      density = 'uniform', maxrt = 3)))
   m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
   m$pars$indvarying <- FALSE
@@ -143,7 +145,9 @@ test_that("a mixture node evaluates only the update cells it can change", {
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0, 0, 0.3), 2), MANIFESTMEANS = matrix('vcond * cond'),
     MANIFESTVAR = matrix(0), PARS = c('tau|param|FALSE', 'taucond||FALSE', 'vcond||FALSE'),
-    WIENER = c('exp(lb)', 'tau * exp(taucond * cond)', 'w', 'st0', 0, 'pc', 3)))
+    WIENER = c('exp(lb)', 'tau * exp(taucond * cond)', 'w', 'st0', 0),
+    TDrandom = list(name = 'contaminated', manifest = 'rt', proportion = 'pc',
+      density = 'uniform', maxrt = 3)))
   m$pars$transform[m$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'w',
     'st0', 'pc')] <- 'param'
   m$pars$indvarying <- FALSE
@@ -303,7 +307,7 @@ test_that("coupled states take a lattice where the product rule has more points"
   # 'auto' starts the lattice at 16 points a shift, doubling with the levels.
   auto <- .mixture_spec(m, d)
   expect_identical(auto$measurement$points, 16L)
-  expect_identical(ctsem:::.ctSubstepLevel(auto, 2L)$measurement$points, 64L)
+  expect_identical(ctsem:::.ctNodeMeshLevel(auto, 2L)$measurement$points, 64L)
   expect_match(ctsem:::.ctJuliaSubstepMessage(list(nodes = 5L, lattice = c(6L, 288L))),
     "5 nodes a state, and over 6 states together by a lattice of 288 points")
   expect_match(ctsem:::.ctJuliaSubstepMessage(list(nodes = 5L)), "at 5 nodes[.]")
@@ -402,14 +406,18 @@ test_that("the Kalman report of a mixture row is the mixture's", {
   expect_equal(k1$ycov[1, , 1, 1], k1$etacov[1, , 1, 1] + exp(2 * k1$eta[1, , 2]),
     tolerance = 1e-12)
   # A choice and response time row with a latent boundary: its PIT bounds
-  # are the node mixture of the item's own distribution function.
+  # are the node mixture of the item's own distribution function, which for
+  # an item with a uniform component is the component's mixed with the
+  # diffusion's.
   mb <- suppressMessages(ctModel(type = 'ct', manifestNames = 'rt', latentNames = c('v', 'lb'),
     manifesttype = 5, LAMBDA = matrix(c(1, 0), 1),
     DRIFT = matrix(c('vdrift', 0, 0, 'lbdrift'), 2, byrow = TRUE),
     DIFFUSION = matrix(c('vdiff', 0, 0, 'lbdiff'), 2, byrow = TRUE),
     CINT = matrix(c(0.2, 0.05), 2), T0MEANS = matrix(c(1, 0.18), 2),
     T0VAR = matrix(c(0.5, 0.1, 0, 0.3), 2), MANIFESTMEANS = matrix(0),
-    MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz', 'pc', 3)))
+    MANIFESTVAR = matrix(0), WIENER = c('exp(lb)', 'tau', 'w', 'st0', 'sz'),
+    TDrandom = list(name = 'contaminated', manifest = 'rt', proportion = 'pc',
+      density = 'uniform', maxrt = 3)))
   mb$pars$transform[mb$pars$param %in% c('vdrift', 'lbdrift', 'vdiff', 'lbdiff', 'tau', 'w',
     'st0', 'sz', 'pc')] <- 'param'
   mb$pars$indvarying <- FALSE
@@ -430,10 +438,17 @@ test_that("the Kalman report of a mixture row is the mixture's", {
     b <- P0[, 2] / sqrt(P0[2, 2])
     xq <- outer(b, z) + m0
     sprintf(paste0('collect(ContinuousTimeSEM._wiener_item_cdf(%.17e, %.17e, %.17e, ',
-      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 0.05, 3.0, 0.0, 0.0, 5.0)))'), xq[1, ],
+      '(0.0, %.17e, 0.3, 0.5, 0.2, 0.3, 5.0)))'), xq[1, ],
       P0[1, 1] - b[1]^2, db$rt[r], exp(xq[2, ]))
   }))
   f <- as.matrix(.ctJuliaEval(paste0('hcat(', paste(calls, collapse = ', '), ')')))
+  # The component, at proportion 0.05: either response, at a time uniform up
+  # to 3.
+  rtq <- rep(db$rt, each = length(z))
+  upper <- rtq > 0
+  plower <- 0.95 * ifelse(upper, f[1, ], f[2, ]) + 0.05 * 0.5
+  f <- rbind(ifelse(upper, plower, 0), ifelse(upper, 1, plower),
+    0.95 * f[3, ] + 0.05 * 0.5 * pmin(abs(rtq) / 3, 1))
   ref <- t(vapply(seq_len(nrow(db)), function(r)
     f[, (r - 1) * length(z) + seq_along(z)] %*% wz, numeric(3)))
   expect_lt(max(abs(cbind(kb$pitlower[, 1], kb$pitupper[, 1], kb$pittime[, 1]) - ref)), 1e-9)
@@ -497,7 +512,7 @@ test_that("the Laplace sequential predictions of a mixture row are the mixture's
     'vint')
 })
 
-test_that("a fit chooses its nodes with the substep levels and reports them", {
+test_that("a fit chooses its nodes by levels of their own and reports them", {
   skip_on_cran()
   skip_without_julia()
   m <- .mixture_noise_model()
@@ -506,8 +521,11 @@ test_that("a fit chooses its nodes with the substep levels and reports them", {
   nodes <- fit$substeps$nodes
   expect_true(is.integer(nodes) && nodes >= 3L && nodes <= 11L)
   expect_identical(fit$model_spec$measurement$nodes, nodes)
-  expect_true(is.finite(fit$substeps$shift))
-  expect_true(is.finite(fit$substeps$llshift) && fit$substeps$llshift >= 0)
+  expect_true(is.finite(fit$substeps$nodeshift))
+  expect_true(is.finite(fit$substeps$nodellshift) && fit$substeps$nodellshift >= 0)
+  # No time mesh at maxtimestep = Inf, so no substep level or error.
+  expect_null(fit$substeps$level)
+  expect_null(fit$substeps$shift)
   expect_match(ctsem:::.ctJuliaSubstepMessage(fit$substeps), "log likelihood by about")
   expect_true(is.finite(fit$estimate$loglik))
 })

@@ -25,7 +25,9 @@ ctPower(
 }
 \arguments{
 \item{model}{A \code{\link{ctModel}} to generate data from. It is also the
-model fitted, unless an analysis in \code{fitArgs} gives another.}
+model fitted, unless an analysis in \code{fitArgs} gives another. Or a
+fit from \code{\link{ctFit}}: its model is used, \code{values} defaults to
+its estimates, and \code{designs} to the data it was fitted to.}
 
 \item{designs}{A named list of study designs. Each is either a list of
 \code{\link{ctGenerate}} design arguments (\code{n}, \code{Tpoints},
@@ -41,7 +43,7 @@ sets them.}
 \item{targets}{The quantities to report, named. A target is a row of
 \code{summary(fit)}, written as:
 \itemize{
-  \item a parameter name, for its population mean;
+  \item a parameter name, for its population-level value;
   \item \code{popsd_} and a parameter name, for its population sd;
   \item \code{a__b}, for the correlation of two parameters' random effects;
   \item \code{tip_<predictor>_<parameter>}, for a TI predictor effect;
@@ -55,7 +57,7 @@ A list of targets may also hold functions of the model's matrices, which
 are computed for each draw by \code{\link{ctCalcPerDraw}} and must return
 one number, or a list of such a function and further
 \code{ctCalcPerDraw} arguments, such as \code{list(f, timeinterval = 5)}.
-\code{NULL} reports every population mean and sd, random effect
+\code{NULL} reports every population-level value and sd, random effect
 correlation and TI predictor effect.}
 
 \item{rule}{A function of one target's result, returning \code{TRUE} when
@@ -138,6 +140,11 @@ between runs.
 
 To see how often a rule succeeds when an effect is absent, run it again
 with that effect's generating value at zero.
+
+Given a fit as \code{model}, the data are generated at the fit's
+estimates with the subjects, times, predictor values and missing
+observations of the data it was fitted to, so the summary shows how often
+each interval of a fit like it covers the generating value.
 }
 \examples{
 \dontrun{
@@ -154,5 +161,16 @@ power <- ctPower(model,
   rule = list(effect = function(x) x$lower > 0),
   reps = 100, cores = 4)
 summary(power)
+
+# Do the Hessian and bootstrap intervals of a fit cover as often as they
+# say? 100 datasets like ctsemtestdat, generated at the fit's estimates.
+fit <- ctFit(ctsemtestdat, ctModel(type = 'ct', manifestNames = c('Y1', 'Y2'),
+  latentNames = c('eta1', 'eta2'), LAMBDA = diag(2)))
+check <- ctPower(fit,
+  fitArgs = list(
+    hessian = list(),
+    bootstrap = list(optimcontrol = list(uncertainty = 'bootstrap'))),
+  reps = 100, cores = 4)
+summary(check)
 }
 }

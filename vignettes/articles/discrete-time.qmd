@@ -17,7 +17,7 @@ knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7,
 source('latex-figure.R')
 ```
 
-Everything ctsem does in continuous time it can also do in discrete time,
+Most of what ctsem does in continuous time it can also do in discrete time,
 where the model describes change from one occasion to the next: vector
 autoregressions, cross-lagged panel models with random intercepts, factor
 models for the processes, and checks of the fit. A discrete time model treats

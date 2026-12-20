@@ -3,8 +3,12 @@
 # T0VAR. The moments are checked against that distribution worked out here by
 # a Kronecker solve -- not by the engine's Lyapunov solver or its intercept
 # solve -- at the filter's first prior, per subject when a TI predictor moves
-# CINT, and in what the summary reports. The reverse pass is checked against
-# forward mode, and each refusal by the setting or cell that causes it.
+# CINT, and in what the summary reports. Where the drift's time scale passes
+# the longest subject span the start is instead integrated over a horizon that
+# falls to ten times that span, which gives a drift with no stationary
+# distribution a start, checked by matrix exponentials. The reverse pass is
+# checked against forward mode, and each refusal by the setting or cell that
+# causes it.
 
 skip_without_julia()
 
@@ -100,9 +104,9 @@ test_that("the reverse pass differentiates the stationary start", {
   npar <- ctsem:::.ctBackendNpar(spec)
   set.seed(6)
   raw <- stats::rnorm(npar, 0, .3)
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   # Every parameter the start reads has a gradient through it, so a dropped
@@ -115,6 +119,147 @@ test_that("the reverse pass differentiates the stationary start", {
     objective, ctsem:::.ctJuliaNumericVector(raw))
   expect_equal(as.numeric(over_reverse), as.numeric(over_forward),
     tolerance = 1e-8)
+})
+
+# The moments at `H` of a process begun at zero, `int_0^H e^{As} Q e^{A's} ds`
+# and `int_0^H e^{As} ds c`, through the eigenvectors of A: with A = S L S^-1,
+# entry (i, j) of S^-1 Q S^-* integrates to (exp(s H) - 1) / s, s the sum of
+# the i-th eigenvalue and the j-th's conjugate.
+.stat_horizon_moments <- function(A, cint, Q, H) {
+  e <- eigen(A)
+  S <- e$vectors
+  Si <- solve(S)
+  l <- e$values
+  s <- outer(l, Conj(l), "+")
+  V <- S %*% ((Si %*% Q %*% t(Conj(Si))) * (exp(s * H) - 1) / s) %*% t(Conj(S))
+  Phi <- S %*% diag((exp(l * H) - 1) / l, length(l)) %*% Si
+  list(mean = Re(as.numeric(Phi %*% cint)), cov = Re((V + t(Conj(V))) / 2))
+}
+
+test_that("past the edge the start is integrated over ten times the longest span", {
+  m <- .stat_model()
+  dat <- .stat_data()
+  spec <- suppressMessages(ctFit(dat, m, backend = "julia", fit = FALSE,
+    stationary = TRUE))
+  H <- 10 * max(tapply(dat$time, dat$id, function(t) diff(range(t))))
+  expect_equal(spec$t0horizon, H)
+  # Data with a single time each have no span: the stationary moments as such.
+  one <- dat[!duplicated(dat$id), ]
+  expect_identical(ctsem:::.ctStationaryHorizon(one, m), Inf)
+
+  # Cross effects large enough for an eigenvalue of DRIFT past zero, where
+  # there is no stationary distribution.
+  npar <- ctsem:::.ctBackendNpar(spec)
+  table <- spec$parameter_table
+  cross <- unique(table$parnumber[table$param %in% c("d21", "p1")])
+  raw <- numeric(npar)
+  edge <- NA
+  for (v in seq(0.5, 3, by = 0.05)) {
+    raw[cross] <- v
+    A <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[1, ])("DRIFT")
+    edge <- max(Re(eigen(A, only.values = TRUE)$values))
+    if (edge > 0.02) break
+  }
+  expect_gt(edge, 0.02)
+  expect_lt(edge * H, 30)
+  k <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_kalman",
+    ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw))
+  first <- match(unique(k$subject), k$subject)
+  for (i in c(1, length(first))) {
+    get <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ])
+    expected <- .stat_horizon_moments(get("DRIFT"), get("CINT"), get("DIFFUSIONcov"), H)
+    expect_equal(k$eta[1, first[i], ], expected$mean, tolerance = 1e-8)
+    expect_equal(k$etacov[1, first[i], , ], expected$cov, tolerance = 1e-8)
+    expect_equal(as.numeric(get("T0MEANS")), expected$mean, tolerance = 1e-8)
+    expect_equal(get("T0cov"), expected$cov, tolerance = 1e-8)
+  }
+  at <- as.numeric(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_stationary_horizon",
+    ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw)))
+  expect_equal(at, c(Inf, H))
+  expect_match(ctsem:::.ctStationaryHorizonNote(spec, raw),
+    "no stationary distribution")
+  out <- ctFitObjective(spec, raw, gradient = TRUE, gradient_method = "adjoint")
+  expect_true(is.finite(out$value))
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
+    gradient_method = "forward")$gradient)
+  expect_equal(as.numeric(out$gradient), forward, tolerance = 1e-9)
+})
+
+test_that("the start is the stationary one while the drift settles within the span, then falls to the horizon", {
+  m <- .stat_model()
+  dat <- .stat_data()
+  spec <- suppressMessages(ctFit(dat, m, backend = "julia", fit = FALSE,
+    stationary = TRUE))
+  H <- spec$t0horizon
+  npar <- ctsem:::.ctBackendNpar(spec)
+  set.seed(5)
+  raw <- stats::rnorm(npar, 0, .3)
+  # The drift's time scale, 2 ||P||_F with A P + P A' + I = 0.
+  timescale <- function(A) 2 * norm(.stat_moments(A, c(0, 0), diag(2))$cov, "F")
+  get <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[1, ])
+  expect_lt(timescale(get("DRIFT")), H / 10)
+  # Settled within the span: the start is the stationary one, to the bit.
+  none <- spec
+  none$t0horizon <- NULL
+  expect_identical(ctFitObjective(spec, raw, gradient = FALSE)$value,
+    ctFitObjective(none, raw, gradient = FALSE)$value)
+  expect_null(ctsem:::.ctStationaryHorizonNote(spec, raw))
+
+  # Slower auto effects, until the time scale is half way between one span
+  # and ten, where the horizon is H (1 + e^q), q = 1/u - 1/(1 - u).
+  table <- spec$parameter_table
+  auto <- unique(table$parnumber[table$param %in% c("d11", "d22")])
+  uat <- function(v) {
+    raw[auto] <- v
+    A <- .stat_matrices(spec, raw)("DRIFT")
+    if (max(Re(eigen(A, only.values = TRUE)$values)) >= 0) return(Inf)
+    (timescale(A) - H / 10) / (0.9 * H)
+  }
+  lo <- 0
+  hi <- 12
+  expect_lt(uat(lo), 0.5)
+  expect_gt(uat(hi), 0.5)
+  for (i in 1:30) {
+    mid <- (lo + hi) / 2
+    if (uat(mid) < 0.5) lo <- mid else hi <- mid
+  }
+  raw[auto] <- lo
+  u <- uat(lo)
+  expect_gt(u, 0.45)
+  expect_lt(u, 0.55)
+  h <- H * (1 + exp(1 / u - 1 / (1 - u)))
+  # What a fit reports at such an estimate: the time scale and horizon the
+  # filter takes, and the line that says so.
+  at <- as.numeric(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_stationary_horizon",
+    ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw)))
+  expect_equal(at, c(timescale(.stat_matrices(spec, raw)("DRIFT")), h),
+    tolerance = 1e-8)
+  expect_match(ctsem:::.ctStationaryHorizonNote(spec, raw),
+    "take [0-9.]+ time units to settle, longer than the longest subject span")
+  k <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_kalman",
+    ctsem:::.ctJuliaObjective(spec), ctsem:::.ctJuliaNumericVector(raw))
+  first <- match(unique(k$subject), k$subject)
+  for (i in c(1, length(first))) {
+    get <- .stat_matrices(spec, raw, tipreds = spec$tipred_data[i, ])
+    expected <- .stat_horizon_moments(get("DRIFT"), get("CINT"), get("DIFFUSIONcov"), h)
+    expect_equal(k$eta[1, first[i], ], expected$mean, tolerance = 1e-8)
+    expect_equal(k$etacov[1, first[i], , ], expected$cov, tolerance = 1e-8)
+  }
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient_method = "adjoint")$gradient)
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient_method = "forward")$gradient)
+  expect_equal(adjoint, forward, tolerance = 1e-9)
+})
+
+test_that("a fit says when the processes at its estimate are too slow for a stationary start", {
+  dat <- .stat_data()
+  span <- max(tapply(dat$time, dat$id, function(t) diff(range(t))))
+  # A drift fixed at five spans a process: slower than the span, so the start
+  # is the horizon's at any estimate.
+  slow <- .stat_model(DRIFT = diag(-1 / (5 * span), 2), PARS = NULL)
+  said <- testthat::capture_messages(ctFit(dat, slow, backend = "julia",
+    stationary = TRUE, cores = 1, optimcontrol = list(estonly = TRUE)))
+  expect_length(grep("^Stationary start: the processes at the estimate take",
+    said), 1L)
 })
 
 test_that("stationary = TRUE is refused where there is no one distribution to start from", {
@@ -228,9 +373,9 @@ test_that("a 'stationary' element is the stationary distribution given its drive
   }
   expect_gt(abs(k$etacov[1, 1, 1, 2]), 1e-6)
 
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
 })
@@ -263,11 +408,9 @@ test_that("a stationary block beside a settling driver and a clock is conditione
     n.TIpred = 1, TIpredNames = "g", tipredDefault = FALSE, silent = TRUE)))
   m$pars$indvarying <- FALSE
   m$pars$g_effect[m$pars$param %in% c("c1", "c3")] <- TRUE
-  cyc <- ctPeriodicPhases(dat, period = 24)
   for (clock in c(FALSE, TRUE)) {
     model <- if (clock) ctModelPeriodicComponent(m, 24, indices = c(1, 3)) else m
-    spec <- suppressMessages(ctFit(if (clock) cyc else dat, model, backend = "julia",
-      fit = FALSE))
+    spec <- suppressMessages(ctFit(dat, model, backend = "julia", fit = FALSE))
     nl <- if (clock) 5 else 3
     expect_equal(as.logical(spec$t0stationary$given_mean), c(FALSE, TRUE, TRUE,
       rep(FALSE, nl - 3)))
@@ -310,9 +453,9 @@ test_that("a stationary block beside a settling driver and a clock is conditione
     # z's start reaches the block's.
     expect_gt(min(abs(k$etacov[1, first, 1, 3])), 1e-6)
 
-    adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+    adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
       gradient_method = "adjoint")$gradient)
-    forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+    forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
       gradient_method = "forward")$gradient)
     expect_equal(adjoint, forward, tolerance = 1e-9)
     over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
@@ -336,12 +479,12 @@ test_that("every element named is stationary = TRUE, and a named block is the st
   set.seed(9)
   raw <- setNames(stats::rnorm(length(nw), 0, .3), nw)
   rs <- unname(raw[ns])
-  expect_equal(ctJuliaEvaluate(spec, rs, gradient = FALSE)$value,
-    ctJuliaEvaluate(whole, unname(raw), gradient = FALSE)$value, tolerance = 1e-9)
+  expect_equal(ctFitObjective(spec, rs, gradient = FALSE)$value,
+    ctFitObjective(whole, unname(raw), gradient = FALSE)$value, tolerance = 1e-9)
 
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, rs, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, rs, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, rs, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, rs, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   objective <- ctsem:::.ctJuliaObjective(spec)
@@ -386,7 +529,7 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
   # and Sigma the clock's starting covariance; a's mean is the point on the
   # clock's path at its start, D z + k with A k = -c. Worked out here by
   # Kronecker solves, not by the engine's own.
-  dat <- ctPeriodicPhases(.stat_data(), period = 24)
+  dat <- .stat_data()
   m <- ctModelPeriodicComponent(.stat_marked(T0MEANS = c("stationary", "t0b"),
     T0VAR = matrix(c("stationary", "stationary", 0, "stationary"), 2, 2)), 24, indices = 1)
   spec <- suppressMessages(ctFit(dat, m, backend = "julia", fit = FALSE))
@@ -420,9 +563,9 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
   expect_gt(max(abs(k$etacov[1, first, 1, 3:4])), 1e-4)
   expect_gt(stats::sd(k$eta[1, first, 1]), 1e-4)
 
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
@@ -442,8 +585,8 @@ test_that("a stationary start beside a clock settles onto the clock's path", {
   nw <- .stat_names(whole)
   expect_setequal(nw, .stat_names(marked))
   rw <- setNames(stats::rnorm(length(nw), 0, .3), nw)
-  expect_equal(ctJuliaEvaluate(whole, unname(rw), gradient = FALSE)$value,
-    ctJuliaEvaluate(marked, unname(rw[.stat_names(marked)]), gradient = FALSE)$value,
+  expect_equal(ctFitObjective(whole, unname(rw), gradient = FALSE)$value,
+    ctFitObjective(marked, unname(rw[.stat_names(marked)]), gradient = FALSE)$value,
     tolerance = 1e-9)
 
   # The clock itself has no stationary state.
@@ -564,9 +707,9 @@ test_that("random effects on the dynamics take the route that keeps them fixed p
 # The adjoint gradient against forward mode, and the hand-coded Hessian
 # against forward mode, at `raw`.
 .stat_derivatives <- function(spec, raw) {
-  adjoint <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   objective <- ctsem:::.ctJuliaObjective(spec)
@@ -603,15 +746,15 @@ test_that("noise that reads a state, its coefficient at zero, starts as the mode
     expect_equal(as.numeric(.stat_matrices(spec, unname(raw))("PARS"))[2], 0)
     rp <- unname(raw[np])
     raw <- unname(raw)
-    expect_equal(ctJuliaEvaluate(spec, raw, gradient = FALSE)$value,
-      ctJuliaEvaluate(plain, rp, gradient = FALSE)$value, tolerance = 1e-12)
+    expect_equal(ctFitObjective(spec, raw, gradient = FALSE)$value,
+      ctFitObjective(plain, rp, gradient = FALSE)$value, tolerance = 1e-12)
     k <- .stat_kalman(spec, raw)
     kp <- .stat_kalman(plain, rp)
     first <- match(unique(k$subject), k$subject)
     expect_equal(k$eta[1, first, ], kp$eta[1, first, ], tolerance = 1e-12)
     expect_equal(k$etacov[1, first, , ], kp$etacov[1, first, , ], tolerance = 1e-12)
     gradient <- .stat_derivatives(spec, raw)
-    expect_equal(gradient[match(np, ns)], as.numeric(ctJuliaEvaluate(plain, rp,
+    expect_equal(gradient[match(np, ns)], as.numeric(ctFitObjective(plain, rp,
       gradient = TRUE)$gradient), tolerance = 1e-9)
     # The coefficient's own gradient, its score, is the start's and the rows'.
     expect_gt(abs(gradient[ns == "ka"]), 1e-4)
@@ -717,13 +860,13 @@ test_that("random effects beside noise that reads a state, on the Laplace route"
   set.seed(15)
   raw <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, .2)
   raw[.stat_names(spec) == "ka"] <- 0.8
-  analytic <- as.numeric(ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient)
+  analytic <- as.numeric(ctFitObjective(spec, raw, gradient = TRUE)$gradient)
   numeric <- vapply(seq_along(raw), function(j) {
     h <- 1e-4 * max(1, abs(raw[j]))
     up <- raw; up[j] <- up[j] + h
     lo <- raw; lo[j] <- lo[j] - h
-    (ctJuliaEvaluate(spec, up, gradient = FALSE)$value -
-      ctJuliaEvaluate(spec, lo, gradient = FALSE)$value) / (2 * h)
+    (ctFitObjective(spec, up, gradient = FALSE)$value -
+      ctFitObjective(spec, lo, gradient = FALSE)$value) / (2 * h)
   }, numeric(1))
   expect_equal(analytic, numeric, tolerance = 1e-4)
 })

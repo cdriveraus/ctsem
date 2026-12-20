@@ -13,7 +13,7 @@ likelihood-only-sample-julia, state-explicit-sample). Do not touch this
 without first confirming actual CI/check timing is a real problem, since the
 current runtime was deliberately tuned for clean, non-pathological results in
 the normal chunks and observable pathology in the deliberately-broken
-priors=FALSE+optimize=FALSE chunks.
+priors=FALSE+sample=TRUE chunks.
 
 See `.github/workflows/check-standard.yaml`: routine push/PR runs pass
 `--no-vignettes` / `--no-build-vignettes` so this and the other vignettes are

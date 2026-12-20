@@ -18,17 +18,24 @@ The model, with the latents whose level moved in attribute
 \description{
 In the usual model a subject's level is in random manifest intercepts
 (\code{MANIFESTMEANS}), and the latent state is the subject's deviation from
-it. For linear dynamics this is the same model as one where the latent
-process holds the level itself, through a random latent intercept
-(\code{CINT}). The two differ once the dynamics depend on the state, since
-a term that uses the state then uses the deviation in the first model and
-the level in the second. Persistence that differs near the bottom of a
-scale, or innovations that grow with a subject's usual level, depend on the
-level, and can only be expressed in the second model.
+it. This function builds another model, in which the latent process holds
+the level itself, through a random latent intercept (\code{CINT}). A term
+of the dynamics that uses the state then uses the level instead of the
+deviation. Persistence that differs near the bottom of a scale, or
+innovations that grow with a subject's usual level, depend on the level,
+and can only be expressed in the second model.
 \code{ctScoreTest(tests = 'level')} tests for such dependence between
 subjects.
 }
 \details{
+The two models differ in other ways too, even for linear dynamics. The
+second starts each subject at its own stationary level, and its initial
+mean has no random effect, where the first estimates a random initial
+deviation. With a random \code{DRIFT}, normally distributed \code{CINT}
+values give levels, \code{-solve(DRIFT) \%*\% CINT}, that are not normally
+distributed over subjects, where the first model's levels are. Compare the
+two by their fit.
+
 The function changes each latent in \code{latents} that has a marker (an
 indicator with loading fixed at 1 on that latent and 0 on all others) whose
 \code{MANIFESTMEANS} intercept varies over subjects. \code{CINT} becomes a

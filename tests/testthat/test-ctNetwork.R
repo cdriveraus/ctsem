@@ -112,6 +112,23 @@ test_that('the contemporaneous network is a dt-free property of DIFFUSION when t
 })
 
 
+test_that('an asymptotic network that cannot be computed is reported as absent', {
+  m <- suppressMessages(suppressWarnings(ctModel(type = 'ct', n.latent = 2,
+    n.manifest = 2, manifestNames = c('y1', 'y2'), latentNames = c('a', 'b'),
+    LAMBDA = diag(2), DRIFT = matrix(c(.2, 0, .5, -2), 2, 2, byrow = TRUE),
+    DIFFUSION = matrix(c(1, 0, .3, 1), 2, 2, byrow = TRUE))))
+  expect_message(net <- ctNetwork(m, dt = 1, standardise = FALSE,
+    networks = c('temporal', 'asymptotic')),
+    'asymptotic network needs a stationary variance, and this system has none',
+    fixed = TRUE)
+  expect_null(net$asymptotic)
+  expect_false('asymptotic' %in% net$edges$network)
+  # Not asked for, nothing said.
+  expect_silent(ctNetwork(m, dt = 1, standardise = FALSE,
+    networks = 'temporal', quiet = FALSE))
+})
+
+
 test_that('the returned object has the documented structure and edge directions', {
   m <- .netmodel()
   net <- ctNetwork(m, dt = 1, standardise = FALSE, quiet = TRUE,
@@ -123,13 +140,15 @@ test_that('the returned object has the documented structure and edge directions'
     'nodes') %in% names(net)))
   expect_equal(dim(net$temporal), c(2, 2))
   expect_equal(dim(net$measurement), c(2, 2))
+  # A specification has no draws, so no interval.
+  expect_true(all(is.na(net$edges$lower) & is.na(net$edges$upper)))
   expect_equal(dimnames(net$measurement), list(c('y1', 'y2'), c('a', 'b')))
   expect_equal(net$nodes$name, c('a', 'b', 'y1', 'y2'))
   expect_equal(net$nodes$type, c('latent', 'latent', 'manifest', 'manifest'))
   expect_equal(attr(net, 'dt'), 1)
 
   expect_named(net$edges,
-    c('network', 'from', 'to', 'weight', 'directed', 'self'))
+    c('network', 'from', 'to', 'weight', 'lower', 'upper', 'directed', 'self'))
   # mat[i,j] is the effect of column j on row i, so the only cross-lagged edge,
   # temporal[2,1], must run from a to b and not the other way.
   cross <- net$edges[net$edges$network == 'temporal' & !net$edges$self, ]
@@ -172,7 +191,7 @@ test_that('a discrete time model uses powers of DRIFT and whole steps', {
 })
 
 
-test_that('a fit gives the networks its own reported matrices imply', {
+test_that('a fit gives the medians and quantiles of its draws\' networks', {
   utils::data('ctstantestfit', package = 'ctsem', envir = environment())
   net <- suppressMessages(ctNetwork(ctstantestfit, dt = 1.4,
     standardise = FALSE, networks = c('temporal', 'contemporaneous', 'measurement')))
@@ -183,13 +202,32 @@ test_that('a fit gives the networks its own reported matrices imply', {
   nl <- nrow(net$temporal)
   expect_equal(net$DRIFT, as.matrix(mats$DRIFT)[1:nl, 1:nl],
     ignore_attr = TRUE)
-  # The temporal network is expm of the fit's own DRIFT, computed here without
-  # any of ctNetwork's machinery.
-  expect_equal(unname(net$temporal),
-    unname(as.matrix(expm::expm(net$DRIFT * 1.4))), tolerance = 1e-8)
-  expect_equal(unname(net$contemporaneous),
-    unname(ctsem:::.ctNetworkPcor(ctsem:::.ctNetworkInnovation(net$DRIFT,
-      net$DIFFUSIONcov, 1.4, TRUE))))
+  # Each network is the median over draws of that draw's network, computed
+  # here from the draws without any of ctNetwork's machinery. The network of
+  # the median DRIFT is no draw's network.
+  e <- ctExtract(ctstantestfit)
+  expect_equal(attr(net, 'ndraws'), dim(e$pop_DRIFT)[1])
+  drift <- e$pop_DRIFT[, 1:nl, 1:nl, drop = FALSE]
+  diffusion <- e$pop_DIFFUSIONcov[, 1:nl, 1:nl, drop = FALSE]
+  temporal <- apply(drift, 1, function(d) as.matrix(expm::expm(d * 1.4)))
+  contemporaneous <- vapply(seq_len(dim(drift)[1]), function(i)
+    c(ctsem:::.ctNetworkPcor(ctsem:::.ctNetworkInnovation(drift[i, , ],
+      diffusion[i, , ], 1.4, TRUE))), numeric(nl * nl))
+  expect_equal(unname(c(net$temporal)), apply(temporal, 1, stats::median),
+    tolerance = 1e-8)
+  expect_equal(unname(c(net$contemporaneous)),
+    apply(contemporaneous, 1, stats::median), tolerance = 1e-8)
+  expect_false(isTRUE(all.equal(unname(net$temporal),
+    unname(as.matrix(expm::expm(net$DRIFT * 1.4))), tolerance = 1e-6)))
+  # The edges carry the 2.5% and 97.5% quantiles of the same draws.
+  edge <- net$edges[net$edges$network == 'temporal', ]
+  cell <- match(paste(edge$to, edge$from),
+    paste(rownames(net$temporal)[row(net$temporal)],
+      colnames(net$temporal)[col(net$temporal)]))
+  bounds <- apply(temporal, 1, stats::quantile, probs = c(.025, .975))
+  expect_equal(edge$lower, unname(bounds[1, cell]), tolerance = 1e-8)
+  expect_equal(edge$upper, unname(bounds[2, cell]), tolerance = 1e-8)
+  expect_true(all(edge$lower <= edge$weight & edge$weight <= edge$upper))
   expect_equal(rownames(net$temporal), ctstantestfit$ctstanmodel$latentNames[1:nl])
   expect_true(nrow(net$edges) > 0)
   expect_setequal(unique(net$edges$network),
@@ -199,13 +237,14 @@ test_that('a fit gives the networks its own reported matrices imply', {
 
 test_that('plotting returns a ggplot, one panel per network and interval', {
   m <- .netmodel()
-  g <- suppressMessages(ctNetworkPlot(m, dt = c(.5, 2), networks = 'temporal'))
+  g <- suppressMessages(ctNetwork(m, dt = c(.5, 2), networks = 'temporal',
+    plot = TRUE))
   expect_s3_class(g, 'ggplot')
   expect_equal(nlevels(g$layers[[1]]$data$panel), 2)
 
   net <- ctNetwork(m, dt = 1, quiet = TRUE)
-  expect_s3_class(suppressMessages(ctNetworkPlot(net)), 'ggplot')
-  expect_error(suppressMessages(ctNetworkPlot(m, dt = 1, threshold = 10)),
+  expect_s3_class(suppressMessages(plot(net)), 'ggplot')
+  expect_error(suppressMessages(ctNetwork(m, dt = 1, threshold = 10, plot = TRUE)),
     'nothing to draw')
 
   # print() says what it is without erroring on either source.
@@ -253,9 +292,9 @@ test_that('a linear model says nothing about state dependence, anywhere', {
   expect_false(any(grepl('linearisation', capture.output(print(net)))))
 
   # And no subtitle: the plot object is the one it was before state= existed.
-  g <- suppressMessages(ctNetworkPlot(ctstantestfit, dt = 1))
+  g <- suppressMessages(ctNetwork(ctstantestfit, dt = 1, plot = TRUE))
   expect_false('subtitle' %in% names(g$labels))
-  g <- suppressMessages(ctNetworkPlot(m, dt = 1))
+  g <- suppressMessages(ctNetwork(m, dt = 1, plot = TRUE))
   expect_false('subtitle' %in% names(g$labels))
 })
 
@@ -286,14 +325,14 @@ test_that('a state dependent fit is reported once, named, and captioned', {
   # Once, not once per matrix and not once per interval.
   msgs <- testthat::capture_messages(ctNetwork(fit, dt = 1))
   expect_equal(sum(grepl(said, msgs, fixed = TRUE)), 1)
-  msgs <- testthat::capture_messages(ctNetworkPlot(fit, dt = c(.5, 2),
-    networks = 'temporal'))
+  msgs <- testthat::capture_messages(ctNetwork(fit, dt = c(.5, 2),
+    networks = 'temporal', plot = TRUE))
   expect_equal(sum(grepl(said, msgs, fixed = TRUE)), 1)
 
   expect_silent(ctNetwork(fit, dt = 1, quiet = TRUE))
 
   # The figure carries the caveat, because a saved plot outlives the session.
-  g <- suppressMessages(ctNetworkPlot(fit, dt = 1))
+  g <- suppressMessages(ctNetwork(fit, dt = 1, plot = TRUE))
   expect_true(grepl("edges use the cells' values at", g$labels$subtitle,
     fixed = TRUE))
   expect_true(grepl(ctsem:::.ctContextPopLabel, g$labels$subtitle, fixed = TRUE))
@@ -350,11 +389,12 @@ test_that('state= is honoured where it can be and refused where it cannot', {
   expect_error(ctSummaryMatrices(ctstantestfit, state = 'mean'), "backend='julia'")
   expect_error(ctSummaryMatrices(ctstantestfit, state = c(0, 0)), "backend='julia'")
   expect_error(ctNetwork(ctstantestfit, dt = 1, state = 'asymptotic'), "backend='julia'")
-  expect_error(ctNetworkPlot(ctstantestfit, dt = 1, state = 'mean'), "backend='julia'")
+  expect_error(ctNetwork(ctstantestfit, dt = 1, state = 'mean', plot = TRUE),
+    "backend='julia'")
 
   # state= on an already-built ctNetwork cannot be honoured by relabelling.
   net <- suppressMessages(ctNetwork(ctstantestfit, dt = 1))
-  expect_message(ctNetworkPlot(net, state = 'mean'), 'state is ignored')
+  expect_message(plot(net, state = 'mean'), 'state is ignored')
 })
 
 
@@ -367,7 +407,7 @@ test_that('a state dependent specification says which cells it left out, in the 
   # The specification path omits such a cell rather than linearising it, so
   # there is no evaluation point to name -- the caveat is about absence.
   expect_message(ctNetwork(msd, dt = 1), 'shown as absent')
-  g <- suppressMessages(ctNetworkPlot(msd, dt = 1, networks = 'temporal'))
+  g <- suppressMessages(ctNetwork(msd, dt = 1, networks = 'temporal', plot = TRUE))
   expect_true(grepl('absent from these edges', g$labels$subtitle))
   expect_null(attr(suppressMessages(ctNetwork(msd, dt = 1)), 'stateLabel'))
 })

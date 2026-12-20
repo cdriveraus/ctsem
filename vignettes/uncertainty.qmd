@@ -24,6 +24,7 @@ knitr::opts_chunk$set(
   message = FALSE,
   warning = FALSE
 )
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -47,11 +48,13 @@ This vignette fits one small model in each of these ways, with both backends
 
 ## Sampling and optimizing
 
-**Sampling** (`optimize = FALSE`) draws from the posterior by MCMC, with
-Stan's sampler for `backend = 'stan'` and the Julia engine's own samplers for
+**Sampling** (`sample = TRUE`) draws from the posterior by MCMC, with
+Stan's sampler for `backend = 'stan'` and the Julia engine's own sampler for
 `backend = 'julia'`. The uncertainty is the spread of the draws, and no normal
 approximation is involved. This is the most reliable approach and the
-slowest.
+slowest. On julia the model is fitted first and the chains start there. With
+`optimize = FALSE` they start at the starting values, with Stan's warmup
+schedule, which usually takes longer.
 
 **Optimizing** (`optimize = TRUE`, the default) finds the mode and
 approximates the uncertainty from the curvature there. This takes a single
@@ -59,8 +62,9 @@ fit, but the approximation is a normal distribution, which describes a skewed,
 bounded or multimodal posterior poorly. Variance parameters estimated from few
 subjects often have such posteriors.
 
-For a given `priors` setting both approaches target the same density. The
-sections below compare them, show the options between a single Hessian and
+For a given `priors` setting both approaches target the same posterior. With
+random effects, an optimized fit integrates them with an approximation, and
+sampling draws them. The sections below compare them, show the options between a single Hessian and
 full sampling, and then show what changes without priors.
 
 ## A small model, fit several ways
@@ -109,6 +113,10 @@ fit_model <- ctModel(
 fit_model$pars$indvarying <- FALSE
 ```
 
+```{r latex-model, echo = FALSE, out.width = '100%'}
+latexFigure(fit_model)
+```
+
 The two backends store the estimate and the draws in different places
 (`fit$stanfit$rawest` and `fit$stanfit$rawposterior` for stan,
 `fit$estimate$raw` and `fit$estimate$rawposterior` for julia). `summary()` and
@@ -127,7 +135,7 @@ drift_interval <- function(fit) {
 ```{r sample-stan}
 stan_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "stan",
-  cores = 1, priors = TRUE, optimize = FALSE,
+  cores = 1, priors = TRUE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 400), verbose = 0
 )
 ```
@@ -135,7 +143,7 @@ stan_sample <- ctFit(
 ```{r sample-julia}
 julia_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "julia",
-  cores = 1, priors = TRUE, optimize = FALSE,
+  cores = 1, priors = TRUE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 250), verbose = 0
 )
 ```
@@ -294,21 +302,21 @@ is.null(state_explicit_opt$estimate$se)
 
 `manifesttype = 3` is a count indicator with a Poisson distribution. With
 eight subjects and six time points, the profiled Hessian gives no standard
-errors at all. Sampling with `optimize = FALSE` draws the states along with
+errors at all. Sampling with `sample = TRUE` draws the states along with
 the parameters and makes no Gaussian assumption about them:
 
 ```{r state-explicit-sample}
 state_explicit_samp <- ctFit(
   count_dat, count_fit_model, backend = "julia",
-  intoverstates = FALSE, optimize = FALSE, priors = TRUE,
-  sampleControl = list(chains = 1, iter = 120), verbose = 0
+  intoverstates = FALSE, sample = TRUE, priors = TRUE, verbose = 0
 )
 state_explicit_samp$estimate$se
 dim(state_explicit_samp$estimate$states)
 ```
 
-The sampled fit reports standard errors from the draws, and
-`estimate$states` holds the sampled state trajectories.
+The sampled fit reports standard errors from the draws. `estimate$states`
+holds the posterior mean of each latent process at each row of the data, and
+`sample$states_sd` its standard deviation.
 
 ## With random effects
 
@@ -326,13 +334,16 @@ decides what an interval describes.
   effects more exactly. The interval is still a normal
   approximation at a mode, and a population standard deviation estimated from
   few subjects usually has a skewed posterior.
-- **Sampled**: `optimize = FALSE`, or `ctFitUncertainty(fit, 'sample')` after
+- **Sampled**: `sample = TRUE`, or `ctFitUncertainty(fit, 'sample')` after
   an optimized fit. The parameters and each subject's random effects are drawn
-  together from their joint posterior.
+  together from their joint posterior. Random effects that the Kalman filter
+  integrates exactly, such as random intercepts with Gaussian indicators, are
+  integrated.
 
 Sampling can be quick. It stops when targets for the effective sample size
-and R-hat are met, and lower targets give a rougher posterior with a known
-precision. A reported 5% or 95% quantile has a Monte Carlo error of about
+and R-hat are met, and lower targets give a rougher posterior. For a
+posterior close to normal, a reported 5% or 95% quantile has a Monte Carlo
+error of about
 `1.96 * 2.1 / sqrt(ESS)` posterior standard deviations, and the median
 `1.96 * 1.25 / sqrt(ESS)`. Chains whose means differ by `d` standard
 deviations show an R-hat of about `sqrt(1 + d^2)`. `minESS = 50` with
@@ -361,6 +372,14 @@ re_model <- fit_model
 re_model$pars$indvarying[re_model$pars$param %in% "drift"] <- TRUE
 ```
 
+In the fitted model each subject's raw drift is drawn from a normal
+distribution with an estimated mean and variance, and the second line of the
+equations transforms it to the subject's `drift`:
+
+```{r latex-re-model, echo = FALSE, out.width = '100%'}
+latexFigure(re_model)
+```
+
 ```{r re-fit}
 fit_time <- system.time(re_fit <- ctFit(re_dat, re_model, backend = "julia",
   priors = TRUE, cores = 1, verbose = 0))[["elapsed"]]
@@ -380,7 +399,7 @@ drift_rows <- function(fit, label, secs) {
   s <- summary(fit)
   cols <- c("mean", "2.5%", "97.5%")
   data.frame(route = label, seconds = round(secs),
-    quantity = c("population mean", "population sd"),
+    quantity = c("population-level", "population sd"),
     rbind(s$popmeans["drift", cols], s$popsd["drift", cols]),
     check.names = FALSE, row.names = NULL)
 }
@@ -413,17 +432,17 @@ that gives four combinations:
 |              | `priors = TRUE`                          | `priors = FALSE`                    |
 |--------------|-------------------------------------------|--------------------------------------|
 | `optimize = TRUE`  | MAP: posterior mode, curvature around it   | MLE: likelihood maximum, curvature around it |
-| `optimize = FALSE` | posterior draws                            | likelihood draws (see below)        |
+| `sample = TRUE` | posterior draws                            | likelihood draws (see below)        |
 
 The first three are shown above. `stan_map` and `julia_map` are MAP fits, an
 MLE fit is the same call with `priors = FALSE`, and `stan_sample` and
 `julia_sample` are posterior draws. The fourth, `priors = FALSE` with
-`optimize = FALSE`, has to be asked for, and both backends warn about it:
+`sample = TRUE`, has to be asked for, and both backends warn about it:
 
 ```{r likelihood-only-sample}
 stan_lik_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "stan",
-  cores = 1, priors = FALSE, optimize = FALSE,
+  cores = 1, priors = FALSE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 200), verbose = 0
 )
 range(stan_lik_sample$stanfit$rawposterior)
@@ -432,7 +451,7 @@ range(stan_lik_sample$stanfit$rawposterior)
 ```{r likelihood-only-sample-julia}
 julia_lik_sample <- ctFit(
   datalong = dat, model = fit_model, backend = "julia",
-  cores = 1, priors = FALSE, optimize = FALSE,
+  cores = 1, priors = FALSE, sample = TRUE,
   sampleControl = list(chains = 1, iter = 150), verbose = 0
 )
 range(julia_lik_sample$estimate$rawposterior)
@@ -456,8 +475,9 @@ the safer choice for sampling, whatever the default for optimizing.
 ## Summary
 
 - For a given `priors` setting, sampling and optimizing target the same
-  density. Sampling returns draws, and optimizing returns a point estimate
-  with an approximation around it.
+  posterior, apart from the approximation an optimized fit uses to integrate
+  random effects. Sampling returns draws, and optimizing returns a point
+  estimate with an approximation around it.
 - For an optimized fit, `uncertainty` chooses the approximation. `hessian` is
   the cheapest and the default, and `checked` corrects it where it is wrong.
   `opg`, `sandwich` and `bootstrap` use per-subject scores and need enough
@@ -466,9 +486,10 @@ the safer choice for sampling, whatever the default for optimizing.
   proposal.
 - With random effects, the uncertainty of an optimized fit describes the
   integrated objective, including its approximation, whichever method is
-  used. `ctFitUncertainty(fit, 'sample')` samples the joint posterior, and a
-  lower `minESS` and higher `rhatTarget` make that quicker, with a known
-  precision.
+  used. On a fit with the default `intoverpop`, `ctFitUncertainty(fit,
+  'sample')` samples the joint posterior of the parameters and random effects,
+  and a lower `minESS` and higher `rhatTarget` make that quicker and
+  rougher.
 - `intoverstates = FALSE` is for sampling, which draws the states along with
   the parameters. Optimizing is refused unless `optimcontrol$estonly = TRUE`
   asks for the joint mode, and then only `hessian` is available.

@@ -27,9 +27,10 @@ is weighted by the conditional density of the observations given its state --
 the same `_ctsem_state_row!` the state-explicit path uses, so Gaussian,
 binary, ordinal, count and censored indicators, time-dependent predictors and
 state-dependent measurement parameters all come for free -- and the particles
-are resampled when the weights degenerate. The log of the mean weight, row by
-row, is an unbiased estimate of the marginal likelihood (Del Moral 2004), with
-Monte Carlo error that falls as `1 / sqrt(N)`.
+are resampled when the weights degenerate. The product over rows of the mean
+weights is an unbiased estimate of the marginal likelihood (Del Moral 2004),
+with Monte Carlo error that falls as `1 / sqrt(N)`. Its log, which is what is
+returned, is biased downwards by about half its own variance.
 
 Random effects carried as augmented states ride along as static particle
 coordinates and are integrated exactly by the same mechanism. The Laplace
@@ -317,8 +318,15 @@ function _ctsem_particle_subject!(sub, sp, x::Vector{Float64}, N::Int, nsubsteps
         for i in 1:n; ws.state[i] = X[i, p]; end
         _ctsem_state_first_row!(ws, pars, all_params, sp, view(tdpreds, :, 1), tipreds,
             ts[1], zero(T), subject)
-        logw[p] = _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
-            scratch, gaussian, log2pi, nothing)
+        # The drawn values that act on the states, drawn for this particle
+        # (drawn_update.jl).
+        shifted = ws.drawn.shifts && _drawn_here(ws.drawn, view(tdpreds, :, 1))
+        shifted && _drawn_particle!(ws, pars, all_params, sp, rng,
+            view(tdpreds, :, 1), tipreds, ts[1], zero(T), subject, 1)
+        logw[p] = _ctsem_state_row_eval!(ws, pars, all_params, sp, data, 1,
+            view(tdpreds, :, 1), tipreds, ts[1], zero(T), subject, pred, theta, chol,
+            resid, scratch, gaussian, log2pi)
+        shifted && _drawn_particle_done!(ws.drawn)
         for i in 1:n; X[i, p] = ws.state[i]; end
     end
     ok, varsum, ess_min = _ctsem_pf_row!(rows, 1, lw, logw, N, varsum, ess_min,
@@ -339,8 +347,13 @@ function _ctsem_particle_subject!(sub, sp, x::Vector{Float64}, N::Int, nsubsteps
             end
             _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t),
                 tipreds, ts[t], dt, subject, t)
-            logw[p] = _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
-                scratch, gaussian, log2pi, nothing)
+            shifted = ws.drawn.shifts && _drawn_here(ws.drawn, view(tdpreds, :, t))
+            shifted && _drawn_particle!(ws, pars, all_params, sp, rng,
+                view(tdpreds, :, t), tipreds, ts[t], dt, subject, t)
+            logw[p] = _ctsem_state_row_eval!(ws, pars, all_params, sp, data, t,
+                view(tdpreds, :, t), tipreds, ts[t], dt, subject, pred, theta, chol,
+                resid, scratch, gaussian, log2pi)
+            shifted && _drawn_particle_done!(ws.drawn)
             for i in 1:n; X[i, p] = ws.state[i]; end
         end
         ok, varsum, ess_min = _ctsem_pf_row!(rows, t, lw, logw, N, varsum, ess_min,

@@ -86,9 +86,9 @@ is not a parameter. The stationary variance is
 $\text{DIFFUSION}^2/(2|\text{DRIFT}|)$, a function of two estimated
 parameters.
 
-For the location, leave `CINT` and `T0MEANS` at zero and let `MANIFESTMEANS`
-hold the difficulties. Freeing both would not be identified, for the same
-reason.
+For the location, fix `CINT` and `T0MEANS` at zero and let `MANIFESTMEANS`
+hold the difficulties. Freeing `CINT` as well as `MANIFESTMEANS` would not be
+identified, for the same reason.
 
 `MANIFESTVAR` must be zero, because the logistic link already supplies the
 randomness. `ctFit()` fixes it to zero if it is left free.
@@ -144,7 +144,7 @@ parameter for the whole test. A guessing parameter per item is possible
 (`cbind(paste0('guess_', items), NA)`) but much harder to estimate, so a
 shared one is the usual starting point.
 
-```{r fit}
+```{r models}
 irtmodel <- function(ASYMPTOTES = NA) {
   m <- ctModel(type = 'ct', n.latent = 1, n.manifest = nitem,
     manifestNames = items, latentNames = 'eta',
@@ -157,7 +157,25 @@ irtmodel <- function(ASYMPTOTES = NA) {
   m$pars$indvarying <- FALSE
   m
 }
+```
 
+The ability $\eta_i(t)$ of person $i$ and the answer to item $j$ in the three
+parameter model are
+
+$$
+\begin{aligned}
+\eta_i(t_0) &\sim \mathrm{N}(0, \text{T0VAR}^2) \\
+\mathrm{d}\eta_i(t) &= \text{DRIFT} \cdot \eta_i(t)\,\mathrm{d}t + \text{DIFFUSION}\,\mathrm{d}W_i(t) \\
+P(y_{ij}(t) = 1) &= \text{guess} + (1 - \text{guess})\,\text{logit}^{-1}\big(\text{LAMBDA}_j \cdot \eta_i(t) + \text{MANIFESTMEANS}_j\big)
+\end{aligned}
+$$
+
+with $\text{LAMBDA}_1 = 1$. The parameters have no subscript $i$, because the
+item parameters and the dynamics are the same for everyone and the model has no
+random effects. People differ in where their ability starts and in its random
+changes. The two parameter model has `guess` fixed to zero.
+
+```{r fit}
 fit2 <- ctFit(d[, c('id', 'time', items)], irtmodel(),
   backend = 'julia', cores = 1, priors = TRUE)
 fit3 <- ctFit(d[, c('id', 'time', items)], irtmodel(c('guess', NA)),
@@ -220,7 +238,7 @@ practical points:
 * Fix either one loading or `DIFFUSION` to set the latent scale. The
   stationary variance cannot be fixed directly, since it is
   $\text{DIFFUSION}^2/(2|\text{DRIFT}|)$.
-* Keep `CINT` and `T0MEANS` at zero so `MANIFESTMEANS` are the difficulties,
+* Fix `CINT` and `T0MEANS` at zero so `MANIFESTMEANS` are the difficulties,
   and leave `MANIFESTVAR` at zero.
 * Share asymptotes across items and fit with priors. Treat an asymptote
   without a standard error as not estimated.

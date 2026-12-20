@@ -137,8 +137,9 @@ ctDiscretePars(fit, times = seq(0, 30, by = 0.5), plot = TRUE)
 # Predicted and smoothed states
 
 `ctPredict()` gives the model's predictions for each time, here every 0.1
-years. The predicted values (`yprior`) use only the earlier observations,
-so they show what the model would have forecast. The plot is a ggplot, so
+years. The predicted values (`yprior`) use only the earlier observations.
+The parameters were estimated from the whole series, so these are one step
+ahead predictions within the sample, not a test of forecasts on new data. The plot is a ggplot, so
 `coord_cartesian()` can zoom in on a few cycles:
 
 ```{r predict}
@@ -161,7 +162,7 @@ each peak and trough of the level.
 
 # Bayesian estimation
 
-`priors = TRUE` adds a prior to every parameter, and `optimize = FALSE`
+`priors = TRUE` adds a prior to every parameter, and `sample = TRUE`
 samples the posterior. Each parameter is a transform of a standard normal
 raw parameter, so the transform sets the prior:
 
@@ -229,7 +230,7 @@ of data the priors matter little for the dynamics, but a prior far from the
 data can slow the sampler and, with less data, move the estimates.
 
 ```{r sample}
-sfit <- ctFit(ssdat, ssmodel2, priors = TRUE, optimize = FALSE, cores = 2)
+sfit <- ctFit(ssdat, ssmodel2, priors = TRUE, sample = TRUE, cores = 2)
 summary(sfit)$popmeans
 ```
 

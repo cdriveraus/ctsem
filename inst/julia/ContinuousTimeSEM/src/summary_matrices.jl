@@ -364,9 +364,9 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
         throw(DimensionMismatch("state has $(size(state, 2)) columns; values has $(size(values, 2))"))
 
     out = zeros(Float64, layout.size, size(values, 2))
-    # Single stationary elements are placed by the filter's own functions, on
-    # a workspace of the summary's.
-    elements = _stationary_elements_on(sp.stationary_elements) ?
+    # A stationary start, and single stationary elements, are placed by the
+    # filter's own functions, on a workspace of the summary's.
+    startws = (sp.stationary || _stationary_elements_on(sp.stationary_elements)) ?
         _init_continuous_ekf_workspace(Float64, sp) : nothing
     subject_values = Vector{Float64}(undef, size(values, 1))
     # Sentinel-filled for the same reason as the EKF workspace: this path
@@ -391,15 +391,16 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
         # is: a DIFFUSION cell that reads a state is taken at the start, not at
         # `state`, which is where the column's other matrices are evaluated.
         start = nothing
-        if sp.stationary || elements !== nothing
+        if startws !== nothing
             first_state = Vector{Float64}(vec(pars.T0MEANS))
             first_context = CTSEMRowContext(first_state, pars, zeros(Float64, ntdpred), ti,
                 Float64(time), Float64(dt), 1, 1)
             apply_complex_transforms_at_indices!(getdata(pars), predict_indices,
                 sp.predict_transforms, first_context)
             if sp.stationary
-                _ctsem_stationary_mean!(pars, sp)
-            elseif !_ctsem_stationary_elements_mean!(pars.T0MEANS, elements, pars,
+                _ctsem_stationary!(startws.P_predict.data, pars.T0MEANS, startws, pars,
+                    false) || (pars.T0MEANS[1:startws.affine_buffer.dim] .= NaN)
+            elseif !_ctsem_stationary_elements_mean!(pars.T0MEANS, startws, pars,
                     sp.stationary_elements)
                 pars.T0MEANS[sp.stationary_elements.means] .= NaN
             end
@@ -438,7 +439,7 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
         apply_complex_transforms_at_indices!(getdata(pars), update_indices,
             sp.update_transforms, context)
 
-        _ctsem_pack_matrices!(view(out, :, column), pars, sp, layout, elements, start)
+        _ctsem_pack_matrices!(view(out, :, column), pars, sp, layout, startws, start)
     end
     isempty(rows) && return out
     selected = Int.(rows)
@@ -447,45 +448,21 @@ function ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractMat
 end
 
 """
-    _ctsem_stationary_mean!(pars, sp)
-
-Write the stationary mean, `-DRIFT \\ CINT` over the leading block of genuine
-dynamics, over that block of `pars.T0MEANS`: the summary's copy of the mean
-`_ctsem_stationary!` gives the filter. NaN when DRIFT is singular there.
-"""
-function _ctsem_stationary_mean!(pars, sp::EKFParameters)
-    n = size(pars.DRIFT, 1)
-    dyn = isempty(sp.diffusion_state_indices) ? collect(1:n) :
-          sp.diffusion_state_indices
-    naff = _ctsem_affine_dim(sp, dyn, n)
-    A = Matrix{Float64}(pars.DRIFT[1:naff, 1:naff])
-    c = Vector{Float64}(vec(pars.CINT)[1:naff])
-    mean = try
-        value = -(A \ c)
-        all(isfinite, value) ? value : fill(NaN, naff)
-    catch
-        fill(NaN, naff)
-    end
-    @inbounds for i in 1:naff
-        pars.T0MEANS[i, 1] = mean[i]
-    end
-    return pars
-end
-
-"""
-    _ctsem_pack_matrices!(column, pars, sp, layout, elements=nothing, start=nothing)
+    _ctsem_pack_matrices!(column, pars, sp, layout, startws=nothing, start=nothing)
 
 Write one materialized parameter vector, plus the covariance and asymptotic
 matrices derived from it, into one column of the flat layout. A stationary
 start's covariance is built from `start`, the cells as the predict group wrote
-them at the start mean, where given, and otherwise from `pars`.
+them at the start mean, where given, and otherwise from `pars`, by the
+filter's own functions on `startws`, a filter workspace of the caller's, or
+one made here.
 
 Split out because there are two ways to arrive at a materialized parameter
 vector -- transform it from a raw vector, or take the one a subject's filter
 pass ended with (see `kalman_trace.jl`) -- and only the first half differs.
 """
 function _ctsem_pack_matrices!(column, pars, sp::EKFParameters, layout,
-        elements=nothing, start=nothing)
+        startws=nothing, start=nothing)
     nall = length(getdata(pars))
     column[1:nall] .= getdata(pars)
 
@@ -522,30 +499,26 @@ function _ctsem_pack_matrices!(column, pars, sp::EKFParameters, layout,
     asym_diffusion, asym_cint = _ctsem_asymptotics(pars.DRIFT, diffusioncov,
         pars.CINT, dyn, nlatent, sp.continuous_time,
         _ctsem_affine_dim(sp, dyn, nlatent))
-    # The block `_ctsem_stationary!` places in the filter: the asymptotic
+    # The block `_ctsem_stationary!` places in the filter: the start's
     # covariance over the diffusion states and zero across the rest of the
-    # latent processes' rows and columns. NaN where there is none, as it is in
-    # `asym_diffusion`.
-    if sp.stationary
-        naff = _ctsem_affine_dim(sp, dyn, nlatent)
-        startcov = asym_diffusion
-        if start !== nothing
-            startdiffusion = zeros(Float64, nlatent, nlatent)
-            startdiffusion[dyn, dyn] .=
-                Matrix(sdcovsqrt2cov(start.DIFFUSION, _ctsem_diffusion_code(sp)))[dyn, dyn]
-            startcov = _ctsem_asymptotics(start.DRIFT, startdiffusion, start.CINT, dyn,
-                nlatent, sp.continuous_time, naff)[1]
+    # latent processes' rows and columns, NaN over the diffusion states where
+    # there is none. The marked blocks of single stationary elements by the
+    # filter's own congruence.
+    if sp.stationary || _stationary_elements_on(sp.stationary_elements)
+        ws = startws === nothing ? _init_continuous_ekf_workspace(Float64, sp) :
+            startws
+        at = start === nothing ? pars : start
+        if sp.stationary
+            if !_ctsem_stationary!(t0cov, zeros(Float64, nlatent), ws, at)
+                naff = ws.affine_buffer.dim
+                t0cov[1:naff, :] .= 0.0
+                t0cov[:, 1:naff] .= 0.0
+                t0cov[dyn, dyn] .= NaN
+            end
+        else
+            _ctsem_stationary_elements_cov!(t0cov, ws, at, sp.stationary_elements) ||
+                fill!(t0cov, NaN)
         end
-        t0cov[1:naff, :] .= 0.0
-        t0cov[:, 1:naff] .= 0.0
-        t0cov[dyn, dyn] .= startcov[dyn, dyn]
-    elseif _stationary_elements_on(sp.stationary_elements)
-        # The marked blocks, by the filter's own congruence. Its workspace is
-        # the caller's when there is one, and otherwise one of this column's.
-        ws = elements === nothing ? _init_continuous_ekf_workspace(Float64, sp) :
-            elements
-        _ctsem_stationary_elements_cov!(t0cov, ws, start === nothing ? pars : start,
-            sp.stationary_elements) || fill!(t0cov, NaN)
     end
 
     derived = rawpopcov === nothing ?
@@ -562,3 +535,50 @@ end
 
 ctsem_parameter_matrices(objective::CTSEMObjective, values::AbstractVector; kwargs...) =
     ctsem_parameter_matrices(objective, reshape(collect(Float64, values), :, 1); kwargs...)
+
+"""
+    ctsem_stationary_horizon(objective, values)
+
+Where a stationary start stands at the raw parameters `values`, for a subject
+at the population values (predictors zero): `[timescale, horizon]`, the
+drift's time scale (`_ctsem_stationary_timescale!`) and the horizon the
+start's moments are integrated to, `Inf` where they are the stationary
+moments. Both come from `_ctsem_stationary_horizon!` on the drift the filter
+takes, over the states the filter's start solves (`_ctsem_stationary!` or the
+'stationary' cells' closure, `_ctsem_closure_horizon!`). Empty for a model
+without a stationary start, and `[0, Inf]` for one without a horizon.
+"""
+function ctsem_stationary_horizon(objective::CTSEMObjective, values::AbstractVector)
+    sp = objective.params
+    se = sp.stationary_elements
+    (sp.stationary || _stationary_elements_on(se)) || return Float64[]
+    ws = _init_continuous_ekf_workspace(Float64, sp)
+    nsubjectti = isempty(objective.subject_objectives) ? 0 :
+        _ctsem_tipred_length(first(objective.subject_objectives).tipreds)
+    ti = zeros(Float64, max(nsubjectti, maximum(sp.ti_predictor_indices; init=0)))
+    ntdpred = isempty(objective.subject_objectives) ? 0 :
+        size(first(objective.subject_objectives).tdpreds, 1)
+    nall = last(_ctsem_base_layout(sp))
+    subject_values = Float64[]
+    _materialize_subject_values!(subject_values, Vector{Float64}(values), sp, ti)
+    all_params = fill(Float64(UNSET_PARAMETER), nall)
+    _materialize_all_params!(all_params, subject_values, sp)
+    pars = CTSEMPars(all_params, sp.parameter_axis)
+    # A DRIFT cell written by a transform has its value once the predict group
+    # has run, as in `ctsem_parameter_matrices`. Those cells read no state
+    # under a stationary start, so the start mean as written serves.
+    context = CTSEMRowContext(Vector{Float64}(vec(pars.T0MEANS)), pars,
+        zeros(Float64, ntdpred), ti, 0.0, 0.0, 1, 1)
+    apply_complex_transforms_at_indices!(getdata(pars),
+        findall(sp.predict_transforms_indices), sp.predict_transforms, context)
+    dyn = ws.diffusion_state_indices
+    k = length(dyn)
+    db = ws.diffusion_buffer
+    A = view(ws.discretization_buffer.input, 1:k, 1:k)
+    h, _, tc = sp.stationary ?
+        _ctsem_stationary_horizon!(A, db.intermediate, db.out, pars.DRIFT, dyn,
+            nothing, ws.lyap_buffer, se.horizon) :
+        _ctsem_stationary_horizon!(A, db.intermediate, db.out, pars.DRIFT, dyn,
+            se.inclosure, ws.lyap_buffer, se.horizon)
+    return [Float64(tc), Float64(h)]
+end

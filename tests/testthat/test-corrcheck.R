@@ -61,7 +61,15 @@ skip_on_32bit()
     expect_lt(max(abs(traits - targetManifestCov)), 1)
 
     #cov check
-    expect_lt(max(abs(f$stanfit$transformedparsfull$popcov[1,4:6,4:6] - traits)), 0.5)
+    # The fit's covariance is the raw one times 100, MANIFESTMEANS being
+    # 10 * raw. popcov is the same covariance computed from 5000 draws simulated
+    # in the stan program, a standard error of 0.13 on the variance of 6.7, so it
+    # is compared with the fit's covariance. The draws depend on the seed and on
+    # rstan's random number generator, which changed in rstan 2.39.1.
+    fitcov <- 100 * f$stanfit$transformedparsfull$rawpopcov[1,4:6,4:6]
+    expect_lt(max(abs(fitcov - traits)), 0.5)
+    expect_equal(f$stanfit$transformedparsfull$popcov[1,4:6,4:6], fitcov,
+      tolerance = 0.1)
 
     #cor check
     expect_lt(max(abs(f$stanfit$transformedparsfull$rawpopcorr[1,4:6,4:6] -

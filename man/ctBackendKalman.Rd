@@ -18,6 +18,7 @@ ctBackendKalman(
   indvarstates = FALSE,
   randomEffects = NULL,
   subjectShift = NULL,
+  linearPredictor = FALSE,
   ...
 )
 }
@@ -83,6 +84,9 @@ each raw parameter to move, named by its position in the raw parameter
 vector: each named subject's values are its modes plus this row, for
 every pass. NULL, the default,
 leaves every subject at its modes. Used by \code{\link{ctPredictVarying}}.}
+
+\item{linearPredictor}{Also return the linear predictors and category
+probabilities, as \code{\link{ctKalmanArray}} describes.}
 
 \item{...}{Passed to \code{collapsefunc}.}
 }

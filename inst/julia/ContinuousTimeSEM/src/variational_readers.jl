@@ -1,7 +1,7 @@
 # Readers of a variational fit's objective per unit -----------------------------
 #
 # What reads the fit's objective unit by unit -- leave-one-out's unit terms,
-# the score tests' row scores and Hessian columns, ctLaplaceCheck's gap --
+# the score tests' row scores and Hessian columns, the quadrature gap --
 # reads each unit's bound, the term the fit
 # maximised. None of it moves the approximations the fit holds: each
 # evaluation starts from them and leaves them as it found them (`keep =
@@ -224,7 +224,61 @@ function ctsem_hessian_columns(V::CTSEMVariational, values::AbstractVector, colu
     return H
 end
 
-# ---- ctLaplaceCheck ----------------------------------------------------------------
+# ---- the full density at many draws -----------------------------------------------
+#
+# `ctsem_evaluate_batch` and `ctsem_evaluate_batch_gradient` on a variational
+# fit's objective, which the interval check, 'is' and 'checked' ask for, take
+# the draws several at once as a Laplace objective's are (`_ctsem_batch_mode`,
+# `_each_point!`), each worker on its own copy (`_vf_draw_copy`). One at a
+# time, a draw's units ran on every thread until its last few units, which ran
+# alone. On the dance-of-leadership fit (dev2, 10 threads, the variational
+# fit's Hessian held, so each unit started from its predicted approximation),
+# eight draws took 1201 and 755 s one at a time and 619 and 604 s several at
+# once. The values are each draw's own evaluation, as one at a time
+# (`ctsem_set_coreset_draw_parallel!(false)` is the oracle); the objective's
+# own trial and accepted approximations are left as they were. Only the
+# batches: the samplers' chains and DAIS take a variational objective one
+# point after another (`_points_mode`).
+
+_ctsem_batch_mode(V::CTSEMVariational, n::Integer) = _ctsem_batch_mode(V.laplace, n)
+_points_units(V::CTSEMVariational) = V
+_points_pool(V::CTSEMVariational) = V.laplace
+function _points_copy(V::CTSEMVariational, coreset)
+    coreset === nothing || throw(ArgumentError("a variational objective has no coreset"))
+    return _vf_draw_copy(V)
+end
+
+"""
+    _vf_draw_copy(V)
+
+`V` for draws evaluated while others are. An evaluation reads the
+accepted approximations and their shares, the layouts and the last Hessian's
+derivatives, which every draw shares; it writes the trial approximations,
+the units' bounds and convergence flags, its counters and the Laplace
+objective's per-unit state (its Laplace starts and curvature passes), which
+each copy has its own of (`_laplace_draw_copy`). The accepted approximations'
+containers are the copy's too, so a first evaluation's commit stays on it.
+The containers are copied, not their entries: an evaluation rebinds a unit's
+entry and never writes into it. Its counters stay on the copy. A field added
+to `CTSEMVariational` is shared unless it is replaced here, and
+test_laplace_parallel.jl lists every field as one or the other.
+"""
+function _vf_draw_copy(V::CTSEMVariational)
+    draw = _ctsem_shallow_copy(V)
+    draw.laplace = _laplace_draw_copy(V.laplace, eachindex(V.laplace.modes))
+    draw.lam = copy(V.lam)
+    draw.shares = copy(V.shares)
+    draw.lam_trial = copy(V.lam_trial)
+    draw.shares_trial = copy(V.shares_trial)
+    draw.unit_value = copy(V.unit_value)
+    draw.theta_trial = copy(V.theta_trial)
+    draw.converged = copy(V.converged)
+    draw.fallbacks = copy(V.fallbacks)
+    draw.last = nothing
+    return draw
+end
+
+# ---- the gap to quadrature ---------------------------------------------------------
 #
 # No coreset of the units' bounds for the samplers' densities: with one the
 # interval check took as long or longer, on gD3 81-98 s against 55-81 without
@@ -235,7 +289,7 @@ end
     ctsem_laplace_correction(V::CTSEMVariational, values, hessian; nodes, step,
         laplace_gradient)
 
-`ctLaplaceCheck`'s gap and correction on a variational fit: the units'
+The quadrature gap and its correction on a variational fit: the units'
 integral by product quadrature on the Laplace objective the bound is built on,
 against the bound the fit maximised, and the step `-H^-1` times the gap's
 gradient. With `laplace_gradient` (a fit not at the bound's optimum) the

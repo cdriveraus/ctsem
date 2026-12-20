@@ -302,3 +302,52 @@
   out[t0s$means] <- TRUE
   out
 }
+
+# The model's horizon for a stationary start (the engine's
+# `CTSEMStationaryElements` `horizon`): ten times the longest subject span in
+# the data. The start is the stationary moments while the drift's time scale
+# is under one span. Past that it is the moments of a process begun at zero a
+# horizon before its first observation, a horizon that falls smoothly to this
+# one as the time scale reaches ten spans (`_ctsem_horizon_of_timescale`).
+# Along a mode at or past zero, which has no stationary distribution, those
+# are still finite, so a sampler meets no edge where a drift crosses zero.
+# Inf, the stationary moments always, where no subject has two distinct
+# times. ctFit() keeps it on the fit's model (`t0horizon`), so the fit's
+# objective on other data is the same one.
+.ctStationaryHorizon <- function(datalong, model) {
+  time <- suppressWarnings(as.numeric(datalong[[model$timeName]]))
+  id <- datalong[[model$subjectIDname]]
+  if (!length(time)) return(Inf)
+  span <- vapply(split(time, id), function(t) {
+    t <- t[is.finite(t)]
+    if (length(t)) max(t) - min(t) else 0
+  }, numeric(1))
+  span <- max(c(0, span))
+  if (span > 0) 10 * span else Inf
+}
+
+# The line a fit prints where the processes at its estimate are too slow for
+# a stationary start, so each subject starts from the processes started at
+# zero a horizon before its first observation: the engine's rule at the population
+# values (`ctsem_stationary_horizon`), at `raw`. `object` is a fit or a
+# specification. NULL where the start there is the stationary one, or the
+# model has none.
+.ctStationaryHorizonNote <- function(object, raw) {
+  spec <- .ctBackendSpec(object)
+  horizon <- spec$t0horizon
+  if (!length(horizon) || !is.finite(horizon)) return(NULL)
+  raw <- as.numeric(raw)
+  if (!length(raw) || !all(is.finite(raw))) return(NULL)
+  at <- as.numeric(.ctJuliaCall("ContinuousTimeSEM.ctsem_stationary_horizon",
+    .ctJuliaObjective(object), .ctJuliaNumericVector(raw)))
+  if (length(at) != 2L || !is.finite(at[2L])) return(NULL)
+  number <- function(x) format(signif(x, 3), scientific = FALSE, trim = TRUE)
+  begun <- paste0("so each subject starts as if its processes had started at ",
+    "zero ", number(at[2L]), " time units before its first observation ",
+    "(see ?ctFit, stationary).")
+  if (!is.finite(at[1L])) return(paste0("Stationary start: DRIFT at the ",
+    "estimate has no stationary distribution, ", begun))
+  paste0("Stationary start: the processes at the estimate take ",
+    number(at[1L]), " time units to settle, longer than the longest ",
+    "subject span (", number(horizon / 10), "), ", begun)
+}

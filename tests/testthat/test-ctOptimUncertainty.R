@@ -120,11 +120,11 @@ test_that("Hessian processing reports one-sided and weak curvature parameters", 
   h2[2, 2] <- NA_real_
   matsetup <- data.frame(param=1:3, when=0, parname=paste0('p', 1:3))
   expect_message(
-    out <- ctsem:::processHessianMatrices(h1, h2, verbose=0,
+    out <- ctsem:::processHessianMatrices(h1, h2,
       matsetup=matsetup),
     'One sided Hessian used for params: p2')
   expect_message(
-    ctsem:::processHessianMatrices(h1, h2, verbose=0,
+    ctsem:::processHessianMatrices(h1, h2,
       matsetup=matsetup),
     'may.*not identified: p3')
   expect_equal(out$onesided, 2)
@@ -237,6 +237,18 @@ test_that("a proposal covariance that is not finite leaves the Hessian's normal,
   expect_identical(drawn$draws, 'normal')
   expect_equal(dim(drawn$samples), c(50L, 6L))
   expect_false(drawn$uncertaintyfit$details$importance_sampling$used)
+})
+
+test_that("the interval check states the number of draws it can make", {
+  # Whole batches of 8 until 12 is reached: 16.
+  said <- character(0)
+  check <- ctsem:::.ctOptimNormalCheck(
+    function(X) list(value = -0.5 * rowSums(X^2), gradient = -X),
+    rep(0, 3), diag(3), maxdraws = 12L, centre = FALSE,
+    progress = function(text, mode) said <<- c(said, text))
+  expect_equal(check$draws, 16)
+  expect_match(said[1:2], "of up to 16 draws")
+  expect_match(said[2], "16 of up to 16 draws")
 })
 
 test_that("checked centres its normal on the mean, not the mode", {
@@ -424,9 +436,9 @@ test_that("checked samples a direction the Hessian gives no curvature", {
   covariance <- details$proposal_covariance %||% details$covariance
   expect_equal(covariance$nullMass, c(0, 1), tolerance = 1e-8)
   expect_equal(covariance$heldMass, c(0, 0), tolerance = 1e-8)
-  expect_equal(ctsem:::.ctBackendHeldMass(details), c(0, 0), tolerance = 1e-8)
-  expect_equal(ctsem:::.ctBackendHeldMass(hess$uncertaintyfit$details), c(0, 1),
-    tolerance = 1e-8)
+  expect_equal(ctsem:::.ctBackendHeldDirections(details), matrix(0, 2, 0))
+  expect_equal(abs(ctsem:::.ctBackendHeldDirections(hess$uncertaintyfit$details)),
+    cbind(c(0, 1)), tolerance = 1e-8)
 })
 
 test_that("checked corrects the funnel a variance from six observations makes", {
@@ -640,17 +652,17 @@ test_that("uncertainty data checks report small sample limitations", {
   )
 })
 
-# uncertainty='stored' is the cheap redraw: same covariance, new draws, no model
+# uncertainty='redraw' is the cheap redraw: same covariance, new draws, no model
 # evaluations. It replaces `ctFitAddSamples()`, which did this on stan alone and
 # appended rather than replaced.
 
-test_that("uncertainty='stored' redraws from the fit's covariance and computes nothing", {
+test_that("uncertainty='redraw' redraws from the fit's covariance and computes nothing", {
   skip_if_not_installed('rstan')
   fit <- ctstantestfit
   before <- fit$stanfit$cov
 
   set.seed(41)
-  redrawn <- suppressMessages(ctOptimUncertainty(fit, uncertainty='stored',
+  redrawn <- suppressMessages(ctOptimUncertainty(fit, uncertainty='redraw',
     finishsamples=37, cores=1))
 
   expect_equal(nrow(redrawn$stanfit$rawposterior), 37L)
@@ -675,16 +687,16 @@ test_that("uncertainty='stored' redraws from the fit's covariance and computes n
   trace(ctsem:::ctOptimFitLpgFunc, tracer=function() calls <<- calls + 1L,
     where=asNamespace('ctsem'), print=FALSE)
   on.exit(untrace(ctsem:::ctOptimFitLpgFunc, where=asNamespace('ctsem')), add=TRUE)
-  suppressMessages(ctOptimUncertainty(fit, uncertainty='stored', finishsamples=5,
+  suppressMessages(ctOptimUncertainty(fit, uncertainty='redraw', finishsamples=5,
     cores=1))
   expect_identical(calls, 0L)
 })
 
-test_that("uncertainty='stored' refuses a fit with no covariance and warns on non-normal draws", {
+test_that("uncertainty='redraw' refuses a fit with no covariance and warns on non-normal draws", {
   skip_if_not_installed('rstan')
   nocov <- ctstantestfit
   nocov$stanfit$cov <- NULL
-  expect_error(ctOptimUncertainty(nocov, uncertainty='stored'),
+  expect_error(ctOptimUncertainty(nocov, uncertainty='redraw'),
     'no usable one')
 
   # Redrawing an importance-sampled or bootstrapped posterior gives normal
@@ -693,7 +705,7 @@ test_that("uncertainty='stored' refuses a fit with no covariance and warns on no
   wasimis <- ctstantestfit
   wasimis$stanfit$uncertainty$settings$draws <- 'imis'
   wasimis$stanfit$uncertainty$settings$method <- 'is'
-  expect_warning(suppressMessages(ctOptimUncertainty(wasimis, uncertainty='stored',
+  expect_warning(suppressMessages(ctOptimUncertainty(wasimis, uncertainty='redraw',
     finishsamples=5, cores=1)), "came from 'imis'")
 })
 
@@ -886,6 +898,36 @@ test_that("the confirmed directions come out of the covariance, and only those",
   expect_equal(diagnostics$method, 'nullprojection')
   expect_equal(diagnostics$profileFlatDirections, 1L)
   expect_lt(max(diagnostics$profileChange), diagnostics$profileBar)
+})
+
+# On a ridge too bent to walk, the curvature at the estimate is noise of either
+# sign. A negative one was left out and a positive one inverted, so two fits
+# with one log likelihood gave a parameter no interval and an enormous one.
+test_that("a curvature that says nothing is left out whatever its sign", {
+  # The walk refuses the third direction: it falls 256 at four raw units.
+  walk <- function(info, value) ctsem:::.ctOptimFlatDirectionScreen(info,
+    value, c(0, 0, 0))
+  quartic <- function(x) -0.5 * (2e5 * x[1]^2 + 0.3 * x[2]^2) - x[3]^4
+  left <- function(curvature) {
+    info <- diag(c(2e5, 0.3, curvature))
+    screen <- walk(info, quartic)
+    expect_false(any(screen$flat))
+    cov <- suppressWarnings(suppressMessages(ctsem:::ctOptimCovFromHessian(-info,
+      warn = FALSE, rtol = ctsem:::.ctOptimNoCurvatureRtol(screen), screen = screen)))
+    expect_equal(attr(cov, "ctOptimCovFromHessian")$nullDirections, 1L)
+    matrix(as.numeric(cov), 3)
+  }
+  expect_equal(left(2e-4), diag(c(1 / 2e5, 1 / 0.3, 0)))
+  expect_equal(left(-2e-4), left(2e-4))
+
+  # A curvature as small beside the largest, but enough for an sd of one raw
+  # unit, is information about the parameter.
+  info <- diag(c(1e8, 0.3, 1) * c(1, 1e8, 1))
+  screen <- walk(info, function(x) -0.5 * sum(diag(info) * x^2))
+  expect_equal(screen$candidates, 3L)
+  expect_lt(ctsem:::.ctOptimNoCurvatureRtol(screen) * 1e8, 0.25)
+  # With nothing walked there is only the eigenvalue rule.
+  expect_equal(ctsem:::.ctOptimNoCurvatureRtol(NULL), ctsem:::.ctFlatDirectionRtol())
 })
 
 # A ridge that is flat but curved in raw coordinates, which is what the

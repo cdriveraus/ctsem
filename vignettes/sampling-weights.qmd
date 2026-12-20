@@ -18,6 +18,7 @@ vignette: >
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>", message = FALSE,
   warning = FALSE)
+source('latex-figure.R')
 ```
 
 A sample rarely mirrors its population. A study may recruit a clinical group
@@ -26,7 +27,9 @@ then describe the sample rather than the population. Sampling weights correct
 this: each person counts in proportion to how many people like them there are
 in the population, relative to how many are in the sample.
 
-`ctFit(weights = )` does this for the julia backend.
+`ctFit(weights = )` does this for the julia backend, when optimizing. With
+nested ids, the weights must be constant within each group of the outermost
+level.
 
 ## An over-sampled group
 
@@ -64,18 +67,30 @@ the sample:
 dat$w <- ifelse(dat$depressed == 1, 0.15 / 0.5, 0.85 / 0.5)
 ```
 
-Fit the same model with and without the weights. By default each person's
-baseline (`mm_mood`) varies around a population mean:
+The model has one process measured by mood:
 
-```{r fit}
+```{r model}
 model <- ctModel(type = "ct", manifestNames = "mood", latentNames = "eta",
   LAMBDA = matrix(1), silent = TRUE)
+```
 
+```{r latex-model, echo = FALSE, out.width = '100%'}
+latexFigure(model)
+```
+
+Each person has their own baseline (`mm_mood`) and starting value
+(`T0m_eta`), drawn from the normal distribution in the first line. The means
+and covariances of that distribution describe the population, and the weights
+decide which population. The other parameters are the same for everyone.
+
+Fit the model with and without the weights:
+
+```{r fit}
 unweighted <- ctFit(dat, model, backend = "julia")
 weighted <- ctFit(dat, model, backend = "julia", weights = "w")
 
-rbind(unweighted = summary(unweighted)$popmeans["mm_mood", 1:2],
-  weighted = summary(weighted)$popmeans["mm_mood", 1:2])
+round(rbind(unweighted = summary(unweighted)$popmeans["mm_mood", 1:2],
+  weighted = summary(weighted)$popmeans["mm_mood", 1:2]), 3)
 ```
 
 The unweighted fit estimates the sample's average baseline, the weighted fit
@@ -107,7 +122,7 @@ s[c("loglik", "weights", "loglik_weighted")]
 A weighted fit maximises a pseudo-likelihood, so likelihood comparisons do not
 apply: there is no AIC, and `logLik()` and `AIC()` refuse. Leave-one-out
 cross-validation, score tests, adequacy checks and sampling
-(`optimize = FALSE`) refuse weights too, and so does the stan backend.
+(`sample = TRUE`) refuse weights too, and so does the stan backend.
 
 These are sampling weights. If each row instead stands for several identical,
 independent people (frequency weights), the right analysis is the data with

@@ -145,8 +145,8 @@ Single-level fits only: in a nested unit a person's truncated record moves the
 effects shared with the other members.
 """
 function ctsem_laplace_sequential(laplace::CTSEMLaplaceObjective, values::AbstractVector;
-    compact::Bool=false)
-    return _laplace_sequential_run(laplace, laplace, values, compact)
+    compact::Bool=false, linear::Bool=false)
+    return _laplace_sequential_run(laplace, laplace, values, compact, linear)
 end
 
 """
@@ -156,7 +156,7 @@ The rows of `ctsem_laplace_sequential` for an objective `obj` built on
 what `_laplace_sequential_prep(obj, theta)` makes once for every unit.
 """
 function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
-    values::AbstractVector, compact::Bool)
+    values::AbstractVector, compact::Bool, linear::Bool=false)
     theta = _laplace_extend(laplace, collect(Float64, values))
     units = laplace.units
     all(length(m) == 1 for m in units.members) || throw(ArgumentError(
@@ -175,12 +175,20 @@ function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
     # of each varying parameter and its covariance, given the rows before it
     # (1) and with it (2) -- what an augmented fit's carrier states are.
     k = nrandomeffects(laplace.spec.levels[1])
+    # `linear`: each row's linear predictors, with the effects' uncertainty
+    # added as for the response-scale values, and the category probabilities
+    # (`_kalman_linear_result`). Sized to no rows without it, so that `out`,
+    # which the units' tasks share, has one type.
+    nlin = linear && !compact ? nrows : 0
+    slots = _category_slots(sp)
     out = (pitlower=fill(NaN, 0, 0), pitupper=fill(NaN, 0, 0),
         eta=fill(NaN, 3, nrows, n), etacov=fill(NaN, 3, nrows, n, n),
         y=fill(NaN, 3, nrows, m), ycov=fill(NaN, 3, nrows, m, m),
         llrow=fill(NaN, nrows), subject=zeros(Int, nrows),
         effect=fill(NaN, 2, nrows, max(k, 1)),
-        effectcov=fill(NaN, 2, nrows, max(k, 1), max(k, 1)))
+        effectcov=fill(NaN, 2, nrows, max(k, 1), max(k, 1)),
+        ylin=fill(NaN, 3, nlin, m), ylinvar=fill(NaN, 3, nlin, m),
+        yprob=fill(NaN, 3, nlin, m, slots))
     for (i, r) in enumerate(rows)
         out.subject[(first_row[i] + 1):(first_row[i] + r)] .= i
     end
@@ -192,7 +200,11 @@ function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
             first_row[units.members[U][1]], S, prep)
         return true
     end
-    return compact ? _ctsem_kalman_compact(out) : out
+    compact && return _ctsem_kalman_compact(out)
+    # The bridge does not carry an empty array.
+    linear || return Base.structdiff(out, NamedTuple{(:ylin, :ylinvar, :yprob)})
+    slots > 0 || return Base.structdiff(out, NamedTuple{(:yprob,)})
+    return out
 end
 
 _laplace_sequential_prep(::CTSEMLaplaceObjective, theta::Vector{Float64}) = nothing
@@ -370,7 +382,7 @@ function _laplace_sequential_rows!(out, laplace::CTSEMLaplaceObjective, U::Integ
     # observed by then, which a prediction of that item still carries.
     tt = min(next, T)
     _laplace_truncate!(so, full, tt)
-    pass_items = c.hybrid && !fold ? collect(1:_hybrid_items(c.hyb)) : Int[]
+    pass_items = c.hybrid && !fold ? collect(1:_hybrid_neff(c.hyb)) : Int[]
     D = d + length(pass_items)
     z0 = zeros(Float64, D)
     SigmaP = zeros(Float64, D, D)
@@ -482,7 +494,7 @@ function _laplace_sequential_filtered!(out, laplace::CTSEMLaplaceObjective, U::I
     sp = laplace.objective.params
     hyb = sp.hybrid
     lv = spec.levels[1]
-    D = _hybrid_on(hyb) ? _hybrid_items(hyb) : 0
+    D = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     B = D > 0 ? _hybrid_dev_map(hyb, lv, theta) : zeros(Float64, nrandomeffects(lv), 0)
     items = collect(1:D)
     ews = _laplace_workspace!(laplace, Float64, length(theta)).ekf_ws
@@ -721,6 +733,12 @@ function _laplace_sequential_response!(out, k::Integer, row::Integer, traces::Ve
         end
         value, variance = _response_moments(mean, v, trace.ykind[a],
             trace.yextras[k, r, a])
+        if hasproperty(out, :ylin) && size(out.ylin, 2) > 0
+            out.ylin[k, row, a] = mean
+            out.ylinvar[k, row, a] = v
+            _category_record!(out.yprob, Int(k), Int(row), a, mean, v, trace.ykind[a],
+                trace.yextras[k, r, a])
+        end
         for bb in 1:p
             out.ycov[k, row, a, bb] = 0.0
             out.ycov[k, row, bb, a] = 0.0

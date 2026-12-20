@@ -47,7 +47,7 @@ skip_on_32bit()
       DRIFT=matrix(c(-.3),nrow=1),
       DIFFUSION=matrix(c(2),1),
       n.latent=n.latent,n.TDpred=n.TDpred,
-      n.TIpred=n.TIpred,
+      n.TIpred=n.TIpred, tipredDefault=TRUE,
       MANIFESTMEANS=matrix(0,nrow=n.manifest),
       CINT=matrix(c('cint1'),ncol=1),
       n.manifest=n.manifest,LAMBDA=diag(1)))
@@ -70,7 +70,7 @@ skip_on_32bit()
     test_isclose(s2$tipreds[2,'mean'],5,tol=.2)
     test_isclose(s2$popsd[2,'50%'],.6,tol=.2)
     
-    tfit3<-suppressWarnings(ctFit(tdat,checkm,iter=300,chains=2,optimize=FALSE,
+    tfit3<-suppressWarnings(ctFit(tdat,checkm,iter=300,chains=2,sample=TRUE,
       sampleControl=list(adapt_delta=.8,max_treedepth=6),plot=FALSE, backend = 'stan'))
     s3=summary(tfit3)
     
@@ -83,7 +83,7 @@ skip_on_32bit()
   test_that("estonly stan fit reports tipred effects", {
     m <- suppressMessages(ctModel(type='ct',n.latent=2,n.manifest=2,
       LAMBDA=diag(2),manifestNames=c('Y1','Y2'),
-      TIpredNames=c('TI1','TI2')))
+      TIpredNames=c('TI1','TI2'), tipredDefault=TRUE))
     m$pars$indvarying <- FALSE
 
     f <- ctFit(ctsemtestdat, m, backend='stan', cores=1, verbose=0,

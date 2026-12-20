@@ -43,7 +43,8 @@ utils::globalVariables(c("invDRIFT","II","DRIFTexp","vec2diag","diag2vec",
 utils::globalVariables(c(".ObsCol", ".ObsRow", ".splitgroup",
   ".splitscore", "Sig", "colvar", "empirical", "n", "n_empirical",
   "ntime", "q025", "q50", "q975", "rowvar", ".order", "dx", "dy", "dxx",
-  "dxy", "dyy", "sxx", "sxy", "syy", "x", "y", ".xgroup", ".xvalue", ".xpos"))
+  "dxy", "dyy", "sxx", "sxy", "syy", "x", "y", ".xgroup", ".xvalue", ".xpos",
+  "enough", "part"))
 
 if(1==99){
   `:=` = NULL
@@ -68,9 +69,9 @@ if(1==99){
 #' or Bayesian by optimisation or sampling, with an engine written in Julia
 #' (the default) or with Stan.
 #'
-#' A model is specified with \code{\link{ctModel}}, or in lavaan, Mplus or
-#' formula syntax with \code{\link{ctModelLavaan}}, \code{\link{ctModelMplus}}
-#' and \code{\link{ctModelFormula}}, and fitted with \code{\link{ctFit}}.
+#' A model is specified with \code{\link{ctModel}}, as matrices or in lavaan,
+#' Mplus or formula syntax (\code{\link{ctModelSyntax}}), and fitted with
+#' \code{\link{ctFit}}.
 #' \code{summary()}, \code{\link{ctDiscretePars}}, \code{\link{ctPredict}} and
 #' \code{\link{ctSubjectPars}} describe a fit, and \code{\link{ctScoreTest}},
 #' \code{\link{ctFitAdequacy}} and \code{\link{ctModelImprove}} check and
@@ -114,7 +115,7 @@ NULL
 .onAttach <- function(libname, pkgname) {
   if(interactive()){
     # to show a startup message
-    packageStartupMessage("ctsem also changes in time. Getting started: vignette('ctsem') or https://cdriveraus.github.io/ctsem/, citation: citation('ctsem'), questions: https://github.com/cdriveraus/ctsem/discussions")
+    packageStartupMessage("ctsem also changes in time. Getting started, news and questions: https://github.com/cdriveraus/ctsem, citation: citation('ctsem')")
     
     try({
       a=sapply(c('rstan','ctsem'),utils::packageVersion)
@@ -130,35 +131,27 @@ NULL
   }
 }
 
-#' Get documentation pdf for ctsem
-#'
-#' @return Nothing. Opens a pdf when run interactively.
-#' @export
-#'
-#' @examples
-#' ctDocs()
-ctDocs <- function(){
-  if(interactive()){
-    r=runif(1,0,9999999)
-    pdfpath=file.path(tempdir(),paste0('/ctsemManual_',r,'.pdf'))
-    utils::download.file(url="https://github.com/cdriveraus/ctsem/raw/master/vignettes/hierarchicalmanual.pdf",
-      destfile=pdfpath,mode='wb')
-    try(openPDF(pdfpath))
-  }
-}
-
 #' Tests if 2 values are close to each other
+#'
+#' This function is deprecated and will be removed in a later version. Use
+#' \code{testthat::expect_equal()} or \code{all.equal()}.
 #'
 #' @param ... values to compare. At least two, and none of them empty.
 #'   Comparing a zero-length or NULL value is an error.
 #' @param tol tolerance
 #'
 #' @return Logical or testthat output.
+#' @keywords internal
 #' @export
-#'
-#' @examples
-#' test_isclose(1,1.0000001, tol=1e-4)
 test_isclose <- function(..., tol = 1e-8) {
+  .Deprecated(msg = paste0("test_isclose() is deprecated. Use ",
+    "testthat::expect_equal() or all.equal()."))
+  .ctIsClose(..., tol = tol)
+}
+
+# test_isclose()'s comparison, for the package's own tests
+# (tests/testthat/helper-isclose.R).
+.ctIsClose <- function(..., tol = 1e-8) {
   values <- list(...)
   n <- length(values)
   # A zero-length or NULL argument used to make every comparison against it

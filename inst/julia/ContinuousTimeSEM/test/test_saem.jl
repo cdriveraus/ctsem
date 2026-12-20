@@ -345,31 +345,11 @@ end
     u = randn(rng, 2)
     @test LA * (exp(-E) * u) ≈ L * u
     # A coordinate is inert where every effect loading on it is.
-    @test !_S._laplace_coordinate_inert(level, 2, [2, 3])
-    @test _S._laplace_coordinate_inert(level, 2, [1, 2, 3])
-    @test _S._laplace_coordinate_inert(level, 1, [1, 4])
-    @test !_S._laplace_coordinate_inert(level, 1, [4])
-end
-
-# The SAEM sampler draws the same joint posterior NUTS draws (`ctsem_sample`,
-# validated on its own): means within four Monte Carlo standard errors,
-# standard deviations within ten per cent, at two draw counts, since a wrong
-# sampler returns a plausible wrong answer whose error does not shrink. Two
-# fixtures, so every move is in it: the rank-one level (the loadings'
-# transformation move), and two nested full-rank levels (the centred and
-# non-centred scale moves, the collapsed moves of a block above a leaf).
-function _saem_against_nuts(mk, values; ndraws)
-    mode = ctsem_laplace_optimize(mk(), values; maxiter=500, progress=false).minimizer
-    nuts = ctsem_sample(mk(), mode; nchains=4, nwarmup=300, ndraws=1500, seed=3)
-    map(ndraws) do n
-        s = ctsem_saem_sample(mk(), mode; nchains=4, nwarmup=300, ndraws=n, seed=7)
-        a = nuts.draws; b = s.draws
-        sa = vec(std(a; dims=2)); sb = vec(std(b; dims=2))
-        mcse = sqrt.(sa .^ 2 ./ nuts.ess .+ sb .^ 2 ./ s.ess)
-        (z=maximum(abs.(vec(mean(b; dims=2)) .- vec(mean(a; dims=2))) ./ mcse),
-         sd=extrema(sb ./ sa), rhat=maximum(s.rhat), sampler=s.sampler,
-         ndraws=s.ndraws, ncp=s.ncp_accept)
-    end
+    pattern = _S._laplace_root_pattern(level)
+    @test !_S._laplace_coordinate_inert(pattern, 2, [2, 3])
+    @test _S._laplace_coordinate_inert(pattern, 2, [1, 2, 3])
+    @test _S._laplace_coordinate_inert(pattern, 1, [1, 4])
+    @test !_S._laplace_coordinate_inert(pattern, 1, [4])
 end
 
 _saem_twolevel() = ctsem_laplace_objective(_saem_prior_objective(9);
@@ -415,9 +395,8 @@ function _saem_ti_members(st, laplace; chains=st.chains)
 end
 
 # A TI coefficient on a random-effect parameter moves with the level's mean
-# in the centred step and in the sampler's centred draw, and the effects take
-# its change back out, so no member's parameters move; a fixed effect has no
-# coefficient to move.
+# in the centred step, and the effects take its change back out, so no
+# member's parameters move; a fixed effect has no coefficient to move.
 @testset "SAEM: TI coefficients move with the centred mean; no member moves" begin
     laplace, values = _saem_ti()
     @test _S._saem_level_ti(laplace, 1) == [(9, [(1, 2)])]
@@ -431,12 +410,6 @@ end
     theta0 = copy(st.theta)
     _S._saem_centre!(st, laplace, prec)
     after = _saem_ti_members(st, laplace)
-    @test st.theta[9] != theta0[9]
-    @test all(isapprox(a[model], b[model]; atol=1e-12) for (a, b) in zip(after, before))
-    before = _saem_ti_members(st, laplace; chains=1)
-    theta0 = copy(st.theta)
-    _S._saem_sample_mean!(st, laplace, 1, prec, Random.Xoshiro(5))
-    after = _saem_ti_members(st, laplace; chains=1)
     @test st.theta[9] != theta0[9]
     @test all(isapprox(a[model], b[model]; atol=1e-12) for (a, b) in zip(after, before))
 end
@@ -463,155 +436,4 @@ end
         @test length(layout.position) == ndev
         @test all(>(0), layout.within) && all(>(0), layout.unit)
     end
-end
-
-# The samplers standardise each level's effects in a Cholesky ordered
-# strongest-determined first (`_with_root_orders`). Any order gives the same
-# covariance, Laplace value and gradient -- det(I + S'HS) = det(I + H Sigma) --
-# and the natural order is restored after a run.
-@testset "ordered roots: same covariance, value and gradient; cleared after a run" begin
-    laplace = _saem_twolevel()
-    values = [0.2, -0.1, 0.3, -0.2, 0.05, -0.3, -0.15, 0.4, -0.25]
-    base = ctsem_laplace_evaluate(laplace, values; gradient=true)
-    cov0 = [L * transpose(L) for L in _S._laplace_popchols(values, laplace.spec)]
-    orders = _S._laplace_order_roots!(laplace, values)
-    shares = _S._laplace_determined_shares(laplace, values)
-    @test all(0 .<= shares[1] .<= 1)
-    @test orders[1] == sortperm(shares[1]; rev=true)
-    @test isempty(orders[2])                     # one effect: nothing to order
-    copyto!(laplace.spec.levels[1].order, [2, 1])  # a permuted root, whatever the shares
-    Ls = _S._laplace_popchols(values, laplace.spec)
-    @test !istril(Ls[1])
-    @test Ls[1] * transpose(Ls[1]) ≈ cov0[1]
-    ev = ctsem_laplace_evaluate(laplace, values; gradient=true)
-    @test ev.value ≈ base.value rtol = 1e-8
-    @test ev.gradient ≈ base.gradient rtol = 1e-6
-    _S._laplace_clear_root_orders!(laplace)
-    @test all(isempty(level.order) for level in laplace.spec.levels)
-    s = ctsem_saem_sample(laplace, values; nchains=2, nwarmup=30, ndraws=30, seed=3)
-    @test all(isfinite, s.draws)
-    @test all(isempty(level.order) for level in laplace.spec.levels)
-end
-
-@testset "SAEM sampler: the joint posterior NUTS draws ($name)" for (name, mk, values) in (
-        ("rank one", () -> _saem_reduced()[1], _saem_reduced()[2]),
-        ("two full-rank levels", _saem_twolevel,
-         [0.2, -0.1, 0.3, -0.2, 0.05, -0.3, -0.15, 0.4, -0.25]),
-        ("TI coefficient on a random-effect parameter", () -> _saem_ti()[1],
-         _saem_ti()[2]))
-    r = _saem_against_nuts(mk, values; ndraws=(1000, 4000))
-    @info "SAEM sampler against NUTS ($name)" r
-    @test all(x -> x.sampler == "saem", r)
-    # No target: exactly the draws asked for.
-    @test [x.ndraws for x in r] == [1000, 4000]
-    @test r[2].z < 4
-    @test 0.9 < r[2].sd[1] && r[2].sd[2] < 1.1
-    @test r[2].rhat < 1.05
-    # No discrepancy that persists as the draws grow.
-    @test r[2].z < max(4, r[1].z)
-    name == "two full-rank levels" && @test all(isfinite, r[2].ncp)
-end
-
-# The same stopping rule as NUTS (`_sample_until_target`): a target the first
-# batch cannot meet extends the run, within the budget, and the same seed
-# reproduces it at one worker. Above one the pool divides each evaluation's
-# sum over units as workers come free, so its last bits differ from run to
-# run and the chains, which amplify them, part (CLAUDE.md, "A julia test that
-# fails on one machine..."); this asserted reproducibility at any width and
-# failed whenever the suite ran with threads.
-@testset "SAEM sampler: sampled to a target, and reproducible" begin
-    laplace, values = _saem_reduced()
-    mode = ctsem_laplace_optimize(laplace, values; maxiter=500, progress=false).minimizer
-    held = ContinuousTimeSEM.ctsem_max_chunks().max_chunks
-    ContinuousTimeSEM.ctsem_set_max_chunks!(1)
-    s, again = try
-        (ctsem_saem_sample(_saem_reduced()[1], mode; nchains=2, nwarmup=100,
-                ndraws=40, min_ess=150, max_draws=600, seed=11),
-            ctsem_saem_sample(_saem_reduced()[1], mode; nchains=2, nwarmup=100,
-                ndraws=40, min_ess=150, max_draws=600, seed=11))
-    finally
-        ContinuousTimeSEM.ctsem_set_max_chunks!(held)
-    end
-    @test 40 < s.ndraws <= 600
-    @test size(s.draws, 2) == 2 * s.ndraws
-    @test s.min_ess >= 150 || s.ndraws == 600
-    @test again.draws == s.draws
-    # The effects' summaries are over the same draws, as natural deviations:
-    # wider than the rank-one coordinates, one per parameter the level moves.
-    sampler = ctsem_sampler(_saem_reduced()[1], length(mode))
-    ndev = last(_S._laplace_deviation_offsets(_saem_reduced()[1]))
-    @test ndev == 6 * 3 && ndev > sampler.ndim - sampler.npar
-    @test length(s.effect_mean) == ndev
-    @test all(isfinite, s.effect_sd)
-    saved = ctsem_saem_sample(_saem_reduced()[1], mode; nchains=2, nwarmup=50,
-        ndraws=30, seed=11, save_effects=true)
-    @test size(saved.draws, 1) == sampler.npar + ndev
-end
-
-# Every sampler takes its chains' starts from a caller -- one column a chain --
-# and reports when each check of the stopping rule happened; the SAEM kernel
-# also continues a SAEM state's chains rather than starting fresh.
-@testset "samplers take starts, the SAEM kernel continues a SAEM state, each reports its checks" begin
-    laplace, values = _saem_reduced()
-    run = ctsem_saem(laplace, values; seed=2)
-    npar = length(values)
-    starts = repeat(run.minimizer, 1, 2) .+ 0.01 .* randn(Random.Xoshiro(1), npar, 2)
-
-    s = ctsem_saem_sample(_saem_reduced()[1], run.minimizer; nchains=2, nwarmup=60,
-        ndraws=40, seed=3, state=run.state, min_ess=50, max_draws=200)
-    @test s.sampler == "saem"
-    tr = s.target_trace
-    @test length(tr.draws) >= 1
-    @test issorted(tr.secs) && all(>=(0), tr.secs)
-    @test tr.draws[end] == s.ndraws
-    @test all(isfinite, s.draws)
-
-    withstarts = ctsem_saem_sample(_saem_reduced()[1], run.minimizer; nchains=2,
-        nwarmup=20, ndraws=20, seed=3, starts=starts)
-    @test size(withstarts.draws) == (npar, 40)
-    @test isempty(withstarts.target_trace.draws)          # no target, no checks
-    @test_throws DimensionMismatch ctsem_saem_sample(_saem_reduced()[1], run.minimizer;
-        nchains=2, nwarmup=5, ndraws=5, starts=zeros(3, 2))
-
-    nuts = ctsem_sample(_saem_reduced()[1], run.minimizer; nchains=2, nwarmup=20,
-        ndraws=20, seed=3, starts=starts, min_ess=30, max_draws=100)
-    @test length(nuts.target_trace.draws) >= 1
-    @test nuts.target_trace.draws[end] == nuts.ndraws
-    marginal = ctsem_sample_marginal(_saem_reduced()[1], run.minimizer; nchains=2,
-        nwarmup=20, ndraws=20, seed=3, starts=starts)
-    @test size(marginal.draws) == (npar, 40)
-    @test all(isfinite, marginal.draws)
-end
-
-# `saem = true`: SAEM's kernel places itself from SAEM's own run -- its
-# estimate, its chains' effects -- rather than from the point handed in, which
-# need only be a start. The NUTS samplers start from the fit's estimate.
-@testset "SAEM's kernel places from SAEM's state when asked" begin
-    laplace, values = _saem_reduced()
-    s = ctsem_saem_sample(laplace, values; nchains=2, nwarmup=40, ndraws=30, seed=4,
-        saem=true)
-    p = s.placement
-    @test p !== nothing
-    @test p.saem_iterations > 0
-    @test length(p.theta) == length(values) && all(isfinite, p.theta)
-    @test all(isfinite, s.draws)
-    # Without it, nothing is placed and nothing is reported.
-    @test ctsem_saem_sample(_saem_reduced()[1], values; nchains=2, nwarmup=5,
-        ndraws=5, seed=4).placement === nothing
-    # `init_scale` scales the chains' jitter about SAEM's estimate, as it
-    # scales NUTS's own starts when nothing is placed: the same run, so the
-    # same estimate and the same draw, twice as far out at 2, and every chain
-    # at the estimate at 0. It was accepted and ignored here before.
-    p1 = _S._saem_placement(_saem_reduced()[1], values; nchains=2, seed=4)
-    p2 = _S._saem_placement(_saem_reduced()[1], values; nchains=2, seed=4,
-        init_scale=2.0)
-    p0 = _S._saem_placement(_saem_reduced()[1], values; nchains=2, seed=4,
-        init_scale=0.0)
-    @test p2.theta == p1.theta
-    @test any(p1.pars .!= p1.theta)
-    @test p2.pars .- p2.theta ≈ 2 .* (p1.pars .- p1.theta)
-    @test all(p0.pars .== p0.theta)
-    run = ctsem_saem(_saem_reduced()[1], values; seed=2, maxiter=200)
-    @test_throws ArgumentError ctsem_saem_sample(_saem_reduced()[1], values; nchains=2,
-        nwarmup=5, ndraws=5, saem=true, state=run.state)
 end

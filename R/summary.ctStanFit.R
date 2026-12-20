@@ -119,7 +119,9 @@ ctStanRawSamples<-function(fit){
 #'and \code{dtDRIFT} at \code{timeinterval}. Each covariance has a matching
 #'correlation matrix, \code{DIFFUSIONcor}, \code{MANIFESTcor}, \code{T0cor} and
 #'\code{asymDIFFUSIONcor}, computed for each draw before \code{calcfunc} is
-#'applied. A variable with zero variance has \code{NA} correlations. These
+#'applied. A variable with zero variance has \code{NA} correlations. An element
+#'that depends on parameters the data do not identify has no interval, so it is
+#'\code{NA} under any \code{calcfunc} other than the mean or median. These
 #'matrices give the size of a covariance or correlation. The off-diagonal
 #'parameters of \code{T0VAR}, \code{DIFFUSION} and \code{MANIFESTVAR} do not
 #'(see \code{\link{summary.ctStanFit}}).
@@ -150,8 +152,8 @@ ctStanRawSamples<-function(fit){
 #'is the estimated drift matrix, and \code{ctSummaryMatrices(fit, state = s)$estimate$JAx} is the
 #'model linearised at \code{s} at the estimate. On a julia fit whose draws come
 #'from the normal approximation at its estimate, the median of an element that
-#'depends on a single parameter is its value at the estimate, and the default
-#'summary gives that value. A sampled fit has no \code{estimate}, and a
+#'is a monotone function of a single parameter is its value at the estimate,
+#'and the default summary gives that value. A sampled fit has no \code{estimate}, and a
 #'\code{backend='stan'} fit's has no \code{popcov}.
 #'@aliases ctStanContinuousPars
 #'@export
@@ -172,33 +174,9 @@ ctSummaryMatrices.ctStanFit <- function(fit,
   if(!'ctStanFit' %in% class(fit)) stop(paste0('Not an object of class ctStanFit! Instead is ',paste0(class(fit),collapse=', ')))
   .ctContextRequireStateSupport(fit, state)
 
-  # The collapse itself lives in .ctSummaryMatricesFromArrays (ctBackendSummary.R)
-  # so that the stan and julia backends summarise identical pop_* arrays with
-  # identical code rather than with two copies that can drift; the population
-  # covariance and correlations likewise (.ctSummaryPopulationMatrices), named
-  # by parameter as the julia method names them.
-  ms <- ctMatsetupFreePars(fit$setup$matsetup)
-  ms <- ms[ms$indvarying > 0, , drop = FALSE]
-  popnames <- ms$parname[order(ms$indvarying)]
-  at <- function(e, calcfunc, calcfuncargs) {
-    for (name in c('popcov', 'rawpopcorr')) {
-      if (length(dim(e[[name]])) == 3L && dim(e[[name]])[2L] == length(popnames))
-        dimnames(e[[name]]) <- list(NULL, popnames, popnames)
-    }
-    c(.ctSummaryMatricesFromArrays(e,
-      continuoustime = fit$ctstanmodel$continuoustime,
-      latentNames = fit$ctstanmodel$latentNames,
-      manifestNames = fit$ctstanmodel$manifestNames,
-      TDpredNames = fit$ctstanmodel$TDpredNames,
-      calcfunc = calcfunc, calcfuncargs = calcfuncargs, timeinterval = timeinterval,
-      jacobians = TRUE),
-      .ctSummaryPopulationMatrices(e, calcfunc, calcfuncargs))
-  }
-  out <- at(ctExtract(fit,cores=1), calcfunc, calcfuncargs)
-  # The matrices at an optimised fit's estimate, unrounded, as the julia method
-  # gives them (.ctFitEstimateArrays(), which leaves out popcov).
-  estimate <- .ctFitEstimateArrays(fit)
-  if (!is.null(estimate)) out$estimate <- at(estimate, mean, list())
+  # Shared with the julia method (R/ctReportedIntervals.R).
+  out <- .ctSummaryMatricesReport(fit, calcfunc = calcfunc,
+    calcfuncargs = calcfuncargs, timeinterval = timeinterval)
   .ctContextMessage(fit, .ctContextPopLabel)
   .ctContextAttach(out, fit)
 }
@@ -240,7 +218,7 @@ ctStanContinuousPars <- ctSummaryMatrices
 #' \code{'population'} varies only the population parameters, with each
 #' subject at its estimate, which understates a subject's uncertainty when its
 #' own data are weak. A fit that sampled its random effects
-#' (\code{optimize=FALSE}) only supports \code{'total'}.
+#' (\code{sample=TRUE}) only supports \code{'total'}.
 #'
 #' @details This function returns the estimates of individual parameters, taking into account any
 #' covariates and random effects, at every level of a nested model.
@@ -312,7 +290,7 @@ ctSubjectPars <- function(fit,pointest=TRUE,cores=getOption("mc.cores", 2L),nsam
   if(!is.null(uncertainty)){
     if(!.ctFitIsJulia(fit)) stop("ctSubjectPars(uncertainty=) is for ",
       "backend='julia' fits. A stan fit's draws vary the population parameters, ",
-      "and with intoverpop each subject's own uncertainty is ctKalman()'s ",
+      "and with intoverpop each subject's own uncertainty is ctPredict()'s ",
       "smoothed covariance of its individually varying states.", call.=FALSE)
     uncertainty <- match.arg(uncertainty, c('total', 'conditional', 'population'))
     if(isTRUE(pointest)) stop("uncertainty describes draws; use pointest=FALSE ",
@@ -445,11 +423,14 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #'   The parameter tables and \code{parmatrices} give the mean, sd and
 #'   quantiles of each quantity's draws. The \code{50\%} column, the median,
 #'   is the point value. For an optimised fit whose draws come from the normal
-#'   approximation at its estimate, the median of a quantity that depends on a
-#'   single parameter is that quantity at the estimate, and \code{50\%} holds
-#'   it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
+#'   approximation at its estimate, the median of a quantity that is a
+#'   monotone function of a single parameter is that quantity at the estimate,
+#'   and \code{50\%} holds it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
 #'
-#'   \code{popmeans} reports each free parameter. A \code{T0VAR},
+#'   \code{popmeans} reports each free parameter at the population level.
+#'   For a parameter that varies between subjects, this is the value of a
+#'   subject whose random effects are zero. It differs from the mean of the
+#'   subjects' values if the parameter's transform is not linear. A \code{T0VAR},
 #'   \code{DIFFUSION} or \code{MANIFESTVAR} parameter on the diagonal is a
 #'   standard deviation. Off the diagonal it is a parameter that the model's
 #'   \code{covmattransform} turns into correlations. Under the default
@@ -473,7 +454,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' # Printing shows every section, some with a note on how to read them.
 #' s
 #'
-#' # The population means of the free parameters, and the standard deviations
+#' # The population-level parameters, and the standard deviations
 #' # over subjects of those that vary, each with its uncertainty.
 #' s$popmeans
 #' s$popsd
@@ -581,31 +562,15 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   
   
   if(parmatrices){
-    # Five collapses of the draws already extracted, as the julia summary
-    # does: the model's matrices only (ctSummaryMatrices() adds the population
-    # and the estimate, which summary() reports in sections of their own), and
-    # the context note is emitted once here as a summary section.
-    collapse <- function(calcfunc, calcfuncargs) {
-      .ctSummaryMatricesFromArrays(e,
-        continuoustime = object$ctstanmodel$continuoustime,
-        latentNames = object$ctstanmodel$latentNames,
-        manifestNames = object$ctstanmodel$manifestNames,
-        TDpredNames = object$ctstanmodel$TDpredNames,
-        calcfunc = calcfunc, calcfuncargs = calcfuncargs, timeinterval = timeinterval)
-    }
-    Mean=collapse(mean, list())
-    sd=collapse(stats::sd, list(na.rm=TRUE))
-    `2.5%` = collapse(quantile, list(probs=.025))
-    `50%` = collapse(quantile, list(probs=.5))
-    `97.5%` = collapse(quantile, list(probs=.975))
-    
-    d <- data.frame(ctModelUnlist(Mean,matnames = names(Mean)))
-    colnames(d)[colnames(d) %in% 'value'] <- 'Mean'
-    lapply(c('sd','2.5%','50%','97.5%'),function(x){
-      d[[x]] <<-ctModelUnlist(get(x),names(Mean))$value
-      })
-    d$param <- NULL
-    rm(sd)
+    # The draws already extracted, summarised as the julia summary's are: the
+    # model's matrices only (ctSummaryMatrices() adds the population and the
+    # estimate, which summary() reports in sections of their own).
+    d <- .ctReportCells(list(draws = .ctSummaryArrays(e,
+      continuoustime = object$ctstanmodel$continuoustime,
+      latentNames = object$ctstanmodel$latentNames,
+      manifestNames = object$ctstanmodel$manifestNames,
+      TDpredNames = object$ctstanmodel$TDpredNames,
+      timeinterval = timeinterval)), NULL)
     d <- .ctSummaryParmatricesRows(d)
 
     out$parmatrices=d
@@ -656,7 +621,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   freematrix <- names(allmats)[match(free$matrix, allmats)]
   offdiagonal <- freematrix %in% .ctCovSystemMatrices & free$row != free$col &
     free$parname %in% parnames
-  out$popNote <- paste0('Population values on the transformed scale.',
+  out$popNote <- paste0('Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.',
     .ctCovParameterNote(free$parname[offdiagonal], freematrix[offdiagonal]))
   
   out$logposterior=logposterior
@@ -720,7 +685,7 @@ summaryCtStanFitLabel <- function(x){
     smoothsNote = 'Note',
     parmatrices = 'System Matrices',
     popsd = 'Random-effects standard deviations',
-    popmeans = 'Fixed-effects / Population means',
+    popmeans = 'Population-level parameters',
     thresholds = 'Ordinal thresholds',
     thresholdsNote = 'Note',
     popNote = 'Note',
@@ -828,7 +793,7 @@ summaryCtStanFitLoglikDuplicatesPosterior <- function(x){
 #' # The section names are the names of the summary list.
 #' names(s)
 #'
-#' # Print only the population means and the log likelihood.
+#' # Print only the population-level parameters and the log likelihood.
 #' print(s, sections = c('popmeans', 'loglik'))
 #' @method print summary.ctStanFit
 #' @export

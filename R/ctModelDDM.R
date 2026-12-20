@@ -21,7 +21,10 @@
 #'   separation from the lower boundary. A number fixes it, and a one sided
 #'   formula estimates it, with predictors on the logit scale.
 #' @param random Which of \code{'drift'}, \code{'boundary'}, \code{'ndt'} and
-#'   \code{'bias'} vary over subjects.
+#'   \code{'bias'} vary over subjects. The \code{sdscale} (see
+#'   \code{\link{ctModel}}) of the last three is 0.3, which for boundary and
+#'   nondecision time is a spread between subjects of about 30 percent of the
+#'   mean, and that of the drift is 1. Change them in the model's \code{pars}.
 #' @param dynamic Whether the drift changes over the session. \code{FALSE}
 #'   keeps each subject's drift constant. \code{TRUE} makes it a mean
 #'   reverting (Ornstein-Uhlenbeck) process in the data's time column around
@@ -37,16 +40,8 @@
 #' @param contaminant The proportion of contaminant trials, which give either
 #'   response at a time uniform between 0 and the largest response time in
 #'   the data. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-#'   number fixes it.
-#' @param delayed The proportion of delayed decisions among the trials that
-#'   are not contaminants. A delayed decision is a trial of the diffusion whose
-#'   nondecision time is longer by a delay uniform between 0 and
-#'   \code{maxdelay}, so it gives slow responses with the diffusion's
-#'   accuracy. \code{TRUE} estimates it, \code{FALSE} leaves it out, and a
-#'   number fixes it.
-#' @param maxdelay The longest delay of a delayed decision, in seconds.
-#'   \code{TRUE} estimates it and a number fixes it. Not used without
-#'   \code{delayed}.
+#'   number fixes it. The model holds it as the proportion of the
+#'   \code{TDrandom} value \code{contaminated} (see \code{\link{ctModel}}).
 #' @param ... Passed to \code{\link{ctModel}}, such as \code{id}, \code{time}
 #'   or \code{TIpredNames}.
 #'
@@ -55,11 +50,10 @@
 #'   with \code{dynamic = TRUE} \code{drift_cint}, \code{drift_auto} and
 #'   \code{drift_diffusion} for the process's intercept, auto effect and
 #'   diffusion), \code{boundary}, \code{ndt}, \code{bias}, \code{ndtrange},
-#'   \code{biasrange}, \code{contaminant}, \code{delayed} and
-#'   \code{maxdelay}, and each predictor's effect
+#'   \code{biasrange} and \code{contaminant}, and each predictor's effect
 #'   \code{<parameter>_<predictor>}. The diffusion coefficient of the decision
-#'   process is 1. The nondecision time and start point ranges and the delay
-#'   are integrated by quadrature, set by \code{nlcontrol$measurementnodes} in
+#'   process is 1. The nondecision time and start point ranges are integrated
+#'   by quadrature, set by \code{nlcontrol$measurementnodes} in
 #'   \code{\link{ctFit}}.
 #' @seealso \code{\link{ctModel}}, whose \code{WIENER} argument sets the
 #'   boundary, nondecision time and bias of a choice and response time
@@ -72,7 +66,7 @@
 ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     bias = 0.5, random = c('drift', 'boundary', 'ndt'), dynamic = FALSE,
     sv = FALSE, ndtrange = FALSE, biasrange = FALSE, contaminant = FALSE,
-    delayed = FALSE, maxdelay = TRUE, ...) {
+    ...) {
   random <- match.arg(random, c('drift', 'boundary', 'ndt', 'bias'),
     several.ok = TRUE)
   biasformula <- inherits(bias, 'formula')
@@ -90,7 +84,16 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     if (!length(x)) return('')
     paste(paste0(par, '_', x, ' * ', x), collapse = ' + ')
   }
-  vary <- function(par) if (par %in% random) 'TRUE' else 'FALSE'
+  # A cell's random effect. The drift keeps ctsem's sdscale of 1. Boundary and
+  # nondecision time are on the log scale and bias on the logit scale, where an
+  # sd of 1 between persons puts two thirds of them within a factor of e of the
+  # mean: 0.3 spreads them by about 30 percent. sdscale is the sd ctGenerate()
+  # draws with where none is stated, and the scale of the sd's prior and start
+  # in a fit (Charles, 2026-12-20).
+  vary <- function(par) {
+    if (!par %in% random) return('FALSE')
+    if (par == 'drift') 'TRUE' else 'TRUE|0.3'
+  }
   pars <- character()
   cell <- function(par, transform) {
     if (!length(preds[[par]])) return(paste0(par, '|', transform, '|', vary(par)))
@@ -101,8 +104,7 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
   }
   # A bias with predictors is on the logit scale in its cell; without them
   # the WIENER default transform is the inverse logit.
-  # Variability, contaminants and delayed decisions: estimated, left out, or
-  # fixed.
+  # Variability and contaminant trials: estimated, left out, or fixed.
   hiddencell <- function(x, name, upper) {
     if (isTRUE(x)) return(paste0(name, '||FALSE'))
     if (isFALSE(x)) return('0')
@@ -111,17 +113,18 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
         call. = FALSE)
     as.character(x)
   }
-  delaycell <- hiddencell(delayed, 'delayed', 1)
-  maxdelaycell <- if (identical(delaycell, '0')) '0' else if (isTRUE(maxdelay))
-    'maxdelay||FALSE' else if (is.numeric(maxdelay) && length(maxdelay) == 1L &&
-      maxdelay > 0) as.character(maxdelay) else stop('maxdelay is TRUE or a ',
-        'positive number', call. = FALSE)
   wiener <- c(cell('boundary', 'exp(param)'),
     cell('ndt', paste0('exp(param + ', signif(log(0.1), 15), ')')),
     if (!biasformula) as.character(bias) else if (length(preds$bias))
       cell('bias', 'param') else paste0('bias||', vary('bias')),
-    hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1),
-    hiddencell(contaminant, 'contaminant', 1), NA, delaycell, maxdelaycell)
+    hiddencell(ndtrange, 'ndtrange', Inf), hiddencell(biasrange, 'biasrange', 1))
+  # Contaminant trials: a value drawn at each trial under which the indicator
+  # is uniform (ctModel's TDrandom), before any the caller gives.
+  contaminantcell <- hiddencell(contaminant, 'contaminant', 1)
+  drawn <- if (identical(contaminantcell, '0')) NULL else list(list(
+    name = 'contaminated', manifest = name,
+    proportion = if (isTRUE(contaminant)) 'contaminant' else contaminant,
+    density = 'uniform'))
   effects <- unlist(lapply(names(preds), function(p) if (length(preds[[p]]))
     paste0(p, '_', preds[[p]], '||FALSE')))
   td <- unique(unlist(preds))
@@ -149,6 +152,11 @@ ctModelDDM <- function(name = 'rt', drift = ~ 1, boundary = ~ 1, ndt = ~ 1,
     args$T0VAR <- matrix(1e-3)
   }
   extra <- list(...)
+  given <- extra$TDrandom
+  extra$TDrandom <- NULL
+  if (!is.null(given) && !is.null(names(given)) && 'name' %in% names(given))
+    given <- list(given)
+  if (length(c(drawn, given))) args$TDrandom <- c(drawn, given)
   clash <- intersect(names(extra), names(args))
   if (length(clash)) stop(paste(clash, collapse = ', '), ' is set by ',
     'ctModelDDM(); build the model with ctModel() to set it yourself',

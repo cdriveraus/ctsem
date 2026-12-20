@@ -138,6 +138,27 @@
   paste0(ctspec$matrix[i], '[', ctspec$row[i], ',', ctspec$col[i], ']')
 }
 
+# A transform is a function of `param`, the parameter's raw value, and nothing
+# else. `DRIFT = 'dr | -log1p_exp(param) * (1 + eta^2)'` names a state in one,
+# and stopped in the search for the transform's shape with `object 'eta' not
+# found`. The cell can be written, with the parameter in PARS.
+.ctCheckTransformNames <- function(model) {
+  pars <- model$pars
+  for (i in which(is.na(pars$value) & !is.na(pars$transform))) {
+    transform <- as.character(pars$transform[i])
+    reads <- setdiff(trimws(sub('[[]$', '', grep('[(]$', unlist(regmatches(transform,
+      gregexpr(.ctSpecNameRE, transform, perl = TRUE))), value = TRUE, invert = TRUE))),
+      c('param', 'pi', 'rowi'))
+    if (!length(reads)) next
+    name <- as.character(pars$param[i])
+    stop(.ctSpecCellName(pars, i), ': the transform of ', name, ' uses ',
+      paste(reads, collapse = ', '), '. A transform can use only param. Name ',
+      'the parameter in PARS and write the cell as an expression: PARS = "',
+      name, '", ', pars$matrix[i], ' = "', gsub('\\bparam\\b', name, transform,
+        perl = TRUE), '".', call. = FALSE)
+  }
+}
+
 # ---------------------------------------------------------------------------
 
 .ctCheckModelSpec <- function(ctspec, latentNames, manifestNames, TDpredNames,

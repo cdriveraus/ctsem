@@ -297,7 +297,7 @@ test_that("a joint sample of a fit flagged a standard error or more starts from 
   expect_identical(kept, flagged)
 })
 
-test_that("ctFit(optimize = FALSE) samples from a variational placement where the check flags a standard error", {
+test_that("ctFit(sample = TRUE) samples from a variational placement where the check flags a standard error", {
   skip_without_julia()
   # The placement's check, made quietly before sampling, read as a move of a
   # standard error or more: the placement is then made again on the
@@ -311,7 +311,7 @@ test_that("ctFit(optimize = FALSE) samples from a variational placement where th
   })
   said <- character()
   fit <- suppressWarnings(withCallingHandlers(ctFit(.lc_nonlinear_data(),
-      .lc_nonlinear_model(), backend = "julia", optimize = FALSE, chains = 1,
+      .lc_nonlinear_model(), backend = "julia", sample = TRUE, chains = 1,
       cores = 1, sampleControl = list(iter = 60L, warmup = 30L)),
     message = function(m) {
       said <<- c(said, conditionMessage(m))
@@ -398,7 +398,7 @@ test_that("the continuation lands at the exact marginal's optimum", {
   # coordinate. Measured 0.107 for the refined fit, which maximises the 5-node
   # rules' value placed at every point, 0.07 for the fixed point of the frozen
   # rules' score the removed rounds reached (0.14 for that value's maximum, by
-  # ctLaplaceCheck's step, below), and 1.29 for the uncorrected Laplace
+  # the quadrature gap's step, below), and 1.29 for the uncorrected Laplace
   # optimum. The exact log likelihood below is the comparison that decides.
   expect_lt(distance(cont$estimate$raw), 0.15)
   expect_lt(distance(cont$estimate$raw), distance(off$estimate$raw))
@@ -422,6 +422,10 @@ test_that("what a continued fit reports is the continuation's own", {
   expect_equal(cont$estimate$logposterior, quad, tolerance = 1e-8)
   expect_equal(cont$estimate$loglik, corr$loglik_quadrature)
   expect_equal(sum(cont$estimate$subject_loglik), cont$estimate$loglik, tolerance = 1e-8)
+  # summary() says how far the value can be off, in print()'s number.
+  expect_gt(corr$error$nats, 0)
+  expect_identical(summary(cont)$loglikNote, paste0("The log likelihood is ",
+    "integrated by quadrature: within ", format(corr$error$nats, digits = 2), "."))
   # The Laplace log likelihood kept is the Laplace objective's at the point the
   # correction started from, the climb's end.
   lap <- JuliaConnectoR::juliaGet(module$ctsem_laplace_evaluate(
@@ -705,27 +709,21 @@ test_that("ctsem_hessian_progress reports the same way, for the caller with no f
   expect_equal(dim(direct), c(npar, npar))
 })
 
-test_that("ctLaplaceCheck agrees with a continued fit and refines by continuing", {
+test_that("the quadrature gap's step from a continued fit is small", {
   skip_without_julia()
   fits <- .lc_fits("nonlinear")
-  cont <- fits$quadrature; off <- fits$off
+  cont <- fits$quadrature
   # At the continuation's estimate the further first-order step is small but
   # not zero, and it should not be: the check steps towards the maximum of the
   # quadrature VALUE with its nodes re-placed at every point, and the
   # continuation stops at the zero of the quadrature estimate of the score,
   # which on this fixture is the nearer of the two to the exact optimum (0.07
   # against 0.14 standard errors). Measured 0.057.
-  check <- ctLaplaceCheck(cont, nodes = 5L)
+  check <- .ctLaplaceQuadratureGap(cont, nodes = 5L)
   expect_identical(check$at, "corrected")
   expect_lt(max(abs(check$parameters$delta_se), na.rm = TRUE), 0.1)
   # The two reports count the same directions.
   expect_identical(check$dropped_directions, as.integer(cont$identifiability$nweak))
-  # refine = TRUE on the uncorrected fit is the same continuation, from the
-  # same start and with the same curvature, so it lands where the fit did.
-  refined <- ctLaplaceCheck(off, nodes = 5L, refine = TRUE)
-  expect_identical(refined$refined_status, "converged")
-  expect_true(refined$refined_converged)
-  expect_equal(refined$refined, as.numeric(cont$estimate$raw), tolerance = 1e-8)
 })
 
 test_that("the guard reverts a continuation that moves the objective too far", {
@@ -776,8 +774,8 @@ test_that("every unit is scored whatever its width, and Laplace is exact on a Ga
 
 test_that("requests that cannot apply are refused by name", {
   # No julia needed.
-  resolve <- function(oc, intoverpop = "laplace", optimize = TRUE,
-    intoverstates = TRUE) .ctLaplaceCorrectResolve(oc, intoverpop, optimize,
+  resolve <- function(oc, intoverpop = "laplace", sample = FALSE,
+    intoverstates = TRUE) .ctLaplaceCorrectResolve(oc, intoverpop, sample,
       intoverstates)
   # The default checks; a refit (`.refit`, which ctFit sets for
   # intoverpop = 'quadrature') checks first, whatever `checks` says; FALSE,
@@ -796,8 +794,8 @@ test_that("requests that cannot apply are refused by name", {
   expect_false(resolve(list(), intoverpop = "augmented"))
   expect_error(resolve(list(.refit = TRUE), intoverpop = "augmented"),
     "intoverpop = 'quadrature' applies to intoverpop='laplace' only", fixed = TRUE)
-  expect_false(resolve(list(), optimize = FALSE))
-  expect_error(resolve(list(.refit = TRUE), optimize = FALSE), "sampled fit")
+  expect_false(resolve(list(), sample = TRUE))
+  expect_error(resolve(list(.refit = TRUE), sample = TRUE), "sampled fit")
   expect_false(resolve(list(), intoverstates = FALSE))
   expect_error(resolve(list(.refit = TRUE), intoverstates = FALSE),
     "intoverstates=FALSE")
@@ -814,7 +812,7 @@ test_that("refused at ctFit by name, before anything is fitted", {
   expect_error(ctFit(data, model, backend = "stan", intoverpop = "quadrature"),
     "needs backend = 'julia'")
   expect_error(ctFit(data, model, backend = "julia", intoverpop = "quadrature",
-    optimize = FALSE), "sampled fit")
+    sample = TRUE), "sampled fit")
   expect_error(ctFit(data, model, backend = "julia", intoverpop = "quadrature",
     optimcontrol = list(estonly = TRUE)), "estonly")
   # The names of 4.0.0's development, refused with what they are now.
@@ -897,7 +895,6 @@ test_that("draws' defaults reach the engine, and a flag names the variational fi
   # No julia needed.
   control <- .ctLaplaceContinueDefaults
   expect_identical(control$draws_se, 0.05)
-  expect_identical(control$draws_max, 16384L)
   expect_identical(control$draws_df, 4)
   expect_identical(.ctLaplaceContinuationArgs(control)$draws_df, 4)
   # The variational fit and the joint sample are named, whatever the move;

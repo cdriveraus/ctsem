@@ -70,7 +70,7 @@ test_that("a number is the longest step and Inf one step an interval", {
   quarter <- spec(maxtimestep = 0.25)
   expect_null(quarter$substeps)
   expect_equal(quarter$max_timestep, 0.25)
-  value <- function(s) as.numeric(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(s),
+  value <- function(s) as.numeric(ctFitObjective(ctsem:::.ctBackendAsModel(s),
     c(0.1, -0.2), cores = 1)$value)
   expect_equal(value(auto), value(one), tolerance = 1e-12)
   expect_false(isTRUE(all.equal(value(quarter), value(one), tolerance = 1e-6)))
@@ -155,6 +155,128 @@ test_that("intoverpop = 'laplace' chooses a mesh and fits with it", {
   expect_true(is.integer(fit$model_spec$max_timestep))
   expect_length(fit$model_spec$max_timestep, 12L * 8L)
   expect_true(is.finite(fit$estimate$loglik))
+})
+
+# A level's stage is a new run on a new objective, and a run's opening search
+# starts each unit's Newton from the origin. On a choice and response time
+# model with contaminant trials that search put one or two of 20 persons on a
+# maximum hundreds of log likelihood below the one the stage before had held,
+# and the stage was optimised around it. Each stage's search therefore also
+# starts from the modes the stage it follows ended with.
+test_that("a level's stage is handed the modes of the stage it starts from", {
+  optimise <- ctsem:::.ctJuliaOptimise
+  stages <- list()
+  local_mocked_bindings(.ctJuliaOptimise = function(model_spec, start, ..., resume = NULL) {
+    result <- optimise(model_spec, start, ..., resume = resume)
+    stages[[length(stages) + 1L]] <<- list(start = as.numeric(start), resume = resume,
+      rough = identical(list(...)$progress_label, "choosing substeps"),
+      end = as.numeric(result$minimizer)[seq_along(start)],
+      modes = ctsem:::.ctJuliaResultModes(result))
+    result
+  })
+  fit <- withr::with_seed(1, suppressWarnings(suppressMessages(ctFit(
+    .substep_laplace_data(), .substep_laplace_model(), backend = "julia",
+    intoverpop = "laplace", cores = 1, verbose = 0, optimcontrol = list(estonly = TRUE),
+    nlcontrol = list(maxtimestep = "auto", substeptol = 0.02)))))
+  rough <- which(vapply(stages, function(s) s$rough, logical(1)))
+  expect_gte(length(rough), 2L)
+  expect_false(is.null(stages[[rough[1]]]$modes))
+  # Every stage after the first, and the stage that finishes on the level
+  # kept: the modes of the earlier stage that ended where it starts.
+  for (i in c(rough[-1], max(rough) + 1L)) {
+    before <- Filter(function(s) isTRUE(all.equal(s$end, stages[[i]]$start)),
+      rev(stages[rough[rough < i]]))
+    expect_gte(length(before), 1L)
+    expect_identical(stages[[i]]$resume, before[[1]]$modes)
+  }
+})
+
+# A model with both meshes: a cubic drift, which the time mesh's substeps
+# integrate, and a measurement variance that reads a second state, which the
+# node mesh's nodes integrate. Each mesh is raised only on its own error: the
+# move each comparison reads is replaced here, by which mesh it compares.
+.substep_two_mesh_model <- function() {
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = "y",
+    latentNames = c("x", "v"), LAMBDA = matrix(c(1, 0), 1),
+    DRIFT = matrix(c("xdrift", 0, 0, "vdrift"), 2, byrow = TRUE),
+    CINT = matrix(c("-0.3 * x^3", 0), 2),
+    DIFFUSION = matrix(c("xdiff", 0, 0, 0.5), 2, byrow = TRUE),
+    T0MEANS = matrix(0, 2), T0VAR = matrix(c(1, 0, 0, 0.6), 2),
+    MANIFESTMEANS = matrix("mm"), MANIFESTVAR = matrix("exp(v)"))))
+  m$pars$transform[m$pars$param %in% c("xdrift", "vdrift", "xdiff", "mm")] <- "param"
+  m$pars$indvarying <- FALSE
+  m
+}
+.substep_two_mesh_data <- function(nsub = 8, nobs = 15, seed = 4) {
+  set.seed(seed)
+  do.call(rbind, lapply(seq_len(nsub), function(i) {
+    x <- stats::rnorm(1)
+    y <- numeric(nobs)
+    times <- cumsum(c(0, stats::rexp(nobs - 1) + 0.2))
+    for (t in seq_len(nobs)) {
+      if (t > 1) for (k in 1:100) {
+        h <- (times[t] - times[t - 1]) / 100
+        x <- x + (-0.5 * x - 0.3 * x^3) * h + sqrt(h) * stats::rnorm(1)
+      }
+      y[t] <- x + stats::rnorm(1, 0, exp(stats::rnorm(1, -1, 0.4) / 2))
+    }
+    data.frame(id = i, time = times, y = y)
+  }))
+}
+.substep_two_mesh_fit <- function(moves) {
+  calls <- list()
+  testthat::local_mocked_bindings(.ctJuliaSubstepMove = function(coarse, fine, ...) {
+    mesh <- c(time = !identical(fine$substeps$uniform, coarse$substeps$uniform),
+      nodes = !identical(fine$measurement$nodes, coarse$measurement$nodes))
+    calls[[length(calls) + 1L]] <<- mesh
+    which <- names(mesh)[mesh]
+    if (length(which) != 1L) return(NA_real_)
+    seen <- sum(vapply(calls, function(m) m[[which]], logical(1)))
+    moves[[which]][min(seen, length(moves[[which]]))]
+  }, .env = parent.frame())
+  fit <- withr::with_seed(1, suppressWarnings(suppressMessages(ctFit(
+    .substep_two_mesh_data(), .substep_two_mesh_model(), backend = "julia",
+    cores = 1, verbose = 0, optimcontrol = list(estonly = TRUE)))))
+  list(fit = fit, calls = calls)
+}
+
+test_that("the time mesh and the node mesh are each raised only on their own error", {
+  # Each read compares one mesh, never both.
+  timeup <- .substep_two_mesh_fit(list(time = c(1, 0), nodes = 0))
+  expect_true(all(vapply(timeup$calls, function(m) sum(m) == 1L, logical(1))))
+  s <- timeup$fit$substeps
+  expect_equal(s$level, 1L)
+  expect_equal(s$uniform, 2L)
+  expect_equal(s$nodelevel, 0L)
+  expect_equal(s$nodes, 3L)
+  expect_equal(s$shift, 0)
+  expect_equal(s$nodeshift, 0)
+  expect_identical(timeup$fit$model_spec$measurement$nodes, 3L)
+  nodesup <- .substep_two_mesh_fit(list(time = 0, nodes = c(1, 1, 0)))
+  s <- nodesup$fit$substeps
+  expect_equal(s$level, 0L)
+  expect_equal(s$uniform, 1L)
+  expect_equal(s$nodelevel, 2L)
+  expect_equal(s$nodes, 7L)
+  expect_identical(nodesup$fit$model_spec$measurement$nodes, 7L)
+  # The message reports each mesh apart.
+  expect_match(ctsem:::.ctJuliaSubstepMessage(s), "^Substeps: .*[.] Measurement integrated at 7 nodes")
+})
+
+test_that("each mesh's tolerance is its own setting", {
+  expect_error(ctsem:::.ctNlcontrolDefaults(list(nodetol = -1), "julia"),
+    "nodetol must be a positive number")
+  expect_error(ctsem:::.ctNlcontrolDefaults(list(substeptol = "a"), "julia"),
+    "substeptol must be a positive number")
+  set <- ctsem:::.ctNlcontrolDefaults(list(substeptol = 0.2), "julia")
+  expect_equal(c(set$substeptol, set$nodetol), c(0.2, 0.5))
+  # The node tolerance alone leaves the nodes at their default.
+  expect_identical(ctsem:::.ctNlcontrolDefaults(list(nodetol = 0.3), "julia")$measurementnodes,
+    "auto")
+  spec <- suppressWarnings(suppressMessages(ctFit(.substep_two_mesh_data(nsub = 2, nobs = 4),
+    .substep_two_mesh_model(), backend = "julia", fit = FALSE,
+    nlcontrol = list(substeptol = 0.2, nodetol = 0.3))))
+  expect_equal(c(spec$substeps$target, spec$measurement$target), c(0.2, 0.3))
 })
 
 test_that("the Laplace mesh is measured with each subject at its random-effect modes", {
@@ -273,7 +395,7 @@ test_that("a model whose noise reads the state meets the mesh's target", {
   raw <- auto$estimate$raw
   fine <- suppressMessages(ctFit(dat, .substep_noise_model(), backend = "julia",
     fit = FALSE, nlcontrol = list(maxtimestep = 0.05)))
-  gradient <- function(spec) unlist(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(spec),
+  gradient <- function(spec) unlist(ctFitObjective(ctsem:::.ctBackendAsModel(spec),
     raw, gradient = TRUE, cores = 1)$gradient)
   V <- auto$estimate$cov
   move <- as.numeric(V %*% (gradient(fine) - gradient(auto$model_spec)))
@@ -321,14 +443,14 @@ test_that("a nonlinear model gets refined intervals and a fit that runs", {
   raw <- auto$estimate$raw
   fine <- suppressMessages(ctFit(dat, .substep_nonlinear_model(), backend = "julia",
     fit = FALSE, nlcontrol = list(maxtimestep = 0.01)))
-  gradient <- function(spec) unlist(ctJuliaEvaluate(ctsem:::.ctBackendAsModel(spec),
+  gradient <- function(spec) unlist(ctFitObjective(ctsem:::.ctBackendAsModel(spec),
     raw, gradient = TRUE, cores = 1)$gradient)
   V <- auto$estimate$cov
   move <- as.numeric(V %*% (gradient(fine) - gradient(auto$model_spec)))
   expect_lte(max(abs(move) / sqrt(diag(V))), s$target)
 })
 
-# optimize = FALSE places the sampler through the optimising pipeline, and the
+# sample = TRUE places the sampler through the optimising pipeline, and the
 # chains sample the model the placement meshed. The placement was once a bare
 # optimisation that never meshed: the option was accepted and a nonlinear
 # model sampled at one step per interval. The sampled fit is a copy of the
@@ -369,12 +491,9 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
 
   # Worker processes, so that the mesh they are handed is checked: chains run
   # in the session unless `processes = TRUE`, and get processes only when
-  # there are cores for more than one; NUTS by name, whose chains get them
-  # (tempered SMC, the default where the check names a direction, runs in the
-  # session).
-  marginal <- run(optimize = FALSE, cores = 2,
-    sampleControl = list(sampler = "nuts", chains = 2, warmup = 10, draws = 10,
-      processes = TRUE))
+  # there are cores for more than one.
+  marginal <- run(sample = TRUE, cores = 2,
+    sampleControl = list(chains = 2, draws = 10, processes = TRUE))
   expect_equal(marginal$substeps, optimised$substeps)
   expect_gt(length(sampled), 0L)
   for (s in sampled) expect_identical(s$fit$model_spec$max_timestep, mesh)
@@ -389,14 +508,15 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   # Sampling a fit already made samples its own mesh.
   sampled <- list()
   suppressWarnings(suppressMessages(ctFitUncertainty(optimised, method = "sample",
-    control = list(chains = 1, warmup = 10, draws = 10))))
+    control = list(chains = 1, draws = 10))))
   expect_gt(length(sampled), 0L)
   for (s in sampled) expect_identical(s$fit$model_spec$max_timestep, mesh)
 
-  # One innovation per substep, so the state-explicit target is longer on the
-  # mesh than on the maxtimestep rule.
+  # The state-explicit target is on the mesh too: one innovation per substep,
+  # so it has more of them than on the maxtimestep rule. The target names the
+  # parameters alone, and the engine adds the innovations.
   sampled <- list()
-  expect_error(run(optimize = FALSE, intoverstates = FALSE,
+  expect_error(run(sample = TRUE, intoverstates = FALSE,
     sampleControl = list(chains = 1, warmup = 10, draws = 10)),
     "handed to the sampler")
   expect_length(sampled, 1L)
@@ -407,8 +527,7 @@ test_that("sampling uses the fitted mesh, on both targets and from ctFitUncertai
   expect_identical(spec$max_timestep, mesh)
   atrule <- spec
   atrule$max_timestep <- spec$substeps$floor
-  expect_length(s$target$estimate,
-    ctsem:::.ctBackendNpar(spec) + ctsem:::.ctJuliaStateDimension(spec))
+  expect_length(s$target$estimate, ctsem:::.ctBackendNpar(spec))
   expect_gt(ctsem:::.ctJuliaStateDimension(spec),
     ctsem:::.ctJuliaStateDimension(atrule))
 })

@@ -61,7 +61,7 @@ test_that("one binary observation has the likelihood it can be shown to have", {
   m$pars$indvarying <- FALSE
   handle <- .jbin_spec(d, m)
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
-  value <- ctJuliaEvaluate(handle, rep(0, npar), gradient = FALSE)$value
+  value <- ctFitObjective(handle, rep(0, npar), gradient = FALSE)$value
   expect_equal(as.numeric(value), log(0.5), tolerance = 1e-8)
 })
 
@@ -73,7 +73,7 @@ test_that("the gradient matches finite differences, both ways of computing it", 
   handle <- .jbin_spec(.jbin_data(nsubjects = 20), .jbin_model())
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   at <- c(0.9, 0.2, -0.1)[seq_len(npar)]
-  value <- function(x) as.numeric(ctJuliaEvaluate(handle, x,
+  value <- function(x) as.numeric(ctFitObjective(handle, x,
     gradient = FALSE)$value)
   step <- 1e-5
   fd <- vapply(seq_len(npar), function(k) {
@@ -81,7 +81,7 @@ test_that("the gradient matches finite differences, both ways of computing it", 
     (value(up) - value(down)) / (2 * step)
   }, numeric(1))
   for (method in c("forward", "adjoint")) {
-    got <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+    got <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
       gradient_method = method)$gradient)
     expect_equal(got, fd, tolerance = 1e-6,
       info = paste("gradient_method =", method))
@@ -113,9 +113,9 @@ test_that("the binary adjoint is exact with more than one latent state", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(3)
   at <- stats::rnorm(npar, 0, 0.3)
-  adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
 })
@@ -127,9 +127,9 @@ test_that("the two gradient methods agree with each other", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(3)
   at <- stats::rnorm(npar, 0, 0.4)
-  a <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  a <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  f <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  f <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(a, f, tolerance = 1e-8)
 })
@@ -329,7 +329,7 @@ test_that("binary works with random effects and with laplace", {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 3,
     manifestNames = c("b1", "b2", "b3"), latentNames = "eta1",
     LAMBDA = matrix(1, 3, 1), MANIFESTMEANS = matrix(0, 3, 1),
-    CINT = matrix("cint"), T0MEANS = matrix(0), MANIFESTVAR = diag(0, 3),
+    CINT = matrix("cint||||age"), T0MEANS = matrix(0), MANIFESTVAR = diag(0, 3),
     n.TIpred = 1, TIpredNames = "age"))
   m$manifesttype[] <- 1L
   m$pars$indvarying <- FALSE
@@ -351,7 +351,7 @@ test_that("binary works with random effects and with laplace", {
       est <- as.numeric(fit$estimate$raw)
       terms <- .ctBackendUnitTerms(spec, est)
       expect_equal(terms$value,
-        ctJuliaEvaluate(fit, pars = est, gradient = FALSE, cores = 1)$value,
+        ctFitObjective(fit, pars = est, gradient = FALSE, cores = 1)$value,
         tolerance = 1e-8, info = approach)
       rowsubject <- .ctFitRowSubject(fit)
       heldout <- which(rowsubject == 2)[c(2, 5, 8)]

@@ -107,8 +107,9 @@
   for (nm in model$TDpredNames) rows[[nm]] <- 0
   # Time-independent predictors are drawn, one standard normal per subject,
   # so an effect has variation to act on and reads as change per standard
-  # deviation.
-  for (nm in model$TIpredNames) {
+  # deviation. A cycle's phases are the clock at each subject's first time.
+  rows <- .ctPeriodicPhaseData(model, rows)
+  for (nm in setdiff(model$TIpredNames, names(rows))) {
     rows[[nm]] <- stats::rnorm(nsubjects)[rows[[idname]]]
   }
   rows
@@ -136,6 +137,7 @@
   if (anyNA(original[[idname]]) || anyNA(original[[timename]])) {
     stop("datastruct has missing ids or times.", call. = FALSE)
   }
+  original <- .ctPeriodicPhaseData(model, original)
   # The order `.ctJuliaPrepare()` gives the data the engine reads, which is
   # the order generated values come back in: by id's own sort, then time.
   # First appearance put "b" before "a", and every subject's values back on
@@ -150,8 +152,13 @@
     rows[[nm]] <- ifelse(observed[, nm], 0, NA_real_)
   }
   defaulted <- character()
+  # A drawn value's column is zero, whatever the design holds
+  # (R/ctTDrandom.R): the engine draws it at each row.
+  drawnvalues <- .ctTDrandomValues(model)$name
   for (nm in model$TDpredNames) {
-    if (is.null(original[[nm]])) {
+    if (nm %in% drawnvalues) {
+      rows[[nm]] <- 0
+    } else if (is.null(original[[nm]])) {
       rows[[nm]] <- 0
       defaulted <- c(defaulted, paste0(nm, " at 0"))
     } else rows[[nm]] <- as.numeric(original[[nm]][order])
@@ -331,7 +338,7 @@
     }
     stated <- intersect(names(means), spec$anchors$param)
     if (length(stated)) {
-      stop("values gives a population mean for ", paste(stated, collapse = ", "),
+      stop("values gives a population-level value for ", paste(stated, collapse = ", "),
         ", which the model states (fixedpopmeans); change it there.", call. = FALSE)
     }
     for (nm in names(means)) {
@@ -362,10 +369,12 @@
   for (level in spec$laplace$levels) {
     sds <- sectionFor("popsd", level)
     cors <- sectionFor("rawpopcorr", level)
-    if ((length(sds) || length(cors)) && length(level$load_index)) {
+    cannot <- c(if (length(sds) && !length(level$sd_index)) "spread popsd",
+      if (length(cors)) "correlations rawpopcorr")
+    if (length(cannot) && length(level$load_index)) {
       stop("values: level ", level$name, " has a reduced-rank population ",
-        "covariance (poprank), whose spread popsd and rawpopcorr cannot set.",
-        call. = FALSE)
+        "covariance (poprank), whose ", paste(cannot, collapse = " and "),
+        " cannot set.", call. = FALSE)
     }
     unknown <- setdiff(names(sds), level$param)
     if (length(unknown)) stop("values$popsd names ", paste(unknown,
@@ -416,11 +425,14 @@
         lower <- lower[order(lower[, 2L], lower[, 1L]), , drop = FALSE]
         raw[index] <- cells[lower]
       }
-    } else if (length(level$load_index)) {
-      # A reduced-rank level: each basis effect's own loading at raw 1, which
-      # is one sdscale of spread, as a fit starts from.
-      raw[.ctJuliaLoadingStart(spec)] <- 1
-      spread <- c(spread, sprintf("rank %d loadings at their start [%s]",
+    }
+    if (length(level$load_index)) {
+      # A reduced-rank level: loadings in directions drawn at random, that give
+      # each effect one sdscale of shared spread, or where they set the
+      # correlations alone a multiple correlation of 0.76 with the dimensions.
+      drawn <- .ctLoadingDraw(.ctLoadingBlocks(level), rep(1, as.integer(level$nrandom)))
+      raw[drawn$index] <- drawn$value
+      spread <- c(spread, sprintf("rank %d loadings drawn at random [%s]",
         level$rank, level$name))
     }
     # Own variances (`popunique`) at one sdscale of spread, as a free
@@ -521,11 +533,15 @@
     .ctGenerateDesign(model, design, quiet = quiet)
   skeleton <- if (is.null(designed)) .ctGenerateSkeleton(model, n.subjects, times) else
     designed$skeleton
-  # A contaminant's longest response time, from the design's response times
-  # where it has them, as a fit takes it from its data.
-  model <- .ctWienerFillMaxrt(model, if (is.null(design)) data.frame() else
+  # Every row of a design is a row of data, where the model's TDrandom values
+  # are drawn: the mark of those rows is 1 (R/ctTDrandom.R), whatever filled
+  # the time dependent predictors a design does not give.
+  if (.ctTDrandomMark(model) > 0L) skeleton[[.ctTDrandomMarkName]] <- 1
+  # A uniform mixture component's longest response time, from the design's
+  # response times where it has them, as a fit takes it from its data.
+  model <- .ctMixtureFillMaxrt(model, if (is.null(design)) data.frame() else
     as.data.frame(design))
-  .ctWienerCheckMaxrt(model)
+  .ctMixtureCheckMaxrt(model)
   prepared <- .ctGeneratePrepare(model, skeleton, values = values,
     project = project, quiet = quiet)
   handle <- prepared$handle
@@ -564,11 +580,15 @@
   # index it positionally. What generated it rides along as attributes, keyed
   # by id (and time) so they survive the burnin trim: each subject's
   # parameters, and on the state-explicit route the latent states.
-  out <- if (is.null(designed)) as.matrix(skeleton) else {
+  # Without the drawn values' columns, which hold zero and not what was
+  # drawn, and without the mark of the rows they are drawn at.
+  drawnvalues <- .ctTDrandomValues(model)$name
+  out <- if (is.null(designed)) as.matrix(skeleton[, setdiff(colnames(skeleton),
+      c(drawnvalues, if (length(drawnvalues)) .ctTDrandomMarkName)), drop = FALSE]) else {
     # The caller's own data frame and rows, with the generated values (and any
     # predictor it lacked) filled in.
     filled <- designed$original
-    for (nm in c(model$manifestNames, model$TDpredNames, model$TIpredNames)) {
+    for (nm in c(model$manifestNames, .ctTDobservedNames(model), model$TIpredNames)) {
       if (is.null(filled[[nm]])) filled[[nm]] <- NA_real_
       filled[designed$order, nm] <- skeleton[[nm]]
     }
@@ -585,6 +605,13 @@
       if (ncol(states) > nl) paste0("state", seq_len(ncol(states) - nl)))
     attr(out, "states") <- cbind(skeleton[, c(model$subjectIDname,
       model$timeName)], states[, seq_len(min(nl, ncol(states))), drop = FALSE])
+  }
+  # The values drawn at each row (ctModel's TDrandom), by id and time.
+  if (length(drawnvalues) && is.list(generated) && !is.null(generated$drawn)) {
+    values <- t(matrix(as.numeric(generated$drawn), nrow = length(drawnvalues)))
+    colnames(values) <- drawnvalues
+    attr(out, "TDrandom") <- cbind(skeleton[, c(model$subjectIDname,
+      model$timeName)], values)
   }
   out
 }

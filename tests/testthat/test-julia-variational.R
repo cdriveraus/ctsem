@@ -84,6 +84,8 @@ test_that("on Gaussian units the variational fit is Laplace's", {
   lf <- .vf_fit("linear", "laplace")
   expect_identical(vf$args$resolved$intoverpop, "variational")
   expect_identical(vf$estimate$loglik_method, "variational")
+  # Every unit's bound reached its maximum, as the fit reports.
+  expect_true(vf$laplace$inner_converged)
   # One function: value, gradient and curvature at the point each fit
   # reached, and away from both.
   for (at in list(lf$estimate$raw, vf$estimate$raw, lf$estimate$raw + 0.1)) {
@@ -136,7 +138,7 @@ test_that("a variational fit's interval check and 'checked' run", {
   u <- suppressWarnings(suppressMessages(ctFitUncertainty(vf, "checked", cores = 2)))
   expect_true(all(is.finite(u$estimate$se)))
   # The joint sample's target is the Laplace objective of the same
-  # specification; the bound's marginal is no sampler's.
+  # specification; the bound is never sampled.
   lf <- vf
   lf$model_spec$laplace$variational <- NULL
   joint <- ctsem:::.ctBackendSampleObjective(vf, list(marginal = FALSE))
@@ -145,8 +147,8 @@ test_that("a variational fit's interval check and 'checked' run", {
   value <- function(o) as.numeric(ctsem:::.ctJuliaGet(module$ctsem_evaluate(o,
     ctsem:::.ctJuliaNumericVector(x), gradient = FALSE))$value)
   expect_equal(value(joint), value(ctsem:::.ctJuliaObjective(lf)))
-  expect_error(ctsem:::.ctBackendSampleObjective(vf, list(marginal = TRUE)),
-    "marginal cannot be sampled")
+  expect_identical(ctsem:::.ctBackendSampleRoute(
+    ctsem:::.ctBackendIntOverPop(vf$model_spec)), "none")
 })
 
 # The interval check on a variational fit solves its draws to a rough
@@ -243,11 +245,10 @@ test_that("leave-one-out and the score tests read a variational fit's bound", {
   R <- ctsem:::.ctBackendRowScores(vf, est, diag(length(est)), 2)
   S <- ctsem:::.ctBackendScoreMatrix(vf, est, prior = FALSE)
   expect_lt(max(abs(rowsum(R, ctsem:::.ctFitRowSubject(vf)) - S)), 1e-3)
-  # A sample takes the joint; ctLaplaceCheck reads the integral against the
-  # bound.
-  expect_identical(ctsem:::.ctBackendSampleRoute("laplace", requested = "variational"),
-    "none")
-  chk <- suppressWarnings(suppressMessages(ctLaplaceCheck(vf, cores = 2)))
+  # A sample takes the joint; the quadrature gap is against the bound.
+  expect_identical(ctsem:::.ctBackendSampleRoute(
+    ctsem:::.ctBackendIntOverPop(vf$model_spec)), "none")
+  chk <- .ctLaplaceQuadratureGap(vf, cores = 2)
   expect_identical(chk$approximation, "variational")
   expect_equal(chk$laplace, vf$estimate$loglik_lowerbound, tolerance = 1e-6)
   expect_equal(chk$gap, chk$quadrature - chk$laplace)
@@ -470,7 +471,7 @@ test_that("a variational fit keeps its approximations, and a stage that reads it
   modes <- ctsem:::.ctJuliaFitModes(vf)
   expect_identical(modes$units, 1:12)
   spec <- structure(vf$model_spec, class = c("ctJuliaModel", "ctFitModel"))
-  value <- function(x) as.numeric(ctJuliaEvaluate(spec, x, gradient = FALSE,
+  value <- function(x) as.numeric(ctFitObjective(spec, x, gradient = FALSE,
     cores = 1L)$value)
   at <- value(e$raw)
   # Outside a run an evaluation keeps nothing, so a line through the estimate
@@ -638,7 +639,7 @@ test_that("a unit's nodes span only the coordinates its data reach", {
     s$laplace$variational$family <- family
     info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(s)))
-    r <- ctJuliaEvaluate(s, x, gradient = TRUE, cores = 1L)
+    r <- ctFitObjective(s, x, gradient = TRUE, cores = 1L)
     list(nodes = as.numeric(info$nodes), parameters = as.numeric(info$parameters),
       value = as.numeric(r$value), gradient = as.numeric(r$gradient))
   }
@@ -696,7 +697,7 @@ test_that("a nested unit holds parameters only for the coordinates its data reac
     cache$objectives <- new.env(parent = emptyenv())
     info <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_variational_info", ctsem:::.ctJuliaObjective(spec)))
-    r <- ctJuliaEvaluate(spec, x, gradient = TRUE, cores = 1L)
+    r <- ctFitObjective(spec, x, gradient = TRUE, cores = 1L)
     list(parameters = as.numeric(info$parameters), value = as.numeric(r$value),
       gradient = as.numeric(r$gradient))
   }
@@ -725,5 +726,5 @@ test_that("intoverpop = 'variational' is refused where it cannot apply", {
     "needs backend = 'julia'")
   expect_error(suppressWarnings(suppressMessages(ctFit(.vf_linear_data(5, 3),
     .vf_linear_model(), backend = "julia", intoverpop = "variational",
-    optimize = FALSE))), "fits by optimizing")
+    sample = TRUE))), "fits by optimizing")
 })

@@ -34,6 +34,23 @@
   e$etapriorcov <-  array(e$etacova[,1,,,,drop=FALSE],dim=dim(e$etacova)[-2])
   e$etaupdcov <-  array(e$etacova[,2,,,,drop=FALSE],dim=dim(e$etacova)[-2])
   e$etasmoothcov <-  array(e$etacova[,3,,,,drop=FALSE],dim=dim(e$etacova)[-2])
+  # The linear predictors and category probabilities a julia fit gives with
+  # linearPredictor = TRUE: ylin<type> and its variance ylin<type>var, and
+  # yprob<type> with a category per slot of the last dimension, slot c for
+  # category c - 1. NaN where they do not apply.
+  linear <- list()
+  categories <- NULL
+  if(!is.null(e$ylina)){
+    for(ti in seq_along(.ctKalmanTypes)){
+      typei <- .ctKalmanTypes[ti]
+      linear[[paste0('ylin',typei)]] <- array(e$ylina[,ti,,,drop=FALSE],dim=dim(e$ylina)[-2])
+      linear[[paste0('ylin',typei,'var')]] <- array(e$ylinvara[,ti,,,drop=FALSE],dim=dim(e$ylinvara)[-2])
+      if(!is.null(e$yproba)) linear[[paste0('yprob',typei)]] <-
+          array(e$yproba[,ti,,,,drop=FALSE],dim=dim(e$yproba)[-2])
+    }
+    if(!is.null(e$yproba)) categories <- as.character(seq_len(dim(e$yproba)[5]) - 1L)
+    linear <- lapply(linear, function(a) { a[is.nan(a)] <- NA; a })
+  }
   
   
   
@@ -65,6 +82,12 @@
     }
   }
   
+  for(nm in names(linear)) {
+    out[[nm]] <- linear[[nm]]
+    dimnames(out[[nm]]) <- c(list(NULL, NULL, manifestNames),
+      if(startsWith(nm, 'yprob')) list(categories))
+  }
+
   for(typei in .ctKalmanTypes){
     out[[paste0('err',typei)]] <- aaply(out[[paste0('y',typei)]],1, function(yp) array(out$y-yp,dim=dim(out$y)),.drop=FALSE,.inform=TRUE)
   } 
@@ -114,7 +137,8 @@
       if(i %in% mindex) dr <- manifestNames
       if(i %in% lindex) dr <- latentNames
       d <- c(d,Row=list(dr))
-      if(length(dim(out[[i]])) > 3) d <- c(d,Col=list(dr))
+      if(length(dim(out[[i]])) > 3) d <- c(d,Col=list(
+        if(startsWith(names(out)[i], 'yprob')) categories else dr))
     }
     
     dimnames(out[[i]]) <- d
@@ -163,18 +187,40 @@
 #' can hold new subjects, the fit's subjects with other covariate values, or a
 #' record cut short. The fit's estimates (or, with \code{pointest=FALSE}, its
 #' draws) are used without refitting. See \code{\link{ctPredict}}.
+#' @param linearPredictor If TRUE, also return the linear predictor of each
+#' manifest variable that is not Gaussian, and the category probabilities of
+#' binary and ordinal variables. Julia fits only. See Value.
 #' @param ... additional arguments to collpsefunc.
 #'
 #' @return list containing Kalman filter elements, each element in array of
 #' iterations, data row, variables. llrow is the log likelihood for each row of data.
 #'
-#' For a binary or ordinal manifest variable the returned manifest quantities are
-#' the *linear predictor* \eqn{\nu = \Lambda \eta + \tau}, on the logit scale,
-#' not a probability and not a category. Turn one into a probability with
-#' \code{plogis(nu)} for binary, or into cumulative category probabilities with
-#' \code{plogis(tau_k - nu)} for ordinal, taking the thresholds from
-#' \code{summary(fit)$popmeans}. The manifest covariance for such a variable is
-#' likewise the covariance of the linear predictor.
+#' Manifest predictions are on the scale of the observations. On the julia
+#' backend, for a manifest variable that is not Gaussian, the prediction and its
+#' variance are the mean and variance of the observation, with the uncertainty
+#' in the latent states integrated over:
+#' \itemize{
+#'   \item binary: the probability of a 1;
+#'   \item ordinal: the expected category, with categories numbered from 1;
+#'   \item count: the expected count;
+#'   \item censored: the expected recorded value;
+#'   \item choice and response time: the probability of the upper boundary.
+#'     The observed value is reported as the choice, 1 for the upper boundary
+#'     and 0 for the lower.
+#' }
+#' The covariance between such a variable and any other manifest variable is
+#' set to zero. On the stan backend a binary prediction is the logistic
+#' function of the predicted linear predictor.
+#'
+#' With \code{linearPredictor = TRUE}, \code{ylinprior}, \code{ylinupd} and
+#' \code{ylinsmooth} hold the mean of each such variable's linear predictor,
+#' the value the measurement model gives before the link function (the log
+#' rate of a count, for example), and \code{ylinpriorvar} and so on its
+#' variance. \code{yprobprior}, \code{yprobupd} and \code{yprobsmooth} hold
+#' the probability of each category of a binary or ordinal variable, with the
+#' category value in the last dimension: 0 and 1 for a binary variable, 1 to
+#' the number of categories for an ordinal one. Each is NA for a variable it
+#' does not apply to.
 #' @aliases ctStanKalman
 #' @export
 #'
@@ -183,9 +229,11 @@
 ctKalmanArray <- function(fit,nsamples=NA,pointest=TRUE, collapsefunc=NA,cores=getOption("mc.cores", 2L),
   subjects='all', timestep='asdata',maxtime='asdata',
   standardisederrors=FALSE, subjectpars=TRUE, indvarstates=FALSE,removeObs=F,realid=TRUE,
-  newdata=NULL,...){
+  newdata=NULL, linearPredictor=FALSE,...){
   if(!is.null(newdata)) fit <- .ctFitReplaceData(fit, newdata)
-  if(!identical(subjects,'all') && inherits(fit,'ctFit'))
+  if(isTRUE(linearPredictor) && !.ctFitIsJulia(fit)) stop(
+    "linearPredictor = TRUE needs a fit from ctFit(backend = 'julia').", call. = FALSE)
+  if(!identical(subjects,'all') && .ctIsFit(fit))
     subjects <- sort(as.vector(.ctResolveSubjects(fit, subjects, realid)))
   
   # The julia engine produces the same four arrays from its own forward pass;
@@ -200,7 +248,7 @@ ctKalmanArray <- function(fit,nsamples=NA,pointest=TRUE, collapsefunc=NA,cores=g
       timestep=timestep,maxtime=maxtime,
       removeObs=removeObs,pointest=pointest,nsamples=nsamples,collapsefunc=collapsefunc,
       standardisederrors=standardisederrors,subjectpars=subjectpars,
-      indvarstates=indvarstates,...)))
+      indvarstates=indvarstates,linearPredictor=linearPredictor,...)))
   }
   if(!'ctStanFit' %in% class(fit)) stop('Not a fit from ctFit().')
   if(identical(subjects,'all')) subjects <- 1:max(fit$standata$subject)
@@ -371,6 +419,8 @@ ctStanKalman <- ctKalmanArray
 #'   \code{\link{ctPredictTIP}} is this function for time independent
 #'   predictors.
 #'
+#' @seealso \code{\link{ctPredict}} for the predictions of persons with
+#'   observations, those in the data or in new data.
 #' @examples
 #' \donttest{
 #' if (isTRUE(ctJuliaStatus()$available)) {
@@ -439,7 +489,7 @@ ctPredictVarying <- function(fit, vary = 'all', sdValues = c(-1, 0, 1),
   # nonlinear dynamics panel needs the fit as estimated, not the one refitted
   # against all-missing data.
   originalfit <- sf
-  contextdependent <- isTRUE(ctModelIsNonlinear(sf))
+  contextdependent <- isTRUE(.ctModelIsContextDependent(sf))
 
   dat <- data.frame(.ctFitLongData(sf))
   idmap <- .ctFitIdMap(sf)
@@ -663,7 +713,8 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 #'
 #' Outputs predicted, updated, and smoothed estimates of manifest indicators and latent states,
 #' with covariances, for specific subjects from data fit with \code{\link{ctFit}},
-#' based on either the mode (if optimized) or mean (if sampled) of parameter distribution.
+#' at the fit's point estimate. This is the optimum for an optimised fit, and
+#' the median of each raw parameter's draws for a sampled fit.
 #' \code{ctKalman} is an alias for this function. \code{ctStanKalman}, despite
 #' the similar name, is an alias for \code{\link{ctKalmanArray}}, which returns
 #' a list of arrays.
@@ -724,16 +775,33 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 #' population's prediction for its covariate values. A row with nothing
 #' observed gives a prediction at that time. A time dependent predictor left
 #' \code{NA} is taken as zero, as in \code{\link{ctFit}}.
+#' @param linearPredictor If TRUE, also return the linear predictor of each
+#' manifest variable that is not Gaussian, and the category probabilities of
+#' binary and ordinal variables, as described under Value. Julia fits only.
 #' @param ... additional arguments to pass to \code{\link{plot.ctKalmanDF}}.
-#' @return Returns a list containing matrix objects etaprior, etaupd, etasmooth, y, yprior,
-#' yupd, ysmooth, errprior, errupd, errsmooth, time, loglik,  with values for each time point in each row.
-#' eta refers to latent states and y to manifest indicators - y itself is thus just
-#' the input data. With \code{standardisederrors=TRUE}, standardised versions
-#' errstdprior, errstdupd, errstdsmooth are included too.
-#' Covariance matrices etapriorcov, etaupdcov, etasmoothcov, ypriorcov, yupdcov, ysmoothcov,  
-#' are returned in a row * column * time array. 
-#' Some outputs are unavailable for ctStan fits at present.
-#' If plot=TRUE, nothing is returned but a plot is generated.
+#' @return A long format data frame of class \code{ctKalmanDF}, with one row
+#'   per subject, time, quantity and variable. \code{Element} names the
+#'   quantity: \code{etaprior}, \code{etaupd} and \code{etasmooth} for the
+#'   predicted, updated and smoothed latent states, \code{yprior},
+#'   \code{yupd} and \code{ysmooth} for the same of the manifest variables,
+#'   \code{y} for the data, \code{errprior}, \code{errupd} and
+#'   \code{errsmooth} for the data minus each prediction, the covariances
+#'   (\code{etapriorcov}, \code{ypriorcov} and so on) and \code{llrow}, the
+#'   log likelihood of each row. With \code{standardisederrors=TRUE},
+#'   \code{errstdprior}, \code{errstdupd} and \code{errstdsmooth} are
+#'   included too. \code{Subject} and \code{Time} give the subject and time,
+#'   \code{Row} the variable or a covariance's row, \code{Col} a covariance's
+#'   column, \code{value} the value, and \code{sd} the standard deviation of
+#'   a predicted, updated or smoothed value. Manifest values are
+#'   on the scales \code{\link{ctKalmanArray}} describes. With
+#'   \code{linearPredictor=TRUE}, \code{ylinprior}, \code{ylinupd} and
+#'   \code{ylinsmooth} give the linear predictor of each manifest variable
+#'   that is not Gaussian, with its \code{sd}, and \code{yprobprior},
+#'   \code{yprobupd} and \code{yprobsmooth} the probability of each category
+#'   of a binary or ordinal variable, with the category value in \code{Col}.
+#'   With \code{plot=TRUE}, a plot instead (see \code{\link{plot.ctKalmanDF}}).
+#' @seealso \code{\link{ctPredictVarying}} for the expected trajectories of
+#'   persons who differ in one time independent predictor or random effect.
 #' @examples
 #' \donttest{
 #' 
@@ -774,7 +842,8 @@ ctPredictTIP <- function(sf,tipreds='all',subject=NULL,timestep='auto',doDynamic
 
 ctPredict<-function(fit, timerange='asdata', timestep='auto',
   subjects=NULL, removeObs = FALSE, plot=FALSE, 
-  standardisederrors=FALSE,realid=TRUE,randomEffects=NULL,newdata=NULL,...){
+  standardisederrors=FALSE,realid=TRUE,randomEffects=NULL,newdata=NULL,
+  linearPredictor=FALSE,...){
 
 
   if('ctsemFit' %in% class(fit)) stop('This function is no longer supported with ctsemOMX, try ctsem')
@@ -803,6 +872,7 @@ ctPredict<-function(fit, timerange='asdata', timestep='auto',
     removeObs=removeObs, subjects=subjects,timestep = timestep,maxtime=max(timerange),
     collapsefunc=mean, indvarstates = FALSE,standardisederrors = standardisederrors)
   if(!is.null(randomEffects)) kalmanargs$randomEffects <- randomEffects
+  if(isTRUE(linearPredictor)) kalmanargs$linearPredictor <- TRUE
   out <- do.call(ctKalmanArray, kalmanargs) #extract state predictions
   
   out <- meltkalman(out)
@@ -845,7 +915,8 @@ ctKalman <- ctPredict
 #' @param elementNames if NA, all relevant object elements are included -- e.g. if yprior is in the kalmanvec
 #' argument, all manifest variables are plotted, and likewise for latent states if etasmooth was specified.
 #' Alternatively, a character vector specifying the manifest and latent names to plot explicitly can be specified.
-#' @param plot if FALSE, plots are not generated and the ggplot object is simply returned invisibly.
+#' @param plot If FALSE, the ggplot object is returned invisibly, so that it is
+#' not drawn at the console.
 #' @param errormultiply Numeric denoting the multiplication factor of the std deviation of errorvec objects. 
 #' Defaults to 1.96, for 95\% intervals.
 #' @param polygonsteps Number of steps to use for uncertainty band shading. 
@@ -951,8 +1022,7 @@ plot.ctKalmanDF<-function(x, subjects=unique(x$Subject), kalmanvec=c('y','yprior
     guides(fill='none')+
     theme(legend.position = 'bottom')
   
-  return(g)
-  
+  if(plot) g else invisible(g)
 }
 
 

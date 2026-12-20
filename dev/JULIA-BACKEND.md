@@ -88,7 +88,7 @@ follows the same principle:
 | shared by | mechanism |
 | --- | --- |
 | model preparation | `.ctJuliaPrepare()` — one parameter table |
-| system-matrix summaries | `.ctSummaryMatricesFromArrays()`, factored out of `ctSummaryMatrices.ctStanFit()` |
+| medians and intervals of reported quantities | `.ctReportPoints()` and `.ctReportSummary()` (`R/ctReportedIntervals.R`), for every report of either backend |
 | prediction output | `.ctKalmanArrayAssemble()`, factored out of `ctKalmanArray()` |
 | uncertainty | `ctOptimComputeUncertainty()` — the Stan path's own, run at the end of `ctFit()` as `stanoptimis()` runs it |
 | posterior predictive | `ctPostPredData()` / `ctFitCovCheck()` via `.ctFit*()` accessors |
@@ -107,10 +107,12 @@ accessor (`.ctFitModelObject`, `.ctFitLongData`, `.ctFitIdMap`,
   or sampled with `'none'`), grouping levels above the subject (`'laplace'`),
   TI predictors, TD predictors, state-dependent (nonlinear) model matrices,
   binary, ordinal, count and censored indicators, `priors`.
-- **Sampling**: `ctFit(optimize=FALSE)`, or `ctFitUncertainty(fit, 'sample')`
-  after an optimised fit -- the exact posterior, by NUTS through a learnt map
-  on the joint posterior of parameters and random effects, and by NUTS or
-  tempered SMC on a marginal one.
+- **Sampling**: `ctFit(sample=TRUE)`, or `ctFitUncertainty(fit, 'sample')`
+  after an optimised fit -- the exact posterior of the parameters and whatever
+  random effects the filter does not integrate, by NUTS through a learnt map,
+  or by tempered SMC, whose particles that NUTS goes on from. With
+  `optimize=FALSE` the chains start at the starting values, no fit is made and
+  no map learnt, and NUTS learns its metric in Stan's warm-up windows.
 - **Threading**: the subject loop splits into contiguous chunks over
   `Threads.@spawn`, each owning its adjoint workspace — never indexed by
   `threadid()`, because a task can migrate between threads at any yield point.
@@ -174,7 +176,7 @@ array. So the architecture is one engine primitive and a thin stack on it:
 | `ctsem_parameter_matrices` | materialize every model matrix for an `npar x nsamples` block of raw vectors |
 | `ctBackendParMatrices()` | the same, named and reshaped, for one vector |
 | `ctExtract()` | the same over the posterior, as `pop_*` arrays |
-| `ctSummaryMatrices()` | collapse those arrays — `.ctSummaryMatricesFromArrays()`, shared with Stan |
+| `ctSummaryMatrices()` | collapse those arrays — `.ctSummaryMatricesReport()`, shared with Stan |
 | `summary()` | fixed effects plus the system matrices |
 
 The primitive runs **inside the engine**. The engine already materializes every

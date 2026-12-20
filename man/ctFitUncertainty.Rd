@@ -8,7 +8,7 @@
 ctFitUncertainty(
   fit,
   method = c("hessian", "checked", "is", "sample", "sandwich", "opg", "bootstrap",
-    "fullbootstrap", "stored"),
+    "fullbootstrap", "redraw"),
   intoverpop = NULL,
   filter = c("kalman", "particle"),
   checks = TRUE,
@@ -22,7 +22,7 @@ ctFitUncertainty(
 ctOptimUncertainty(
   fit,
   uncertainty = c("hessian", "checked", "is", "bootstrap", "fullbootstrap", "sandwich",
-    "opg", "stored"),
+    "opg", "redraw"),
   draws = c("auto", "normal", "empirical", "imis"),
   finishsamples = NULL,
   cores = getOption("mc.cores", 2L),
@@ -38,7 +38,7 @@ ctOptimUncertainty(
 \item{method}{How the posterior is described: \code{'hessian'} (the
 default), \code{'checked'}, \code{'is'}, \code{'sample'},
 \code{'sandwich'}, \code{'opg'}, \code{'bootstrap'},
-\code{'fullbootstrap'} or \code{'stored'}. See the Methods and Sampling
+\code{'fullbootstrap'} or \code{'redraw'}. See the Methods and Sampling
 sections.}
 
 \item{intoverpop}{How the random effects are integrated, with the values
@@ -50,8 +50,7 @@ flags, and describes the posterior there, as
 \code{ctFit(intoverpop = 'quadrature')} does. It works with
 \code{'hessian'}, \code{'checked'} and \code{'is'}. With
 \code{method = 'sample'}, \code{'none'} samples the random effects
-together with the parameters, and \code{'laplace'} samples the Laplace
-marginal (see Sampling).}
+together with the parameters (see Sampling).}
 
 \item{filter}{How the latent states are integrated: \code{'kalman'} (the
 default), the fit's Kalman filter, or \code{'particle'}, a particle filter
@@ -85,7 +84,8 @@ sampler's first draws are centred. If that is far from the estimate, it
 optimises from there, and gives a warning if this reaches a higher log
 posterior than the estimate's. The point is kept in
 \code{$sample$maximumcheck$raw}. It costs nothing unless the draws are far
-from the estimate.}
+from the estimate. If the check was not made, printing \code{$sample} says
+why, and \code{$sample$nomaximumcheck} holds the reason.}
 
 \item{finishsamples}{Number of approximate raw parameter draws. If
 \code{NULL}, the number already in the fit's raw posterior
@@ -117,14 +117,14 @@ about 350 and 1.025. The method finally used is the one reported, and
 For \code{method = 'sample'} the entries are the sampler settings in the
 Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 \code{saveEffects}, \code{processes}, \code{tipredMissing},
-\code{sampler}, \code{placeUnits}, \code{unitScale},
+\code{sampler}, \code{map}, \code{placeUnits}, \code{unitScale},
 \code{unitFunctions}, \code{keepLearning}, \code{cellCoupling},
 \code{particles},
-\code{coreset}, \code{placement},
+\code{coreset},
 \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
-\code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
-\code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The
-entries below do not apply to it.
+\code{init_scale}, and for NUTS \code{maxdepth},
+\code{target_accept} and \code{adapt_metric}. The entries below do not
+apply to it.
 
 For the other methods, with their defaults: \code{ridge} (1e-8),
 \code{hessianStep} (1e-3), \code{bootstrapFitCores} (1),
@@ -186,11 +186,11 @@ differences for the other parts each writes. For
 split R-hat and effective sample size per parameter, divergences, tree
 depths, step sizes, E-BFMI (NUTS only), \code{sampler}, \code{converged},
 \code{diagnosis}, and \code{target}, which names the posterior sampled.
-A sample drawn by the map sampler also has \code{map}: the gradients each
-effective draw cost, as a number and as a multiple of the cost on a normal
-posterior of the same size, and how well the sampler's learnt map fits the
+A sample drawn by NUTS through the map also has \code{map}: the gradients
+each effective draw cost, as a number and as a multiple of the cost on a
+normal posterior of the same size, and how well the learnt map fits the
 posterior.
-This is what \code{ctFit(optimize = FALSE)} returns too.
+This is what \code{ctFit(sample = TRUE)} returns too.
 }
 \description{
 Recomputes the uncertainty of an optimised \code{\link{ctFit}} fit and
@@ -206,14 +206,14 @@ and keeps the point estimate at the optimum. The exception is a method run
 against a more exact likelihood (\code{intoverpop = 'quadrature'} or
 \code{filter = 'particle'}), which moves the estimate to the corrected
 point. \code{method = 'sample'} draws from the posterior itself by MCMC and
-sets \code{$estimate$raw} to the posterior mean, as
-\code{ctFit(optimize = FALSE)} does. Both kinds of draws are stored in the
+sets \code{$estimate$raw} to the median of each raw parameter's draws, as
+\code{ctFit(sample = TRUE)} does. Both kinds of draws are stored in the
 same place. A fit with an approximate uncertainty carries
 \code{$uncertainty$settings}, and a sampled fit carries \code{$sample}.
 Methods other than \code{'sample'} refuse a fit that has been sampled.
 \code{'sample'} can be run again on a sampled fit to draw more.
 
-To change only the number of draws, use \code{method = 'stored'}, which
+To change only the number of draws, use \code{method = 'redraw'}, which
 redraws from the covariance the fit already carries.
 }
 \section{Functions}{
@@ -322,7 +322,7 @@ recorded in \code{fit$laplace$correction}, or for a particle filter in
 approximation is too far from the target to correct by reweighting, and
 \code{method = 'sample'} with \code{intoverpop = 'none'} should be used
 instead.}
-\item{\code{'stored'}}{Computes nothing new. Redraws \code{finishsamples}
+\item{\code{'redraw'}}{Computes nothing new. Redraws \code{finishsamples}
 normal draws from the covariance already on the fit, leaves the
 covariance, the Hessian and the recorded \code{method} unchanged, and sets
 \code{$uncertainty$settings$redrawn = TRUE}. Gives a warning if the
@@ -340,103 +340,94 @@ ends short of its target.
 \section{Sampling (\code{method = 'sample'})}{
 
 Draws from the posterior by Markov chain Monte Carlo, as
-\code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
+\code{ctFit(backend = 'julia', sample = TRUE)} does and with the same
 defaults. The settings are entries of \code{control}, and
 \code{finishsamples} is not used. The main ones are \code{chains} (4),
-\code{warmup} (200, not used by the map sampler), \code{draws} (800, after
-warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
+\code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
 \code{processes} (\code{FALSE}). \code{saveEffects = TRUE} keeps every draw
 of every random effect in \code{fit$sample$effects}. Their means and sds
 are always kept, in \code{fit$sample$effect_mean} and
 \code{fit$sample$effect_sd}. Random effects are reported as each subject's
 or group's deviation from the population value, on the raw scale.
 
-\emph{What is sampled} follows the fit's \code{intoverpop}, as for
-\code{ctFit(optimize = FALSE)}. For \code{'augmented'} it is the marginal
-posterior of the population parameters with the random effects integrated
-by the Kalman filter, and for a fit that asked for \code{'laplace'} the
-marginal posterior with the random effects integrated by the Laplace
-approximation. For \code{'none'}, or where \code{intoverpop = 'auto'}
-chose the Laplace approximation, it is the joint posterior of the
-population parameters and every subject's random effects. The
-\code{intoverpop} argument changes this: \code{'none'} for the joint
-posterior, or \code{'laplace'} for the Laplace marginal of a Laplace fit.
-\code{'augmented'} needs a fit made that way, and an augmented fit can only
-be sampled that way. Missing values of time independent predictors are
+\emph{What is sampled} is the joint posterior of the population parameters
+and the random effects, as for \code{ctFit(sample = TRUE)}, whichever
+approximation the fit was optimised with. Random effects that the Kalman
+filter integrates exactly (on intercepts, initial means, manifest means
+and time dependent predictor effects, in a linear Gaussian model) are
+integrated, and reported drawn from their exact conditional distribution.
+The others are sampled. A fit made with \code{intoverpop = 'augmented'}
+is sampled as the marginal posterior of the population parameters with the
+random effects integrated by the Kalman filter, and can only be sampled
+that way. The \code{intoverpop} argument takes \code{'none'} or
+\code{'augmented'}. Missing values of time independent predictors are
 sampled too, unless \code{tipredMissing} is \code{'impute'} in the fit's
 \code{optimcontrol} or in \code{control}.
 
-\emph{The sampler.} \code{control$sampler} chooses it. For the joint
-posterior the default is \code{'map'}, NUTS through a transport map learnt
-during warmup and refined while it samples, and \code{'nuts'} runs NUTS on
-the parameters and random effects together, which usually mixes poorly.
-Both integrate out exactly the random effects the Kalman filter can (on
-intercepts, initial means,
-manifest means and time dependent predictor effects, in a linear Gaussian
-model), and report them drawn from their exact conditional distribution.
-\code{'saem'} draws every random effect by Metropolis-within-Gibbs and the
-parameters given them by NUTS. All three sample the same posterior, and
-\code{'map'} is usually the fastest to reach the effective sample size
-target. With \code{placeUnits = TRUE} the map sampler finds each
-subject's most likely random effects at every step. A step then costs about
-10 to 20 times as much, and this can help where the default map samples
-slowly. It applies to random effects at a single level.
+\emph{The sampler.} \code{control$sampler} chooses it. The default,
+\code{'nuts'}, is NUTS adapting through a transport map, which is learnt
+in windows before any draws are kept and refined while it samples. It
+takes its own warmup and does not use \code{warmup}. Without random
+effects, and for an augmented fit, the map starts from the interval
+check's estimate of the posterior, which is made first if the fit has
+none. \code{map = FALSE} runs NUTS without learning a map. Its metric
+then stays as it starts, \code{warmup} (200) iterations tune the step
+size, and the maximum check is not made. Use it to compare the default
+sampler's draws with a sampler that learns nothing.
+\code{'smc'} is tempered
+sequential Monte Carlo: it moves \code{particles} (200) draws from an
+approximation to the posterior in stages, then starts \code{chains} chains
+of NUTS through the learnt map from them, which stop by the same rules as
+NUTS. A setting that the sampler does not use gives a warning.
 
-By default the map sampler also learns a common scale for the random
-effects (\code{unitScale}), learns how each subject's random effects
-depend on the population parameters (\code{unitFunctions}), and keeps
-refining the map while it samples (\code{keepLearning}). Each is
-\code{TRUE} by default and usually makes sampling faster and more accurate.
-The time \code{unitFunctions} needs grows with the number of random
-effects per subject. With many random effects per subject it can add
-hours, so set \code{unitFunctions = FALSE} there.
-Setting all three to \code{FALSE} gives the map without them.
-The map sampler also follows how the population parameters move each
-subject's random effects through the model's equations
-(\code{cellCoupling}, \code{TRUE} by default). Set it to \code{FALSE} to
-follow them by a linear approximation only.
-
-A marginal posterior is sampled by tempered sequential Monte Carlo
-(\code{'smc'}) where the interval check found that the posterior departs
-from the Hessian's normal approximation, and otherwise by NUTS
-(\code{'nuts'}), whose metric is set from the checked widths. If the fit
-has no interval check, one is made first. Setting \code{warmup},
-\code{stepsize}, \code{adapt_metric}, \code{adapt_effects} or
-\code{settleTol} selects NUTS, and \code{sampler = 'smc'} together with
-\code{warmup} or \code{stepsize} is an error. \code{chains} does not
-select a sampler, and SMC does not use it (with a warning). Tempered SMC
-moves \code{particles} (200) draws from the normal approximation to the
-posterior in stages, then runs as many further chains as the effective
-sample size target needs. It is for posteriors that NUTS, started from the
-normal approximation, does not converge on, and costs about the same as
-NUTS. It reports no R-hat, and stops on the effective sample size alone.
-On a marginal posterior, both SMC and NUTS evaluate a weighted subset of
+With no sampled random effects (no random effects, an augmented fit, or
+random effects that the Kalman filter integrates) and at least two
+subjects, \code{'nuts'} and \code{'smc'} evaluate a weighted subset of
 the subjects for most steps and correct with the full density, so the
-draws are exact. \code{coreset = FALSE} evaluates every subject throughout.
+draws are exact. This is faster with many subjects. \code{coreset =
+FALSE} evaluates every subject throughout.
 
-\code{adapt_metric}, \code{adapt_effects} and \code{settleTol} apply to
-NUTS's warmup. All three are refused with \code{'saem'} and \code{'smc'},
-and the last two with \code{'map'}. \code{control$placement} sets where
-the chains start. \code{'fit'} starts them around the fit's estimate, and
-is the default. If the random-effects check finds that the Laplace
+With \code{placeUnits = TRUE} the map finds each subject's most likely
+random effects at every step. A step then costs about 10 to 20 times as
+much, and this can help where the default samples slowly. It applies to
+random effects at a single level.
+
+By default the map also learns a common scale for the random effects
+(\code{unitScale}), learns how each subject's random effects depend on the
+population parameters (\code{unitFunctions}), and keeps refining the map
+while it samples (\code{keepLearning}). Each is \code{TRUE} by default and
+usually makes sampling faster and more accurate. \code{unitFunctions}
+learns from exact calculations made in batches, and makes no more once a
+batch is not expected to save as much sampling time as it took. Setting
+all three to \code{FALSE} gives the map without them. The map also follows
+how the population parameters move each subject's random effects through
+the model's equations (\code{cellCoupling}, \code{TRUE} by default). Set
+it to \code{FALSE} to follow them by a linear approximation only.
+
+A fit made with \code{intoverstates = FALSE} is sampled over its latent
+states as well, which needs many more draws for the same effective sample
+size.
+
+\code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
+150 iterations or more. It applies with \code{map = FALSE}.
+The chains start around the fit's estimate. If the random-effects check
+finds that the Laplace
 approximation moves an estimate by a standard error or more, the joint
 posterior can lie far from that estimate, so the model is first fitted
 again with \code{intoverpop = 'variational'}, from the Laplace estimate,
 and the chains start at the variational estimate. A fit with no check on
 record is checked first. Leaving
 \code{'randomeffects'} out of \code{checks} starts the chains at the
-Laplace estimate. \code{'saem'} is for \code{sampler = 'saem'}, and its
-default there: it runs SAEM from the fit's estimate and starts each chain
-from its estimate and its draws of the random effects.
+Laplace estimate.
 
 \emph{When it stops.} A run stops once every parameter's effective sample
 size reaches \code{minESS} (200) and R-hat is below \code{rhatTarget}
-(1.01), within a budget of four times \code{draws} per chain, or
-\code{maxDraws} if given. \code{meanESS} adds a target for the average
-effective sample size, and \code{minESS = 0} takes exactly \code{draws}.
-A run that uses its budget without reaching the targets gives a warning.
-\code{settleTol} ends warmup early once the metric stops changing (off by
-default). Lower targets give a quicker, rougher posterior. As a guide, the
+(1.01), or after \code{maxDraws} draws per chain. \code{maxDraws} is 10000
+by default, or four times \code{draws} if \code{draws} is given.
+\code{meanESS} adds a target for the average effective sample size, and
+\code{minESS = 0} takes exactly \code{draws}.
+A run that reaches \code{maxDraws} before the targets gives a warning.
+Lower targets give a quicker, rougher posterior. As a guide, the
 Monte Carlo error of a reported quantile is about
 \code{1.96 * 2.1 / sqrt(ESS)} posterior sds at the 5\% and 95\% points and
 \code{1.96 * 1.25 / sqrt(ESS)} at the median, and chains whose means differ
@@ -449,8 +440,9 @@ the run stops.
 
 \emph{Processes.} By default the chains run together in this session and
 share its \code{cores}. With \code{processes = TRUE} they run in up to
-\code{cores} worker processes, each starting its own Julia session, which
-takes longer than a short run saves. Each worker runs its share of the
+\code{cores} worker processes, each starting its own Julia session. This is
+typically slower than the default, because starting the sessions takes
+longer than the run saves. Each worker runs its share of the
 chains in turn, so four chains on two cores run two at a time. The worker
 processes stay open for the next call, and
 \code{\link{ctJuliaKill}('workers')} ends them.
@@ -483,7 +475,9 @@ conditioned model.
 \emph{Directions with no curvature.} A direction whose curvature is
 negligible compared with the largest is left out when the Hessian is
 inverted, and so is a direction along which the likelihood is flat
-(changing by less than 1.92 over four raw units). Parameters along such a
+(changing by less than 1.92 over four raw units). On a julia fit a
+curvature is also negligible when it is less than 1e-7 of the largest and
+implies a change of less than 1.92 over four raw units. Parameters along such a
 direction get no standard error and are named in
 \code{fit$identifiability}, and \code{$uncertainty$cov} records which
 directions were left out.
@@ -498,7 +492,9 @@ data, and will differ between runs. \code{$nullmass} gives each
 parameter's share of the directions left out of the inversion, and
 \code{$unidentified} names the parameters with enough of it to have an
 infinite variance. \code{summary()} reports their sd, interval and z as
-\code{NA}.
+\code{NA}, and those of every system matrix cell, threshold, population sd
+and correlation that depends on them. \code{$directions} holds the
+directions left out, one per column.
 
 \emph{Backend specific arguments.} \code{method = 'fullbootstrap'},
 \code{control$bootstrapFitCores}, \code{control$bootstrapTol} and
@@ -515,7 +511,7 @@ not on julia. The raw parameter covariance and draws are complete on both.
 
 \examples{
 # Redraw from the covariance already on the fit, evaluating no model:
-fit <- ctFitUncertainty(ctstantestfit, method = 'stored',
+fit <- ctFitUncertainty(ctstantestfit, method = 'redraw',
   finishsamples = 200)
 fit$stanfit$uncertainty$settings$redrawn
 
@@ -544,9 +540,8 @@ if (isTRUE(ctJuliaStatus()$available)) {
 }
 \seealso{
 \code{\link{ctFitAddSamples}}, the deprecated stan only
-predecessor of \code{method = 'stored'}. \code{\link{ctFit}} with
-\code{optimize = FALSE} samples when fitting. \code{\link{ctLaplaceCheck}}
-and \code{\link{ctParticleLik}} measure the approximations a julia fit
-makes, which \code{intoverpop = 'quadrature'} and
-\code{filter = 'particle'} correct.
+predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
+\code{sample = TRUE} samples when fitting. \code{\link{ctParticleLik}}
+measures the approximation a julia fit's filter makes, which
+\code{filter = 'particle'} corrects.
 }

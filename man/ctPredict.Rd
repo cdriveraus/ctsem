@@ -16,6 +16,7 @@ ctPredict(
   realid = TRUE,
   randomEffects = NULL,
   newdata = NULL,
+  linearPredictor = FALSE,
   ...
 )
 }
@@ -86,23 +87,40 @@ population's prediction for its covariate values. A row with nothing
 observed gives a prediction at that time. A time dependent predictor left
 \code{NA} is taken as zero, as in \code{\link{ctFit}}.}
 
+\item{linearPredictor}{If TRUE, also return the linear predictor of each
+manifest variable that is not Gaussian, and the category probabilities of
+binary and ordinal variables, as described under Value. Julia fits only.}
+
 \item{...}{additional arguments to pass to \code{\link{plot.ctKalmanDF}}.}
 }
 \value{
-Returns a list containing matrix objects etaprior, etaupd, etasmooth, y, yprior,
-yupd, ysmooth, errprior, errupd, errsmooth, time, loglik,  with values for each time point in each row.
-eta refers to latent states and y to manifest indicators - y itself is thus just
-the input data. With \code{standardisederrors=TRUE}, standardised versions
-errstdprior, errstdupd, errstdsmooth are included too.
-Covariance matrices etapriorcov, etaupdcov, etasmoothcov, ypriorcov, yupdcov, ysmoothcov,  
-are returned in a row * column * time array. 
-Some outputs are unavailable for ctStan fits at present.
-If plot=TRUE, nothing is returned but a plot is generated.
+A long format data frame of class \code{ctKalmanDF}, with one row
+  per subject, time, quantity and variable. \code{Element} names the
+  quantity: \code{etaprior}, \code{etaupd} and \code{etasmooth} for the
+  predicted, updated and smoothed latent states, \code{yprior},
+  \code{yupd} and \code{ysmooth} for the same of the manifest variables,
+  \code{y} for the data, \code{errprior}, \code{errupd} and
+  \code{errsmooth} for the data minus each prediction, the covariances
+  (\code{etapriorcov}, \code{ypriorcov} and so on) and \code{llrow}, the
+  log likelihood of each row. With \code{standardisederrors=TRUE},
+  \code{errstdprior}, \code{errstdupd} and \code{errstdsmooth} are
+  included too. \code{Subject} and \code{Time} give the subject and time,
+  \code{Row} the variable or a covariance's row, \code{Col} a covariance's
+  column, \code{value} the value, and \code{sd} the standard deviation of
+  a predicted, updated or smoothed value. Manifest values are
+  on the scales \code{\link{ctKalmanArray}} describes. With
+  \code{linearPredictor=TRUE}, \code{ylinprior}, \code{ylinupd} and
+  \code{ylinsmooth} give the linear predictor of each manifest variable
+  that is not Gaussian, with its \code{sd}, and \code{yprobprior},
+  \code{yprobupd} and \code{yprobsmooth} the probability of each category
+  of a binary or ordinal variable, with the category value in \code{Col}.
+  With \code{plot=TRUE}, a plot instead (see \code{\link{plot.ctKalmanDF}}).
 }
 \description{
 Outputs predicted, updated, and smoothed estimates of manifest indicators and latent states,
 with covariances, for specific subjects from data fit with \code{\link{ctFit}},
-based on either the mode (if optimized) or mean (if sampled) of parameter distribution.
+at the fit's point estimate. This is the optimum for an optimised fit, and
+the median of each raw parameter's draws for a sampled fit.
 \code{ctKalman} is an alias for this function. \code{ctStanKalman}, despite
 the similar name, is an alias for \code{\link{ctKalmanArray}}, which returns
 a list of arrays.
@@ -142,4 +160,8 @@ k[k$Element \%in\% 'yprior' & k$Time == 4, ]
 ctPredict(ctstantestfit, newdata = newsubjects, timerange = c(0, 4),
   timestep = .1, plot = TRUE, kalmanvec = 'yprior', errorvec = 'ypriorcov')
  }
+}
+\seealso{
+\code{\link{ctPredictVarying}} for the expected trajectories of
+  persons who differ in one time independent predictor or random effect.
 }

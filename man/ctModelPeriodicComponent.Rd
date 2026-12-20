@@ -42,10 +42,10 @@ slow one smooths and delays it.
 \details{
 The cycle is set to the clock at each subject's first observation, using
 two time independent predictors, \code{<name>_cos0} and \code{<name>_sin0},
-the cosine and sine of that time over the period, which
-\code{\link{ctPeriodicPhases}} adds to the data. The time variable must
-therefore count from an origin shared by all subjects, such as hours since
-midnight of a common day. With \code{individual = TRUE} each subject's
+the cosine and sine of that time over the period. \code{\link{ctFit}} and
+\code{\link{ctGenerate}} compute them from the data's times when the data
+do not have them. The time variable must therefore count from an origin
+shared by all subjects, such as hours since midnight of a common day. With \code{individual = TRUE} each subject's
 cycle may also be shifted from the clock and differ in strength, through an
 initial deviation of the pair with an estimated standard deviation. This
 allows rhythms that differ between people, or a time origin that is not
@@ -66,8 +66,7 @@ p[p$matrix \%in\% 'DRIFT' & (p$row > 2 | p$col > 2) &
   (!is.na(p$param) | p$value != 0), c('matrix', 'row', 'col', 'param', 'value')]
 }
 \seealso{
-\code{\link{ctPeriodicPhases}} for the predictors it uses,
-  \code{\link{ctFitAdequacy}}'s \code{periodic} family, which detects cycles
+\code{\link{ctFitAdequacy}}'s \code{periodic} family, which detects cycles
   a model is missing, and \code{\link{ctModelImprove}}, which adds a cycle
   where that family finds one.
 }

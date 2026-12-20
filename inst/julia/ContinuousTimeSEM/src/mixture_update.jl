@@ -359,14 +359,20 @@ end
 """Keep a mixture update's inputs on the tape (`CTSEMMixtureCheck`) and return
 its index with the tape's mark before the update (`_tape_mark`); `nothing`
 where the tape keeps the components (`ctsem_set_mixture_recompute!`)."""
-function _mixture_check_begin!(tape::CTSEMAdjointTape{T}, ws, mix, pars, obs_col::Int,
-    observed, log2π_const, context, steps::Int) where {T}
+_mixture_check_begin!(tape::CTSEMAdjointTape, ws, mix, pars, obs_col::Int, observed,
+    log2π_const, context, steps::Int) = _mixture_check_part!(tape, ws,
+    _mixture_part(ws, mix), pars, obs_col, observed, log2π_const, context, steps)
+
+"""`_mixture_check_begin!` for the workspace's mixture `part`, or with -1 for
+a row's runs over its drawn values."""
+function _mixture_check_part!(tape::CTSEMAdjointTape{T}, ws, part::Int, pars,
+    obs_col::Int, observed, log2π_const, context, steps::Int) where {T}
     _CTSEM_MIXTURE_RECOMPUTE[] || return nothing
     eltype(ws.state) === T || return nothing
     index = (tape.nmixchecks += 1)
     index > length(tape.mixchecks) && push!(tape.mixchecks, CTSEMMixtureCheck{T}())
     c = tape.mixchecks[index]
-    c.part = _mixture_part(ws, mix)
+    c.part = part
     k = length(observed)
     length(c.obs) < k && resize!(c.obs, k)
     @inbounds for i in 1:k
@@ -399,6 +405,15 @@ function _mixture_check_begin!(tape::CTSEMAdjointTape{T}, ws, mix, pars, obs_col
     c.obs_col = obs_col
     c.log2pi = log2π_const
     c.steps = steps
+    d = ws.drawn
+    if d.rows
+        resize!(c.td, length(context.tdpreds))
+        copyto!(c.td, context.tdpreds)
+        resize!(c.pin, length(d.pin))
+        copyto!(c.pin, d.pin)
+    else
+        empty!(c.td)
+    end
     return (index, _tape_mark(tape))
 end
 
@@ -418,15 +433,19 @@ the cells the predict, TD and update groups wrote by row set back to the row's
 values, the prior and the row's context restored on the subject's own inputs
 (`CTSEMMixtureReplay`), the update run again with its records on the tape,
 walked back (`_reverse_mixture!`), and dropped. The parameter values are put
-back as they were after.
+back as they were after. `llbar` is the cotangent of the update's log
+likelihood: one, or inside a run over drawn values that run's share
+(`_reverse_drawn!`). A row's runs over drawn values, kept the same way with
+part -1, are run again and walked back here too, with a set-aside of their own
+since a mixture over states runs inside a run.
 """
 function _reverse_mixture_check!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄, θ̄ca,
     tape::CTSEMAdjointTape{T}, c::CTSEMMixtureCheck{T}, sp, aws, n::Int, m::Int, dyn,
-    replay) where {T}
+    replay, llbar::T=one(T)) where {T}
     ws = replay.ws
     pars = replay.pars
     all_params = getdata(pars)
-    keep = tape.mixkeep
+    keep = c.part < 0 ? tape.drawnkeep : tape.mixkeep
     resize!(keep, length(c.vals))
     v = 0
     for idx in _mixture_written(ws)
@@ -440,17 +459,42 @@ function _reverse_mixture_check!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}
         ws.state[i] = c.m0[i]
     end
     copyto!(ws.P_predict.data, c.P0)
-    mix = c.part == 0 ? ws.mix : ws.mix.parts[c.part]
-    context = CTSEMRowContext(ws.state, pars, view(replay.tdpreds, :, c.row),
-        replay.tipreds, c.time, c.dt, c.subject, c.row)
+    # The row's TD predictors: the data's, or under drawn values what the
+    # update read, with the values it held.
+    d = ws.drawn
+    tdrow = view(replay.tdpreds, :, c.row)
+    if !isempty(c.td)
+        copyto!(d.td, c.td)
+        copyto!(d.pin, c.pin)
+        tdrow = view(d.td, :, 1)
+    end
+    context = CTSEMRowContext(ws.state, pars, tdrow, replay.tipreds, c.time, c.dt,
+        c.subject, c.row)
     mark = _tape_mark(tape)
-    L = _ekf_mixture_components!(ws, mix, pars, replay.data, c.obs_col,
-        view(c.obs, 1:c.nobs), c.log2pi, tape, context, c.steps)
-    L === nothing && throw(ErrorException(
-        "a mixture row that the forward pass evaluated failed when run again"))
-    _reverse_mixture!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.mixtures[tape.nmixtures], sp, aws, n,
-        m, dyn)
+    obs = view(c.obs, 1:c.nobs)
+    if c.part < 0
+        # The checks its runs' mixtures over states keep are dead once it is
+        # reversed.
+        nchecks = tape.nmixchecks
+        _drawn_row!(ws, obs, tdrow)
+        L = _ekf_drawn_components!(ws, pars, replay.data, c.obs_col, obs, c.log2pi, tape,
+            context, c.steps)
+        L === nothing && throw(ErrorException(
+            "a row over drawn values that the forward pass evaluated failed when run again"))
+        _reverse_drawn!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.drawns[mark[13] + 1], sp, aws, n,
+            m, dyn, replay, llbar)
+        tape.nmixchecks = nchecks
+    else
+        mix = c.part == 0 ? ws.mix : ws.mix.parts[c.part]
+        L = _ekf_mixture_components!(ws, mix, pars, replay.data, c.obs_col, obs, c.log2pi,
+            tape, context, c.steps)
+        L === nothing && throw(ErrorException(
+            "a mixture row that the forward pass evaluated failed when run again"))
+        _reverse_mixture!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.mixtures[mark[12] + 1], sp, aws,
+            n, m, dyn, llbar)
+    end
     _tape_truncate!(tape, mark)
+    isempty(c.td) || _drawn_release!(d)
     # Back in the opposite order, so a position two groups write ends as it was.
     for idx in reverse(_mixture_written(ws))
         @inbounds for j in length(idx):-1:1
@@ -812,13 +856,14 @@ end
     _reverse_mixture!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, rec, sp, aws, n, m, dyn)
 
 Reverse one row's mixture update, given the cotangents of its collapsed
-posterior in `x̄`, `P̄` and a unit cotangent of its log likelihood; returns
-the program index of the row's `:mixbegin`, where the walk goes on.
+posterior in `x̄`, `P̄` and `llbar`, its log likelihood's (one, or inside a run
+over drawn values that run's share); returns the program index of the row's
+`:mixbegin`, where the walk goes on.
 
 With `a_q = log w_q + log L_q`, `π = softmax(a)`, `μ = sum π_q m_q` and
 `Σ = sum π_q (P_q + d_q d_q')`, `d_q = m_q - μ`:
 
-    ā_q = π_q (1 + h_q - sum_k π_k h_k),  h_q = μ̄'m_q + <Σ̄, P_q + d_q d_q'>
+    ā_q = π_q (llbar + h_q - sum_k π_k h_k),  h_q = μ̄'m_q + <Σ̄, P_q + d_q d_q'>
     m̄_q = π_q (μ̄ + (Σ̄ + Σ̄') d_q),        P̄_q = π_q Σ̄
 
 and each component's entries are walked with those, `ā_q` the cotangent of
@@ -828,7 +873,7 @@ its log likelihood (`_reverse_entry!`'s `llbar`). A component's prior
 """
 function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄, θ̄ca,
     tape::CTSEMAdjointTape{T}, rec::CTSEMMixtureRecord{T}, sp, aws, n::Int, m::Int,
-    dyn) where {T}
+    dyn, llbar::T=one(T)) where {T}
     J = length(rec.lls)
     r = length(rec.S)
     means = rec.means
@@ -885,7 +930,7 @@ function _reverse_mixture!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄
     B̄ = fill!(sc.B̄, zero(T))
     for j in 1:J
         iszero(π[j]) && continue
-        abar = π[j] * (one(T) + h[j] - hbar)
+        abar = π[j] * (llbar + h[j] - hbar)
         for i in 1:n
             d[i] = means[i, j] - μ[i]
         end

@@ -54,7 +54,7 @@ test_that("the inner solve ends at a maximum, scored as the evaluation scores it
     "ContinuousTimeSEM.ctsem_set_mode_sum!", on))
   set_sum(FALSE)
   on.exit(set_sum(TRUE), add = TRUE)
-  evaluate <- function(x) ctJuliaEvaluate(handle, x, gradient = TRUE,
+  evaluate <- function(x) ctFitObjective(handle, x, gradient = TRUE,
     contributions = TRUE, cores = 1L)
   # Each unit's term at the modes the last evaluation left, by the function the
   # probes compare with -- it must be the evaluation's own, the soft-direction quadrature at a
@@ -131,7 +131,7 @@ test_that("a unit with two maxima is scored by the better one's term", {
   set_sum <- function(on) invisible(ctsem:::.ctJuliaCall(
     "ContinuousTimeSEM.ctsem_set_mode_sum!", on))
   on.exit(set_sum(TRUE), add = TRUE)
-  evaluate <- function(x) as.numeric(ctJuliaEvaluate(handle, x, gradient = FALSE,
+  evaluate <- function(x) as.numeric(ctFitObjective(handle, x, gradient = FALSE,
     contributions = TRUE, cores = 1L)$subject_loglik)
   x <- c(0, 0.5)
   set_sum(FALSE)
@@ -219,7 +219,7 @@ test_that("maxima that share a basin add nothing to a unit's term", {
   # gD1's s6 fit's estimate on the bench, the combination off (localcurv-e0aae396).
   x <- c(0.0301148912, 4.5210688928, -1.1069526929, 0.0234851509, -0.0632376482,
     -0.0056830083, 2.0234889501, -1.0443493528, -0.0565364719)
-  evaluate <- function(x, gradient = FALSE) ctJuliaEvaluate(handle, x,
+  evaluate <- function(x, gradient = FALSE) ctFitObjective(handle, x,
     gradient = gradient, contributions = TRUE, cores = 1L)
   set_sum(FALSE)
   one <- as.numeric(evaluate(x)$subject_loglik)
@@ -374,7 +374,7 @@ test_that("a wide unit leaves the stationary origin for a maximum", {
   handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
   objective <- ctsem:::.ctJuliaObjective(handle)
   x <- numeric(ctsem:::.ctBackendNpar(spec))
-  ctJuliaEvaluate(handle, x, gradient = FALSE, cores = 1L)
+  ctFitObjective(handle, x, gradient = FALSE, cores = 1L)
   ctsem:::.ctJuliaEval(paste(
     "function _ctsem_test_wide_origin(o, theta)",
     "  C = ContinuousTimeSEM",
@@ -422,7 +422,7 @@ test_that("a better mode past the origin is found where the found one is pinned"
   # Scored alone, which maximum the search reached (the combination of them
   # is `_laplace_mode_sum`'s, tested below).
   invisible(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_mode_sum!", FALSE))
-  r <- tryCatch(ctJuliaEvaluate(handle, x, gradient = FALSE, contributions = TRUE,
+  r <- tryCatch(ctFitObjective(handle, x, gradient = FALSE, contributions = TRUE,
     cores = 1L), finally = invisible(ctsem:::.ctJuliaCall(
       "ContinuousTimeSEM.ctsem_set_mode_sum!", TRUE)))
   # Every maximum of each person's g_U, from a grid refined by Newton, and the
@@ -502,9 +502,9 @@ test_that("a model of concave units goes unprobed and evaluates as when probed",
   npar <- ctsem:::.ctBackendNpar(spec)
   for (i in 1:3) {
     x <- stats::rnorm(npar, 0, 0.5)
-    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handles[[1]], x, gradient = TRUE, cores = 1L)
     ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_reset_opcounts!()")
-    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handles[[2]], x, gradient = TRUE, cores = 1L)
     counts <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_opcounts()"))
     expect_equal(a$value, b$value, tolerance = 1e-12)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-10)
@@ -562,7 +562,7 @@ test_that("the probes search only where a unit can have a second maximum", {
   on.exit(prune(TRUE), add = TRUE)
   run <- function(handle, x) {
     ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_reset_opcounts!()")
-    r <- ctJuliaEvaluate(handle, x, gradient = TRUE, cores = 1L)
+    r <- ctFitObjective(handle, x, gradient = TRUE, cores = 1L)
     list(value = r$value, gradient = r$gradient, starts = ctsem:::.ctJuliaGet(
       ctsem:::.ctJuliaEval("ContinuousTimeSEM.ctsem_opcounts()"))$probe_starts)
   }
@@ -878,7 +878,7 @@ test_that("a unit's solve also starts from its known modes", {
   invisible(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_mode_sum!", FALSE))
   on.exit(invisible(ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_set_mode_sum!",
     TRUE)), add = TRUE)
-  evaluate <- function(h, x) ctJuliaEvaluate(h, x, gradient = TRUE,
+  evaluate <- function(h, x) ctFitObjective(h, x, gradient = TRUE,
     contributions = TRUE, cores = 1L)
   modes <- ctsem:::.ctJuliaEval("o -> reduce(hcat, o.modes)")
   x <- c(0, 0.5)
@@ -908,6 +908,41 @@ test_that("a unit's solve also starts from its known modes", {
   h <- 1e-5
   fd <- (evaluate(kept, x + h * v)$value - evaluate(kept, x - h * v)$value) / (2 * h)
   expect_equal(fd, sum(as.numeric(r$gradient) * v), tolerance = 1e-5)
+})
+
+# Where Newton from the origin does not end, the search goes on from the
+# unit's known modes. One person's solve on the sign fixture with one
+# iteration allowed: from the origin it does not end; given the mode the full
+# search finds as a known mode, it starts there and ends at once.
+test_that("a solve the origin does not end goes on from a known mode", {
+  skip_without_julia()
+  spec <- suppressMessages(ctFit(.modes_sign_data(), .modes_sign_model(),
+    backend = "julia", intoverpop = "laplace", fit = FALSE))
+  objective <- ctsem:::.ctJuliaObjective(structure(spec,
+    class = c("ctJuliaModel", "ctFitModel")))
+  solve <- ctsem:::.ctJuliaEval("(o, x) -> begin
+      M = ContinuousTimeSEM
+      theta = M._laplace_extend(o, collect(Float64, x))
+      Ls = M._laplace_popchols(theta, o.spec)
+      full = M._laplace_solve_unit_mode!(o, 1, theta, Ls; retain=false)
+      mode = copy(full.u)
+      cap, held = o.inner_maxiter, o.known[1]
+      o.inner_maxiter = 1
+      try
+        alone = M._laplace_solve_unit_mode!(o, 1, theta, Ls; retain=false)
+        o.known[1] = [mode]
+        given = M._laplace_solve_unit_mode!(o, 1, theta, Ls; retain=false)
+        [Float64(full.converged), Float64(alone.converged), Float64(given.converged),
+          maximum(abs, given.u .- mode), given.value - full.value]
+      finally
+        o.inner_maxiter = cap
+        o.known[1] = held
+      end
+    end")
+  r <- as.numeric(solve(objective, c(0.05, 0.5)))
+  expect_equal(r[1:3], c(1, 0, 1))
+  expect_lt(r[4], 1e-6)
+  expect_lt(abs(r[5]), 1e-8)
 })
 
 # What a jump adds to the known modes (`.ctJuliaKnownModes()`): the columns of
@@ -976,11 +1011,11 @@ test_that("anchored solves reach the searched modes, and a fit leaves none", {
   anchor(objective, ctsem:::.ctJuliaNumericVector(x))
   expect_equal(held(objective), length(unique(data$id)))
   near <- x + c(0.01, -0.02)
-  a <- ctJuliaEvaluate(handle, near, gradient = TRUE, contributions = TRUE,
+  a <- ctFitObjective(handle, near, gradient = TRUE, contributions = TRUE,
     cores = 1L)
   clear(objective)
   expect_equal(held(objective), 0)
-  s <- ctJuliaEvaluate(handle, near, gradient = TRUE, contributions = TRUE,
+  s <- ctFitObjective(handle, near, gradient = TRUE, contributions = TRUE,
     cores = 1L)
   expect_equal(as.numeric(a$subject_loglik), as.numeric(s$subject_loglik),
     tolerance = 1e-8)
@@ -1043,6 +1078,32 @@ test_that("a checkpoint keeps the point and the anchored modes, and a fit resume
   other$pars$indvarying <- other$pars$param %in% "lambda"
   expect_error(suppressMessages(fitto(other, 4L)), "written for another model")
   expect_identical(readRDS(path)$npar, saved$npar)
+})
+
+# The prior warm-up is a run on another objective, and the fit's first stage
+# starts where it ended. Its modes go with its point, as starts for that
+# stage's opening search: on a choice and response time model with contaminant
+# trials one of six seeded fits stopped at that search, a person's inner mode
+# not found from the origin where the warm-up had held it.
+test_that("the fit's first stage is handed the modes the prior warm-up ended with", {
+  skip_without_julia()
+  optimise <- ctsem:::.ctJuliaOptimise
+  stages <- list()
+  local_mocked_bindings(.ctJuliaOptimise = function(model_spec, start, ..., resume = NULL) {
+    result <- optimise(model_spec, start, ..., resume = resume)
+    label <- list(...)$progress_label
+    stages[[length(stages) + 1L]] <<- list(label = if (is.null(label)) "" else label,
+      resume = resume, modes = ctsem:::.ctJuliaResultModes(result))
+    result
+  })
+  fit <- withr::with_seed(5, suppressWarnings(suppressMessages(ctFit(.modes_sign_data(),
+    .modes_sign_model(), backend = "julia", intoverpop = "laplace", cores = 1L,
+    optimcontrol = list(checks = FALSE, estonly = TRUE)))))
+  expect_gte(length(stages), 2L)
+  expect_identical(stages[[1]]$label, "prior warm-up")
+  expect_false(is.null(stages[[1]]$modes))
+  expect_null(stages[[1]]$resume)
+  expect_identical(stages[[2]]$resume, stages[[1]]$modes)
 })
 
 # The exact Hessian a finish forms is kept beside the checkpoint, and a resume

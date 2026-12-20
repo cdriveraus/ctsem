@@ -80,7 +80,9 @@ is used to plot the output instead.}
 With \code{plot = FALSE}, a list with \code{y}, a three
 dimensional array of predictor value by parameter by quantile, and
 \code{x}, the predictor values. With \code{plot = TRUE}, nothing, and a
-plot is drawn.
+plot is drawn. Quantiles other than the median are \code{NA} for a parameter
+that depends on parameters the data do not identify, and the plot shows no
+band for it.
 }
 \description{
 Computes and plots combined effects and quantiles for effects of time independent predictors

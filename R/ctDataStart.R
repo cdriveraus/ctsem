@@ -51,13 +51,15 @@
 # is clamped, and any cell that cannot be solved keeps the old default rather
 # than getting an invented value.
 #
-# And the start as a whole is kept only where the optimiser can start from it
-# (`.ctDataStartUsable()`). A start at the data's scale can be one the objective
-# cannot evaluate where the default start can: on GitHub #87's EMA model (33
-# people, 11 random effects) slower dynamics left some units' Laplace curvature
-# softer than the prior, the soft-direction quadrature's Newton step at one
-# node ran 18 prior sds out on an indefinite complement, and the objective was
-# NaN there. From the default start no unit took the quadrature.
+# A start at the data's scale can be one the objective cannot evaluate where
+# the default start can: on GitHub #87's EMA model (33 people, 11 random
+# effects) slower dynamics left some units' Laplace curvature softer than the
+# prior, the soft-direction quadrature's Newton step at one node ran 18 prior
+# sds out on an indefinite complement, and the objective was NaN there. The
+# derived values are kept then too, and the rest of the start is changed
+# (`.ctStartFallback()`, below). Four of the survey's fits that gave them up
+# for the default values had not ended after 45 minutes, where keeping them took
+# 3 to 17, and a small example stopped 7.4 nats below the maximum.
 
 # Where an unsolvable or absurd answer gets cut off. The raw bound is well
 # inside the region where the standard transforms are well conditioned; the
@@ -173,16 +175,165 @@
 }
 
 #' Whether the optimiser would take `start`: the engine's own rule for its
-#' first trial (`ctsem_start_usable`), on the objective it climbs. A check that
-#' cannot run says no, and the default start is used.
+#' first trial (`ctsem_start_usable`), on the objective it climbs (`objective`
+#' where it is not the specification's own). NA where the check could not run.
 #' @keywords internal
-.ctDataStartUsable <- function(model_spec, start, gradient, cores) {
+.ctStartUsable <- function(model_spec, start, gradient, cores,
+  objective = NULL) {
   spec <- structure(model_spec, class = c("ctJuliaModel", "ctFitModel"))
   module <- .ctJuliaModule(model_spec$project)
   ok <- try(.ctBackendWithMaxChunks(cores, module$ctsem_start_usable(
-    .ctJuliaObjective(spec), .ctJuliaNumericVector(start),
-    gradient_method = gradient)), silent = TRUE)
-  isTRUE(ok)
+    if (is.null(objective)) .ctJuliaObjective(spec) else objective,
+    .ctJuliaNumericVector(start), gradient_method = gradient)), silent = TRUE)
+  if (inherits(ok, "try-error")) NA else isTRUE(ok)
+}
+
+# A refused default start ----------------------------------------------------
+#
+# Where the engine refuses the start of a fit given no `inits`, the fit starts
+# from that start changed in steps until the engine takes it
+# (`.ctStartFallback()`). Values read off the data are kept. The steps:
+#
+# - The coefficients in cells that read a latent state change sign, which the
+#   random start was as likely to give. A cubic drift whose coefficient is free
+#   in sign starts half the time with a positive one, and the moments of its
+#   states are then infinite within an interval.
+# - Those coefficients at a millionth of their raw values, where the dynamics
+#   are close to linear.
+# - With them there, the population sds, and the loadings of a reduced-rank
+#   level, down by factors of four. A unit's search for its mode, and the
+#   integral over its effects, fail where the effects' prior is wide against
+#   what its likelihood can bear; as the sds go to zero the search ends where it
+#   starts.
+#
+# In a survey of about 1,100 models (CT-SEM scripts/
+# default-start-refusals-2026-12/, 2026-12-16) 155 starts were refused and every
+# one was taken so: 112 of the 132 with such coefficients on the change of sign,
+# and the smallest sds needed were 4^-5 of their default. The change of sign
+# comes first because fits from coefficients near zero ended at a poorer maximum
+# more often, on two binary models. The first start taken is used: loadings near
+# zero are near a stationary point, and a small sd is on the flat end of its
+# transform.
+.ctStartSdFactors <- 4^-(1:6)
+.ctStartStateFactor <- 1e-6
+
+# The raw positions of what `.ctStartFallback()` changes: `sds` the population
+# sds, on either route, `loadings` the reduced-rank loadings, `states` the
+# coefficients in cells that read a latent state.
+.ctStartFallbackIndex <- function(spec) {
+  whole <- function(i) {
+    i <- suppressWarnings(as.integer(i))
+    unique(i[!is.na(i) & i > 0L])
+  }
+  table <- spec$parameter_table
+  levels <- spec$laplace$levels
+  if (length(levels)) {
+    sds <- whole(unlist(lapply(levels, function(lv) c(lv$sd_index, lv$unique_index))))
+    loadings <- whole(unlist(lapply(levels, `[[`, "load_index")))
+  } else {
+    effects <- spec$random_effects
+    sds <- if (NROW(effects)) whole(effects$parameter[effects$type %in% "sd"])
+    loadings <- whole(table$parnumber[as.character(table$param) %in%
+      spec$model$popregression$loadings$loading])
+  }
+  text <- unlist(lapply(table[intersect(c("predicttransform", "updatetransform",
+    "tdtransform"), names(table))], as.character))
+  text <- unique(text[!is.na(text)])
+  states <- lapply(regmatches(text, gregexpr("(?<=\\bstate\\[)\\s*\\d+", text,
+    perl = TRUE)), as.integer)
+  # Not a cell that reads only the states the augmented route adds for random
+  # effects, which are constant in time.
+  reads <- vapply(states, function(s) any(s <= spec$nlatent), logical(1))
+  text <- text[reads]
+  added <- setdiff(unlist(states[reads]), seq_len(spec$nlatent))
+  cells <- c(gsub("\\s", "", unlist(regmatches(text,
+    gregexpr("\\b[A-Z][A-Za-z0-9]*\\[\\s*\\d+\\s*,\\s*\\d+\\s*\\]", text)))),
+    if (length(added)) paste0("T0MEANS[", added, ",1]"))
+  direct <- unlist(regmatches(text, gregexpr("(?<=\\bparam\\[)\\s*\\d+", text,
+    perl = TRUE)))
+  key <- paste0(table$matrix, "[", table$row, ",", table$col, "]")
+  list(sds = sds, loadings = loadings,
+    states = whole(c(table$parnumber[key %in% cells], direct)))
+}
+
+# `start` with the parts `index` names changed: the coefficients multiplied by
+# `states`, the population sds and the loadings by `sds`.
+.ctStartChanged <- function(start, index, states = 1, sds = 1) {
+  start[index$states] <- start[index$states] * states
+  if (length(index$sds) && sds < 1) start[index$sds] <- .ctJuliaRawPopSd(
+    log1p(exp(2 * start[index$sds] - 1)) * sds + 1e-10, 1)
+  start[index$loadings] <- start[index$loadings] * sds
+  start
+}
+
+# The start a fit given no `inits` takes where the engine refuses `start`: the
+# first changed start it can begin from. NULL where the engine does not refuse
+# `start`, so that something else stopped the fit; an error where it refuses
+# them all. Called only once a start has failed, so an ordinary fit evaluates
+# nothing here. `objective` is the one being climbed where it is not the
+# specification's own, the state-explicit target's, whose states follow the
+# parameters in `start`. `warmed`: `start` is where the prior warm-up ended, so
+# the coefficients' signs come from the data and are kept.
+.ctStartFallback <- function(model_spec, start, gradient, cores, objective = NULL,
+  warmed = FALSE) {
+  usable <- function(x) .ctStartUsable(model_spec, x, gradient, cores, objective)
+  if (!isFALSE(usable(start))) return(NULL)
+  index <- .ctStartFallbackIndex(model_spec)
+  nonlinear <- length(index$states) > 0L
+  low <- if (nonlinear) .ctStartStateFactor else 1
+  steps <- c(
+    if (nonlinear && !warmed) list(
+      list(states = -1, sds = 1, said = "the signs of state dependent terms reversed")),
+    if (nonlinear) list(
+      list(states = low, sds = 1, said = "state dependent terms near zero")),
+    if (length(index$sds) || length(index$loadings)) lapply(.ctStartSdFactors,
+      function(f) list(states = low, sds = f, said = paste0(
+        if (nonlinear) "state dependent terms near zero and ",
+        "random effect sds at ", signif(f, 2), " of their default"))))
+  for (step in steps) {
+    changed <- .ctStartChanged(start, index, step$states, step$sds)
+    if (!isTRUE(usable(changed))) next
+    message("The log likelihood could not be evaluated at the starting values, ",
+      "so the fit starts with ", step$said, ".")
+    return(changed)
+  }
+  stop(.ctStartRefusedMessage(model_spec, steps), call. = FALSE)
+}
+
+# What is wrong where no changed start is taken either. With next to no random
+# effects and the state dependent coefficients near zero, what is left is the
+# model's fixed values and the transforms at raw zero.
+.ctStartRefusedMessage <- function(model_spec, steps) {
+  tried <- c(if (any(vapply(steps, `[[`, 0, "states") < 1)) "state dependent terms near zero",
+    if (any(vapply(steps, `[[`, 0, "sds") < 1)) "random effect sds near zero")
+  cells <- .ctJuliaRewrittenCells(model_spec$parameter_table)
+  cells <- cells[!cells$matrix %in% c("JAx", "Jy", "JAy", "Jtd", "PARS"), , drop = FALSE]
+  paste0("The log likelihood is not finite at the default starting values",
+    if (length(tried)) paste0(", nor with ", paste(tried, collapse = " and ")),
+    ". The usual cause is dynamics that grow without bound between observations: ",
+    "check the fixed values of DRIFT",
+    if (nrow(cells)) paste0(", the cells that read a state (", paste(unique(paste0(
+      cells$matrix, "[", cells$row, ",", cells$col, "]")), collapse = ", "), ")"),
+    " and the time unit. Otherwise check the scale of the data, the other fixed values ",
+    "and the transforms, which should give workable values at a raw value of zero, or ",
+    "supply inits.")
+}
+
+# `start` with the values read off the data in place of its own, where
+# `optimcontrol$datastart` leaves them on and the data give any. Exactly, not
+# jittered: where the data decided the value, two runs of the same fit should
+# start in the same place.
+.ctWithDataStart <- function(start, datalong, model, spec, optimcontrol,
+  say = FALSE) {
+  if (!isTRUE(.ctJuliaOr(optimcontrol$datastart, TRUE)) || is.null(datalong))
+    return(start)
+  derived <- try(.ctDataStart(datalong, model, spec, length(start)), silent = TRUE)
+  if (inherits(derived, "try-error") || is.null(derived)) return(start)
+  use <- is.finite(derived)
+  start[use] <- derived[use]
+  if (say) message("Starting values derived from the data for ", sum(use),
+    " of ", length(start), " parameters.")
+  start
 }
 
 #' Starting values derived from the data, on the raw scale.

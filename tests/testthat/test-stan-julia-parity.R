@@ -63,7 +63,7 @@ test_that("Stan and Julia agree for a linear likelihood", {
   raw <- -.7
 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-8)
   expect_equal(as.numeric(julia_value$gradient), as.numeric(attributes(stan_value)$gradient), tolerance = 1e-7)
 })
@@ -101,7 +101,7 @@ test_that("Stan refreshes the discrete diffusion when only DIFFUSION differs bet
   backward <- stan_value(reversed)
   julia_spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
     priors = FALSE))
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
 
   expect_equal(as.numeric(backward), as.numeric(forward), tolerance = 1e-10)
   expect_equal(as.numeric(julia_value$value), as.numeric(forward), tolerance = 1e-8)
@@ -164,8 +164,8 @@ test_that("Stan and Julia agree for a discrete-time model with augmented random 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
   # Both gradient methods: the reverse pass has its own copy of the one-step
   # form (`_reverse_predict_discrete!`) and had the same defect.
-  forward <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE, gradient_method = "forward")
-  adjoint <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE, gradient_method = "adjoint")
+  forward <- ctFitObjective(julia_spec, raw, gradient = TRUE, gradient_method = "forward")
+  adjoint <- ctFitObjective(julia_spec, raw, gradient = TRUE, gradient_method = "adjoint")
 
   expect_equal(as.numeric(forward$value), as.numeric(stan_value), tolerance = 1e-8)
   expect_equal(as.numeric(forward$gradient), as.numeric(attributes(stan_value)$gradient),
@@ -233,8 +233,8 @@ test_that("Stan and Julia agree for a latent with no diffusion of its own", {
     stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE,
       gradient = TRUE)
     stan_grad <- as.numeric(attributes(stan_value)$gradient)
-    forward <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE, gradient_method = "forward")
-    adjoint <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE, gradient_method = "adjoint")
+    forward <- ctFitObjective(julia_spec, raw, gradient = TRUE, gradient_method = "forward")
+    adjoint <- ctFitObjective(julia_spec, raw, gradient = TRUE, gradient_method = "adjoint")
 
     # Relative, because this raw vector puts the model somewhere stiff: the
     # gradient entries run to 5e4, so 1e-7 relative is ~5e-3 absolute and is
@@ -287,7 +287,7 @@ test_that("Stan and Julia agree for a row with partial (not total) missingness",
   expect_equal(rstan::get_num_upars(stan_fit), length(raw))
 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-8)
   expect_equal(as.numeric(julia_value$gradient), as.numeric(attributes(stan_value)$gradient), tolerance = 1e-7)
 })
@@ -346,7 +346,7 @@ test_that("Stan and Julia agree where cells read the state and predictors", {
       julia_spec$ti_effects$coefficient), na.rm = TRUE), length(raw))
     stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE,
       gradient = TRUE)
-    julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+    julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
     expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-8)
     expect_equal(as.numeric(julia_value$gradient),
       as.numeric(attributes(stan_value)$gradient), tolerance = 1e-7)
@@ -389,7 +389,7 @@ test_that("Stan and Julia agree for a T0MEANS-indvarying population SD with non-
   expect_equal(rstan::get_num_upars(stan_fit), length(raw))
 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-8)
   expect_equal(as.numeric(julia_value$gradient), as.numeric(attributes(stan_value)$gradient), tolerance = 1e-7)
 })
@@ -441,7 +441,7 @@ test_that("Stan and Julia agree for a moderate-dimensional model mixing both kin
   expect_equal(rstan::get_num_upars(stan_fit), length(raw))
 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-6)
   expect_equal(as.numeric(julia_value$gradient), as.numeric(attributes(stan_value)$gradient), tolerance = 1e-6)
 })
@@ -500,7 +500,7 @@ test_that("Stan and Julia agree for 3 original (not just augmented) latents", {
   expect_equal(rstan::get_num_upars(stan_fit), length(raw))
 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-8)
   expect_equal(as.numeric(julia_value$gradient), as.numeric(attributes(stan_value)$gradient), tolerance = 1e-7)
 })
@@ -644,8 +644,8 @@ test_that("Julia's adjoint gradient matches its forward gradient and Stan", {
   raw <- rnorm(npar, 0, .3)
 
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE, gradient = TRUE)
-  forward <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE, gradient_method = "forward")
-  adjoint <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE, gradient_method = "adjoint")
+  forward <- ctFitObjective(julia_spec, raw, gradient = TRUE, gradient_method = "forward")
+  adjoint <- ctFitObjective(julia_spec, raw, gradient = TRUE, gradient_method = "adjoint")
 
   expect_equal(as.numeric(adjoint$value), as.numeric(forward$value), tolerance = 1e-12)
   expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient), tolerance = 1e-9)

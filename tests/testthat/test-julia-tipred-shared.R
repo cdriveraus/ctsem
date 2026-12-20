@@ -144,8 +144,8 @@ test_that('a fixed effect claims no coefficient, and is fitted as a known offset
   expect_equal(ctsem:::.ctBackendNpar(plainspec), npar)
   for (x in list(rep(c(0.3, -0.2), length.out = npar),
       rep(c(-0.4, 0.5), length.out = npar))) {
-    a <- ctJuliaEvaluate(handle(fixedspec), x, gradient = TRUE, cores = 1L)
-    b <- ctJuliaEvaluate(handle(plainspec), x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handle(fixedspec), x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handle(plainspec), x, gradient = TRUE, cores = 1L)
     expect_equal(a$value, b$value, tolerance = 1e-12)
     expect_equal(as.numeric(a$gradient), as.numeric(b$gradient), tolerance = 1e-10)
   }
@@ -156,12 +156,12 @@ test_that('a fixed effect claims no coefficient, and is fitted as a known offset
   gappy$age[gappy$id %in% 1:4] <- NA
   gappyspec <- ctsem:::.ctJuliaTIMissingSampled(suppressWarnings(
     suppressMessages(ctFit(dat = gappy, model = fixedmodel, fit = FALSE,
-      backend = 'julia', optimize = FALSE, intoverpop = 'augmented'))))
+      backend = 'julia', sample = TRUE, intoverpop = 'augmented'))))
   expect_gt(nrow(as.data.frame(gappyspec$ti_missing)), 0L)
   x <- rep(0.1, ctsem:::.ctBackendNpar(gappyspec))
   x[1:2] <- c(0.3, -0.2)
-  adjoint <- ctJuliaEvaluate(handle(gappyspec), x, gradient = TRUE, cores = 1L)
-  forward <- ctJuliaEvaluate(handle(gappyspec), x, gradient = TRUE,
+  adjoint <- ctFitObjective(handle(gappyspec), x, gradient = TRUE, cores = 1L)
+  forward <- ctFitObjective(handle(gappyspec), x, gradient = TRUE,
     gradient_method = 'forward', cores = 1L)
   expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient),
     tolerance = 1e-8)

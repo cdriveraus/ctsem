@@ -369,6 +369,23 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         _ctsem_observed(data[i, obs_col]) && (n_observed += 1)
     end
     if n_observed == 0
+        # A row of the data with nothing observed draws the values that act on
+        # the states (drawn_update.jl): the state after it is the mixture over
+        # them, or while generating the state at the values drawn. A trace
+        # that reports the row's predicted observation runs it over the values
+        # its manifests read too.
+        if context !== nothing && (ws.drawn.shifts || _drawn_reports(trace))
+            none = view(ws.observed_buf, 1:0)
+            if generate === nothing
+                _drawn_row!(ws, none, context.tdpreds, _drawn_reports(trace)) &&
+                    return _ekf_drawn_update!(ws, pars, data, obs_col, none,
+                        log2π_const, trace, context, steps)
+            elseif ws.drawn.shifts && _drawn_here(ws.drawn, context.tdpreds)
+                _drawn_generate!(ws, pars, generate, context.tdpreds, context.tipreds,
+                    context.time, context.dt, context.subject, context.row)
+                _drawn_release!(ws.drawn)
+            end
+        end
         copyto!(ws.P_update.data, ws.P_predict.data)
         return zero(eltype(ws.state))
     end
@@ -393,6 +410,22 @@ function _ekf_update_observed!(ws::ContinuousEKFWorkspace, pars,
         observed = view(ws.observed_buf, 1:n_observed)
     end
 
+    # A row with drawn values (drawn_update.jl) is run once per value, or
+    # while generating at values drawn for it.
+    if context !== nothing
+        if generate === nothing
+            _drawn_row!(ws, observed, context.tdpreds, _drawn_reports(trace)) &&
+                return _ekf_drawn_update!(ws, pars, data, obs_col, observed, log2π_const,
+                    trace, context, steps)
+        elseif !isempty(ws.drawn.kind)
+            drawn_context = _drawn_generate!(ws, pars, generate, context.tdpreds,
+                context.tipreds, context.time, context.dt, context.subject, context.row)
+            ll = _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const,
+                trace, generate, drawn_context, steps, learn)
+            _drawn_release!(ws.drawn)
+            return ll
+        end
+    end
     # A row whose items have a non-mean cell reading a state is integrated
     # over those states (mixture_update.jl).
     generate === nothing && context !== nothing && _ekf_mixture_row(ws, observed) &&
@@ -473,11 +506,22 @@ a union at a call that runs once per row, where it used to be concrete.
 @inline function _ekf_binary_subset(ws::ContinuousEKFWorkspace, observed)
     types = ws.sp.manifesttype
     isempty(types) && return view(ws.binary_buf, 1:0)
+    # In the order the filter applies them (`CTSEMMeasurementRule.order`).
+    order = ws.sp.measurement.order
     n = 0
-    @inbounds for i in observed
-        if _ekf_is_categorical(types, i)
-            n += 1
-            ws.binary_buf[n] = i
+    if isempty(order)
+        @inbounds for i in observed
+            if _ekf_is_categorical(types, i)
+                n += 1
+                ws.binary_buf[n] = i
+            end
+        end
+    else
+        @inbounds for i in order
+            if _ekf_is_categorical(types, i) && i in observed
+                n += 1
+                ws.binary_buf[n] = i
+            end
         end
     end
     return view(ws.binary_buf, 1:n)
@@ -531,6 +575,21 @@ end
 
 function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
     data::AbstractMatrix, obs_col::Int, observed, generate, record)
+    # In the measurement rule's order where it has one
+    # (`CTSEMMeasurementRule.order`), as `_ekf_binary_subset` lists them for
+    # the record. Two methods rather than one loop over either, so the loop
+    # is over one concrete type.
+    order = ws.sp.measurement.order
+    return isempty(order) ?
+        _ekf_categorical_items!(ws, pars, data, obs_col, observed, observed, false,
+            generate, record) :
+        _ekf_categorical_items!(ws, pars, data, obs_col, order, observed, true,
+            generate, record)
+end
+
+function _ekf_categorical_items!(ws::ContinuousEKFWorkspace, pars,
+    data::AbstractMatrix, obs_col::Int, items, observed, check::Bool, generate,
+    record)
     T = eltype(ws.state)
     types = ws.sp.manifesttype
     n = ws.state_dim
@@ -539,18 +598,19 @@ function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
     @inbounds for j in 1:n
         prior[j] = ws.state[j]
     end
-    @inbounds for i in observed
+    @inbounds for i in items
         _ekf_is_categorical(types, i) || continue
+        check && !(i in observed) && continue
         # The direction the observation informs is the measurement's Jacobian,
         # as in the Gaussian update; see `_ekf_categorical_offset`.
         λ = view(pars.Jy, i, :)
         μ = _ekf_categorical_offset(pars, i, prior, n)
         τ = _ordinal_thresholds!(ws, pars, i)
+        # The manifest's type, or with mixture components its mixed kind.
+        kind = _item_kind(ws.sp, i)
         y = generate === nothing ? data[i, obs_col] :
-            _generate_binary!(generate, ws, pars, λ, μ, i, obs_col, n, τ,
-                Int(types[i]))
-        contribution = _ekf_binary_update!(ws, λ, μ, y, n,
-            τ, Int(types[i]), record)
+            _generate_binary!(generate, ws, pars, λ, μ, i, obs_col, n, τ, kind)
+        contribution = _ekf_binary_update!(ws, λ, μ, y, n, τ, kind, record)
         isfinite(contribution) || return nothing
         total += contribution
     end
@@ -606,6 +666,9 @@ the way out and is not worth the confusion.
 """
 function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
     row::Int, obs_col::Int, n::Int, thresholds, kind::Int)
+    # With mixture components: one of them at its weight, then its draw.
+    kind >= CTSEM_OBS_MIXED && return _generate_mixture!(gen, ws, pars, λ, μ, row,
+        obs_col, n, thresholds, kind)
     T = eltype(ws.state)
     nodes, weights = _binary_rule()
     P = ws.P_predict.data
@@ -643,14 +706,10 @@ function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
         v = ηbar + sqrt(s2 + sv * sv) * T(gen.base[row, r])
         u1 = rand(gen.rng)
         u2 = rand(gen.rng)
-        τd, wd, cont = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
+        τd, wd = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
             Float64(_primal(w)), gen.rng)
-        if cont != 0.0
-            y = T(cont)
-        else
-            up, t = _wiener_draw(Float64(_primal(v)), Float64(_primal(a)), wd, u1, u2)
-            y = T((t + τd) * (up ? 1 : -1))
-        end
+        up, t = _wiener_draw(Float64(_primal(v)), Float64(_primal(a)), wd, u1, u2)
+        y = T((t + τd) * (up ? 1 : -1))
     elseif kind == CTSEM_OBS_COUNT
         # A count's marginal `∫ Poisson(y | e^η) φ(η; ηbar, s²) dη` has no closed
         # form, so it is drawn in the two stages that define it -- the linear
@@ -1730,6 +1789,7 @@ end
     # which boxed both views on every row with a TD predictor.
     _ctsem_mulvec!(ws.bufferQ.r, pars.TDPREDEFFECT, tdpreds)
     ws.state .+= ws.bufferQ.r
+    ws.td_identity && return nothing
     _ctsem_mul!(ws.bufferQ.intermediate, pars.Jtd, ws.P_predict.data)
     _mul_right_transpose!(ws.bufferQ.out, ws.bufferQ.intermediate, pars.Jtd,
         ws.state_dim, ws.state_dim, ws.state_dim)
@@ -1835,13 +1895,23 @@ a start takes where its noise reads a latent's solved mean
 (`CTSEMStationaryElements`'s `reevaluate`).
 
 The mean is `-DRIFT \\ CINT` over the leading block of genuine dynamics, the
-block the prediction's intercept solve uses. The covariance solves
-`DRIFT X + X DRIFT' + DIFFUSIONcov = 0` over the diffusion states, the block the
-prediction's Lyapunov solve uses; every other entry of those rows and columns
-is zero -- a latent outside the diffusion block is driven by no noise and sits
-at its mean, and the carrier states of random effects that do not enter the
-dynamics are independent of them. So the two agree with what the prediction
-itself converges to over a long interval, which is the point.
+block the prediction's intercept solve uses, and the covariance the solution
+of `DRIFT X + X DRIFT' + DIFFUSIONcov = 0` over the diffusion states, the
+block the prediction's noise uses: the stationary moments. Where the drift is
+slow against the data, or has no stationary distribution, they are instead
+the moments at a horizon `h` of a process started at zero at time zero,
+`int_0^h e^{DRIFT s} ds CINT` and
+`int_0^h e^{DRIFT s} DIFFUSIONcov e^{DRIFT' s} ds`
+(`_ctsem_stationary_solve!`, `_ctsem_stationary_noise!`), which exist for
+every drift, so the start's density has no edge where a mode crosses zero.
+`h` follows the drift's time scale smoothly (`_ctsem_stationary_horizon!`):
+infinite, the stationary moments exactly, while the time scale is under the
+longest subject's span, and the model's `horizon` (`CTSEMStationaryElements`),
+ten such spans, once it reaches ten. Every other entry of those rows and columns is zero -- a latent
+outside the diffusion block is driven by no noise and sits at its mean, and
+the carrier states of random effects that do not enter the dynamics are
+independent of them. So the two agree with what the prediction itself reaches
+over an interval of `H`.
 
 **Only defined for dynamics that are the subject's constants.** R refuses a
 model whose DRIFT or CINT over these states reads a state or a time dependent
@@ -1855,16 +1925,18 @@ predicted mean on every later row: the caller runs the predict group at the
 start mean first (twice where the mean is solved here, `reevaluate`), so a
 cell written by a transform holds its value rather than `UNSET_PARAMETER`.
 
-`false` when `DRIFT` is singular, or when the solution is not a covariance --
-the drift is unstable and there is no stationary distribution -- and the
-caller treats the point as invalid. The stability test is the Lyapunov one:
-with the noise reaching every diffusion state, `X` is semi-definite exactly when
-the drift over them is stable.
+`false` when a moment is not finite, and on a model without a horizon
+(`Inf`) also when `DRIFT` is singular or the solution is not a covariance --
+the drift is unstable and there is no stationary distribution; the caller
+treats the point as invalid.
 
-Scratch: `affine_buffer` for the mean, `diffusion_buffer` and the leading block
-of `discretization_buffer.input` for the covariance, `bufferQ` for the
-diffusion covariance. None holds anything at the point either caller runs
-this.
+Scratch: `affine_buffer` for the mean (`r` the intercept it integrates, `s`
+the mean), `diffusion_buffer` and the leading block of
+`discretization_buffer.input` for the time scale and the covariance
+(`intermediate` the noise), the block past the state dimension of `input`
+for the drift scaled by `h`, `discretization_buffer`'s two series buffers for
+the integrals, `bufferQ` for the diffusion covariance. None holds anything at
+the point either caller runs this.
 """
 function _ctsem_stationary!(P, x, ws, pars, covariance::Bool=true)
     n = ws.state_dim
@@ -1877,13 +1949,18 @@ function _ctsem_stationary!(P, x, ws, pars, covariance::Bool=true)
     # from the layout on every iteration.
     DRIFT = pars.DRIFT
     CINT = pars.CINT
+    db = ws.diffusion_buffer
+    # The drift over the diffusion states, which the covariance then reads.
+    A = view(ws.discretization_buffer.input, 1:k, 1:k)
+    horizon = first(_ctsem_stationary_horizon!(A, db.intermediate, db.out, DRIFT, dyn,
+        nothing, ws.lyap_buffer, ws.sp.stationary_elements.horizon))
     @inbounds for j in 1:naff, i in 1:naff
         ab.intermediate[i, j] = DRIFT[i, j]
     end
     @inbounds for i in 1:naff
-        ab.s[i] = -CINT[i]
+        ab.r[i] = CINT[i]
     end
-    _solve_square_system!(ab.intermediate, ab.s, ab.piv, ab.dim)
+    _ctsem_stationary_solve!(ab, ws.discretization_buffer.series_icpt, horizon)
     if !covariance
         @inbounds for i in 1:naff
             isfinite(ab.s[i]) || return false
@@ -1896,18 +1973,14 @@ function _ctsem_stationary!(P, x, ws, pars, covariance::Bool=true)
 
     ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION, _ctsem_diffusion_code(ws.sp),
         ws.state_dim)
-    db = ws.diffusion_buffer
-    A = view(ws.discretization_buffer.input, 1:k, 1:k)
     @inbounds for j in 1:k, i in 1:k
-        A[i, j] = DRIFT[dyn[i], dyn[j]]
         db.intermediate[i, j] = ws.bufferQ.out[dyn[i], dyn[j]]
     end
-    my_lyap!(db.out, A, db.intermediate, ws.lyap_buffer)
+    _ctsem_stationary_noise!(db.out, A, db.intermediate, ws, k, horizon) || return false
 
     @inbounds for i in 1:naff
         isfinite(ab.s[i]) || return false
     end
-    _ctsem_semidefinite(db.out, db.intermediate, k) || return false
 
     @inbounds for i in 1:naff
         x[i] = ab.s[i]
@@ -1918,6 +1991,173 @@ function _ctsem_stationary!(P, x, ws, pars, covariance::Bool=true)
     end
     @inbounds for j in 1:k, i in 1:k
         P[dyn[i], dyn[j]] = db.out[i, j]
+    end
+    return true
+end
+
+"""
+    _ctsem_stationary_horizon!(A, N, P, DRIFT, dyn, inclosure, lyap, H)
+
+The horizon a stationary start integrates its moments to, with its derivative
+in the drift's time scale and that time scale: `(h, dh/dtc, tc)`. `A` gets
+the drift over the diffusion states `dyn` (`inclosure` `nothing`) or the
+closure's drift there (`_ctsem_closure_drift`), and is left for the
+covariance. Unless the model's horizon `H` is `Inf`, `P` gets the time
+scale's Lyapunov solution and `N` is overwritten
+(`_ctsem_stationary_timescale!`), and `h` is
+`_ctsem_horizon_of_timescale(tc, H)`. The reverse pass recomputes it from the
+recorded drift. Value-only branches, so a derivative takes its primal's.
+"""
+function _ctsem_stationary_horizon!(A, N, P, DRIFT, dyn, inclosure, lyap, H::Float64)
+    T = eltype(P)
+    k = length(dyn)
+    @inbounds for j in 1:k, i in 1:k
+        A[i, j] = _ctsem_horizon_drift(DRIFT, inclosure, dyn[i], dyn[j])
+    end
+    isinf(H) && return (T(Inf), zero(T), zero(T))
+    tc = _ctsem_stationary_timescale!(P, A, N, dyn, inclosure, lyap)
+    h, g = _ctsem_horizon_of_timescale(tc, H)
+    return (h, g, tc)
+end
+
+@inline _ctsem_horizon_drift(DRIFT, ::Nothing, i::Int, j::Int) = @inbounds DRIFT[i, j]
+@inline _ctsem_horizon_drift(DRIFT, inclosure::Vector{Bool}, i::Int, j::Int) =
+    _ctsem_closure_drift(DRIFT, inclosure, i, j)
+# Whether entry `(i, j)` of that drift is DRIFT's own, so carries a cotangent.
+@inline _ctsem_horizon_free(::Nothing, i::Int, j::Int) = true
+@inline _ctsem_horizon_free(inclosure::Vector{Bool}, i::Int, j::Int) =
+    _ctsem_in_closure(inclosure, i) && _ctsem_in_closure(inclosure, j)
+
+"""
+    _ctsem_stationary_timescale!(P, A, N, dyn, inclosure, lyap)
+
+The time scale a stationary start's horizon follows: `tc = 2 ||P||_F`, `P`
+the solution of `A P + P A' + N = 0` over the leading `k = length(dyn)`
+blocks, `N` the identity on the diffusion states the start solves (all of
+them, or the closure's). `P` is the covariance the drift settles to under
+unit noise on those states. For one state with drift `-1/τ`, `tc = τ`, and
+for any stable drift `tc` is at least the slowest mode's time constant: a left
+eigenvector `w` with eigenvalue `λ` has `w' P w = |w|^2 / (2 |Re λ|)`. It
+also bounds how far the moments at a horizon `h` are from the stationary
+ones, `e^{A h} X e^{A' h}`: `||e^{A h}||^2 <= κ(P) e^{-2 h / tc}`, by
+`d/dt (y' P y) = -|y|^2` along `y = e^{A' t} x`. It reads the drift alone,
+so a start whose noise reads its mean (`reevaluate`) solves the mean at the
+horizon its covariance then takes. `Inf` where `P` is not a covariance
+(`_ctsem_semidefinite`, over `N`'s storage): the drift has a mode that does
+not settle. `N` is overwritten.
+"""
+function _ctsem_stationary_timescale!(P, A, N, dyn, inclosure, lyap)
+    T = eltype(P)
+    k = length(dyn)
+    k == 0 && return zero(T)
+    @inbounds for j in 1:k, i in 1:k
+        N[i, j] = (i == j && _ctsem_horizon_free(inclosure, dyn[i], dyn[i])) ?
+            one(T) : zero(T)
+    end
+    my_lyap!(P, A, N, lyap)
+    _ctsem_semidefinite(P, N, k) || return T(Inf)
+    s = zero(T)
+    @inbounds for j in 1:k, i in 1:k
+        s += P[i, j]^2
+    end
+    # No noise reaches the solved states: no time scale, and `sqrt` has no
+    # derivative at zero.
+    _primal(s) > 0 || return zero(T)
+    return 2 * sqrt(s)
+end
+
+"""
+    _ctsem_horizon_of_timescale(tc, H)
+
+The horizon a stationary start integrates to for a drift of time scale `tc`
+(`_ctsem_stationary_timescale!`) on a model of horizon `H`, which R sets to
+ten times the longest subject's span, and its derivative in `tc`: `Inf`, the
+stationary moments, while `tc` is under that span, `H / 10`; `H` from
+`tc = H` on, an unstable drift's `tc = Inf` included. Between them, with
+`u = (tc - H/10) / (0.9 H)`, it is `H (1 + e^q)`, `q = 1/u - 1/(1 - u)`,
+which falls from infinity at `u = 0` to `H` at `u = 1`, where every
+derivative of `e^q` is zero. Where that is over fifty times `tc` it is `Inf`:
+the moments there differ from the stationary ones by a factor below
+`κ e^-100`. That is up to about `tc = 3.2` spans, and for one mode the
+moments agree with the stationary ones to 1e-6 up to about 4.6 spans.
+"""
+function _ctsem_horizon_of_timescale(tc::T, H::Float64) where {T}
+    isinf(H) && return (T(Inf), zero(T))
+    isfinite(tc) || return (T(H), zero(T))
+    lo = H / 10
+    tc <= lo && return (T(Inf), zero(T))
+    u = (tc - lo) / (0.9 * H)
+    u >= 1 && return (T(H), zero(T))
+    e = exp(1 / u - 1 / (1 - u))
+    h = H * (1 + e)
+    h > 50 * tc && return (T(Inf), zero(T))
+    return (h, -e * (1 / u^2 + 1 / (1 - u)^2) / 0.9)
+end
+
+"""
+    _ctsem_stationary_solve!(ab, series, horizon)
+
+A stationary start's mean over the leading block of `ab`:
+`int_0^h e^{A s} ds r`, `A` in `ab.intermediate` and `r` in `ab.r`, into
+`ab.s`. At `h = Inf` that is `-A \\ r`, solved in place over
+`ab.intermediate`, and singular where `A` is. Otherwise the integral by the
+series kernel (`_series_intercept!`, taped in `series`), which exists for every
+`A`: on the drift scaled by `h`, which `ab.intermediate` is left holding, to a
+horizon of one, `int_0^h e^{A s} ds = h int_0^1 e^{h A s} ds`, so that `h` may
+carry derivatives.
+"""
+function _ctsem_stationary_solve!(ab, series, horizon)
+    naff = ab.dim
+    if isinf(horizon)
+        @inbounds for i in 1:naff
+            ab.s[i] = -ab.r[i]
+        end
+        _solve_square_system!(ab.intermediate, ab.s, ab.piv, naff)
+        return ab.s
+    end
+    @inbounds for j in 1:naff, i in 1:naff
+        ab.intermediate[i, j] *= horizon
+    end
+    Phi = _series_intercept!(series, ab.intermediate, 1.0, naff)
+    @inbounds for i in 1:naff
+        v = zero(eltype(ab.s))
+        for j in 1:naff
+            v += Phi[i, j] * ab.r[j]
+        end
+        ab.s[i] = horizon * v
+    end
+    return ab.s
+end
+
+"""
+    _ctsem_stationary_noise!(X, A, Q, ws, k, horizon)
+
+A stationary start's covariance over the diffusion states:
+`int_0^h e^{A s} Q e^{A' s} ds` over the leading `k x k` blocks, into `X`. At
+`h = Inf` the Lyapunov solve `A X + X A' + Q = 0` (`my_lyap!`), a covariance
+only for a stable `A`, which the test of it checks (`_ctsem_semidefinite`, over
+`Q`'s storage). Otherwise the series kernel (`_series_noise!`, taped in
+`ws.discretization_buffer.series`, which keeps `Q` for the reverse), a
+covariance for every `A`, and `A` and `Q` are left as they were: on `h A`, in
+the block of `ws.discretization_buffer.input` past the state dimension, to a
+horizon of one, as the mean is (`_ctsem_stationary_solve!`). Whether `X` is a
+finite covariance.
+"""
+function _ctsem_stationary_noise!(X, A, Q, ws, k::Int, horizon)
+    if isinf(horizon)
+        my_lyap!(X, A, Q, ws.lyap_buffer)
+        return _ctsem_semidefinite(X, Q, k)
+    end
+    n = ws.state_dim
+    Ah = view(ws.discretization_buffer.input, (n + 1):(n + k), (n + 1):(n + k))
+    @inbounds for j in 1:k, i in 1:k
+        Ah[i, j] = horizon * A[i, j]
+    end
+    V = _series_noise!(ws.discretization_buffer.series, Ah, Q, 1.0, k)
+    @inbounds for j in 1:k, i in 1:k
+        v = horizon * V[i, j]
+        isfinite(v) || return false
+        X[i, j] = v
     end
     return true
 end
@@ -2027,11 +2267,16 @@ end
 
 The marked T0MEANS cells at their stationary values, asymCINT: `-DRIFT \\ CINT`
 over the closure system (`_ctsem_closure_drift`), written over `x` at the
-marked latents only. Beside drivers that never settle (`se.drivers`) it is
-the point on their path at their start: `D z̄ + k`, `z̄` their T0MEANS as they
-stand in `x`, `D` from `_ctsem_stationary_drive!` and `A k = D c_z - c` over
-the closure, `c_z` their CINT (a trend's slope). `k` stays in
-`ws.affine_buffer.s`, where the record reads it. Beside latents whose T0MEANS
+marked latents only, or its integral to the horizon `_ctsem_stationary!` takes,
+on the closure's drift (`_ctsem_closure_horizon!`). Beside drivers
+that never settle (`se.drivers`) it is the point on their path at their start:
+`D z̄ + k`, `z̄` their T0MEANS as they stand in `x`, `D` from
+`_ctsem_stationary_drive!` and `A k = D c_z - c` over the closure, `c_z` their
+CINT (a trend's slope), `k` integrated to the horizon as the plain mean is.
+`D` itself is the settled one at any horizon, so near a closure mode at zero
+the drivers' part has the edge the horizon removes elsewhere. `k` stays in
+`ws.affine_buffer.s`, and the intercept it integrates, `c - D c_z`, in
+`ws.affine_buffer.r`, where the record reads them. Beside latents whose T0MEANS
 is as written (`se.given_mean`) the mean is conditioned on theirs: `+ R e`,
 `R` the marked latents' regression on them in the closure's stationary
 distribution (`_ctsem_stationary_regression_row!`) and `e` their T0MEANS less
@@ -2050,21 +2295,22 @@ function _ctsem_stationary_elements_mean!(x, ws, pars, se::CTSEMStationaryElemen
     nz > 0 && (_ctsem_stationary_drive!(ws, pars, se) || return false)
     sd = ws.stationary_drive
     D = sd.D
+    horizon = _ctsem_closure_horizon!(ws, pars, se)
     @inbounds for j in 1:naff, i in 1:naff
         ab.intermediate[i, j] = _ctsem_closure_drift(DRIFT, inclosure, i, j)
     end
     @inbounds for i in 1:naff
         if _ctsem_in_closure(inclosure, i)
-            v = -CINT[i]
+            v = CINT[i]
             for j in 1:nz
-                v += D[i, j] * CINT[Z[j]]
+                v -= D[i, j] * CINT[Z[j]]
             end
-            ab.s[i] = v
+            ab.r[i] = v
         else
-            ab.s[i] = zero(eltype(ab.s))
+            ab.r[i] = zero(eltype(ab.r))
         end
     end
-    _solve_square_system!(ab.intermediate, ab.s, ab.piv, ab.dim)
+    _ctsem_stationary_solve!(ab, ws.discretization_buffer.series_icpt, horizon)
     @inbounds for i in se.means
         isfinite(ab.s[i]) || return false
     end
@@ -2101,12 +2347,32 @@ function _ctsem_stationary_elements_mean!(x, ws, pars, se::CTSEMStationaryElemen
 end
 
 """
+    _ctsem_closure_horizon!(ws, pars, se)
+
+The horizon of `_ctsem_stationary!` for the stationary elements: on the
+closure's drift over the diffusion states (`_ctsem_stationary_horizon!`),
+which it leaves in `ws.discretization_buffer.input`'s leading block, with
+unit noise on the closure's states alone. The diffusion buffer's
+`intermediate` and `out` are its scratch.
+"""
+function _ctsem_closure_horizon!(ws, pars, se::CTSEMStationaryElements)
+    db = ws.diffusion_buffer
+    dyn = ws.diffusion_state_indices
+    k = length(dyn)
+    A = view(ws.discretization_buffer.input, 1:k, 1:k)
+    return first(_ctsem_stationary_horizon!(A, db.intermediate, db.out, pars.DRIFT, dyn,
+        se.inclosure, ws.lyap_buffer, se.horizon))
+end
+
+"""
     _ctsem_stationary_closure_cov!(ws, pars, se)
 
 The closure's stationary covariance over the diffusion states, into
-`ws.diffusion_buffer.out`: the Lyapunov solve on the closure's drift
-(`_ctsem_closure_drift`, left in `ws.discretization_buffer.input`'s leading
-block) and its noise, none outside it. `false` when it is not a covariance.
+`ws.diffusion_buffer.out`: on the closure's drift (`_ctsem_closure_drift`,
+left in `ws.discretization_buffer.input`'s leading block) and its noise, none
+outside it, to the horizon `_ctsem_stationary!` takes
+(`_ctsem_closure_horizon!`, `_ctsem_stationary_noise!`). `false` when it is
+not a covariance.
 """
 function _ctsem_stationary_closure_cov!(ws, pars, se::CTSEMStationaryElements)
     db = ws.diffusion_buffer
@@ -2114,18 +2380,16 @@ function _ctsem_stationary_closure_cov!(ws, pars, se::CTSEMStationaryElements)
     dyn = ws.diffusion_state_indices
     k = length(dyn)
     inclosure = se.inclosure
-    DRIFT = pars.DRIFT
+    horizon = _ctsem_closure_horizon!(ws, pars, se)
     ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferQ, pars.DIFFUSION, _ctsem_diffusion_code(ws.sp),
         ws.state_dim)
     A = view(ws.discretization_buffer.input, 1:k, 1:k)
     @inbounds for j in 1:k, i in 1:k
-        A[i, j] = _ctsem_closure_drift(DRIFT, inclosure, dyn[i], dyn[j])
         db.intermediate[i, j] = (_ctsem_in_closure(inclosure, dyn[i]) &&
             _ctsem_in_closure(inclosure, dyn[j])) ? ws.bufferQ.out[dyn[i], dyn[j]] :
             zero(T)
     end
-    my_lyap!(db.out, A, db.intermediate, ws.lyap_buffer)
-    return _ctsem_semidefinite(db.out, db.intermediate, k)
+    return _ctsem_stationary_noise!(db.out, A, db.intermediate, ws, k, horizon)
 end
 
 """
@@ -2558,6 +2822,9 @@ function _extended_kalman_filter_continuous!(
     _hybrid_inactive!(ws.hyb, sp.hybrid, _ekf_has_categorical(ws))
     _ekf_gaussian_call(ws, _hybrid_start!, _ctsem_noop, ws.hyb, sp.hybrid, data,
         ws.state_dim, ws.manifest_dim)
+    # Slopes that depend on the subject's values, once a pass.
+    sp.hybrid.varying && _ekf_gaussian_call(ws, _hybrid_pass_slopes!, _ctsem_noop,
+        ws.hyb, sp.hybrid, ws.subject_values, sp)
     # Beside a categorical indicator, initial means into the first state
     # instead (`_hybrid_fold!`), once a pass, behind a barrier so a
     # categorical model without them compiles none of it.
@@ -2654,7 +2921,7 @@ function _extended_kalman_filter_continuous!(
     _record_row_prior!(trace, ws, pars, 1)
     # The context only where the update iterates: passed to a linear model's
     # update, it had to be built at every row, 4-6 per cent of its gradient.
-    ll = (ws.relinearise || _mixture_possible(ws)) ?
+    ll = (ws.relinearise || _mixture_possible(ws) || _drawn_context(ws, generate)) ?
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate,
             update_context, _ctsem_relin_steps(relin, 1), relin_learn) :
         _ekf_update_observed!(ws, pars, data, 1, log2π_const, trace, generate)
@@ -2732,7 +2999,8 @@ function _extended_kalman_filter_continuous!(
         apply_complex_transforms_at_indices!(all_params, ws.td_param_indices, sp.td_transforms, td_context)
         _record_td!(trace, ws, pars, td_context.tdpreds, ws.state_dim)
         _apply_td_impulse!(ws, pars, td_context.tdpreds)
-        _record_td_transition!(trace, pars, t_idx, size(tdpreds, 1))
+        # An identity Jtd leaves the interval's transition as it is.
+        _record_td_transition!(trace, pars, t_idx, ws.td_identity ? 0 : size(tdpreds, 1))
 
         measurement_context = CTSEMRowContext(ws.state, pars, td_context.tdpreds, tipreds,
             curr_timestep, Δt, Int(subject), t_idx)
@@ -2747,7 +3015,7 @@ function _extended_kalman_filter_continuous!(
             _record_theta!(trace, pars, ws.manifest_dim)
         end
         _record_row_prior!(trace, ws, pars, t_idx)
-        row_ll = (ws.relinearise || _mixture_possible(ws)) ?
+        row_ll = (ws.relinearise || _mixture_possible(ws) || _drawn_context(ws, generate)) ?
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate,
                 measurement_context, _ctsem_relin_steps(relin, t_idx), relin_learn) :
             _ekf_update_observed!(ws, pars, data, t_idx, log2π_const, trace, generate)

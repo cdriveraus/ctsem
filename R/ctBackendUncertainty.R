@@ -59,7 +59,7 @@
 # Both routes evaluate under the chunk ceiling already in force, and neither
 # sets one: the subject loop's chunk count sets its summation order, so the
 # two agree bitwise only at the same count. The per-draw closure used
-# `ctJuliaEvaluate()`'s own `cores = 2` while the batch ran at whatever the
+# `ctFitObjective()`'s own `cores = 2` while the batch ran at whatever the
 # session held, and at any other ceiling they came apart in the last bits --
 # 1.8e-12 on test-backend-uncertainty.R's fixture at one chunk against two,
 # with two or more Julia threads. It also overrode the ceiling the caller had
@@ -70,7 +70,7 @@
     stop("Unsupported fit class for backend uncertainty.", call. = FALSE)
   }
   wantgrad <- isTRUE(gradient)
-  evaluate <- function(parm) ctJuliaEvaluate(fit, parm, gradient = wantgrad,
+  evaluate <- function(parm) ctFitObjective(fit, parm, gradient = wantgrad,
     cores = NA)
   fn <- function(parm) {
     result <- try(evaluate(as.numeric(parm)), silent = TRUE)
@@ -218,7 +218,7 @@
       "needs the model rebuilt per resample rather than re-evaluated. ",
       # `stored` is served by `ctOptimUncertainty()` before it reaches here, so
       # it is named in the message rather than added to the list checked above.
-      "Available: ", paste(c(.ctBackendUncertaintySupported, "stored"),
+      "Available: ", paste(c(.ctBackendUncertaintySupported, "redraw"),
         collapse = ", "), ".", call. = FALSE)
   }
 
@@ -232,15 +232,13 @@
     stop("uncertainty='", uncertainty, "' is not available for an ",
       "intoverstates=FALSE fit: it would score the marginal likelihood, ",
       "which is not what this fit maximised. Use uncertainty='hessian', ",
-      "which profiles the states out, or fit with optimize=FALSE to sample ",
+      "which profiles the states out, or fit with sample=TRUE to sample ",
       "the states and read the posterior directly.", call. = FALSE)
   }
 
   # `control$flat = 'natural'`: the parameters without a prior are flat on
   # their natural scale rather than on the raw one (R/ctNaturalPrior.R), in the
-  # density the method integrates over. `target`, below, is the fit with that
-  # prior on its specification, which builds an objective of its own; the fit,
-  # its estimate and its optimisation objective are untouched.
+  # density the method integrates over.
   flat <- .ctJuliaOr(control$flat, "raw")
   control$flat <- NULL
   if (!identical(flat, "raw") && !identical(flat, "natural")) stop(
@@ -254,17 +252,21 @@
     stop("The fit has no finite raw parameter estimate to work from.", call. = FALSE)
   }
   shape <- .ctBackendDataShape(fit)
-  natural <- NULL
+  # The methods that integrate over a density take the terms it has beyond the
+  # objective (`.ctJuliaDensityPrior()`): `target` is the fit with them on its
+  # specification, which builds an objective of its own; the fit, its estimate
+  # and its optimisation objective are untouched. The others describe the
+  # objective's curvature or its scores, and evaluate the objective.
   target <- fit
-  if (identical(flat, "natural")) {
-    natural <- .ctJuliaNaturalPrior(fit$model_spec)
-    if (nrow(natural)) target$model_spec$naturalprior <- natural
-  }
+  density <- if (uncertainty %in% c("checked", "is"))
+    .ctJuliaDensityPrior(fit$model_spec, flat)
+  if (NROW(density)) target$model_spec$densityprior <- density
   lpgFunc <- lpg(target)
   # The fit's modes held while this stage evaluates its objective
   # (R/ctJuliaFitModes.R): the curvature, the screen, the interval check and
   # any draws read the function the estimate and its Hessian were reached on.
-  .ctJuliaHoldModes(target$model_spec, .ctJuliaFitModes(fit))
+  .ctJuliaHoldModes(fit$model_spec, .ctJuliaFitModes(fit))
+  if (NROW(density)) .ctJuliaHoldModes(target$model_spec, .ctJuliaFitModes(fit))
 
   # `cores` here means engine threads, not R processes: the Julia engine splits
   # its own subject loop, so each log-probability evaluation is parallel and
@@ -337,22 +339,22 @@
     .ctBackendHessian(fit, est, verbose = verbose)
   } else NULL
   control$analyticHessian <- NULL
-  # The natural-scale prior's curvature, which is separable: its diagonal. For
+  # The density's own terms' curvature, which is separable: its diagonal. For
   # this call's check and sampling only: the fit keeps its objective's own
   # curvature (below), which its certification, the continuation, adequacy and
-  # a later raw-flat call read.
+  # a later call read.
   objectivehessian <- hessian
-  if (!is.null(hessian) && length(natural) && nrow(natural)) {
-    curvature <- .ctNaturalCurvature(natural, .ctBackendRawFull(fit$model_spec, est))
-    hessian[cbind(natural$index, natural$index)] <-
-      hessian[cbind(natural$index, natural$index)] + curvature
+  if (!is.null(hessian) && NROW(density)) {
+    curvature <- .ctDensityCurvature(density, .ctBackendRawFull(fit$model_spec, est))
+    hessian[cbind(density$index, density$index)] <-
+      hessian[cbind(density$index, density$index)] + curvature
   }
 
   # The flat directions of that Hessian, as the engine walked them: the fit's
   # finish where the Hessian is its own, else a walk now
-  # (`.ctBackendFlatScreen()`).
+  # (`.ctBackendFlatScreen()`), on the objective the Hessian is of.
   flatscreen <- .ctBackendFlatScreen(stored, objectivehessian, hessian, est,
-    lpgFunc, cores)
+    lpg(fit), cores)
   uncertaintyfit <- ctOptimComputeUncertainty(est = est, standata = shape,
     sm = NULL, lpgFunc = lpgFunc, uncertainty = uncertainty,
     finishsamples = finishsamples, cores = cores, matsetup = NA,
@@ -414,11 +416,11 @@
   # describing the previous method would be worse than none.
   uncertaintyfit$intervalcheck <- .ctBackendIntervalCheck(uncertaintyfit$hessian,
     fit$estimate$se, names(fit$estimate$se),
-    # The null mass the covariance construction actually used, so the report
-    # and the intervals cannot disagree about which coordinates were dropped;
-    # after a route that drew gave a dropped direction a width, only what is
-    # still held. See `.ctBackendHeldMass()`.
-    mass = .ctBackendHeldMass(uncertaintyfit$details))
+    # The directions the covariance construction actually dropped, so the
+    # report and the intervals cannot disagree about which coordinates those
+    # are; after a route that drew gave a dropped direction a width, only what
+    # is still held. See `.ctBackendHeldDirections()`.
+    directions = .ctBackendHeldDirections(uncertaintyfit$details))
   # Where the curvature this call used was evaluated. `est` is this call's own
   # point, which is not always the fit's: `ctOptimUncertainty()` can be handed
   # an estimate from elsewhere.
@@ -620,8 +622,8 @@
 # What `priors = TRUE` builds on the Laplace route: a standard
 # `normal(0, 1)` on every raw coordinate the loop below reaches -- each
 # level's random-effect sds, its correlations, and, for a reduced-rank level,
-# its loadings instead of the scales (see the comment at `load_index` below
-# for why those are scaled by `1 / sqrt(rank)` rather than left at 1). Time
+# its loadings instead of the scales, whose prior has a scale of its own
+# (`.ctLoadingPriorSd`). Time
 # independent predictor effects get their own scale from `standata`, not this
 # one. One of the seven leverage constants that move where a fit ends
 # (`review/OPTIM-consolidation-plan-2026-09-25.md` Appendix B) --
@@ -638,9 +640,6 @@
   if (is.na(nparams)) nparams <- 0L
   index <- seq_len(nparams)
   scale <- rep(1, nparams)
-  logabs_index <- integer()
-  logabs_power <- numeric()
-  loadblocks <- list()
 
   for (level in laplace$levels) {
     # Stated entries (index 0) are not parameters and take no prior.
@@ -654,30 +653,11 @@
       index <- c(index, corfree)
       scale <- c(scale, rep(1, length(corfree)))
     }
-    # A reduced level carries loadings instead, and they need a prior of their
-    # own rather than the scales' -- a row of `L` contributes its squared norm
-    # to that parameter's population variance, so `rank` independent
-    # `normal(0, 1)` loadings would imply a variance of `rank` rather than of
-    # 1, and the same nominal prior would mean something different at every
-    # rank. Scaling by `1/sqrt(rank)` keeps the implied population variance at
-    # 1 whatever rank was asked for, which is what makes a rank a restriction
-    # on shape rather than an accidental change of scale. That holds for an
-    # effect with `rank` loadings; the effects leading the triangle have fewer,
-    # and the triangle's Jacobian (`.ctLoadingLeaders()`) makes up for that,
-    # so the prior on the covariance does not depend on which effects lead.
+    # A reduced level carries loadings, at one scale whatever the rank
+    # (`.ctLoadingPriorSd`).
     if (length(level$load_index)) {
-      rank <- as.integer(if (is.null(level$rank)) 1L else level$rank)[1L]
-      if (!is.finite(rank) || rank < 1L) rank <- 1L
       index <- c(index, as.integer(level$load_index))
-      # A level with blocks scales each loading by the dimensions its own
-      # effect shares (`.ctJuliaBlockPattern()`), the same rule.
-      scale <- c(scale, if (length(level$load_prior) == length(level$load_index))
-        as.numeric(level$load_prior) else rep(1 / sqrt(rank), length(level$load_index)))
-      leaders <- .ctLoadingLeaders(level)
-      logabs_index <- c(logabs_index, leaders$index)
-      logabs_power <- c(logabs_power, leaders$power)
-      loadblocks <- c(loadblocks, Filter(function(M) ncol(M) > 1L,
-        lapply(.ctLoadingBlocks(level), `[[`, "index")))
+      scale <- c(scale, rep(.ctLoadingPriorScale(level), length(level$load_index)))
     }
     # Own variances (`popunique`) take a full-rank sd's transform, and so its
     # prior.
@@ -705,16 +685,9 @@
   if (!is.finite(priormod)) priormod <- 1
   nsubsets <- as.numeric(standata$nsubsets)[1L]
   if (!is.finite(nsubsets) || nsubsets <= 0) nsubsets <- 1
-  out <- list(index = as.integer(index), scale = as.numeric(scale),
-    weight = priormod / nsubsets)
-  # The loading triangle's Jacobian and blocks, only where a block has two or
-  # more dimensions: a spec without one is the list it always was.
-  if (length(logabs_index)) {
-    out$logabs_index <- as.integer(logabs_index)
-    out$logabs_power <- as.numeric(logabs_power)
-    out$loadblocks <- loadblocks
-  }
-  out
+  .ctLoadingPriorRefresh(list(laplace = laplace, priors = list(
+    index = as.integer(index), scale = as.numeric(scale),
+    weight = priormod / nsubsets)))$priors
 }
 
 # The prior families these engines cannot evaluate, refused identically
@@ -812,9 +785,10 @@
 # back to the finite-difference Hessian: a worse covariance is a better outcome
 # than no fit at all, and the two are interchangeable at this seam.
 .ctBackendHessian <- function(fit, est, verbose = 0, gradient = "adjoint") {
-  # A state-explicit fit maximised a different object, so its curvature is a
-  # different object too. See `.ctBackendJointHessian`.
-  if (isFALSE(fit$args$resolved$intoverstates)) return(.ctBackendJointHessian(fit, est))
+  # A fit at the joint mode of its parameters and states maximised a different
+  # object, so its curvature is a different object too. See
+  # `.ctBackendJointHessian`.
+  if (.ctFitAtJointMode(fit)) return(.ctBackendJointHessian(fit, est))
   # The optimiser's finish formed this matrix on the way out, and the
   # certification decided on it -- see `.ctBackendCorrectResult()`.
   # Recomputing it would be the fit's second most expensive step run twice for
@@ -988,7 +962,15 @@
   scores
 }
 
-# The Hessian of an `intoverstates=FALSE` fit.
+# Whether a fit's estimate is the joint mode of the parameters and the latent
+# states (`optimize = TRUE, intoverstates = FALSE`, `estonly`), which is no
+# maximum of the marginal likelihood the filter computes. A fit that sampled
+# its states has the parameters' posterior medians, as any sampled fit does.
+.ctFitAtJointMode <- function(fit) {
+  isFALSE(fit$args$resolved$intoverstates) && length(fit$estimate$innovations) > 0L
+}
+
+# The Hessian of a fit at the joint mode (`.ctFitAtJointMode()`).
 #
 # Not the second derivative of the joint density in the parameter block: that
 # is the curvature at *fixed* states, which treats a trajectory that was
@@ -1002,7 +984,6 @@
   spec <- .ctBackendSpec(fit)
   module <- .ctJuliaModule(spec$project)
   innovations <- as.numeric(fit$estimate$innovations)
-  if (!length(innovations)) return(NULL)
   joint <- try(.ctJuliaJointObjective(fit, length(est)), silent = TRUE)
   if (inherits(joint, "try-error")) return(NULL)
   message("Computing exact Hessian, with the states profiled out")
@@ -1072,7 +1053,7 @@
   }
   fit <- do.call(.ctParticleCorrect, args)
   # The record every other method writes, so `summary()` and a later
-  # `uncertainty = 'stored'` describe these draws rather than the pass before.
+  # `uncertainty = 'redraw'` describe these draws rather than the pass before.
   fit$uncertainty$settings <- list(method = "is", draws = "imis",
     finishsamples = nrow(fit$estimate$rawposterior), cores = cores,
     control = c(list(likelihood = "particle"), control))
@@ -1268,28 +1249,31 @@
     message("Uncertainty by '", read$method, "' is short of the accuracy asked (",
       read$reason, "); sampling to it.")
   }
+  # `given`: the R-hat target added here is `accuracy`'s, not a setting the
+  # caller wrote, and a sampler that reports no R-hat says nothing about it.
   sampled <- .ctBackendUncertaintySample(fit,
     control = utils::modifyList(control, list(minESS = targets$minESS,
       rhatTarget = targets$rhatTarget)),
-    cores = cores, verbose = verbose)
+    cores = cores, verbose = verbose,
+    given = .ctSampleSettingsGiven(control))
   record$sampled <- TRUE
   sampled$uncertainty$escalation <- record
   sampled
 }
 
-# The null mass an uncertainty pass's intervals are to be read against, per raw
-# coordinate. `ctOptimCovFromHessian()` drops the directions without curvature,
-# and `nullMass` says how much of each coordinate went with them; the summary
-# reports a coordinate with most of its share there as having no width
-# (`.ctBackendNoWidthCoordinates()`), since its sd is the projection's
-# artefact. The routes that draw (`'checked'`, `'is'`) give the dropped
-# directions a width measured along the likelihood (`.ctOptimZeroWidth()`), and
-# their draws then spread along them, so for them only what is still held
-# (`heldMass`) has no width. Read from the diagnostics the pass kept, which move
-# to `proposal_covariance` once importance sampling replaced the covariance.
-.ctBackendHeldMass <- function(details) {
+# The directions an uncertainty pass's intervals have no width along, a column
+# each. `ctOptimCovFromHessian()` drops the directions without curvature and
+# keeps them in `nullVectors`; every report gives a coordinate with a share of
+# them no interval, and a quantity computed from such coordinates likewise
+# (R/ctReportedIntervals.R), since its sd is the projection's artefact. The routes that draw (`'checked'`,
+# `'is'`) give the dropped directions a width measured along the likelihood
+# (`.ctOptimZeroWidth()`), and their draws then spread along them, so for them
+# only what is still held (`heldVectors`) has no width. Read from the
+# diagnostics the pass kept, which move to `proposal_covariance` once
+# importance sampling replaced the covariance.
+.ctBackendHeldDirections <- function(details) {
   for (d in list(details$covariance, details$proposal_covariance)) {
-    if (!is.null(d$widened)) return(d$heldMass)
+    if (!is.null(d$widened)) return(d$heldVectors)
   }
-  details$covariance$nullMass
+  details$covariance$nullVectors
 }

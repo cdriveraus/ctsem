@@ -96,6 +96,14 @@ anova.ctStanFit <- function(object, ...) {
     length(fit$stanfit$stanfit@sim) > 0
 }
 
+# Whether the fit's call sampled: `sample` as ctFit() resolved it, or
+# `optimize = FALSE` in a fit made before `sample` was an argument. `[[`: without a `sample`, `$sample` answers
+# with `sampleControl`.
+.ctFitCallSampled <- function(fit) {
+  args <- if (!is.null(fit$args$resolved)) fit$args$resolved else fit$args
+  if (is.null(args[['sample']])) isFALSE(args$optimize) else isTRUE(args[['sample']])
+}
+
 # TRUE, 'randomCorr' or stan's 1: any prior makes the estimate a posterior
 # mode, where the log likelihood is not at its maximum.
 .ctFitHasPriors <- function(fit) {
@@ -117,7 +125,7 @@ anova.ctStanFit <- function(object, ...) {
   # a sampled fit does not have: it has a posterior.
   sampled <- vapply(fits, .ctFitSampled, NA)
   if (any(sampled)) stop(paste(names[sampled], collapse = ' and '),
-    if (sum(sampled) > 1L) " are" else " is", " sampled (ctFit(optimize=FALSE) ",
+    if (sum(sampled) > 1L) " are" else " is", " sampled (ctFit(sample=TRUE) ",
     "or ctFitUncertainty(fit, 'sample')): a sampled fit has a posterior, not a ",
     "single log likelihood. Compare optimized fits, or compare sampled julia ",
     "fits with ctLOO(fit, method = 'psis').", call. = FALSE)

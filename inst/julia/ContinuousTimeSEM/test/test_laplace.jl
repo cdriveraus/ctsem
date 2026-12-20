@@ -1023,6 +1023,55 @@ end
     @test tested > 0
 end
 
+@testset "a unit whose search from the origin fails is found in limited steps" begin
+    # A random autoregression and mean under an ordinal item of wide categories:
+    # one long step on a repaired curvature can end where a person's dynamics
+    # explode, whose value is rounding error, and the search stops there. Which
+    # points do so is rounding too, so a set of them: some units need the retry
+    # (`_LAPLACE_RETRY_REACH`), half of them on the machine this was written on,
+    # and every unit ends at a mode.
+    C = ContinuousTimeSEM
+    df = _laplace_test_dataframe(
+        drift=[-0.5;;], jax=[-0.5;;], cint=[0.0;;], diffusion=[0.2;;],
+        lambda=[1.0;;], jy=[1.0;;], manifestmeans=[0.0;;], manifestvar=[0.0;;],
+        t0var=[0.4;;], t0means=[0.0;;],
+        free=Dict(
+            (:DRIFT, 1, 1) => (1, "param[1]"),
+            (:JAx, 1, 1) => (1, "param[1]"),
+            (:DIFFUSION, 1, 1) => (2, "log1p_exp(param[2])"),
+            (:MANIFESTMEANS, 1, 1) => (3, "param[3]"),
+        ),
+    )
+    gaps = DataFrame(matrix=fill(:THRESHOLDS, 9), row=fill(1, 9), col=collect(1:9),
+        parnumber=fill(missing, 9), value=[0.0; fill(6.0, 8)],
+        transform=fill(missing, 9), predicttransform=fill(missing, 9),
+        updatetransform=fill(missing, 9))
+    sp = ekf_from_data_frame(vcat(df, gaps); manifesttype=[2], ncategories=[10])
+    rng = Xoshiro(6)
+    nrows = 120
+    starts = Int[]; times = Float64[]; y = Float64[]
+    for person in 1:4
+        push!(starts, length(y) + 1)
+        x = randn(rng)
+        m = 3 * randn(rng)
+        for t in 1:nrows
+            push!(times, t - 1.0)
+            push!(y, 1.0 + sum(6m + 12x .> 6 .* (0:8)))
+            x = 0.9x + 0.3 * randn(rng)
+        end
+    end
+    laplace = ctsem_laplace_objective(ctsem_objective(sp, starts, times,
+        reshape(y, 1, :)), [1, 3], [4, 5], [6], [1.0, 1.0])
+    before = C._CTSEM_OPCOUNT.inner_limited[]
+    for scales in ([1.2, 3.0], [3.0, 6.0]), k in 0:9
+        v = [-0.4 + 0.004k, 2.0, 0.0, scales[1], scales[2], 0.0]
+        r = ctsem_laplace_evaluate(laplace, v; gradient=true)
+        @test all(laplace.inner_converged)
+        @test isfinite(r.value) && all(isfinite, r.gradient)
+    end
+    @test C._CTSEM_OPCOUNT.inner_limited[] > before
+end
+
 @testset "the seeded gradient is exercised away from the optimum" begin
     # A single test point can hide a term that happens to vanish there. These
     # perturb the population scales and correlations, which are the parameters
@@ -1164,6 +1213,45 @@ end
     @test errors[1] < 1e-3
     # Second order: halving the step should cut the error by roughly four.
     @test errors[2] < errors[1] / 3
+end
+
+@testset "subject values at draws: linearised, then checked at the draw" begin
+    # Unchecked (`tolerance = Inf`), a draw's subject values linearise each
+    # subject's deviation on the raw scale, the population root to first
+    # order with the mode, so they are linear in the draw: twice the step,
+    # twice the change. Rebuilding the root exactly at the draw beside
+    # linearised coordinates scaled the deviation with the drawn population
+    # sd. Against the modes re-solved at the draw the error is second order:
+    # 3-5% of the change at a step of 0.1, falling 16-fold over two halvings.
+    # Checked at a small tolerance, the values are the re-solved modes'. Each
+    # unit's check is a gradient at the draw, on its curvature at the estimate
+    # taken there (`_laplace_draw_curvature`), and steps on that curvature move
+    # a unit not within the tolerance.
+    for (label, fresh, from_level) in (("one level", _fresh_linear, 1),
+            ("two levels", _fresh_twolevel, 1), ("two levels, outer", _fresh_twolevel, 2),
+            ("three levels", _fresh_threelevel, 1))
+        laplace, values = fresh()
+        theta = collect(Float64, values)
+        r = _draws_values_check(laplace, theta; from_level=from_level)
+        @test r.change > 1e-3
+        @test r.gap < 1e-10 * max(1.0, r.change)
+        @test r.errors[2] < 0.15 * r.change
+        @test r.errors[3] < r.errors[1] / 10
+        # Within the tolerance times a conditional sd, which is under 1 here.
+        e = _draws_values_check(laplace, theta; from_level=from_level, tolerance=1e-6,
+            steps=(1.0, 0.5, 0.2))
+        @test maximum(e.errors) < 1e-5
+    end
+    # The default tolerance holds each value within about a tenth of its
+    # conditional posterior sd at the draw (0.11 at a step of 1), where the
+    # linearisation alone was off by 0.6 of one.
+    laplace, values = _fresh_linear()
+    theta = collect(Float64, values)
+    r = _draws_values_check(laplace, theta; steps=(1.0, 0.5, 0.2), sds=true)
+    d = _draws_values_check(laplace, theta; tolerance=0.1, steps=(1.0, 0.5, 0.2),
+        sds=true)
+    @test r.ratios[1] > 0.5
+    @test maximum(d.ratios) < 0.2
 end
 
 @testset "the block factorization equals the dense one" begin

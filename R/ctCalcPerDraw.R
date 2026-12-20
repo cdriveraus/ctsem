@@ -25,9 +25,11 @@
 #'   summaries of the matrices, such as the drift matrix of medians, is
 #'   neither the median of that quantity nor a quantity of any one draw, so
 #'   build it here instead. For an optimised fit whose draws come from the
-#'   normal approximation at its estimate, an element that depends on a single
-#'   parameter has its median at the estimate, and the 50\% column holds that
-#'   value.
+#'   normal approximation at its estimate, an element that is a monotone
+#'   function of a single parameter has its median at the estimate, and the
+#'   50\% column holds that value. An element that depends on parameters the
+#'   data do not identify has no sd or interval: those columns are \code{NA},
+#'   as in \code{summary()} of the fit.
 #' @examples
 #' # The share of each process's stationary variance accounted for by the
 #' # state one time unit earlier.
@@ -43,44 +45,29 @@
 #' @export
 ctCalcPerDraw <- function(fit, FUN, ..., timeinterval = 1, state = NULL,
   nsamples = 'all') {
-  if (!inherits(fit, 'ctFit')) stop('fit must be a fit from ctFit().', call. = FALSE)
+  if (!.ctIsFit(fit)) stop('fit must be a fit from ctFit().', call. = FALSE)
   FUN <- match.fun(FUN)
-  model <- .ctFitModelObject(fit)
-  build <- function(e, population) c(.ctSummaryArrays(e,
-    continuoustime = model$continuoustime, latentNames = model$latentNames,
-    manifestNames = model$manifestNames, TDpredNames = model$TDpredNames,
-    timeinterval = timeinterval,
-    binaryNames = model$manifestNames[model$manifesttype %in% 1],
-    jacobians = TRUE), .ctPopulationArrays(population))
-
+  samples <- NULL
   if (.ctFitIsJulia(fit)) {
     resolved <- .ctResolveState(fit, state)
     samples <- .ctBackendRawSamples(fit)
     if (!identical(nsamples, 'all')) samples <- samples[seq_len(min(nrow(samples),
       as.integer(nsamples))), , drop = FALSE]
-    drawn <- .ctBackendDrawArrays(fit, samples, state = resolved$state)
-    arrays <- build(drawn$e, drawn$population)
-    raw <- .ctFitEstimateRaw(fit)
-    point <- if (!is.null(raw)) .ctBackendDrawArrays(fit, raw, state = resolved$state)
-    atarrays <- if (!is.null(point)) build(point$e, point$population)
-    centred <- if (!is.null(point)) .ctFitCentredDraws(fit, drawn$raw)
+    points <- .ctReportPoints(fit, samples)
+    arrays <- .ctReportArrays(fit, points, timeinterval, state = resolved$state)
     .ctContextMessage(fit, resolved$label)
   } else {
     .ctContextRequireStateSupport(fit, state)
-    e <- ctExtract(fit, cores = 1)
-    arrays <- build(e, e)
+    points <- .ctReportPoints(fit)
+    arrays <- .ctReportArrays(fit, points, timeinterval)
     if (!identical(nsamples, 'all')) {
-      keep <- seq_len(min(dim(arrays[[1L]])[1L], as.integer(nsamples)))
-      arrays <- lapply(arrays, function(a)
+      keep <- seq_len(min(dim(arrays$draws[[1L]])[1L], as.integer(nsamples)))
+      arrays$draws <- lapply(arrays$draws, function(a)
         do.call(`[`, c(list(a, keep), rep(list(TRUE), length(dim(a)) - 1L),
           list(drop = FALSE))))
     }
-    estimate <- .ctFitEstimateArrays(fit)
-    atarrays <- if (!is.null(estimate)) build(estimate, estimate)
-    centred <- NULL
   }
 
-  ndraws <- dim(arrays[[1L]])[1L]
   value <- function(arrs, i) {
     n <- dim(arrs[[1L]])[1L]
     FUN(lapply(arrs, function(a) {
@@ -89,37 +76,38 @@ ctCalcPerDraw <- function(fit, FUN, ..., timeinterval = 1, state = NULL,
         dimnames = dimnames(a)[-1L])
     }), ...)
   }
-  first <- value(arrays, 1L)
+  first <- value(arrays$draws, 1L)
   if (!is.numeric(first) && !is.logical(first)) stop('FUN must return numbers.',
     call. = FALSE)
   shape <- if (length(dim(first)) == 2L) dim(first) else length(first)
   labels <- if (length(dim(first)) == 2L) dimnames(first) else
     list(names(first))
-  failed <- 0L
-  draws <- vapply(seq_len(ndraws), function(i) {
-    v <- tryCatch(value(arrays, i), error = function(err) NULL)
-    if (is.null(v) || length(v) != prod(shape)) {
-      failed <<- failed + 1L
-      return(rep(NA_real_, prod(shape)))
-    }
-    as.numeric(v)
-  }, numeric(prod(shape)))
+  # FUN at each parameter vector of one part of the report points, a row each.
+  # One it fails at is NA.
+  over <- function(arrs) {
+    values <- lapply(seq_len(dim(arrs[[1L]])[1L]), function(i) {
+      v <- tryCatch(value(arrs, i), error = function(err) NULL)
+      if (length(v) == prod(shape)) as.numeric(v)
+    })
+    failed <- vapply(values, is.null, logical(1L))
+    values[failed] <- list(rep(NA_real_, prod(shape)))
+    structure(matrix(unlist(values), ncol = prod(shape), byrow = TRUE),
+      failed = sum(failed))
+  }
+  values <- lapply(arrays, over)
+  ndraws <- nrow(values$draws)
+  failed <- attr(values$draws, 'failed')
   if (failed) message('FUN failed or changed size on ', failed, ' of ', ndraws,
     ' draws, which are NA.')
-  draws <- matrix(draws, nrow = prod(shape))
-  out <- array(t(draws), dim = c(ndraws, shape),
+  out <- array(values$draws, dim = c(ndraws, shape),
     dimnames = c(list(NULL), if (is.null(labels)) rep(list(NULL), length(shape))
       else labels))
-  estimate <- if (!is.null(atarrays)) tryCatch(value(atarrays, 1L),
-    error = function(err) NULL)
-  if (!is.null(estimate) && length(estimate) == prod(shape)) {
-    estimate <- if (length(shape) == 2L) matrix(as.numeric(estimate), shape[1L],
-      shape[2L], dimnames = labels) else stats::setNames(as.numeric(estimate),
-      labels[[1L]])
-    attr(out, 'estimate') <- estimate
-    attr(out, 'exactmedian') <- .ctExactMedians(t(draws), centred,
-      as.numeric(estimate))
+  if (!is.null(values$estimate) && !attr(values$estimate, 'failed')) {
+    estimate <- as.numeric(values$estimate)
+    attr(out, 'estimate') <- if (length(shape) == 2L) matrix(estimate, shape[1L],
+      shape[2L], dimnames = labels) else stats::setNames(estimate, labels[[1L]])
   }
+  attr(out, 'marks') <- .ctReportMarks(values, points)
   class(out) <- c('ctCalcPerDraw', 'array')
   out
 }
@@ -135,20 +123,8 @@ ctCalcPerDraw <- function(fit, FUN, ..., timeinterval = 1, state = NULL,
 #' @export
 summary.ctCalcPerDraw <- function(object, probs = c(.025, .5, .975), ...) {
   d <- dim(object)
-  n <- d[1L]
-  draws <- matrix(unclass(object), nrow = n)
-  quantiles <- t(apply(draws, 2L, stats::quantile, probs = probs, na.rm = TRUE,
-    names = FALSE))
-  if (length(probs) == 1L) quantiles <- t(quantiles)
-  colnames(quantiles) <- paste0(100 * probs, '%')
-  known <- attr(object, 'exactmedian')
-  middle <- which(abs(probs - .5) < 1e-12)
-  if (length(middle) && length(known) == ncol(draws)) {
-    quantiles[!is.na(known), middle] <- known[!is.na(known)]
-  }
-  stats <- data.frame(mean = colMeans(draws, na.rm = TRUE),
-    sd = apply(draws, 2L, stats::sd, na.rm = TRUE), quantiles,
-    check.names = FALSE)
+  stats <- .ctReportSummary(list(draws = matrix(unclass(object), nrow = d[1L])),
+    probs = probs, marks = attr(object, 'marks'))
   labels <- dimnames(object)[-1L]
   if (length(d) == 3L) {
     rows <- if (is.null(labels[[1L]])) seq_len(d[2L]) else labels[[1L]]
@@ -167,5 +143,7 @@ print.ctCalcPerDraw <- function(x, digits = 4L, ...) {
   s[values] <- lapply(s[values], round, digits)
   cat('Medians and 95% intervals over', dim(x)[1L], 'draws.\n')
   print(s)
+  note <- .ctNoWidthNote(any(attr(x, 'marks')$nowidth))
+  if (length(note)) cat(note, '\n', sep = '')
   invisible(x)
 }

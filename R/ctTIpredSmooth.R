@@ -585,7 +585,10 @@
 # Wald statistic of the curve's values at the persons' covariate values, on
 # the leading `round(edf)` directions of their covariance, against a
 # chi-square on as many. The coefficients' covariance is the fit's, inverse of
-# the penalised curvature. An s() term in a cell gets no test: its curve is
+# the penalised curvature, taken on the directions that have curvature where
+# the fit left some flat (`.ctTIsmoothCovariance()`); a term whose
+# coefficients lie along a flat direction gets no test. An s() term in a cell
+# gets no test: its curve is
 # informed through the dynamics, weakly and only where the states spend time,
 # so the directions the statistic keeps are its tails, left to the penalty. A
 # cubic drift the data supported by 6.3 nats over a line (likelihood ratio p
@@ -598,8 +601,8 @@
   report <- .ctTIsmoothReport(penalty)
   raw <- as.numeric(.ctFitRawEstimate(object))
   hessian <- object$uncertainty$hessian
-  V <- if (!is.null(hessian)) tryCatch(solve(-(hessian + t(hessian)) / 2),
-    error = function(e) NULL)
+  covariance <- if (!is.null(hessian)) .ctTIsmoothCovariance(hessian)
+  V <- covariance$V
   kind <- .ctSmoothKind(penalty)
   test <- t(vapply(seq_len(nrow(penalty)), function(g) {
     none <- c(NA_real_, NA_real_, NA_real_)
@@ -609,6 +612,7 @@
     keep <- !is.na(j) & !is.na(k)
     if (!any(keep)) return(none)
     j <- j[keep]
+    if (any(covariance$flat[j] > 1e-6)) return(none)
     X <- as.matrix(spec$tipred_data)[, k[keep], drop = FALSE]
     # The values' covariance X V X' has the eigenvalues of R V R', X = QR.
     q <- qr(X)
@@ -645,6 +649,25 @@
   rownames(out) <- paste0(report$term, ifelse(kind %in% "ti", " on ", " in "),
     report$param)
   out
+}
+
+# The covariance a smooth's test reads: the inverse of the penalised curvature
+# `-hessian`. Where that is singular, the inverse on the directions with
+# curvature, and `flat`, each parameter's share of the directions without. An
+# error sd at zero is such a direction: it lies along that parameter alone, so
+# the other parameters' covariance is the curvature's without it, and a
+# smooth's test does not depend on it. NULL where the curvature is not finite.
+.ctTIsmoothCovariance <- function(hessian) {
+  A <- -(hessian + t(hessian)) / 2
+  if (!all(is.finite(A))) return(NULL)
+  V <- tryCatch(solve(A), error = function(e) NULL)
+  if (!is.null(V)) return(list(V = V, flat = numeric(nrow(A))))
+  eig <- eigen(A, symmetric = TRUE)
+  keep <- abs(eig$values) > max(abs(eig$values)) * sqrt(.Machine$double.eps)
+  if (!any(keep)) return(NULL)
+  vectors <- eig$vectors[, keep, drop = FALSE]
+  list(V = vectors %*% (t(vectors) / eig$values[keep]),
+    flat = rowSums(eig$vectors[, !keep, drop = FALSE]^2))
 }
 
 # The prediction columns of every smooth, for the reports that list linear

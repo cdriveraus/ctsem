@@ -142,6 +142,7 @@ ctModeltoNumeric <- function(ctmodelobj){
   args$fit <- FALSE
   args$priors <- TRUE
   args$optimize <- TRUE
+  args$sample <- FALSE
   args$intoverstates <- TRUE
   args$intoverpop <- TRUE
   # `poprank` exists because the augmented *filter* cannot identify part of the
@@ -204,8 +205,7 @@ ctModeltoNumeric <- function(ctmodelobj){
     # `dokalman` from `savescores`, which is off for this data.
     prepared$stanfit$transformedpars <- suppressMessages(stan_constrainsamples(
       sm = sm, standata = standata, samples = draws, cores = cores,
-      savescores = FALSE, savesubjectmatrices = FALSE, dokalman = FALSE,
-      pcovn = FALSE))
+      savescores = FALSE, savesubjectmatrices = FALSE, dokalman = FALSE))
     return(prepared)
   }
 
@@ -275,18 +275,19 @@ ctModeltoNumeric <- function(ctmodelobj){
   draws <- matrix(0, nrow = nsamples, ncol = npar)
   draws[, spec$index] <- stats::rnorm(nsamples * length(spec$index)) *
     rep(sdvec, each = nsamples)
-  # A reduced-rank level's loadings under the triangle's Jacobian
-  # (`.ctLoadingLeaders()`): a loading matrix with no zeros, each row at its
-  # prior scale, rotated onto the triangle, its anchors' rows first.
-  for (M in spec$loadblocks) {
-    r <- ncol(M)
-    s <- sdvec[match(M[, 1L], spec$index)]
-    if (r < 2L || anyNA(s)) next
+  # A reduced-rank level's loadings from their density (`.ctLoadingJacobian()`).
+  levels <- vapply(spec$loadblocks, function(b) as.integer(b$level), integer(1))
+  for (l in unique(levels)) {
+    blocks <- spec$loadblocks[levels == l]
+    span <- integer(max(unlist(lapply(blocks, `[[`, "rows"))))
+    for (b in blocks) span[b$rows] <- span[b$rows] + ncol(b$index)
+    sd <- sdvec[match(blocks[[1L]]$index[1L, 1L], spec$index)]
+    radius <- vapply(span, function(d) if (d) .ctLoadingRadius(nsamples, d, sd) else
+      numeric(nsamples), numeric(nsamples))
+    dim(radius) <- c(nsamples, length(span))
     for (t in seq_len(nsamples)) {
-      X <- matrix(stats::rnorm(length(M)), nrow(M), r) * s
-      Q <- qr.Q(qr(t(X[seq_len(r), , drop = FALSE])))
-      L <- X %*% Q
-      draws[t, M[M > 0L]] <- L[M > 0L]
+      L <- .ctLoadingDraw(blocks, radius[t, ])
+      draws[t, L$index] <- L$value
     }
   }
   draws
@@ -430,7 +431,7 @@ ctStanGenerate <- ctGenerateFromPriors
 #' which random effects or TI predictor effects of the model it leaves out.
 #' \code{'auto'} uses \code{'r'} unless the model or the call needs
 #' \code{'julia'}: a nonlinear model, a non-Gaussian indicator, initial
-#' conditions set to \code{'stationary'}, stated population means
+#' conditions set to \code{'stationary'}, stated population-level values
 #' (\code{ctPar(mean=)}), more than one count in \code{n}, \code{values}, or
 #' \code{datastruct}.
 #' @param values For \code{backend='julia'}, the population values to
@@ -497,7 +498,9 @@ ctStanGenerate <- ctGenerateFromPriors
 #' grouping levels, each group's parameters at each level, as for a subject
 #' at the group's average; and \code{attr(, 'states')}, the latent states at
 #' every row by id and time (not with \code{intoverstates=TRUE}, which draws
-#' no states).
+#' no states). For a model with \code{TDrandom} values,
+#' \code{attr(, 'TDrandom')} holds the value drawn at every row by id and
+#' time.
 #' @details With \code{backend='r'}, covariance related matrices are treated as
 #' Cholesky factors. With \code{backend='julia'} they are read as the model's
 #' \code{covmattransform} reads them, as in \code{\link{ctFit}}. A covariance
@@ -625,7 +628,7 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
   # population means. Julia generates from the model, random effects and
   # measurement included; the R generator integrates a linear Gaussian system
   # at fixed values and says so when the model asks for more.
-  nonlinear <- isTRUE(try(ctModelIsNonlinear(ctmodelobj), silent=TRUE))
+  nonlinear <- isTRUE(try(.ctModelIsContextDependent(ctmodelobj), silent=TRUE))
   # The R generator has no notion of a link, so it would produce continuous
   # values for a manifest the model declares binary, ordinal or count.
   categorical <- !is.null(ctmodelobj$manifesttype) &&
@@ -642,7 +645,7 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
     if(nonlinear || categorical || stationary || stated || length(n) > 1L ||
       !is.null(values) || design) 'julia' else 'r'
   if(backend == 'r' && stated) stop("backend='r' does not generate random ",
-    "effects, so it cannot use the model's stated population means ",
+    "effects, so it cannot use the model's stated population-level values ",
     "(fixedpopmeans). Use backend='julia'.", call.=FALSE)
   # `'auto'` is the state-explicit route for every model. The argument stays
   # because comparing the two routes on one specification is how the
@@ -651,7 +654,7 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
   intoverstates <- isTRUE(as.logical(intoverstates)[1])
   if(backend == 'r' && (length(n) > 1L || !is.null(values))) {
     stop("backend='r' generates subjects at the values the model states, ",
-      "without grouping levels or population means: ",
+      "without grouping levels or population-level values: ",
       if(length(n) > 1L) "n must be one count" else
         "values is a backend='julia' argument",
       ". Use backend='julia'.", call.=FALSE)

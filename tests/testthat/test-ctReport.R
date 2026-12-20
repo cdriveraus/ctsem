@@ -11,7 +11,7 @@
 #      and the rest of the run still completes. That is the whole design, and
 #      it is only actually exercised by handing it a fit that cannot do
 #      everything.
-#   3. the profile's reference curve. A quadratic log probability drops by
+#   3. the slice's reference curve. A quadratic log probability drops by
 #      k^2/2 at k conditional standard errors, so a well-determined parameter
 #      must come back at 2.0 -- which is a real check on .ctReportRawSE()
 #      using the conditional (Hessian diagonal) width rather than the marginal
@@ -44,7 +44,7 @@
   claimed
 }
 
-# The profile's grid must be in conditional standard errors, not marginal ones.
+# The slice's grid must be in conditional standard errors, not marginal ones.
 # Under the marginal scaling each drop is multiplied by that parameter's ridge
 # squared, so the signature of the error is drops that track the ridge and run
 # to tens. Asserting the exact 2.0 instead would be asserting that the
@@ -71,7 +71,7 @@ test_that("ctReport writes the quick components and an index that matches the fo
   d <- .ctReportFolder()
   res <- suppressWarnings(suppressMessages(
     ctReport(ctstantestfit, folder = d, components = "quick", nsamples = 10,
-      profilepoints = 5, verbose = FALSE)))
+      slicepoints = 5, verbose = FALSE)))
 
   expect_identical(normalizePath(res$folder, winslash = "/"),
     normalizePath(d, winslash = "/"))
@@ -80,14 +80,14 @@ test_that("ctReport writes the quick components and an index that matches the fo
   # Every quick component, by name, so a component silently dropped from the
   # set is a failure rather than a shorter list.
   expect_setequal(names(res$components),
-    c("summary", "parmatrices", "identification", "profile", "discretepars",
+    c("summary", "parmatrices", "identification", "slice", "discretepars",
       "network", "predictions", "residuals"))
   expect_true(all(vapply(res$components, function(x) x$status, character(1)) == "ok"))
 
   # The numbering is the reading order: sorting the names must not reorder them.
   expect_identical(sort(files), files[order(files)])
   expect_true(any(grepl("^01-summary", files)))
-  expect_true(any(grepl("^04-loglik-profile[.]pdf$", files)))
+  expect_true(any(grepl("^04-loglik-slice[.]pdf$", files)))
 
   # The index says how to read each file, not only what it is.
   index <- readLines(file.path(d, "00-index.md"))
@@ -129,11 +129,11 @@ test_that("a component the backend cannot do is recorded, and the run continues 
   expect_true(any(grepl("tipredeffects", index, fixed = TRUE)))
 })
 
-test_that("the profile's quadratic reference is calibrated: a determined parameter drops by 2 at 2 SE", {
+test_that("the slice's quadratic reference is calibrated: a determined parameter drops by 2 at 2 SE", {
   skip_on_cran()
 
-  pr <- ctsem:::.ctReportProfile(ctstantestfit, npoints = 5L)
-  expect_s3_class(pr, "ctReportProfile")
+  pr <- ctsem:::.ctReportSlice(ctstantestfit, npoints = 5L)
+  expect_s3_class(pr, "ctReportSlice")
   expect_true(all(c("parameter", "estimate", "se_report", "se_slice", "ridge",
     "drop_lo", "drop_hi", "peak", "flag") %in% names(pr$table)))
   expect_identical(nrow(pr$table), length(ctsem:::.ctFitRawEstimate(ctstantestfit)))
@@ -161,12 +161,12 @@ test_that("the profile's quadratic reference is calibrated: a determined paramet
   expect_true(all(ses$marginal >= ses$conditional * (1 - 1e-8)))
 })
 
-test_that("the profile degrades to the reported SE when the fit carries no Hessian", {
+test_that("the slice degrades to the reported SE when the fit carries no Hessian", {
   skip_on_cran()
 
   # A fit optimised with uncertainty off has draws or a covariance but no
   # Hessian, so there is no conditional width and no ridge to report. It must
-  # still produce a profile, and say which of its columns stopped meaning
+  # still produce a slice, and say which of its columns stopped meaning
   # what the header claims.
   f <- ctstantestfit
   f$stanfit$uncertainty$hessian <- NULL
@@ -174,17 +174,17 @@ test_that("the profile degrades to the reported SE when the fit carries no Hessi
   expect_null(ses$conditional)
   expect_false(is.null(ses$marginal))
 
-  pr <- ctsem:::.ctReportProfile(f, npoints = 5L)
+  pr <- ctsem:::.ctReportSlice(f, npoints = 5L)
   expect_false(pr$haveboth)
   expect_true(all(is.na(pr$table$ridge)))
   expect_equal(pr$table$se_slice, pr$table$se_report)
 
   d <- .ctReportFolder()
   res <- suppressWarnings(suppressMessages(
-    ctReport(f, folder = d, components = "profile", profilepoints = 5,
+    ctReport(f, folder = d, components = "slice", slicepoints = 5,
       verbose = FALSE)))
-  expect_identical(res$components$profile$status, "ok")
-  txt <- readLines(file.path(d, "04-loglik-profile.txt"))
+  expect_identical(res$components$slice$status, "ok")
+  txt <- readLines(file.path(d, "04-loglik-slice.txt"))
   expect_true(any(grepl("No Hessian on this fit", txt, fixed = TRUE)))
   .ctReportCheckFolder(res)
 })
@@ -235,7 +235,7 @@ test_that("the registry, the component functions and the filename prefixes agree
   d <- .ctReportFolder()
   res <- suppressWarnings(suppressMessages(
     ctReport(ctstantestfit, folder = d, components = "quick", nsamples = 10,
-      profilepoints = 3, verbose = FALSE)))
+      slicepoints = 3, verbose = FALSE)))
   prefix <- vapply(names(reg)[names(reg) %in% names(res$components)],
     function(nm) {
       f <- res$components[[nm]]$files
@@ -264,7 +264,7 @@ test_that("ctReport writes the same folder for a julia fit, and its own diagnost
   m <- suppressWarnings(ctModel(type = "ct", n.latent = 2, n.manifest = 2,
     manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
     LAMBDA = diag(2), MANIFESTVAR = diag(.2, 2), MANIFESTMEANS = matrix(0, 2, 1),
-    n.TIpred = 1, TIpredNames = "TI1"))
+    n.TIpred = 1, TIpredNames = "TI1", tipredDefault = TRUE))
   # priors = TRUE, and it has to be. 24 free parameters against 100 observations
   # of pure noise is not identified, so an unregularised fit walks out to
   # abs(raw) ~ 25 where the surface is nothing like the quadratic its own
@@ -278,9 +278,9 @@ test_that("ctReport writes the same folder for a julia fit, and its own diagnost
   d <- .ctReportFolder()
   res <- suppressWarnings(suppressMessages(
     ctReport(fit, folder = d, components = c("summary", "parmatrices",
-      "identification", "profile", "discretepars", "predictions", "residuals",
+      "identification", "slice", "discretepars", "predictions", "residuals",
       "covcheck", "postpred", "tipredeffects", "adequacy", "scoretests"),
-      nsamples = 10, profilepoints = 5, verbose = FALSE)))
+      nsamples = 10, slicepoints = 5, verbose = FALSE)))
 
   .ctReportCheckFolder(res)
   expect_true(all(vapply(res$components, function(x) x$status, character(1)) == "ok"))
@@ -298,7 +298,7 @@ test_that("ctReport writes the same folder for a julia fit, and its own diagnost
 
   # Same calibration check as for stan, on the other backend's Hessian and
   # its own log-probability function.
-  pr <- ctsem:::.ctReportProfile(fit, npoints = 5L)
+  pr <- ctsem:::.ctReportSlice(fit, npoints = 5L)
   expect_true(pr$haveboth)
   .ctReportCheckCalibration(pr)
 })

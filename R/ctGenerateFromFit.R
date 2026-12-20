@@ -10,7 +10,9 @@
 #' fit's draws of the parameters. If FALSE, all are generated at the fit's
 #' point: its estimate, or for a sampled fit the median of each raw parameter's
 #' draws.
-#' @param verboseErrors if TRUE, print verbose output when errors in generation encountered.
+#' @param verboseErrors For \code{backend='stan'} fits. If TRUE, each draw that
+#' data could not be generated from is run again with the model's verbose output
+#' and its error printed. Such draws are left out of the generated data.
 #' @param cores Number of cpu cores to use: R worker processes for a stan fit,
 #' and for a julia fit the engine threads its draws are generated on.
 #' @param intoverstates For \code{backend='julia'} fits, how the latent states
@@ -56,6 +58,9 @@ ctGenerateFromFit<-function(fit,nsamples=200,fullposterior=FALSE, verboseErrors=
   # drawing each row from its own prior predictive (see R/ctBackendKalman.R and
   # the engine's kalman_trace.jl).
   if(.ctFitIsJulia(fit)){
+    if(isTRUE(verboseErrors)) stop(
+      "verboseErrors is a backend='stan' option: it prints the stan model's ",
+      'output. Drop the argument.', call.=FALSE)
     return(.ctBackendGenerateFromFit(fit,nsamples=nsamples,
       fullposterior=fullposterior,cores=cores,intoverstates=intoverstates,
       effects=match.arg(effects)))
@@ -88,7 +93,7 @@ ctGenerateFromFit<-function(fit,nsamples=200,fullposterior=FALSE, verboseErrors=
   # draws resamples them with replacement below, as it always did.
   if(fullposterior && nsamples > nrow(fit$stanfit$rawposterior) &&
       length(fit$stanfit$stanfit@sim) == 0) {
-    fit <- suppressMessages(ctOptimUncertainty(fit, uncertainty='stored',
+    fit <- suppressMessages(ctOptimUncertainty(fit, uncertainty='redraw',
       finishsamples=nsamples, cores=1))
   }
 
@@ -105,8 +110,7 @@ ctGenerateFromFit<-function(fit,nsamples=200,fullposterior=FALSE, verboseErrors=
     genm <- rstan::stan_model(model_code = 
         ctStanModelWriter(ctm = fit$ctstanmodel,
           gendata = TRUE,
-          extratforms = fit$setup$extratforms,
-          matsetup=fit$ctstanmodel$modelmats$matsetup))
+          extratforms = fit$setup$extratforms))
   } else {
     genm <- stanmodels$ctsmgen
   }
@@ -117,8 +121,12 @@ ctGenerateFromFit<-function(fit,nsamples=200,fullposterior=FALSE, verboseErrors=
   # genf <- stan_reinitsf(genm,standata) 
   
   
-  cs=suppressMessages(stan_constrainsamples(sm =genm,standata = standata,cores=cores,samples = t(umat),
-    savescores = FALSE, savesubjectmatrices = FALSE,dokalman = TRUE, onlyfirstrow = FALSE,pcovn = FALSE))
+  # The default `pcovn`: popcov's draws come before the data's in the program's
+  # random stream, so another number of them generates other data at a seed.
+  hush <- if(verboseErrors) identity else suppressMessages
+  cs=hush(stan_constrainsamples(sm =genm,standata = standata,cores=cores,samples = t(umat),
+    savescores = FALSE, savesubjectmatrices = FALSE,dokalman = TRUE, onlyfirstrow = FALSE,
+    verboseErrors = verboseErrors))
   fit$generated$Y <- cs$Y #,c(2,1,3)) 
   fit$generated$llrow <- cs$llrow
   fit$generated$llrow[fit$generated$llrow==0]<-NA

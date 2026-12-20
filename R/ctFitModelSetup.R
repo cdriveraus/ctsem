@@ -14,7 +14,7 @@
 # what ctFit() reads of the route and rank it resolved.
 #' @keywords internal
 .ctFitModelSetup <- function(model, backend = 'julia', intoverpop = 'auto',
-  intoverstates = TRUE, optimize = TRUE, priors = FALSE,
+  intoverstates = TRUE, sample = FALSE, priors = FALSE,
   priorscope = if (isTRUE(priors)) 'all' else 'none', stationary = FALSE,
   binomial = FALSE, poprank = 'auto', poprankexplicit = FALSE, popblocks = NULL,
   popunique = NULL, nlcontrol = .ctNlcontrolDefaults(list(), backend),
@@ -28,7 +28,7 @@
   # Done in ctFit() before it called this, the conversion never reached the
   # generator, which drew persons about ten times a MANIFESTMEANS mean.
   if(length(ctstanmodel[['fixedpopmeans']])){
-    if(!backend %in% 'julia') stop("Stated population means, ctPar(mean=), ",
+    if(!backend %in% 'julia') stop("Stated population-level values, ctPar(mean=), ",
       "need backend='julia'.", call.=FALSE)
     ctstanmodel[['fixedpopmeansraw']] <- .ctFixedPopMeans(ctstanmodel)
   }
@@ -41,10 +41,10 @@
   # anything below reads the cells.
   ctm <- .ctStateSmoothExpand(ctm)
 
-  # A model saved before the correlation squash moved into the covariance
-  # construction still carries it in its own parameter table, so it would be
-  # applied twice. Both backends come through here.
-  .ctCheckLegacyCovTransformModel(ctm$pars)
+  # A model saved by ctsem 3.x carries the correlation squash in its own
+  # parameter table, which this version applies in the covariance
+  # construction. Both backends come through here.
+  ctm$pars <- .ctLegacyCovTransformDrop(ctm$pars)
   # Covariances given as ctCov(), rewritten for the construction in force now.
   ctm <- .ctCovRefresh(ctm)
 
@@ -62,25 +62,24 @@
     # was not there.
     hascorrelations <- any(vapply(.ctVaryingColumns(ctm), function(cl)
       length(.ctVaryingParams(ctm, cl)) > 1L, logical(1)))
-    if(optimize && priorscope %in% 'randomCorr') message(
+    if(!sample && priorscope %in% 'randomCorr') message(
       if(hascorrelations) paste0("Maximum likelihood estimation requested, ",
         "with priors on the random-effect correlations. priors=FALSE for none, ",
         "TRUE for all.") else "Maximum likelihood estimation requested")
-    if(optimize && !priors) message("Maximum likelihood estimation requested")
+    if(!sample && !priors) message("Maximum likelihood estimation requested")
     # `optimcontrol$is` is refused above, so it is NULL by the time we get here
     # and the importance-sampling wording this used to choose is unreachable.
     # Importance sampling is now `optimcontrol$uncertainty='is'`, which runs
     # after optimization rather than instead of it, so the estimation this
     # message describes is a posteriori either way.
-    if(optimize && priorscope %in% 'all') message(
+    if(!sample && priorscope %in% 'all') message(
       "Maximum a posteriori estimation requested")
     # Naming stan here was wrong for half the fits it described: with
     # backend='julia' the engine runs its own sampler -- NUTS through a learnt
-    # map on the joint posterior by default, NUTS or tempered SMC on a marginal
-    # one -- and a user reading
+    # map by default -- and a user reading
     # "Stan's NUTS sampler" on a julia fit has no reason to believe the julia
     # sampler ran at all. Which kernel is said when sampling starts.
-    if(!optimize) message("Bayesian estimation via ",
+    if(sample) message("Bayesian estimation via ",
       if(identical(backend,'julia')) "the julia engine's sampler" else
         "Stan's NUTS sampler", " requested")
   }
@@ -158,7 +157,7 @@
   }
 
   if(checks){
-    if(!optimize && priorscope %in% c('none', 'randomCorr')) warning(
+    if(sample && priorscope %in% c('none', 'randomCorr')) warning(
       if(priorscope %in% 'none') 'Sampling with priors=FALSE' else
         "Sampling with priors='randomCorr', which leaves the population sds without a prior",
       ": where the data leave a parameter flat its posterior is improper. ",
@@ -178,11 +177,11 @@
     # optimises nothing and returns the prepared model, whose joint density is a
     # fair thing to evaluate. A property of the estimator rather than of a
     # backend, so it stands for both.
-    if(isTRUE(optimize) && !isTRUE(intoverstates) && isTRUE(fit) &&
+    if(!sample && !isTRUE(intoverstates) && isTRUE(fit) &&
         !isTRUE(estonly)) stop(
       'optimize=TRUE with intoverstates=FALSE maximises over the latent states, ',
       'and that joint mode is degenerate rather than an estimate. Use ',
-      'optimize=FALSE to sample the states, or intoverstates=TRUE to integrate ',
+      'sample=TRUE to sample the states, or intoverstates=TRUE to integrate ',
       'them out. optimcontrol$estonly=TRUE returns the joint mode anyway, ',
       'without standard errors.', call.=FALSE)
     # Maximising over the states rather than integrating them out biases the
@@ -192,7 +191,7 @@
     # of the estimator and not of a backend, so the warning stands for both.
     # Sampling the same density has no such problem, which is why it points
     # there.
-    if(optimize && !intoverstates){
+    if(!sample && !intoverstates){
       # Two strengths, because the damage is not uniform. Maximising over the
       # states biases every variance parameter downward, which is the general
       # case. But a parameter that governs how tightly the transition prior
@@ -217,7 +216,7 @@
           'the states, so the joint mode weakens them without limit to buy ',
           'cheaper innovations: they run to the end of their transform and ',
           'more data does not help. Treat their estimates as unusable. Fix ',
-          'them and free only the means, or use optimize=FALSE to sample the ',
+          'them and free only the means, or use sample=TRUE to sample the ',
           'states, or intoverstates=TRUE to integrate them out.',
           call.=FALSE)
       } else {
@@ -225,7 +224,7 @@
           'intoverstates=FALSE maximises over the latent states rather than ',
           'integrating them out, which biases variance parameters downward: ',
           'the joint mode is not the maximum likelihood estimate. Use ',
-          'intoverstates=TRUE, or optimize=FALSE to sample the states instead.',
+          'intoverstates=TRUE, or sample=TRUE to sample the states instead.',
           call.=FALSE)
       }
       # And for a Gaussian indicator with free measurement error it is worse
@@ -252,7 +251,7 @@
           'data exactly. The optimiser will run to that boundary and report ',
           'not converged. Fix MANIFESTVAR for ',
           paste(ctm$manifestNames[unique(ctm$pars$row[freevar][gaussian])],
-            collapse=', '), ', or use optimize=FALSE.', call.=FALSE)
+            collapse=', '), ', or use sample=TRUE.', call.=FALSE)
       }
     }
   }
@@ -275,10 +274,10 @@
   # route was named.
   intoverpopreason <- NA_character_
   # TRUE asks for the random effects to be integrated out, as it always has:
-  # the rule 'auto' applies when optimizing, whatever `optimize` is. Before
+  # the rule 'auto' applies when optimizing, whatever `sample` is. Before
   # 4.0.0 it meant 'augmented', the only way there was.
   if(isTRUE(intoverpop)){
-    auto <- .ctIntOverPopAuto(ctm, backend = backend, optimize = TRUE,
+    auto <- .ctIntOverPopAuto(ctm, backend = backend, sample = FALSE,
       intoverstates = intoverstates)
     intoverpopmethod <- auto$route
     intoverpopreason <- auto$reason
@@ -287,7 +286,7 @@
     intoverpop <- match.arg(intoverpop[1], c('auto','augmented','laplace','none'))
     if(intoverpop %in% 'auto'){
       # See `.ctIntOverPopAuto()` for the rule and the measurements behind it.
-      auto <- .ctIntOverPopAuto(ctm, backend = backend, optimize = optimize,
+      auto <- .ctIntOverPopAuto(ctm, backend = backend, sample = sample,
         intoverstates = intoverstates)
       intoverpopmethod <- auto$route
       intoverpopreason <- auto$reason
@@ -376,7 +375,7 @@
       "Random effects above the subject level (", named, ") are represented by ",
       "backend='julia' only; the generated Stan model has one grouping level.",
       call.=FALSE)
-    if(intoverpop || (isTRUE(optimize) && !identical(intoverpopmethod,'laplace'))) stop(
+    if(intoverpop || (!sample && !identical(intoverpopmethod,'laplace'))) stop(
       "Random effects above the subject level (", named, ") are integrated out ",
       "by intoverpop='laplace' only -- the augmented route gives carrier states ",
       "to subject level effects and would drop these.", call.=FALSE)
@@ -389,25 +388,19 @@
   # the population variance it lands on is the one that makes those particular
   # effects most likely -- which is zero, or as near as the data allow. Sampling
   # is what handles that model, which is why `intoverpop='auto'` resolves to
-  # FALSE exactly when `optimize` is FALSE.
+  # FALSE exactly when `sample` is TRUE.
   #
   # It is refused rather than quietly corrected because both readings of the
   # request are plausible -- integrate them, or sample instead -- and guessing
   # would silently answer a different question. Before this it died inside a
   # transform rendering with `invalid format '%.17g'`, which named neither.
-  if(isTRUE(optimize) && !intoverpop && identical(intoverpopmethod,'none') &&
+  if(!sample && !intoverpop && identical(intoverpopmethod,'none') &&
       .ctAnyVarying(ctm)) stop(
     "intoverpop=FALSE with optimize=TRUE leaves each subject's random effects ",
     "as free parameters to be maximized over, which drives the population ",
     "variance to zero rather than estimating it. Use intoverpop='augmented' ",
-    "or 'laplace' to integrate them out, or optimize=FALSE to sample.",
+    "or 'laplace' to integrate them out, or sample=TRUE to sample.",
     call.=FALSE)
-
-  # if(optimize && !intoverpop && any(ctm$pars$indvarying[is.na(ctm$pars$value)]) &&
-  #     is.null(ctm$fixedrawpopchol) && is.null(ctm$fixedsubpars)){
-  #   intoverpop <- TRUE
-  #   message('Setting intoverpop=TRUE to enable optimization of random effects...')
-  # }
 
   # if(intoverpop==TRUE && !any(ctm$pars$indvarying[is.na(ctm$pars$value)])) {
   #   # message('No individual variation -- disabling intoverpop switch');
@@ -716,7 +709,7 @@
         paste(outer, collapse=', '), ", but under intoverpop='augmented' ",
         "a rank restricts the subject level ('", ctm$subjectIDname,
         "') alone. A rank per level needs intoverpop='laplace', or ",
-        "sampling (optimize=FALSE).", call.=FALSE)
+        "sampling (sample=TRUE).", call.=FALSE)
       poprank <- asked[[ctm$subjectIDname]]
       popregression <- .ctPopRegressionSpec(ctm$pars, poprank,
         explicit=poprankexplicit, model=ctm)
@@ -786,12 +779,21 @@
   ctm$pars <- rbind(ctm$pars,jl2)
 
   ctm$pars <- ctModelStatesAndPARS(ctm$pars,statenames = ctm$latentNames,tdprednames=ctm$TDpredNames,tiprednames=ctm$TIpredNames) #replace any new state and par refs with square bracket refs
+  # A drawn value is read only where the engine draws it (R/ctTDrandom.R),
+  # and one that acts on the processes is integrated by the filter alone.
+  .ctTDrandomCheckReads(ctm)
+  if(!isTRUE(intoverstates) && any(.ctTDrandomEffects(ctm))) stop(
+    'A TDrandom value with a TDPREDEFFECT on the latent processes needs ',
+    'intoverstates = TRUE: with the states sampled it would have to be ',
+    'sampled with them, which is not built.', call. = FALSE)
   # The julia filter integrates a row over the states its measurement
   # variance reads (`_ekf_mixture_update!`); the stan program evaluates the
   # variance at the predicted state, as version 3 did.
   if(!backend %in% 'julia' && .ctManifestVarReadsState(ctm$pars)) message(
     'MANIFESTVAR depends on the latent state. The stan backend evaluates it at ',
     'the predicted state. Use backend = "julia" to integrate over the state.')
+
+  .ctCheckTransformNames(ctm)
 
   # The transform text as the model states it, keyed by cell, kept before
   # `ctModelTransformsToNum` replaces it with four numbers recovered from it by
@@ -888,9 +890,18 @@
       paste(ctm$manifestNames[ctm$manifesttype %in% 5], collapse=', '), '.',
       call.=FALSE)
   }
+  # Stan draws no values: a value's time dependent predictor would stay at
+  # zero and the model be fitted without it.
+  if(!is.null(.ctTDrandomValues(ctm)) && !identical(backend, 'julia')){
+    stop('TDrandom needs backend="julia": the stan model has no values drawn ',
+      'at each occasion. Value(s): ',
+      paste(.ctTDrandomValues(ctm)$name, collapse=', '), '.', call.=FALSE)
+  }
   .ctCheckAsymptotePars(ctm$pars, ctm$manifesttype)
+  .ctCheckThresholdPars(ctm)
   .ctCheckResponsePars(ctm$pars, ctm$manifesttype)
   .ctCheckWienerPars(ctm$pars, ctm$manifesttype)
+  .ctCheckMixturePars(ctm)
 
   if(any(ctm$manifesttype > 0)){ #if any non continuous variables, (with free parameters)...
     # Binary and ordinal only. For those two a normal term on the linear
@@ -1146,9 +1157,9 @@
   if(is.null(nlcontrol$Jstep)) nlcontrol$Jstep = 1e-6
   # measurementnodes: quadrature nodes per state that a variance, threshold,
   # asymptote or Wiener cell reads, and per Wiener variability
-  # (`.ctJuliaMeasurementRule()`). 'auto' refines them with the substeps'
-  # levels, judged by substeptol; a number fixes them, and 1 is the update at
-  # the predicted state.
+  # (`.ctJuliaMeasurementRule()`). 'auto' raises them by levels of their own,
+  # apart from the substeps, judged by nodetol; a number fixes
+  # them, and 1 is the update at the predicted state.
   if(is.null(nlcontrol$measurementnodes)) nlcontrol$measurementnodes <- 'auto'
   mn <- nlcontrol$measurementnodes
   if(!identical(mn, 'auto')) {
@@ -1159,6 +1170,15 @@
     nlcontrol$measurementnodes <- as.integer(mn)
   }
   if(is.null(nlcontrol$substeptol)) nlcontrol$substeptol = 0.5
+  # nodetol, not a name that extends measurementnodes: `$` matches a prefix,
+  # so nlcontrol$measurementnodes would read such a setting where the nodes
+  # are not given.
+  if(is.null(nlcontrol$nodetol)) nlcontrol$nodetol = 0.5
+  for(tolname in c('substeptol', 'nodetol')) {
+    tol <- nlcontrol[[tolname]]
+    if(!(is.numeric(tol) && length(tol) == 1L && !is.na(tol) && tol > 0))
+      stop("nlcontrol$", tolname, " must be a positive number")
+  }
   if(is.null(nlcontrol$maxsubsteps)) nlcontrol$maxsubsteps = 64
   # transition = 'euler' replaces the exponential (locally linearised) step of
   # the state-explicit path (intoverstates = FALSE) with plain Euler-Maruyama,

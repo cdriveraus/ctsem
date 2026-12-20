@@ -26,7 +26,7 @@
   fit <- suppressWarnings(suppressMessages(ctFit(built$d, built$m,
     backend = "julia", intoverpop = "augmented",
     optimcontrol = list(estonly = TRUE))))
-  out <- ctBackendKalman(fit, subjects = "all")
+  out <- ctBackendKalman(fit, subjects = "all", linearPredictor = TRUE)
   .pscale_cache[[name]] <- out
   out
 }
@@ -266,4 +266,86 @@ test_that("indicators of the same non-Gaussian kind share no covariance either",
       expect_true(all(.pscale_cov(k, element, 2, 1) == 0))
     }
   }
+})
+
+# linearPredictor = TRUE. LAMBDA is 1 and MANIFESTMEANS 0, so each indicator's
+# linear predictor is the state: its mean and variance are etaprior and
+# etapriorcov exactly, and the category probabilities are the distribution
+# the reported mean and variance are moments of.
+test_that("the linear predictor is the state, and the categories give the reported moments", {
+  skip_without_julia()
+  for (name in c("binary", "ordinal", "count", "mixed")) {
+    k <- .pscale(name)
+    for (type in c("prior", "upd", "smooth")) {
+      eta <- .pscale_vec(k, paste0("eta", type), 1)
+      etavar <- .pscale_cov(k, paste0("eta", type, "cov"), 1, 1)
+      expect_equal(.pscale_vec(k, paste0("ylin", type), 1), eta, tolerance = 1e-10)
+      expect_equal(.pscale_vec(k, paste0("ylin", type, "var"), 1), etavar,
+        tolerance = 1e-10)
+    }
+  }
+  # A Gaussian indicator has no separate linear predictor, and a model with
+  # no binary or ordinal indicator no categories.
+  expect_true(all(is.na(.pscale_vec(.pscale("mixed"), "ylinprior", 2))))
+  expect_null(.pscale("count")$yprobprior)
+
+  k <- .pscale("binary")
+  expect_equal(dimnames(k$yprobprior)[[4]], c("0", "1"))
+  for (type in c("prior", "upd", "smooth")) {
+    p <- unname(k[[paste0("yprob", type)]][1, , 1, ])
+    colnames(p) <- dimnames(k$yprobprior)[[4]]
+    expect_equal(p[, "1"], .pscale_vec(k, paste0("y", type), 1), tolerance = 1e-12)
+    expect_equal(p[, "0"] + p[, "1"], rep(1, nrow(p)), tolerance = 1e-12)
+  }
+
+  k <- .pscale("ordinal")
+  expect_equal(dimnames(k$yprobprior)[[4]], as.character(0:4))
+  for (type in c("prior", "upd", "smooth")) {
+    p <- unname(k[[paste0("yprob", type)]][1, , 1, ])
+    colnames(p) <- dimnames(k$yprobprior)[[4]]
+    expect_true(all(is.na(p[, "0"])))
+    p <- p[, as.character(1:4)]
+    expect_equal(rowSums(p), rep(1, nrow(p)), tolerance = 1e-12)
+    m <- drop(p %*% 1:4)
+    expect_equal(m, .pscale_vec(k, paste0("y", type), 1), tolerance = 1e-10)
+    expect_equal(drop(p %*% (1:4)^2) - m^2,
+      .pscale_cov(k, paste0("y", type, "cov"), 1, 1), tolerance = 1e-8)
+  }
+})
+
+# On the Laplace route the predicted and updated values come from each
+# subject's earlier rows, with the uncertainty of its effects added on the
+# linear predictor. The linear predictor reported is that one: the binary
+# probability is its logistic integral.
+test_that("a Laplace fit's linear predictor is the one its probabilities integrate", {
+  skip_without_julia()
+  d <- .pscale_case("binary")$d
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
+    n.manifest = 2, manifestNames = c("b1", "b2"), latentNames = "eta1",
+    manifesttype = c(1L, 1L), LAMBDA = matrix(1, 2, 1),
+    MANIFESTMEANS = matrix(0, 2, 1), MANIFESTVAR = diag(0, 2),
+    CINT = matrix("cint"), T0MEANS = matrix(0))))
+  m$pars$indvarying <- m$pars$param %in% "cint"
+  fit <- suppressWarnings(suppressMessages(ctFit(d, m, backend = "julia",
+    intoverpop = "laplace", cores = 1)))
+  k <- ctKalmanArray(fit, linearPredictor = TRUE, cores = 1)
+  for (type in c("prior", "upd")) {
+    lin <- k[[paste0("ylin", type)]][1, , 1]
+    v <- k[[paste0("ylin", type, "var")]][1, , 1]
+    p1 <- k[[paste0("yprob", type)]][1, , 1, "1"]
+    expect_equal(p1, k[[paste0("y", type)]][1, , 1], tolerance = 1e-12)
+    rows <- which(!is.na(lin))
+    expect_gt(length(rows), 100)
+    integral <- vapply(rows, function(r) stats::integrate(function(e)
+      stats::dnorm(e, lin[r], sqrt(v[r])) / (1 + exp(-e)),
+      lower = lin[r] - 10 * sqrt(v[r]), upper = lin[r] + 10 * sqrt(v[r]))$value, 1)
+    expect_lt(max(abs(p1[rows] - integral)), 1e-6)
+  }
+  # ctPredict gives the linear predictor's sd beside it.
+  pr <- ctPredict(fit, subjects = 1, linearPredictor = TRUE)
+  lin <- pr[pr$Element %in% "ylinprior" & pr$Row %in% "b1", ]
+  var <- pr[pr$Element %in% "ylinpriorvar" & pr$Row %in% "b1", ]
+  expect_equal(lin$sd, sqrt(var$value[match(lin$Obs, var$Obs)] + 1e-8))
+  expect_true(all(c("0", "1") %in% pr$Col[pr$Element %in% "yprobprior"]))
+  expect_false(any(grepl("^(ylin|yprob)", ctPredict(fit, subjects = 1)$Element)))
 })

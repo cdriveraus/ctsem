@@ -33,14 +33,14 @@
   d
 }
 
-.jord_model <- function(nindicators = 2, ncategories = 4) {
+.jord_model <- function(nindicators = 2, ncategories = 4, ...) {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
     n.manifest = nindicators, manifestNames = paste0("o", 1:nindicators),
     latentNames = "eta1", manifesttype = rep(2L, nindicators),
     ncategories = rep(ncategories, nindicators),
     LAMBDA = matrix(1, nindicators, 1),
     CINT = matrix(0),
-    T0MEANS = matrix(0), MANIFESTVAR = diag(0, nindicators))))
+    T0MEANS = matrix(0), MANIFESTVAR = diag(0, nindicators), ...)))
   m$pars$indvarying <- FALSE
   m
 }
@@ -112,6 +112,92 @@ test_that("a ragged model leaves the unused threshold cells fixed", {
   expect_equal(as.numeric(spare$value), 0)
 })
 
+test_that("ctModel(THRESHOLDS = ) states cells over the default thresholds", {
+  thr <- function(m) {
+    p <- m$pars[m$pars$matrix %in% "THRESHOLDS", ]
+    p[order(p$row, p$col), ]
+  }
+  cellsof <- function(m) {
+    p <- thr(m)
+    ifelse(is.na(p$value), p$param, as.character(p$value))
+  }
+  # A vector fills every ordinal row, so a repeated name is one parameter.
+  shared <- .jord_model(nindicators = 2, ncategories = 4,
+    THRESHOLDS = c(0, "gap2", "gap3"))
+  expect_identical(cellsof(shared), rep(c("0", "gap2", "gap3"), 2))
+  # The default transform of each column stays: the gaps are positive.
+  expect_true(all(grepl("log1p_exp", thr(shared)$transform[thr(shared)$col > 1])))
+
+  # NA keeps the default cell; a number fixes one.
+  m <- .jord_model(nindicators = 2, ncategories = 4,
+    THRESHOLDS = matrix(c(NA, "a", NA, NA, "a", 1.5), 2, 3, byrow = TRUE))
+  expect_identical(cellsof(m),
+    c("0", "a", "threshold_o1_3", "0", "a", "1.5"))
+
+  # A vector fills each row up to its own count, and the unused cell stays 0.
+  ragged <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 2, manifestNames = c("o1", "o2"),
+    latentNames = "eta1", manifesttype = c(2L, 2L), ncategories = c(4L, 3L),
+    LAMBDA = matrix(1, 2, 1), CINT = matrix(0), T0MEANS = matrix(0),
+    MANIFESTVAR = diag(0, 2), THRESHOLDS = c(0, "gap2", "gap3"))))
+  expect_identical(cellsof(ragged), c("0", "gap2", "gap3", "0", "gap2", "0"))
+
+  # A cell's fields are read as in any matrix: an empty predictor field gives
+  # the thresholds no predictor effects, where tipredDefault = TRUE gives every
+  # other cell one.
+  m <- .jord_model(nindicators = 2, ncategories = 4, TIpredNames = "z",
+    tipredDefault = TRUE, THRESHOLDS = c(0, "gap2||||", "gap3"))
+  p <- thr(m)
+  expect_identical(p$z_effect[p$param %in% "gap2"], c("FALSE", "FALSE"))
+  expect_identical(p$z_effect[p$param %in% "gap3"], c("TRUE", "TRUE"))
+
+  # A model that fixes the manifest mean may free the first threshold.
+  m <- .jord_model(nindicators = 1, ncategories = 4,
+    MANIFESTMEANS = matrix(0), THRESHOLDS = c("tau1", "gap2", "gap3"))
+  expect_identical(cellsof(m), c("tau1", "gap2", "gap3"))
+})
+
+test_that("ctModel(THRESHOLDS = ) refuses what the model cannot use", {
+  build <- function(...) .jord_model(nindicators = 2, ncategories = 4, ...)
+  expect_error(build(THRESHOLDS = c(0, "gap2")), "vector of length 3")
+  expect_error(build(THRESHOLDS = matrix(0, 2, 2)), "got 2 \\* 2")
+  expect_error(build(THRESHOLDS = c(0, -1, "gap3")), "must be positive")
+  # The first threshold and the manifest mean are one location between them.
+  expect_error(build(THRESHOLDS = c("tau1", "gap2", "gap3")),
+    "neither is identified")
+  expect_error(suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 2, manifestNames = c("o1", "y2"),
+    latentNames = "eta1", manifesttype = c(2L, 0L), ncategories = c(4L, 0L),
+    LAMBDA = matrix(1, 2, 1),
+    THRESHOLDS = matrix(c(0, "a", "b", 0, "c", 0), 2, 3, byrow = TRUE)))),
+    "must be 0 or NA. Check: y2")
+  expect_error(suppressWarnings(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 1, LAMBDA = matrix(1),
+    THRESHOLDS = c(0, "a")))), "has none")
+  # pars can be edited after ctModel, so the fit checks the pair again.
+  m <- build()
+  first <- m$pars$matrix %in% "THRESHOLDS" & m$pars$col == 1 & m$pars$row == 1
+  m$pars$param[first] <- "tau1"
+  m$pars$value[first] <- NA
+  expect_error(ctsem:::.ctCheckThresholdPars(m), "o1 is free")
+})
+
+test_that("indicators that share thresholds by name recover one set", {
+  skip_without_julia()
+  # .jord_data draws every indicator through the same thresholds.
+  d <- .jord_data(nsubjects = 120, nobs = 15, nindicators = 3, seed = 5)
+  m <- .jord_model(nindicators = 3, THRESHOLDS = c(0, "gap2", "gap3"))
+  fit <- suppressWarnings(suppressMessages(ctFit(d, m, backend = "julia",
+    cores = 1, optimcontrol = list(estonly = TRUE))))
+  est <- summary(fit)$popmeans
+  expect_false(any(grepl("^threshold_o", rownames(est))))
+  gaps <- diff(.jord_thresholds)
+  expect_equal(unname(est["gap2", "mean"]), gaps[1], tolerance = 0.2)
+  expect_equal(unname(est["gap3", "mean"]), gaps[2], tolerance = 0.2)
+  for (i in 1:3) expect_equal(unname(est[paste0("mm_o", i), "mean"]),
+    -.jord_thresholds[1], tolerance = 0.25)
+})
+
 test_that("one ordinal observation has the likelihood it can be shown to have", {
   skip_without_julia()
   # T0MEANS 0, T0VAR 1, one observation in the bottom category of a
@@ -132,7 +218,7 @@ test_that("one ordinal observation has the likelihood it can be shown to have", 
   m$pars$transform[m$pars$matrix %in% "THRESHOLDS"] <- NA
   handle <- .jord_spec(d, m)
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
-  value <- ctJuliaEvaluate(handle, rep(0, npar), gradient = FALSE)$value
+  value <- ctFitObjective(handle, rep(0, npar), gradient = FALSE)$value
   expect_equal(as.numeric(value), log(0.5), tolerance = 1e-7)
 })
 
@@ -145,12 +231,12 @@ test_that("the gradient matches finite differences, thresholds included", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(4)
   at <- stats::rnorm(npar, 0, 0.4)
-  adjoint <- ctJuliaEvaluate(handle, at, gradient = TRUE)$gradient
+  adjoint <- ctFitObjective(handle, at, gradient = TRUE)$gradient
   eps <- 1e-6
   fd <- vapply(seq_len(npar), function(i) {
     up <- at; up[i] <- up[i] + eps
     dn <- at; dn[i] <- dn[i] - eps
-    (ctJuliaEvaluate(handle, up)$value - ctJuliaEvaluate(handle, dn)$value) /
+    (ctFitObjective(handle, up)$value - ctFitObjective(handle, dn)$value) /
       (2 * eps)
   }, numeric(1))
   expect_equal(as.numeric(adjoint), fd, tolerance = 1e-5)
@@ -183,11 +269,59 @@ test_that("the ordinal adjoint is exact with more than one latent state", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(3)
   at <- stats::rnorm(npar, 0, 0.3)
-  adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
+})
+
+test_that("a row's ordinal items give the same likelihood in either order they are written", {
+  skip_without_julia()
+  # A row's categorical items are applied one at a time, with a Gaussian
+  # projection between, so their order changes the likelihood a little. They
+  # are applied in the order of the manifests' names, whatever order the model
+  # lists them in. Checked on both routes the sweep serves: the augmented
+  # filter, with its exact Hessian, and the Laplace route, whose units'
+  # curvature comes from the tangent sweep.
+  d <- .jord_data(nsubjects = 15, nobs = 12, nindicators = 2, seed = 11)
+  build <- function(order, intoverpop) {
+    m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
+      n.manifest = 2, manifestNames = c("o1", "o2")[order], latentNames = "eta1",
+      manifesttype = c(2L, 2L), ncategories = c(4L, 4L),
+      LAMBDA = matrix(c("lam_o1", "lam_o2")[order], 2, 1),
+      MANIFESTMEANS = matrix(0, 2, 1), CINT = matrix("cint"),
+      T0MEANS = matrix(0), MANIFESTVAR = diag(0, 2))))
+    m$pars$indvarying <- FALSE
+    m$pars$indvarying[m$pars$param %in% "cint"] <- intoverpop == "laplace"
+    handle <- structure(ctsem:::.ctJuliaPrepare(d, m, priors = FALSE,
+      intoverpop = intoverpop), class = c("ctJuliaModel", "ctFitModel"))
+    npar <- ctsem:::.ctBackendNpar(handle)
+    list(handle = handle, names = ctsem:::.ctBackendRawParameterNames(
+      list(model_spec = handle), npar))
+  }
+  for (intoverpop in c("augmented", "laplace")) {
+    a <- build(1:2, intoverpop)
+    b <- build(2:1, intoverpop)
+    expect_setequal(b$names, a$names)
+    set.seed(3)
+    x <- stats::setNames(stats::rnorm(length(a$names), 0, 0.4), a$names)
+    x[grepl("^lam_", a$names)] <- c(0.3, -0.5)
+    va <- ctFitObjective(a$handle, unname(x), gradient = TRUE)
+    vb <- ctFitObjective(b$handle, unname(x[b$names]), gradient = TRUE)
+    expect_equal(vb$value, va$value, tolerance = 1e-10)
+    expect_equal(stats::setNames(as.numeric(vb$gradient), b$names)[a$names],
+      stats::setNames(as.numeric(va$gradient), a$names), tolerance = 1e-8)
+    if (intoverpop == "augmented") {
+      hessian <- function(h, at) ctsem:::.ctBackendJuliaValue(
+        ctsem:::.ctJuliaModule(h$project)$ctsem_hessian_progress(
+          ctsem:::.ctJuliaObjective(h), ctsem:::.ctJuliaVector(at)))
+      ha <- hessian(a$handle, unname(x))
+      hb <- hessian(b$handle, unname(x[b$names]))
+      k <- match(a$names, b$names)
+      expect_equal(unname(hb[k, k]), unname(ha), tolerance = 1e-8)
+    }
+  }
 })
 
 test_that("a fit recovers the thresholds it generated from", {
@@ -382,7 +516,7 @@ test_that("a degenerate predicted variance costs its likelihood, not nothing", {
   m$pars$transform[sel] <- NA
 
   handle <- .jord_spec(d, m)
-  value <- as.numeric(ctJuliaEvaluate(handle, numeric(0))$value)
+  value <- as.numeric(ctFitObjective(handle, numeric(0))$value)
   # eta is exactly zero, so category 2 has probability
   # plogis(tau2) - plogis(tau1).
   expected <- log(stats::plogis(.jord_thresholds[2]) -
@@ -414,7 +548,7 @@ test_that("the gradient stays finite as a threshold gap closes", {
   for (raw in c(-5, -10, -15)) {
     at <- rep(0.1, npar)
     at[gappar] <- raw          # gaps of roughly 9e-5 down to 2e-13
-    got <- ctJuliaEvaluate(handle, at, gradient = TRUE)
+    got <- ctFitObjective(handle, at, gradient = TRUE)
     expect_true(is.finite(as.numeric(got$value)), info = paste("raw", raw))
     expect_true(all(is.finite(as.numeric(got$gradient))),
       info = paste("raw", raw))
@@ -444,7 +578,7 @@ test_that("an unlikely observation is a large penalty, not an impossible row", {
   for (raw in c(5, 30, 70)) {
     at <- rep(0.1, npar)
     at[first] <- raw
-    got <- ctJuliaEvaluate(handle, at, gradient = TRUE)
+    got <- ctFitObjective(handle, at, gradient = TRUE)
     expect_true(is.finite(as.numeric(got$value)), info = paste("raw", raw))
     expect_true(all(is.finite(as.numeric(got$gradient))),
       info = paste("raw", raw))
@@ -453,8 +587,8 @@ test_that("an unlikely observation is a large penalty, not an impossible row", {
   # than a sane one, or the test is passing on an answer that ignores the data.
   sane <- rep(0.1, npar); sane[first] <- 0
   far <- rep(0.1, npar); far[first] <- 30
-  expect_lt(as.numeric(ctJuliaEvaluate(handle, far)$value),
-    as.numeric(ctJuliaEvaluate(handle, sane)$value) - 100)
+  expect_lt(as.numeric(ctFitObjective(handle, far)$value),
+    as.numeric(ctFitObjective(handle, sane)$value) - 100)
 })
 
 test_that("the adjoint is exact where the predicted variance is degenerate", {
@@ -477,9 +611,9 @@ test_that("the adjoint is exact where the predicted variance is degenerate", {
   npar <- max(handle$parameter_table$parnumber, na.rm = TRUE)
   set.seed(11)
   at <- stats::rnorm(npar, 0, 0.3)
-  adjoint <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  adjoint <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "adjoint")$gradient)
-  forward <- as.numeric(ctJuliaEvaluate(handle, at, gradient = TRUE,
+  forward <- as.numeric(ctFitObjective(handle, at, gradient = TRUE,
     gradient_method = "forward")$gradient)
   expect_true(all(is.finite(adjoint)))
   expect_equal(adjoint, forward, tolerance = 1e-9)

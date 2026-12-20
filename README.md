@@ -112,21 +112,21 @@ processes can affect each other, and each cow has its own average levels
 and starting values.
 
 ``` r
-summary(fit)$popmeans
-#>                   mean    sd   2.5%    50%  97.5%   mode
-#> T0m_yield       -0.940 0.148 -1.227 -0.938 -0.654 -0.943
-#> T0m_fat          0.160 0.191 -0.206  0.158  0.527  0.150
-#> drift_yield     -0.041 0.004 -0.050 -0.040 -0.033 -0.041
-#> drift_yield_fat -0.020 0.004 -0.028 -0.020 -0.013 -0.020
-#> drift_fat_yield -0.006 0.004 -0.013 -0.006  0.001 -0.006
-#> drift_fat       -0.015 0.004 -0.025 -0.014 -0.008 -0.015
-#> diff_yield       0.136 0.004  0.128  0.136  0.143  0.136
-#> diff_fat_yield  -0.593 0.059 -0.714 -0.592 -0.481 -0.592
-#> diff_fat         0.116 0.005  0.107  0.116  0.126  0.116
-#> mvaryield        0.329 0.003  0.323  0.329  0.335  0.328
-#> mvarfat          0.582 0.005  0.573  0.582  0.591  0.582
-#> mm_yield        -0.051 0.122 -0.286 -0.048  0.184 -0.054
-#> mm_fat           0.141 0.105 -0.049  0.138  0.358  0.142
+round(summary(fit)$popmeans, 3)
+#>                   mean    sd   2.5%    50%  97.5%
+#> T0m_yield       -0.950 0.147 -1.230 -0.943 -0.661
+#> T0m_fat          0.152 0.188 -0.213  0.150  0.515
+#> drift_yield     -0.041 0.004 -0.049 -0.041 -0.034
+#> drift_yield_fat -0.020 0.004 -0.028 -0.020 -0.013
+#> drift_fat_yield -0.006 0.004 -0.013 -0.006  0.001
+#> drift_fat       -0.015 0.005 -0.027 -0.015 -0.008
+#> diff_yield       0.136 0.004  0.128  0.136  0.143
+#> diff_fat_yield  -0.594 0.063 -0.715 -0.592 -0.470
+#> diff_fat         0.116 0.005  0.107  0.116  0.126
+#> mvaryield        0.329 0.003  0.323  0.328  0.334
+#> mvarfat          0.582 0.005  0.573  0.582  0.591
+#> mm_yield        -0.045 0.126 -0.288 -0.054  0.205
+#> mm_fat           0.138 0.110 -0.081  0.142  0.353
 ```
 
 The `drift` parameters are rates of change per day, the time unit of the
@@ -146,15 +146,16 @@ eigenvalue of the matrix has a negative real part:
 ``` r
 drift <- ctSummaryMatrices(fit)$estimate$DRIFT
 eigen(drift)$values
-#> [1] -0.04457955 -0.01083888
+#> [1] -0.04457951 -0.01083916
 log(2) / abs(eigen(drift)$values)    # half-lives in days
-#> [1] 15.54855 63.95007
+#> [1] 15.54856 63.94841
 ```
 
 A disturbance halves in about 16 days along one combination of the
-processes and 64 days along the other. That is slower than either auto
-effect alone would give, because the cross effects form a loop: higher
-fat lowers yield, and lower yield raises fat.
+processes and 64 days along the other. The slower of the two is slower
+than either auto effect alone would give (17 and 47 days), because the
+cross effects form a loop: higher fat lowers yield, and lower yield
+raises fat.
 
 ``` r
 ctDiscretePars(fit, times = seq(0, 150, by = 1), plot = TRUE)
@@ -213,30 +214,30 @@ effects or `indvarying` for random effects; `ctPar()` writes these
 strings.
 
 The same models can be written in lavaan, Mplus or brms style syntax
-with `ctModelLavaan()`, `ctModelMplus()` and `ctModelFormula()`, see the
+with `ctModel(syntax = )`, see the
 [model syntax
 vignette](https://cdriveraus.github.io/ctsem/articles/model-syntax.html).
 
 ``` r
-summary(f)$popmeans[c('a11', 'cint'), ]
-#>       mean    sd  2.5%   50% 97.5%  mode
-#> a11  0.032 0.003 0.026 0.032 0.039 0.032
-#> cint 0.095 0.008 0.079 0.095 0.111 0.095
-summary(f)$tipreds
-#>                  mean    sd   2.5%   50% 97.5%  mode     z
-#> tip_Diet_2_cint 0.022 0.013 -0.004 0.021 0.049 0.021 1.616
-#> tip_Diet_3_cint 0.051 0.013  0.026 0.051 0.077 0.051 3.844
-#> tip_Diet_4_cint 0.029 0.013  0.003 0.029 0.054 0.028 2.225
+round(summary(f)$popmeans[c('a11', 'cint'), ], 3)
+#>       mean    sd  2.5%   50% 97.5%
+#> a11  0.032 0.003 0.025 0.032 0.039
+#> cint 0.095 0.008 0.081 0.095 0.110
+round(summary(f)$tipreds, 3)
+#>                  mean    sd   2.5%   50% 97.5%     z
+#> tip_Diet_2_cint 0.020 0.013 -0.006 0.021 0.047 1.494
+#> tip_Diet_3_cint 0.050 0.013  0.023 0.051 0.077 3.771
+#> tip_Diet_4_cint 0.028 0.013  0.002 0.028 0.052 2.107
 ```
 
 The rate at which a chick’s weight changes is `a11` times its current
-weight, plus `cint`. `a11` is positive, so the heavier a
-chick, the faster it grows. `cint` is the growth rate for diet 1 at the
-average weight. It varies between chicks, as a free intercept does by
-default, and the diets shift it. Diets 3 and 4 raise the growth rate at
-any weight, compared with diet 1, and because heavier chicks grow
-faster, the difference compounds over time. The effect of diet 2 is
-smaller and its interval includes zero.
+weight, plus `cint`. `a11` is positive, so the heavier a chick, the
+faster it grows. `cint` is the growth rate for diet 1 at the average
+weight. It varies between chicks, as a free intercept does by default,
+and the diets shift it. Diets 3 and 4 raise the growth rate at any
+weight, compared with diet 1, and because heavier chicks grow faster,
+the difference compounds over time. The effect of diet 2 is smaller and
+its interval includes zero.
 
 ``` r
 ctPredict(f, plot = TRUE, removeObs = TRUE, polygonalpha = 0,
@@ -333,7 +334,6 @@ older code still runs.
 | `ctStanDiscretePars()`     | `ctDiscretePars()`              |
 | `ctStanDiscreteParsPlot()` | `ctDiscreteParsPlot()`          |
 | `ctStanContinuousPars()`   | `ctSummaryMatrices()`           |
-| `ctStanParnames()`         | `ctRawParnames()`               |
 
 Renames in version 4 are listed in [New in version 4](NEW-IN-4.md).
 

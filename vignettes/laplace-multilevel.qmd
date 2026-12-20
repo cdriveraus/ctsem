@@ -21,6 +21,7 @@ knitr::opts_chunk$set(
   message = FALSE,
   warning = FALSE
 )
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -98,10 +99,10 @@ integral itself.
 
 ## When the approximation is exact
 
-When a random effect enters the state mean linearly, through an identity
+When a random effect enters the state mean linearly, through a linear
 transform, in a linear Gaussian model, the integrand is exactly Gaussian in
 $u$ and the Laplace approximation gives the exact integral. `T0MEANS`, `CINT`
-and `MANIFESTMEANS` have identity transforms by default, so the model below is
+and `MANIFESTMEANS` have linear transforms by default, so the model below is
 of this kind.
 
 The approximation is not exact when the effect enters through a nonlinear
@@ -122,25 +123,19 @@ the quadrature log likelihood, and `ctFit(intoverpop = 'quadrature')` does
 the same when fitting. This is more exact than the variational fit and
 usually slower. `print(fit)` says when the estimate moved, or should have.
 
-`ctLaplaceCheck()` reports the same check for any Laplace fit, as how far the
-estimate would move if the integral were computed exactly. Values of
-`delta_se` well below one mean the approximation does not limit the result,
-and values near or above one mean it does. Read `dropped_directions` as well.
-A direction the data do not identify well enough to correct along is also
-reported as a zero correction in `delta_se`, which then means the correction
-could not be estimated. `ctFitUncertainty(fit, 'is', intoverpop =
-'quadrature')` importance samples against the quadrature posterior, which
-corrects the shape of the intervals as well as their centre.
+The check is stored with the fit. `fit$laplace$correction$check$shift` gives the
+move of each parameter in standard errors, and `shift_noise` the standard error
+of that number. Values well below one mean the approximation does not limit the
+result, and values near or above one mean it does. `ctFitUncertainty(fit, 'is',
+intoverpop = 'quadrature')` importance samples against the quadrature
+posterior, which corrects the shape of the intervals as well as their centre.
 
 The refined fit has its own estimate and curvature, but its intervals are
 still a normal approximation at a mode, which understates the skew of a
 population standard deviation estimated from few groups.
-`ctFitUncertainty(fit, 'sample', intoverpop = 'none')` samples the parameters
-and every unit's random effects jointly, which avoids the approximation. On a
-fit made with `intoverpop = 'laplace'`, as here, `ctFitUncertainty(fit,
-'sample')` without `intoverpop` samples the Laplace approximation of the
-marginal likelihood instead, and keeps its error. A short run is often enough
-to improve on the normal approximation (`vignette('uncertainty')`).
+`ctFitUncertainty(fit, 'sample')` samples the parameters and every unit's
+random effects jointly, which avoids both approximations. A short run is often
+enough to improve on the normal approximation (`vignette('uncertainty')`).
 
 ## Nesting
 
@@ -230,6 +225,15 @@ where, and what each level will estimate:
 print(m, matrices = FALSE)
 ```
 
+`ctModelLatex(m)` writes the model as equations. The raw parameters of subject
+$i$ in study $j$ are the population means $\boldsymbol\mu$ plus the random
+effects $\mathbf u$ of the subject and of the study, and the random effects of
+each level have their own covariance matrix:
+
+```{r latex-model, echo = FALSE, out.width = '100%'}
+latexFigure(m)
+```
+
 `m$pars$indvarying` holds the same values, one per cell, and can be edited
 directly, with `TRUE`, `FALSE` or level names as in a cell. A cell's `sdscale`
 scales the prior on the standard deviation at every level the parameter varies
@@ -243,9 +247,10 @@ fit <- ctFit(dat, m, backend = 'julia', intoverpop = 'laplace', cores = 4)
 ```
 
 `cores` sets the number of threads used for the integration units, which are
-studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`. With
-`optimize = FALSE` the same model is sampled instead, with the random effects
-drawn along with the parameters, and the Laplace approximation is not used.
+studies here. `intoverpop = 'laplace'` requires `backend = 'julia'`, and is
+for optimizing only. With `sample = TRUE` and `intoverpop` left at its
+default, the same model is sampled instead, with the random effects drawn
+along with the parameters.
 
 # Reading the output
 
@@ -272,13 +277,13 @@ rbind(
 ```
 
 **`Random-effects correlations (id)`** are correlations between random effects
-on the raw parameter scale. For parameters with identity transforms, like
+on the raw parameter scale. For parameters with linear transforms, like
 these, they are also the correlations of the transformed parameters, but for
 `DRIFT` or `DIFFUSION` they are not. The study level has only one effect here,
 so it has no correlation table.
 
-**`Fixed-effects / Population means`** are the population values, the
-parameters before any random effects are added.
+**`Population-level parameters`** are the parameters before any random
+effects are added.
 
 `summary(fit)$randomEffects` holds the same quantities for each level, as raw
 draws:
@@ -336,7 +341,7 @@ within-study variation.
 
 # Trajectories
 
-`ctPredict()` and `ctKalman()` work as for any other fit:
+`ctPredict()` works as for any other fit:
 
 ```{r predict}
 k <- ctPredict(fit, subjects = c(1, 7, 13), timestep = .25,

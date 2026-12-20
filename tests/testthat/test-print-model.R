@@ -25,20 +25,21 @@ test_that("it states the model's size and what will be estimated", {
   expect_true(any(grepl("^eta1 ", out)))
 })
 
-test_that("a fixed effects model says so rather than staying silent", {
+test_that("a model without random effects says so rather than staying silent", {
   m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 1,
     manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
     T0MEANS = matrix(0), CINT = matrix(0), MANIFESTMEANS = matrix(0),
     Tpoints = 5))
   text <- paste(capture.output(print(m)), collapse = "\n")
-  expect_match(text, "fixed effects model")
+  expect_match(text, "No individually varying parameters")
   expect_false(grepl("multilevel", text))
 })
 
 test_that("predictors and non-Gaussian indicators are named", {
-  m <- suppressMessages(ctModel(type = "ct", n.latent = 1, n.manifest = 2,
-    manifestNames = c("Y1", "Y2"), latentNames = "eta1",
-    LAMBDA = matrix(1, 2, 1), n.TIpred = 1, TIpredNames = "age", Tpoints = 5))
+  m <- without_tipred_warning(suppressMessages(ctModel(type = "ct",
+    n.latent = 1, n.manifest = 2, manifestNames = c("Y1", "Y2"),
+    latentNames = "eta1", LAMBDA = matrix(1, 2, 1), n.TIpred = 1,
+    TIpredNames = "age", Tpoints = 5)))
   m$manifesttype <- c(1L, 0L)
   text <- paste(capture.output(print(m)), collapse = "\n")
   expect_match(text, "time independent predictor: age")
@@ -105,4 +106,30 @@ test_that("a nested model lists what varies at each level", {
   expect_match(text, "4 standard deviations and 6 correlations \\(person\\)")
   expect_match(text, "4 standard deviations and 6 correlations \\(couple\\)")
   expect_match(text, "Predictor effects: c12 \\(ctx\\)")
+})
+
+# The matrices that belong to one kind of indicator are part of the model, and
+# what is counted is the parameters: not the cells written as expressions, nor
+# the 'stationary' of an initial state.
+test_that("printing shows every measurement matrix and counts parameters only", {
+  ddm <- paste(capture.output(print(ctModelDDM(name = "rt", drift = ~ hard,
+    boundary = ~ speed))), collapse = "\n")
+  expect_match(ddm, "\n5 free parameters", fixed = TRUE)
+  expect_match(ddm, "WIENER\n +boundary ndt bias ndtrange biasrange\nrt boundary \\* exp")
+
+  m <- suppressMessages(ctModel(type = "ct", latentNames = "eta", silent = TRUE,
+    manifestNames = c("y", "b", "o", "x"), manifesttype = c(0, 1, 2, 4),
+    ncategories = c(0, 0, 4, 0), censormin = c(NA, NA, NA, 0),
+    ASYMPTOTES = c("guess", NA), RESPONSE = c(0.5, "power"),
+    LAMBDA = matrix(1, 4, 1), T0MEANS = matrix("stationary"),
+    T0VAR = matrix("stationary")))
+  text <- paste(capture.output(print(m)), collapse = "\n")
+  # drift, diffusion, four means, three error sds, two gaps, guess, power
+  labels <- unique(m$pars$param[!is.na(m$pars$param) & !m$pars$param %in% "stationary"])
+  expect_match(text, paste0("\n", length(labels), " free parameters"), fixed = TRUE)
+  # One row for each indicator the matrix is read for.
+  expect_match(text, "THRESHOLDS\n +threshold1 +threshold2 +threshold3\no +0 threshold_o_2")
+  expect_match(text, "ASYMPTOTES\n +lower upper\nb guess +1")
+  expect_match(text, "RESPONSE\n +halfwidth power\nx +0.5 power")
+  expect_no_match(text, "WIENER", fixed = TRUE)
 })

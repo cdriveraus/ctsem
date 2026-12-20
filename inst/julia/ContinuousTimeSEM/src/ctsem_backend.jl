@@ -38,6 +38,11 @@ it is fixed at. Both routes read those coordinates untransformed, the Laplace
 level as `cor_index` and the augmented route as `RAWPOPVAR`'s cells, so one
 description serves both and the R side writes it (`.ctCorBoundSpec`).
 
+Code 3 is a level whose correlations loadings set
+(`_laplace_loading_correlations`): `index` then holds the loadings' raw
+positions effect by effect, as many to each as the level has dimensions, 0
+where it has none.
+
 A block of one of the model's own matrices under `'z'` may hold cells that are
 zero covariances and are solved to be so (`zeros`, in the block's own indices:
 cov_zero.jl), as the matrix's construction solves them; the wall reads the
@@ -108,11 +113,11 @@ mutable struct CTSEMObjective{P,O} <: CTSEMOptimisable
     # sets each term's precision (R/ctTIpredSmooth.R). Empty for none.
     penalty_index::Vector{Int}
     penalty_precision::Vector{Float64}
-    # The flat prior on the natural scale (`_ctsem_natural_prior`): for each
-    # raw parameter R names, log |f'(x)| of its own transform and that term's
-    # derivative, as expressions R writes symbolically
-    # (`.ctJuliaNaturalPrior()`). Set only on the objective an uncertainty
-    # method integrates over, never on one a fit optimises; empty for none.
+    # The terms of a density that is integrated over, never optimised
+    # (`_ctsem_density_prior`): for each raw parameter R names, a log Jacobian
+    # and its derivative, as expressions R writes symbolically
+    # (`.ctJuliaDensityPrior()`). Set only on the objective a sampler draws from
+    # or an uncertainty method integrates over; empty for none.
     jacobian_index::Vector{Int}
     jacobian_value::Vector{CTSEMExpr}
     jacobian_slope::Vector{CTSEMExpr}
@@ -129,33 +134,7 @@ mutable struct CTSEMObjective{P,O} <: CTSEMOptimisable
     # data's. The same vector as `subject_objectives` where no row was left
     # out.
     full_subjects::O
-    # The loading triangle's Jacobian, part of a reduced-rank level's loading
-    # prior: `power[k] * log|values[index[k]]|` for each dimension's leading
-    # loading, the block's rank less the dimension's place in it (R's
-    # `.ctLoadingLeaders()`), at `prior_weight` with the loadings' normal
-    # prior. With it the prior on a block's covariance `L L'` is that of a
-    # loading matrix with no zeros, each row `Normal(0, scale)`: the same
-    # whatever effects lead the triangle, where the normal alone shrank the
-    # first effects' variances (to `j / rank` of the others' on average for
-    # the j-th). The zeros remove the rotation `L Q`, and the change of
-    # variables from a full matrix to the triangle and a rotation has Jacobian
-    # `prod |L_jj|^(r - j)` (the LQ decomposition's, Bartlett's in the square
-    # case). Empty for none.
-    prior_logabs_index::Vector{Int}
-    prior_logabs_power::Vector{Float64}
 end
-
-# Without the loading triangle's Jacobian.
-CTSEMObjective(params, subject_objectives, adjoint_ws, prior_index, prior_scale,
-    prior_weight, ti_missing_parameter, ti_missing_mu, ti_missing_sigma,
-    ti_missing_subject, subject_weights, corbound::Vector{CTSEMCorBound},
-    penalty_index, penalty_precision, jacobian_index, jacobian_value, jacobian_slope,
-    unit_sum, full_subjects) =
-    CTSEMObjective(params, subject_objectives, adjoint_ws, prior_index, prior_scale,
-        prior_weight, ti_missing_parameter, ti_missing_mu, ti_missing_sigma,
-        ti_missing_subject, subject_weights, corbound, penalty_index, penalty_precision,
-        jacobian_index, jacobian_value, jacobian_slope, unit_sum, full_subjects, Int[],
-        Float64[])
 
 # Without its unit-sum view, which is built when first asked for, and with
 # every row of each subject in the likelihood.
@@ -183,8 +162,7 @@ function _ctsem_full_rows(o::CTSEMObjective)
         o.prior_scale, o.prior_weight, o.ti_missing_parameter, o.ti_missing_mu,
         o.ti_missing_sigma, o.ti_missing_subject, o.subject_weights, o.corbound,
         o.penalty_index, o.penalty_precision, o.jacobian_index, o.jacobian_value,
-        o.jacobian_slope, nothing, o.full_subjects, o.prior_logabs_index,
-        o.prior_logabs_power)
+        o.jacobian_slope, nothing, o.full_subjects)
 end
 
 CTSEMObjective(params, subject_objectives) =
@@ -192,7 +170,7 @@ CTSEMObjective(params, subject_objectives) =
         Int[], Float64[], Float64[], Int[], Float64[], CTSEMCorBound[], Int[],
         Float64[])
 
-# Without the natural-scale prior.
+# Without a density's own terms.
 CTSEMObjective(params, subject_objectives, adjoint_ws, prior_index, prior_scale,
     prior_weight, ti_missing_parameter, ti_missing_mu, ti_missing_sigma,
     ti_missing_subject, subject_weights, corbound::Vector{CTSEMCorBound},
@@ -252,7 +230,7 @@ mismatch.
 function _ctsem_log_prior(objective::CTSEMObjective, values::AbstractVector{T}) where {T}
     cells = _ctsem_ti_missing_loglik(objective, values) +
         _ctsem_corbound(objective, values) + _ctsem_penalty(objective, values) +
-        _ctsem_natural_prior(objective, values)
+        _ctsem_density_prior(objective, values)
     isempty(objective.prior_index) && return cells
     total = zero(T)
     weight = objective.prior_weight
@@ -260,28 +238,39 @@ function _ctsem_log_prior(objective::CTSEMObjective, values::AbstractVector{T}) 
         scaled = values[objective.prior_index[k]] / objective.prior_scale[k]
         total += -0.5 * scaled * scaled - 0.5 * log(2 * pi)
     end
-    # The loading triangle's Jacobian (`prior_logabs_index`): minus infinity
-    # where a leading loading is zero, which no full matrix's triangle has.
-    @inbounds for k in eachindex(objective.prior_logabs_index)
-        total += objective.prior_logabs_power[k] *
-            log(abs(values[objective.prior_logabs_index[k]]))
-    end
     return weight * total + cells
 end
 
 """
-    _ctsem_natural_prior(objective, values)
+    _ctsem_density_prior(objective, values)
 
-A flat prior on each named raw parameter's natural scale, as a density over
-the raw parameters: `sum log |f_k'(x_k)|`, `f_k` the parameter's own transform.
-Where a transform saturates towards a bound -- a standard deviation towards
-zero, a drift towards zero -- the term falls off with it, so a likelihood that
-levels off at the bound leaves a proper posterior; where it runs off without
-bound the term is constant, as flat as before. No `prior_weight` scales it: it
-is the density's own change of variable, set only on objectives that are
-integrated over, never optimised.
+The terms a density over the raw parameters carries and the objective a fit
+maximises does not, as R writes them (`.ctJuliaDensityPrior()`): a value for
+each term, and a slope for each raw parameter a term reads (`jacobian_index`),
+so the two need not be as many. Three are written:
+
+- a reduced-rank level's loading triangle, `(r - j) log |L_jj|` for the loading
+  that leads dimension `j` of a block of `r`: the change of variables from a
+  loading matrix with no zeros to the triangle and a rotation (the LQ
+  decomposition's, Bartlett's in the square case). With it the prior on the
+  block's covariance `L L'` is that of a full matrix, whatever effects lead;
+  minus infinity where a leading loading is zero, which no full matrix's
+  triangle has. The mode needs none: the normal prior on the loadings depends
+  on `L L'` alone, and so does the likelihood, so a maximum without the term is
+  the same covariance whatever leads, where with it the maximum moved with the
+  order of the effects;
+- an effect's loadings on `d > 1` dimensions, `-(d - 1) / 2 log(s^2 + f^2)`,
+  `s` their norm: with it the prior of `s` is half normal, levelled off near
+  zero by `f`, at any rank;
+- a flat prior on a parameter's natural scale, `log |f'(x)|`, `f` its own
+  transform (`control\$flat = 'natural'`). Where a transform saturates towards a
+  bound -- a standard deviation towards zero, a drift towards zero -- the term
+  falls off with it, so a likelihood that levels off at the bound leaves a
+  proper posterior; where it runs off without bound the term is constant.
+
+No `prior_weight` scales them: they are the density's own change of variable.
 """
-function _ctsem_natural_prior(objective::CTSEMObjective, values::AbstractVector{T}) where {T}
+function _ctsem_density_prior(objective::CTSEMObjective, values::AbstractVector{T}) where {T}
     total = zero(T)
     @inbounds for k in eachindex(objective.jacobian_value)
         total += objective.jacobian_value[k](values)
@@ -290,12 +279,10 @@ function _ctsem_natural_prior(objective::CTSEMObjective, values::AbstractVector{
 end
 
 """The prior's precision on each raw parameter, as a vector (zero where a
-parameter has no prior): minus the Hessian of `_ctsem_log_prior`. The
-natural-scale prior's curvature is not in it: no objective that carries that
-prior is optimised, and the uncertainty methods add its curvature themselves.
-Nor is the loading triangle's Jacobian's, `power / x^2`, which depends on the
-point: the readers here want a whitening or a metric, and the Laplace route's
-Hessian differences the prior's gradient (`_laplace_prior_column`)."""
+parameter has no prior): minus the Hessian of `_ctsem_log_prior`. A density's
+own terms (`_ctsem_density_prior`) are not in it: no objective that carries
+them is optimised, and the uncertainty methods add their curvature
+themselves."""
 function _ctsem_prior_precision(objective::CTSEMObjective, npar::Integer)
     prec = zeros(npar)
     for j in eachindex(objective.prior_index)
@@ -319,7 +306,7 @@ function _ctsem_log_prior_gradient!(gradient::AbstractVector{T},
     cells::Bool=true) where {T}
     cells && _ctsem_ti_missing_loglik_gradient!(gradient, objective, values)
     cells && _ctsem_corbound_gradient!(gradient, objective, values)
-    # The natural-scale prior in `weight`'s share, like the parameter prior.
+    # A density's own terms in `weight`'s share, like the parameter prior.
     @inbounds for k in eachindex(objective.jacobian_index)
         gradient[objective.jacobian_index[k]] += weight * objective.jacobian_slope[k](values)
     end
@@ -335,10 +322,6 @@ function _ctsem_log_prior_gradient!(gradient::AbstractVector{T},
         idx = objective.prior_index[k]
         scale = objective.prior_scale[k]
         gradient[idx] -= scale_weight * values[idx] / (scale * scale)
-    end
-    @inbounds for k in eachindex(objective.prior_logabs_index)
-        idx = objective.prior_logabs_index[k]
-        gradient[idx] += scale_weight * objective.prior_logabs_power[k] / values[idx]
     end
     return gradient
 end
@@ -522,6 +505,34 @@ function _ctsem_corbound_matrix(block::CTSEMCorBound, values::AbstractVector{T})
     return base, R
 end
 
+"""A loadings block's (code 3) loadings, dimensions by effects, what each
+effect's are multiplied by (`_loading_shares`), and the correlation matrix they
+set (`_level_loadcov`)."""
+function _ctsem_corbound_loadings(block::CTSEMCorBound, values::AbstractVector{T}) where {T}
+    k = block.k
+    r = length(block.index) ÷ k
+    L = zeros(T, r, k)
+    shared = Vector{T}(undef, k)
+    @inbounds for j in 1:k
+        n = zero(T)
+        for q in 1:r
+            idx = block.index[(j - 1) * r + q]
+            idx == 0 || (L[q, j] = values[idx])
+            n += L[q, j] * L[q, j]
+        end
+        shared[j] = first(_loading_shares(n))
+    end
+    R = Matrix{T}(undef, k, k)
+    @inbounds for j in 1:k, i in 1:k
+        acc = zero(T)
+        for q in 1:r
+            acc += L[q, i] * L[q, j]
+        end
+        R[i, j] = i == j ? one(T) : acc * shared[i] * shared[j]
+    end
+    return L, shared, R
+end
+
 """`R`'s inverse through its Cholesky factor, or `nothing` where `R` is not
 positive definite. Hand loops: `k` is small and this is generic in the
 element type. For the correlation square root only: `'z'`'s `R` rounds to
@@ -608,7 +619,8 @@ function _ctsem_corbound_logs(block::CTSEMCorBound, values::AbstractVector{T}) w
         terms = _ctsem_corbound_zterms(block, values)
         return terms === nothing ? nothing : first(terms)
     end
-    _, R = _ctsem_corbound_matrix(block, values)
+    R = block.code == 3 ? last(_ctsem_corbound_loadings(block, values)) :
+        last(_ctsem_corbound_matrix(block, values))
     M = _ctsem_corbound_inverse(R)
     M === nothing && return nothing
     return T[log(R[j, j]) + log(M[j, j]) for j in 1:block.k]
@@ -618,7 +630,8 @@ end
     _ctsem_corbound(objective, values)
 
 The wall on every bounded block, summed: `_CTSEM_CORBOUND`'s docstring. Zero
-for every model with no full-rank block of two or more random effects.
+for every model with no block of two or more random effects whose covariance is
+of full rank.
 """
 function _ctsem_corbound(objective::CTSEMObjective, values::AbstractVector{T}) where {T}
     isempty(objective.corbound) && return zero(T)
@@ -646,7 +659,7 @@ the exponential's Frechet derivative, self-adjoint at a symmetric matrix and
 blind to the shift. Otherwise the cotangent of `R` is the wall's derivative
 through `log R_jj + log (R^-1)_jj`, `e_j e_j' / R_jj - m_j m_j' / (R^-1)_jj`
 per effect past the bound, and the construction's own pullback
-(`_sdcovsqrt2cov_pullback!`) carries it to the coordinates.
+(`_sdcovsqrt2cov_pullback!`, or the loadings') carries it to the coordinates.
 """
 function _ctsem_corbound_gradient!(gradient::AbstractVector, objective::CTSEMObjective,
     values::AbstractVector{T}) where {T}
@@ -659,7 +672,12 @@ function _ctsem_corbound_gradient!(gradient::AbstractVector, objective::CTSEMObj
             _ctsem_corbound_zgradient!(gradient, block, values, limit, kappa)
             continue
         end
-        base, R = _ctsem_corbound_matrix(block, values)
+        base, shared, R = if block.code == 3
+            _ctsem_corbound_loadings(block, values)
+        else
+            b, m = _ctsem_corbound_matrix(block, values)
+            (b, T[], m)
+        end
         M = _ctsem_corbound_inverse(R)
         if M === nothing
             for idx in block.index
@@ -680,6 +698,35 @@ function _ctsem_corbound_gradient!(gradient::AbstractVector, objective::CTSEMObj
             end
         end
         past || continue
+        if block.code == 3
+            r = size(base, 1)
+            @inbounds for j in 1:k
+                # The cotangent of the row `h l`, `h = tanh(x) / x` at its norm
+                # `x`, then through the norm: `(dh/dx) / x = (sech(x)^2 - h) / x^2`,
+                # its series near zero.
+                wbar = zeros(T, r)
+                along = zero(T)
+                n = zero(T)
+                for q in 1:r
+                    n += base[q, j] * base[q, j]
+                end
+                slope = n < 1e-3 ? -2 / 3 + 8n / 15 - 34n^2 / 105 :
+                    (last(_loading_shares(n))^2 - shared[j]) / n
+                for q in 1:r
+                    for i in 1:k
+                        i == j && continue
+                        wbar[q] += (Rbar[i, j] + Rbar[j, i]) * base[q, i] * shared[i]
+                    end
+                    along += wbar[q] * base[q, j]
+                end
+                for q in 1:r
+                    idx = block.index[(j - 1) * r + q]
+                    idx == 0 && continue
+                    gradient[idx] += shared[j] * wbar[q] + slope * along * base[q, j]
+                end
+            end
+            continue
+        end
         basebar = zeros(T, k, k)
         _sdcovsqrt2cov_pullback!(basebar, base, Rbar, k; covmatcode=block.code)
         c = 0
@@ -880,7 +927,6 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     tdpred_data::AbstractMatrix=zeros(eltype(data), 0, size(data, 2)),
     tipred_data::AbstractMatrix=zeros(eltype(data), length(subject_starts), 0),
     max_timestep=Inf; prior_index=Int[], prior_scale=Float64[],
-    prior_logabs_index=Int[], prior_logabs_power=Float64[],
     prior_weight::Real=1.0,
     # One entry per missing/sampled TI predictor cell, parallel arrays, empty
     # for every model with none (the overwhelmingly common case). `subject`
@@ -890,7 +936,7 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     ti_missing_subject=Int[], ti_missing_predictor=Int[], ti_missing_parameter=Int[],
     ti_missing_mu=Float64[], ti_missing_sigma=Float64[], subject_weights=Float64[],
     corbound_k=Int[], corbound_code=Int[], corbound_index=Int[], corbound_fixed=Float64[],
-    corbound_zero=Int[],
+    corbound_zero=Int[], corbound_cells=Int[],
     penalty_index=Int[], penalty_precision=Float64[], jacobian_index=Int[],
     jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[],
     ti_integrate_subject=Int[], ti_integrate_predictor=Int[], ti_integrate_position=Int[])
@@ -984,27 +1030,25 @@ function CTSEMObjective(params::EKFParameters, subject_starts::AbstractVector,
     end
     length(prior_index) == length(prior_scale) ||
         throw(DimensionMismatch("prior index and scale vectors must have equal length"))
-    length(prior_logabs_index) == length(prior_logabs_power) ||
-        throw(DimensionMismatch("prior_logabs index and power vectors must have equal length"))
     return CTSEMObjective(params, objects, nothing, Int.(prior_index),
         Float64.(prior_scale), Float64(prior_weight), Int.(ti_missing_parameter),
         Float64.(ti_missing_mu), Float64.(ti_missing_sigma), Int.(ti_missing_subject),
         Float64.(subject_weights),
         _ctsem_corbound_blocks(corbound_k, corbound_code, corbound_index, corbound_fixed,
-            corbound_zero),
+            corbound_zero, corbound_cells),
         Int.(penalty_index), Float64.(penalty_precision), Int.(jacobian_index),
-        _ctsem_natural_exprs(jacobian_value), _ctsem_natural_exprs(jacobian_slope),
-        nothing, full, Int.(prior_logabs_index), Float64.(prior_logabs_power))
+        _ctsem_density_exprs(jacobian_value), _ctsem_density_exprs(jacobian_slope),
+        nothing, full)
 end
 
-"""The natural-scale prior's expressions, from the text R writes: each in the
+"""A density's own terms, from the text R writes: each in the
 vocabulary of `CTSEMExpr`, or an error naming it."""
-function _ctsem_natural_exprs(texts)
+function _ctsem_density_exprs(texts)
     out = CTSEMExpr[]
     for text in texts
         e = _ctsem_regular_expr(String(text))
         e === nothing && throw(ArgumentError(
-            "a natural-scale prior term is outside the expression vocabulary: $(text)"))
+            "a density term is outside the expression vocabulary: $(text)"))
         push!(out, e)
     end
     return out
@@ -1013,23 +1057,30 @@ end
 """The bounded blocks from flat vectors, as the R side sends them: a size and
 a construction per block, and the blocks' lower-triangle cells concatenated.
 `zero`, when sent, is 1 at each cell that is a solved zero covariance and 0
-elsewhere, as long as `index`."""
-function _ctsem_corbound_blocks(ks, codes, index, fixed, solved=Int[])
+elsewhere, as long as `index`; `cells`, when sent, each block's number of
+entries, as a block of loadings needs (code 3)."""
+function _ctsem_corbound_blocks(ks, codes, index, fixed, solved=Int[], cells=Int[])
     length(ks) == length(codes) && length(index) == length(fixed) ||
         throw(DimensionMismatch("corbound_* vectors do not describe whole blocks"))
     isempty(solved) || length(solved) == length(index) ||
         throw(DimensionMismatch("corbound_zero needs one entry per cell"))
+    isempty(cells) || length(cells) == length(ks) ||
+        throw(DimensionMismatch("corbound_cells needs one count per block"))
     blocks = CTSEMCorBound[]
     at = 0
     for b in eachindex(ks)
         k = Int(ks[b])
-        n = k * (k - 1) ÷ 2
+        n = isempty(cells) ? k * (k - 1) ÷ 2 : Int(cells[b])
+        n == (Int(codes[b]) == 3 ? k * max(n ÷ k, 1) : k * (k - 1) ÷ 2) ||
+            throw(DimensionMismatch("a bounded block's entries do not match its size"))
         at + n <= length(index) ||
             throw(DimensionMismatch("corbound_index is shorter than its blocks"))
-        # The cells run down each column below the diagonal.
+        # The cells run down each column below the diagonal. A block of
+        # loadings (code 3) has no cells fixed at zero, and its entries are not
+        # cells.
         rows = Int[]
         cols = Int[]
-        if !isempty(solved)
+        if !isempty(solved) && Int(codes[b]) != 3
             c = 0
             for j in 1:k, i in (j + 1):k
                 c += 1
@@ -1050,23 +1101,21 @@ ctsem_objective(params::EKFParameters, subject_starts, timesteps, data,
     tdpred_data=zeros(eltype(data), 0, size(data, 2)),
     tipred_data=zeros(eltype(data), length(subject_starts), 0), max_timestep=Inf;
     prior_index=Int[], prior_scale=Float64[], prior_weight::Real=1.0,
-    prior_logabs_index=Int[], prior_logabs_power=Float64[],
     ti_missing_subject=Int[], ti_missing_predictor=Int[], ti_missing_parameter=Int[],
     ti_missing_mu=Float64[], ti_missing_sigma=Float64[], subject_weights=Float64[],
     corbound_k=Int[], corbound_code=Int[], corbound_index=Int[], corbound_fixed=Float64[],
-    corbound_zero=Int[],
+    corbound_zero=Int[], corbound_cells=Int[],
     penalty_index=Int[], penalty_precision=Float64[], jacobian_index=Int[],
     jacobian_value=String[], jacobian_slope=String[], relin_steps=Int[],
     ti_integrate_subject=Int[], ti_integrate_predictor=Int[], ti_integrate_position=Int[]) =
     CTSEMObjective(params, subject_starts, timesteps, data, tdpred_data, tipred_data,
         max_timestep; prior_index=prior_index, prior_scale=prior_scale,
-        prior_weight=prior_weight, prior_logabs_index=prior_logabs_index,
-        prior_logabs_power=prior_logabs_power, ti_missing_subject=ti_missing_subject,
+        prior_weight=prior_weight, ti_missing_subject=ti_missing_subject,
         ti_missing_predictor=ti_missing_predictor, ti_missing_parameter=ti_missing_parameter,
         ti_missing_mu=ti_missing_mu, ti_missing_sigma=ti_missing_sigma,
         subject_weights=subject_weights, corbound_k=corbound_k, corbound_code=corbound_code,
         corbound_index=corbound_index, corbound_fixed=corbound_fixed,
-        corbound_zero=corbound_zero,
+        corbound_zero=corbound_zero, corbound_cells=corbound_cells,
         penalty_index=penalty_index, penalty_precision=penalty_precision,
         jacobian_index=jacobian_index, jacobian_value=jacobian_value,
         jacobian_slope=jacobian_slope, relin_steps=relin_steps,
@@ -1612,8 +1661,11 @@ function ctsem_evaluate_batch(objective, values::AbstractMatrix)
     ncol = size(values, 2)
     ncol >= 1 || throw(ArgumentError("values must have at least one column"))
     out = Vector{Float64}(undef, ncol)
-    @inbounds for j in 1:ncol
-        out[j] = _ctsem_probe_value(objective, Vector{Float64}(view(values, :, j)))
+    # Several draws at once where the objective allows (`_ctsem_batch_mode`),
+    # each on a copy of its own: the interval check, 'is' and 'checked' read
+    # their draws here.
+    _each_point!(objective, ncol, _ctsem_batch_mode(objective, ncol)) do j, obj, _
+        out[j] = _ctsem_probe_value(obj, Vector{Float64}(view(values, :, j)))
     end
     return out
 end
@@ -1655,8 +1707,8 @@ function ctsem_evaluate_batch_gradient(objective, values::AbstractMatrix)
     n, ncol = size(values)
     ncol >= 1 || throw(ArgumentError("values must have at least one column"))
     out = fill(NaN, n + 1, ncol)
-    for j in 1:ncol
-        probe = _ctsem_probe_value_gradient(objective, Vector{Float64}(view(values, :, j)))
+    _each_point!(objective, ncol, _ctsem_batch_mode(objective, ncol)) do j, obj, _
+        probe = _ctsem_probe_value_gradient(obj, Vector{Float64}(view(values, :, j)))
         out[1, j] = probe.value
         probe.gradient === nothing || (out[2:end, j] .= probe.gradient)
     end
@@ -2315,9 +2367,8 @@ end
 
 Whether `ctsem_optimize` would take `start`: its first trial, by the route's own
 rule (`_ctsem_optimise_trial`, with the gradient), from the state a run begins
-in (`_ctsem_optimise_setup!`). For a caller with a start of its own to try
-before a fallback: R's data-derived starting values are kept only where this
-holds.
+in (`_ctsem_optimise_setup!`). R asks it of each start it would put in place of
+a default start the optimiser refused.
 """
 function ctsem_start_usable(objective::CTSEMOptimisable, start::AbstractVector;
         gradient_method=:adjoint)
@@ -4402,7 +4453,6 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
          gain=vcat(spent.history.gain, finish.history.gain),
          alpha=vcat(spent.history.alpha, finish.history.alpha),
          value=vcat(spent.history.value, finish.history.value))
-    verbose && _ctsem_optimise_verbose_report(objective, call_log)
     # Which subjects are explosive at the estimate, recorded only when some
     # evaluation of the run had an explosive pass -- none did otherwise, and
     # the final point's gradient was among them.
@@ -4417,6 +4467,13 @@ function ctsem_optimize(objective::CTSEMOptimisable, start::AbstractVector;
         ctsem_evaluate(objective, minimizer; gradient=true, contributions=true,
             gradient_method=gradient_method), Int[]
     end
+    # After the evaluation at the minimizer: the report reads the route's state
+    # at the last evaluation, and before it that can be a trial the run
+    # rejected. A flat walk's last trial on the couples' model of
+    # scripts/loading-prior-start-2026-12 put a population covariance past
+    # what factors, and the report's conditioning check stopped the fit there
+    # after five hours.
+    verbose && _ctsem_optimise_verbose_report(objective, call_log)
 
     # A `converged` that is the disjunction of the L-BFGS's three flags (Optim's
     # definition) is wrong here: a line search that fails on its first try

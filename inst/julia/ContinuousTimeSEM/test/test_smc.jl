@@ -13,6 +13,7 @@
 using LinearAlgebra, Logging, Random, Statistics
 
 isdefined(@__MODULE__, :_fresh_linear) || include("laplace_fixtures.jl")
+isdefined(@__MODULE__, :_marginal_nuts_reference) || include("marginal_nuts_reference.jl")
 
 # A Gaussian target as an objective: `ctsem_evaluate` is all the sampler asks of
 # one. Log density -(x - m)' P (x - m) / 2, whose constant is
@@ -94,9 +95,16 @@ end
         @test all(0.8 .< ratio .< 1.2)
         # The stages' log mean weights sum to the log constant where the
         # particles kept up with the stages. Fewer particles than dimensions
-        # (the second case) is where the unshrunk metric lost 17 nats.
+        # (the second case) is where the unshrunk metric lost 17 nats. Over
+        # seeds 1-40 at one thread the second case came out 0.3-1.4 nats low,
+        # sd 0.26, and no stage's moves were accepted at less than 0.46. With
+        # the chains' starts in the cloud (sample_smc.jl) copies of an
+        # outlying state took the map over: at 10 of the 40 seeds, 7 among
+        # them, a stage's acceptance fell to 0.08-0.35, and at 5 the constant
+        # was 2-29 nats off (CT-SEM scripts/smc-chain-starts-2026-12/).
         logz_exact = d / 2 * log(2pi) - logdet(g.P) / 2
         @test abs(sum(r.stage_logz) - logz_exact) < 2.5
+        @test minimum(r.stage_accept) > 0.4
         # The final phase met the effective-size target and reports per chain.
         @test r.min_ess >= 200 * 0.8
         @test length(r.stepsize) == r.nchains
@@ -109,6 +117,23 @@ end
         @test all(r.stage_coreset_size .== 0)
         @test r.final_correction_ess == 1.0
     end
+end
+
+@testset "a stage's cloud is the state after each move, without the chain's start" begin
+    P = ContinuousTimeSEM
+    d, nmoves = 4, 3
+    td! = function (g, w)
+        g .= .-w
+        return -dot(w, w) / 2
+    end
+    geo = P._JMapTheta(d, zeros(d), Matrix(1.0I, d, d), collect(1:d), nothing)
+    s = (ws=P._NUTSWorkspace(d, 5), g=zeros(d))
+    x = [2.0, -1.0, 0.5, 0.0]
+    metric = P._metric_from_covariances([1:d], [Matrix(1.0I, d, d)])
+    out = P._smc_move(td!, geo, x, s, Random.Xoshiro(1), 0.5, metric, nmoves, 5, 1000.0)
+    @test size(out.states) == (d, nmoves)
+    @test out.states ≈ reduce(hcat, [P._smc_point(geo, out.chain.draws[:, k]) for k in 1:nmoves])
+    @test all(k -> out.states[:, k] != x, 1:nmoves)
 end
 
 @testset "the final phase's chains are as many as the moves' autocorrelation needs" begin
@@ -572,13 +597,12 @@ end
 
 @testset "NUTS on a coreset samples the full posterior" begin
     t = _surrogate_units(5)
-    common = (hessian=-t.P, nchains=2, nwarmup=300, ndraws=3000, maxdepth=6,
-        seed=4, min_ess=0.0)
-    core = ContinuousTimeSEM.ctsem_sample_marginal(t.o, t.m; coreset=true, common...)
-    full = ContinuousTimeSEM.ctsem_sample_marginal(t.o, t.m; coreset=false, common...)
+    densities = [ContinuousTimeSEM._SurrogateDensity(t.o, :adjoint, 2,
+        hash((UInt64(4), c, :surrogate)); floor=0.8) for c in 1:2]
+    run = _marginal_nuts_reference(t.o, t.m; hessian=-t.P, nchains=2, ndraws=3000,
+        maxdepth=6, seed=4, densities=densities)
+    core = ContinuousTimeSEM._surrogate_record(densities)
     @test core.coreset
-    @test !full.coreset
-    @test core.nunits == 40
     # Each chain fitted its own coreset from its warm-up, cheaper than a
     # transition in full, and the full density accepted most of its moves.
     @test all(0 .< core.coreset_size .< 40)
@@ -587,7 +611,7 @@ end
     @test all(0.3 .< rate .<= 1)
     @test !any(core.coreset_abandoned)
     # The full posterior, exactly: within the Monte Carlo error of 6000 draws.
-    X = core.draws
+    X = run.draws
     @test maximum(abs.(vec(mean(X; dims=2)) .- t.m) ./ t.sd) < 0.1
     @test all(0.9 .< vec(std(X; dims=2)) ./ t.sd .< 1.1)
 end

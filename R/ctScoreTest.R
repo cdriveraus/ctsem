@@ -35,6 +35,15 @@
 # bootstrap of those contributions, since a variance score is a sum of skewed
 # terms; the same unrelated test then rejected 2 per cent.
 #
+# A heterogeneity test is the exception (`.ctScoreHeterogeneity()`): its
+# contributions are chi-square like, and the heterogeneity it tests widens
+# their spread as it raises their mean, so the spread caps the test's z near
+# sqrt(n / 2). Its variance is the Gaussian information, and so is that of
+# the dimension tests (`.ctScoreDimension()`), whose statistic is made of the
+# same variances, and of the covariances between a reduced-rank level's
+# blocks (`.ctScoreBlocks()`), where the spread gained no power and rejected
+# correct models too often below 30 subjects.
+#
 # State dependence is written into CINT rather than into DRIFT cells. The
 # engine's Jacobian is derived from DRIFT * state + CINT (`ctJacobian`), so a
 # term d * eta_k * eta_m in CINT[i] is the same model as DRIFT[i,k] + d * eta_m,
@@ -115,8 +124,8 @@
 #'   \code{dimension} tests whether subjects vary along some combination of
 #'   the tested parameters, a new dimension of variation, with its
 #'   covariances with what already varies held at zero. The statistic is the
-#'   largest eigenvalue of the standardised score matrix of the variances,
-#'   tested against a bootstrap over subjects, and its eigenvector gives the
+#'   largest eigenvalue of the score matrix of the variances, each
+#'   standardised as in its own test, and its eigenvector gives the
 #'   direction, as relative loadings on the raw scale. It can detect variation
 #'   spread over several parameters that no single test picks up, and is less
 #'   sensitive than the best single test when one parameter carries it. It is
@@ -135,8 +144,8 @@
 #'   response style shared by an item's thresholds covaries with the dynamic
 #'   level. A pair in which one block loads on every effect of the other
 #'   already has these covariances in the model, and is listed with a note but
-#'   not tested. Both are calibrated by resampling subjects and adjusted
-#'   together (\code{p_adj}). An effect whose population mean is stated is
+#'   not tested. Both take the variance of the heterogeneity tests and are
+#'   adjusted together (\code{p_adj}). An effect whose population-level value is stated is
 #'   tested through the model with that mean free and set to its stated value,
 #'   and only the fit's own parameters are projected out.
 #'   \code{\link{ctModelImprove}} acts on both, adding a dimension to a block
@@ -268,15 +277,29 @@
 #'   1993). They share a letter in \code{class}, and \code{NA} means alike to
 #'   none. Refit with the most plausible one, then test again.
 #'
-#' @section Variance and p-values: By default (\code{variance = 'robust'}) the
-#'   variance of each test is the spread over subjects of their projected
-#'   contributions, and its p-value comes from a bootstrap over subjects of
-#'   the studentised statistic (\code{nboot} resamples, from a fixed random
-#'   stream, so a call is reproducible and leaves the session's random
-#'   numbers alone). This keeps each test valid when the model is wrong in
-#'   other ways. \code{variance = 'model'} uses the fitted model's curvature
-#'   for the variance and chi-square and normal reference distributions. It
-#'   is always used with fewer than 20 subjects.
+#' @section Variance and p-values: By default (\code{variance = 'auto'}) the
+#'   heterogeneity tests, \code{dimension} and \code{blocks} included, take
+#'   their variance from the curvature of each subject's log likelihood.
+#'   Their p-values come from the normal and
+#'   chi-square distributions, and for \code{dimension} and
+#'   \code{blocks$dimension} from \code{nboot} simulated draws of the largest
+#'   eigenvalue. The other tests take their variance from the spread over
+#'   subjects of their projected contributions, and their p-values from a
+#'   bootstrap over subjects of the studentised statistic (\code{nboot}
+#'   resamples). This keeps those tests valid when the model is wrong in
+#'   other ways. Each test's draws and resamples come from a fixed random
+#'   stream of its own, so its p-value is the same whichever other tests a
+#'   call makes, and the session's random numbers are left alone. A
+#'   heterogeneity test is significant whenever the information about its
+#'   parameter departs from what the model expects (Chesher, 1984), so on a
+#'   model that is wrong in other ways it can be significant without any
+#'   heterogeneity. Relax what
+#'   stands out most, refit, and test again. \code{variance = 'robust'} uses
+#'   the spread for the heterogeneity tests too, which gives them little
+#'   power with fewer than about 30 subjects. \code{variance = 'model'} uses
+#'   the fitted model's curvature for every test. It rejects correct models
+#'   too often, and a heterogeneity test whose model-based variance is not
+#'   positive is listed as not tested.
 #'
 #' @section Reading the results: The tests are screens. A badly misspecified
 #'   model shows many significant tests at once, and the one-step sizes are
@@ -327,8 +350,8 @@
 #'   drift coefficient varying linearly with each state. 3 adds variation with
 #'   products and squares of states, which is needed to see a symmetric
 #'   dependence, such as regulation that strengthens at both extremes.
-#' @param variance \code{'robust'} (the default) or \code{'model'}; see the
-#'   section on variance.
+#' @param variance \code{'auto'} (the default), \code{'robust'} or
+#'   \code{'model'}; see the section on variance.
 #' @param nboot Bootstrap resamples for the robust p-values.
 #' @param exact For \code{statedependence}, \code{volatility} and
 #'   \code{fixed} with the robust variance: how many of each family's terms
@@ -438,9 +461,9 @@
 #' @export
 ctScoreTest <- function(fit, covariates = NULL,
   tests = c('heterogeneity', 'covariates', 'statedependence', 'volatility', 'fixed',
-    'level', 'instability'),
+    'level'),
   form = c('auto', 'linear', 'spline', 'factor', 'threshold'), df = 3, parameters = NULL,
-  order = 2L, variance = c('robust', 'model'), nboot = 1999L, exact = 5L,
+  order = 2L, variance = c('auto', 'robust', 'model'), nboot = 1999L, exact = 5L,
   intoverpop = c('laplace', 'quadrature'), cores = getOption('mc.cores', 2L),
   verbose = TRUE) {
   .ctWeightsRefuse(fit, 'ctScoreTest()')
@@ -448,7 +471,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   if (!.ctFitIsJulia(fit)) stop("ctScoreTest() needs a fit from ",
     "ctFit(backend = 'julia'). Refit on that backend to use it.", call. = FALSE)
   if (!is.null(fit$sample)) stop("Score tests are made at an optimum, and this ",
-    "fit was sampled. Fit with optimize = TRUE to test it.", call. = FALSE)
+    "fit was sampled. Fit with sample = FALSE to test it.", call. = FALSE)
   if (isFALSE(fit$args$resolved$intoverstates)) stop("intoverstates = FALSE ",
     "targets the joint density of parameters and states, whose maximum is not ",
     "an estimate of anything (see ?ctFit); there is no fitted model to test.",
@@ -458,10 +481,11 @@ ctScoreTest <- function(fit, covariates = NULL,
   # (a cluster job) ran every pass at getOption('mc.cores', 2) threads.
   .ctBackendResolveThreads(cores)
   testsgiven <- !missing(tests)
-  tests <- match.arg(tests, several.ok = TRUE)
   # Stability needs a dual pass of the filter per eight parameters (on the
-  # Laplace route one per truncated record), so it is run when asked for.
-  if (!testsgiven) tests <- setdiff(tests, 'instability')
+  # Laplace route one per truncated record), so it is run only when asked for
+  # and is not in the default.
+  tests <- match.arg(tests, c('heterogeneity', 'covariates', 'statedependence',
+    'volatility', 'fixed', 'level', 'instability'), several.ok = TRUE)
   # Asked for without covariates, the family tests the model's own predictors
   # on the parameters they do not act on (`.ctScoreOwnPredictors()`).
   if ('covariates' %in% tests && is.null(covariates)) {
@@ -476,15 +500,21 @@ ctScoreTest <- function(fit, covariates = NULL,
   # several.ok would return the whole default vector for a missing argument.
   form <- if (missing(form)) 'auto' else match.arg(form, several.ok = TRUE)
   say <- function(...) if (isTRUE(verbose)) message(...)
-  variance <- match.arg(variance)
+  given <- match.arg(variance)
+  # Under 'auto' the heterogeneity tests, the dimension and block tests among
+  # them, take the Gaussian information and every other test the subjects'
+  # spread (.ctScoreHeterogeneity(), .ctScoreDimension(), .ctScoreBlocks()).
+  hetvariance <- if (given == 'auto') 'information' else given
+  variance <- if (given == 'auto') 'robust' else given
   if (!is.numeric(exact) || length(exact) != 1L || is.na(exact) || exact < 0)
     stop("exact is a number of terms, 0 or more (Inf for every term).", call. = FALSE)
-  if (variance == 'robust' && .ctFitNsubjects(fit) < 20L) {
-    say("Fewer than 20 subjects: using the model-based variance.")
-    variance <- 'model'
-  }
-  # The bootstrap draws from its own stream, so a call gives the same answer
-  # every time and leaves the caller's random numbers where they were.
+  # The same variance at any number of subjects. Below 20 the model variance
+  # was used until 2026-12: in simulation it rejected correct models 11-18 per
+  # cent at .05 with 8 to 30 subjects, and on a 17-person DDM it could not
+  # make most heterogeneity tests (review/SCORETESTS-small-n-2026-12-10.md).
+  # The tests draw from streams of their own (.ctScoreStream()), so a call
+  # gives the same answer every time and leaves the caller's random numbers
+  # where they were.
   restore <- .ctStreamKeep(20261009L)
   on.exit(restore(), add = TRUE)
 
@@ -499,13 +529,13 @@ ctScoreTest <- function(fit, covariates = NULL,
     volatility = NULL, fixed = NULL, level = NULL, info = list(
       route = if (.ctBackendVariational(spec)) 'variational' else .ctBackendIntOverPop(spec),
       nsubjects = .ctFitNsubjects(fit), npar = length(est)))
-  out$info$variance <- variance
+  out$info$variance <- given
   out$info$nboot <- nboot
   # A family that cannot be tested on this model says why, in the result and
   # as a warning, and the others stand: the pilot's state-dependence refusal
   # once discarded a heterogeneity family that had taken twenty minutes.
   attempt <- function(label, expr) {
-    ok <- tryCatch({ force(expr); TRUE }, error = function(e) {
+    ok <- tryCatch({ .ctScoreStream(label); force(expr); TRUE }, error = function(e) {
       out$info$errors[[label]] <<- conditionMessage(e)
       warning(label, ": ", conditionMessage(e), call. = FALSE)
       FALSE
@@ -606,31 +636,36 @@ ctScoreTest <- function(fit, covariates = NULL,
           warning("heterogeneity, fixed MANIFESTMEANS: ", conditionMessage(e), call. = FALSE)
           NULL
         }))
-      out$heterogeneity <- .ctScoreHeterogeneity(pieces, ptab, items, variance, nboot)
+      out$heterogeneity <- .ctScoreHeterogeneity(pieces, ptab, items, hetvariance, nboot)
       # Not over a reduced-rank level's parameters: there it found a missing
       # dimension 10 per cent of the time where the per-parameter test of
       # variation outside the shared dimensions found it 58 (simulation, rank
       # 1 fitted to two independent effects). Its blocks are tested below.
-      if (length(het) > 1L && !reduced) out$dimension <- .ctScoreDimension(pieces, ptab,
-        het, nboot)
+      if (length(het) > 1L && !reduced) {
+        .ctScoreStream('dimension')
+        out$dimension <- .ctScoreDimension(pieces, ptab, het, hetvariance, nboot)
+      }
     })
     if (length(plan)) attempt('heterogeneity, blocks', {
       out$blocks <- if (onext) .ctScoreBlocks(.ctScoreStatedPieces(bext, pieces, within,
-        vdirs, vpairs, cores), list(name = names(bext$x2)), plan, vblock, variance, nboot,
-        nested = nested) else .ctScoreBlocks(pieces, ptab, plan, vblock, variance, nboot,
-        nested = nested)
+        vdirs, vpairs, cores), list(name = names(bext$x2)), plan, vblock, hetvariance,
+        nboot, nested = nested) else .ctScoreBlocks(pieces, ptab, plan, vblock,
+        hetvariance, nboot, nested = nested)
     })
     if (length(cov)) attempt('covariates', {
       items <- .ctScoreItems(pieces, ptab, cov)
-      if (length(bases)) out$covariates <- Map(function(G, name)
+      if (length(bases)) out$covariates <- Map(function(G, name) {
+        .ctScoreStream('covariates', name)
         if (is.list(G) && !is.null(G$threshold))
-        .ctScoreThreshold(pieces, items, G$threshold, name, variance, nboot) else
-        .ctScoreCovariate(pieces, items, G, variance, nboot), bases, names(bases))
+          .ctScoreThreshold(pieces, items, G$threshold, name, variance, nboot) else
+          .ctScoreCovariate(pieces, items, G, variance, nboot)
+      }, bases, names(bases))
       itemnames <- vapply(items, `[[`, '', 'name')
       for (name in names(own)) {
         G <- tryCatch(.ctScoreBasis(own[[name]]$values, 'linear', df, name),
           error = function(e) NULL)
         if (is.null(G)) next
+        .ctScoreStream('covariates', name)
         res <- .ctScoreCovariate(pieces, items[match(ptab$name[own[[name]]$targets],
           itemnames)], G, variance, nboot)
         res$joint$inmodel <- TRUE
@@ -712,11 +747,13 @@ ctScoreTest <- function(fit, covariates = NULL,
 # scales for covariates. `parameters` narrows either.
 .ctScoreSelect <- function(ptab, parameters, family, reduced = FALSE) {
   # On a reduced-rank level a varying parameter with no variance of its own
-  # (no popunique_) has none outside the shared dimensions: one of its own is
+  # (no popunique_, nor the popsd_ of loadings that set correlations,
+  # `.ctLoadingCorrelations()`) has none outside the shared dimensions: one of its own is
   # a boundary, testable as for a parameter that does not vary. A parameter
   # with its own variance already has that direction free, so a test there
   # asks nothing the fit did not estimate.
-  own <- paste0('popunique_', ptab$name) %in% ptab$name
+  own <- paste0('popunique_', ptab$name) %in% ptab$name |
+    paste0('popsd_', ptab$name) %in% ptab$name
   keep <- if (family == 'heterogeneity') {
     ptab$kind == 'model' & (!ptab$indvarying | (reduced & !own)) &
       !ptab$matrix %in% c('T0MEANS', 'T0VAR')
@@ -889,13 +926,16 @@ ctScoreTest <- function(fit, covariates = NULL,
 # (`popunique_<par>`, log1p_exp(2 raw - 1) times the scale; see
 # `_laplace_poploading`). Multiplying that row by exp(g) moves each loading's
 # raw value by g times itself and the own sd's by g f / f'. A covariate's
-# effect on g is its effect on the parameter's log sd, the correlations held.
+# effect on g is its effect on the parameter's log sd, the correlations held. A
+# parameter with a population sd (`popsd_<par>`) has that as its scale, which is
+# tested as a parameter.
 .ctScoreScaleDirections <- function(est, ptab, parameters = NULL) {
   nm <- ptab$name
   load <- grepl('^poploading_.*_dim[0-9]+$', nm)
   own <- grepl('^popunique_', nm) & !grepl('\\.', nm)
   pars <- unique(c(sub('_dim[0-9]+$', '', sub('^poploading_', '', nm[load])),
     sub('^popunique_', '', nm[own])))
+  pars <- setdiff(pars, sub('^popsd_', '', nm[grepl('^popsd_', nm)]))
   if (!is.null(parameters)) pars <- intersect(pars, parameters)
   W <- matrix(0, length(est), 0)
   for (par in pars) {
@@ -943,6 +983,12 @@ ctScoreTest <- function(fit, covariates = NULL,
   list(inv = inv, rank = sum(keep))
 }
 
+# Whether a variance estimate has a negative direction, beyond rounding.
+.ctScoreIndefinite <- function(V, rtol = 1e-10) {
+  ev <- eigen((V + t(V)) / 2, symmetric = TRUE, only.values = TRUE)$values
+  min(ev) < -rtol * max(abs(ev), .Machine$double.eps)
+}
+
 # A joint test of the score `U` with covariance `V`: its statistic, the rank
 # it is on, and its p-value, from a studentised bootstrap of the units'
 # contributions `C` when the variance is theirs, else from the chi-square.
@@ -977,12 +1023,30 @@ ctScoreTest <- function(fit, covariates = NULL,
 # tr((s_i s_i' + H_i) Sigma) / 2 (Chesher, 1984), so the variance's
 # contribution is (s_ij^2 + H_i,jj) / 2 and a covariance's s_ij s_ir + H_i,jr.
 # Each is projected on the fitted parameters (C(alpha)): plus D' I^-1 s_i,
-# with D its derivative in theta. Their variance, `robust`, is the spread of
-# the projected contributions, which stays right when the model is wrong in
-# some other way -- the case a screen meets most -- where the information
-# equality the model-based variance leans on fails. `model` is a Gaussian
-# score's, cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc summed, less D' I^-1 D;
-# it also sets the one-step size.
+# with D its derivative in theta. Their variance, `information` (the
+# default), is a Gaussian score's, cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc
+# summed over subjects. `model` is that less D' I^-1 D, estimation's share,
+# and also sets the one-step size. `robust` is the spread of the projected
+# contributions.
+#
+# Why not the spread, as the other families take: a variance's contributions
+# are chi-square like, and heterogeneity widens their spread as it raises
+# their mean, so the spread's z stays near sqrt(n / 2) however large the
+# effect. In simulation (one latent, 100 rows a subject) it found a varying
+# drift 3, 11, 21 and 67 per cent of the time at 8, 12, 17 and 30 subjects,
+# the information 52, 65, 70 and 92, both at or under their size on correct
+# models; on a 17-person DDM the spread read p .31 for non-decision time
+# where the persons' fastest responses differ by eleven times their error.
+# Its protection under misfit was that lack of power: under t errors and a
+# missing nonlinearity it rejected 2-28 and 5-68 per cent at 60 subjects
+# against the information's 2-45 and 5-75 (an information-matrix test
+# rejects wherever the information equality fails in its coordinate). Why
+# not D' I^-1 D: with p parameters beside n subjects its estimate carries
+# noise of about 2p/n times the information, and goes indefinite, where its
+# true value for a parameter subjects inform over many rows is of order
+# 1/rows; leaving it out errs conservative by that share. Scaling by the
+# subjects' kurtosis (an elliptical variance) changed nothing: subject
+# scores are sums over rows. review/SCORETESTS-small-n-2026-12-10.md.
 #
 # Why the covariances: every subject already has a random effect, their
 # initial state. A CINT that varies independently of it, the initial means
@@ -999,6 +1063,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   n <- nrow(S)
   Iinv <- .ctScorePinv(-pieces$Hsum)$inv
   rows <- lapply(items, function(it) {
+    .ctScoreStream('heterogeneity', it$name)
     R <- it$R
     Hr <- lapply(R, function(r) .ctScoreHrow(pieces, r))
     # D = dT/dtheta. Variance: d(s_ij^2/2) = s_ij H_i[j, ] and
@@ -1021,6 +1086,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       for (l in seq_len(k)) info[1 + k, 1 + l] <- info[1 + l, 1 + k] <-
         sum(it$hjj * Hr[[k]][, R[l]] + it$H[, R[k]] * it$H[, R[l]])
     }
+    gauss <- info
     info <- info - t(D) %*% Iinv %*% D
     info <- (info + t(info)) / 2
     # A covariance the fitted scores already determine says nothing and is
@@ -1030,18 +1096,32 @@ ctScoreTest <- function(fit, covariates = NULL,
       !.ctScoreDetermined(X[, 1 + k], raw[, 1 + k]), logical(1)))
     X <- X[, keep, drop = FALSE]
     info <- info[keep, keep, drop = FALSE]
+    gauss <- gauss[keep, keep, drop = FALSE]
     R <- R[keep[-1]]
     U <- colSums(X)
-    V <- if (variance == 'robust') .ctScoreSpread(X) else info
+    V <- switch(variance, robust = .ctScoreSpread(X), model = info,
+      information = gauss)
     mix <- .ctScoreMixture(U, V)
     q <- ncol(X) - 1L
+    # What cannot be tested says so, rather than reading as LM 0 beside a size.
+    # The model variance is the information less estimation's share, D' I^-1
+    # D, and with many parameters beside few subjects that share is mostly
+    # the noise of D: on a 17-person DDM, 2 to 67 times the information, where
+    # the projection on 1800 trials a person should take about a thousandth.
+    # Its pseudo-inverse then read the negative directions as no evidence.
+    # The robust spread of n subjects spans n - 1 directions at most, and a
+    # test on that many reads nothing (.ctScoreJoint()).
+    note <- if (determined) 'determined by the fitted parameters' else
+      if (variance != 'robust' && .ctScoreIndefinite(V)) 'model-based variance not positive' else
+      if (variance == 'robust' && ncol(X) >= n - 1L) 'more terms than the subjects span' else
+      NA_character_
     # Where the new effect is independent of what varies, the covariances only
     # widen the test's reference: on the drift fixture of test-ctScoreTest.R,
     # p .043 against the variance alone's under .01, and a default model's
     # rows carry four. So the test is the stronger of the variance alone
     # (its covariances held at zero, z) and the joint test (LM), by their
     # smaller p, calibrated by resampling subjects as both are recomputed --
-    # with the model variance, twice the smaller p.
+    # with the information or the model variance, twice the smaller p.
     zalone <- function(U, V) if (V[1, 1] > 0) U[1] / sqrt(V[1, 1]) else NA_real_
     evidence <- function(U, V) {
       m <- .ctScoreMixture(U, V)
@@ -1049,7 +1129,7 @@ ctScoreTest <- function(fit, covariates = NULL,
         -log(.ctScoreMixtureP(m$LM, m$q)), na.rm = TRUE)
     }
     z <- zalone(U, V)
-    p <- if (determined) NA_real_ else if (q == 0L) {
+    p <- if (!is.na(note)) NA_real_ else if (q == 0L) {
       if (variance == 'robust') .ctScoreBoot(X, nboot, onesided = TRUE) else
         stats::pnorm(z, lower.tail = FALSE)
     } else if (variance == 'robust') .ctScoreBoot(X, nboot, statistic = function(Y)
@@ -1069,12 +1149,12 @@ ctScoreTest <- function(fit, covariates = NULL,
     }
     sdraw <- if (!is.finite(tau)) NA_real_ else if (tau > 0) sqrt(tau) else
       if (q > 0L) NA_real_ else 0
-    if (determined) mix$LM <- z <- NA_real_
+    if (!is.na(note)) mix$LM <- z <- NA_real_
     row <- data.frame(parameter = it$name, matrix = it$matrix, row = it$row,
       col = it$col, LM = mix$LM, df = q + 1L, z = z, p = p, sd = sdraw,
       sd_natural = abs(it$slope) * sdraw,
       with = if (length(R)) paste(ptab$name[R], collapse = ', ') else NA_character_,
-      stringsAsFactors = FALSE)
+      note = note, stringsAsFactors = FALSE)
     # For likeness between tests, each subject's share of the statistic's
     # direction.
     attr(row, 'contribution') <- if (q == 0L) X[, 1] else
@@ -1098,15 +1178,25 @@ ctScoreTest <- function(fit, covariates = NULL,
 # the score matrix of every such direction; its diagonal is the
 # per-parameter test. The off-diagonal projections omit the third
 # derivatives the diagonal has, which can only widen the spread and so keeps
-# the test conservative. The statistic is the largest eigenvalue of T scaled
-# by each diagonal's spread (invariant to each parameter's units), against a
-# multiplier bootstrap over subjects; its eigenvector is the direction, read
-# as loadings (Hall & Praestgaard, 2001; Zhu & Zhang, 2006). `sd` is the
-# one-step sd along the direction, scaled to its largest loading of one: the
-# score sum_i u'C_i u over its expected information, sum_i (u'H_i u)^2 / 2,
-# as a new random effect's one-step variance is; NA where that is not
-# positive.
-.ctScoreDimension <- function(pieces, ptab, het, nboot = 1999L) {
+# the test conservative. The statistic is the largest eigenvalue of T with
+# each diagonal scaled to its sd (invariant to each parameter's units), so
+# that the diagonal is each variance's own z; its eigenvector is the
+# direction, read as loadings (Hall & Praestgaard, 2001; Zhu & Zhang, 2006).
+# By default, and under `model`, the sd is the Gaussian information's, as the
+# per-parameter tests take it, and the reference is the same statistic of
+# Gaussian scores, s_i ~ N(0, -H_i), drawn. Under `robust` it is the
+# subjects' spread, against a studentised bootstrap over subjects; the spread
+# caps each diagonal near sqrt(n / 2), as it does the per-parameter tests. In
+# simulation (sim.R's model: one latent, 100 rows a subject, the dimension
+# over drift, diffusion and manifest variance) the spread found a varying
+# drift 13, 24, 43 and 79 per cent of the time at 8, 12, 17 and 30 subjects,
+# the information 34, 52, 63 and 95, rejecting correct models 0-1.5 and
+# 1.5-5.5 per cent (CT-SEM review/SCORETESTS-small-n-2026-12-10.md). `sd` is
+# the one-step sd along the direction, scaled to its largest loading of one:
+# the score sum_i u'C_i u over its expected information,
+# sum_i (u'H_i u)^2 / 2, as a new random effect's one-step variance is; NA
+# where that is not positive.
+.ctScoreDimension <- function(pieces, ptab, het, variance = 'robust', nboot = 1999L) {
   S <- pieces$S
   n <- nrow(S)
   Iinv <- .ctScoreIinv(pieces)
@@ -1133,18 +1223,52 @@ ctScoreTest <- function(fit, covariates = NULL,
     C[, a, b] <- C[, b, a] <- base + as.numeric(S %*% (Iinv %*% D))
   }
   T <- apply(C, c(2, 3), sum)
-  dsd <- vapply(seq_len(K), function(a) sqrt(.ctScoreSpread(matrix(C[, a, a]))[1, 1]), 0)
+  information <- !identical(variance, 'robust')
+  # Each subject's curvature over the tested coordinates.
+  Hk <- if (information) lapply(seq_len(n), function(i) {
+    M <- matrix(vapply(seq_len(K), function(a) Hr[[a]][i, het], numeric(K)), K)
+    (M + t(M)) / 2
+  })
+  dsd <- if (information) sqrt(vapply(seq_len(K), function(a)
+    sum(vapply(Hk, function(M) M[a, a]^2, 0)) / 2, 0)) else
+    vapply(seq_len(K), function(a) sqrt(.ctScoreSpread(matrix(C[, a, a]))[1, 1]), 0)
   if (any(!is.finite(dsd) | dsd <= 0)) return(NULL)
   e <- eigen(T / sqrt(outer(dsd, dsd)), symmetric = TRUE)
   lambda <- e$values[1]
-  # The same statistic from any rows of the flattened contributions: each
-  # diagonal's spread recomputed, so the reference is studentised as lambda is.
-  diagcols <- (seq_len(K) - 1L) * K + seq_len(K)
-  largest <- function(X) {
-    d <- sqrt(pmax(diag(.ctScoreSpread(X[, diagcols, drop = FALSE])), 0))
-    if (any(!is.finite(d) | d <= 0)) return(NA_real_)
-    eigen(matrix(colSums(X), K) / sqrt(outer(d, d)), symmetric = TRUE,
-      only.values = TRUE)$values[1]
+  p <- if (information) {
+    # Scaled by the Gaussian information, as the per-parameter tests are, and
+    # referred to the same statistic of Gaussian scores, s_i ~ N(0, -H_i):
+    # T = sum_i (s_i s_i' + H_i) / 2 with the same scaling. Unprojected, so
+    # the reference is wider than the projected statistic's by estimation's
+    # share, as the per-parameter tests' variance is.
+    draws <- array(0, c(nboot, K, K))
+    for (i in seq_len(n)) {
+      ev <- eigen(-Hk[[i]], symmetric = TRUE)
+      root <- ev$vectors %*% diag(sqrt(pmax(ev$values, 0)), K)
+      W <- matrix(stats::rnorm(nboot * K), nboot) %*% t(root)
+      A <- tcrossprod(root)
+      for (a in seq_len(K)) for (b in a:K)
+        draws[, a, b] <- draws[, a, b] + (W[, a] * W[, b] - A[a, b]) / 2
+    }
+    scale <- sqrt(outer(dsd, dsd))
+    ref <- vapply(seq_len(nboot), function(r) {
+      M <- draws[r, , ]
+      M[lower.tri(M)] <- t(M)[lower.tri(M)]
+      eigen(M / scale, symmetric = TRUE, only.values = TRUE)$values[1]
+    }, 0)
+    (1 + sum(ref >= lambda)) / (1 + nboot)
+  } else {
+    # The same statistic from any rows of the flattened contributions: each
+    # diagonal's spread recomputed, so the reference is studentised as lambda
+    # is.
+    diagcols <- (seq_len(K) - 1L) * K + seq_len(K)
+    largest <- function(X) {
+      d <- sqrt(pmax(diag(.ctScoreSpread(X[, diagcols, drop = FALSE])), 0))
+      if (any(!is.finite(d) | d <= 0)) return(NA_real_)
+      eigen(matrix(colSums(X), K) / sqrt(outer(d, d)), symmetric = TRUE,
+        only.values = TRUE)$values[1]
+    }
+    .ctScoreBoot(matrix(C, n, K * K), nboot, statistic = largest)
   }
   u <- e$vectors[, 1] / sqrt(dsd)
   u <- u / u[which.max(abs(u))]
@@ -1152,7 +1276,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   hu <- Reduce(`+`, lapply(seq_len(K), function(a)
     u[a] * as.numeric(Hr[[a]][, het, drop = FALSE] %*% u)))
   tau2 <- score / sum(hu^2 / 2)
-  list(lambda = lambda, p = .ctScoreBoot(matrix(C, n, K * K), nboot, statistic = largest),
+  list(lambda = lambda, p = p,
     direction = stats::setNames(u, ptab$name[het])[order(-abs(u))],
     sd = if (is.finite(tau2) && tau2 > 0) sqrt(tau2) else NA_real_)
 }
@@ -1162,8 +1286,7 @@ ctScoreTest <- function(fit, covariates = NULL,
 # them the level is one block of every effect, its rank the level's): each
 # block's name, rank, its effects and their raw population-mean coordinates
 # (`index`), and its fitted loadings as directions in those coordinates
-# (`dirs`, one column a dimension, each loading times the effect's sd scale
-# as `_laplace_poploading` builds it). An effect with a stated mean has no
+# (`dirs`, one column a dimension, `.ctLevelFactor()`'s shared part). An effect with a stated mean has no
 # coordinate in the fit (`stated` names them): given `ext`, the model with
 # those means estimated (`.ctScoreStatedSpec()`), the coordinates are that
 # model's and it has one. A dimension whose loadings are all zero gives no
@@ -1184,10 +1307,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       names(ext$x2)[ext$delta])]
     npar <- length(ext$x2)
   }
-  entries <- .ctJuliaLoadingEntries(lv)
-  L <- matrix(0, k, lv$rank)
-  L[cbind(entries$row, entries$col)] <- est[lv$load_index] *
-    as.numeric(lv$sd_scale)[entries$row]
+  L <- .ctLevelFactor(lv, est)$shared
   blocks <- if (length(lv$blocks)) lv$blocks else
     list(list(name = 'level', rank = lv$rank, param = lv$param))
   start <- 0L
@@ -1297,9 +1417,17 @@ ctScoreTest <- function(fit, covariates = NULL,
 # parameters with the mixed third derivative along `u` and `w`
 # (`.ctScorePieces()`'s `Vmix`); the loadings' own dependence on the
 # parameters enters with expectation zero and is left out. The r_A r_B
-# covariances are tested jointly, two sided, by a studentised bootstrap of
-# the subjects' contributions, as the covariates' joint tests are; with the
-# model variance, against chi-square.
+# covariances are tested jointly, two sided, against chi-square with the
+# Gaussian information, cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc summed over
+# subjects, as the per-parameter tests' covariances are (the default); less
+# estimation's share under `model`; under `robust` by a studentised bootstrap
+# of the subjects' contributions, as the covariates' joint tests are. In
+# simulation (two blocks of rank 1, one latent, 100 rows a subject) the two
+# found a correlation of 0.6 between the blocks' dimensions equally often,
+# 29, 58, 70 and 87 per cent at 8, 12, 17 and 30 subjects, and on correct
+# models the bootstrap rejected 7-12.5 per cent, the information 4-6.5. A
+# Gaussian information that is not positive, as under a missing
+# nonlinearity it was in 5 of 150 fits at 17 subjects, is a row with a note.
 #
 # Both tables' `p_adj` are adjusted together (Benjamini-Hochberg), as one
 # family. `directions` keeps each tested block's whole direction, named by
@@ -1311,7 +1439,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   directions <- list()
   dimension <- do.call(rbind, lapply(plan, function(b) {
     if (length(b$index) <= b$rank) return(NULL)
-    d <- .ctScoreDimension(pieces, ptab, b$index, nboot)
+    d <- .ctScoreDimension(pieces, ptab, b$index, variance, nboot)
     if (!is.null(d)) directions[[b$name]] <<- d$direction
     top <- if (is.null(d)) character() else utils::head(names(d$direction), 5L)
     data.frame(block = b$name, rank = b$rank, effects = length(b$index),
@@ -1355,12 +1483,13 @@ ctScoreTest <- function(fit, covariates = NULL,
       keep <- vapply(seq_along(idx), function(k) !.ctScoreDetermined(X[, k], raw[, k]),
         logical(1))
       if (!any(keep)) return(data.frame(blocks = blocks, LM = NA_real_, df = 0L,
-        p = NA_real_, stringsAsFactors = FALSE))
+        p = NA_real_, note = 'determined by the fitted parameters', stringsAsFactors = FALSE))
       kept <- which(keep)
       X <- X[, kept, drop = FALSE]
       j <- if (variance == 'robust') .ctScoreJoint(colSums(X), .ctScoreSpread(X), X, nboot) else {
         # cov(M_ab, M_cd) = H_ac H_bd + H_ad H_bc for a Gaussian score, along
-        # the directions, summed over subjects, less what estimation took.
+        # the directions, summed over subjects; the model variance less what
+        # estimation took.
         info <- matrix(0, length(kept), length(kept))
         for (k in seq_along(kept)) for (l in seq_len(k)) {
           a2 <- ab[kept[l], 1]; b2 <- ab[kept[l], 2]
@@ -1369,16 +1498,19 @@ ctScoreTest <- function(fit, covariates = NULL,
             as.numeric(Ha[[kept[k]]] %*% V[, b2]) * as.numeric(Hb[[kept[k]]] %*% V[, a2]))
         }
         Dk <- D[, kept, drop = FALSE]
-        info <- info - t(Dk) %*% Iinv %*% Dk
+        if (variance == 'model') info <- info - t(Dk) %*% Iinv %*% Dk
+        if (.ctScoreIndefinite(info)) return(data.frame(blocks = blocks, LM = NA_real_,
+          df = length(kept), p = NA_real_, note = 'model-based variance not positive',
+          stringsAsFactors = FALSE))
         .ctScoreJoint(colSums(X), (info + t(info)) / 2, NULL, nboot)
       }
-      data.frame(blocks = blocks, LM = j$LM, df = j$df, p = j$p, stringsAsFactors = FALSE)
+      data.frame(blocks = blocks, LM = j$LM, df = j$df, p = j$p, note = NA_character_,
+        stringsAsFactors = FALSE)
     }))
   }
   # Pairs of blocks whose covariances are in the model already
   # (`.ctScoreBlockPairs()`): said, not tested.
-  if (NROW(nested)) covariance <- rbind(if (!is.null(covariance))
-    cbind(covariance, note = NA_character_, stringsAsFactors = FALSE),
+  if (NROW(nested)) covariance <- rbind(covariance,
     do.call(rbind, lapply(seq_len(nrow(nested)), function(r) {
       a <- plan[[nested[r, 1]]]$name; b <- plan[[nested[r, 2]]]$name
       data.frame(blocks = paste(a, b, sep = ' x '), LM = NA_real_, df = 0L,
@@ -1458,6 +1590,17 @@ ctScoreTest <- function(fit, covariates = NULL,
     sup(lapply(nulls, function(X) X[idx, , drop = FALSE]))
   }, numeric(1))
   (1 + sum(draws >= observed, na.rm = TRUE)) / (1 + sum(is.finite(draws)))
+}
+
+# A test's draws come from a stream of its own, set from its family and name,
+# so its p-value is the same whichever other tests a call makes and in
+# whatever order. With one stream for the call, a covariate's bootstrap
+# depended on how many draws the tests before it took, and so on the `tests`
+# asked for. ctScoreTest() puts the caller's stream back.
+.ctScoreStream <- function(...) {
+  h <- 20261009
+  for (k in utf8ToInt(paste(c(...), collapse = '\r'))) h <- (h * 31 + k) %% 2147483647
+  set.seed(h)
 }
 
 # Covariate values per subject, in the fit's subject order, as a named list.
@@ -1788,6 +1931,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     err$eta[, j]), paste0('state ', latent[seq_len(nl)])))
   rows <- list(); joint <- list()
   for (o in names(keys)) {
+    .ctScoreStream('instability', o)
     # Ties broken at random: the data's own order within a tie is the
     # subjects', which a statistic over the ordering would read as structure.
     idx <- order(keys[[o]], stats::runif(length(keys[[o]])))
@@ -2284,6 +2428,11 @@ ctScoreTest <- function(fit, covariates = NULL,
   # New coordinates at zero, or where `at` says: a stated mean freed sits at
   # its stated value.
   if (length(at)) x2[names(at)] <- at
+  # The fit's integration step, measurement nodes, iteration plan and imputed
+  # TI values, which a fit chooses at its optimum (`.ctJuliaCarryFit()`).
+  # Rebuilt without them, the extension filtered on the step a fit starts
+  # from: on a drift that reads a state, 0.12 nats from the fit at zero.
+  spec2 <- .ctJuliaCarryFit(spec2, spec, x2)
   # Where the extension's Laplace term is not the fit's -- the fit's filter
   # integrates its intercept-type effects exactly given the others, and the
   # extension's terms read the state, so its filter cannot -- both are taken
@@ -2504,6 +2653,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   out <- list(statedependence = NULL, volatility = NULL, fixed = NULL, level = NULL)
   latent <- base$latentNames
   if (!is.null(state$terms)) {
+    .ctScoreStream('statedependence')
     idx <- seq_len(nrow(state$terms))
     terms <- state$terms
     table <- data.frame(term = terms$term, equation = terms$equation,
@@ -2525,6 +2675,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       joint = joint)
   }
   if (!is.null(vol$terms)) {
+    .ctScoreStream('volatility')
     idx <- length(state$terms$name) + seq_len(nrow(vol$terms))
     terms <- vol$terms
     table <- data.frame(term = paste0('sd(', terms$equation, ') x exp(v * ', terms$by, ')'),
@@ -2540,6 +2691,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       joint = joint)
   }
   if (!is.null(fixed$terms)) {
+    .ctScoreStream('fixed')
     idx <- length(state$terms$name) + length(vol$terms$name) + seq_len(nrow(fixed$terms))
     terms <- fixed$terms
     table <- data.frame(cell = terms$cell, matrix = terms$matrix, row = terms$row,
@@ -2553,6 +2705,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   }
   if (!is.null(fixed$untested)) out$fixed$untested <- fixed$untested
   if (!is.null(lev$terms)) {
+    .ctScoreStream('level')
     idx <- length(state$terms$name) + length(vol$terms$name) + length(fixed$terms$name) +
       seq_len(nrow(lev$terms))
     terms <- lev$terms
@@ -2576,9 +2729,11 @@ ctScoreTest <- function(fit, covariates = NULL,
 # a quadrature rule placed at its mode and curvature (the refined fit's placed
 # objective, `ctsem_laplace_placed`, every unit forced onto a rule): the
 # gradient at the fitted values with the new terms at zero, each unit's score
-# there, and the Hessian. At zero the extension is the fitted model, so these
-# carry no Laplace error; the fit's estimate is the Laplace one, which the
-# projection allows for to first order.
+# there, and the curvature the refined fit's standard errors read
+# (`ctsem_laplace_placed_curvature`: Laplace's Hessian corrected by products of
+# the placed one until the standard errors settle). At zero the extension is
+# the fitted model, so these carry no Laplace error; the fit's estimate is the
+# Laplace one, which the projection allows for to first order.
 .ctScorePlaced <- function(ext, cores) {
   module <- ext$module
   x <- .ctJuliaNumericVector(as.numeric(ext$x2))
@@ -2590,7 +2745,7 @@ ctScoreTest <- function(fit, covariates = NULL,
     ev <- .ctJuliaGet(module$ctsem_laplace_placed_evaluate(placed, x, gradient = TRUE))
     sg <- .ctJuliaGet(module$ctsem_subject_gradients(placed, x))
     npar <- length(ext$x2)
-    H <- matrix(as.numeric(.ctBackendJuliaValue(module$ctsem_laplace_placed_hessian(placed,
+    H <- matrix(as.numeric(.ctBackendJuliaValue(module$ctsem_laplace_placed_curvature(placed,
       x))), npar, npar)
     list(value = as.numeric(ev$value), gradient = setNames(as.numeric(ev$gradient),
       names(ext$x2)), units = as.matrix(sg$scores), hessian = (H + t(H)) / 2)
@@ -2762,9 +2917,10 @@ plot.ctScoreTest <- function(x, family = NULL, top = 10, ...) {
 print.ctScoreTest <- function(x, digits = 3, top = 10, ...) {
   # A bootstrap p-value cannot go below 1 / (nboot + 1); at that floor it
   # says only that, and the table is ordered by the statistic instead.
-  floor <- if (identical(x$info$variance, 'robust') && !is.null(x$info$nboot))
+  # Under 'auto' the heterogeneity tests' p-values are not bootstrapped.
+  bootfloor <- if (x$info$variance %in% c('auto', 'robust') && !is.null(x$info$nboot))
     1 / (x$info$nboot + 1) else 0
-  fmt <- function(d) {
+  fmt <- function(d, floor = bootfloor) {
     d <- utils::head(d, top)
     atfloor <- if ('p' %in% names(d)) !is.na(d$p) & d$p <= floor * (1 + 1e-9) else NULL
     num <- vapply(d, is.numeric, logical(1))
@@ -2790,9 +2946,13 @@ print.ctScoreTest <- function(x, digits = 3, top = 10, ...) {
     cat("\nUnmodelled heterogeneity (LM: the variance with its covariances, against an\n",
       "equal mixture of chi-square on df - 1 and df; z: the variance alone, one sided;\n",
       "p: the stronger of the two; sd: the one-step estimate, raw scale):\n", sep = "")
-    fmt(h[, withclass(h, c('parameter', 'LM', 'df', 'z', 'p', 'p_adj', 'sd', 'sd_natural'))])
+    untested <- if (is.null(h$note)) rep(FALSE, nrow(h)) else !is.na(h$note)
+    fmt(h[!untested, withclass(h, c('parameter', 'LM', 'df', 'z', 'p', 'p_adj', 'sd',
+      'sd_natural')), drop = FALSE], floor = if (identical(x$info$variance, 'auto')) 0 else bootfloor)
     w <- unique(unlist(strsplit(stats::na.omit(h$with), ', ', fixed = TRUE)))
     if (length(w)) cat("Covariances with: ", paste(w, collapse = ', '), "\n", sep = "")
+    for (why in unique(h$note[untested])) cat("Not tested, ", why, ": ",
+      paste(h$parameter[untested & h$note %in% why], collapse = ', '), "\n", sep = "")
   }
   if (!is.null(x$dimension)) {
     d <- x$dimension

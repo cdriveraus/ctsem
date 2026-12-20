@@ -96,11 +96,16 @@ if(1==99) Row <- Col <- NULL
       x <- melt(as.data.table(l[[i]],keep.rownames = TRUE,na.rm = FALSE),measure.vars = 'value')
       x$Obs <- as.integer(x$Obs)
       x <- merge(cbind(x,Element = names(l)[i]),TimeSubject,by='Obs')
-      if(grepl('(prior)|(upd)|(smooth)',names(l)[i]) &!grepl('(cov$)|(^err)',names(l)[i])){
-        # browser()
-        xsd<-melt(as.data.table(l[[ paste0(names(l)[i],'cov') ]],
+      # An estimate's sd, from its covariance or, for a linear predictor,
+      # its variance (ylinpriorvar).
+      covname <- paste0(names(l)[i], 'cov')
+      varname <- paste0(names(l)[i], 'var')
+      if(grepl('(prior)|(upd)|(smooth)',names(l)[i]) &&
+          !grepl('(cov$)|(var$)|(^err)|(^yprob)',names(l)[i]) &&
+          (!is.null(l[[covname]]) || !is.null(l[[varname]]))){
+        xsd<-melt(as.data.table(l[[ if(is.null(l[[covname]])) varname else covname ]],
           keep.rownames = TRUE,na.rm = FALSE),measure.vars='value')
-        xsd <-subset(xsd,Row==Col)
+        if('Col' %in% colnames(xsd)) xsd <-subset(xsd,Row==Col)
         xsd$value <- sqrt(xsd$value+1e-8)
         xsd$Obs <- as.integer(xsd$Obs)
         setnames(xsd,'value','sd')
@@ -362,6 +367,9 @@ if(ylimsindex[1] %in% 'all') ylimsindex <- 1:length(denslist)
 
 #' Plots uncertainty bands with shading
 #'
+#' This function is deprecated and will be removed in a later version. Use
+#' \code{graphics::polygon()}.
+#'
 #' @param x x values
 #' @param y y values
 #' @param ylow lower limits of y
@@ -371,6 +379,7 @@ if(ylimsindex[1] %in% 'all') ylimsindex <- 1:length(denslist)
 #' @param ... arguments to pass to polygon()
 #'
 #' @return Nothing. Adds a polygon to existing plot.
+#' @keywords internal
 #' @export
 #'
 #' @examples
@@ -380,6 +389,11 @@ if(ylimsindex[1] %in% 'all') ylimsindex <- 1:length(denslist)
 #' ylow=sqrt(0:100) + runif(101),
 #' col=adjustcolor('red',alpha.f=.1))
 ctPoly <- function(x,y,ylow,yhigh,steps=20,...){
+  .Deprecated(msg = "ctPoly() is deprecated. Use graphics::polygon().")
+  .ctPoly(x, y, ylow, yhigh, steps = steps, ...)
+}
+
+.ctPoly <- function(x,y,ylow,yhigh,steps=20,...){
   for(i in 1:steps){
     tylow= y + (ylow-y)*i/steps
     tyhigh= y + (yhigh-y)*i/steps
@@ -416,7 +430,7 @@ ctPoly <- function(x,y,ylow,yhigh,steps=20,...){
 #' # With the variables' own names.
 #' ctWideNames(n.manifest = 2, Tpoints = 3,
 #'   manifestNames = c('LeisureTime', 'Happiness'))
-#' @export
+#' @noRd
 
 ctWideNames<-function(n.manifest,Tpoints,n.TDpred=0,n.TIpred=0,manifestNames='auto',TDpredNames='auto',TIpredNames='auto'){
   

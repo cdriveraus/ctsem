@@ -1,5 +1,5 @@
-# The effects that lead a reduced-rank level's loading triangle, chosen from a
-# fit's estimate.
+# The effects that lead a reduced-rank level's loading triangle, and where a
+# fit's loadings start.
 #
 # A block of `r` shared dimensions is identified only up to a rotation of its
 # dimensions, which the triangle removes: dimension `j` is loaded by the
@@ -10,10 +10,19 @@
 # hc-wellbeing response-style block, led by an initial level with 0.07 of its
 # dimension's norm, turned with an sd of 62 degrees in the sample, and led by
 # two thresholds it held to 12 at the same posterior
-# (review/SAMPLING-map-horizon-form-2026-12-02.md). Under `priors = TRUE` the
-# loading prior is the same whichever effects lead (`.ctLoadingLeaders()`), and
-# without priors the likelihood is, so the choice changes how the parameters
-# are written and nothing they describe.
+# (review/SAMPLING-map-horizon-form-2026-12-02.md). The intervals suffer as the
+# sample does: on a 60-person fit the interval of a random intercept's sd, led
+# by an effect that did not vary, was 0.34 to 2.01 where with the others
+# leading it was 0.29 to 0.44, the estimate the same to four digits.
+#
+# The likelihood and the normal prior on the loadings depend on the covariance
+# alone, so whichever effects lead, a fit's maximum is the same covariance
+# (`.ctLoadingJacobian()` says what a density needs beside them). The leaders
+# are chosen where a fit's own start puts the loadings
+# (`.ctLoadingGradientStart()`), so that nothing in the fit follows the model's
+# order of parameters, and again, if they are weak there, where the first stage
+# ended and before the finish forms its Hessian (`.ctJuliaOptimiseFit()`):
+# a rotation, which leaves the point where it is.
 #
 # The leaders are the greedy pivots of the block's covariance in raw loadings,
 # `L L'` (a pivoted Cholesky): the effect with the largest variance leads the
@@ -25,9 +34,9 @@
 # Nothing here is the user's to set: the choice changes how the parameters are
 # written, not the model.
 
-# The pivot below which a block's leader counts as weak: a quarter of the best
-# pivot at its place, half its loading. Changing the anchors costs a further
-# stage of the fit, so a block is re-anchored only where its leaders are weak,
+# The pivot below which a block's leader counts as weak in a fit under way: a
+# quarter of the best pivot at its place, half its loading. L-BFGS's memory does
+# not go with a block written again, so one is only where its leaders are weak,
 # not wherever another order would be marginally better.
 .ctLoadingAnchorBar <- 0.25
 
@@ -68,24 +77,21 @@
   L %*% Q
 }
 
-# The loading prior's triangle Jacobian and blocks (`.ctLoadingLeaders()`,
-# `.ctLoadingBlocks()`) for a specification's levels, written into its prior
-# where that prior holds the loadings.
+# The loading blocks draws of a prior are made by (`.ctLoadingBlocks()`,
+# `.ctPriorRawDraws()`), each with its level's place among the levels, written
+# into a specification's prior where that prior holds the loadings. Levels
+# whose effects each load on one dimension are left out: their loadings are
+# independent normals.
 .ctLoadingPriorRefresh <- function(spec) {
   if (is.null(spec$priors)) return(spec)
-  index <- integer(); power <- numeric(); blocks <- list()
-  for (level in spec$laplace$levels) {
-    if (!length(level$load_index) ||
+  blocks <- list()
+  for (l in seq_along(spec$laplace$levels)) {
+    level <- spec$laplace$levels[[l]]
+    if (!length(level$load_index) || all(.ctLoadingSpan(level) < 2L) ||
         !all(as.integer(level$load_index) %in% spec$priors$index)) next
-    leaders <- .ctLoadingLeaders(level)
-    index <- c(index, leaders$index)
-    power <- c(power, leaders$power)
-    blocks <- c(blocks, Filter(function(M) ncol(M) > 1L,
-      lapply(.ctLoadingBlocks(level), `[[`, "index")))
+    blocks <- c(blocks, lapply(.ctLoadingBlocks(level), function(b) c(b, list(level = l))))
   }
-  spec$priors$logabs_index <- if (length(index)) as.integer(index)
-  spec$priors$logabs_power <- if (length(index)) as.numeric(power)
-  spec$priors$loadblocks <- if (length(index)) blocks
+  spec$priors$loadblocks <- if (length(blocks)) blocks
   spec
 }
 
@@ -99,7 +105,6 @@
   level$blocks <- blocks
   level$load_row <- pattern$row
   level$load_col <- pattern$col
-  level$load_prior <- pattern$prior
   level
 }
 
@@ -111,12 +116,43 @@
     param = as.character(level$param), anchors = character(), implicit = TRUE))
 }
 
+# Whether a specification has a block of two or more dimensions, whose leading
+# effects matter.
+.ctLoadingLed <- function(spec) {
+  any(vapply(spec$laplace$levels, function(level) length(level$load_index) > 0L &&
+    any(vapply(.ctLoadingBlockList(level), function(b) as.integer(b$rank) >= 2L,
+      logical(1))), logical(1)))
+}
+
+# The effects chosen to lead each level's blocks, a list by level and block;
+# NULL where every block has the model's order. With `.ctLoadingLeadersSet()`,
+# which writes a specification's triangles with them, for a checkpoint, whose
+# raw loadings mean nothing without them.
+.ctLoadingLeadersKept <- function(spec) {
+  leaders <- lapply(spec$laplace$levels, function(level)
+    lapply(.ctLoadingBlockList(level), function(b) as.character(b$anchors)))
+  if (length(unlist(leaders))) unname(lapply(leaders, unname))
+}
+
+.ctLoadingLeadersSet <- function(spec, leaders) {
+  if (!length(unlist(leaders))) return(spec)
+  for (l in seq_along(spec$laplace$levels)) {
+    if (!length(unlist(leaders[[l]]))) next
+    level <- spec$laplace$levels[[l]]
+    blocks <- .ctLoadingBlockList(level)
+    for (b in seq_along(blocks)) blocks[[b]]$anchors <- leaders[[l]][[b]]
+    spec$laplace$levels[[l]] <- .ctLoadingRelead(level, blocks)
+  }
+  .ctLoadingPriorRefresh(spec)
+}
+
 # The specification with its weakly led blocks anchored on their pivots, and
-# `values` written on its triangles; NULL where no block's leaders are weak.
-# A level without blocks becomes one block naming every effect, the triangle it
-# was, with anchors. A block already anchored, by this choice earlier in the
-# fit, keeps its anchors. `values` holds at least the free parameters.
-.ctLoadingAnchorsChoose <- function(spec, values) {
+# `values` written on its triangles, each leading loading positive; NULL where
+# no block's leaders are weak. `bar` is how far below the best pivot a leader's
+# may be: `Inf` anchors every block of two or more dimensions. A level without blocks becomes one block
+# naming every effect, the triangle it was, with anchors. `values` holds at
+# least the free parameters.
+.ctLoadingAnchorsChoose <- function(spec, values, bar = .ctLoadingAnchorBar) {
   levels <- spec$laplace$levels
   if (!length(levels)) return(NULL)
   values <- as.numeric(values)
@@ -133,15 +169,17 @@
     rotated <- vector("list", length(blocks))
     for (b in seq_along(blocks)) {
       r <- as.integer(blocks[[b]]$rank)
-      if (r < 2L || length(blocks[[b]]$anchors)) next
+      if (r < 2L) next
       L <- .ctLoadingMatrix(lb[[b]], values)
       if (!all(is.finite(L))) next
       best <- .ctLoadingPivots(L)
       current <- diag(L[seq_len(r), , drop = FALSE])^2
-      if (!any(current < .ctLoadingAnchorBar * best$pivots)) next
+      if (is.finite(bar) && !any(current < bar * best$pivots)) next
       lead <- best$rows
       blocks[[b]]$anchors <- names[lb[[b]]$rows[lead]]
-      rotated[[b]] <- list(L = .ctLoadingRotate(L, lead), rows = lb[[b]]$rows)
+      L <- .ctLoadingRotate(L, lead)
+      L <- L %*% diag(ifelse(diag(L[lead, , drop = FALSE]) < 0, -1, 1), r)
+      rotated[[b]] <- list(L = L, rows = lb[[b]]$rows)
       moved[b] <- TRUE
     }
     if (!any(moved)) next
@@ -164,4 +202,122 @@
   # run kept as further starts are another layout's.
   spec$laplace$known <- NULL
   list(spec = .ctLoadingPriorRefresh(spec), values = out)
+}
+
+# `spec` with each block of two or more dimensions led by its first effects by
+# name, so that what is done block by block in its effects' order is done the
+# same whatever the order of the model's effects. The raw positions stay; the
+# loadings at them belong to other effects afterwards, so this is for a start
+# that writes them all (`.ctLoadingGradientStart()`).
+.ctLoadingLeadByName <- function(spec) {
+  levels <- spec$laplace$levels
+  changed <- FALSE
+  for (l in seq_along(levels)) {
+    level <- levels[[l]]
+    if (!length(level$load_index)) next
+    blocks <- .ctLoadingBlockList(level)
+    lb <- .ctLoadingBlocks(level)
+    if (length(lb) != length(blocks)) next
+    names <- as.character(level$param)
+    for (b in seq_along(blocks)) {
+      r <- as.integer(blocks[[b]]$rank)
+      if (r < 2L) next
+      blocks[[b]]$anchors <- sort(names[lb[[b]]$rows], method = "radix")[seq_len(r)]
+    }
+    relead <- .ctLoadingRelead(level, blocks)
+    if (is.null(relead)) next
+    levels[[l]] <- relead
+    changed <- TRUE
+  }
+  if (!changed) return(spec)
+  spec$laplace$levels <- levels
+  .ctLoadingPriorRefresh(spec)
+}
+
+# Where a fit's own start puts its reduced-rank loadings: for each block of `r`
+# shared dimensions, the `r` leading eigenvectors of the log posterior's gradient
+# in the effects' covariance, where the loadings are zero, each of length 1.
+# Those are the directions along which covariance raises the log posterior
+# fastest, whatever the order of the effects. The specification, each block led
+# by its pivots there, and `values` with the loadings written in; NULL where the
+# model has no loadings the engine builds, or the gradient is not finite.
+#
+# From loadings drawn at random, or the leading ones at 1 and the rest at zero,
+# fits of one data set ended at maxima that differ: on a model of couples with
+# ordinal items and 4 dimensions for 11 effects (30 occasions, 60 couples, 6
+# simulated data sets), up to 35 and up to 19 log units below the best found,
+# and from here within 1.5 of it on five and 14 below on the sixth.
+#
+# Zero loadings are a stationary point, and the gradient beside it gives this
+# one: with the effects' loadings the rows of `L`, the log posterior changes by
+# `tr(L' G L)`, so its gradient in dimension `q`, where one effect `j` alone
+# loads `eps` on `q`, is column `j` of `2 eps G`. One pass takes one effect in
+# each dimension of every block and level, which a block of `k` effects needs
+# `k / r` of. The triangle's zeros leave out entries that symmetry fills. The
+# next term of the gradient is of order `eps^3`, and depends on which effects
+# a pass takes together. So the passes take effects in the order of their
+# names, in every block and level at once, each block first led by its first
+# effects by name (`.ctLoadingLeadByName()`): the same effects go together in
+# any order of the model's effects, and the start is the same to rounding.
+# Taken by position, the start's covariance moved with the order by 1e-3 at one
+# step, and by about 1e-7 after the extrapolation; by name, the couples'
+# model's two orders' start correlations agree to 4e-11. `G` is taken at `eps`
+# and `2 eps` and extrapolated (Richardson), which leaves a term of order
+# `eps^4` in the start.
+.ctLoadingGradientStart <- function(spec, values, gradient, cores, eps = 0.02) {
+  spec <- .ctLoadingLeadByName(spec)
+  blocks <- unlist(lapply(spec$laplace$levels, function(level) {
+    names <- as.character(level$param)
+    lapply(.ctLoadingBlocks(level), function(b)
+      c(b, list(byname = order(names[b$rows], method = "radix"))))
+  }), recursive = FALSE)
+  if (!length(blocks)) return(NULL)
+  put <- function(values, block, L) {
+    M <- block$index
+    values[M[M > 0L]] <- L[M > 0L]
+    values
+  }
+  for (b in blocks) values <- put(values, b, 0 * b$index)
+  handle <- structure(spec, class = c("ctJuliaModel", "ctFitModel"))
+  passes <- max(vapply(blocks, function(b) ceiling(nrow(b$index) / ncol(b$index)),
+    numeric(1)))
+  # The effects of a block one pass takes, one for each of its dimensions, in
+  # the order of their names. The first pass takes the leaders, each on its
+  # own dimension, which the triangle leaves free.
+  taken <- function(b, pass) {
+    at <- (pass - 1L) * ncol(b$index) + seq_len(ncol(b$index))
+    b$byname[at[at <= nrow(b$index)]]
+  }
+  at_step <- function(step) {
+    G <- lapply(blocks, function(b) matrix(NA_real_, nrow(b$index), nrow(b$index)))
+    for (pass in seq_len(passes)) {
+      x <- values
+      for (b in blocks) {
+        at <- taken(b, pass)
+        x[b$index[cbind(at, seq_along(at))]] <- step
+      }
+      g <- try(.ctJuliaEvaluate(handle, x, gradient_method = gradient,
+        cores = cores)$gradient, silent = TRUE)
+      if (inherits(g, "try-error") || !all(is.finite(g))) return(NULL)
+      for (i in seq_along(blocks)) {
+        M <- blocks[[i]]$index
+        at <- taken(blocks[[i]], pass)
+        for (q in seq_along(at)) G[[i]][M[, q] > 0L, at[q]] <- g[M[M[, q] > 0L, q]] / (2 * step)
+      }
+    }
+    G
+  }
+  near <- at_step(eps)
+  far <- if (!is.null(near)) at_step(2 * eps)
+  if (is.null(far)) return(NULL)
+  for (i in seq_along(blocks)) {
+    S <- (4 * near[[i]] - far[[i]]) / 3
+    S[is.na(S)] <- t(S)[is.na(S)]
+    V <- eigen((S + t(S)) / 2, symmetric = TRUE)$vectors
+    r <- ncol(blocks[[i]]$index)
+    values <- put(values, blocks[[i]],
+      .ctLoadingRotate(V[, seq_len(r), drop = FALSE], seq_len(r)))
+  }
+  led <- .ctLoadingAnchorsChoose(spec, values, bar = Inf)
+  if (is.null(led)) list(spec = spec, values = values) else led
 }

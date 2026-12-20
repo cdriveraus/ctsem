@@ -89,6 +89,9 @@
   # (`.ctJuliaLost()`). One poll of the socket, which returns at once.
   .ctJuliaCheckAlive()
   .ctJuliaEnsureStarted(wire)
+  # However the call ends, error and Escape included (`.ctJuliaForgetCallbacks()`).
+  registered <- wire$pkgLocal$lastCallbackId
+  on.exit(.ctJuliaForgetCallbacks(wire, registered), add = TRUE)
   result <- .ctJuliaExchange(wire, name, args)
   .ctJuliaReleaseRefs(wire)
   result
@@ -364,10 +367,37 @@
   try({
     ids <- .ctJuliaExchange(wire, "RConnector.decrefcounts",
       list(local$communicator, refs))
+    ids <- intersect(as.character(ids), ls(local$callbacks, all.names = TRUE))
     if (length(ids)) rm(envir = local$callbacks, list = ids)
   }, silent = TRUE)
   rest <- local$finalizedRefs
   local$finalizedRefs <- if (length(rest) > sent) rest[-seq_len(sent)] else NULL
+  invisible(NULL)
+}
+
+# Drops the R functions a call handed Julia once the call has ended.
+# JuliaConnectoR keeps each in `pkgLocal$callbacks` until Julia reports it
+# finalised, and Julia never does: its side keys the function in a plain `Dict`
+# (`registered_callbacks`), so the finaliser that would report it never runs. A
+# closure keeps the frame it was made in, and the optimiser's progress callback
+# is made where the objective is, so each refit of a 17-person DDM
+# `ctModelImprove()` search kept its objective, about a gigabyte, for the
+# session's life. No engine call keeps a function past its return. `before` is
+# `lastCallbackId` before the call: the ids registered since follow it in
+# sequence, modulo the integer maximum, and a call made from a callback has
+# dropped its own already. A call Escape interrupted needs them no longer:
+# while its reply is settled, Julia's callbacks are refused unread
+# (`.ctJuliaTakeMessage()`).
+.ctJuliaForgetCallbacks <- function(wire, before) {
+  local <- wire$pkgLocal
+  after <- local$lastCallbackId
+  if (is.null(before) || is.null(after) || identical(after, before)) return(invisible(NULL))
+  n <- (as.numeric(after) - as.numeric(before)) %% 2147483647
+  if (!is.finite(n) || n > 1e5) return(invisible(NULL))
+  # Through integer, as JuliaConnectoR names them: as.character(1e5) is "1e+05".
+  ids <- as.character(as.integer((as.numeric(before) + seq_len(n)) %% 2147483647))
+  ids <- intersect(ids, ls(local$callbacks, all.names = TRUE))
+  if (length(ids)) rm(list = ids, envir = local$callbacks)
   invisible(NULL)
 }
 
@@ -722,6 +752,24 @@
     "\"JULIA_NUM_PRECOMPILE_TASKS\", \"OPENBLAS_NUM_THREADS\"); ",
     "haskey(ENV, k) || (ENV[k] = \"%d\"); end"), width)), silent = TRUE)
   invisible(width)
+}
+
+# `using ContinuousTimeSEM`, which builds the engine's package image first
+# when it is stale, in a process that inherits the session's environment. On
+# Linux glibc gives each of the image writer's threads a malloc arena of its
+# own: the module the main thread frees before the threads start stays in its
+# arena, and the threads allocate new memory beside it. Built at two image
+# threads the image peaked at 18.4 GB, and at 13.4 GB with one arena at two
+# to eight threads (review/PRECOMPILE-memory-week-2026-10-26.md in the CT-SEM
+# project). So the build gets one arena, and the variable goes again once the
+# engine has loaded, so that processes the session starts later keep glibc's
+# default. A value set outside ctsem wins; other platforms ignore it.
+.ctJuliaUseEngine <- function() {
+  .ctJuliaEval(paste0(
+    "let set = !haskey(ENV, \"MALLOC_ARENA_MAX\"); ",
+    "set && (ENV[\"MALLOC_ARENA_MAX\"] = \"1\"); ",
+    "try; Core.eval(Main, :(using ContinuousTimeSEM)); ",
+    "finally; set && delete!(ENV, \"MALLOC_ARENA_MAX\"); end; nothing; end"))
 }
 
 # "Starting Julia 1.12.5 with 2 threads ...", in place of JuliaConnectoR's

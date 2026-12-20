@@ -65,6 +65,13 @@
 #' fit was not at a maximum. When that happens the run stops and the better
 #' point is returned in \code{$better}. Refit from there and profile again.
 #'
+#' What is profiled is the objective the fit maximised. For a fit with priors
+#' (\code{priors = TRUE}) that is the log posterior, and for a fit with
+#' sampling weights the weighted log likelihood. \code{$objective} says which.
+#' The limits are then where that objective falls by the bar, which are not
+#' likelihood based confidence limits. For those, fit with
+#' \code{priors = FALSE}, the default when optimising.
+#'
 #' @param fit a \code{ctJuliaFit}.
 #' @param parameters which parameters to profile: raw parameter names,
 #'   indices, \code{NULL} for all of them, or \code{"flagged"} for only those
@@ -94,9 +101,10 @@
 #'
 #' @return An object of class \code{ctFitProfile}, with \code{print} and
 #'   \code{plot} methods. \code{$profile} has one row per point (parameter,
-#'   raw value, transformed value where there is one, log likelihood, and
-#'   drop from the estimate). \code{$summary} has one row per parameter
-#'   (verdict, limits, and how far each side was walked). \code{$better} is
+#'   raw value, transformed value where there is one, the objective in column
+#'   \code{loglik}, and its drop from the estimate). \code{$summary} has one
+#'   row per parameter (verdict, limits, and how far each side was walked).
+#'   \code{$objective} names the objective profiled. \code{$better} is
 #'   \code{NULL} unless a constrained fit beat the estimate, in which case it
 #'   holds that point and the run stopped there.
 #'
@@ -173,7 +181,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   # correlation, a flat 0.5 crossed the bar on point one and reported the limit
   # off one interpolation.
   steps <- .ctFitProfileSteps(step, fit, npar)
-  # The base value is evaluated directly at the estimate (`ctJuliaEvaluate()`),
+  # The base value is evaluated directly at the estimate (`ctFitObjective()`),
   # not by an optimisation capped at one iteration as this used to do: nothing
   # is pinned, so nothing needs optimising, and an evaluate cannot take a step
   # a real fit would not have. `$loglik` is the likelihood and the objective
@@ -241,6 +249,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   out <- list(profile = profile,
     summary = .ctFitProfileSummary(profile, names, index, estimate, bar),
     bar = bar, level = level, base = base$value, better = better,
+    objective = .ctFitProfileObjective(fit),
     estimate = stats::setNames(estimate, names), call = match.call(),
     processes = usedprocesses)
   class(out) <- "ctFitProfile"
@@ -251,6 +260,22 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
       "$better$point.", call. = FALSE)
   }
   out
+}
+
+# What the fit maximised, and so what a profile of it profiles: the log
+# likelihood unless the fit's maximum differs from it, by its priors, its
+# sampling weights or another penalty. A profile of a prior's posterior is not
+# a profile likelihood, and the bar does not give confidence limits there.
+#' @keywords internal
+.ctFitProfileObjective <- function(fit) {
+  ll <- suppressWarnings(as.numeric(fit$estimate$loglik)[1L])
+  lp <- suppressWarnings(as.numeric(fit$estimate$logposterior)[1L])
+  if (!length(lp) || !is.finite(lp) || !is.finite(ll) ||
+      isTRUE(all.equal(ll, lp))) return("log likelihood")
+  spec <- fit$model_spec
+  if (length(spec[["priors"]][["index"]])) return("log posterior")
+  if (length(spec[["subject_weights"]])) return("weighted log likelihood")
+  "penalised log likelihood"
 }
 
 # One side of one parameter's profile: points stepped out from the estimate,
@@ -490,7 +515,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
 .ctFitProfilePoint <- function(fit, spec, optimcontrol, gradient, cores,
   start, index, value, maxiter) {
   if (!length(index)) {
-    out <- try(ctJuliaEvaluate(fit, pars = as.numeric(start), gradient = FALSE,
+    out <- try(ctFitObjective(fit, pars = as.numeric(start), gradient = FALSE,
       gradient_method = gradient, cores = cores), silent = TRUE)
     if (inherits(out, "try-error") || !length(out$value)) {
       return(list(value = NA_real_, par = start, iterations = NA_integer_))
@@ -620,9 +645,13 @@ print.ctFitProfile <- function(x, digits = 3, ...) {
     cat("  Refit from $better$point; the profile below stopped there and\n")
     cat("  describes the wrong point.\n\n")
   }
-  cat(sprintf("Profile likelihood, %g%% (%s log units), %d point%s\n",
-    100 * x$level, signif(x$bar, digits), nrow(x$profile),
+  objective <- if (is.null(x$objective)) "log likelihood" else x$objective
+  cat(sprintf("Profile of the %s, %g%% (%s log units), %d point%s\n",
+    objective, 100 * x$level, signif(x$bar, digits), nrow(x$profile),
     if (nrow(x$profile) == 1L) "" else "s"))
+  if (objective != "log likelihood") cat("The fit maximised its ", objective,
+    ", so the limits are where that falls by the bar, not likelihood based ",
+    "confidence limits.\n", sep = "")
   if (!nrow(x$summary)) {
     cat("Nothing profiled.\n")
     return(invisible(x))
@@ -710,7 +739,8 @@ plot.ctFitProfile <- function(x, parameters = NULL, ...) {
       stringsAsFactors = FALSE), part)
     part <- part[order(part$value), , drop = FALSE]
     graphics::plot(part$value, part$drop, type = "b", pch = 16,
-      xlab = paste(name, "(raw)"), ylab = "drop in log likelihood",
+      xlab = paste(name, "(raw)"), ylab = paste("drop in",
+        if (is.null(x$objective)) "log likelihood" else x$objective),
       main = name, ylim = range(c(0, part$drop, x$bar * 1.1), finite = TRUE),
       ...)
     graphics::abline(h = x$bar, lty = 2)

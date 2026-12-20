@@ -13,8 +13,9 @@ test_that("the example data are there under their old name", {
 })
 
 .guard_model <- function() {
-  suppressMessages(ctModel(type = "ct", manifestNames = c("Y1", "Y2"),
-    latentNames = c("eta1", "eta2"), LAMBDA = diag(2), TIpredNames = "TI1"))
+  without_tipred_warning(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2), TIpredNames = "TI1")))
 }
 
 test_that("missing columns are listed together, with their roles", {
@@ -44,9 +45,9 @@ test_that("sameInitialTimes adds an empty first row where a subject has none", {
   dat <- as.data.frame(ctsemtestdat)
   dat$TD1[is.na(dat$TD1)] <- 0
   dat <- dat[!(dat$id %in% c(2, 5) & dat$time == 0), ]
-  m <- suppressMessages(ctModel(type = "ct", manifestNames = c("Y1", "Y2"),
-    latentNames = c("eta1", "eta2"), LAMBDA = diag(2), TDpredNames = "TD1",
-    TIpredNames = "TI2"))
+  m <- without_tipred_warning(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2), TDpredNames = "TD1", TIpredNames = "TI2")))
   added <- ctsem:::.ctSameInitialTimes(dat, m)
   expect_equal(nrow(added), nrow(dat) + 2)
   first <- added[added$id %in% c(2, 5) & added$time == 0, ]
@@ -76,4 +77,46 @@ test_that("a julia fit with sameInitialTimes is the fit of the data with the row
   expect_equal(ctsem:::.ctFitOptimisedLoglik(fa), ctsem:::.ctFitOptimisedLoglik(fb),
     tolerance = 1e-8)
   expect_equal(fa$estimate$raw, fb$estimate$raw, tolerance = 1e-6)
+})
+
+# ctFit()'s own lines about TI predictors: which of those that act on the model
+# are not centred, or that none acts.
+test_that("ctFit says which acting TI predictors are uncentred, or that none acts", {
+  dat <- as.data.frame(ctsemtestdat)
+  dat$TI1 <- dat$TI1 + 5
+  dat$TI2 <- dat$TI2 + 5
+  said <- function(model, priors = TRUE, backend = "stan") {
+    out <- testthat::capture_messages(suppressWarnings(ctFit(dat, model,
+      fit = FALSE, backend = backend, priors = priors)))
+    grep("not centred|No parameter has an effect", out, value = TRUE)
+  }
+  model <- function(...) without_tipred_warning(suppressMessages(ctModel(
+    type = "ct", manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2), ...)))
+
+  none <- model(TIpredNames = c("TI1", "TI2"))
+  for (priors in c(TRUE, FALSE)) expect_identical(said(none, priors),
+    "No parameter has an effect of the time independent predictors (TI1, TI2).\n")
+
+  one <- model(TIpredNames = c("TI1", "TI2"), CINT = c("cint1||||TI1", "cint2"))
+  expect_match(said(one), "^TI predictor TI1 is not centred")
+  expect_length(said(one, priors = FALSE), 0L)
+  both <- model(TIpredNames = c("TI1", "TI2"),
+    CINT = c("cint1||||TI1", "cint2||||TI2"))
+  expect_match(said(both), "^TI predictors TI1, TI2 are not centred")
+  # A model with one predictor is told too.
+  expect_match(said(model(TIpredNames = "TI1", CINT = c("cint1||||TI1", "cint2"))),
+    "^TI predictor TI1 is not centred")
+
+  # A cell that reads a predictor is an effect of it.
+  reads <- model(TIpredNames = c("TI1", "TI2"), CINT = c("cint1 + TI2", "cint2"),
+    PARS = "cint1")
+  expect_match(said(reads, backend = "julia"), "^TI predictor TI2 is not centred")
+
+  # A smooth's columns are ctsem's to centre, and are named by the covariate.
+  smooth <- model(TIpredNames = ~ s(TI1, k = 4) + TI2,
+    CINT = c("cint1||||TI1", "cint2"))
+  expect_length(said(smooth, backend = "julia"), 0L)
+  smooth <- model(TIpredNames = ~ s(TI1, k = 4) + TI2)
+  expect_match(said(smooth, backend = "julia"), "predictors (TI1, TI2)", fixed = TRUE)
 })

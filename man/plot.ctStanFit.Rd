@@ -33,10 +33,8 @@ may be simpler in many cases to access those directly. They are:
  \code{stan_dens},\code{stan_plot}
  rstan offers many plotting possibilities not available here, to use that functionality
  one must simply call the relevant rstan plotting function. Use \code{x$stanfit} as the stan fit object
- (where x is the name of your ctStanFit object). Because a ctStanFit object has many 
- parameters, the additional argument \code{pars=ctRawParnames(x,'pop_')} is recommended.
- This denotes population means, but see \code{\link{ctRawParnames}} for
- other options.
+ (where x is the name of your ctStanFit object). Because a ctStanFit object has many
+ parameters, give the names of those to plot with the \code{pars} argument.
 }
 \examples{
 \donttest{

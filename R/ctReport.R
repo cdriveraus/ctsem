@@ -4,7 +4,7 @@
 # Design, because it is not obvious from the code:
 #
 # 1. Every component is one existing, tested function. This file contains no
-#    new statistics except .ctReportProfile(), which replaces the dead
+#    new statistics except .ctReportSlice(), which replaces the dead
 #    llsurface() -- see the comment there. If a component needs a new
 #    calculation, the calculation belongs in the function that owns it.
 #
@@ -38,7 +38,7 @@
   summary        = "quick",
   parmatrices    = "quick",
   identification = "quick",
-  profile        = "quick",
+  slice          = "quick",
   discretepars   = "quick",
   network        = "quick",
   predictions    = "quick",
@@ -148,11 +148,11 @@
   clean <- function(x) {
     if (is.null(x)) return(NULL)
     # as.numeric() drops the names these pick up from a dimnamed covariance.
-    # Left on, they become spurious row names in the profile's data frames.
+    # Left on, they become spurious row names in the slices' data frames.
     x <- as.numeric(x)
     # A zero or non-finite width is a parameter the uncertainty step could say
     # nothing about. Give it the median rather than dropping it -- a slice
-    # through exactly that parameter is what the profile is for.
+    # through exactly that parameter is what the slices are for.
     fallback <- stats::median(x[is.finite(x) & x > 0])
     if (!is.finite(fallback) || fallback <= 0) fallback <- 0.1
     x[!is.finite(x) | x <= 0] <- fallback
@@ -196,7 +196,7 @@
 }
 
 
-# --- the profile --------------------------------------------------------------
+# --- the slices ---------------------------------------------------------------
 
 # What llsurface() was reaching for, made into something a user can act on.
 #
@@ -228,13 +228,13 @@
 # the other parameters. That is what makes it cheap enough to run by default.
 # It therefore cannot name a ridge, only detect that a parameter is on one --
 # `fit$identifiability` (component 03) names the direction.
-.ctReportProfile <- function(fit, npoints = 9L, maxpars = 50L, spread = 2) {
+.ctReportSlice <- function(fit, npoints = 9L, maxpars = 50L, spread = 2) {
   lpg <- .ctReportLpg(fit)
   if (is.null(lpg)) stop("This fit does not carry a likelihood that can be re-evaluated.",
     call. = FALSE)
   centre <- .ctFitRawEstimate(fit)
   if (is.null(centre) || !length(centre)) {
-    stop("This fit has no point estimate to profile around.", call. = FALSE)
+    stop("This fit has no point estimate to slice through.", call. = FALSE)
   }
   centre <- as.numeric(centre)
   npar <- length(centre)
@@ -315,14 +315,14 @@
   out <- list(table = tab, grid = do.call(rbind, grid), base = base,
     spread = spread, expected = expected, npar = npar, truncated = truncated,
     haveboth = haveboth)
-  class(out) <- "ctReportProfile"
+  class(out) <- "ctReportSlice"
   out
 }
 
 # The slices, with the quadratic each parameter's standard error implies drawn
 # over them. Reading the two curves against each other is the whole diagnostic,
 # so they go on the same panel.
-.ctReportProfilePlot <- function(x) {
+.ctReportSlicePlot <- function(x) {
   d <- x$grid
   d$reference <- x$base - (d$k^2) / 2
   d$Curve <- "likelihood"
@@ -558,7 +558,7 @@
   add("interval is than that parameter's own curvature supports. Healthy fits")
   add("sit near 1; a ratio of 100 means the width is entanglement with the")
   add("other parameters, and it will not repeat between runs.")
-  add("04-loglik-profile says which individual parameters are involved.")
+  add("04-loglik-slice says which individual parameters are involved.")
   L
 }
 
@@ -582,7 +582,7 @@
     "DRIFT diagonals negative means stable; off-diagonals are cross-effects per unit time."),
   identification = c("Whether the optimizer arrived, and whether the data pin the parameters.",
     "Read this first. A weak direction or a huge condition number invalidates the intervals in 01."),
-  profile = c("Log-probability slice through each parameter against the quadratic its curvature implies.",
+  slice = c("Log-probability slice through each parameter against the quadratic its curvature implies.",
     "Off-peak: not converged. Ridged: pinned alone, free jointly. Non-quadratic or asymmetric: the interval is the wrong shape."),
   discretepars = c("Regression coefficients between latents as a function of time interval.",
     "This is what the continuous-time DRIFT means for a given gap between measurements."),
@@ -605,7 +605,7 @@
   adequacy = c("Tests of the prediction errors, latent updates and subjects against what the model implies, by family.",
     "A family under alpha after adjustment is a pattern the model does not reproduce, which can have more than one cause; its page shows which variables and gaps carry it."),
   scoretests = c("Score tests of relaxing the fitted model: random effects, covariates, state dependence, fixed cells.",
-    "A small adjusted p says freeing that part would raise the likelihood; ctModelProposals() lists such changes and ctModelImprove() refits them.")
+    "A small adjusted p says freeing that part would raise the likelihood; ctModelImproveProposals() lists such changes and ctModelImprove() refits them.")
 )
 
 .ctReportIndex <- function(fit, summ, record, folder) {
@@ -702,7 +702,7 @@
       if (length(qcols) == 2L) {
         keep <- sign(pm[, qcols[1]]) == sign(pm[, qcols[2]])
         keep[is.na(keep)] <- FALSE
-        extra <- c(extra, "", "Population means whose interval excludes zero:",
+        extra <- c(extra, "", "Population-level parameters whose interval excludes zero:",
           if (any(keep)) .ctReportCapture(print(pm[keep, , drop = FALSE])) else "  none")
       }
     }
@@ -737,9 +737,11 @@
     # `discretepars` because its evaluation point is in the plot subtitle. A
     # file outlives the session that wrote it, so it needs this more than the
     # console does.
-    note <- .ctContextNote(.ctFitConditionalCells(fit), .ctContextPopLabel,
-      .ctContextRemedy(fit))
-    L <- if (is.null(note)) character(0) else c(strwrap(note, width = 78), "")
+    note <- c(.ctContextNote(.ctFitConditionalCells(fit), .ctContextPopLabel,
+      .ctContextRemedy(fit)), .ctNoWidthNote(!is.null(.ctReportPoints(fit)$raw$displaced),
+      "Quantiles other than the median are NA"))
+    L <- if (is.null(note)) character(0) else
+      c(strwrap(paste(note, collapse = " "), width = 78), "")
     for (p in probs) {
       mats <- suppressMessages(ctSummaryMatrices(fit, calcfuncargs = list(probs = p),
         timeinterval = ctx$timeinterval))
@@ -757,12 +759,12 @@
     f
   },
 
-  profile = function(fit, ctx) {
+  slice = function(fit, ctx) {
     if (is.null(.ctReportLpg(fit))) {
       ctx$skip("this fit does not carry a re-evaluable likelihood")
       return(NULL)
     }
-    pr <- .ctReportProfile(fit, npoints = ctx$profilepoints)
+    pr <- .ctReportSlice(fit, npoints = ctx$slicepoints)
     tab <- pr$table
     for (cc in c("estimate", "se_report", "se_slice")) tab[[cc]] <- round(tab[[cc]], 4)
     for (cc in c("ridge", "drop_lo", "drop_hi")) tab[[cc]] <- round(tab[[cc]], 2)
@@ -799,14 +801,14 @@
       c("Flagged:", .ctReportCapture(print(flagged[, c("parameter", "flag")],
         row.names = FALSE)))
     } else "Nothing flagged.")
-    .ctReportWrite(file.path(ctx$folder, "04-loglik-profile.txt"), L)
-    .ctReportPdf(file.path(ctx$folder, "04-loglik-profile.pdf"),
-      print(.ctReportProfilePlot(pr)))
+    .ctReportWrite(file.path(ctx$folder, "04-loglik-slice.txt"), L)
+    .ctReportPdf(file.path(ctx$folder, "04-loglik-slice.pdf"),
+      print(.ctReportSlicePlot(pr)))
     if (nrow(flagged)) {
       ctx$note(paste0(nrow(flagged), " of ", nrow(tab), " parameters flagged: ",
         paste(unique(unlist(strsplit(flagged$flag, ","))), collapse = ", "), "."))
     }
-    c("04-loglik-profile.txt", "04-loglik-profile.pdf")
+    c("04-loglik-slice.txt", "04-loglik-slice.pdf")
   },
 
   discretepars = function(fit, ctx) {
@@ -838,8 +840,7 @@
     # engine = 'ggplot' rather than qgraph, which is a Suggests.
     net <- suppressMessages(ctNetwork(fit, dt = ctx$timeinterval, plot = FALSE))
     .ctReportPdf(file.path(ctx$folder, f),
-      print(suppressMessages(ctNetworkPlot(net, dt = ctx$timeinterval,
-        engine = "ggplot"))))
+      print(suppressMessages(plot(net, engine = "ggplot"))))
     utils::write.csv(net$edges, file.path(ctx$folder, "06-network-edges.csv"),
       row.names = FALSE)
     c(f, "06-network-edges.csv")
@@ -1011,7 +1012,7 @@
       verbose = FALSE)))
     .ctReportWrite(paste0(stem, ".txt"), .ctReportCapture(print(st)))
     .ctReportPdf(paste0(stem, ".pdf"), print(plot(st)))
-    ctx$note(paste0(nrow(ctModelProposals(fit, score = st)),
+    ctx$note(paste0(nrow(ctModelImproveProposals(fit, score = st)),
       " relaxation(s) indicated after adjustment within each family."))
     paste0("10-score-tests.", c("txt", "pdf"))
   },
@@ -1051,11 +1052,11 @@
 #' @param folder Directory to write into; created if it does not exist. Files
 #'   from a previous \code{ctReport} run in the same folder are removed first,
 #'   so the folder always matches its index.
-#' @param components Either one of \code{'quick'} (nothing that needs generated
-#'   data or further model evaluations), \code{'default'}, \code{'all'} (adds
-#'   cross validation and LaTeX), or a character vector of component names:
+#' @param components Either one of \code{'quick'} (no generated data, score
+#'   tests or refits), \code{'default'}, \code{'all'} (adds cross validation
+#'   and LaTeX), or a character vector of component names:
 #'   \code{summary}, \code{parmatrices}, \code{identification},
-#'   \code{profile}, \code{discretepars}, \code{network},
+#'   \code{slice}, \code{discretepars}, \code{network},
 #'   \code{predictions}, \code{residuals}, \code{adequacy}
 #'   (\code{\link{ctFitAdequacy}}), \code{scoretests}
 #'   (\code{\link{ctScoreTest}}, julia fits), \code{covcheck},
@@ -1077,7 +1078,7 @@
 #'   those with the most observations.
 #' @param lags Lags for the lagged covariance check.
 #' @param folds Folds for \code{crossval}.
-#' @param profilepoints Grid points per parameter in the likelihood profile.
+#' @param slicepoints Grid points per parameter in \code{slice}.
 #' @param verbose Report each component as it runs.
 #'
 #' @return Invisibly, a list with the folder and, per component, whether it was
@@ -1088,9 +1089,16 @@
 #' which generate data from the fit (once, shared between them),
 #' \code{scoretests}, which evaluates the model extended with new terms, and
 #' \code{crossval}, which refits. \code{components = 'quick'} leaves them all
-#' out.
+#' out. It is \code{summary}, \code{parmatrices}, \code{identification},
+#' \code{slice}, \code{discretepars}, \code{network}, \code{predictions}
+#' and \code{residuals}, of which \code{slice} evaluates the model at
+#' \code{slicepoints} points per parameter, and \code{discretepars} and
+#' \code{network} compute over \code{nsamples} draws. \code{'default'} adds
+#' \code{adequacy}, \code{scoretests}, \code{covcheck}, \code{postpred}
+#' and \code{tipredeffects}, and \code{'all'} adds \code{crossval} and
+#' \code{equations}.
 #'
-#' \code{profile} evaluates the log probability along each raw parameter,
+#' \code{slice} evaluates the log probability along each raw parameter,
 #' holding the others at the estimate, over a grid in units of the standard
 #' error implied by that parameter's own curvature. It flags parameters whose
 #' slice peaks away from the estimate (the optimiser did not reach the
@@ -1107,8 +1115,8 @@
 #'   fitting; \code{fit$identifiability} and \code{\link{ctFitProfile}} after.}
 #' \item{Did the optimiser, or the sampler, get there?}{\code{print(fit)} says
 #'   whether it converged, \code{summary(fit)} adds R-hat and effective sample
-#'   sizes for a sampled fit, and \code{\link{ctTracePlot}} draws the
-#'   optimiser's trace or each chain's draws.}
+#'   sizes for a sampled fit, and \code{plot(fit, types = 'trace')} draws
+#'   the optimiser's trace or each chain's draws.}
 #' \item{How far did the data move each parameter from its prior?}{
 #'   \code{\link{ctPlotPosterior}}.}
 #' \item{Does data generated from the fit look like the data?}{
@@ -1119,29 +1127,30 @@
 #'   estimation; \code{\link{ctResiduals}} and \code{\link{ctACFresiduals}}
 #'   show them.}
 #' \item{What would relaxing the model change?}{\code{\link{ctScoreTest}},
-#'   without refitting; \code{\link{ctModelProposals}} lists the changes and
+#'   without refitting; \code{\link{ctModelImproveProposals}} lists the changes and
 #'   \code{\link{ctModelImprove}} refits them.}
 #' \item{Does a richer model fit better, or predict better?}{
 #'   \code{\link[=anova.ctJuliaFit]{anova}} for nested models, \code{\link{ctLOO}} for
 #'   out-of-sample prediction.}
 #' \item{How much do the julia engine's approximations cost?}{
-#'   \code{\link{ctLaplaceCheck}} for the Laplace approximation of random
-#'   effects, \code{\link{ctParticleLik}} for the filter's Gaussian
-#'   approximation of the states.}
+#'   The random-effects check each fit makes (\code{optimcontrol$checks} in
+#'   \code{\link{ctFit}}) for the Laplace approximation of random effects,
+#'   \code{\link{ctParticleLik}} for the filter's Gaussian approximation of
+#'   the states.}
 #' \item{Do the intervals cover as often as they claim?}{
-#'   \code{\link{ctCoverageCheck}}, by simulation.}
+#'   \code{\link{ctPower}} on the fit, by simulation.}
 #' }
 #'
 #' @examples
 #' \donttest{
 #' f <- ctReport(ctstantestfit, folder = file.path(tempdir(), 'ctReport'),
-#'   components = c('summary', 'identification', 'profile'), profilepoints = 5)
+#'   components = c('summary', 'identification', 'slice'), slicepoints = 5)
 #' list.files(f$folder)
 #' }
 #' @export
 ctReport <- function(fit, folder = "ctReport", components = "default",
   nsamples = 200, cores = getOption("mc.cores", 2L), quantiles = c(.025, .5, .975), times = "auto",
-  timeinterval = 1, nsubjects = 6, lags = 0:3, folds = 10, profilepoints = 9,
+  timeinterval = 1, nsubjects = 6, lags = 0:3, folds = 10, slicepoints = 9,
   verbose = TRUE) {
 
   if (!inherits(fit, c("ctStanFit", "ctJuliaFit"))) {
@@ -1187,7 +1196,7 @@ ctReport <- function(fit, folder = "ctReport", components = "default",
     ctx <- list(folder = folder, summ = summ, nsamples = nsamples, cores = cores,
       quantiles = quantiles, times = times, timeinterval = timeinterval,
       nsubjects = nsubjects, lags = lags, folds = folds,
-      profilepoints = profilepoints, generated = generated,
+      slicepoints = slicepoints, generated = generated,
       skip = function(reason) state$skipped <- reason,
       note = function(text) state$note <- text)
     t0 <- Sys.time()

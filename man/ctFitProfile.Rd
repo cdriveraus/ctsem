@@ -55,9 +55,10 @@ either way, except that with several sessions every side finishes before
 \value{
 An object of class \code{ctFitProfile}, with \code{print} and
   \code{plot} methods. \code{$profile} has one row per point (parameter,
-  raw value, transformed value where there is one, log likelihood, and
-  drop from the estimate). \code{$summary} has one row per parameter
-  (verdict, limits, and how far each side was walked). \code{$better} is
+  raw value, transformed value where there is one, the objective in column
+  \code{loglik}, and its drop from the estimate). \code{$summary} has one
+  row per parameter (verdict, limits, and how far each side was walked).
+  \code{$objective} names the objective profiled. \code{$better} is
   \code{NULL} unless a constrained fit beat the estimate, in which case it
   holds that point and the run stopped there.
 }
@@ -72,6 +73,13 @@ curvature at the estimate can mislead about this along a flat direction
 Each point is a constrained optimisation, so a profile can find that the
 fit was not at a maximum. When that happens the run stops and the better
 point is returned in \code{$better}. Refit from there and profile again.
+
+What is profiled is the objective the fit maximised. For a fit with priors
+(\code{priors = TRUE}) that is the log posterior, and for a fit with
+sampling weights the weighted log likelihood. \code{$objective} says which.
+The limits are then where that objective falls by the bar, which are not
+likelihood based confidence limits. For those, fit with
+\code{priors = FALSE}, the default when optimising.
 }
 \examples{
 \donttest{

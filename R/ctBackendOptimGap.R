@@ -330,7 +330,7 @@
 # walk on it now (`ctsem_flat_walk`), on the density's own objective
 # (`attr(lpgFunc, "engine")`). FALSE where neither can be had, and R walks
 # (`.ctOptimFlatDirectionScreen()`); NULL from here where the stage's Hessian
-# is not the objective's (a natural-scale prior added to it), whose
+# is not the objective's (a density's own terms added to it), whose
 # directions R walks on the density it scores.
 #' @keywords internal
 .ctBackendFlatScreen <- function(stored, objectivehessian, hessian, est,
@@ -475,8 +475,8 @@
       " log likelihood of this estimate"))
 }
 
-# The certification's number, in the shape `ctLaplaceCheck()` and
-# `ctParticleLik()` also report -- see R/ctFitGap.R for why one shape.
+# The certification's number, in the shape `ctParticleLik()` also reports --
+# see R/ctFitGap.R for why one shape.
 #' @keywords internal
 .ctBackendCertifyGap <- function(gap, tolerance = 0.01) {
   .ctFitGap("curvature", gap = if (is.null(gap)) NA_real_ else gap$gap,
@@ -692,7 +692,7 @@
   # where that basin put them, the rest may make no sense beside it (held slow
   # beside the intercept that went with a fast drift, the dis model's trend rose
   # without bound and no person's inner mode converged). Only a point the
-  # optimiser can start from (`.ctDataStartUsable()`). One at a time, each once
+  # optimiser can start from (`.ctStartUsable()`). One at a time, each once
   # a fit (`tried`); a point that cannot be used comes back marked so, for the
   # caller to count as tried.
   #
@@ -713,7 +713,7 @@
       from[lead] <- -sign(was) * .ctDataStartRawBound
       point <- .ctBackendEscapeCoordinates(from, lead, npar)
       attr(point, "kind") <- "runoff"
-      if (!.ctDataStartUsable(model_spec, from, gradient, cores)) {
+      if (!isTRUE(.ctStartUsable(model_spec, from, gradient, cores))) {
         attr(point, "unusable") <- TRUE
         return(point)
       }
@@ -902,8 +902,7 @@
     saddle = saddle)
   out <- list(status = verdict$status, certified = verdict$certified,
     reason = verdict$reason, tolerance = tolerance,
-    # The same `$verdict` shape `ctLaplaceCheck()` and `ctParticleLik()` report;
-    # see R/ctFitGap.R.
+    # The same `$verdict` shape `ctParticleLik()` reports; see R/ctFitGap.R.
     verdict = .ctBackendCertifyGap(gap, tolerance),
     gap = gap$gap, lambda = gap$lambda)
   c(out, .ctBackendProbeRecord(probe, parnames),
@@ -1218,9 +1217,11 @@
 # review/bench/2026-11-17-se-vs-distance.md. The optimiser aims to be within
 # a tenth of it before a Hessian is formed (`_CTSEM_REACH_MARGIN`).
 # The engine's finish keeps the Hessian it took at the hand-over when its steps
-# moved the estimate less than this, and everything that reuses a stored
-# Hessian asks the same question (`.ctBackendStoredHessian()`), so one number
-# serves both sides and the engine is passed this one.
+# moved the estimate less than this and the curvature at the estimate along
+# that Hessian's softest direction is within a factor 1 + this of its own
+# (`_ctsem_kept_curvature`). Everything in R that reuses a stored Hessian asks
+# the distance (`.ctBackendStoredHessian()`), so one number serves both sides
+# and the engine is passed this one.
 #' @keywords internal
 .ctBackendHessianReuse <- function(optimcontrol = list(), default = 0.3) {
   value <- if (is.null(optimcontrol)) NULL else optimcontrol$hessianreuse
@@ -1263,6 +1264,12 @@
 # point (`.ctBackendSaddleCurvature()`): the engine's finish does not keep one
 # (`_ctsem_hessian_kept`), since its standard errors leave out a direction the
 # other point can have curvature along.
+#
+# The engine's finish also checks, before keeping a Hessian taken elsewhere,
+# that the curvature at its final point along the Hessian's softest direction
+# is the Hessian's own (`_ctsem_kept_curvature`), which needs the objective.
+# At a fit's own estimate that check has been made; at another point, such as
+# a sampled fit's posterior median, this asks the distance and the saddle only.
 #' @keywords internal
 .ctBackendStoredHessian <- function(fit, est) {
   stored <- fit$uncertainty$hessian

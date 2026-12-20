@@ -116,9 +116,14 @@
 # eigenvalues are equal to roundoff (two own variances at zero on the dis model
 # came as four directions) and keeps only the loadings above
 # `.ctNullMassBar()`. Coordinates in `held` (random effects the effects report
-# has a line for) are left out.
-.ctReduceFlat <- function(id, held = character()) {
-  dirs <- Filter(function(d) is.null(d$partial), id$directions)
+# has a line for) are left out. `lengths` are the loadings whose length is an
+# effect's own variance at zero (`.ctReduceOwnLengths()`): they are turned so
+# that the length is one coordinate, named as an own variance is.
+.ctReduceFlat <- function(id, held = character(), lengths = list()) {
+  dirs <- lapply(Filter(function(d) is.null(d$partial), id$directions), function(d) {
+    for (u in lengths) d <- .ctReduceTurn(d, u)
+    d
+  })
   params <- setdiff(unique(unlist(lapply(dirs, function(d) as.character(d$parameters)))),
     held)
   out <- list(share = stats::setNames(numeric(), character()), unread = character(),
@@ -146,6 +151,49 @@
     if (length(p) == 1L && isTRUE(abs(d$relative) < 1e-12)) p
   }))), out$saturated)
   out
+}
+
+# The effects whose own variance is at zero where loadings set correlations
+# (`.ctLoadingCorrelations()`): an own variance is no parameter there, and goes
+# to zero as the effect's loadings grow along their own direction, which is
+# then flat. For each, the own variance's `name` and that direction, over the
+# loadings' names (`along`).
+.ctReduceOwnLengths <- function(fit) {
+  levels <- fit$model_spec$laplace$levels
+  out <- list()
+  if (!length(levels) || is.null(fit$estimate$raw)) return(out)
+  raw <- .ctFitNameRaw(fit, fit$estimate$raw)
+  for (l in which(vapply(levels, .ctLoadingCorrelations, logical(1)))) {
+    lv <- levels[[l]]
+    e <- .ctJuliaLoadingEntries(lv)
+    index <- split(as.integer(lv$load_index), factor(e$row, seq_along(lv$param)))
+    for (j in seq_along(lv$param)) {
+      x <- raw[index[[j]]]
+      size <- sqrt(sum(x^2))
+      # An own part below one percent of the effect's variance.
+      if (is.finite(size) && size > acosh(10)) out[[length(out) + 1L]] <- list(
+        name = paste0('popunique_', as.character(lv$param)[j],
+          if (length(levels) > 1L) paste0('.', lv$name)), along = x / size)
+    }
+  }
+  out
+}
+
+# A reported direction with the coordinates of `u`, one element of
+# `.ctReduceOwnLengths()`, turned so that `u` is the first of them.
+.ctReduceTurn <- function(d, u) {
+  p <- as.character(d$parameters)
+  l <- as.numeric(d$loadings)
+  x <- l[match(names(u$along), p)]
+  x[is.na(x)] <- 0
+  if (length(l) != length(p) || !all(is.finite(l)) || !any(x != 0)) return(d)
+  turn <- qr.Q(qr(cbind(u$along, diag(length(x)))))
+  x <- as.numeric(crossprod(turn, x))
+  keep <- abs(x) > .ctNullMassBar()
+  rest <- !p %in% names(u$along)
+  d$parameters <- c(p[rest], c(u$name, names(u$along)[-1L])[keep])
+  d$loadings <- c(l[rest], x[keep])
+  d
 }
 
 # How much of the flat subspace lies in population coordinates other than the
@@ -240,7 +288,7 @@
   zero <- .ctEffectRows(id$effects, 'zero')
   weak <- .ctEffectRows(id$effects, 'weak')
   held <- c(if (!is.null(zero)) zero$coordinate, if (!is.null(weak)) weak$coordinate)
-  flat <- .ctReduceFlat(id, held)
+  flat <- .ctReduceFlat(id, held, .ctReduceOwnLengths(fit))
   share <- flat$share
   coords <- names(share)
   single <- !length(model$groupIDnames)

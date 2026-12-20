@@ -2,7 +2,7 @@
 #
 # Until review/OPTIM-consolidation-plan-2026-09-25.md P5, `.ctFitJuliaBackendImpl()`
 # built the object for `ctFit(optimize = TRUE)` and `.ctJuliaSampleFit()` built a
-# second one for `ctFit(optimize = FALSE)`, from scratch, independently, so a
+# second one for `ctFit(sample = TRUE)`, from scratch, independently, so a
 # field added to one was missing from the other and nothing said so -- the
 # reader got NULL and took whatever its own default was. `$collapsedScales` was
 # that: the optimised path computed it and warned, and the sampled path did
@@ -65,15 +65,11 @@ suppressWarnings(suppressPackageStartupMessages(library(ctsem)))
     optimised <- suppressWarnings(suppressMessages(ctFit(data, model,
       backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
       optimcontrol = list(finishsamples = 20))))
-    # `placement = 'fit'`: the route through the whole placement pipeline,
-    # whose fields this file checks against the optimised route's. Under the
-    # default SAEM placement the placement fit stops after the prior warm-up,
-    # so it has no optimum to report identifiability at (test-julia-sample.R
-    # covers that route).
+    # The route through the whole placement pipeline, whose fields this file
+    # checks against the optimised route's.
     sampled <- suppressWarnings(suppressMessages(ctFit(data, model,
-      backend = "julia", cores = 1, intoverpop = "laplace", priors = TRUE,
-      optimize = FALSE,
-      sampleControl = list(chains = 1, warmup = 25, draws = 25, placement = "fit"))))
+      backend = "julia", cores = 1, priors = TRUE, sample = TRUE,
+      sampleControl = list(chains = 1, draws = 25))))
     cached <<- list(optimised = optimised, sampled = sampled)
     cached
   }
@@ -287,8 +283,7 @@ test_that("a sample keeps its draws where its stored reports fail", {
   warnings <- character()
   sampled <- withCallingHandlers(suppressMessages(with_mocked_bindings(
     ctFitUncertainty(fits$optimised, "sample", cores = 1L, control = list(
-      chains = 1L, warmup = 10L, draws = 20L, minESS = 0, sampler = "nuts",
-      processes = FALSE)),
+      chains = 1L, draws = 20L, minESS = 0, processes = FALSE)),
     .ctBackendConstrainCache = function(...) stop("out of memory"),
     .ctBackendPriorErrors = function(...) stop("Julia exited"))),
     warning = function(w) {
@@ -312,7 +307,8 @@ test_that("a sample keeps its draws where its stored reports fail", {
 test_that("the laplace block is the same shape whichever route built it", {
   skip_without_julia()
   fits <- .shape_fits()
-  # Both fixtures are intoverpop='laplace', so both must carry it.
+  # The optimised fixture is intoverpop='laplace' and the sampled one 'none',
+  # which prepares the same structure, so both must carry it.
   for (route in names(fits)) {
     expect_false(is.null(fits[[route]]$laplace), info = route)
   }

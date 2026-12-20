@@ -49,7 +49,7 @@ metric in `sample_nuts.jl` is worth building carefully.
 
 using LinearAlgebra
 
-export CTSEMSampler, ctsem_sampler, ctsem_sample_dimension
+export CTSEMSampler, ctsem_sampler
 
 """
     CTSEMSampler(laplace, npar)
@@ -63,12 +63,15 @@ its per-chunk adjoint workspaces are exactly what the subject sweeps need.
 The joint density itself does not touch `modes`: the effects are coordinates of
 `x` here, so a chain moves through them rather than solving for them, and a fit
 can be sampled and then summarised without the sample having moved anything
-underneath. Placing the chain's *starting* effects and metering their metric
-blocks does read them, in `ctsem_sample_start` and `ctsem_sample_metric`, which
-is why the latter solves them at the parameter vector it was given first.
+underneath. Placing the chain's *starting* effects does read them, in
+`ctsem_sample_start`, which is why its callers solve them at the parameter
+vector first.
 
 `x` is laid out as `[theta; u_1; u_2; ...]`, population parameters first and
-then each unit's latent vector in unit order.
+then each unit's latent vector in unit order. Where the latent states are drawn
+(`intoverstates = FALSE`), no unit has effects and `x` is `[theta; z]`, `z` the
+standard normal innovations the states are built from in `states`' order, with
+`transition` how a step moves them (`CTSEMJointObjective`).
 """
 struct CTSEMSampler{L}
     laplace::L
@@ -98,9 +101,22 @@ struct CTSEMSampler{L}
     # chunk ceiling at one. The chain's 16% is not in the density.
     flat_unit::Vector{Int}
     flat_member::Vector{Int}
+    # The innovations of the drawn latent states, `nothing` where the filter
+    # integrates the states.
+    states::Union{Nothing,CTSEMStateLayout}
+    transition::Symbol
 end
 
-function ctsem_sampler(laplace::CTSEMLaplaceObjective, npar::Integer)
+"""
+    ctsem_sampler(laplace, npar; states=nothing)
+
+The sampler of `laplace`'s joint target. `states`, the state-explicit objective
+(`CTSEMJointObjective`) on the same filter objective, draws the latent states
+as well; `laplace` is then a view with no random effects of its own, since the
+state-explicit target carries them as states.
+"""
+function ctsem_sampler(laplace::CTSEMLaplaceObjective, npar::Integer;
+    states::Union{Nothing,CTSEMJointObjective}=nothing)
     _laplace_refuse_ti(laplace, "The joint sampler")
     npar = Int(npar)
     npar >= 1 || throw(ArgumentError("npar must be positive"))
@@ -128,16 +144,35 @@ function ctsem_sampler(laplace::CTSEMLaplaceObjective, npar::Integer)
         push!(flat_unit, U)
         push!(flat_member, m)
     end
-    return CTSEMSampler(laplace, npar, nunits, udims, uoffsets, at, positions,
-        flat_unit, flat_member)
+    states === nothing && return CTSEMSampler(laplace, npar, nunits, udims, uoffsets, at,
+        positions, flat_unit, flat_member, nothing, :exponential)
+    at == npar || throw(ArgumentError(
+        "the latent states are drawn on an objective without Laplace random effects"))
+    (states.objective === laplace.objective && states.npar == npar) || throw(ArgumentError(
+        "states is another objective's, or counts other parameters"))
+    return CTSEMSampler(laplace, npar, nunits, udims, uoffsets, at + states.layout.ndim,
+        positions, flat_unit, flat_member, states.layout, states.transition)
 end
-
-"""Total dimension sampled: population parameters plus every unit's effects."""
-ctsem_sample_dimension(sampler::CTSEMSampler) = sampler.ndim
 
 """Where unit `U`'s latent block sits in `x`, as a unit range."""
 @inline _sample_urange(sampler::CTSEMSampler, U::Integer) =
     (sampler.uoffsets[U] + 1):(sampler.uoffsets[U] + sampler.udims[U])
+
+"""Where the drawn states' innovations sit in `x`; empty where none are drawn."""
+@inline _sample_srange(sampler::CTSEMSampler) =
+    (sampler.ndim - _sample_nstates(sampler) + 1):sampler.ndim
+_sample_nstates(sampler::CTSEMSampler) =
+    sampler.states === nothing ? 0 : sampler.states.ndim
+
+"""The state-explicit objective of a sampler that draws the states."""
+_sample_states_objective(sampler::CTSEMSampler) =
+    CTSEMJointObjective(sampler.laplace.objective, sampler.states::CTSEMStateLayout,
+        sampler.npar, sampler.transition)
+
+"""Whether the parameters are the whole vector sampled, the density then the
+filter's own (`_sample_filter_density!`)."""
+_sample_filter_only(sampler::CTSEMSampler) =
+    sampler.states === nothing && _laplace_filter_only(sampler.laplace)
 
 """
     ctsem_sample_density!(gradient, sampler, x)
@@ -168,6 +203,11 @@ worker per density call, against thousands of subject filters.
 
 The standard normal prior on the effects is per unit, not per subject, so it
 stays on the calling task above the loop.
+
+Where the filter integrates every effect, or the model has none, `x` is the
+parameters alone and the density is a sum over units with nothing to place:
+`_sample_filter_density!` evaluates it. Where the latent states are drawn,
+`_sample_states_density!` does.
 """
 function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     x::AbstractVector{Float64})
@@ -176,6 +216,8 @@ function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
     length(x) == sampler.ndim ||
         throw(DimensionMismatch("x must have $(sampler.ndim) entries"))
     laplace = sampler.laplace
+    sampler.states === nothing || return _sample_states_density!(gradient, sampler, x)
+    _laplace_filter_only(laplace) && return _sample_filter_density!(gradient, sampler, x)
     spec = laplace.spec
     npar = sampler.npar
     nunits = sampler.nunits
@@ -318,6 +360,161 @@ function ctsem_sample_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
 end
 
 """
+    _sample_filter_evaluate(sampler, theta, gradient, coreset=nothing)
+
+`_laplace_filter_evaluate` at the parameters `theta` for a sampler: the log
+prior plus every unit's term, or a `coreset`'s weighted terms, with the units'
+terms and, with `gradient`, the gradient. `nothing` where the point cannot be
+used. Several chains may call it at once on one objective: it filters on the
+pool's workspaces, one a slot, and what it records on the objective is the same
+at every point.
+"""
+function _sample_filter_evaluate(sampler::CTSEMSampler, theta::AbstractVector,
+    gradient::Bool, coreset::Union{Nothing,CTSEMCoreset}=nothing)
+    laplace = sampler.laplace
+    r = try
+        _laplace_filter_evaluate(laplace, _laplace_extend(laplace,
+            Vector{Float64}(view(theta, 1:sampler.npar))), gradient, coreset, nothing)
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        nothing
+    end
+    (r === nothing || !isfinite(r.value)) && return nothing
+    (gradient && !all(isfinite, view(r.gradient, 1:sampler.npar))) && return nothing
+    return r
+end
+
+"""
+    _sample_filter_density!(gradient, sampler, x, coreset=nothing)
+
+`ctsem_sample_density!` on a target with no coordinates
+(`_laplace_filter_only`), over every unit or a `coreset` of them. Through the
+filter's own chunk (`_laplace_filter_evaluate`), which unwinds the parameter
+transforms once a chunk and batches the exponential's derivative across its
+subjects, where the loop over subjects does both for each.
+"""
+function _sample_filter_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
+    x::AbstractVector{Float64}, coreset::Union{Nothing,CTSEMCoreset}=nothing)
+    r = _sample_filter_evaluate(sampler, x, true, coreset)
+    if r === nothing
+        fill!(gradient, 0.0)
+        return -Inf
+    end
+    @inbounds for j in 1:sampler.npar
+        gradient[j] = r.gradient[j]
+    end
+    return Float64(r.value)
+end
+
+"""
+    _sample_states_density!(gradient, sampler, x)
+
+`ctsem_sample_density!` where the latent states are drawn: the observations'
+log density given the states, the innovations' standard normal and the prior,
+which is `CTSEMJointObjective`'s density, with its gradient by forward mode a
+subject (`_ctsem_joint_subject_gradient`). The subjects are divided over the
+pool, several chains at once on one objective: a filter workspace belongs to
+the task that uses it.
+"""
+function _sample_states_density!(gradient::Vector{Float64}, sampler::CTSEMSampler,
+    x::AbstractVector{Float64})
+    joint = _sample_states_objective(sampler)
+    npar = sampler.npar
+    theta = Vector{Float64}(view(x, 1:npar))
+    fill!(gradient, 0.0)
+    reduction = ReentrantLock()
+    shared_total = Ref(0.0)
+    ok = try
+        _laplace_partition(sampler.laplace, length(joint.layout.zoffsets)) do mine, _w
+            part = _sample_states_part!(gradient, joint, theta, x, mine)
+            part === nothing && return false
+            Base.@lock reduction begin
+                shared_total[] += part[1]
+                @inbounds for t in 1:npar
+                    gradient[t] += part[2][t]
+                end
+            end
+            return true
+        end
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        false
+    end
+    value = ok ? shared_total[] + _ctsem_log_prior(joint.objective, theta) : NaN
+    if !isfinite(value)
+        fill!(gradient, 0.0)
+        return -Inf
+    end
+    _ctsem_log_prior_gradient!(view(gradient, 1:npar), joint.objective, theta)
+    return value
+end
+
+"""
+    _sample_states_part!(gradient, joint, theta, x, mine)
+
+One worker's share of `_sample_states_density!`: the sum of subjects `mine`'s
+terms and its gradient in `theta`, with their innovations' gradients written
+into `gradient`. `nothing` where a term is not finite.
+"""
+function _sample_states_part!(gradient::Vector{Float64}, joint::CTSEMJointObjective,
+    theta::Vector{Float64}, x::AbstractVector{Float64}, mine)
+    npar = length(theta)
+    total, gtheta = 0.0, zeros(npar)
+    for i in mine
+        range = _ctsem_joint_range(joint, i)
+        value, partials = _ctsem_joint_subject_gradient(joint, i, theta, view(x, range))
+        (isfinite(value) && all(isfinite, partials)) || return nothing
+        total += value
+        @inbounds for t in 1:npar
+            gtheta[t] += partials[t]
+        end
+        copyto!(gradient, first(range), partials, npar + 1, length(range))
+    end
+    return total, gtheta
+end
+
+"""
+    _sample_report_states(sampler, total, point)
+
+The mean and sd of the latent states over `total` draws, each `nlatent` by the
+data's rows: `point(k)` gives draw `k` as `(theta, x)`. Empty where the states
+are not drawn. The draws are divided over the pool.
+"""
+function _sample_report_states(sampler::CTSEMSampler, total::Int, point)
+    sampler.states === nothing && return (mean=zeros(0, 0), sd=zeros(0, 0))
+    joint = _sample_states_objective(sampler)
+    dims = (joint.layout.nlatent, joint.layout.nrows)
+    # Each worker's mean and sum of squared departures (Welford), combined by
+    # count after the join.
+    parts = Tuple{Int,Matrix{Float64},Matrix{Float64}}[]
+    reduction = ReentrantLock()
+    _laplace_partition(sampler.laplace, total) do mine, _w
+        part = _states_moments(joint, dims, mine, point)
+        Base.@lock reduction push!(parts, part)
+        return true
+    end
+    centre = sum(n .* m for (n, m, _) in parts) ./ total
+    squares = sum(s .+ n .* (m .- centre) .^ 2 for (n, m, s) in parts)
+    return (mean=centre, sd=sqrt.(squares ./ max(total - 1, 1)))
+end
+
+"""The count, mean and sum of squared departures of the states at draws `mine`."""
+function _states_moments(joint::CTSEMJointObjective, dims, mine, point)
+    n, mu, ss = 0, zeros(dims), zeros(dims)
+    for k in mine
+        _, x = point(k)
+        states = ctsem_joint_states(joint, x)
+        n += 1
+        @inbounds for j in eachindex(mu)
+            d = states[j] - mu[j]
+            mu[j] += d / n
+            ss[j] += d * (states[j] - mu[j])
+        end
+    end
+    return n, mu, ss
+end
+
+"""
     ctsem_sample_density(sampler, x)
 
 Allocating form, for tests and for one-off checks.
@@ -368,8 +565,8 @@ function ctsem_sample_start(sampler::CTSEMSampler, values::AbstractVector;
     # a solved mode from an unsolved one. A `CTSEMLaplaceObjective` allocates
     # `modes` at full length and zero-filled, so an objective that has never
     # been evaluated reaches here with the guard satisfied and every effect at
-    # zero. `ctsem_sample_metric` solves them at the parameter vector being
-    # sampled from before this is called for exactly that reason; on a fit with
+    # zero. The callers solve them at the parameter vector being sampled from
+    # before this is called for exactly that reason; on a fit with
     # informative per-subject records, zero effects are not a neutral start but
     # a catastrophic one, measured at a joint density of -411899 where the fit's
     # own modes give -5297.

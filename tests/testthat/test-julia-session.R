@@ -380,10 +380,10 @@ test_that("a call other than a fit in a narrower running session says so", {
   pars <- rep(0, ctsem:::.ctBackendNpar(prepared))
   threads <- as.integer(ctsem:::.ctJuliaEval("Threads.nthreads()"))
   cache$threads_reported <- NULL
-  expect_message(ctJuliaEvaluate(prepared, pars = pars, cores = threads + 1L),
+  expect_message(ctFitObjective(prepared, pars = pars, cores = threads + 1L),
     paste0("cores = ", threads + 1L, " requested, ", threads, " used"),
     fixed = TRUE)
-  expect_no_message(ctJuliaEvaluate(prepared, pars = pars, cores = threads))
+  expect_no_message(ctFitObjective(prepared, pars = pars, cores = threads))
 })
 
 test_that("a one-thread session asked for more cores either gets more or says so", {
@@ -488,8 +488,8 @@ test_that("a control name the sampler does not read is refused, not ignored", {
   expect_null(.ctBackendSampleCheckControl(list(minESS = 100, warmup = 0L,
     target_accept = 0.9, maxdepth = 12L, max_treedepth = 12L, maxdelta = 900,
     adapt_delta = 0.9, init_scale = 1, adapt_metric = TRUE,
-    adapt_effects = FALSE, meanESS = 200, maxDraws = 4000L,
-    rhatTarget = 1.01, settleTol = 0, seed = 1L, processes = FALSE,
+    meanESS = 200, maxDraws = 4000L,
+    rhatTarget = 1.01, seed = 1L, processes = FALSE,
     callback = function(...) NULL)))
   expect_null(.ctBackendSampleCheckControl(list()))
   expect_null(.ctBackendSampleCheckControl(NULL))
@@ -663,12 +663,12 @@ test_that("RStudio overwrites like any console", {
 # `.ctBackendWithMaxChunks()`/`.ctBackendSetMaxChunks()` is the ceiling every
 # engine call should run under; before this it wrapped the optimiser and the
 # uncertainty phase only. Mocked rather than measured live: neither
-# `ctJuliaEvaluate()` nor `ctIdentify()` reports back a chunk count the way a
+# `ctFitObjective()` nor `ctIdentify()` reports back a chunk count the way a
 # fit does (`fit$optim$chunks`), so there is nothing external to read after
 # the call returns, and the property under test is which value reaches the
 # ceiling, not whether the ceiling changes anything about this small model's
 # answer.
-test_that("ctJuliaEvaluate() runs under the cores ceiling it is given", {
+test_that("ctFitObjective() runs under the cores ceiling it is given", {
   skip_without_julia()
   recorded <- integer()
   testthat::local_mocked_bindings(
@@ -680,7 +680,7 @@ test_that("ctJuliaEvaluate() runs under the cores ceiling it is given", {
   model <- image_model()
   prepared <- suppressMessages(ctFit(dat, model, backend = "julia", fit = FALSE))
   pars <- rep(0, ctsem:::.ctBackendNpar(prepared))
-  out <- ctJuliaEvaluate(prepared, pars = pars, cores = 3L)
+  out <- ctFitObjective(prepared, pars = pars, cores = 3L)
   expect_true(is.list(out))
   expect_true(is.finite(out$value))
   expect_true(3L %in% recorded)

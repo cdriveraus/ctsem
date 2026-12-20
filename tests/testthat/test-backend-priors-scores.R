@@ -77,7 +77,7 @@ test_that("Stan and Julia agree with priors=TRUE, without random effects", {
     adjust_transform = FALSE, gradient = TRUE)
   julia_spec <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
     priors = TRUE))
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
 
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-8)
   expect_equal(as.numeric(julia_value$gradient), as.numeric(attributes(stan_value)$gradient),
@@ -87,7 +87,7 @@ test_that("Stan and Julia agree with priors=TRUE, without random effects", {
   # just as well with priors ignored entirely.
   nopriors <- suppressMessages(ctFit(data, model, backend = "julia", fit = FALSE,
     priors = FALSE))
-  expect_false(isTRUE(all.equal(ctJuliaEvaluate(nopriors, raw, gradient = FALSE)$value,
+  expect_false(isTRUE(all.equal(ctFitObjective(nopriors, raw, gradient = FALSE)$value,
     julia_value$value)))
 })
 
@@ -116,7 +116,7 @@ test_that("Stan and Julia agree with priors=TRUE, with random effects and a TI p
   expect_equal(rstan::get_num_upars(stan_fit), npar)
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE,
     gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
 
   # Same tolerance as this model shape achieves without priors: the residual is
   # the augmented/nonlinear filter difference, not the prior term.
@@ -148,7 +148,7 @@ test_that("Stan and Julia agree with priors=TRUE, with random effects and a TI p
   suppressMessages(ctModel(type = "ct", n.latent = 2, n.manifest = 2,
     manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
     LAMBDA = diag(2), MANIFESTVAR = diag(.2, 2), MANIFESTMEANS = matrix(0, 2, 1),
-    n.TIpred = 1, TIpredNames = "TI1"))
+    n.TIpred = 1, TIpredNames = "TI1", tipredDefault = TRUE))
 }
 
 .prior_tipred_default_data <- function() {
@@ -193,7 +193,7 @@ test_that("redundant free T0VAR gives the population parameters no TI-predictor 
   raw <- stats::rnorm(npar, 0, .3)
   stan_value <- rstan::log_prob(stan_fit, upars = raw, adjust_transform = FALSE,
     gradient = TRUE)
-  julia_value <- ctJuliaEvaluate(julia_spec, raw, gradient = TRUE)
+  julia_value <- ctFitObjective(julia_spec, raw, gradient = TRUE)
   expect_equal(as.numeric(julia_value$value), as.numeric(stan_value), tolerance = 1e-7)
   expect_equal(as.numeric(julia_value$gradient),
     as.numeric(attributes(stan_value)$gradient), tolerance = 1e-6)
@@ -245,7 +245,7 @@ test_that("per-subject scores sum to the gradient, with and without priors", {
       class = c("ctJuliaFit", "ctFit"))
 
     scores <- ctsem:::.ctBackendScoreMatrix(fit, raw)
-    gradient <- ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient
+    gradient <- ctFitObjective(spec, raw, gradient = TRUE)$gradient
     expect_equal(dim(scores), c(length(spec$subject_starts), npar))
     expect_equal(colSums(scores), gradient, tolerance = 1e-9)
     # Every subject contributes something; an all-zero row would mean a subject
@@ -270,7 +270,7 @@ test_that("per-subject scores sum to the gradient on the default route too", {
     fit <- structure(list(model_spec = spec, backend = "julia"),
       class = c("ctJuliaFit", "ctFit"))
     scores <- ctsem:::.ctBackendScoreMatrix(fit, raw)
-    gradient <- ctJuliaEvaluate(spec, raw, gradient = TRUE)$gradient
+    gradient <- ctFitObjective(spec, raw, gradient = TRUE)$gradient
     expect_equal(dim(scores), c(length(spec$subject_starts), npar))
     expect_equal(colSums(scores), gradient, tolerance = 1e-8)
     expect_true(all(apply(scores, 1, function(row) any(row != 0))))

@@ -11,6 +11,9 @@
 # maximum-likelihood population covariance is singular (rank 2 of 4), must end
 # on the bound, say so, and give every correlation a width.
 #
+# A reduced-rank level with an own variance on every effect has a wall on the
+# same correlations, read off its loadings and own variances.
+#
 # The model's own covariance matrices (T0VAR, DIFFUSION, MANIFESTVAR) are held
 # by the same wall since 2026-11-08: one more block per matrix with a free
 # correlation, after the population's.
@@ -20,9 +23,13 @@
   TDpredNames = "TD1", TIpredNames = c("TI1", "TI2", "TI3"), LAMBDA = diag(2),
   silent = TRUE)
 
+# The data's one missing TI1 value held at its imputed mean on both routes:
+# the augmented route cannot integrate it, and the routes' likelihoods are
+# compared.
 .cb_spec <- function(route) structure(suppressWarnings(suppressMessages(ctFit(
   ctsemtestdat, .cb_model(), backend = "julia", intoverpop = route, priors = FALSE,
-  fit = FALSE))), class = c("ctJuliaModel", "ctFitModel"))
+  fit = FALSE, optimcontrol = list(tipredMissing = "impute")))),
+  class = c("ctJuliaModel", "ctFitModel"))
 
 # The wall, from the correlation matrix the block's coordinates build.
 .cb_wall <- function(block, raw, bound = ctsem:::.ctCorBoundValue(), steepness = 100) {
@@ -65,7 +72,7 @@ test_that("the bound is the same wall on both routes, and its gradient is right"
     past[block$index] <- scale * direction
     if (.cb_wall(block, unname(past[names$laplace])) < -1) break
   }
-  value <- function(s, x, route) ctJuliaEvaluate(s, unname(x[names[[route]]]),
+  value <- function(s, x, route) ctFitObjective(s, unname(x[names[[route]]]),
     gradient = FALSE, cores = 1)$value
   # And DIFFUSION's correlation past its bound too: its own wall adds.
   pastdiff <- past
@@ -86,7 +93,7 @@ test_that("the bound is the same wall on both routes, and its gradient is right"
     wall <- .cb_wall(block, unname(x[names$laplace])) +
       .cb_wall(diffusion, unname(x[names$laplace]))
     for (r in names(specs)) {
-      without <- sum(ctJuliaEvaluate(specs[[r]], unname(x[names[[r]]]),
+      without <- sum(ctFitObjective(specs[[r]], unname(x[names[[r]]]),
         gradient = FALSE, contributions = TRUE, cores = 1)$subject_loglik)
       expect_equal(with_bound[[r]] - without, wall, tolerance = 1e-8)
     }
@@ -95,10 +102,65 @@ test_that("the bound is the same wall on both routes, and its gradient is right"
   expect_equal(.cb_wall(block, unname(inside[names$laplace])), 0)
   for (r in names(specs)) for (x in list(unname(past[names[[r]]]),
       unname(pastdiff[names[[r]]]))) {
-    a <- ctJuliaEvaluate(specs[[r]], x, gradient = TRUE, cores = 1)$gradient
-    f <- ctJuliaEvaluate(specs[[r]], x, gradient = TRUE, gradient_method = "forward",
+    a <- ctFitObjective(specs[[r]], x, gradient = TRUE, cores = 1)$gradient
+    f <- ctFitObjective(specs[[r]], x, gradient = TRUE, gradient_method = "forward",
       cores = 1)$gradient
     expect_equal(as.numeric(a), as.numeric(f), tolerance = 1e-8)
+  }
+})
+
+test_that("a reduced-rank level with an own variance on every effect has the same wall", {
+  skip_without_julia()
+  # Its correlations, which the loadings set, are singular only where own
+  # variances vanish; with own variances on some effects, or none, there is no
+  # wall.
+  spec <- function(...) structure(suppressWarnings(suppressMessages(ctFit(
+    ctsemtestdat, .cb_model(), backend = "julia", intoverpop = "laplace", priors = FALSE,
+    fit = FALSE, optimcontrol = list(tipredMissing = "impute"), ...))),
+    class = c("ctJuliaModel", "ctFitModel"))
+  s <- spec(poprank = 2, popunique = TRUE)
+  level <- s$laplace$levels[[1]]
+  block <- ctsem:::.ctCorBoundSpec(s)[[1]]
+  expect_equal(block$code, 3L)
+  expect_equal(block$k, length(level$param))
+  some <- spec(poprank = 2, popunique = level$param[1])
+  expect_identical(vapply(ctsem:::.ctCorBoundSpec(some), `[[`, "", "matrix"), "DIFFUSION")
+
+  wall <- function(x) {
+    entries <- ctsem:::.ctJuliaLoadingEntries(level)
+    load <- matrix(0, block$k, 2)
+    load[cbind(entries$row, entries$col)] <- x[level$load_index]
+    n <- sqrt(rowSums(load^2))
+    R <- tcrossprod(load * tanh(n) / n)
+    diag(R) <- 1
+    excess <- log(diag(solve(R))) + log1p(-ctsem:::.ctCorBoundValue()^2)
+    -100 * sum(pmax(excess, 0)^3)
+  }
+  set.seed(4)
+  inside <- stats::rnorm(ctsem:::.ctBackendNpar(s), 0, .2)
+  past <- inside
+  # Own variances near zero, on two dimensions: each effect's loadings
+  # lengthened to `far`, their directions kept.
+  entries <- ctsem:::.ctJuliaLoadingEntries(level)
+  size <- sqrt(tapply(inside[level$load_index]^2, entries$row, sum))[entries$row]
+  for (far in seq(1, 20, by = 0.5)) {
+    past[level$load_index] <- inside[level$load_index] / size * far
+    if (wall(past) < -1) break
+  }
+  expect_lt(wall(past), -1)
+  expect_equal(wall(inside), 0)
+  # The report reads the correlations the engine builds.
+  for (x in list(inside, past)) {
+    pop <- ctsem:::.ctJuliaModule(s$project)$ctsem_laplace_popcov(
+      ctsem:::.ctJuliaObjective(s), ctsem:::.ctJuliaNumericVector(x), 1L)
+    expect_equal(ctsem:::.ctCorBoundMatrix(block, x),
+      stats::cov2cor(as.matrix(ctsem:::.ctBackendJuliaValue(pop))), tolerance = 1e-10)
+  }
+  for (x in list(inside, past)) {
+    v <- ctFitObjective(s, x, gradient = TRUE, contributions = TRUE, cores = 1)
+    expect_equal(v$value - sum(v$subject_loglik), wall(x), tolerance = 1e-7)
+    f <- ctFitObjective(s, x, gradient = TRUE, gradient_method = "forward", cores = 1)
+    expect_equal(as.numeric(v$gradient), as.numeric(f$gradient), tolerance = 1e-7)
   }
 })
 
@@ -118,7 +180,7 @@ test_that("the wall is finite however far out a 'z' correlation is", {
   limit <- -log1p(-ctsem:::.ctCorBoundValue()^2)
   for (z in c(-40, 320)) {
     x[diffusion$index] <- z
-    v <- ctJuliaEvaluate(spec, x, gradient = TRUE, contributions = TRUE, cores = 1)
+    v <- ctFitObjective(spec, x, gradient = TRUE, contributions = TRUE, cores = 1)
     excess <- 2 * logcosh(z) - limit
     expect_true(all(is.finite(v$gradient)))
     expect_equal(v$value - sum(v$subject_loglik), -2 * 100 * excess^3, tolerance = 1e-10)

@@ -59,6 +59,10 @@ function _record_binary_step!(record::CTSEMPITRecord, ws, c, ηbar, s2, y, nodes
         lo, hi, J = _wiener_item_cdf(Float64(_primal(ηbar)), Float64(_primal(s2)), y,
             thresholds)
         @inbounds record.time[record.row, i] = J
+    elseif kind == CTSEM_OBS_MIXED + CTSEM_OBS_WIENER
+        lo, hi, J = _mixture_wiener_cdf(Float64(_primal(ηbar)), Float64(_primal(s2)), y,
+            thresholds, kind)
+        @inbounds record.time[record.row, i] = J
     else
         lo, hi = _ctsem_item_cdf(Float64(_primal(ηbar)), Float64(_primal(s2)), y,
             thresholds, kind, nodes, weights)
@@ -86,6 +90,8 @@ each outcome (`_binary_moments`), normalised over a finite support.
 """
 function _ctsem_item_cdf(ηbar::T, s2::T, y::Real, thresholds, kind::Int, nodes,
     weights) where {T}
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_item_cdf(ηbar, s2, y, thresholds, kind, nodes, weights)
     s2 = max(s2, zero(T))
     if kind == CTSEM_OBS_CENSORED
         lower, upper, sd = _censor_limits(thresholds, T)

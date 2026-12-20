@@ -32,7 +32,7 @@
 test_that("driftScaled moves each free parameter into PARS and writes its cell as an expression", {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 2, n.manifest = 2,
     manifestNames = c("y1", "y2"), latentNames = c("a", "b"), LAMBDA = diag(2),
-    CINT = matrix(c("cint_a", "cint_b"), 2), PARS = matrix(c("p1", "p2"), 1, 2),
+    CINT = matrix(c("cint_a||||z", "cint_b"), 2), PARS = matrix(c("p1", "p2"), 1, 2),
     TIpredNames = "z", driftScaled = c("DIFFUSION", "CINT"))))
   p <- m$pars
   cell <- function(mat, r, c) p[p$matrix == mat & p$row == r & p$col == c, , drop = FALSE]
@@ -162,8 +162,8 @@ test_that("a drift-scaled random intercept keeps the Laplace units concave quadr
   set.seed(9)
   for (i in 1:2) {
     x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.5)
-    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
-    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handles[[1]], x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handles[[2]], x, gradient = TRUE, cores = 1L)
     expect_equal(a$value, b$value, tolerance = 1e-12)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-10)
   }
@@ -205,8 +205,8 @@ test_that("a drift-scaled intercept leaves random manifest intercepts to the fil
   set.seed(3)
   for (i in 1:2) {
     x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.3)
-    a <- ctJuliaEvaluate(handles[[1]], x, gradient = TRUE, cores = 1L)
-    b <- ctJuliaEvaluate(handles[[2]], x, gradient = TRUE, cores = 1L)
+    a <- ctFitObjective(handles[[1]], x, gradient = TRUE, cores = 1L)
+    b <- ctFitObjective(handles[[2]], x, gradient = TRUE, cores = 1L)
     expect_equal(a$value, b$value, tolerance = 1e-8)
     expect_equal(a$gradient, b$gradient, tolerance = 1e-6)
   }

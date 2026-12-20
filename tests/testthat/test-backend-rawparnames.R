@@ -22,10 +22,12 @@
   d
 }
 
+# Predictor effects on every free parameter, so that every kind of raw
+# coefficient has a name to check.
 .rawnames_model <- function(tipreds = c("TI1", "TI2")) {
   model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
     manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
-    TIpredNames = tipreds, T0MEANS = matrix(0))))
+    TIpredNames = tipreds, tipredDefault = TRUE, T0MEANS = matrix(0))))
   model$pars$indvarying <- FALSE
   model$pars$indvarying[model$pars$matrix == "MANIFESTMEANS"] <- TRUE
   model
@@ -112,7 +114,7 @@ test_that("a sampled missing TI-predictor value names its predictor and subject"
     grp = rep(c(-1, 2, NA, 0.5), each = 3))
   # Imputed when prepared, sampled once a sample makes it a parameter.
   spec <- ctsem:::.ctJuliaTIMissingSampled(.rawnames_prepare(data, model,
-    optimize = FALSE, intoverpop = "augmented"))
+    sample = TRUE, intoverpop = "augmented"))
   expect_equal(nrow(spec$ti_missing), 1L)
   names <- .rawnames_of(spec)
   expect_false(any(grepl("^raw\\[", names)))

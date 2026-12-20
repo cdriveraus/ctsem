@@ -68,10 +68,13 @@ const _TAN_NOT_JACOBIAN = "a drift or loading that is not its Jacobian, though n
 """
 Whether the model has cells the filter evaluates by row (`TanModel.rows`):
 then DRIFT need not be JAx, nor LAMBDA Jy, a subject's cells change along its
-record, and its walk runs unweighted on a layer of its own.
+record, and its walk runs unweighted on a layer of its own. A model whose rows
+are run once per drawn value (`_drawn_shared`) is taken the same way, since
+those rows are the engine's own (program kind 12).
 """
 _tan_rows_cells(sp) = any(sp.predict_transforms_indices) ||
-    any(sp.update_transforms_indices) || any(sp.td_transforms_indices)
+    any(sp.update_transforms_indices) || any(sp.td_transforms_indices) ||
+    _drawn_shared(sp)
 
 """
 The subject values and cells at `xv` into `aws`'s filter workspace; the cells.
@@ -142,7 +145,7 @@ function _tan_layer_mask(sp, indices)
         (:MANIFESTMEANS, _TAN_M_MM), (:MANIFESTVAR, _TAN_M_R), (:T0MEANS, _TAN_M_T0M),
         (:T0VAR, _TAN_M_T0V), (:TDPREDEFFECT, _TAN_M_TDE), (:Jtd, _TAN_M_JTD),
         (:THRESHOLDS, _TAN_M_XC), (:ASYMPTOTES, _TAN_M_XC), (:RESPONSE, _TAN_M_XC),
-        (:WIENER, _TAN_M_XC))
+        (:WIENER, _TAN_M_XC), (:MIXTURE, _TAN_M_XC))
     mask = 0x0000
     for k in indices
         for (name, bit) in owners
@@ -415,13 +418,14 @@ end
 
 """
 The hybrid's own sds: each item's `g = slope (log1p_exp(2 r - 1) sd + 1e-10)`
-at its raw `r` (`_hybrid_factor!`), and the first two derivatives in `r`.
+at its raw `r` (`_hybrid_factor!`), and the first two derivatives in `r`; by
+effect, slope 1, where the slopes vary (`_hybrid_eslope`).
 """
 function _tan_hybrid_own(h::CTSEMHybrid, x::AbstractVector{Float64}, k::Int)
     r = x[h.psi_index[k]]
     z = 2 * r - 1
     sig = 1 / (1 + exp(-z))
-    sl, sd = h.slope[k], h.sd_scale[k]
+    sl, sd = _hybrid_eslope(h, k), h.sd_scale[k]
     return (sl * (log1p_exp(z) * sd + 1e-10), sl * sd * 2 * sig, sl * sd * 4 * sig * (1 - sig))
 end
 
@@ -431,9 +435,8 @@ factor the hybrid reads (`_hybrid_factor!`): `G[c, f] = slope_c Lb[nL+f, nL+c]`
 for `f <= c`, from `Lb` at any element type.
 """
 function _tan_hybrid_block_G(h::CTSEMHybrid, Lb::AbstractMatrix, c::Int, f::Int)
-    nh = _hybrid_items(h)
-    nL = length(h.perm) - nh
-    return f <= c ? h.slope[c] * Lb[nL + f, nL + c] : zero(eltype(Lb))
+    nL = length(h.perm) - _hybrid_neff(h)
+    return f <= c ? _hybrid_eslope(h, c) * Lb[nL + f, nL + c] : zero(eltype(Lb))
 end
 
 """`X`'s values and tangents from the duals `M`, lane `w` its `w`-th tangent,
@@ -557,9 +560,10 @@ _tan_model_like(mod::TanModel{W}) where {W} = TanModel{W}(mod.n, mod.m,
     TanMat{W}(mod.m, mod.m), TanVec{W}(mod.n), TanMat{W}(mod.n, mod.n), TanVec{W}(mod.n),
     Ref(false), mod.gmask, mod.na, mod.dyn, mod.aug, TanMat{W}(mod.na, mod.na),
     TanMat{W}(length(mod.dyn), length(mod.dyn)), TanMat{W}(length(mod.dyn), length(mod.dyn)),
-    mod.ntd, TanMat{W}(mod.n, mod.ntd), TanMat{W}(mod.n, mod.n),
-    mod.nh, mod.hyb, mod.G, mod.wlog, mod.fixed, mod.dfix, TanVec{W}(mod.cat.nxc), mod.cat,
-    mod.fold)
+    mod.ntd, mod.tdeye, TanMat{W}(mod.n, mod.ntd), TanMat{W}(mod.n, mod.n),
+    mod.nh, mod.hyb, _tan_hvarying(mod) ? TanMat{W}(mod.nh, mod.nh) : mod.G, mod.wlog,
+    mod.fixed, mod.dfix, TanVec{W}(mod.cat.nxc), mod.cat, mod.fold, mod.F,
+    TanMat{W}(mod.nh, mod.nh), TanMat{W}(mod.nh, mod.nh), TanMat{W}(mod.nh, mod.nh))
 
 """
 One block's subjects swept on the worker's state `L`. Where they share the
@@ -623,9 +627,11 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
     isempty(subjects) && return _tan_prior_columns!(H, objective, x, cols, DW)
     # Without TI predictors every subject's layer is the same, and any
     # subject's predictor row gives it; with them each subject has its own,
-    # and where cells change by row each subject's cells are its own too.
+    # and where cells change by row each subject's cells are its own too, as
+    # are the hybrid's slopes where they vary by subject.
     rows = _tan_rows_cells(sp)
-    shared = !rows && isempty(sp.ti_parameter_indices) && isempty(sp.ti_tail)
+    shared = !rows && isempty(sp.ti_parameter_indices) && isempty(sp.ti_tail) &&
+        !sp.hybrid.varying
     nsub = length(subjects)
     nworkers = _ctsem_nchunks(nsub)
     nblocks = _ctsem_nblocks(nsub, nworkers)
@@ -640,11 +646,13 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
         cols[chunk[w]] == i ? 1.0 : 0.0, Val(W)))) for i in 1:npar]
     # The deviations the filter integrates, whole (`_HYBRID_FULL`) or profiled.
     h = sp.hybrid
-    nh = _hybrid_on(h) && hybrid_mode != _HYBRID_OFF ? _hybrid_items(h) : 0
+    nh = _hybrid_on(h) && hybrid_mode != _HYBRID_OFF ? _hybrid_cap(h) : 0
+    ne = _hybrid_neff(h)
     gmask, cat = _tan_cat_masks(sp, m)
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h,
-        nh=nh, wlog=hybrid_mode == _HYBRID_FULL ? 1.0 : 0.0, cat=cat)
+        nh=nh, wlog=hybrid_mode == _HYBRID_FULL ? 1.0 : 0.0, cat=cat,
+        tdeye=aws0.ekf_ws.td_identity)
     Lb = h.block && nh > 0 ? zeros(length(h.perm), length(h.perm)) : zeros(0, 0)
     if nh > 0 && h.block
         if !_hybrid_block_factor!(Lb, h, x)
@@ -678,11 +686,13 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
             return false)
         # The hybrid's factor, and its tangents along the chunk's columns.
         if nh > 0
-            G = mod.G
+            # Where the slopes vary, the effects' factor, each subject's `G`
+            # built from it in its sweep.
+            G = h.varying ? mod.F : mod.G
             fill!(G.v, 0.0)
             fill!(G.d, 0.0)
             if !h.block
-                for k in 1:nh
+                for k in 1:ne
                     g, g1, _ = _tan_hybrid_own(h, x, k)
                     G.v[k, k] = g
                     for (w, p) in enumerate(chunk)
@@ -690,13 +700,13 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
                     end
                 end
             else
-                for c in 1:nh, f in 1:c
+                for c in 1:ne, f in 1:c
                     G.v[c, f] = _tan_hybrid_block_G(h, Lb, c, f)
                 end
                 for (w, p) in enumerate(chunk)
                     t = hd.pos[cols[p]]
                     t == 0 && continue
-                    for c in 1:nh, f in 1:c
+                    for c in 1:ne, f in 1:c
                         G.d[w, c, f] = hd.dG[c, f, t]
                     end
                 end
@@ -783,7 +793,7 @@ along `h.lparams[j]` and `d2G[:, :, j, t]` along it and `h.lparams[t]`, from
 """
 function _tan_hybrid_block_derivs(h::CTSEMHybrid, x::Vector{Float64},
     ::Type{D1}) where {D1}
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     nl = length(h.lparams)
     k = length(h.perm)
     D2 = ForwardDiff.Dual{_HybridFactorTag,D1,1}
@@ -821,7 +831,7 @@ tangents) pushed onto its raw positions, column `p` of `H` along raw direction
 """
 function _tan_hybrid_layer!(H::Matrix{Float64}, p::Int, w::Int, c::Int,
     Gbar::TanMat, h::CTSEMHybrid, x::Vector{Float64}, hd)
-    nh = _hybrid_items(h)
+    nh = _hybrid_neff(h)
     if !h.block
         @inbounds for k in 1:nh
             idx = h.psi_index[k]

@@ -59,7 +59,6 @@ test_that("blocks are read, laid out and refused where they cannot apply", {
   pattern <- ctsem:::.ctJuliaBlockPattern(b$id, names)
   expect_equal(pattern$row, c(1L, 4L, 1L, 2L, 3L))
   expect_equal(pattern$col, c(1L, 1L, 2L, 2L, 2L))
-  expect_equal(pattern$prior, 1 / sqrt(c(2, 1, 2, 1, 1)))
   one <- ctsem:::.ctJuliaBlockPattern(list(list(name = "all", rank = 2L,
     param = names)), names)
   tri <- ctsem:::.ctJuliaLoadingEntries(list(nrandom = 4L, rank = 2L,
@@ -98,8 +97,8 @@ test_that("one block is the triangle, and no block is a level of its own", {
   expect_equal(ctsem:::.ctBackendNpar(p1), ctsem:::.ctBackendNpar(p0))
   set.seed(1)
   theta <- stats::rnorm(ctsem:::.ctBackendNpar(p0), 0, 0.4)
-  e0 <- ctJuliaEvaluate(p0, theta, cores = 2)
-  e1 <- ctJuliaEvaluate(p1, theta, cores = 2)
+  e0 <- ctFitObjective(p0, theta, cores = 2)
+  e1 <- ctFitObjective(p1, theta, cores = 2)
   expect_equal(e1$value, e0$value, tolerance = 1e-12)
   expect_equal(e1$gradient, e0$gradient, tolerance = 1e-10)
 
@@ -122,8 +121,8 @@ test_that("one block is the triangle, and no block is a level of its own", {
   expect_setequal(na, nb)
   set.seed(3)
   theta <- stats::rnorm(length(na), 0, 0.4)
-  ea <- ctJuliaEvaluate(pa, theta, cores = 2)
-  eb <- ctJuliaEvaluate(pb, theta[match(nb, na)], cores = 2)
+  ea <- ctFitObjective(pa, theta, cores = 2)
+  eb <- ctFitObjective(pb, theta[match(nb, na)], cores = 2)
   expect_equal(ea$value, eb$value, tolerance = 1e-8)
   expect_equal(ea$gradient[match(nb, na)], eb$gradient, tolerance = 1e-6)
 })

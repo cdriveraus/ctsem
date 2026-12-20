@@ -129,10 +129,10 @@ again on it.
 # Cohort effects
 
 In the model, the cohorts are dummy variables, with the first cohort as the
-reference. `tipredDefault = FALSE` stops them from affecting every parameter,
-and the `tipreds` field of the drift and measurement error names the
-predictors that affect them. The cohorts shift these parameters, while the
-size of the individual differences stays the same in every cohort.
+reference. The `tipreds` field of the drift and measurement error names the
+predictors that affect them, and no other parameter takes their effects. The
+cohorts shift these parameters, while the size of the individual differences
+stays the same in every cohort.
 
 ```{r m2}
 cohorts <- 'tipreds = c(cohort2, cohort3, cohort4)'
@@ -174,7 +174,7 @@ A random effect has one standard deviation for everyone. To let the size of
 the individual differences differ between cohorts too, the stable
 differences can be written as a second latent process instead. That process,
 `intercept`, never changes (its drift and diffusion are 0) and drives `eta`
-with a fixed effect of 1. Its starting value differs between children through
+with an effect fixed at 1. Its starting value differs between children through
 `T0VAR`, and the cohorts can then affect that variance. The random effects
 are turned off, since `T0VAR` now holds the individual differences.
 

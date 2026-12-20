@@ -245,7 +245,11 @@ the closing term, the cotangent of `X` carried backwards through the rows,
 (`lpbar`, over `CTSEMHybrid`'s `lparams`), which the caller adds to the raw
 gradient; and a block factor's derivatives in the level parameters, kept with
 the values they were taken at (`dkey`, `dLb`, `dok`, `dversion`;
-`_hybrid_block_derivatives!`). Scratch for
+`_hybrid_block_derivatives!`). Where the slopes vary (`CTSEMHybrid`'s
+`varying`), the columns' slopes `J` (`q x ne`, by column) and the effects'
+factor `F`, `G = J F`, and the slopes' cotangent `Jbar = Gbar F'`, which
+`_hybrid_slope_pullback!` takes back through the items' cells (`apbar`,
+`svbar`, `svs` its scratch); `g`, `dg` and `psibar` are then by effect. Scratch for
 the per-row work beside it. Every array is sized by capacity -- the model's
 hybrid item count, the manifest count, the state count -- and grows only, so a
 pass after the first allocates nothing; loops read the leading block they need.
@@ -295,6 +299,13 @@ mutable struct CTSEMHybridTape{T}
     wv::Vector{T}
     uv::Vector{T}
     beta::Vector{T}
+    J::Matrix{T}
+    F::Matrix{T}
+    Jbar::Matrix{T}
+    Fbar::Matrix{T}
+    apbar::Vector{T}
+    svbar::Vector{T}
+    svs::Vector{T}
 end
 CTSEMHybridTape{T}() where {T} = CTSEMHybridTape{T}(false, false, 0, T[],
     zeros(T, 0, 0), 0,
@@ -302,6 +313,7 @@ CTSEMHybridTape{T}() where {T} = CTSEMHybridTape{T}(false, false, 0, T[],
     zeros(T, 0, 0), T[], T[], T[], zeros(T, 0, 0), T[], zeros(T, 0, 0), T[],
     zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
+    zeros(T, 0, 0), T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), T[], T[], T[])
 
 """
@@ -390,6 +402,16 @@ mutable struct CTSEMStationaryRecord{T}
     # start whose noise reads a solved mean: the covariance was left as it
     # was, and its cotangent passes the reverse untouched.
     meanonly::Bool
+    # The model's horizon (`CTSEMStationaryElements`), from which and the
+    # drift the reverse recomputes the one the moments were integrated to
+    # (`_ctsem_stationary_horizon!`), the intercept the mean integrated
+    # (`_ctsem_stationary_solve!`'s `r`) and the noise the covariance
+    # integrated over the diffusion states (`_ctsem_stationary_noise!`'s `Q`).
+    # The series kernels' pullbacks recompute their forward sweeps from these;
+    # at an infinite horizon `Q` is not read.
+    horizon::Float64
+    r::Vector{T}
+    Q::Matrix{T}
 end
 
 """
@@ -450,6 +472,16 @@ mutable struct CTSEMAdjointTape{T}
     mixchecks::Vector{CTSEMMixtureCheck{T}}
     nmixchecks::Int
     mixkeep::Vector{T}
+    # A row's runs over drawn values (`CTSEMDrawnRecord`, drawn_update.jl),
+    # with a scratch and a set-aside of their own: a mixture over states runs
+    # inside a run.
+    drawns::Vector{CTSEMDrawnRecord{T}}
+    ndrawns::Int
+    drawnscratch::CTSEMMixtureScratch{T}
+    drawnkeep::Vector{T}
+    # A run's values acting on the states (`CTSEMDrawnShiftRecord`).
+    dshifts::Vector{CTSEMDrawnShiftRecord{T}}
+    ndshifts::Int
 end
 
 CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[], Int[]]) where {T} =
@@ -460,7 +492,8 @@ CTSEMAdjointTape(::Type{T}, group_relevant=[Int[], Int[], Int[], Int[]]) where {
         CTSEMStationaryRecord{T}[], 0, 0, 0, 0, 0, 0, 0, 0,
         T[], CTSEMHybridTape{T}(), group_relevant, CTSEMRelinRecord{T}[], 0, T[],
         CTSEMMomentRecord{T}[], 0, CTSEMMixtureRecord{T}[], 0, CTSEMMixtureScratch{T}(),
-        CTSEMMixtureCheck{T}[], 0, T[])
+        CTSEMMixtureCheck{T}[], 0, T[], CTSEMDrawnRecord{T}[], 0,
+        CTSEMMixtureScratch{T}(), T[], CTSEMDrawnShiftRecord{T}[], 0)
 
 """
 Transition growth above which a subject's gradient is taken by forward mode
@@ -598,21 +631,6 @@ function ctsem_explosive_subjects(f)
 end
 
 """
-    _with_forward_count(f)
-
-`f()`'s named tuple with `forward_gradients`, the forward-mode subject gradients
-taken during it, and `explosive_passes`, the filter passes that crossed
-`_CTSEM_EXPLOSIVE_GROWTH`, added: how a sampler reports them.
-"""
-function _with_forward_count(f)
-    n0 = ctsem_forward_gradients()
-    e0 = ctsem_explosive_passes()
-    result = f()
-    return merge(result, (forward_gradients=ctsem_forward_gradients() - n0,
-        explosive_passes=ctsem_explosive_passes() - e0))
-end
-
-"""
     ctsem_explosive_draws(objective, draws)
 
 Evaluate `objective` at each column of `draws` and report how many columns had
@@ -708,6 +726,8 @@ function _tape_reset!(tape::CTSEMAdjointTape)
     tape.nmoments = 0
     tape.nmixtures = 0
     tape.nmixchecks = 0
+    tape.ndrawns = 0
+    tape.ndshifts = 0
     tape.hyb.active = false
     tape.hyb.fold = false
     return tape
@@ -719,7 +739,8 @@ end
 """The tape's length and its records' counts, for `_tape_truncate!`."""
 @inline _tape_mark(tape::CTSEMAdjointTape) = (length(tape.program), tape.npredicts,
     tape.ntds, tape.nupdates, tape.ngroups, tape.nthetas, tape.ninits, tape.nbinaries,
-    tape.nstationaries, tape.nrelins, tape.nmoments, tape.nmixtures)
+    tape.nstationaries, tape.nrelins, tape.nmoments, tape.nmixtures, tape.ndrawns,
+    tape.ndshifts)
 
 """Drop what was recorded since `mark` (`_tape_mark`); the records stay
 allocated for the next to write."""
@@ -728,7 +749,8 @@ function _tape_truncate!(tape::CTSEMAdjointTape, mark)
     tape.npredicts = mark[2]; tape.ntds = mark[3]; tape.nupdates = mark[4]
     tape.ngroups = mark[5]; tape.nthetas = mark[6]; tape.ninits = mark[7]
     tape.nbinaries = mark[8]; tape.nstationaries = mark[9]; tape.nrelins = mark[10]
-    tape.nmoments = mark[11]; tape.nmixtures = mark[12]
+    tape.nmoments = mark[11]; tape.nmixtures = mark[12]; tape.ndrawns = mark[13]
+    tape.ndshifts = mark[14]
     return tape
 end
 
@@ -862,6 +884,9 @@ function _record_stationary!(tape::CTSEMAdjointTape{T}, ws, pars,
     mean = view(ws.state, 1:naff)
     X = view(ws.diffusion_buffer.out, 1:k, 1:k)
     diffusion = view(pars.DIFFUSION, 1:n, 1:n)
+    r = view(ws.affine_buffer.r, 1:naff)
+    Q = view(ws.discretization_buffer.series.Q, 1:k, 1:k)
+    horizon = ws.sp.stationary_elements.horizon
     if index <= length(tape.stationaries)
         record = tape.stationaries[index]
         record.DRIFT = _tape_fill!(record.DRIFT, drift)
@@ -869,12 +894,16 @@ function _record_stationary!(tape::CTSEMAdjointTape{T}, ws, pars,
         record.X = _tape_fill!(record.X, X)
         record.DIFFUSION = _tape_fill!(record.DIFFUSION, diffusion)
         record.meanonly = meanonly
+        record.horizon = horizon
+        record.r = _tape_fill!(record.r, r)
+        record.Q = _tape_fill!(record.Q, Q)
     else
         push!(tape.stationaries, CTSEMStationaryRecord{T}(Matrix{T}(drift),
             Vector{T}(mean), Matrix{T}(X), Matrix{T}(diffusion), zeros(T, 0, 0),
             zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
             zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), T[],
-            zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), meanonly))
+            zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), meanonly, horizon,
+            Vector{T}(r), Matrix{T}(Q)))
     end
     _tape_push!(tape, :stationary, index)
     return nothing
@@ -906,6 +935,9 @@ function _record_stationary_elements!(tape::CTSEMAdjointTape{T}, ws, pars,
     lp = view(buf.output, 1:n, (n + 1):(2n))
     m = view(buf.scratch, 1:n, 1:n)
     sd = ws.stationary_drive
+    r = view(ws.affine_buffer.r, 1:naff)
+    Q = view(buf.series.Q, 1:k, 1:k)
+    horizon = ws.sp.stationary_elements.horizon
     if index <= length(tape.stationaries)
         record = tape.stationaries[index]
         record.DRIFT = _tape_fill!(record.DRIFT, drift)
@@ -925,13 +957,16 @@ function _record_stationary_elements!(tape::CTSEMAdjointTape{T}, ws, pars,
         record.Lc = _tape_fill!(record.Lc, sd.Lc)
         record.E = _tape_fill!(record.E, sd.E)
         record.meanonly = meanonly
+        record.horizon = horizon
+        record.r = _tape_fill!(record.r, r)
+        record.Q = _tape_fill!(record.Q, Q)
     else
         push!(tape.stationaries, CTSEMStationaryRecord{T}(Matrix{T}(drift),
             Vector{T}(mean), Matrix{T}(X), Matrix{T}(diffusion), Matrix{T}(pold),
             Matrix{T}(lx), Matrix{T}(lp), Matrix{T}(m), Matrix{T}(sd.D),
             Matrix{T}(sd.P1), T[], T[], Matrix{T}(sd.Rm), Matrix{T}(sd.Lm),
             Vector{T}(sd.em), Matrix{T}(sd.Rc), Matrix{T}(sd.Lc), Matrix{T}(sd.E),
-            meanonly))
+            meanonly, horizon, Vector{T}(r), Matrix{T}(Q)))
         record = tape.stationaries[index]
     end
     # The drivers' initial means and CINT, gathered by hand: a view by an index
@@ -1047,16 +1082,21 @@ function _record_td!(tape::CTSEMAdjointTape{T}, ws, pars, tdpreds, n::Int) where
     # the impulse is a no-op and contributes nothing to reverse.
     isempty(tdpreds) && return nothing
     index = (tape.ntds += 1)
+    # Under an identity Jtd the reverse reads neither (`_reverse_td!`).
+    eye = ws.td_identity
     P_in = view(ws.P_predict.data, 1:n, 1:n)
     Jtd = view(pars.Jtd, 1:n, 1:n)
     if index <= length(tape.tds)
         record = tape.tds[index]
-        record.P_in = _tape_fill!(record.P_in, P_in)
-        record.Jtd = _tape_fill!(record.Jtd, Jtd)
+        if !eye
+            record.P_in = _tape_fill!(record.P_in, P_in)
+            record.Jtd = _tape_fill!(record.Jtd, Jtd)
+        end
         _tape_fill!(record.tdpreds, tdpreds)
     else
-        push!(tape.tds, CTSEMTDRecord{T}(Matrix{T}(P_in), Matrix{T}(Jtd),
-            T[x for x in tdpreds]))
+        push!(tape.tds, eye ?
+            CTSEMTDRecord{T}(zeros(T, 0, 0), zeros(T, 0, 0), T[x for x in tdpreds]) :
+            CTSEMTDRecord{T}(Matrix{T}(P_in), Matrix{T}(Jtd), T[x for x in tdpreds]))
     end
     _tape_push!(tape, :td, index)
     return nothing
@@ -1361,6 +1401,12 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     JAx = record.JAx
     x = record.state_in
     k = length(dyn)
+    # Where no parameter, predictor or state reaches JAx, nothing reads its
+    # cotangent or the exponential's, `Ā`. The products that form only those
+    # are left out: the exponential's Frechet derivative, the covariance's and
+    # the mean's terms of `Ā`, and the intercept series' table pullback. What
+    # does reach JAx's cotangent then is incomplete, and nothing reads it.
+    jaxfree = !aws.ekf_ws.jax_fixed
 
     # The discrete-time reverse pass is the continuous one with its three hard
     # pieces removed rather than a second implementation of it: A is JAx (no
@@ -1411,7 +1457,7 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     fill!(JAx_bar, zero(T))
 
     # --- mean: x⁺ = A x + dINT
-    _ctsem_outer!(Ā, x̄, x, one(T), one(T))
+    jaxfree && _ctsem_outer!(Ā, x̄, x, one(T), one(T))
     # and the integrated deviations' X⁺ = A X + Xinc (`CTSEMHybrid`), a
     # continuous intercept's increment reversed through `JAx_bar` and `Ā` as
     # the intercept's own is below.
@@ -1422,12 +1468,15 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
 
     # --- covariance: P⁺ = A (P + εI) A' + dDIFF
     _symmetrize_into!(Ps, P̄)
-    copyto!(Ptilde, record.P_in)
-    _ridge_diagonal!(Ptilde, n, _CTSEM_RIDGE)
-    # d(A P̃ A')/dA contracted with P̄ is P̄ A P̃' + P̄' A P̃; both P̄ (symmetrised
-    # just above) and P̃ are symmetric, so that collapses to twice one term.
-    _ctsem_mul!(nn1, Ps, A)
-    _ctsem_mul!(Ā, nn1, Ptilde, T(2), one(T))
+    if jaxfree
+        copyto!(Ptilde, record.P_in)
+        _ridge_diagonal!(Ptilde, n, _CTSEM_RIDGE)
+        # d(A P̃ A')/dA contracted with P̄ is P̄ A P̃' + P̄' A P̃; both P̄
+        # (symmetrised just above) and P̃ are symmetric, so that collapses to
+        # twice one term.
+        _ctsem_mul!(nn1, Ps, A)
+        _ctsem_mul!(Ā, nn1, Ptilde, T(2), one(T))
+    end
     _ctsem_mulTN!(nn2, A, Ps)
     _ctsem_mul!(P̄_new, nn2, A)
     # `dDIFF_bar` is `Ps`, so `Ps` has to survive until `Qb` is taken from it.
@@ -1463,11 +1512,15 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         _ctsem_mulTN!(kk6, Ad, Qb)
         _ctsem_mul!(X̄, kk6, Ad)
         X̄ .= Qb .- X̄                                   # X̄ = Qb - Ad' Qb Ad
-        _ctsem_mul!(kk6, Qb, Ad)
-        _ctsem_mulNT!(Ād, kk6, X)
-        _ctsem_mulTN!(kk6, Qb, Ad)
-        _ctsem_mul!(Ād, kk6, X, one(T), one(T))
-        Ād .= .-Ād                                     # Ād = -(Qb Ad X' + Qb' Ad X)
+        if jaxfree
+            _ctsem_mul!(kk6, Qb, Ad)
+            _ctsem_mulNT!(Ād, kk6, X)
+            _ctsem_mulTN!(kk6, Qb, Ad)
+            _ctsem_mul!(Ād, kk6, X, one(T), one(T))
+            Ād .= .-Ād                                 # Ād = -(Qb Ad X' + Qb' Ad X)
+        else
+            fill!(Ād, zero(T))
+        end
 
         # --- X = lyap(JAx[D,D], Qc[D,D])
         _ctsem_lyap_pullback!(JAxd_bar, Qcd_bar, sc.kk9, JAxd, X, X̄, lyap_buffer)
@@ -1479,12 +1532,13 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         # Like the noise series it reads no exponential, so nothing reaches Ā,
         # and its cotangent waits on the table's powers (`_flush_series!`).
         sr = aws.series_reverse
-        if !_series_table_matches(sr.intercept, JAx, nothing, naff)
+        if jaxfree && !_series_table_matches(sr.intercept, JAx, nothing, naff)
             _flush_series_intercept!(aws, θ̄ca)
             _series_table_reset!(sr.intercept, JAx, nothing, naff)
         end
         _series_chain_load!(sc.series, record.icpt_chain, naff)
-        _series_table_extend!(sr.intercept, sc.series.s > 0 ? sc.series.m + 1 : sc.series.m)
+        jaxfree && _series_table_extend!(sr.intercept,
+            sc.series.s > 0 ? sc.series.m + 1 : sc.series.m)
         Phi = _series_block(sc.series.out, naff)
         @inbounds for i in 1:naff
             acc = zero(T)
@@ -1493,11 +1547,13 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             end
             affine_bar[i] = acc
         end
-        @inbounds for j in 1:naff, i in 1:naff
-            aa1[i, j] = dINT_bar[i] * record.affine[j]
+        if jaxfree
+            @inbounds for j in 1:naff, i in 1:naff
+                aa1[i, j] = dINT_bar[i] * record.affine[j]
+            end
+            _series_intercept_table_pullback!(sr.intercept_bar, sc.series,
+                sr.intercept, naff, aa1)
         end
-        _series_intercept_table_pullback!(sr.intercept_bar, sc.series, sr.intercept,
-            naff, aa1)
     else
         # --- dINT[1:naff] = JAx[1:naff,1:naff] \ s   (s̄ = JAx⁻ᵀ dINT_bar, M̄ = -s̄ dINT')
         # The affine block is a leading one, so everything below indexes directly
@@ -1567,11 +1623,13 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # models, because `my_exp!` always runs the degree-13 Padé approximant
     # while `Base.exp` picks a lower degree adaptively from the matrix norm,
     # and `JAx * dt` is typically small-norm.
-    scaled .= record.dt .* JAx
-    # `==` on two matrices is an elementwise comparison and allocates nothing;
-    # a `Val(n)`-dispatched helper would, because `n` is a runtime value here
-    # and constructing the `Val` costs a dynamic dispatch per row.
-    _frechet_enqueue!(aws, record.dt, scaled, Ā)
+    if jaxfree
+        scaled .= record.dt .* JAx
+        # `==` on two matrices is an elementwise comparison and allocates
+        # nothing; a `Val(n)`-dispatched helper would, because `n` is a runtime
+        # value here and constructing the `Val` costs a dynamic dispatch per row.
+        _frechet_enqueue!(aws, record.dt, scaled, Ā)
+    end
 
     # --- Qc = sdcovsqrt2cov(DIFFUSION); only the dynamic block was consumed.
     fill!(Qc_bar, zero(T))
@@ -1633,13 +1691,19 @@ Undo `_ctsem_stationary!`. The forward pass overwrote the mean over the leading
 their cotangents end here; the `:init` entry before it sees only what the
 overwrite left, which in those rows is nothing.
 
-  * mean, `m = -A \\ c` with `A = DRIFT[1:naff, 1:naff]`: `w = A' \\ m̄`, then
+  * the horizon `h`, recomputed from the recorded drift
+    (`_ctsem_stationary_horizon!`), its time scale's solution left in the
+    reverse scratch.
+  * mean, `m = Φ(h) c` with `A = DRIFT[1:naff, 1:naff]`
+    (`_ctsem_stationary_solve_pullback!`): `c̄ += Φ' m̄`, `Ā` from
+    `Φ̄ = m̄ c'` and `h̄`; at `h = Inf`, `m = -A \\ c`, `w = A' \\ m̄`,
     `Ā -= w m'` and `c̄ -= w`.
-  * covariance, `A_D X + X A_D' + Q_D = 0` over the diffusion states: the
-    prediction's own Lyapunov pullback, and `Q̄` deferred through DIFFUSION's
-    construction exactly as a prediction's is, keyed on the same raw matrix.
-    Not for a record of the mean alone (`meanonly`), which left the
-    covariance as it was.
+  * covariance, `V(h)` over the diffusion states, or at `h = Inf`
+    `A_D X + X A_D' + Q_D = 0` (`_ctsem_stationary_noise_pullback!`), and `Q̄`
+    deferred through DIFFUSION's construction exactly as a prediction's is,
+    keyed on the same raw matrix. Not for a record of the mean alone
+    (`meanonly`), which left the covariance as it was.
+  * `h̄` through the horizon's time scale to `A_D` (`_ctsem_horizon_pullback!`).
 """
 function _reverse_stationary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMStationaryRecord{T}, dyn::AbstractVector{Int}, n::Int,
@@ -1648,40 +1712,41 @@ function _reverse_stationary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     naff = aws.affine_dim
     k = length(dyn)
 
+    # The drift over the diffusion states, which the covariance's pullback
+    # reads, and the horizon.
+    Ad = _rs(sc.kk1, k, k)
+    h, g, tc = _ctsem_stationary_horizon!(Ad, _rs(sc.kk5, k, k), _rs(sc.kk3, k, k),
+        record.DRIFT, dyn, nothing, aws.lyap_buffer, record.horizon)
     w = _rs(sc.av1, naff)
-    At = _rs(sc.aa1, naff, naff)
+    A = _rs(sc.aa1, naff, naff)
     @inbounds for i in 1:naff
         w[i] = x̄[i]
     end
     @inbounds for j in 1:naff, i in 1:naff
-        At[i, j] = record.DRIFT[j, i]
+        A[i, j] = record.DRIFT[i, j]
     end
-    _solve_square_system_generic!(At, w, sc.piv, naff)
+    Ā, h̄ = _ctsem_stationary_solve_pullback!(w, A, record, aws, naff, h)
     θ̄CINT = θ̄ca.CINT
     θ̄DRIFT = θ̄ca.DRIFT
     @inbounds for i in 1:naff
         θ̄CINT[i] -= w[i]
     end
     @inbounds for j in 1:naff, i in 1:naff
-        θ̄DRIFT[i, j] -= w[i] * record.mean[j]
+        θ̄DRIFT[i, j] += Ā[i, j]
     end
     if record.meanonly
         @inbounds for i in 1:naff
             x̄[i] = zero(T)
         end
+        _ctsem_horizon_pullback!(θ̄DRIFT, h̄ * g, tc, record.DRIFT, dyn, nothing, aws)
         return nothing
     end
 
-    Ad = _rs(sc.kk1, k, k)
     X̄ = _rs(sc.kk4, k, k)
     @inbounds for j in 1:k, i in 1:k
-        Ad[i, j] = record.DRIFT[dyn[i], dyn[j]]
         X̄[i, j] = P̄[dyn[i], dyn[j]]
     end
-    Ād = sc.kk7
-    Q̄d = sc.kk8
-    _ctsem_lyap_pullback!(Ād, Q̄d, sc.kk9, Ad, record.X, X̄,
-        aws.lyap_buffer)
+    Ād, Q̄d, h̄X = _ctsem_stationary_noise_pullback!(Ad, record, X̄, aws, k, h)
     @inbounds for j in 1:k, i in 1:k
         θ̄DRIFT[dyn[i], dyn[j]] += Ād[i, j]
     end
@@ -1691,6 +1756,7 @@ function _reverse_stationary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         Qc_bar[dyn[i], dyn[j]] = Q̄d[i, j]
     end
     _defer_diffusion!(aws, record.DIFFUSION, Qc_bar, θ̄ca, n)
+    _ctsem_horizon_pullback!(θ̄DRIFT, (h̄ + h̄X) * g, tc, record.DRIFT, dyn, nothing, aws)
 
     @inbounds for i in 1:naff
         x̄[i] = zero(T)
@@ -1703,13 +1769,157 @@ function _reverse_stationary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
 end
 
 """
+    _ctsem_horizon_pullback!(θ̄DRIFT, hg, tc, DRIFT, dyn, inclosure, aws)
+
+Undo the horizon's dependence on the drift (`_ctsem_stationary_horizon!`)
+for `hg`, the horizon's cotangent times its derivative in the time scale
+`tc = 2 ||P||_F`, `A P + P A' + N = 0` (`_ctsem_stationary_timescale!`):
+`P̄ = 4 hg P / tc`, then the Lyapunov pullback into `A`, which is DRIFT over
+the diffusion states (`inclosure` `nothing`) or within the closure
+(`_ctsem_closure_drift`, whose other entries are constants). `P` is solved
+again on `A`'s factors. Nothing where `hg` is zero: the horizon is constant
+outside the stretch where it falls (`_ctsem_horizon_of_timescale`). Scratch:
+the reverse scratch's `kk1`, `kk3`, `kk5`, `kk6` and `kk9`.
+"""
+function _ctsem_horizon_pullback!(θ̄DRIFT, hg::T, tc::T, DRIFT, dyn, inclosure,
+        aws) where {T}
+    iszero(hg) && return nothing
+    sc = aws.reverse_scratch
+    k = length(dyn)
+    A = _rs(sc.kk1, k, k)
+    P = _rs(sc.kk3, k, k)
+    W = _rs(sc.kk5, k, k)
+    @inbounds for j in 1:k, i in 1:k
+        A[i, j] = _ctsem_horizon_drift(DRIFT, inclosure, dyn[i], dyn[j])
+    end
+    _ctsem_stationary_timescale!(P, A, W, dyn, inclosure, aws.lyap_buffer)
+    Ā = _rs(sc.kk6, k, k)
+    # Linear in the cotangent, so on `P` itself and scaled after.
+    _ctsem_lyap_pullback!(Ā, W, _rs(sc.kk9, k, k), A, P, P, aws.lyap_buffer)
+    c = 4 * hg / tc
+    @inbounds for j in 1:k, i in 1:k
+        _ctsem_horizon_free(inclosure, dyn[i], dyn[j]) || continue
+        θ̄DRIFT[dyn[i], dyn[j]] += c * Ā[i, j]
+    end
+    return nothing
+end
+
+"""
+    _ctsem_stationary_solve_pullback!(w, A, record, aws, naff, h)
+
+Undo `_ctsem_stationary_solve!`, `m = Φ(h) r` with `Φ(h) = int_0^h e^{A s} ds`,
+for the mean's cotangent `m̄`, which `w` holds on entry. On return `w` holds
+the cotangent of `-r`, as the solve `A m = -r` gives it, and the result is
+`(Ā, h̄)`: the cotangent of `A` (a view of reverse scratch, `naff` square) and
+of `h`. At `h = Inf`, `w = A' \\ m̄`, `Ā = -w m'` and `h̄ = 0`, and `A` (the
+reverse scratch's `aa1`) is overwritten. Otherwise, as the forward pass
+computes it, `m = h Φ₁ r` with `Φ₁` the integral to one on `h A`, `nn5`:
+`w = -h Φ₁' m̄`, `h̄ = m̄' Φ₁ r + <Ā₁, A>` and `Ā = h Ā₁`, `Ā₁` the series
+kernel's pullback for `Φ̄₁ = h m̄ r'`, its forward sweep recomputed
+(`_series_intercept!`).
+"""
+function _ctsem_stationary_solve_pullback!(w, A, record::CTSEMStationaryRecord{T},
+        aws, naff::Int, h) where {T}
+    sc = aws.reverse_scratch
+    Ā = _rs(sc.nn3, naff, naff)
+    if isinf(h)
+        # A' in place, then the solve over it.
+        @inbounds for j in 1:naff, i in 1:(j - 1)
+            A[i, j], A[j, i] = A[j, i], A[i, j]
+        end
+        _solve_square_system_generic!(A, w, sc.piv, naff)
+        @inbounds for j in 1:naff, i in 1:naff
+            Ā[i, j] = -w[i] * record.mean[j]
+        end
+        return Ā, zero(T)
+    end
+    buf = sc.series
+    Ah = _rs(sc.nn5, naff, naff)
+    @inbounds for j in 1:naff, i in 1:naff
+        Ah[i, j] = h * A[i, j]
+    end
+    Φ = _series_intercept!(buf, Ah, 1.0, naff)
+    Φ̄ = _rs(sc.nn4, naff, naff)
+    v = _rs(sc.av2, naff)
+    h̄ = zero(T)
+    @inbounds for j in 1:naff
+        rj = record.r[j]
+        acc = zero(T)
+        for i in 1:naff
+            Φ̄[i, j] = h * w[i] * rj
+            acc += Φ[i, j] * w[i]
+        end
+        v[j] = acc
+        h̄ += acc * rj
+    end
+    @inbounds for i in 1:naff
+        w[i] = -h * v[i]
+    end
+    fill!(Ā, zero(T))
+    _series_intercept_pullback!(Ā, buf, naff, Φ̄)
+    @inbounds for j in 1:naff, i in 1:naff
+        h̄ += Ā[i, j] * A[i, j]
+        Ā[i, j] *= h
+    end
+    return Ā, h̄
+end
+
+"""
+    _ctsem_stationary_noise_pullback!(A, record, X̄, aws, k, h)
+
+Undo `_ctsem_stationary_noise!` for the covariance's cotangent `X̄`, over the
+diffusion states' drift `A`: `(Ā, Q̄, h̄)`, the cotangents of `A` and of the
+noise `Q`, in the reverse scratch's `kk7` and `kk8`, and of the horizon `h`.
+At `h = Inf` the prediction's own Lyapunov pullback at the recorded solution,
+and `h̄ = 0`. Otherwise, as the forward pass computes it, `X = h V₁` with
+`V₁` the integral to one on `h A` (`kk2`): `h̄ = <X̄, V₁> + <Ā₁, A>` and
+`Ā = h Ā₁`, `Ā₁` and `Q̄` the series kernel's pullback for `V̄₁ = h X̄`
+(`kk6`), its forward sweep recomputed from `h A` and the recorded `Q`
+(`_series_noise!`).
+"""
+function _ctsem_stationary_noise_pullback!(A, record::CTSEMStationaryRecord{T}, X̄,
+        aws, k::Int, h) where {T}
+    sc = aws.reverse_scratch
+    Ā = sc.kk7
+    Q̄ = sc.kk8
+    if isinf(h)
+        _ctsem_lyap_pullback!(Ā, Q̄, sc.kk9, A, record.X, X̄, aws.lyap_buffer)
+        return Ā, Q̄, zero(T)
+    end
+    buf = sc.series
+    Ah = _rs(sc.kk2, k, k)
+    @inbounds for j in 1:k, i in 1:k
+        Ah[i, j] = h * A[i, j]
+    end
+    V = _series_noise!(buf, Ah, record.Q, 1.0, k)
+    V̄ = _rs(sc.kk6, k, k)
+    h̄ = zero(T)
+    @inbounds for j in 1:k, i in 1:k
+        h̄ += X̄[i, j] * V[i, j]
+        V̄[i, j] = h * X̄[i, j]
+    end
+    fill!(Ā, zero(T))
+    fill!(Q̄, zero(T))
+    _series_noise_pullback!(Ā, Q̄, buf, k, V̄)
+    @inbounds for j in 1:k, i in 1:k
+        h̄ += Ā[i, j] * A[i, j]
+        Ā[i, j] *= h
+    end
+    return Ā, Q̄, h̄
+end
+
+"""
     _reverse_stationary_elements!(x̄, P̄, θ̄ca, record, dyn, n, aws, se)
 
 Undo `_ctsem_stationary_elements_mean!` and `_ctsem_stationary_elements_cov!`.
 
-  * the mean, `m = -A \\ c` over the closure system (`_ctsem_closure_drift`):
-    `w = A' \\ m̄`, `m̄` the marked latents' cotangents, which end here; then
-    `c̄ -= w` and `Ā -= w m'` within the closure. The decoupled entries are
+  * the horizon, recomputed from the recorded drift on the closure's system
+    (`_ctsem_stationary_horizon!`), and at the end `h̄` through its time scale
+    (`_ctsem_horizon_pullback!`).
+  * the mean, `m = -A \\ c` over the closure system (`_ctsem_closure_drift`),
+    or its integral to the horizon (`_ctsem_stationary_solve_pullback!`): `w`
+    the cotangent of `-c` from `m̄`, the marked latents' cotangents, which end
+    here; then `c̄ -= w` and `Ā` within the closure. The decoupled entries are
     constants.
   * the covariance, `P = M P₀ M'`, `M` block diagonal with `M_B = Lx Lp⁻¹`:
     `P̄₀ = M' P̄ M`, `M̄ = (P̄ + P̄') M P₀` on each block, `L̄x = M̄ Lp⁻ᵀ` and
@@ -1746,6 +1956,9 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     @inbounds for j in 1:nz, i in 1:naff
         Dbar[i, j] = zero(T)
     end
+    h, g, tc = _ctsem_stationary_horizon!(_rs(sc.kk1, k, k), _rs(sc.kk5, k, k),
+        _rs(sc.kk3, k, k), record.DRIFT, dyn, inclosure, aws.lyap_buffer, record.horizon)
+    h̄ = zero(T)
     # The stationary covariance's cotangent over the diffusion states, which
     # the means' regression and the blocks add to.
     X̄ = _rs(sc.kk4, k, k)
@@ -1791,15 +2004,16 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             x̄[i] = zero(T)
         end
         @inbounds for j in 1:naff, i in 1:naff
-            At[i, j] = _ctsem_closure_drift(record.DRIFT, inclosure, j, i)
+            At[i, j] = _ctsem_closure_drift(record.DRIFT, inclosure, i, j)
         end
-        _solve_square_system_generic!(At, w, sc.piv, naff)
+        Ā, h̄m = _ctsem_stationary_solve_pullback!(w, At, record, aws, naff, h)
+        h̄ += h̄m
         @inbounds for i in 1:naff
             _ctsem_in_closure(inclosure, i) || continue
             θ̄CINT[i] -= w[i]
             for j in 1:naff
                 _ctsem_in_closure(inclosure, j) || continue
-                θ̄DRIFT[i, j] -= w[i] * record.mean[j]
+                θ̄DRIFT[i, j] += Ā[i, j]
             end
             # A k = D c_z - c: D and the drivers' CINT take their shares.
             for j in 1:nz
@@ -1809,7 +2023,9 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         end
     end
     if isempty(se.blocks) || record.meanonly
-        ngm > 0 && _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
+        ngm > 0 && (h̄ += _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n,
+            aws, se, h))
+        _ctsem_horizon_pullback!(θ̄DRIFT, h̄ * g, tc, record.DRIFT, dyn, inclosure, aws)
         return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
     end
     # The part from the drivers and the latents the blocks are conditioned on,
@@ -2021,20 +2237,22 @@ function _reverse_stationary_elements!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             _ctsem_regression_pullback_row!(X̄, sd.Rcbar, s, record.Rc, record.Lc, dyn, Gc)
         end
     end
-    _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
+    h̄ += _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se, h)
+    _ctsem_horizon_pullback!(θ̄DRIFT, h̄ * g, tc, record.DRIFT, dyn, inclosure, aws)
     return _reverse_stationary_drive!(θ̄DRIFT, record, aws, se)
 end
 
 """
-    _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se)
+    _reverse_stationary_closure_cov!(X̄, θ̄ca, record, dyn, n, aws, se, h)
 
 Undo `_ctsem_stationary_closure_cov!` from the stationary covariance's
-cotangent `X̄` over the diffusion states: the Lyapunov pullback on the
-closure's drift, its drift's cotangent within the closure and its noise's
-deferred as a prediction's is (`_defer_diffusion!`).
+cotangent `X̄` over the diffusion states, at the horizon `h`: the pullback on
+the closure's drift (`_ctsem_stationary_noise_pullback!`), its drift's
+cotangent within the closure and its noise's deferred as a prediction's is
+(`_defer_diffusion!`). The horizon's cotangent is returned.
 """
 function _reverse_stationary_closure_cov!(X̄, θ̄ca, record::CTSEMStationaryRecord{T},
-        dyn::AbstractVector{Int}, n::Int, aws, se::CTSEMStationaryElements) where {T}
+        dyn::AbstractVector{Int}, n::Int, aws, se::CTSEMStationaryElements, h) where {T}
     sc = aws.reverse_scratch
     k = length(dyn)
     inclosure = se.inclosure
@@ -2043,10 +2261,7 @@ function _reverse_stationary_closure_cov!(X̄, θ̄ca, record::CTSEMStationaryRe
     @inbounds for j in 1:k, i in 1:k
         Ad[i, j] = _ctsem_closure_drift(record.DRIFT, inclosure, dyn[i], dyn[j])
     end
-    Ād = sc.kk7
-    Q̄d = sc.kk8
-    _ctsem_lyap_pullback!(Ād, Q̄d, sc.kk9, Ad, record.X, X̄,
-        aws.lyap_buffer)
+    Ād, Q̄d, h̄ = _ctsem_stationary_noise_pullback!(Ad, record, X̄, aws, k, h)
     Qc_bar = _rs(sc.nn5, n, n)
     fill!(Qc_bar, zero(T))
     @inbounds for j in 1:k, i in 1:k
@@ -2056,7 +2271,7 @@ function _reverse_stationary_closure_cov!(X̄, θ̄ca, record::CTSEMStationaryRe
         Qc_bar[dyn[i], dyn[j]] = Q̄d[i, j]
     end
     _defer_diffusion!(aws, record.DIFFUSION, Qc_bar, θ̄ca, n)
-    return nothing
+    return h̄
 end
 
 """
@@ -2158,13 +2373,20 @@ Temporaries from `sc` and products by the engine's kernels, as in
 products it used to take lock (`small_linalg.jl`).
 """
 function _reverse_td!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
-    record::CTSEMTDRecord{T}, n::Int, sc::CTSEMReverseScratch{T}) where {T}
+    record::CTSEMTDRecord{T}, n::Int, sc::CTSEMReverseScratch{T}, eye::Bool) where {T}
     td = record.tdpreds
     θ̄TD = θ̄ca.TDPREDEFFECT
     @inbounds for j in eachindex(td), i in 1:n
         θ̄TD[i, j] += x̄[i] * td[j]
     end
     Ps = _symmetrize_into!(_rs(sc.Ps, n, n), P̄)
+    if eye
+        # `Jtd' Ps Jtd` is `Ps`, and a fixed Jtd's cotangent reaches nothing.
+        @inbounds for j in 1:n, i in 1:n
+            P̄[i, j] = Ps[i, j]
+        end
+        return nothing
+    end
     Jtd = record.Jtd
     # Jtd_bar = Ps Jtd P' + Ps' Jtd P; `Ps` is symmetric, so both terms start
     # from `Ps Jtd`.
@@ -2691,6 +2913,10 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
             # The same, run again from what the row kept (`CTSEMMixtureCheck`).
             _reverse_mixture_check!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.mixchecks[index], sp,
                 aws, n, m, dyn, replay)
+        elseif kind === :drawn
+            # A row's runs over drawn values, recorded (`_reverse_drawn!`).
+            entry_index = _reverse_drawn!(x̄, P̄, Θ̄, θ̄, θ̄ca, tape, tape.drawns[index],
+                sp, aws, n, m, dyn, replay, one(T))
         else
             _reverse_entry!(kind, index, x̄, P̄, Θ̄, θ̄, θ̄ca, tape, sp, aws, n, m, dyn,
                 one(T))
@@ -2728,7 +2954,7 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         # The integrated deviations' closing term; last in the forward, so
         # first here (`CTSEMHybrid`).
         _ekf_gaussian_call(aws.ekf_ws, _reverse_hybrid_marginal!, _ekf_hybrid_refused,
-            tape.hyb, n, _hybrid_items(sp.hybrid), sp.hybrid)
+            tape.hyb, n, _hybrid_cap(sp.hybrid), sp.hybrid)
     elseif kind === :binary
         # After the Gaussian block of the same row, because the forward
         # applied binary observations before it. By the workspace's type,
@@ -2738,7 +2964,11 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         _ekf_categorical_call(aws.ekf_ws, _reverse_binary!, x̄, P̄, θ̄ca,
             tape.binaries[index], n, llbar)
     elseif kind === :td
-        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch)
+        _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch,
+            aws.ekf_ws.td_identity)
+    elseif kind === :drawnshift
+        # A run's drawn values acting on the states (drawn_update.jl).
+        _reverse_drawn_shift!(x̄, P̄, θ̄ca, tape.dshifts[index], n)
     elseif kind === :predict
         _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws.lyap_buffer, aws,
             _ekf_hybrid_tape(aws.ekf_ws, tape))

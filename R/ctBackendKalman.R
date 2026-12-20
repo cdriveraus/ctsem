@@ -33,6 +33,10 @@
 # ordering, silently.
 .ctFitIsJulia <- function(fit) !is.null(fit$model_spec)
 
+# Whether `x` is a fit. A fit saved by ctsem 3.x carries the class ctStanFit
+# alone.
+.ctIsFit <- function(x) inherits(x, c('ctFit', 'ctStanFit'))
+
 # The original-id to internal-index mapping, for the backends that do not carry
 # a `standata`. ctPredict() speaks in the user's own subject ids and the filter
 # speaks in positions, so something has to hold the correspondence.
@@ -141,7 +145,7 @@
 # the modes -- a draw of plausible values (`.ctBackendPlausibleValues()`).
 .ctBackendKalmanRaw <- function(fit, raw, subjectmatrices = TRUE,
   randomEffects = NULL, fields = NULL, sequential = FALSE, compact = FALSE,
-  subjectvalues = NULL) {
+  subjectvalues = NULL, linear = FALSE) {
   # One raw vector for every subject, or on the filter's route a matrix with
   # one row per subject (`ctsem_kalman`'s second form).
   persubject <- is.matrix(raw)
@@ -161,6 +165,10 @@
   # `eta12`, `etavar12`, `y1`, `ycov1` -- in place of the full arrays, whose
   # transfer was most of an adequacy pass.
   if (isTRUE(compact)) arguments$compact <- TRUE
+  # `linear`: also `ylin`, `ylinvar` and `yprob`, the linear predictors behind
+  # the response-scale values and the category probabilities.
+  linear <- isTRUE(linear) && !isTRUE(compact)
+  if (linear) arguments$linear <- TRUE
   from <- 1L
 
   # The Laplace route is the same call with two more keywords: which levels of
@@ -215,7 +223,7 @@
         seed = as.integer(getOption('ctsem.sequential.seed', 20261011L)),
         compact = isTRUE(compact)) else
       module$ctsem_laplace_sequential(arguments[[1L]], .ctJuliaNumericVector(raw),
-        compact = isTRUE(compact)))
+        compact = isTRUE(compact), linear = linear))
     if (mixture) result$ess <- as.numeric(seq$ess)
     # The Gaussian items' distribution functions under the mixture, for errors
     # that are standard normal where the mixture is not (.ctAdequacyErrors).
@@ -240,6 +248,19 @@
         if (!is.null(result[[f]])) {
           result[[f]][seq_len(dim(seq[[f]])[1L]), , , ] <- seq[[f]]
         }
+      }
+      if (linear && !mixture) {
+        result$ylin <- seq$ylin
+        result$ylinvar <- seq$ylinvar
+        result$yprob <- seq$yprob
+      }
+      # The mixture's passes average over weighted draws of the effects and
+      # have no single linear predictor.
+      if (linear && mixture) {
+        passes <- seq_len(dim(seq$y)[1L])
+        result$ylin[passes, , ] <- NaN
+        result$ylinvar[passes, , ] <- NaN
+        if (!is.null(result$yprob)) result$yprob[passes, , , ] <- NaN
       }
     }
     if (!is.null(result$llrow)) result$llrow <- as.numeric(seq$llrow)
@@ -271,7 +292,7 @@
 # Read from the specification rather than derived from it. Deriving gave
 # "laplace" for every fit carrying the structure above, which includes every
 # `intoverpop='none'` fit -- the NUTS-over-parameters-and-effects route a
-# sampled fit with random effects takes (`ctFit(optimize=FALSE)`, see the table
+# sampled fit with random effects takes (`ctFit(sample=TRUE)`, see the table
 # in R/ctFit.R). Nothing breaks today, because 'none' and 'laplace' prepare
 # identically and differ only in what happens afterwards, so re-preparing one
 # as the other rebuilds the same structure. It is correct by coincidence
@@ -467,6 +488,8 @@
 #'   vector: each named subject's values are its modes plus this row, for
 #'   every pass. NULL, the default,
 #'   leaves every subject at its modes. Used by \code{\link{ctPredictVarying}}.
+#' @param linearPredictor Also return the linear predictors and category
+#'   probabilities, as \code{\link{ctKalmanArray}} describes.
 #' @param ... Passed to \code{collapsefunc}.
 #' @return A list of arrays, the same shape \code{\link{ctKalmanArray}} returns
 #'   for Stan fits, with \code{subjectMatrices} attached when
@@ -504,15 +527,18 @@
 ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   maxtime = "asdata", removeObs = FALSE, pointest = TRUE, nsamples = NA,
   collapsefunc = NA, standardisederrors = FALSE, subjectpars = FALSE,
-  indvarstates = FALSE, randomEffects = NULL, subjectShift = NULL, ...) {
+  indvarstates = FALSE, randomEffects = NULL, subjectShift = NULL,
+  linearPredictor = FALSE, ...) {
 
   # Same hazard as .ctBackendGenerateFromFit's statepath branch further down
-  # this file: a state-explicit fit's point estimate is the mode of the joint
-  # density of states and data, not of the marginal the filter below computes.
-  # Filtering through it at that estimate is a draw from a density this fit
-  # did not maximise, and it looks entirely reasonable.
-  if (isFALSE(fit$args$resolved$intoverstates)) {
-    warning('Kalman filter operation unreliable when states were sampled -- system noise represents prior while point estimates represent posterior / smoothed')
+  # this file: the estimate of a fit optimised with its states is the mode of
+  # the joint density of states and data, not of the marginal the filter below
+  # computes. Filtering through it at that estimate is a draw from a density
+  # this fit did not maximise, and it looks entirely reasonable.
+  if (.ctFitAtJointMode(fit)) {
+    warning('This fit maximised over the latent states as well, so its ',
+      'estimates are not those of the likelihood the Kalman filter computes, ',
+      'and its predictions are unreliable.', call. = FALSE)
   }
 
   spec <- .ctBackendKalmanSpec(fit, subjects = subjects, timestep = timestep,
@@ -558,6 +584,7 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   }
   ya <- array(0, dim = c(iterations, 3L, nrows, nmanifest))
   ycova <- array(0, dim = c(iterations, 3L, nrows, nmanifest, nmanifest))
+  linear <- NULL
   llrow <- matrix(0, iterations, nrows)
   subjectmatrices <- NULL
   id <- NULL
@@ -573,11 +600,23 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
       # `transition`, which nothing here or downstream looks at.
       fields = c("eta", "etacov", "y", "ycov", "llrow", "subject", "subject_loglik"),
       randomEffects = randomEffects, sequential = is.null(shifted),
-      subjectvalues = shifted)
+      subjectvalues = shifted, linear = linearPredictor)
     etaa[iteration, , , ] <- scores$eta
     etacova[iteration, , , , ] <- scores$etacov
     ya[iteration, , , ] <- scores$y
     ycova[iteration, , , , ] <- scores$ycov
+    if (isTRUE(linearPredictor)) {
+      if (is.null(linear)) {
+        slots <- if (is.null(scores$yprob)) 0L else dim(scores$yprob)[4L]
+        linear <- list(ylina = array(NA_real_, dim = c(iterations, 3L, nrows, nmanifest)),
+          ylinvara = array(NA_real_, dim = c(iterations, 3L, nrows, nmanifest)),
+          yproba = if (slots) array(NA_real_,
+            dim = c(iterations, 3L, nrows, nmanifest, slots)))
+      }
+      linear$ylina[iteration, , , ] <- scores$ylin
+      linear$ylinvara[iteration, , , ] <- scores$ylinvar
+      if (!is.null(linear$yproba)) linear$yproba[iteration, , , , ] <- scores$yprob
+    }
     llrow[iteration, ] <- scores$llrow
     if (is.null(id)) id <- scores$subject
     if (effects && !is.null(scores$effect)) {
@@ -640,7 +679,8 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   if (length(wiener)) Y[, wiener] <- as.numeric(Y[, wiener] > 0)
 
   out <- .ctKalmanArrayAssemble(
-    list(etaa = etaa, etacova = etacova, ya = ya, ycova = ycova, llrow = llrow),
+    c(list(etaa = etaa, etacova = etacova, ya = ya, ycova = ycova, llrow = llrow),
+      linear),
     time = spec$times, Y = Y, id = id, nlatent = nlatent, latentNames = latentNames,
     manifestNames = model$manifestNames, standardisederrors = standardisederrors)
 
@@ -1059,12 +1099,26 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
 # supplied.
 .ctFitLongData <- function(fit) {
   if (!is.null(fit$standata)) {
-    long <- standatatolong(standata = fit$standata, ctm = .ctFitModelObject(fit),
+    model <- .ctFitModelObject(fit)
+    long <- standatatolong(standata = fit$standata, ctm = model,
       origstructure = TRUE)
-    idname <- .ctFitModelObject(fit)$subjectIDname
+    idname <- model$subjectIDname
     idmap <- fit$standata$idmap
     if (!is.null(idmap) && idname %in% names(long)) {
       long[[idname]] <- idmap$original[match(long[[idname]], idmap$new)]
+    }
+    # The ids of the levels above the subject, which `standata` does not
+    # carry: one value per subject, from the data the fit was prepared from.
+    # Without them a refit of a model with nested ids stopped at "Grouping id
+    # column not found".
+    groups <- setdiff(as.character(model$groupIDnames), names(long))
+    if (length(groups) && idname %in% names(long)) {
+      dat <- tryCatch(.ctBackendSpec(fit)$data, error = function(e) NULL)
+      rows <- if (is.null(dat) || !idname %in% names(dat)) NULL else
+        match(long[[idname]], dat[[idname]])
+      if (!is.null(rows)) for (nm in intersect(groups, names(dat))) {
+        long[[nm]] <- dat[[nm]][rows]
+      }
     }
     return(long)
   }
@@ -1215,10 +1269,9 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   # The fit's estimator, as ctFit() hands it to the preparation: stan's
   # schedule of when matrices are recomputed, and whether a missing TI
   # predictor is imputed or a parameter, follow it.
-  optimize <- !isFALSE(if (!is.null(fit$args$resolved)) fit$args$resolved$optimize else
-    fit$args$optimize)
-  standata <- suppressMessages(.ctPrepareData(model, datalong, optimize = optimize,
-    tipredMissing = if (julia) 'leave' else if (optimize) 'impute' else 'sample'))
+  sampled <- .ctFitCallSampled(fit)
+  standata <- suppressMessages(.ctPrepareData(model, datalong, sample = sampled,
+    tipredMissing = if (julia) 'leave' else if (sampled) 'sample' else 'impute'))
   # Settings ctFit() adds to the prepared data, which are the fit's, not the data's.
   for (setting in c('verbose', 'savesubjectmatrices', 'gendata', 'savescores')) {
     if (!is.null(fit$standata[[setting]])) standata[[setting]] <- fit$standata[[setting]]

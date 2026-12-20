@@ -16,15 +16,14 @@
 }
 \arguments{
 \item{reference}{short name for what the fit was compared against:
-`"curvature"`, `"quadrature"` or `"particle"`.}
+`"curvature"` or `"particle"`.}
 
 \item{gap}{log likelihood difference, better minus reported. Positive means
   the better computation finds more likelihood than the fit reports.
 
-  One asymmetry between the three, which is a property of the references and
+  One asymmetry between the two, which is a property of the references and
   not of this shape: the curvature gap is `1/2 g' H^-1 g` and so is
-  non-negative by construction, while the quadrature and particle gaps are
-  signed. A negative particle gap says the assumed-density filter reports
+  non-negative by construction, while the particle gap is signed. A negative particle gap says the assumed-density filter reports
   *more* likelihood than the particle filter finds, which is a finding rather
   than an error -- hence `resolved` tests `abs(gap)`, not `gap`.}
 
@@ -45,7 +44,7 @@ produces.}
 an object of class `ctFitGap`.
 }
 \description{
-The common shape behind [ctLaplaceCheck()], [ctParticleLik()] and the
-curvature certification on `fit$uncertainty$certification`.
+The common shape behind [ctParticleLik()] and the curvature certification
+on `fit$uncertainty$certification`.
 }
 \keyword{internal}

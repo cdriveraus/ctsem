@@ -31,9 +31,16 @@
 # population covariance of two or more effects built from correlations (`'z'`
 # or the correlation square root), with each cell below the diagonal, in
 # column-major order, as the raw index it reads, or 0 and the value it is fixed
-# at. NULL when there are none. A reduced-rank level is singular by design and
-# built from loadings, and `'cholesky'` has no correlation cells, so neither is
-# bounded.
+# at. NULL when there are none. `'cholesky'` has no correlation cells, so it is
+# not bounded.
+#
+# A reduced-rank level is singular by design and not bounded either, unless
+# every effect has an own variance (`popunique`): its covariance is then of
+# full rank, is factored as a full-rank level's is (`.ctJuliaFullRoot()`), and
+# reaches the singular boundary where the own variances of more effects than it
+# has dimensions go to zero. Such a block has code 3, and its index holds the
+# loadings' raw positions effect by effect, 0 where the effect does not load.
+# The loadings set the correlations alone (`.ctLoadingShares()`).
 #
 # Both routes read the coordinates untransformed -- a Laplace level as its
 # `cor_index`, the augmented route as `RAWPOPVAR`'s cells -- which is what lets
@@ -49,9 +56,8 @@
   carried <- spec[["corbound_blocks"]]
   if (!is.null(carried)) return(if (length(carried)) carried else NULL)
   code <- if (is.null(spec$covmatcode)) 0L else as.integer(spec$covmatcode)[1L]
-  if (!code %in% c(0L, 2L)) return(NULL)
-  blocks <- c(.ctCorBoundPopulation(spec, table, code),
-    .ctCorBoundMatrices(table, code))
+  blocks <- .ctCorBoundPopulation(spec, table, code)
+  if (code %in% c(0L, 2L)) blocks <- c(blocks, .ctCorBoundMatrices(table, code))
   if (length(blocks)) blocks else NULL
 }
 
@@ -83,17 +89,27 @@
   cells[order(cells[, 2L], cells[, 1L]), , drop = FALSE]
 }
 
-# The population covariance's blocks: one per full-rank level, as above.
+# The population covariance's blocks: one per level whose covariance is of full
+# rank, as above.
 .ctCorBoundPopulation <- function(spec, table, code) {
   lower <- .ctCorBoundLower
   if (!is.null(spec$laplace)) {
     blocks <- list()
     for (lv in spec$laplace$levels) {
       k <- as.integer(lv$nrandom)
-      rank <- if (is.null(lv$rank)) k else as.integer(lv$rank)
+      if (length(k) != 1L || k < 2L || !.ctJuliaFullRoot(lv)) next
+      if (length(lv$load_index)) {
+        entries <- .ctJuliaLoadingEntries(lv)
+        load <- matrix(0L, as.integer(lv$rank), k)
+        load[cbind(entries$col, entries$row)] <- as.integer(lv$load_index)
+        index <- as.integer(load)
+        blocks[[length(blocks) + 1L]] <- list(k = k, code = 3L, index = index,
+          fixed = rep(NA_real_, length(index)), names = as.character(lv$param),
+          level = if (is.null(lv$name)) "" else as.character(lv$name))
+        next
+      }
       index <- as.integer(lv$cor_index)
-      if (length(k) != 1L || k < 2L || rank < k || length(lv$load_index) ||
-          length(index) != k * (k - 1L) / 2L) next
+      if (!code %in% c(0L, 2L) || length(index) != k * (k - 1L) / 2L) next
       fixed <- if (length(lv$cor_fixed) == length(index)) as.numeric(lv$cor_fixed) else
         rep(NA_real_, length(index))
       blocks[[length(blocks) + 1L]] <- list(k = k, code = code, index = index,
@@ -102,7 +118,7 @@
     }
     return(blocks)
   }
-  if (!any(table$matrix %in% "RAWPOPVAR")) return(list())
+  if (!code %in% c(0L, 2L) || !any(table$matrix %in% "RAWPOPVAR")) return(list())
   if (!is.null(spec$model) && .ctPopFactorConstruction(spec$model)) return(list())
   pop <- table[table$matrix %in% "RAWPOPVAR", , drop = FALSE]
   row <- as.integer(pop$row); col <- as.integer(pop$col)
@@ -207,8 +223,15 @@
 
 # A bounded block's correlation matrix at raw parameters `raw`, as the engine
 # builds it: its cells below the diagonal in column-major order, each the raw
-# coordinate its index reads or the value it is fixed at.
+# coordinate its index reads or the value it is fixed at, or from its loadings
+# (code 3).
 .ctCorBoundMatrix <- function(b, raw) {
+  if (b$code == 3L) {
+    L <- t(matrix(ifelse(b$index > 0L, raw[pmax(b$index, 1L)], 0), ncol = b$k))
+    R <- tcrossprod(.ctLoadingShares(L))
+    diag(R) <- 1
+    return(R)
+  }
   cells <- diag(b$k)
   low <- which(lower.tri(cells), arr.ind = TRUE)
   low <- low[order(low[, 2L], low[, 1L]), , drop = FALSE]

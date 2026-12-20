@@ -70,7 +70,7 @@ test_that('a blank PARS label is not treated as a parameter name', {
   expect_true(any(is.na(parstf)))
 
   expect_silent(cells <- ctsem:::.ctContextCellTable(model))
-  expect_true(ctsem:::ctModelIsNonlinear(model))
+  expect_true(.ctModelIsContextDependent(model))
 
   # And the rewrite a real label drives is untouched: `dr11` still resolves to
   # the PARS cell that holds it.
@@ -124,7 +124,7 @@ test_that('detection works from an unfitted model, in both spec syntaxes', {
   cells <- ctsem:::.ctFitContextDependentCells(nonlinear)
   expect_equal(cells$kind, 'state')
   expect_equal(cells$matrix, 'DRIFT')
-  expect_true(ctModelIsNonlinear(nonlinear))
+  expect_true(.ctModelIsContextDependent(nonlinear))
 
   # TD predictor dependence is the same problem and must be caught the same way.
   # `dr11` gets its PARS cell because a name inside an expression is not
@@ -136,11 +136,11 @@ test_that('detection works from an unfitted model, in both spec syntaxes', {
     DRIFT = matrix('-log1p(exp(dr11)) * (1+TD1)', 1, 1),
     DIFFUSION = matrix('diff', 1, 1)))
   expect_equal(ctsem:::.ctFitContextDependentCells(tddependent)$kind, 'tdpred')
-  expect_true(ctModelIsNonlinear(tddependent))
+  expect_true(.ctModelIsContextDependent(tddependent))
 
   linear <- suppressMessages(ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
     LAMBDA = diag(2)))
-  expect_false(ctModelIsNonlinear(linear))
+  expect_false(.ctModelIsContextDependent(linear))
 })
 
 test_that('the shared note names the matrices and the evaluation point', {
@@ -203,7 +203,7 @@ test_that('a linear random-effects fit is not reported as nonlinear', {
   skip_if_not(exists('ctstantestfit'))
   cells <- ctsem:::.ctFitContextDependentCells(ctstantestfit)
   expect_true(all(cells$kind == 'carrier'))
-  expect_false(ctModelIsNonlinear(ctstantestfit))
+  expect_false(.ctModelIsContextDependent(ctstantestfit))
   expect_equal(nrow(ctsem:::.ctFitConditionalCells(ctstantestfit)), 0)
   expect_null(summary(ctstantestfit, priorcheck = FALSE)$parmatNote)
 })
@@ -278,7 +278,7 @@ test_that('the phase portrait refuses a nonlinear stan fit', {
   setup <- fit$setup$matsetup
   cell <- setup$matrix == 3 & setup$row == 1 & setup$col == 1
   fit$setup$matsetup$parname[cell] <- 'log1p(exp(state[1]))'
-  expect_true(ctModelIsNonlinear(fit))
+  expect_true(.ctModelIsContextDependent(fit))
   expect_error(ctPhasePortrait(fit, gridsize = 3), "backend='julia'")
 })
 
@@ -351,15 +351,6 @@ test_that('observational= is accepted, deprecated, and refused alongside impulse
   expect_equal(attributes(out)$impulseType, 'observed')
   expect_error(ctDiscretePars(ctstantestfit, times = 1, observational = TRUE,
     impulseType = 'shock'), 'only one of')
-
-  # ctNetwork shares the argument and therefore shares the deprecation.
-  m <- ctModel(type = 'ct', n.latent = 2, n.manifest = 2,
-    manifestNames = c('y1', 'y2'), latentNames = c('a', 'b'), LAMBDA = diag(2),
-    DRIFT = matrix(c(-1, 0, .5, -2), 2, 2, byrow = TRUE),
-    DIFFUSION = matrix(c(1, 0, .3, 1), 2, 2, byrow = TRUE))
-  expect_warning(net <- ctNetwork(m, dt = 1, quiet = TRUE, observational = TRUE),
-    "impulseType='observed'")
-  expect_equal(attributes(net)$impulseType, 'observed')
 })
 
 test_that('ctDiscreteParsDrift applies the companion matrix it was asked for', {

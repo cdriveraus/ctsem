@@ -119,8 +119,11 @@
   # the sharpest direction, or when it is negative -- a negative eigenvalue of
   # the information matrix means the optimiser stopped somewhere that is not a
   # maximum in that direction at all -- or when the likelihood was measured
-  # flat along it.
-  weak <- which(values <= rtol * scale)
+  # flat along it. Or when the covariance left it out
+  # (`.ctOptimNoCurvatureRtol()`), so a parameter whose interval is NA is named
+  # here.
+  left <- if (is.list(screen)) screen[["nocurvature"]] else NULL
+  weak <- which(values <= max(rtol, left) * scale)
   measured <- .ctIdentifyMeasuredFlat(screen, decomposition$vectors)
   directions <- lapply(weak, function(k) {
     hit <- measured$index %in% k
@@ -660,10 +663,12 @@
 # bar `.ctBackendIdentifiability()` names parameters by too; see there for
 # where it sits and why.
 #' @keywords internal
-# `mass` is the per-coordinate share of the dropped subspace, when the caller
-# already has it. `nullmass` is the threshold it is compared against; the two
-# names sit next to each other because one is the measurement and the other the
-# bar. Supplied by `.ctBackendUncertainty()` from the covariance the intervals
+# `directions` is an orthonormal basis of the dropped subspace, a column per
+# direction, when the caller already has it: a coordinate's share is its row's
+# squared length, and `nullmass` the threshold that is compared against. It
+# goes out with the report, for the quantities computed from several
+# coordinates (`.ctBackendNoWidthValues()`).
+# Supplied by `.ctBackendUncertainty()` from the covariance the intervals
 # were actually built from, so this report names the same coordinates that
 # construction dropped. Recomputing it here instead would answer a different
 # question the moment the two disagree -- and they do disagree, because the
@@ -672,7 +677,7 @@
 # `.ctOptimFlatDirectionScreen()`.
 .ctBackendIntervalCheck <- function(hessian, se, parnames = NULL,
   threshold = 100, rtol = .ctFlatDirectionRtol(), nullmass = .ctNullMassBar(),
-  mass = NULL) {
+  directions = NULL) {
   empty <- list(threshold = threshold, nflagged = 0L, parameters = character(),
     nullmass = nullmass, nunidentified = 0L, unidentified = character(),
     table = data.frame(param = character(), se = numeric(),
@@ -696,9 +701,9 @@
   positive <- which(diagonal > 0)
   curvature[positive] <- 1 / sqrt(diagonal[positive])
   ratio <- se / curvature
-  supplied <- suppressWarnings(as.numeric(mass))
-  mass <- if (length(supplied) == n && !all(is.na(supplied))) supplied else
-    .ctBackendNullMass(information, rtol = rtol)
+  if (!is.matrix(directions) || nrow(directions) != n)
+    directions <- .ctBackendNullSpace(information, rtol = rtol)
+  mass <- if (is.null(directions)) rep(NA_real_, n) else rowSums(directions^2)
   table <- data.frame(param = as.character(parnames), se = se,
     curvature_se = curvature, ratio = ratio, nullmass = mass,
     stringsAsFactors = FALSE)
@@ -710,6 +715,7 @@
     # not have to know the default to read it.
     nullmass = nullmass, nunidentified = length(undetermined),
     unidentified = as.character(parnames[undetermined]),
+    directions = directions,
     # Undetermined coordinates first, then the widest ratios. Ordering the whole
     # table by ratio put them at the bottom, which is where a reader stops
     # looking, and their ratio is small precisely because their interval
@@ -786,10 +792,11 @@
 #' @keywords internal
 .ctNullMassBar <- function() 1e-3
 
-# How much of each coordinate lies in the null space of an information matrix.
+# The null space of an information matrix: an orthonormal basis, a column per
+# direction. `.ctBackendNullMass()` is how much of each coordinate lies in it.
 #
-# Zero for every coordinate when nothing is flat, and NA when the
-# decomposition cannot be had -- never silently zero, because "no flat
+# No columns when nothing is flat, and NULL (a share of NA) when the
+# decomposition cannot be had -- never silently none, because "no flat
 # directions" and "could not tell" are opposite findings and one of them is a
 # clean bill of health.
 #
@@ -799,19 +806,24 @@
 # fit, and on a model with a thousand-odd parameters the difference is seconds
 # rather than milliseconds.
 #' @keywords internal
-.ctBackendNullMass <- function(information, rtol = .ctFlatDirectionRtol()) {
-  n <- nrow(information)
+.ctBackendNullSpace <- function(information, rtol = .ctFlatDirectionRtol()) {
+  none <- matrix(0, nrow(information), 0L)
   values <- try(eigen(information, symmetric = TRUE,
     only.values = TRUE)$values, silent = TRUE)
-  if (inherits(values, "try-error")) return(rep(NA_real_, n))
+  if (inherits(values, "try-error")) return(NULL)
   scale <- max(values)
-  if (!is.finite(scale) || scale <= 0) return(rep(NA_real_, n))
-  if (!any(values <= rtol * scale)) return(rep(0, n))
+  if (!is.finite(scale) || scale <= 0) return(NULL)
+  if (!any(values <= rtol * scale)) return(none)
   decomposition <- try(eigen(information, symmetric = TRUE), silent = TRUE)
-  if (inherits(decomposition, "try-error")) return(rep(NA_real_, n))
+  if (inherits(decomposition, "try-error")) return(NULL)
   flat <- decomposition$values <= rtol * max(decomposition$values)
-  if (!any(flat)) return(rep(0, n))
-  rowSums(decomposition$vectors[, flat, drop = FALSE]^2)
+  decomposition$vectors[, flat, drop = FALSE]
+}
+
+#' @keywords internal
+.ctBackendNullMass <- function(information, rtol = .ctFlatDirectionRtol()) {
+  space <- .ctBackendNullSpace(information, rtol = rtol)
+  if (is.null(space)) rep(NA_real_, nrow(information)) else rowSums(space^2)
 }
 
 # Population standard deviations that have collapsed to the floor of their

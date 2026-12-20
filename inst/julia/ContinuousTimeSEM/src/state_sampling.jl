@@ -641,10 +641,13 @@ mutable struct CTSEMStateGenerate
     llrow::Vector{Float64}
     offset::Int
     rng::MersenneTwister
+    # The values drawn at each row (`_drawn_generate!`), value by row.
+    drawn::Matrix{Float64}
 end
 
 CTSEMStateGenerate(base, out, states, llrow) =
-    CTSEMStateGenerate(base, out, states, llrow, 0, MersenneTwister(0))
+    CTSEMStateGenerate(base, out, states, llrow, 0, MersenneTwister(0),
+        zeros(0, size(out, 2)))
 
 """
     _ctsem_draw_count(rate, u, z)
@@ -685,6 +688,9 @@ scalar quadrature the filter uses, over the dispersion alone.
 """
 @inline function _ctsem_state_loglikelihood(eta::T, y::Real, thresholds,
     kind::Int) where {T}
+    # With mixture components, each one's own at its weight.
+    kind >= CTSEM_OBS_MIXED && return _mixture_loglikelihood(
+        _ctsem_state_loglikelihood, eta, y, thresholds, kind)
     if kind == CTSEM_OBS_COUNT
         σc = _count_dispersion(thresholds, T)
         if σc > zero(σc)
@@ -712,6 +718,8 @@ state -- see `_ctsem_state_loglikelihood`, which scores what this draws.
 """
 function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
     col::Int, thresholds, kind::Int) where {T}
+    kind >= CTSEM_OBS_MIXED &&
+        return _mixture_draw_categorical(gen, eta, row, col, thresholds, kind)
     z = T(gen.base[row, col])
     u = _ctsem_normal_cdf(z)
     if kind == CTSEM_OBS_COUNT
@@ -750,9 +758,8 @@ function _ctsem_draw_categorical(gen::CTSEMStateGenerate, eta::T, row::Int,
         sv, a, tau, w = _wiener_extras(thresholds)
         u1 = rand(gen.rng)
         u2 = rand(gen.rng)
-        τd, wd, cont = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
+        τd, wd = _wiener_hidden_draw(thresholds, Float64(_primal(tau)),
             Float64(_primal(w)), gen.rng)
-        cont != 0.0 && return T(cont)
         up, t = _wiener_draw(Float64(_primal(eta + sv * z)), Float64(_primal(a)), wd,
             u1, u2)
         return T((t + τd) * (up ? 1 : -1))
@@ -832,6 +839,7 @@ function _ctsem_state_row!(ws, pars, data::AbstractMatrix, col::Int,
             continue
         end
         thresholds = _ordinal_thresholds!(ws, pars, i)
+        kind = _item_kind(ws.sp, i)
         y = gen === nothing ? data[i, col] :
             _ctsem_draw_categorical(gen, pred[i], i, row, thresholds, kind)
         gen === nothing || (gen.out[i, row] = y)
@@ -955,10 +963,21 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
     at += n
     _ctsem_state_first_row!(ws, pars, all_params, sp, view(tdpreds, :, 1), tipreds,
         timesteps[1], zero(T), subject)
+    # Generating, the row's drawn values, and the update group at them
+    # (`_drawn_generate!`), which draws at the data's rows.
+    drawing = gen !== nothing && !isempty(ws.drawn.kind)
+    drawn1 = drawing
+    drawn1 && _drawn_generate!(ws, pars, gen, view(tdpreds, :, 1), tipreds,
+        timesteps[1], zero(T), subject, 1)
 
     gen === nothing || _ctsem_record_state!(gen, ws, 1, n)
-    total = _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
-        scratch, gaussian, log2pi, gen)
+    total = gen === nothing ?
+        _ctsem_state_row_eval!(ws, pars, all_params, sp, data, 1, view(tdpreds, :, 1),
+            tipreds, timesteps[1], zero(T), subject, pred, theta, chol, resid, scratch,
+            gaussian, log2pi) :
+        _ctsem_state_row!(ws, pars, data, 1, pred, theta, chol, resid,
+            scratch, gaussian, log2pi, gen)
+    drawn1 && _drawn_release!(ws.drawn)
     if gen === nothing
         isfinite(total) || return _ctsem_invalid(T)
     else
@@ -978,10 +997,18 @@ function _ctsem_state_pass!(ws, params::AbstractVector{T}, data::AbstractMatrix,
         end
         _ctsem_state_row_groups!(ws, pars, all_params, sp, view(tdpreds, :, t), tipreds,
             timesteps[t], dt, subject, t)
+        drawnt = drawing
+        drawnt && _drawn_generate!(ws, pars, gen, view(tdpreds, :, t), tipreds,
+            timesteps[t], dt, subject, t)
 
         gen === nothing || _ctsem_record_state!(gen, ws, t, n)
-        row_ll = _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
-            scratch, gaussian, log2pi, gen)
+        row_ll = gen === nothing ?
+            _ctsem_state_row_eval!(ws, pars, all_params, sp, data, t, view(tdpreds, :, t),
+                tipreds, timesteps[t], dt, subject, pred, theta, chol, resid, scratch,
+                gaussian, log2pi) :
+            _ctsem_state_row!(ws, pars, data, t, pred, theta, chol, resid,
+                scratch, gaussian, log2pi, gen)
+        drawnt && _drawn_release!(ws.drawn)
         if gen === nothing
             isfinite(row_ll) || return _ctsem_invalid(T)
         else
@@ -1162,6 +1189,8 @@ function ctsem_generate_states(objective::CTSEMObjective,
         fill(NaN, layout.nmanifest, layout.nrows),
         zeros(Float64, layout.nlatent, layout.nrows),
         fill(NaN, layout.nrows))
+    nv = length(sp.measurement.drawn.kind)
+    gen.drawn = fill(NaN, nv, layout.nrows)
     subjects = objective.full_subjects
     loglik = zeros(Float64, length(subjects))
 
@@ -1176,6 +1205,10 @@ function ctsem_generate_states(objective::CTSEMObjective,
             sub.subject, sub.max_timestep,
             innovations, layout.zoffsets[i], gen, trans)
     end
+    # The drawn values only where the model has any: an empty matrix does not
+    # cross the bridge to R.
+    nv > 0 && return (Y=gen.out, states=gen.states, llrow=gen.llrow,
+        subject_loglik=loglik, drawn=gen.drawn)
     return (Y=gen.out, states=gen.states, llrow=gen.llrow,
         subject_loglik=loglik)
 end
@@ -1277,11 +1310,11 @@ end
 #
 # The optimiser and the sampler both want the same thing from an objective: a
 # value and a gradient at a vector. `CTSEMJointObjective` supplies them over
-# `x = [theta; z]`, so `ctsem_optimize` and `ctsem_sample_marginal` drive the
-# state-explicit target with no changes at all -- the first is typed on
-# `CTSEMOptimisable`, which this is, and the second was already duck-typed.
+# `x = [theta; z]`: to `ctsem_optimize`, which is typed on `CTSEMOptimisable`,
+# and to `ctsem_sample_map`, whose sampler carries the innovations as
+# coordinates (`CTSEMSampler`'s `states`).
 #
-# What that buys, for `optimize=FALSE`, is the estimator this path is actually
+# What that buys, for `sample=TRUE`, is the estimator this path is actually
 # for: NUTS over parameters *and* states, which is the exact posterior with no
 # Gaussian assumption about the state anywhere. `optimize=TRUE` gives the joint
 # mode instead -- the same thing Stan's optimiser does at `intoverstates=0`,
@@ -1360,6 +1393,24 @@ function _ctsem_joint_subject(o::CTSEMJointObjective, i::Int,
     return value + prior - length(z) * log(2 * T(pi)) / 2
 end
 
+"""
+    _ctsem_joint_subject_gradient(o, i, theta, z)
+
+Subject `i`'s term (`_ctsem_joint_subject`) and its gradient over
+`[theta; z]`, `z` its own innovations, by forward mode.
+"""
+function _ctsem_joint_subject_gradient(o::CTSEMJointObjective, i::Int,
+    theta::Vector{Float64}, z::AbstractVector{Float64})
+    npar = length(theta)
+    packed = vcat(theta, z)
+    target = v -> _ctsem_joint_subject(o, i, view(v, 1:npar),
+        view(v, (npar + 1):length(v)), 0)
+    result = DiffResults.GradientResult(packed)
+    result = ForwardDiff.gradient!(result, target, packed)
+    return DiffResults.value(result)::Float64,
+        DiffResults.gradient(result)::Vector{Float64}
+end
+
 function (o::CTSEMJointObjective)(x::AbstractVector{T}) where {T}
     length(x) == ctsem_joint_dimension(o) || throw(DimensionMismatch(
         "x must have $(ctsem_joint_dimension(o)) entries, got $(length(x))"))
@@ -1411,15 +1462,7 @@ function ctsem_evaluate(o::CTSEMJointObjective, x::AbstractVector;
         if gradient
             # `[theta; z_i]`, so the population partials come back from the
             # same pass and are accumulated across subjects.
-            packed = vcat(theta, values[range])
-            target = function (v)
-                return _ctsem_joint_subject(o, i, view(v, 1:o.npar),
-                    view(v, (o.npar + 1):length(v)), 0)
-            end
-            result = DiffResults.GradientResult(packed)
-            result = ForwardDiff.gradient!(result, target, packed)
-            value = DiffResults.value(result)
-            partials = DiffResults.gradient(result)
+            value, partials = _ctsem_joint_subject_gradient(o, i, theta, values[range])
             subject[i] = value
             if !isfinite(value) || !all(isfinite, partials)
                 valid = false

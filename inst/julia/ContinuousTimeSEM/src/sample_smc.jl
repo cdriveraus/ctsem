@@ -2,8 +2,8 @@
 Tempered sequential Monte Carlo on the marginal routes, with the NUTS
 transition as its move.
 
-`ctsem_sample_marginal` runs four chains of NUTS from a normal around the
-estimate. Where the posterior's bulk sits far from that normal -- a time series
+NUTS with a fixed metric runs four chains from a normal around the estimate.
+Where the posterior's bulk sits far from that normal -- a time series
 whose drift and diffusion parameters lie along curved ridges, with 41 of 75
 directions three times wider than the Hessian says and its mass 95 normal sds
 from the mode -- the chains take their whole budget to reach it and end at
@@ -13,20 +13,38 @@ draws from the start normal `q0 = N(values, widen^2 S0)` is carried to the
 posterior along `(1 - beta) log q0 + beta log pi`, each stage's `beta` set so
 the incremental weights keep an effective sample of `ess_frac` of the cloud;
 then `nparticles` chain starts are drawn from it by systematic resampling,
-each runs `nmoves` NUTS transitions at the stage's density, and every state of
-every chain, its start included, is the next cloud: `nparticles (nmoves + 1)`
-states. Each state a chain visits is a draw from the stage's density as much
-as its last one is. Kept only the last, three quarters of them were thrown
-away; kept, they are what the weights, the metric and the map are fitted on,
-and per density evaluation the ESS target came 1.2-2 times sooner on four of
-five closed-form targets, level on a mixture, and 1.03-2.1 times on the
-race's models (review/SAMPLING-dais-in-sample-2026-11-01.md). As many chains
+each runs `nmoves` NUTS transitions at the stage's density, and the state
+after every transition is in the next cloud: `nparticles nmoves` states. Each
+state a chain visits is a draw from the stage's density as much as its last
+one is, and the weights, the metric and the map are fitted on all of them.
+Against a cloud of the chains' last states, every state and the chains' starts
+reached the ESS target in 1.2-2 times fewer density evaluations on four of
+five closed-form targets, as many on a mixture, and 1.03-2.1 times sooner on
+the race's models (review/SAMPLING-dais-in-sample-2026-11-01.md). As many chains
 as particles: 50 chains of three moves, a cloud of 200, collapsed NUTS's step
-on a 100-dimensional normal, whose covariance 50 starts cannot carry. At
-`beta = 1` the final phase runs chains from the last stage's chain ends, as
-many as its effective-size target needs, draws `ndraws` from each and extends
-them under the one stopping rule every sampler here stops by
-(`_sample_until_target`).
+on a 100-dimensional normal, whose covariance 50 starts cannot carry.
+
+The chains' starts are not in the next cloud, where Dau and Chopin keep them.
+A start is a copy of a state of the last cloud, and with three moves a chain
+the starts were a quarter of the cloud. A state whose weight is more than
+`nmoves + 1` times the mean then gains copies at each stage without moving.
+On test_smc.jl's normal in 100 dimensions, with 150 particles, the chains
+descended from one outlying state held a quarter of the weight three stages
+later. The map's fit and the covariance's shrinkage count copies as draws, so
+the map took parents that copies alone supported, the moves' acceptance fell
+from 0.7 to 0.3 and the cloud lagged the stages: at 5 seeds of 40 the log
+constant was more than 2 nats off, at one 29. Without the starts every seed
+was within 1.5. Merging the copies before the fits did not cure it, since
+their weight stays (CT-SEM review/SAMPLING-smc-chain-starts-2026-12.md).
+
+At `beta = 1` the particles hand over to NUTS's kept draws through the map
+(`joint = true`, `_smc_finish`, sample_smc_joint.jl), which every sample asked
+for from R is. With `joint = false` a final phase of this file's own runs
+chains from the last stage's chain ends, as many as its effective-size target
+needs, draws `ndraws` from each and extends them under the one stopping rule
+every sampler here stops by (`_sample_until_target`); only the engine tests
+call it, on densities that are no Laplace objective. What is said of the final
+phase below is said of that one.
 
 What it reuses, which is the point: the transition (`_nuts_transition!`
 through `_continue_chain`), the pilot that sets a step size (`_run_chain`
@@ -49,9 +67,9 @@ learn (review/SAMPLING-smc-2026-10-23.md):
     there by the Schaefer-Strimmer intensity, it keeps what was learned and
     costs what the first version cost.
   * **The moves run through a map learnt from each stage's cloud**
-    (`transform`, `_smc_geometry`): the map sampler's theta part
+    (`transform`, `_smc_geometry`): the learnt map's theta part
     (`_JMapTheta`, sample_map.jl), whitened by that covariance, with its
-    triangular map refitted by the map sampler's own fit to the cloud the
+    triangular map refitted by the map's own fit to the cloud the
     last moves left, so that NUTS's metric is the identity there. A Gaussian
     metric stops fitting as `beta` nears 1 and the posterior's shape shows:
     under the whitening alone the step fell from 0.43 to 0.10 on the time
@@ -174,7 +192,7 @@ R-hat over them measures their autocorrelation rather than any disagreement:
 for converged chains of `n` draws it reads about `sqrt(1 + (tau - 1) / n)`,
 1.12-1.27 at ten draws on the time series where four long chains read 1.008.
 The particles' independence after resampling and moves is the between-chain
-guarantee here, so the caller passes `rhat_target = Inf` and the effective
+guarantee here, so that phase is run with `rhat_target = Inf` and the effective
 size decides. R-hat is returned as NaN: chains that start from particles
 already drawn from the posterior agree whether or not they mixed, so the
 number measures nothing else, and beside other samplers' R-hat in a summary
@@ -189,7 +207,7 @@ reads them, and nothing should.
 using LinearAlgebra
 using Random
 
-# The engine does not depend on Statistics; a mean is a sum.
+# The mean of `v`.
 _smc_mean(v) = sum(v) / length(v)
 
 export ctsem_sample_smc
@@ -682,9 +700,10 @@ end
 
 A stage's latent coordinates (`_JMapTheta`): centred at the weighted cloud's
 mean, whitened by `cov`, the shrunk weighted covariance the moves' metric
-used to be, and where `learn`, theta's triangular map fitted to the cloud `X`
+used to be, in the coordinate order the cloud gives (`_jmap_order`), and
+where `learn`, theta's triangular map fitted to the cloud `X`
 the last stage's moves left, weighted by `w` to the stage's density
-(`_jmap_learn_tri`, the map sampler's own fit, as large as the cloud supports).
+(`_jmap_learn_tri`, the map's own fit, as large as the cloud supports).
 Without the map, NUTS in these coordinates under the identity is NUTS in
 theta under `cov`.
 """
@@ -693,8 +712,8 @@ function _smc_geometry(X::AbstractMatrix{Float64}, w::AbstractVector{Float64},
     n = size(X, 1)
     theta0 = vec(X * (w ./ sum(w)))
     S = (Matrix(cov) .+ transpose(Matrix(cov))) ./ 2
-    Ct = Matrix(cholesky(Symmetric(S + 1e-12 * max(tr(S), 1.0) / n * I)).L)
-    geo = _JMapTheta(n, theta0, Ct, nothing)
+    order = _jmap_order(X, w)
+    geo = _JMapTheta(n, theta0, _jmap_whitening(S, order), order, nothing)
     return learn ? _jmap_learn_tri(geo, X; weights=w) : geo
 end
 
@@ -720,20 +739,33 @@ function _smc_through(ld, geo)
 end
 
 """
+    _smc_latent(geo, x), _smc_point(geo, w), _smc_thetas(geo, W)
+
+A particle's latent coordinates under a stage's map `geo`, the particle at
+latent `w`, and theta at each column of latent draws `W`: theta's own map on a
+marginal target, where a particle is theta; the joint map on the joint target
+(sample_smc_joint.jl), where a particle is the joint sampler's vector and the
+kept draws read theta themselves.
+"""
+_smc_latent(geo, x) = _jmap_theta_inverse(geo, x)
+_smc_point(geo, w) = _jmap_theta(geo, w)[1]
+_smc_thetas(geo, W) = _jmap_thetas(geo, W)
+
+"""
     _smc_move(td!, geo, x, s, rng, step, metric, nmoves, maxdepth, maxdelta)
 
-A chain from theta `x` of `nmoves` NUTS transitions of `td!` in the latent
-coordinates of `geo`, on scratch `s`: the chain, and every state it visited
-in theta, `x` first (`states`, `npar x (nmoves + 1)`; `x` itself, to the last
-bit, wherever a transition left the chain at its start); `nothing` where the
-density is not finite at `x`. The chains' tasks run this, a function of its
+A chain from particle `x` of `nmoves` NUTS transitions of `td!` in the latent
+coordinates of `geo`, on scratch `s`: the chain, and the state after each
+transition as a particle (`_smc_point`; `states`, `length(x) x nmoves`; `x`
+itself, to the last bit, wherever a transition left the chain at its start);
+`nothing` where the density is not finite at `x`. The chains' tasks run this, a function of its
 own so that they share no local: a name assigned inline in a task's body is
 the enclosing function's wherever that function uses it too (CLAUDE.md,
 "Julia threads"), and the final chains' start, so written, was one variable
 across the tasks, its draws differing from the serial run's by 2.5.
 """
 function _smc_move(td!, geo, x, s, rng, step, metric, nmoves, maxdepth, maxdelta)
-    w = _jmap_theta_inverse(geo, x)
+    w = _smc_latent(geo, x)
     logp = td!(s.g, w)
     isfinite(logp) || return nothing
     # Plain NUTS: the next stage's step is set from these moves' acceptance
@@ -741,11 +773,10 @@ function _smc_move(td!, geo, x, s, rng, step, metric, nmoves, maxdepth, maxdelta
     # would lose (CT-SEM review/SAMPLING-walnuts-2026-12-03.md).
     r = _continue_chain(td!, s.ws, rng, copy(w), s.g, logp, step, metric, nmoves,
         maxdepth, maxdelta; walnuts=false)
-    states = Matrix{Float64}(undef, length(x), nmoves + 1)
-    states[:, 1] .= x
+    states = Matrix{Float64}(undef, length(x), nmoves)
     for k in 1:nmoves
         d = view(r.draws, :, k)
-        states[:, k + 1] .= d == w ? x : _jmap_theta(geo, d)[1]
+        states[:, k] .= d == w ? x : _smc_point(geo, d)
     end
     return (chain=r, states=states)
 end
@@ -762,11 +793,11 @@ A function of its own, as `_smc_move` is.
 """
 function _smc_final_chain(ld, geo, Xf, k, np, s, rng, step, metric, ndraws, maxdepth,
     maxdelta, reporter::_ChainReport, target::Float64)
-    w = _jmap_theta_inverse(geo, Xf[:, k])
+    w = _smc_latent(geo, Xf[:, k])
     logp = ld(s.g, w)
     if !isfinite(logp)
         k = mod1(k + 1, np)
-        w = _jmap_theta_inverse(geo, Xf[:, k])
+        w = _smc_latent(geo, Xf[:, k])
         logp = ld(s.g, w)
     end
     out = _continue_chain(ld, s.ws, rng, w, s.g, logp, step, metric, ndraws,
@@ -792,6 +823,134 @@ _smc_theta_chains(geo, chains::Vector{_ChainResult}) = [_ChainResult(
     r.stepsize, r.warmup_divergent, r.warmup_used, _jmap_theta(geo, r.x)[1], r.metric,
     r.target, r.halvings, r.halved) for r in chains]
 
+# ------------------------------------------------------------------ the targets
+#
+# The stages and the final phase run on one of two targets: a density in theta
+# alone (`_SMCMarginal`, here), or the joint posterior over theta and the
+# effects the filter does not integrate (`_SMCJoint`, sample_smc_joint.jl).
+# What the loop asks of a target is the functions below, each taking it first:
+# the start and its density, the density at every particle, the tempered
+# density a stage moves on and the map it moves through, and theta's rows of
+# the cloud, which the stage's shrunk covariance and the final phase's chain
+# count read.
+
+"""
+    _SMCMarginal
+
+A density in theta alone, `objective` (either route's marginal, through
+`_smc_logdensity` with `gradient_method`), started from the normal
+`N(m0, S0)`: `F0` is `S0`'s Cholesky factor, `logdet0` its log determinant
+and `P0` its inverse.
+"""
+struct _SMCMarginal{O,G}
+    objective::O
+    gradient_method::G
+    m0::Vector{Float64}
+    S0::Matrix{Float64}
+    F0::Cholesky{Float64,Matrix{Float64}}
+    logdet0::Float64
+    P0::Matrix{Float64}
+end
+
+"""The marginal target from `values`, its start the normal whose covariance
+is the bounded inverse of `-hessian` (the exact Hessian at `values` where none
+is given) widened `widen` times."""
+function _smc_marginal_target(objective, values::AbstractVector, hessian, widen::Real,
+    gradient_method)
+    m0 = collect(Float64, values)
+    H = hessian === nothing ? ctsem_hessian(objective, m0) : Matrix(hessian)
+    information = Symmetric((-(H .+ transpose(H))) ./ 2)
+    S0 = _bounded_inverse(information) .* Float64(widen)^2
+    S0 = (S0 .+ transpose(S0)) ./ 2
+    F0 = cholesky(Symmetric(S0))
+    return _SMCMarginal(objective, gradient_method, m0, S0, F0,
+        2 * sum(log, diag(F0.L)), inv(F0))
+end
+
+_smc_objective(t::_SMCMarginal) = t.objective
+_smc_npar(t::_SMCMarginal) = length(t.m0)
+_smc_ndim(t::_SMCMarginal) = length(t.m0)
+_smc_capable(t::_SMCMarginal) = _smc_coreset_capable(t.objective)
+_smc_mode(t::_SMCMarginal, parallel::Bool) =
+    _points_mode(t.objective, parallel; gradient_method=t.gradient_method)
+_smc_draw_start(t::_SMCMarginal, rng, n::Int) =
+    t.m0 .+ t.F0.L * randn(rng, length(t.m0), n)
+_smc_start_cov(t::_SMCMarginal) = copy(t.S0)
+_smc_start_geo(t::_SMCMarginal) = _JMapTheta(length(t.m0), t.m0, Matrix(t.F0.L),
+    collect(1:length(t.m0)), nothing)
+_smc_theta_rows(t::_SMCMarginal, X::AbstractMatrix) = X
+_smc_reflect!(t::_SMCMarginal, X::AbstractMatrix) = X
+_smc_values(t::_SMCMarginal, X::AbstractMatrix{Float64}, want_terms::Bool, mode::Symbol) =
+    _smc_terms(t.objective, X, want_terms)
+_smc_density(t::_SMCMarginal, obj, cs) = _smc_logdensity(obj, cs, t.gradient_method)
+_smc_coreset_values(t::_SMCMarginal, X::AbstractMatrix{Float64}, coreset) =
+    _smc_coreset_values(t.objective, X, coreset)
+_smc_stage_geo(t::_SMCMarginal, X, w, cov, transform::Bool, beta::Real, rng) =
+    _smc_geometry(X, w, cov, transform)
+_smc_record(t::_SMCMarginal, reported) = (smc_target="marginal",)
+_smc_hands_over(t::_SMCMarginal) = false
+
+"""Each stage's record (`_smc_run`'s `stages`) as a vector a field, under the
+names a run's record gives them."""
+_smc_stages_record(stages) = (nstages=length(stages),
+    stage_mapped=[s.mapped for s in stages],
+    stage_map_parents=[s.map_parents for s in stages],
+    stage_beta=[s.beta for s in stages], stage_step=[s.step for s in stages],
+    stage_accept=[s.accept for s in stages], stage_depth=[s.depth for s in stages],
+    stage_moved=[s.moved for s in stages], stage_divergent=[s.divergent for s in stages],
+    stage_shrink=[s.shrink for s in stages], stage_logz=[s.logz for s in stages],
+    stage_secs=[s.secs for s in stages], stage_pilot_secs=[s.pilot_secs for s in stages],
+    stage_coreset_size=[s.coreset_size for s in stages],
+    stage_coreset_share=[s.coreset_share for s in stages],
+    stage_coreset_error=[s.coreset_error for s in stages],
+    stage_correction_ess=[s.correction_ess for s in stages],
+    stage_corrected=[s.corrected for s in stages])
+
+function _smc_metric(t::_SMCMarginal)
+    n = length(t.m0)
+    return _metric_from_covariances([1:n], [Matrix{Float64}(I, n, n)])
+end
+
+"""The start normal's log density at `x`."""
+function _smc_logq(t::_SMCMarginal, x)
+    z = t.F0.L \ (x .- t.m0)
+    return -0.5 * dot(z, z) - 0.5 * t.logdet0 - 0.5 * length(t.m0) * log(2pi)
+end
+
+"""The start density at every column of `X`."""
+_smc_logqs(t, X::AbstractMatrix) = _smc_columns(x -> _smc_logq(t, x), X)
+
+"""
+    _smc_tempered(t, obj, cs, beta)
+
+The tempered density `(1 - beta) log q0 + beta log pi` of target `t` as a
+`(g, x)` closure, on objective `obj` (a copy, or the shared one) and on the
+coreset `cs` where one is given.
+"""
+function _smc_tempered(t::_SMCMarginal, obj, cs, b)
+    ld = _smc_logdensity(obj, cs, t.gradient_method)
+    return function (g, x)
+        v = ld(g, x)
+        isfinite(v) || return -Inf
+        qx = _smc_logq(t, x)
+        g .= b .* g .+ (1 - b) .* (-(t.P0 * (x .- t.m0)))
+        return b * v + (1 - b) * qx
+    end
+end
+
+"""
+    _smc_pool(t, geo, chains, nchains, ndraws, seed, verbose, overwrite, sink)
+
+The final chains' draws of theta pooled (`_sample_pool`), in the record's
+fields for the effects (`effects`, `saved`, `ndev`, `hybrid`), which a
+marginal target has none of.
+"""
+function _smc_pool(t::_SMCMarginal, geo, chains::Vector{_ChainResult}, nchains::Int,
+    ndraws::Int, seed, verbose::Bool, overwrite::Bool, sink)
+    pooled = _sample_pool(_smc_theta_chains(geo, chains), nchains, ndraws, length(t.m0))
+    return (pooled=pooled, effects=_NO_EFFECT_SUMMARY, saved=false, ndev=0, hybrid=false)
+end
+
 """
     ctsem_sample_smc(objective, values; kwargs...)
 
@@ -800,54 +959,109 @@ Sample the marginal posterior of `objective` by tempered SMC from the normal
 the marginal sampler would use; the exact Hessian at `values` when none is
 given). See the file comment for the method, the coreset (`coreset`), the
 moves' learnt coordinates (`transform`) and the particles' parallelism
-(`parallel`). Returns what
-`ctsem_sample_marginal` returns, the final phase's chains of `ndraws`
+(`parallel`). On a marginal target, returns what
+`ctsem_sample_map` returns, the final phase's chains of `ndraws`
 (extended to the targets) as the draws, with `sampler = "smc"`, the stage
 record, the coreset record and the tempering's seconds beside. The final
 phase runs as many chains as `min_ess` and `mean_ess` need (`final_tau`, the
 draws an effective draw takes, says how many), at most `nparticles`; they
 share the particles' budget, `max_draws` a particle.
+
+`joint = true` samples the joint posterior over the population parameters and
+the effects the filter does not integrate instead (sample_smc_joint.jl):
+`objective` is the hybrid objective where the model has effects the filter
+integrates, the layer otherwise (a filter objective is taken as a layer with
+no effects), and `npar`, `report` and `save_effects` are `ctsem_sample_map`'s,
+`cross` and `cell_coupling` the start map's (`_jmap_build`). `maxrows` is the
+most particles a stage's refit of the units' summaries reads, `nparticles` at
+0. `coreset` applies where the filter integrates every effect, or there are
+none, and the parameters are all that is sampled. At the posterior the particles hand over to NUTS
+through the map's kept draws (`ctsem_sample_map`'s `handover`): `nchains` of
+them, spread over the cloud, run under the last stage's map, learning on as
+NUTS's kept draws through the map do (`unit_scale`, `unit_functions`,
+`keep_learning`), after `nsettle` warm-up iterations, to `ndraws` a chain and
+then the targets under `rhat_target` (1.01 when not given; Inf on a
+marginal target) and `max_draws` a chain; the record is
+`ctsem_sample_map`'s with the stages' beside it. The joint record adds
+`gradients`, every density evaluation and pass over the subjects outside one,
+in gradients, the tempering's and the kept draws'.
 """
 function ctsem_sample_smc(objective, values::AbstractVector;
     hessian::Union{Nothing,AbstractMatrix}=nothing, widen::Real=2.0,
     nparticles::Integer=200, nmoves::Integer=3, maxdepth::Integer=7,
     target_accept::Real=0.8, maxdelta::Real=1000.0, seed::Integer=20260828,
     ndraws::Integer=20, min_ess::Real=0.0, mean_ess::Real=0.0, max_draws::Integer=0,
-    rhat_target::Real=Inf, ess_frac::Real=0.5, maxstages::Integer=500,
+    rhat_target::Union{Nothing,Real}=nothing, ess_frac::Real=0.5, maxstages::Integer=500,
     pilot::Integer=30, gradient_method=:adjoint, coreset::Bool=true,
     transform::Bool=true, parallel::Bool=true, verbose::Bool=false,
-    progress_overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing)
+    progress_overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing,
+    joint::Bool=false, npar::Integer=length(values),
+    report::Union{Nothing,CTSEMLaplaceObjective}=nothing, save_effects::Bool=false,
+    cross::Bool=true, cell_coupling::Bool=true, maxrows::Integer=0, nchains::Integer=4,
+    nsettle::Integer=25, unit_scale::Bool=true, unit_functions::Bool=true,
+    keep_learning::Bool=true)
 
     t0 = time()
     forward0 = ctsem_forward_gradients()
     explosive0 = ctsem_explosive_passes()
-    # Converted once into names of their own: a closure that captures a
-    # variable assigned twice boxes it (CLAUDE.md, "No Core.Box").
     np = Int(nparticles)
-    nmv = Int(nmoves)
-    mdepth = Int(maxdepth)
-    nfirst = Int(ndraws)
     np >= 2 || throw(ArgumentError("nparticles must be at least 2"))
-    nmv >= 1 || throw(ArgumentError("nmoves must be positive"))
-    # A stage runs a chain a particle and keeps every state of every chain:
-    # the cloud is `span` states a particle.
-    span = nmv + 1
-    nchains = np
-    ncloud = nchains * span
-    _check_sample_arguments(np, nfirst, target_accept)
+    Int(nmoves) >= 1 || throw(ArgumentError("nmoves must be positive"))
+    _check_sample_arguments(np, Int(ndraws), target_accept)
     0 < ess_frac < 1 || throw(ArgumentError("ess_frac must be in (0, 1)"))
     widen > 0 || throw(ArgumentError("widen must be positive"))
+    target = joint ?
+        _smc_joint_target(_smc_joint_objective(objective), values, hessian, widen,
+            Int(npar), cross, cell_coupling, maxrows > 0 ? Int(maxrows) : np, report,
+            save_effects) :
+        _smc_marginal_target(objective, values, hessian, widen, gradient_method)
+    return _smc_run(target, t0, forward0, explosive0; widen=Float64(widen), nparticles=np,
+        nmoves=Int(nmoves), maxdepth=Int(maxdepth), target_accept=Float64(target_accept),
+        maxdelta=Float64(maxdelta), seed=seed, ndraws=Int(ndraws), min_ess=min_ess,
+        mean_ess=mean_ess, max_draws=Int(max_draws),
+        rhat_target=rhat_target === nothing ? (joint ? 1.01 : Inf) : rhat_target,
+        ess_frac=ess_frac, maxstages=Int(maxstages), pilot=Int(pilot), coreset=coreset,
+        transform=transform, parallel=parallel, verbose=verbose,
+        progress_overwrite=progress_overwrite, progress_callback=progress_callback,
+        progress_sink=progress_sink, kept=(nchains=Int(nchains), nsettle=Int(nsettle),
+            unit_scale=unit_scale, unit_functions=unit_functions,
+            keep_learning=keep_learning))
+end
 
-    m0 = collect(Float64, values)
-    ndim = length(m0)
-    npar = ndim
-    mdelta = Float64(maxdelta)
-    tacc = Float64(target_accept)
+"""
+    _smc_run(target, t0, forward0, explosive0; kwargs...)
+
+`ctsem_sample_smc` on a target (`_SMCMarginal`, `_SMCJoint`), its keywords
+checked, from the time and counts the call began at.
+"""
+function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
+    nparticles::Int, nmoves::Int, maxdepth::Int, target_accept::Float64,
+    maxdelta::Float64, seed::Integer, ndraws::Int, min_ess::Real, mean_ess::Real,
+    max_draws::Int, rhat_target::Real, ess_frac::Real, maxstages::Int, pilot::Int,
+    coreset::Bool, transform::Bool, parallel::Bool, verbose::Bool,
+    progress_overwrite::Bool, progress_callback, progress_sink, kept::NamedTuple)
+
+    # Converted once into names of their own: a closure that captures a
+    # variable assigned twice boxes it (CLAUDE.md, "No Core.Box").
+    np = nparticles
+    nmv = nmoves
+    mdepth = maxdepth
+    nfirst = ndraws
+    # A stage runs a chain a particle and keeps the state after each of its
+    # moves: the cloud is `nmv` states a particle.
+    nchains = np
+    ncloud = nchains * nmv
+
+    objective = _smc_objective(tgt)
+    ndim = _smc_ndim(tgt)
+    npar = _smc_npar(tgt)
+    mdelta = maxdelta
+    tacc = target_accept
     callback = CTSEMCallback(progress_callback)
 
     # The coreset applies where the objective is a sum of units' terms, at
     # least two (`_smc_coreset_capable`): either route's.
-    capable = _smc_coreset_capable(objective)
+    capable = _smc_capable(tgt)
     unit_cost = capable ? _smc_unit_cost(objective) : Float64[]
     # A leapfrog's gradient, in full values (`_ctsem_gradient_values`).
     gvalues = _ctsem_gradient_values(objective)
@@ -859,36 +1073,10 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     inflate = 1.0
     leap = _smc_leapfrogs(Int[])
     corrections = 0
-    mode = _points_mode(objective, parallel; gradient_method=gradient_method)
+    mode = _smc_mode(tgt, parallel)
     # Each worker's NUTS workspace and gradient buffer (`_each_point!`).
     nuts_scratch = () -> (ws=_NUTSWorkspace(ndim, mdepth), g=zeros(ndim))
     fit_rng = Random.Xoshiro(hash((UInt64(seed), :coreset)))
-
-    # The start: the metric's covariance, widened.
-    H = hessian === nothing ? ctsem_hessian(objective, m0) : Matrix(hessian)
-    information = Symmetric((-(H .+ transpose(H))) ./ 2)
-    S0 = _bounded_inverse(information) .* Float64(widen)^2
-    S0 = (S0 .+ transpose(S0)) ./ 2
-    F0 = cholesky(Symmetric(S0))
-    logdet0 = 2 * sum(log, diag(F0.L))
-    P0 = inv(F0)
-    logq = x -> begin
-        z = F0.L \ (x .- m0)
-        -0.5 * dot(z, z) - 0.5 * logdet0 - 0.5 * ndim * log(2pi)
-    end
-    gradq = x -> -(P0 * (x .- m0))
-    # The tempered density at `b` on an objective (a copy, or the shared
-    # one), on the coreset where one is given.
-    tempered_for = function (obj, cs, b)
-        ld = _smc_logdensity(obj, cs, gradient_method)
-        return function (g, x)
-            v = ld(g, x)
-            isfinite(v) || return -Inf
-            qx = logq(x)
-            g .= b .* g .+ (1 - b) .* gradq(x)
-            return b * v + (1 - b) * qx
-        end
-    end
 
     # The stages report as every other long call does (progress.jl): through
     # the caller's sink where it gave one (a front end, a knitr run), in place
@@ -897,26 +1085,27 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     reporter = CTSEMProgress(verbose; label="tempering", overwrite=progress_overwrite,
         sink=progress_sink)
     if _due(reporter, true)
-        _emit(reporter, string("  tempered SMC: ", np, " particles, ", npar,
-            " dimensions, ", nchains, " chains of ", nmv,
-            " NUTS moves a stage, every state kept, from the metric's normal at ",
-            widen, "x", transform ? ", moves through a map learnt from each stage's cloud" : "",
+        _emit(reporter, string("  tempered SMC: ", np, " particles, ",
+            _smc_dimensions_text(tgt), ", ", nchains, " chains of ", nmv,
+            " NUTS moves a stage, each move's state kept, from ", _smc_start_text(tgt, widen),
+            transform ? ", moves through a map learnt from each stage's cloud" : "",
             use_coreset ? ", moves on a coreset of the $nunits units where one is cheaper" : "",
-            mode == :serial ? "" : ", particles in parallel on copies"))
+            mode == :serial ? "" : mode == :shared ? ", particles in parallel" :
+                ", particles in parallel on copies"))
     end
 
     rng = Random.Xoshiro(UInt64(seed))
-    X = m0 .+ F0.L * randn(rng, ndim, ncloud)
-    full = _smc_terms(objective, X, use_coreset)
+    X = _smc_draw_start(tgt, rng, ncloud)
+    full = _smc_values(tgt, X, use_coreset, mode)
     lp = full.value
-    lq = _smc_columns(logq, X)
+    lq = _smc_logqs(tgt, X)
     beta = 0.0
     step = 0.0
-    Cprev = copy(S0)
+    Cprev = _smc_start_cov(tgt)
     # The moves run in latent coordinates (`_smc_geometry`), whose metric is
     # the identity; the start normal's are its own whitening.
-    geo = _JMapTheta(ndim, m0, Matrix(F0.L), nothing)
-    metric = _metric_from_covariances([1:ndim], [Matrix{Float64}(I, ndim, ndim)])
+    geo = _smc_start_geo(tgt)
+    metric = _smc_metric(tgt)
     stages = NamedTuple[]
     # What the last moves left owing, a log weight per particle
     # (`_smc_move_correction`): zero after moves on the full objective.
@@ -925,7 +1114,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     # reads its chain count from (`_smc_move_tau`).
     Xfrom = X
     Xto = X
-    for stage in 1:Int(maxstages)
+    for stage in 1:maxstages
         _ctsem_interrupt_check()
         u = lp .- lq
         u[.!isfinite.(u)] .= -Inf
@@ -961,36 +1150,40 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         w = exp.(lw .- mx)
         inc = mx + log(_smc_mean(w))
         beta = min(1.0, beta + delta)
-        shrunk = _smc_shrunk_cov(X, w, Cprev)
+        # At the posterior a joint particle is read in the loadings' signs at
+        # the estimate, which leaves its density as it was (`_smc_reflect!`).
+        beta >= 1.0 && _smc_reflect!(tgt, X)
+        shrunk = _smc_shrunk_cov(_smc_theta_rows(tgt, X), w, Cprev)
         Cprev = shrunk.cov
         # The moves' coordinates: the shrunk covariance's whitening, which as a
         # metric in theta it used to be, and theta's triangular map learnt from
         # the cloud the last moves left, weighted to this stage's density. The
         # posterior's shape shows as `beta` nears 1, where under the whitening
         # alone the steps shrank (0.43 to 0.10 on the time series, 0.32 to 0.12
-        # on a 474-parameter model).
-        geo = _smc_geometry(X, w, shrunk.cov, transform)
+        # on a 474-parameter model). On the joint target the units' part is
+        # refitted to the cloud too (`_smc_stage_geo`).
+        geo = _smc_stage_geo(tgt, X, w, shrunk.cov, transform, beta, fit_rng)
         # The coreset for this stage's moves, from every unit's term at the
         # cloud before it is resampled (the duplicates after it say nothing
         # new); none where no size is cheaper than moving in full.
         fit = nothing
         if use_coreset && full.terms !== nothing
-            # A cloud state's share of the moves: a chain's, over its states.
-            price = _SMCPrice(nmv * leap * gvalues / span, beta, vbudget, inflate, false)
+            # A cloud state's share of the moves: one transition.
+            price = _SMCPrice(leap * gvalues, beta, vbudget, inflate, false)
             fit = _smc_coreset_fit(full.terms, full.total, unit_cost, price,
                 _smc_full_price(price), fit_rng)
         end
         cs_stage = fit === nothing ? nothing : CTSEMCoreset(fit.units, fit.weights)
         # Waste-free: `nchains` starts resampled from the cloud, each a chain
-        # of `nmv` moves, and every state of every chain the next cloud.
+        # of `nmv` moves, and the state after each move the next cloud.
         idx = _smc_systematic(w, rng, nchains)
         Xpre = X[:, idx]
         lp_pre = lp[idx]
         # Where each chain begins, pilot included, and the coreset's value
         # there: the backward kernel's weight reads the coreset's error at a
         # state and at its chain's start.
-        lc_pre = cs_stage === nothing ? lp_pre : _smc_coreset_values(objective, Xpre, cs_stage)
-        td! = _smc_through(tempered_for(objective, cs_stage, beta), geo)
+        lc_pre = cs_stage === nothing ? lp_pre : _smc_coreset_values(tgt, Xpre, cs_stage)
+        td! = _smc_through(_smc_tempered(tgt, objective, cs_stage, beta), geo)
         # The step: on the first stage, which has none, one particle's dual
         # averaging; after it, what the last stage's moves set
         # (`_smc_next_step`). A failed pilot starts from 0.1.
@@ -998,24 +1191,24 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         tpilot = time()
         if step <= 0
             piloted = try
-                _run_chain(td!, _jmap_theta_inverse(geo, Xpre[:, 1]), metric,
-                    Random.Xoshiro(hash((UInt64(seed), stage, 0))), 2 * Int(pilot), 1,
+                _run_chain(td!, _smc_latent(geo, Xpre[:, 1]), metric,
+                    Random.Xoshiro(hash((UInt64(seed), stage, 0))), 2 * pilot, 1,
                     mdepth, tacc, mdelta, 0.0, false, nothing; init_eps=step)
             catch err
                 err isa InterruptException && rethrow()
                 nothing
             end
             if piloted !== nothing && isfinite(piloted.stepsize) && piloted.stepsize > 0
-                Xstart[:, 1] .= _jmap_theta(geo, piloted.x)[1]
+                Xstart[:, 1] .= _smc_point(geo, piloted.x)
                 step = piloted.stepsize
             else
                 step = 0.1
             end
         end
         pilot_secs = time() - tpilot
-        # Chain `i`'s states are columns `(i - 1) span + 1` to `i span`, its
-        # start first; a chain whose start the density refuses stays there.
-        Xnew = Xstart[:, repeat(1:nchains; inner=span)]
+        # Chain `i`'s states are columns `(i - 1) nmv + 1` to `i nmv`; a chain
+        # whose start the density refuses stays there.
+        Xnew = Xstart[:, repeat(1:nchains; inner=nmv)]
         acc = zeros(nchains)
         dep = zeros(nchains)
         lf = zeros(nchains)
@@ -1029,40 +1222,41 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         stage_metric = metric
         stage_geo = geo
         _each_point!(objective, nchains, mode; coreset=cs_stage, scratch=nuts_scratch) do i, obj, s
-            out = _smc_move(_smc_through(tempered_for(obj, cs_stage, stage_beta), stage_geo),
+            out = _smc_move(_smc_through(_smc_tempered(tgt, obj, cs_stage, stage_beta),
+                    stage_geo),
                 stage_geo, Xstart[:, i], s, Random.Xoshiro(hash((UInt64(seed), stage, i))),
                 stage_step, stage_metric, nmv, mdepth, mdelta)
             out === nothing && return nothing
-            Xnew[:, ((i - 1) * span + 1):(i * span)] .= out.states
+            Xnew[:, ((i - 1) * nmv + 1):(i * nmv)] .= out.states
             acc[i] = _smc_mean(out.chain.accept)
             dep[i] = _smc_mean(out.chain.depth)
             lf[i] = _smc_leapfrogs(out.chain.depth)
             ndiv[i] = count(out.chain.divergent)
-            mv[i] = view(out.states, :, span) != view(out.states, :, 1) ? 1 : 0
+            mv[i] = view(out.states, :, nmv) != view(Xstart, :, i) ? 1 : 0
             okp[i] = true
             return nothing
         end
         X = Xnew
         Xfrom = Xstart
-        Xto = X[:, span:span:end]
+        Xto = X[:, nmv:nmv:end]
         # Each state's chain start, against which its correction is read.
-        Xpre = Xpre[:, repeat(1:nchains; inner=span)]
-        lp_pre = lp_pre[repeat(1:nchains; inner=span)]
-        lc_pre = lc_pre[repeat(1:nchains; inner=span)]
+        Xpre = Xpre[:, repeat(1:nchains; inner=nmv)]
+        lp_pre = lp_pre[repeat(1:nchains; inner=nmv)]
+        lc_pre = lc_pre[repeat(1:nchains; inner=nmv)]
         nok = max(1, count(okp))
         count(okp) > 0 && (leap = sum(lf) / nok)
-        full = _smc_terms(objective, X, use_coreset)
+        full = _smc_values(tgt, X, use_coreset, mode)
         lp = full.value
         owed = zeros(ncloud)
         if cs_stage !== nothing
-            lc = _smc_coreset_values(objective, X, cs_stage)
+            lc = _smc_coreset_values(tgt, X, cs_stage)
             @inbounds for i in 1:ncloud
                 owed[i] = _smc_move_correction(beta, lp[i], lc[i], lp_pre[i], lc_pre[i],
                     view(X, :, i) != view(Xpre, :, i))
             end
             inflate = _smc_inflation(owed, X, Xpre, beta, fit.error, inflate)
         end
-        lq = _smc_columns(logq, X)
+        lq = _smc_logqs(tgt, X)
         push!(stages, (beta=beta, step=step, accept=sum(acc) / nok, depth=sum(dep) / nok,
             moved=sum(mv) / nchains, divergent=sum(ndiv), shrink=shrunk.lambda, logz=inc,
             mapped=stage_geo.tri !== nothing,
@@ -1097,6 +1291,29 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     _progress_done(reporter, "$(length(stages)) stages")
     beta >= 1.0 || @warn "tempered SMC did not reach the posterior in $(maxstages) stages; the draws are from beta = $(beta)"
     smc_secs = time() - t0
+    # The final chains start in the loadings' signs at the estimate, as the
+    # last stage's moves began.
+    beta >= 1.0 && _smc_reflect!(tgt, X)
+    stagerec = _smc_stages_record(stages)
+    # Where the target hands over (`_smc_hands_over`), NUTS through the map's
+    # kept draws take the particles from here, in place of the final phase
+    # below (`_smc_finish`, sample_smc_joint.jl).
+    if _smc_hands_over(tgt)
+        r = _smc_finish(tgt, X, owed, full, geo, step, nmv, kept; coreset=use_coreset,
+            seed=seed, ndraws=nfirst,
+            min_ess=min_ess, mean_ess=mean_ess, max_draws=max_draws,
+            rhat_target=rhat_target, maxdepth=mdepth, target_accept=tacc, maxdelta=mdelta,
+            verbose=verbose, progress_overwrite=progress_overwrite,
+            progress_callback=progress_callback, progress_sink=progress_sink)
+        return merge(r, (forward_gradients=ctsem_forward_gradients() - forward0,
+            explosive_passes=ctsem_explosive_passes() - explosive0,
+            sampler="smc", nparticles=np, nmoves=nmv, widen=widen, transform=transform,
+            stagerec..., smc_secs=smc_secs, parallel=String(mode),
+            # On a coreset in the stages or in the kept draws, whose own record
+            # (`coreset_size` and its fellows) is `r`'s.
+            coreset=r.coreset || any(s.coreset_size > 0 for s in stages)),
+            _smc_record(tgt, r))
+    end
 
     # The final phase: particles run on as chains at the posterior, with the
     # step and metric the last stage left, until the one stopping rule is met;
@@ -1105,9 +1322,9 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     # stage's moves left owing. As many chains as the target needs, more
     # chains before longer ones (see the file comment), sharing the particles'
     # draw budget.
-    tau = _smc_move_tau(Xfrom, Xto, nmv)
+    tau = _smc_move_tau(_smc_theta_rows(tgt, Xfrom), _smc_theta_rows(tgt, Xto), nmv)
     # The final chains start from the last stage's chain ends (file comment).
-    pool = collect(span:span:size(X, 2))
+    pool = collect(nmv:nmv:size(X, 2))
     nfinal = length(pool)
     order = pool[_smc_spread_order(nfinal)]
     final_fit = nothing
@@ -1142,7 +1359,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     final_step = step
     final_metric = metric
     # The final chains run in the last stage's coordinates; every reader of
-    # their draws reads them in theta (`_smc_theta_chains`).
+    # their draws reads them in theta (`_smc_thetas`, `_smc_pool`).
     final_geo = geo
     # Each batch of chains, started or extended, reports into one line
     # (`_ChainsReport`).
@@ -1156,7 +1373,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
             _each_point!(objective, length(ks), mode; coreset=cs_final,
                 scratch=nuts_scratch) do i, obj, s
                 from[i], res[i] = _smc_final_chain(
-                    _smc_through(_smc_logdensity(obj, cs_final, gradient_method), final_geo),
+                    _smc_through(_smc_density(tgt, obj, cs_final), final_geo),
                     final_geo, Xf, ks[i], size(Xf, 2), s,
                     Random.Xoshiro(hash((UInt64(seed), 0, off + i))),
                     final_step, final_metric, nfirst, mdepth, mdelta,
@@ -1185,7 +1402,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
             fmin_ess = Float64(min_ess) / planned
             fmean_ess = Float64(mean_ess) / planned
         end
-        v = _sample_verdict(_jmap_thetas(final_geo, _pool_draws(held[], npar)),
+        v = _sample_verdict(_smc_thetas(final_geo, _pool_draws(held[], ndim)),
             fill(nfirst, n), nfirst, nfirst,
             fmin_ess, fmean_ess, nfirst, Float64(rhat_target), false)
         v.met && break
@@ -1193,7 +1410,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         start_chains!(order[(n + 1):min(nfinal, max(n + 1, ceil(Int, 1.25 * shortfall * n)))])
     end
     nch = length(start)
-    max_final = cld(max(Int(max_draws), nfirst) * np, nch)
+    max_final = cld(max(max_draws, nfirst) * np, nch)
     extend! = function (wanted, attempt)
         previous = held[]
         more = Vector{_ChainResult}(undef, length(previous))
@@ -1203,7 +1420,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
             _each_point!(objective, length(previous), mode; coreset=cs_final,
                 scratch=nuts_scratch) do i, obj, s
                 more[i] = _smc_final_more(
-                    _smc_through(_smc_logdensity(obj, cs_final, gradient_method), final_geo),
+                    _smc_through(_smc_density(tgt, obj, cs_final), final_geo),
                     previous[i], Random.Xoshiro(UInt64(seed + 1000 * attempt) + UInt64(i)),
                     wanted, mdepth, mdelta, _chain_handle(moreline, i))
                 return nothing
@@ -1212,13 +1429,12 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         held[] = _merge_chains(previous, more)
         return nothing
     end
-    run = _sample_until_target(() -> _jmap_thetas(final_geo, _pool_draws(held[], npar)),
+    run = _sample_until_target(() -> _smc_thetas(final_geo, _pool_draws(held[], ndim)),
         extend!, nch, nfirst,
         fmin_ess, fmean_ess, max_final, Float64(rhat_target), verbose; t0=t0)
     nper = run.total
     trace = run.trace
     reweigh = cs_final !== nothing || any(!iszero, owed_f)
-    pooled = _sample_pool(_smc_theta_chains(final_geo, held[]), nch, nper, npar)
     reweigh && _smc_final_weights!(fw, objective, cs_final, owed_f, lp_f, Xf, start,
         _smc_theta_chains(final_geo, held[]))
     lw = reweigh ? reduce(vcat, fw.lw) : Float64[]
@@ -1231,7 +1447,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         trace.ess[end] * final_correction < max(Float64(min_ess), Float64(mean_ess)) &&
         final_correction < planned && nper < max_final
         keep_share = max(final_correction, 0.01)
-        extra = _sample_until_target(() -> _jmap_thetas(final_geo, _pool_draws(held[], npar)),
+        extra = _sample_until_target(() -> _smc_thetas(final_geo, _pool_draws(held[], ndim)),
             extend!, nch, nper,
             Float64(min_ess) / keep_share, Float64(mean_ess) / keep_share, max_final,
             Float64(rhat_target), verbose; t0=t0)
@@ -1240,13 +1456,16 @@ function ctsem_sample_smc(objective, values::AbstractVector;
             trace = (draws=vcat(trace.draws, extra.trace.draws),
                 secs=vcat(trace.secs, extra.trace.secs), ess=vcat(trace.ess, extra.trace.ess),
                 rhat=vcat(trace.rhat, extra.trace.rhat))
-            pooled = _sample_pool(_smc_theta_chains(final_geo, held[]), nch, nper, npar)
             _smc_final_weights!(fw, objective, cs_final, owed_f, lp_f, Xf, start,
                 _smc_theta_chains(final_geo, held[]))
             lw = reduce(vcat, fw.lw)
             final_correction = _smc_kept(lw)
         end
     end
+    # Theta at every draw (`_smc_pool`).
+    reported = _smc_pool(tgt, final_geo, held[], nch, nper, seed, verbose,
+        progress_overwrite, progress_sink)
+    pooled = reported.pooled
 
     draws = pooled.draws
     # The chains' effective sizes times the share the correction keeps, which
@@ -1275,33 +1494,24 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         bound=pooled.bound, depth=pooled.depth, energy=pooled.energy,
         halvings=pooled.halvings, halved=pooled.halved)
     return merge(_sample_result(corrected_pool; nchains=nch, ndraws=nper, npar=npar,
-        ndim=npar, maxdepth=mdepth, stepsize=fill(final_step, nch),
+        ndim=npar + reported.ndev, maxdepth=mdepth, stepsize=fill(final_step, nch),
         target_accept=fill(final_target, nch),
-        warmup_divergent=zeros(Int, nch), trace=trace, diagnostics=diagnostics), (
+        warmup_divergent=zeros(Int, nch), trace=trace, diagnostics=diagnostics,
+        saved_effects=reported.saved, effects=reported.effects), (
         forward_gradients=ctsem_forward_gradients() - forward0,
         explosive_passes=ctsem_explosive_passes() - explosive0,
-        sampler="smc", nparticles=np, nmoves=nmv, widen=Float64(widen),
-        transform=transform, stage_mapped=[s.mapped for s in stages],
-        stage_map_parents=[s.map_parents for s in stages],
-        nstages=length(stages),
-        stage_beta=[s.beta for s in stages], stage_step=[s.step for s in stages],
-        stage_accept=[s.accept for s in stages], stage_depth=[s.depth for s in stages],
-        stage_moved=[s.moved for s in stages], stage_divergent=[s.divergent for s in stages],
-        stage_shrink=[s.shrink for s in stages], stage_logz=[s.logz for s in stages],
-        stage_secs=[s.secs for s in stages], stage_pilot_secs=[s.pilot_secs for s in stages],
-        smc_secs=smc_secs,
+        sampler="smc", nparticles=np, nmoves=nmv, widen=widen,
+        transform=transform, stagerec..., smc_secs=smc_secs,
         coreset=use_coreset || any(s.coreset_size > 0 for s in stages),
         nunits=nunits,
-        stage_coreset_size=[s.coreset_size for s in stages],
-        stage_coreset_share=[s.coreset_share for s in stages],
-        stage_coreset_error=[s.coreset_error for s in stages],
-        stage_correction_ess=[s.correction_ess for s in stages],
-        stage_corrected=[s.corrected for s in stages],
         final_tau=tau,
         final_coreset_size=cs_final === nothing ? 0 : length(cs_final.units),
         final_coreset_error=final_fit === nothing ? NaN : final_fit.error,
         final_kept_expected=expected_kept,
         final_correction_ess=final_correction,
         parallel=String(mode),
-    ))
+    ), _smc_record(tgt, reported))
 end
+
+_smc_dimensions_text(t::_SMCMarginal) = string(length(t.m0), " dimensions")
+_smc_start_text(t::_SMCMarginal, widen::Real) = string("the metric's normal at ", widen, "x")

@@ -56,7 +56,7 @@ test_that("Julia pop_* arrays match Stan's constrained parameters", {
   stan_spec <- suppressMessages(ctFit(data, model, backend = "stan", fit = FALSE))
   stan_pop <- suppressMessages(ctsem:::stan_constrainsamples(sm = ctsem:::stanmodels$ctsm,
     standata = stan_spec$standata, samples = matrix(raw, nrow = 1), cores = 1,
-    pcovn = 500, dokalman = FALSE, savesubjectmatrices = FALSE))
+    pcovn = 5000, dokalman = FALSE, savesubjectmatrices = FALSE))
 
   fit <- .summary_pointfit(spec, model, raw, "julia")
   backend_pop <- ctsem:::.ctBackendPopArrays(fit)
@@ -184,7 +184,7 @@ test_that("every covmattransform means the same thing on both backends", {
 #
 # An estimate of positive infinity is worse than a blank, because a blank with
 # a sentence beside it sends the reader to fit$identifiability and an Inf sends
-# them nowhere. `.ctBackendMarkNoWidth` already makes the same judgement one
+# them nowhere. `.ctReportSummary()` makes the same judgement one
 # column over, for a parameter whose width the curvature cannot supply.
 #
 # Unit and julia-free: arranging a fit that lands somewhere degenerate is
@@ -688,7 +688,7 @@ test_that("summary reports fixed effects and system matrices, with intervals onl
   expect_match(interval$uncertaintyNote, flat, fixed = TRUE)
 
   expect_output(print(interval), "System Matrices")
-  expect_output(print(interval), "Fixed-effects")
+  expect_output(print(interval), "Population-level parameters")
 })
 
 test_that("a default julia fit carries uncertainty, as an optimized Stan fit does", {
@@ -865,6 +865,44 @@ test_that("a draw whose population covariance does not factor is left out", {
   expect_true(all(is.finite(pars$result)))
 })
 
+test_that("subject values at draws are those at each draw's modes", {
+  skip_without_julia()
+  # Each subject's values at a draw are linearised about the estimate and
+  # checked against the modes at the draw. Over this fit's 1000 posterior
+  # draws a subject's values move by up to 12, where the linearisation alone
+  # was off by 7 (0.4 at the five draws here); its effects are Gaussian and
+  # integrated by the filter, so the values at a draw are exact.
+  fit <- ctsemtestfit
+  pars <- ctSubjectPars(fit, pointest = FALSE, nsamples = 5,
+    uncertainty = "population")
+  draws <- ctsem:::.ctBackendRawSamples(fit)
+  keep <- unique(round(seq(1, nrow(draws), length.out = 5)))
+  exact <- vapply(keep, function(k) {
+    at <- fit
+    at$estimate$raw <- draws[k, ]
+    at$estimate$rawposterior <- NULL
+    ctSubjectPars(at)[1, , ]
+  }, matrix(0, dim(pars)[2], dim(pars)[3]))
+  exact <- aperm(exact, c(3, 1, 2))
+  # The modes re-solved at the fit's own estimate, for the tests after this.
+  invisible(ctSubjectPars(fit))
+  expect_equal(unname(pars), unname(exact), tolerance = 1e-6)
+
+  # The linearisation alone, which the check replaces.
+  spec <- ctsem:::.ctBackendSpec(fit)
+  module <- ctsem:::.ctJuliaModule(spec$project)
+  objective <- ctsem:::.ctJuliaObjective(fit,
+    layer = !ctsem:::.ctBackendHybridReports(spec))
+  linear <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
+    objective, ctsem:::.ctJuliaPut(as.matrix(draws[keep, , drop = FALSE])),
+    ctsem:::.ctJuliaNumericVector(fit$estimate$raw), ti_effects = FALSE,
+    tolerance = Inf))
+  checked <- ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_subject_values(
+    objective, ctsem:::.ctJuliaPut(as.matrix(draws[keep, , drop = FALSE])),
+    ctsem:::.ctJuliaNumericVector(fit$estimate$raw), ti_effects = FALSE))
+  expect_gt(max(abs(as.numeric(linear) - as.numeric(checked))), 0.1)
+})
+
 test_that("the Stan summary path is unchanged by the shared refactor", {
   skip_without_julia()
   # ctSummaryMatrices.ctStanFit and ctDiscretePars now route through shared
@@ -932,55 +970,6 @@ test_that("engine-side cell selection returns exactly what full transfer did", {
     rows = ctsem:::.ctBackendCellPositions(cells[2L, , drop = FALSE], layout))
   expect_equal(nrow(narrow), 1L)
   expect_lt(nrow(narrow), nrow(full))
-})
-
-# A coordinate with no curvature reaches the reader through the summary tables,
-# not through the diagnostics object, so the mapping from raw coordinate names
-# to table row names is the part that has to be right. The two vocabularies
-# differ by a prefix and, on a multilevel Laplace fit, by the level: the raw
-# vector says `popsd_a.study` where the section is `popsd.study` and the row is
-# `a`.
-test_that("no-width coordinates are matched to the rows that report them", {
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("popsd_diff_eta1",
-      c("drift_eta1", "diff_eta1"), "popsd_"),
-    c(FALSE, TRUE))
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("rawcor_diff_eta1__drift_eta1",
-      c("diff_eta1__drift_eta1"), "rawcor_"),
-    TRUE)
-  # The level travels on the raw name and in the section heading, so it has to
-  # be put back before the comparison or a multilevel fit would match nothing.
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("popsd_a.study", "a", "popsd_", "study"),
-    TRUE)
-  expect_equal(
-    ctsem:::.ctBackendNoWidthRows("popsd_a.subject", "a", "popsd_", "study"),
-    FALSE)
-  # A model parameter is spelled the same way in both, so no prefix.
-  expect_equal(ctsem:::.ctBackendNoWidthRows("lambda", c("lambda", "drift"), ""),
-    c(TRUE, FALSE))
-  expect_equal(ctsem:::.ctBackendNoWidthRows(character(), c("a", "b"), "popsd_"),
-    c(FALSE, FALSE))
-})
-
-test_that("marking a row blanks its width and keeps its estimate", {
-  table <- data.frame(mean = c(0.6, -0.4), sd = c(0.009, 0.02),
-    `2.5%` = c(0.579, -0.44), `50%` = c(0.597, -0.4),
-    `97.5%` = c(0.614, -0.36), z = c(65.3, -20),
-    row.names = c("diff_eta1__drift_eta1", "drift_eta1"), check.names = FALSE)
-  marked <- ctsem:::.ctBackendMarkNoWidth(table, c(TRUE, FALSE))
-  # The point value stays (mean and median): an arbitrary point on the ridge,
-  # but what the optimiser returned, and there is nothing else to print. The
-  # sd, the interval and the z are the ones claiming something the data does
-  # not say.
-  expect_equal(marked$mean, c(0.6, -0.4))
-  expect_equal(marked[["50%"]], c(0.597, -0.4))
-  expect_true(all(is.na(unlist(marked[1, c("sd", "2.5%", "97.5%", "z")]))))
-  # And the identified row is untouched, column for column.
-  expect_equal(marked[2, ], table[2, ])
-  # Nothing flagged, nothing changed.
-  expect_equal(ctsem:::.ctBackendMarkNoWidth(table, c(FALSE, FALSE)), table)
 })
 
 test_that("a fit's note says where the check found the normal wrong, or the fit jumped", {

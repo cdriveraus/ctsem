@@ -32,14 +32,17 @@ simpleStateCheck <- function(x){   #checks if system matrix elements that refere
 #'     or \code{\link{ctFitCheckCov}} for the lagged covariance check alone.
 #'   \item \code{ctFitUpdateModel} and \code{ctStanUpdModel}: use
 #'     \code{\link{ctFitUpdate}}, which takes new data and new arguments.
-#'   \item \code{ctModelCoverage_check}: renamed \code{\link{ctCoverageCheck}},
-#'     with camelCase arguments (\code{fittingModel}, \code{fitArgs},
-#'     \code{fitCores}, \code{generateCores}, \code{plotEvery}).
+#'   \item \code{ctModelCoverage_check}: fit the model with
+#'     \code{\link{ctFit}}, then use \code{\link{ctPower}} on the fit.
+#'   \item \code{ctEmpiricalBayesFit}: fit random effects with
+#'     \code{\link{ctFit}}, and get each subject's estimates with
+#'     \code{\link{ctSubjectPars}}.
 #' }
 #'
 #' @param ... Ignored.
 #' @name ctsem-defunct
 #' @aliases ctCheckFit ctFitUpdateModel ctStanUpdModel ctModelCoverage_check
+#'   ctEmpiricalBayesFit
 #' @keywords internal
 #' @export
 ctFitUpdateModel <- function(...) .Defunct('ctFitUpdate')
@@ -59,9 +62,16 @@ ctCheckFit <- function(...) .Defunct('ctPostPredPlots', msg = paste0(
 
 #' @rdname ctsem-defunct
 #' @export
-ctModelCoverage_check <- function(...) .Defunct('ctCoverageCheck', msg = paste0(
-  "'ctModelCoverage_check' is defunct. Use ctCoverageCheck(), whose arguments ",
-  "are camelCase: fittingModel, fitArgs, fitCores, generateCores, plotEvery."))
+ctModelCoverage_check <- function(...) .Defunct('ctPower', msg = paste0(
+  "'ctModelCoverage_check' is defunct. Fit the model with ctFit(), then use ",
+  "ctPower(fit), which generates data at the fit's estimates with the design ",
+  "of its data and reports how often each interval covers."))
+
+#' @rdname ctsem-defunct
+#' @export
+ctEmpiricalBayesFit <- function(...) .Defunct('ctFit', msg = paste0(
+  "'ctEmpiricalBayesFit' is defunct. Fit random effects with ctFit(), and get ",
+  "each subject's estimates with ctSubjectPars()."))
 
 
 
@@ -693,7 +703,7 @@ simplifystanfunction<-function(bcalc,simplify=TRUE){ #input text of list of comp
 # Shared by both backends, despite living in the stan model writer: the julia
 # path reads these codes too (R/ctBackendSummary.R, R/ctJuliaBackend.R). Do not
 # delete with stan.
-.ctMatricesList <- function(unsafe=FALSE){
+.ctMatricesList <- function(){
   base <- c(PARS=10, T0MEANS=1,LAMBDA=2,DRIFT=3,DIFFUSION=4,MANIFESTVAR=5,MANIFESTMEANS=6, CINT=7,
     T0VAR=8,TDPREDEFFECT=9)
   jacobian = c(JAx=52,Jtd=53,Jy=54) #J0=51,
@@ -707,7 +717,8 @@ simplifystanfunction<-function(bcalc,simplify=TRUE){ #input text of list of comp
   # `base` because the stan programs are generated from `base`
   # (dev/regenerate-stan.R), and would otherwise declare and compute matrices
   # no stan fit can have.
-  julia <- c(THRESHOLDS=11, ASYMPTOTES=12, RESPONSE=13, WIENER=14)
+  julia <- c(THRESHOLDS=11, ASYMPTOTES=12, RESPONSE=13, WIENER=14, MIXTURE=15,
+    TDRANDOM=16)
   all <- c(base,jacobian,asymptotic, extra, julia)
   mn <- list(base=base, jacobian=jacobian, asymptotic=asymptotic, extra=extra,
     julia=julia, all=all)
@@ -725,7 +736,7 @@ simplifystanfunction<-function(bcalc,simplify=TRUE){ #input text of list of comp
 # every parameter. Shared by both backends (R/ctJuliaBackend.R reads matsetup),
 # and unrelated to the exported ctModelMatrices() accessor in R/ctStanModel.R.
 .ctModelMatSetup <-function(ctm){
-  mats <- .ctMatricesList(unsafe=TRUE)
+  mats <- .ctMatricesList()
   ctspec <- ctm$pars
   n.TIpred <- ctm$n.TIpred
   freepar <- 0
@@ -1002,7 +1013,7 @@ simplifystanfunction<-function(bcalc,simplify=TRUE){ #input text of list of comp
   return(ctm)
 }
 
-ctStanModelWriter <- function(ctm, gendata, extratforms,matsetup, simplify=TRUE){
+ctStanModelWriter <- function(ctm, gendata, extratforms, simplify=TRUE){
   #if arguments change make sure to change ctFit !
   
   mats <- .ctMatricesList()

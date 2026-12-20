@@ -21,7 +21,7 @@ t_spec <- el(spec <- suppressWarnings(suppressMessages(ctFit(P$d, P$m,
 obj <- ctsem:::.ctJuliaObjective(spec)
 npar <- ctsem:::.ctBackendNpar(spec)
 x <- rnorm(npar, 0, .01)
-t_grad <- min(sapply(1:3, function(i) el(ctJuliaEvaluate(spec, x, gradient = TRUE))))
+t_grad <- min(sapply(1:3, function(i) el(ctFitObjective(spec, x, gradient = TRUE))))
 t_hess <- el(ctsem:::.ctBackendHessianAt(spec, x))
 t_full <- el(f1 <- fitit(P$d, list(estonly = FALSE)))
 t_nocare <- el(f2 <- fitit(P$d, list(estonly = FALSE, carefulfit = FALSE)))

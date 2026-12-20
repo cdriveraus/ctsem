@@ -157,8 +157,6 @@ using LinearAlgebra
 using Random
 using Printf
 
-export ctsem_sample
-
 """
     _sample_initial_point(sampler, values, metric, rng, scale, logdensity!)
 
@@ -325,8 +323,7 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     metric::CTSEMMetric, rng::AbstractRNG,
     nwarmup::Int, ndraws::Int, maxdepth::Int, target_accept::Float64,
     maxdelta::Float64, init_scale::Float64, adapt_metric::Bool,
-    adapt::Union{Nothing,Vector{Bool}}; settle_tol::Float64=0.0,
-    init_eps::Float64=0.0,
+    adapt::Union{Nothing,Vector{Bool}}; init_eps::Float64=0.0,
     resume::Union{Nothing,_ChainResult}=nothing,
     progress::_ChainReport=_ChainReport(),
     callback::CTSEMCallback=CTSEMCallback(nothing))
@@ -339,12 +336,14 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     if resume !== nothing
         x = copy(resume.x)
         logp = logdensity!(g, x)
+        _surrogate_start!(logdensity!, x, logp)
         return _continue_chain(logdensity!, ws, rng, x, g, logp,
             resume.stepsize, resume.metric, ndraws, maxdepth, maxdelta, progress,
             callback; target=resume.target)
     end
     x, logp = _sample_initial_point(centre, metric, rng, init_scale,
         logdensity!, g)
+    _surrogate_start!(logdensity!, x, logp)
     # A first coreset before warm-up, from draws of the normal the chain
     # starts in, where the density fits one (sample_surrogate.jl).
     if nwarmup > 0 && _surrogate_training(logdensity!)
@@ -382,8 +381,6 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     trainstates = _surrogate_training(logdensity!) ? Vector{Vector{Float64}}() : nothing
     train_at = _surrogate_train_at(nwarmup)
     warmup_divergent = 0
-    warmup_used = nwarmup
-    settled = 0
 
     iteration = 0
     depths = 0
@@ -432,51 +429,15 @@ function _run_chain(logdensity!, centre::Vector{Float64},
         # different metric and a different step size, and pooling them biases
         # the estimate toward wherever the chain used to be rather than where
         # it is.
-        previous = current
         current = _estimate_metric(window_draws, current; adapt=adapt)
         empty!(window_draws)
         eps = _dual_restart!(da, _init_stepsize(logdensity!, current, rng, x, g,
             logp, ws))
-        # Stop warming up once the metric has stopped moving.
-        #
-        # Stan's schedule runs a fixed number of iterations whatever happens,
-        # which is the safe default and often twice what a well-started chain
-        # needs -- and here the chain *is* well started, from a fit, with a
-        # metric read off its curvature. Two consecutive windows that agree to
-        # within `settle_tol` mean the remaining windows would re-estimate the
-        # same matrix, so the terminal buffer is run and warmup ends.
-        #
-        # **Measured, and it loses badly.** On the N=200 augmented marginal
-        # route: adaptive warmup took 1795 s to reach min ESS 142.8 (hitting an
-        # 8000-draw budget without meeting its targets), against 559 s for min
-        # ESS 246.3 on the fixed schedule -- 0.080 against 0.441 ESS/s, a factor
-        # of 5.5 the wrong way. The reason the reasoning above is wrong: a
-        # metric that has stopped *moving* is not the same as a metric that is
-        # *good*. Two agreeing windows early mean the estimate has converged to
-        # what a few hundred draws can say, and that estimate is then used for
-        # every remaining draw, so the sampling phase pays for the whole run
-        # what the warmup saved once. Hence `settle_tol = 0` -- off -- as the
-        # default, and this comment rather than a removal, so the idea is not
-        # re-invented and re-measured.
-        if settle_tol > 0 && _metric_settled(previous, current, settle_tol)
-            settled += 1
-            if settled >= 2
-                remaining = min(nwarmup - iteration, _ADAPT_TERM_BUFFER)
-                for _ in 1:remaining
-                    iteration += 1
-                    _surrogate_begin!(logdensity!, x, g)
-                    step = _nuts_transition!(ws, logdensity!, current, rng, x, g,
-                        logp, eps, maxdepth, maxdelta)
-                    logp = _surrogate_correct!(logdensity!, x, g, step.logp, rng)
-                    step.divergent && (warmup_divergent += 1)
-                    eps = _dual_update!(da, step.accept)
-                end
-                warmup_used = iteration
-                break
-            end
-        else
-            settled = 0
-        end
+        # Ending the warm-up once two windows' metrics agreed was measured and
+        # removed: on 200 subjects' augmented marginal it gave 0.080 effective
+        # draws a second against the fixed schedule's 0.441. Two early windows
+        # agree at what a few hundred draws can say, and every later draw then
+        # runs on that estimate.
     end
     eps = _dual_final(da)
     # A warm-up that ended before `train_at` (an early stop) fits from what it
@@ -485,17 +446,17 @@ function _run_chain(logdensity!, centre::Vector{Float64},
     trainstates === nothing || (logp = _surrogate_fit!(logdensity!,
         trainstates, x, g, logp))
     logp = _surrogate_batch!(logdensity!, x, g, logp)
-    # Forced: warmup may finish inside a callback interval (a short run, or
-    # the settle_tol early-stop above), and the transition to sampling is
+    # Forced: warmup may finish inside a callback interval (a short run), and
+    # the transition to sampling is
     # exactly the state a live watcher should not miss.
-    _invoke_callback(callback, "warmup", warmup_used, nwarmup, logp,
+    _invoke_callback(callback, "warmup", nwarmup, nwarmup, logp,
         warmup_divergent; force=true)
 
     sampled = _sample_draws!(logdensity!, ws, rng, x, g, logp, eps, current,
         ndraws, maxdepth, maxdelta, progress, callback)
     return _ChainResult(sampled.draws, sampled.accept, sampled.divergent,
         sampled.bound, sampled.depth, sampled.energy, sampled.eps,
-        warmup_divergent, warmup_used, copy(x), current, da.target, sampled.halvings,
+        warmup_divergent, nwarmup, copy(x), current, da.target, sampled.halvings,
         sampled.halved)
 end
 
@@ -524,67 +485,17 @@ function _continue_chain(logdensity!, ws::_NUTSWorkspace, rng::AbstractRNG,
 end
 
 """
-    _sample_to_target(...)
-
-Sample until the effective sample size targets are met, or the draw budget runs
-out, whichever comes first.
-
-Draws arrive in batches, and after each one the diagnostics are recomputed over
-*everything so far*. Effective sample size and R-hat are properties of the whole
-run rather than of the latest batch, and stopping on a batch-local figure would
-be stopping on noise. Between batches every chain continues from where it
-stopped with its own step size and metric held fixed, so the result is one run
-of `total` draws rather than a concatenation of short ones.
-
-The per-chain state comes back with the draws, which is the same mechanism a
-caller uses to ask for more after looking at the answer.
-"""
-function _sample_to_target(density_for, centre, metric, nchains::Int,
-    parallel::Bool, seed::Integer, nwarmup::Int, ndraws::Int, maxdepth::Int,
-    target_accept::Float64, maxdelta::Float64, init_scale::Float64,
-    adapt_metric::Bool, adapt, settle_tol::Float64, min_ess::Float64,
-    mean_ess::Float64, max_draws::Int, rhat_target::Float64, npar::Int,
-    resume, verbose::Bool, overwrite::Bool=true; progress_callback=nothing,
-    progress_sink=nothing, init_eps::Float64=0.0, starts=nothing,
-    t0::Float64=time(), coordinate=nothing)
-
-    results = if resume === nothing
-        _sample_chains(nchains, parallel, seed, centre, metric, nwarmup, ndraws,
-            maxdepth, target_accept, maxdelta, init_scale, adapt_metric, adapt,
-            density_for; settle_tol=settle_tol, init_eps=init_eps,
-            progress=verbose, overwrite=overwrite,
-            progress_callback=progress_callback,
-            progress_sink=progress_sink, starts=starts)
-    else
-        _continue_chains(nchains, parallel, seed, ndraws, maxdepth, maxdelta,
-            density_for, resume; progress=verbose, overwrite=overwrite,
-            progress_callback=progress_callback, progress_sink=progress_sink)
-    end
-    held = Ref(results)
-    extend! = function (wanted, attempt)
-        held[] = _merge_chains(held[],
-            _continue_chains(nchains, parallel, seed + 1000 * attempt, wanted,
-                maxdepth, maxdelta, density_for, held[]; progress=verbose,
-                overwrite=overwrite, progress_callback=progress_callback,
-                progress_sink=progress_sink))
-        return nothing
-    end
-    run = _sample_until_target(() -> _pool_draws(held[], npar), extend!, nchains,
-        ndraws, min_ess, mean_ess, max_draws, rhat_target, verbose; t0=t0,
-        coordinate=coordinate)
-    return (results=held[], ndraws=run.total, trace=run.trace)
-end
-
-"""
     _sample_until_target(pool, extend!, nchains, ndraws, min_ess, mean_ess,
         max_draws, rhat_target, verbose)
 
-The stopping rule of `_sample_to_target`, for any sampler whose chains can be
-continued: `pool()` returns the population draws so far (`npar x (nchains *
+Draw until the effective sample sizes and R-hat meet their targets or the draw
+budget runs out, for any sampler whose chains can be continued. Draws arrive in
+batches, and after each one the diagnostics are recomputed over everything so
+far: they are properties of the whole run, and a batch's own would stop it on
+noise. `pool()` returns the population draws so far (`npar x (nchains *
 total)`, chain-major) and `extend!(wanted, attempt)` continues every chain by
-`wanted` draws with its tuning held fixed. The NUTS chains and the SAEM
-sampler's (`ctsem_saem_sample`) both stop here, so a run means the same thing
-whichever drew it.
+`wanted` draws with its tuning held fixed. Every sampler's chains stop here,
+so a run means the same thing whichever drew it.
 
 Returns the draws per chain at the end and a trace of every check: draws per
 chain, seconds since `t0`, the worst effective size (bulk or tail) and the
@@ -608,7 +519,7 @@ function _sample_until_target(pool, extend!, nchains::Int, ndraws::Int,
             reply === nothing ? 0 : Int(round(Float64(first(reply))))
         else
             # Each chain's length is read off the pool, which may leave out a
-            # stretch drawn as warm-up (`_jmap_final_learning`); the budget
+            # stretch drawn as warm-up (`_jmap_final`); the budget
             # counts every draw (`total`).
             P = pool()
             v = _sample_verdict(P, fill(size(P, 2) ÷ nchains, nchains), ndraws, total,
@@ -675,9 +586,12 @@ function _sample_verdict(pooled::AbstractMatrix, lengths::AbstractVector{<:Integ
         # quarter of the last batch -- a tiny follow-up costs a round of
         # scheduling and moves the estimate hardly at all -- and above by four
         # times it, so one badly mixing coordinate cannot demand an enormous
-        # single batch on the strength of an early, noisy estimate.
+        # single batch on the strength of an early, noisy estimate. At least a
+        # twentieth of the run so far too: a check reads every draw, so checks
+        # a fixed number of draws apart cost the square of a long run's length.
         shortfall = max(min_ess / max(worst, 1.0), mean_ess / max(average, 1.0))
-        wanted = clamp(ceil(Int, ndraws * (shortfall - 1)), fld(ndraws, 4), ndraws * 4)
+        fewest = max(fld(ndraws, 4), floor(Int, total / 20))
+        wanted = clamp(ceil(Int, ndraws * (shortfall - 1)), fewest, max(ndraws * 4, fewest))
         wanted = max(min(wanted, floor(Int, max_draws - total)), 0)
     end
     return (wanted=wanted, met=met, confirmed=confirmed, budget=budget,
@@ -689,9 +603,8 @@ end
         max_draws, rhat_target, was_met)
 
 `_sample_verdict` for a caller pooling chains that ran in separate processes,
-each continued by the `coordinate` keyword of `ctsem_sample`,
-`ctsem_sample_marginal` and `ctsem_saem_sample`. `lengths` are the chains'
-draw counts, which may differ, and the draws per chain the budget counts are
+each continued by the `coordinate` keyword of `ctsem_sample_map`. `lengths` are
+the chains' draw counts, which may differ, and the draws per chain the budget counts are
 their mean. `ndraws` is the first batch per chain, which sizes the next one as
 it does in one session.
 """
@@ -793,8 +706,8 @@ end
         warmup_divergent, trace, saved_effects, effects, ebfmi, diagnostics,
         target_accept)
 
-The record every sampler returns -- the joint and marginal NUTS samplers,
-tempered SMC and SAEM's kernel -- from its pooled draws and per-draw record
+The record every sampler returns -- NUTS through the map, NUTS with a fixed
+metric and tempered SMC -- from its pooled draws and per-draw record
 (`pooled`: `draws`, `accept`, `divergent`, `depth`, `energy`, as
 `_sample_pool` returns them). R reads it by name (`R/ctBackendSample.R`), so
 it is built once, here: a field added for one sampler is added for all, and
@@ -833,24 +746,6 @@ function _sample_result(pooled; nchains::Int, ndraws::Int, npar::Int, ndim::Int,
         min_ess=_finite_extremum(vcat(diagnostics.ess, diagnostics.ess_tail), minimum),
         target_trace=trace,
     )
-end
-
-"""
-    _with_sample_roots(f, laplace, values, kwargs, natural)
-
-`f()` with each full-rank level's effects standardised in a Cholesky ordered
-strongest-determined first for the run (`_with_root_orders`), the forward-mode
-gradients counted (`_with_forward_count`); a caller who passed any of the
-keywords named in `natural` (its own starts or state, in the natural order)
-keeps the natural order.
-"""
-function _with_sample_roots(f, laplace::CTSEMLaplaceObjective, values::AbstractVector,
-    kwargs, natural::Tuple)
-    npar = Int(get(kwargs, :npar, length(values)))
-    own = any(k -> get(kwargs, k, nothing) !== nothing, natural)
-    return _with_root_orders(laplace, collect(Float64, values)[1:npar], own) do
-        _with_forward_count(f)
-    end
 end
 
 """
@@ -902,12 +797,11 @@ end
 
 """`runner(c)` for every chain, as `_run_chains` runs them."""
 function _run_chains_on(runner, nchains::Int, parallel::Bool)
-    # `parallel = false` is a statement about the density, not a preference:
-    # `ctsem_sample_marginal` passes it because every chain evaluates one shared
-    # objective, whose workspaces are per chunk -- safe for one caller, a race
-    # for several. So it must mean one chain after another. A pool region cannot
+    # `parallel = false` must mean one chain after another: a caller passes it
+    # where its chains evaluate one shared objective whose workspaces are per
+    # chunk, safe for one caller and a race for several. A pool region cannot
     # promise that, since it hands a chain to any worker that happens to be idle,
-    # and whether one is idle depends on what ran before: a `ctJuliaEvaluate()`
+    # and whether one is idle depends on what ran before: a `ctFitObjective()`
     # or anything else outside a `cores` ceiling leaves the pool at full width.
     # 6b8a87b1 dropped this branch, and from then two in-process chains on two
     # threads drew order-1 different draws from the same seeds, and corrupted
@@ -919,8 +813,8 @@ function _run_chains_on(runner, nchains::Int, parallel::Bool)
         return nothing
     end
     # No objective here -- see the two-argument method. The store is sized by
-    # `ctsem_sample`, the caller that passes `parallel = true`, before any
-    # chain starts.
+    # the caller that passes `parallel = true` (`ctsem_sample_map`), before
+    # any chain starts.
     _laplace_parallel(1:nchains) do c
         runner(c)
         return true
@@ -958,29 +852,6 @@ function _merge_chains(a::Vector{_ChainResult}, b::Vector{_ChainResult})
         vcat(a[c].halved, b[c].halved)) for c in eachindex(a)]
 end
 
-"""Have two successive metric estimates stopped disagreeing?"""
-
-function _metric_settled(a::CTSEMMetric, b::CTSEMMetric, tol::Real)
-    length(a.factors) == length(b.factors) || return false
-    for k in eachindex(a.factors)
-        A = a.factors[k]
-        B = b.factors[k]
-        size(A) == size(B) || return false
-        # Every entry, not just the diagonal. The diagonals are the scale the
-        # step size is tuned against, which is true and not sufficient: the
-        # off-diagonal structure is the whole reason for a block metric, and it
-        # goes on being learned after the scales have settled.
-        for j in axes(A, 2), i in axes(A, 1)
-            reference = max(abs(A[j, j]), abs(B[j, j]), eps(Float64))
-            abs(A[i, j] - B[i, j]) / reference > tol && return false
-        end
-    end
-    return true
-end
-
-"""Iterations of step-size-only adaptation after the metric has settled."""
-const _ADAPT_TERM_BUFFER = 50
-
 """
     _sample_chains(nchains, parallel, seed, centre, metric, ..., density_for)
 
@@ -996,7 +867,7 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
     centre::Vector{Float64}, metric::CTSEMMetric, nwarmup::Int, ndraws::Int,
     maxdepth::Int, target_accept::Float64, maxdelta::Float64,
     init_scale::Float64, adapt_metric::Bool, adapt::Union{Nothing,Vector{Bool}},
-    density_for; settle_tol::Float64=0.0, init_eps::Float64=0.0,
+    density_for; init_eps::Float64=0.0,
     progress::Bool=false, overwrite::Bool=true, progress_callback=nothing,
     progress_sink=nothing, starts=nothing, chain_callback=nothing)
     return _run_chains(nchains, parallel, seed, nwarmup, ndraws,
@@ -1007,412 +878,9 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
             metric, rng, nwarmup, ndraws, maxdepth,
             target_accept, maxdelta, starts === nothing ? init_scale : 0.0,
             adapt_metric, adapt;
-            settle_tol=settle_tol, init_eps=init_eps, progress=reporter,
-            callback=watcher);
+            init_eps=init_eps, progress=reporter, callback=watcher);
         progress=progress, overwrite=overwrite,
         progress_callback=progress_callback, progress_sink=progress_sink,
         chain_callback=chain_callback)
 end
 
-"""
-    ctsem_sample(laplace, values; kwargs...)
-
-Sample the joint posterior over population parameters and random effects.
-
-`values` is where to start -- a Laplace estimate, normally, which is also what
-the initial metric is read from. Everything else has a Stan-compatible default:
-four chains, 500 warmup and 500 sampling iterations each, target acceptance 0.8,
-maximum tree depth 10.
-
-Returns population draws as `npar x (nchains * ndraws)`, chain-major, with the
-random effects summarised rather than returned unless `save_effects` is set.
-On the hybrid objective the effects its filter integrates are integrated in
-the density, as the map's are, and reported as the map reports them, in the
-layout of `report`, the same fit's layer (`_sample_report_effects`).
-Diagnostics come back alongside: split R-hat and effective sample size per
-parameter, divergences, tree depths, step sizes and E-BFMI.
-
-`adapt_metric=false` keeps the Laplace metric throughout, which is worth trying
-when warmup is short: it is already a good metric, and re-estimating it from a
-few hundred draws can be worse than leaving it alone.
-"""
-function _ctsem_sample(laplace::CTSEMLaplaceObjective, values::AbstractVector;
-    npar::Integer=length(values), nchains::Integer=4, nwarmup::Integer=500,
-    ndraws::Integer=500, maxdepth::Integer=10, target_accept::Real=0.8,
-    maxdelta::Real=1000.0, seed::Integer=20260828, init_scale::Real=1.0,
-    adapt_metric::Bool=true, adapt_effects::Bool=false, save_effects::Bool=false,
-    hessian::Union{Nothing,AbstractMatrix}=nothing, verbose::Bool=false,
-    min_ess::Real=0.0, mean_ess::Real=0.0, max_draws::Integer=0,
-    rhat_target::Real=1.01, settle_tol::Real=0.0, resume=nothing,
-    progress_overwrite::Bool=true, progress_callback=nothing,
-    progress_sink=nothing, stepsize::Real=0.0,
-    starts::Union{Nothing,AbstractMatrix}=nothing, report=nothing,
-    coordinate=nothing)
-
-    t0 = time()
-    nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
-    _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)
-    sampler = ctsem_sampler(laplace, npar)
-    start = collect(Float64, values)
-    # Builds the metric *and* solves each unit's conditional mode at `start`,
-    # leaving it on the Laplace object, which `ctsem_sample_start` then uses to
-    # place the effects. So the order of these two lines matters: reversed, the
-    # effects are placed at whatever the objective's last call left behind --
-    # zero on a fresh one -- and `ctsem_sample_metric` records what that was
-    # measured to do to a chain.
-    metric = ctsem_sample_metric(sampler, start; hessian=hessian)
-
-    # Grown before anything is spawned: a concurrent push! onto the shared
-    # workspace vector is a race, and one chain per slot is the whole reason
-    # chains can run at all.
-    # Chains and the loops inside them draw from one pool. There is no split to
-    # report because there is no longer a split: a chain takes a worker, and
-    # whatever workers are idle at any moment go to whichever chain's subject
-    # loop asks next. Saying "N threads each" would be a promise nothing makes.
-    width = _laplace_ensure_pool!(laplace)
-    parallel = nchains > 1 && Threads.nthreads() > 1
-    verbose && println(_console(), "Sampling: ", nchains, " chain(s), ", ctsem_sample_dimension(sampler),
-        " dimensions (", sampler.npar, " population + ",
-        ctsem_sample_dimension(sampler) - sampler.npar, " effects), ",
-        width, " worker(s) shared, metric in ",
-        length(metric.ranges), " block(s)")
-
-    # Which metric blocks warmup may re-estimate. The population block always
-    # benefits: its Laplace value is a local quadratic fit and the posterior is
-    # not quadratic. The effect blocks come from a conditional covariance that
-    # is *exact* for a linear model, and replacing one with a k x k estimate
-    # from a few hundred draws is as likely to add noise as to remove bias --
-    # measured at 356 effective draws keeping them against 261 re-estimating.
-    adapt = adapt_effects ? nothing : [b == 1 for b in eachindex(metric.ranges)]
-    centre = ctsem_sample_start(sampler, start)
-    chainstarts = _sample_joint_starts(starts, centre, sampler.npar)
-    run = _sample_to_target(
-        c -> ((g, x) -> ctsem_sample_density!(g, sampler, x;
-            )),
-        centre, metric, nchains, parallel, seed, nwarmup, ndraws, Int(maxdepth),
-        Float64(target_accept), Float64(maxdelta), Float64(init_scale),
-        adapt_metric, adapt, Float64(settle_tol), Float64(min_ess),
-        Float64(mean_ess), max(Int(max_draws), ndraws), Float64(rhat_target),
-        sampler.npar, resume, verbose, progress_overwrite;
-        progress_callback=progress_callback, progress_sink=progress_sink,
-        init_eps=Float64(stepsize), starts=chainstarts, t0=t0,
-        coordinate=coordinate)
-    results = run.results
-    ndraws = run.ndraws
-
-    npar = sampler.npar
-    # The effects are reported, summarised and kept as natural deviations, not
-    # as the coordinates the sampler moves, as the map reports them.
-    reported = _sample_report_effects(laplace, report, sampler, results, nchains,
-        ndraws, npar, save_effects, seed, verbose,
-        (c, t) -> (results[c].draws[1:npar, t], view(results[c].draws, :, t));
-        overwrite=progress_overwrite, sink=progress_sink)
-    pooled = reported.pooled
-    ndev = length(reported.effects.mean)
-    # The reported joint dimension is the parameters and the natural
-    # deviations, which is what `draws` holds when the effects are kept.
-    return merge(_sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
-            ndim=npar + ndev, maxdepth=Int(maxdepth),
-            stepsize=[r.stepsize for r in results],
-            target_accept=[r.target for r in results],
-            warmup_divergent=[r.warmup_divergent for r in results], trace=run.trace,
-            saved_effects=save_effects, effects=reported.effects),
-        (placement=nothing,))
-end
-
-"""
-    ctsem_sample(laplace, values; kwargs...)
-
-`_ctsem_sample` (documented there) with each full-rank level's effects
-standardised in a Cholesky ordered strongest-determined first for the run
-(`_with_root_orders`). A caller's own `starts` are in the natural order and keep
-it.
-"""
-ctsem_sample(laplace::CTSEMLaplaceObjective, values::AbstractVector; kwargs...) =
-    _with_sample_roots(() -> _ctsem_sample(laplace, values; kwargs...), laplace, values,
-        kwargs, (:starts,))
-
-"""
-    _marginal_chains_points(objective, densities, gradient_method, mode, ...)
-
-The marginal sampler's chains at once, each on an objective of its own
-(`_each_point!` in `mode`), warmed up and drawn, then extended together by the
-one stopping rule (`_sample_until_target`). A chain's coreset density, where it
-has one, is pointed at whichever copy runs it, since a later call may hand the
-chain to another worker. Before this the chains ran one after another in the
-session, so a filter objective with one subject -- a time series -- sampled on
-one core, and worker processes were the only way to run chains at once.
-Every chain reports into one line (`_ChainsReport`), as `_run_chains`' do.
-"""
-function _marginal_chains_points(objective, densities, gradient_method::Symbol,
-    mode::Symbol, centre::Vector{Float64}, metric::CTSEMMetric, nchains::Int,
-    seed::Integer, nwarmup::Int, ndraws::Int, maxdepth::Int, target_accept::Float64,
-    maxdelta::Float64, init_scale::Float64, adapt_metric::Bool, min_ess::Float64,
-    mean_ess::Float64, max_draws::Int, rhat_target::Float64, npar::Int, verbose::Bool,
-    starts, init_eps::Float64, t0::Float64; overwrite::Bool=true,
-    progress_callback=nothing, progress_sink=nothing)
-    held = Ref(Vector{_ChainResult}(undef, nchains))
-    first = held[]
-    report = _ChainsReport(verbose, nchains, nwarmup, ndraws; overwrite=overwrite,
-        sink=progress_sink, callback=progress_callback)
-    _chains_reporting(report, _chains_closing(nchains, nwarmup, ndraws)) do
-        _each_point!(objective, nchains, mode) do c, obj, _
-            _marginal_chain_first!(first, c, obj, densities, gradient_method, centre,
-                metric, seed, nwarmup, ndraws, maxdepth, target_accept, maxdelta,
-                init_scale, adapt_metric, starts, init_eps, _chain_handle(report, c))
-        end
-    end
-    extend! = function (wanted, attempt)
-        previous = held[]
-        more = Vector{_ChainResult}(undef, nchains)
-        again = _ChainsReport(verbose, nchains, 0, wanted; overwrite=overwrite,
-            sink=progress_sink, callback=progress_callback)
-        _chains_reporting(again, _chains_closing(nchains, 0, wanted)) do
-            _each_point!(objective, nchains, mode) do c, obj, _
-                _marginal_chain_more!(more, previous, c, obj, densities, gradient_method,
-                    wanted, attempt, seed, maxdepth, maxdelta, _chain_handle(again, c))
-            end
-        end
-        held[] = _merge_chains(previous, more)
-        return nothing
-    end
-    run = _sample_until_target(() -> _pool_draws(held[], npar), extend!, nchains, ndraws,
-        min_ess, mean_ess, max_draws, rhat_target, verbose; t0=t0)
-    return (results=held[], ndraws=run.total, trace=run.trace)
-end
-
-"""Chain `c`'s density on the objective `obj` that runs it."""
-function _marginal_chain_density(obj, densities, gradient_method::Symbol, c::Int)
-    densities === nothing && return (g, x) -> _marginal_density!(obj, gradient_method, g, x)
-    d = densities[c]
-    d.objective = obj
-    return d
-end
-
-"""Chain `c`'s warm-up and first draws, into `out[c]`, on the stream
-`_run_chains` gives chain `c`, reporting through `reporter`."""
-function _marginal_chain_first!(out, c::Int, obj, densities, gradient_method::Symbol,
-    centre, metric, seed, nwarmup, ndraws, maxdepth, target_accept, maxdelta,
-    init_scale, adapt_metric, starts, init_eps, reporter::_ChainReport)
-    ld = _marginal_chain_density(obj, densities, gradient_method, c)
-    start = starts === nothing ? centre : starts[mod1(c, length(starts))]
-    out[c] = _run_chain(ld, start, metric, Random.Xoshiro(UInt64(seed) + UInt64(c)),
-        nwarmup, ndraws, maxdepth, target_accept, maxdelta,
-        starts === nothing ? init_scale : 0.0, adapt_metric, nothing; init_eps=init_eps,
-        progress=reporter)
-    _chain_end!(reporter)
-    return nothing
-end
-
-"""Chain `c` continued by `wanted` draws, into `more[c]`."""
-function _marginal_chain_more!(more, previous, c::Int, obj, densities,
-    gradient_method::Symbol, wanted, attempt, seed, maxdepth, maxdelta,
-    reporter::_ChainReport)
-    ld = _marginal_chain_density(obj, densities, gradient_method, c)
-    more[c] = _run_chain(ld, previous[c].x, previous[c].metric,
-        Random.Xoshiro(UInt64(seed + 1000 * attempt) + UInt64(c)), 0, wanted, maxdepth,
-        0.8, maxdelta, 0.0, false, nothing; resume=previous[c], progress=reporter)
-    _chain_end!(reporter)
-    return nothing
-end
-
-"""
-    _sample_joint_starts(starts, centre, npar)
-
-Chains' starting points on the joint vector from a caller's `starts`: one
-column a chain, either `npar` long (the parameters, the effects then at the
-centre's modes) or the joint vector's whole length. `nothing` for none.
-"""
-function _sample_joint_starts(starts, centre::Vector{Float64}, npar::Integer)
-    starts === nothing && return nothing
-    ndim = length(centre)
-    size(starts, 1) in (npar, ndim) || throw(DimensionMismatch(
-        "starts must have $npar (parameters) or $ndim (parameters and effects) rows"))
-    return [begin
-        x = copy(centre)
-        x[1:size(starts, 1)] .= view(starts, :, c)
-        x
-    end for c in axes(starts, 2)]
-end
-
-export ctsem_sample_marginal
-
-"""
-    ctsem_sample_marginal(objective, values; kwargs...)
-
-Sample the population parameters with the random effects already integrated out.
-
-The counterpart to `ctsem_sample`, and usually the faster one. Where that
-samples `theta` and every subject's effects jointly -- `npar + sum_U dim(u_U)`
-coordinates, so 207 for two hundred subjects with one effect each -- this
-samples `theta` alone, because the objective it is given has already done the
-integral. The dimension therefore does not grow with the subject count at all.
-
-Two objectives qualify and both work here unchanged, because `ctsem_evaluate`
-and `ctsem_hessian` are defined for each:
-
-  * a `CTSEMObjective` built from an augmented model, where the filter carries
-    the effects as states and integrates them analytically;
-  * a `CTSEMLaplaceObjective`, where the Laplace approximation does it.
-
-The geometry is much kinder. The joint target has a `L(theta) u` product in it,
-which is the funnel that leaves E-BFMI at 0.16-0.49 and costs most of the
-sampling efficiency; a `theta`-only target has no such product. Measured against
-Stan on identical data, Stan samples the augmented marginal in 674s where the
-joint sampler takes 1114s at two hundred subjects -- and the two agree on every
-posterior mean and standard deviation to three decimals, which is what says the
-difference is dimension rather than correctness.
-
-# Chains run one after another here
-
-The joint sampler gives each chain its own adjoint workspace, because every
-chain filters every subject and they would otherwise share buffers. `ctsem_
-evaluate` has no such per-chain slot: its workspaces are per *chunk*, and chunks
-partition subjects, which is safe for one caller and a race for several. So
-chains are sequential and each gradient uses the subject-loop parallelism
-instead. That is the smaller of the two axes -- about twofold against linear --
-and it is a real cost, but the dimension collapse is worth far more than the
-axis is.
-
-# The Laplace objective is stateful, and that matters more here
-
-`CTSEMLaplaceObjective` retains each unit's inner mode between calls and
-warm-starts the next solve from it. Across an optimizer's trajectory that is
-free accuracy; across a sampler's it makes the density a function of where the
-chain has *been* as well as where it is. The inner problem is concave in `u` for
-these models, so the warm start converges to the same mode either way and the
-dependence does not bite -- but it is an assumption rather than a guarantee, and
-`test_sampler.jl`'s "the inner mode does not depend on how the chain got there"
-pins it: the same `theta`, evaluated after three different histories (a nearby
-warm start, a warm start from far away, and a cold start with no prior call at
-all), gives the same value, gradient and retained modes to numerical tolerance.
-"""
-function ctsem_sample_marginal(objective, values::AbstractVector;
-    nchains::Integer=4, nwarmup::Integer=500, ndraws::Integer=500,
-    maxdepth::Integer=10, target_accept::Real=0.8, maxdelta::Real=1000.0,
-    seed::Integer=20260828, init_scale::Real=1.0, adapt_metric::Bool=true,
-    hessian::Union{Nothing,AbstractMatrix}=nothing, gradient_method=:adjoint,
-    verbose::Bool=false, min_ess::Real=0.0, mean_ess::Real=0.0,
-    max_draws::Integer=0, rhat_target::Real=1.01, settle_tol::Real=0.0,
-    resume=nothing, progress_overwrite::Bool=true, progress_callback=nothing,
-    progress_sink=nothing, nparameters::Integer=0, stepsize::Real=0.0,
-    starts::Union{Nothing,AbstractMatrix}=nothing, coordinate=nothing,
-    coreset::Bool=true)
-
-    t0 = time()
-    forward0 = ctsem_forward_gradients()
-    explosive0 = ctsem_explosive_passes()
-    nchains = Int(nchains); nwarmup = Int(nwarmup); ndraws = Int(ndraws)
-    _check_sample_arguments(nchains, ndraws, target_accept; nwarmup=nwarmup)
-
-    centre = collect(Float64, values)
-    # `ndim` for every coordinate sampled, which is what this entry returns
-    # draws for; `nparameters` (a keyword) for how many of them are model
-    # parameters, which is fewer only on the state-explicit route. `npar` kept
-    # as the name of the returned count so the R side reads what it always did.
-    ndim = length(centre)
-    npar = ndim
-    logdensity! = (g, x) -> _marginal_density!(objective, gradient_method, g, x)
-    # The chains run at once where the objective can be split between them
-    # (`_points_mode`): on the pool, a copy per worker of the objective as a
-    # sum over units (the marginal route's view, a unit a subject); on a filter
-    # objective with fewer subjects than the pool, deep copies. One after
-    # another otherwise, and wherever a resume, another process's coordination
-    # or the settling rule asks for `_sample_to_target`'s own loop.
-    mode = (nchains > 1 && resume === nothing && coordinate === nothing &&
-        settle_tol <= 0) ? _points_mode(objective, true; gradient_method=gradient_method) :
-        :serial
-    # Where the objective is a sum of units' terms, each chain samples on a
-    # coreset of them after its warm-up, its draws' endpoints tested against
-    # the full density (sample_surrogate.jl); `coreset = false` is the oracle.
-    # Built on what the chains will run on, the view on the pool, since a
-    # chain's density is pointed at its worker's copy of that
-    # (`_marginal_chain_density`) and holds it by type.
-    on = mode == :pool ? _ctsem_units_of(objective) : objective
-    densities = coreset && _smc_coreset_capable(objective) ?
-        [_SurrogateDensity(on, gradient_method, ndim,
-            hash((UInt64(seed), c, :surrogate)); floor=target_accept)
-            for c in 1:nchains] : nothing
-    density_for = densities === nothing ? (_ -> logdensity!) : (c -> densities[c])
-
-    # One dense block: at this dimension the whole covariance is affordable to
-    # estimate and to factorize, and there is no sparsity to exploit -- the
-    # population parameters are all coupled.
-    H = hessian === nothing ? ctsem_hessian(objective, centre) : Matrix(hessian)
-    information = Symmetric((-(H .+ transpose(H))) ./ 2)
-    # `nparameters` is set when the coordinates past it are not parameters at
-    # all: the state-explicit route hands this entry `[theta; innovations]`,
-    # and treating the whole vector as one dense population block was wrong in
-    # three separate ways.
-    #
-    # It inverted the arrow-shaped joint Hessian at the joint mode -- and that
-    # mode is degenerate in the state directions, which is why the fit is
-    # sampled rather than optimised. Measured on a 12-subject, 10-occasion
-    # model: a 155x155 information matrix with **16 non-positive eigenvalues**.
-    # `_bounded_inverse` floors those at 1e-8 of the largest, so the metric
-    # came back claiming a standard deviation of about 8.6 in sixteen
-    # directions along which the density actually *increases*. A worse start
-    # than no information at all.
-    #
-    # The innovations are standardised -- their prior is N(0, 1) and the
-    # posterior is tighter wherever data informs them -- so the identity is
-    # both defensible and an upper bound, where the floored inverse was
-    # neither. The parameters keep a dense block, from the `(1:nparameters)`
-    # sub-block of the information, which is their curvature conditional on
-    # the states: the same choice, and for the same reason, as
-    # `ctsem_sample_metric` makes for the joint route's population block.
-    #
-    # It is also the difference between an O(ndim^3) eigendecomposition of
-    # everything and an O(nparameters^3) one: `nstate` grows with rows times
-    # latents, so the dense form was cubic in the size of the data.
-    # A parameter-only Hessian with no `nparameters` to say so would fall into
-    # the dense branch and index it as though it covered every coordinate, so
-    # the matrix decides when the caller did not.
-    nfixed = nparameters > 0 ? Int(nparameters) :
-        (size(information, 1) < ndim ? size(information, 1) : 0)
-    metric = if 0 < nfixed < ndim
-        keep = 1:nfixed
-        popcov = _bounded_inverse(Symmetric(Matrix(information[keep, keep])))
-        ranges = vcat([keep], [i:i for i in (nfixed + 1):ndim])
-        covariances = vcat([popcov],
-            [ones(1, 1) for _ in (nfixed + 1):ndim])
-        _metric_from_covariances(ranges, covariances)
-    else
-        _metric_from_covariances([1:ndim], [_bounded_inverse(information)])
-    end
-
-    chainstarts = _sample_joint_starts(starts, centre, size(something(starts, centre), 1))
-    verbose && println(_console(), "Sampling: ", nchains, " chain(s), ", npar,
-        " dimensions (effects integrated out), chains ",
-        mode == :serial ? "sequential" : "concurrent", ", metric in 1 block")
-
-    run = if mode != :serial
-        _marginal_chains_points(objective, densities, gradient_method, mode, centre,
-            metric, nchains, seed, nwarmup, ndraws, Int(maxdepth),
-            Float64(target_accept), Float64(maxdelta), Float64(init_scale),
-            adapt_metric, Float64(min_ess), Float64(mean_ess),
-            max(Int(max_draws), ndraws), Float64(rhat_target), npar, verbose,
-            chainstarts, Float64(stepsize), t0; overwrite=progress_overwrite,
-            progress_callback=progress_callback, progress_sink=progress_sink)
-    else
-        _sample_to_target(density_for, centre, metric, nchains, false,
-            seed, nwarmup, ndraws, Int(maxdepth), Float64(target_accept),
-            Float64(maxdelta), Float64(init_scale), adapt_metric, nothing,
-            Float64(settle_tol), Float64(min_ess), Float64(mean_ess),
-            max(Int(max_draws), ndraws), Float64(rhat_target), npar, resume,
-            verbose, progress_overwrite; progress_callback=progress_callback,
-            progress_sink=progress_sink, init_eps=Float64(stepsize),
-            starts=chainstarts, t0=t0, coordinate=coordinate)
-    end
-    results = run.results
-    ndraws = run.ndraws
-    return merge(_sample_result(_sample_pool(results, nchains, ndraws, npar);
-            nchains=nchains, ndraws=ndraws, npar=npar, ndim=npar, maxdepth=Int(maxdepth),
-            stepsize=[r.stepsize for r in results],
-            target_accept=[r.target for r in results],
-            warmup_divergent=[r.warmup_divergent for r in results], trace=run.trace),
-        (forward_gradients=ctsem_forward_gradients() - forward0,
-            explosive_passes=ctsem_explosive_passes() - explosive0,
-            nunits=_smc_coreset_capable(objective) ? length(_smc_unit_cost(objective)) : 0),
-        _surrogate_record(densities))
-end

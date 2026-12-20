@@ -145,6 +145,12 @@ is the hybrid item each coordinate of `u` belongs to, and `_hybrid_ndev` reads
 `Lb` is a block's factor, kept with the level parameters it was built at
 (`lkey`, `lok`, `lversion`; `_hybrid_block_cached!`).
 
+Where the slopes vary (`CTSEMHybrid`'s `varying`), `J` holds the pass's slopes,
+items by effects with a scratch column past them (`_hybrid_pass_slopes!`),
+`svj` and `apj` their scratch, and `Fm` the effects' factor, `G = J F`
+(`_hybrid_factor_varying!`); `rd` is then the effects' count, and `gv`, `dgv`
+are by effect.
+
 `fold` marks a pass that integrated initial means beside a categorical
 indicator by widening the first state's covariance, or at fixed deviations
 moved its mean (`_hybrid_fold!`). `active`, which says columns were carried,
@@ -188,13 +194,18 @@ mutable struct CTSEMHybridBuffers{T}
     Jc::Matrix{T}
     jv::Vector{T}
     piv::Vector{Int}
+    J::Matrix{T}
+    svj::Vector{T}
+    apj::Vector{T}
+    Fm::Matrix{T}
 end
 CTSEMHybridBuffers{T}() where {T} = CTSEMHybridBuffers{T}(false, false, _HYBRID_PROFILE,
     zero(T), T[], T[], T[], T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), 0, Int[], zeros(T, 0, 0), T[], false, -1, 0,
     Int[], Int[], Int[], Int[], Float64[], Int[],
     zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
-    zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), T[], Int[])
+    zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), T[], Int[], zeros(T, 0, 0), T[], T[],
+    zeros(T, 0, 0))
 
 """
     CTSEMMomentClass
@@ -370,6 +381,14 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     # that to every prediction, rather than each prediction rebuilding it.
     diffusion_static::Bool
     diffusion_cov::Matrix{T}
+    # True when Jtd is the fixed identity (`_ctsem_td_identity`): a TD impulse
+    # then moves the state mean alone, and the filter, its tape and its reverse
+    # leave out `P = Jtd P Jtd'`.
+    td_identity::Bool
+    # True when no parameter, predictor or state reaches JAx
+    # (`_ctsem_component_fixed`): the reverse pass then forms no cotangent for
+    # it or for the exponential of it (`_reverse_predict!`).
+    jax_fixed::Bool
     # The deviations this filter integrates itself, when the model has any
     # (`CTSEMHybrid`, `_hybrid_start!`).
     hyb::CTSEMHybridBuffers{T}
@@ -433,6 +452,8 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     mid_P0::Matrix{T}
     # The mixture measurement update's buffers (mixture_types.jl).
     mix::CTSEMMixture{T}
+    # The values drawn at each row and a row's runs over them (drawn_types.jl).
+    drawn::CTSEMDrawnWork{T}
 end
 
 """
@@ -675,12 +696,15 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
     # scale: its half-width and power too) -- one row at a time,
     # exactly as an ordinal row borrows it for its cumulated thresholds. At
     # least one for a count, which borrows it for its dispersion.
-    thresholds = zeros(T, max(hasproperty(pars, :THRESHOLDS) ?
+    nextras = max(hasproperty(pars, :THRESHOLDS) ?
         size(pars.THRESHOLDS, 2) : 0,
         any(==(4), manifesttype) ? (hasproperty(pars, :RESPONSE) ?
             _response_extras(sp) : 3) : 0,
         any(==(3), manifesttype) ? 1 : 0, any(>(0), sp.asymptoterow) ? 2 : 0,
-        any(==(5), manifesttype) ? (any(sp.measurement.wienerhidden) ? _WIENER_HIDDEN_EXTRAS : 4) : 0))
+        any(==(5), manifesttype) ? (any(sp.measurement.wienerhidden) ? _WIENER_HIDDEN_EXTRAS : 4) : 0)
+    # A manifest with mixture components carries theirs after its own, sized
+    # as if its own were the most any manifest has.
+    thresholds = zeros(T, max(nextras, _mixture_extras_max(sp, nextras)))
     relinearise = _ctsem_measurement_nonlinear(sp, update_param_indices, n)
     midpoint, moment = _ctsem_dynamics_jacobian(sp, predict_param_indices, n)
     midpoint = midpoint ||
@@ -737,6 +761,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         _ctsem_static_component(sp, :DIFFUSION, predict_param_indices,
             update_param_indices, td_param_indices),
         zeros(T, n, n),
+        _ctsem_td_identity(sp, n),
+        _ctsem_component_fixed(sp, :JAx),
         CTSEMHybridBuffers{T}(),
         T[],
         Ref(zero(T)),
@@ -766,6 +792,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         zeros(T, nmid, nmid),
         _ctsem_mixture_cells!(CTSEMMixture{T}(mixS, mixitems, n, mixgroups, mixmembers),
             sp, update_param_indices, n),
+        CTSEMDrawnWork{T}(sp, update_param_indices, td_param_indices, n, m,
+            hasproperty(pars, :TDPREDEFFECT) ? size(pars.TDPREDEFFECT, 2) : 0),
     )
 end
 
@@ -782,4 +810,39 @@ function _ctsem_static_component(sp::EKFParameters, name::Symbol, predict, updat
     isempty(predict) && isempty(update) && isempty(td) && return true
     positions = Set(_ctsem_component_positions(sp, name))
     return !any(i -> i in positions, Iterators.flatten((predict, update, td)))
+end
+
+"""
+    _ctsem_component_fixed(sp, name)
+
+Whether the model has matrix `name` and every cell of it is a fixed value that
+no transform writes, so that no parameter, TI predictor or state reaches it.
+"""
+function _ctsem_component_fixed(sp::EKFParameters, name::Symbol)
+    hasproperty(CTSEMPars(zeros(length(sp.mutables)), sp.parameter_axis), name) ||
+        return false
+    for i in _ctsem_component_positions(sp, name)
+        (sp.fixed_indices[i] && !sp.transform_indices[i] &&
+            !sp.predict_transforms_indices[i] && !sp.update_transforms_indices[i] &&
+            !sp.td_transforms_indices[i]) || return false
+    end
+    return true
+end
+
+"""
+    _ctsem_td_identity(sp, n)
+
+Whether `Jtd` is the identity on every row of every subject: each of its cells
+fixed, written by no transform, and the leading `n` by `n` block at the
+identity's values. A TDPREDEFFECT that reads no state gives it (`ctJacobian`),
+and so does every model whose TD predictors only feed cells or mark rows.
+"""
+function _ctsem_td_identity(sp::EKFParameters, n::Int)
+    _ctsem_component_fixed(sp, :Jtd) || return false
+    probe = fill(NaN, length(sp.mutables))
+    map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
+    J = CTSEMPars(probe, sp.parameter_axis).Jtd
+    (size(J, 1) >= n && size(J, 2) >= n) || return false
+    return all(ij -> J[ij[1], ij[2]] == (ij[1] == ij[2] ? 1.0 : 0.0),
+        Iterators.product(1:n, 1:n))
 end

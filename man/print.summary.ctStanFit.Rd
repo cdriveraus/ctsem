@@ -41,6 +41,6 @@ s <- summary(ctsemtestfit)
 # The section names are the names of the summary list.
 names(s)
 
-# Print only the population means and the log likelihood.
+# Print only the population-level parameters and the log likelihood.
 print(s, sections = c('popmeans', 'loglik'))
 }

@@ -60,7 +60,7 @@ _fresh_categorical() = (ctsem_laplace_objective(_TAN_CATEGORICAL_OBJECTIVE, [1, 
     [0.1, -0.1, 0.2, -0.3, 0.2, -0.2, 0.3, -0.8, -1.0, 0.05, -0.3, -0.4, -0.5, 0.1,
         -0.1, 0.2])
 # One effect, the intercept's: a unit's moments along its one lane
-# (`_tan_cat_moments_lanes!`).
+# (`_tan_cat_lane_pass!`).
 _fresh_categorical1() = (ctsem_laplace_objective(_TAN_CATEGORICAL_OBJECTIVE, [2], [11],
     Int[], [1.0]), [0.1, -0.1, 0.2, -0.3, 0.2, -0.2, 0.3, -0.8, -1.0, 0.05, -0.3])
 
@@ -481,14 +481,15 @@ end
             level_ngroups=[6], level_rank=[1], load_index=[6, 7, 8]),
             [0.2, -0.1, 0.3, -0.2, 0.05, 0.6, 0.4, 0.3])),
         # Five effects, two of them on the dynamics and noise, at rank two with
-        # an own variance each: seven coordinates, so the split route's one full
-        # sweep and one forward are fewer than the coordinates' two.
+        # an own variance on all but the last: six coordinates, so the split
+        # route's one full sweep and one forward are fewer than the coordinates'
+        # two.
         ("rank two with own variances, split", () -> (ctsem_laplace_objective(
             _LAPLACE_LINEAR_OBJECTIVE; re_index=[1, 2, 5, 3, 4], sd_scale=ones(5),
             level_nre=[5], group=collect(1:6), level_ngroups=[6], level_rank=[2],
-            load_index=collect(6:14), unique_index=collect(15:19),
+            load_index=collect(6:14), unique_index=[15, 16, 17, 18, 0],
             affine_level=[1, 1, 1], affine_effect=[1, 2, 3]),
-            vcat(_LAPLACE_LINEAR_VALUES[1:5], 0.4 .* cos.(1:9), fill(-0.4, 5)))),
+            vcat(_LAPLACE_LINEAR_VALUES[1:5], 0.4 .* cos.(1:9), fill(-0.4, 4)))),
         # Subjects' two effects at rank one within studies' one.
         ("two levels", () -> (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
             re_index=[1, 2, 5], sd_index=[8], sd_scale=ones(3), level_nre=[2, 1],

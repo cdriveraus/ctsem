@@ -37,7 +37,7 @@ for \code{\link{ctScoreTest}}.}
 
 \item{relax}{Which relaxations may be made.}
 
-\item{changes}{Optional rows of \code{\link{ctModelProposals}}. The first
+\item{changes}{Optional rows of \code{\link{ctModelImproveProposals}}. The first
 round refits with these, in the order given, instead of screening, and
 keeps the first that improves the fit by \code{criterion}. With
 \code{maxsteps = 1} this is one step of a search made by hand. Later
@@ -133,8 +133,9 @@ An object of class \code{ctModelImprove}, containing: \code{fit},
 \description{
 Starting from a fitted model, repeatedly screens it with
 \code{\link{ctScoreTest}}, refits it with the most strongly indicated
-relaxations one at a time, starting from the current estimates, and keeps
-the best of them if the refit's likelihood confirms it. The search stops
+relaxations one at a time, strongest first and starting from the current
+estimates, and keeps the first whose refit improves the likelihood by
+\code{criterion}. The search stops
 when no relaxation is indicated and \code{\link{ctFitAdequacy}} finds the
 model adequate. When nothing is indicated but the model is not adequate,
 it tries structural changes in the same way: a slow process driving a
@@ -235,7 +236,7 @@ not reached an optimum, and is recorded as such.
       such as 0 for an auto-effect or a variance, and at 0 where 0 is inside
       its range. If none of these is kept, the parameter stays free. For a
       parameter that varies over subjects, a value inside its range fixes
-      the population mean and keeps the random effect.}
+      the population-level value and keeps the random effect.}
     \item{A population standard deviation or own variance}{Removed: the
       effect no longer varies, or loses its own variance
       (\code{popunique} in \code{\link{ctFit}}).}

@@ -13,10 +13,10 @@
 #'
 #' The cycle is set to the clock at each subject's first observation, using
 #' two time independent predictors, \code{<name>_cos0} and \code{<name>_sin0},
-#' the cosine and sine of that time over the period, which
-#' \code{\link{ctPeriodicPhases}} adds to the data. The time variable must
-#' therefore count from an origin shared by all subjects, such as hours since
-#' midnight of a common day. With \code{individual = TRUE} each subject's
+#' the cosine and sine of that time over the period. \code{\link{ctFit}} and
+#' \code{\link{ctGenerate}} compute them from the data's times when the data
+#' do not have them. The time variable must therefore count from an origin
+#' shared by all subjects, such as hours since midnight of a common day. With \code{individual = TRUE} each subject's
 #' cycle may also be shifted from the clock and differ in strength, through an
 #' initial deviation of the pair with an estimated standard deviation. This
 #' allows rhythms that differ between people, or a time origin that is not
@@ -33,8 +33,7 @@
 #' @param name Prefix for the added latents, predictors and parameters.
 #' @param individual Let each subject's cycle deviate from the clock.
 #' @return The extended model.
-#' @seealso \code{\link{ctPeriodicPhases}} for the predictors it uses,
-#'   \code{\link{ctFitAdequacy}}'s \code{periodic} family, which detects cycles
+#' @seealso \code{\link{ctFitAdequacy}}'s \code{periodic} family, which detects cycles
 #'   a model is missing, and \code{\link{ctModelImprove}}, which adds a cycle
 #'   where that family finds one.
 #' @export
@@ -95,47 +94,43 @@ ctModelPeriodicComponent <- function(ctm, period, indices = seq_len(ctm$n.latent
   t0
 }
 
-#' Add the phase predictors used by ctModelPeriodicComponent
-#'
-#' Adds to long format data, for each subject, the cosine and sine of the
-#' time of its first row over \code{period}, as the columns
-#' \code{<name>_cos0} and \code{<name>_sin0} that
-#' \code{\link{ctModelPeriodicComponent}} uses to set its cycle.
-#'
-#' @param datalong Long format data, one row per observation.
-#' @param period The cycle's period, in the data's time units.
-#' @param name The cycle's name, as given to
-#'   \code{\link{ctModelPeriodicComponent}}.
-#' @param id,time The subject and time columns.
-#' @return \code{datalong} with the two columns added.
-#' @export
-#' @examples
-#' d <- data.frame(id = rep(1:2, each = 3), time = c(8, 12, 20, 33, 37, 45))
-#' ctPeriodicPhases(d, period = 24)
-ctPeriodicPhases <- function(datalong, period, name = 'cycle', id = 'id', time = 'time') {
-  datalong <- as.data.frame(datalong)
-  if (!all(c(id, time) %in% names(datalong))) stop("datalong needs the '", id, "' and '",
-    time, "' columns.", call. = FALSE)
-  t0 <- stats::ave(as.numeric(datalong[[time]]), datalong[[id]], FUN = function(t)
-    rep(min(t, na.rm = TRUE), length(t)))
-  datalong[[paste0(name, '_cos0')]] <- cos(2 * pi * t0 / period)
-  datalong[[paste0(name, '_sin0')]] <- sin(2 * pi * t0 / period)
-  datalong
-}
-
-# The periods of the cycles a model already has: each clock pair
-# ctModelPeriodicComponent() adds, <name>_cos and <name>_sin, turning at
+# The periods of the cycles a model already has, named by cycle: each clock
+# pair ctModelPeriodicComponent() adds, <name>_cos and <name>_sin, turning at
 # DRIFT[<name>_sin, <name>_cos] = 2 pi / period.
 .ctModelCyclePeriods <- function(model) {
   lat <- model$latentNames
   out <- numeric()
   for (c in which(endsWith(lat, '_cos'))) {
-    s <- match(paste0(sub('_cos$', '', lat[c]), '_sin'), lat)
+    name <- sub('_cos$', '', lat[c])
+    s <- match(paste0(name, '_sin'), lat)
     if (is.na(s)) next
     r <- model$pars[model$pars$matrix == 'DRIFT' & model$pars$row == s &
       model$pars$col == c, , drop = FALSE]
     w <- suppressWarnings(as.numeric(r$value))
-    if (length(w) == 1L && is.finite(w) && w > 0) out <- c(out, 2 * pi / w)
+    if (length(w) == 1L && is.finite(w) && w > 0) out[[name]] <- 2 * pi / w
   }
   out
+}
+
+# The phase predictors of each cycle, <name>_cos0 and <name>_sin0, for data
+# that do not hold them: the cosine and sine of each subject's first time over
+# the cycle's period. Every path that puts data under a model passes here
+# (.ctFitDataCheck() and the generator's designs), so the user never adds them.
+# A column the data hold is kept as given.
+.ctPeriodicPhaseData <- function(model, data) {
+  periods <- .ctModelCyclePeriods(model)
+  id <- model$subjectIDname
+  time <- model$timeName
+  if (!length(periods) || !all(c(id, time) %in% colnames(data))) return(data)
+  for (name in names(periods)) {
+    cols <- paste0(name, c('_cos0', '_sin0'))
+    absent <- cols[cols %in% model$TIpredNames & !cols %in% colnames(data)]
+    if (!length(absent)) next
+    t0 <- stats::ave(as.numeric(data[[time]]), data[[id]], FUN = function(t)
+      rep(min(t, na.rm = TRUE), length(t)))
+    phase <- 2 * pi * t0 / periods[[name]]
+    if (cols[1] %in% absent) data[[cols[1]]] <- cos(phase)
+    if (cols[2] %in% absent) data[[cols[2]]] <- sin(phase)
+  }
+  data
 }

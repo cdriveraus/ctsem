@@ -739,7 +739,8 @@ function _ctsem_adjoint_chunk_body!(gradient::Vector{T}, totals::Vector{T},
         # shared parameter layer alike (`CTSEMHybrid`, a sampled TI predictor
         # a cell reads).
         _hybrid_scatter_pass!(aws.ekf_ws, gradient, tape.hyb,
-            subject_objective.params.hybrid)
+            subject_objective.params.hybrid, aws, tape.subject_values,
+            subject_objective.tipreds, values)
         _ctsem_tipred_scatter!(gradient, aws, subject_objective.tipreds)
         # Kept for the shared parameter layer below, and for the deferred
         # Frechet pass; with either of those enabled every subject sees the

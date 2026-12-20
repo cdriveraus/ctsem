@@ -5,7 +5,7 @@
 #' stanfit object.
 #'
 #' @return Matrix containing columns of unconstrained parameters for each post-warmup iteration.
-#' @export
+#' @noRd
 #'
 #' @examples
 #' \donttest{
@@ -29,7 +29,7 @@
 #' 
 #' #fit
 #' ssfit <- ctFit(datalong, ssmodel,
-#'   optimize=FALSE, priors=TRUE,
+#'   sample=TRUE, priors=TRUE,
 #'   sampleControl=list(iter=200, chains=2, max_treedepth=4), backend='stan')
 #' umat <- stan_unconstrainsamples(ssfit$stanfit$stanfit)
 #' }

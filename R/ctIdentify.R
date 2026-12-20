@@ -175,12 +175,15 @@
 #' information about, and the parameters involved in them, without fitting
 #' the model.
 #'
-#' This finds structural non-identification, such as parameters that only
+#' It finds structural non-identification, such as parameters that only
 #' appear together, a latent process nothing measures, or a scale that is
 #' never fixed. These are properties of the model that hold wherever it is
-#' evaluated. A direction can be flat at one point and well informed at the
-#' estimate, so several points are used, and only parameters in the flat
-#' directions at every point are reported as uninformed.
+#' evaluated. The check is numerical, and measures the information in this
+#' dataset at a few points. A direction can be flat at one point and well
+#' informed at the estimate, so several points are used, and only parameters
+#' in the flat directions at every point are reported as uninformed. A model
+#' with nothing reported can still be weakly identified, or unidentified
+#' away from the points evaluated.
 #'
 #' The model is prepared by \code{\link{ctFit}}, with any of its arguments
 #' given in \code{...}, so what is checked is the model a fit with the same
@@ -215,8 +218,8 @@
 #'   such as \code{intoverpop} or \code{poprank}, with ctFit's defaults.
 #' @param rtol A direction counts as uninformed when the information along it
 #'   is below this fraction of the best informed direction's. The default
-#'   separates zero from small, so that only structurally unidentified
-#'   directions are reported. Raise it to report weakly identified directions
+#'   separates zero from small, so that the directions reported are those
+#'   with no information at all, as from a structural problem. Raise it to report weakly identified directions
 #'   too, including some a fit would settle.
 #'
 #' @return An object of class \code{ctIdentify}, with \code{$parameters}

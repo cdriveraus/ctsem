@@ -644,7 +644,7 @@ bootstrapHessian <- function(standata, sm, est, finishsamples, cores, scores=NUL
 # and the particle-filter density of `.ctParticleCorrect()` carries none and
 # skips the search. Probing would cost a particle filter per call there, and
 # put a row in its evaluation record.
-.ctImisGradient <- function(parlp, centre) {
+.ctImisGradient <- function(parlp) {
   gb <- attr(parlp, 'gradbatch')
   if (is.function(gb)) gb else NULL
 }
@@ -1291,6 +1291,40 @@ ctOptimSafeCov <- function(cov, ridge=1e-8){
     direction=if(found) gaindirection else NA_integer_)
 }
 
+# The relative curvature at or below which a julia fit's covariance leaves a
+# direction out: `.ctFlatDirectionRtol()`, or more where a direction the walk
+# was asked about (`screen`) has a curvature that says no more than the walk's
+# own bar, the log likelihood changing by less than `bar` over the longest of
+# `lengths`.
+#
+# A walk that does not confirm a direction says nothing about it, and the
+# curvature then decided alone. Along a direction the data do not determine
+# that curvature is noise of either sign. At a point a little off the maximum
+# it is the gradient left there times the ridge's bend, and on the Laplace
+# route the Hessian's own error. A negative one was left out and a positive one
+# inverted, to an sd of a hundred raw units. Measured on two processes with the
+# first one's loading free, whose scale trades with its loading, cross effects
+# and diffusion along a ridge too bent to walk: over 34 starts, all within
+# 4e-6 of one log likelihood, the curvature ran from -2.5e-08 to 1.1e-07 of the
+# largest and half the fits inverted it. Two Newton steps further on it was
+# 1e-15 of the largest. The draws of those fits ran straight off the ridge, so
+# quantities the data do determine lost their intervals too: the second
+# process's asymptotic variance had an upper limit of 27,000 where the other
+# fits gave 0.81.
+#
+# Such a direction would have an sd above two raw units, four of which the
+# walk found the likelihood does not allow on either side. The curvature's
+# normal is wrong along it whatever its sign, and it gets no interval.
+#' @keywords internal
+.ctOptimNoCurvatureRtol <- function(screen) {
+  rtol <- .ctFlatDirectionRtol()
+  if (is.null(screen) || is.null(screen[["eig"]])) return(rtol)
+  scale <- max(screen[["eig"]]$values)
+  if (!is.finite(scale) || scale <= 0) return(rtol)
+  said <- 2 * screen[["bar"]] / max(screen[["lengths"]])^2
+  max(rtol, min(screen[["rtol"]], said / scale))
+}
+
 # A width, for sampling, along each direction a covariance gives none: the
 # routes that draw (`'checked'`, `'is'`) pass this to `ctOptimCovFromHessian()`
 # as `widen`, and the covariance they draw from is the projected one with these
@@ -1433,7 +1467,8 @@ ctOptimSafeCov <- function(cov, ridge=1e-8){
   # dropped direction, which named fewer and depended on the basis.
   loaded <- which(mass >= .ctNullMassBar())
   list(cov=cov, nnull=sum(!keep), nullEigenvalues=values[!keep],
-    nullParameters=loaded, nullMass=mass, threshold=threshold)
+    nullParameters=loaded, nullMass=mass, nullVectors=nullvectors,
+    threshold=threshold)
 }
 
 ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(), warn=TRUE,
@@ -1484,6 +1519,7 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
   nullEigenvalues <- numeric()
   nullParameters <- integer()
   nullMass <- numeric()
+  nullVectors <- NULL
   usedGinv <- FALSE
   infoNearPD <- FALSE
   covNearPD <- FALSE
@@ -1584,6 +1620,7 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
       nullEigenvalues <- projected$nullEigenvalues
       nullParameters <- projected$nullParameters
       nullMass <- projected$nullMass
+      nullVectors <- projected$nullVectors
       minInfoEigenFinal <- projected$threshold
       minCovEigenFinal <- min(eigen(cov, symmetric=TRUE,
         only.values=TRUE)$values)
@@ -1659,8 +1696,11 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
     nullEigenvalues=nullEigenvalues,
     nullParameters=nullParameters,
     # Per coordinate, so a caller can ask which reported spreads the
-    # projection removed rather than only how many directions it dropped.
+    # projection removed rather than only how many directions it dropped, and
+    # the directions, which say it of a quantity computed from several
+    # coordinates (`.ctBackendNoWidthValues()`).
     nullMass=nullMass,
+    nullVectors=nullVectors,
     # How many of those directions were dropped because the likelihood was
     # measured flat along them rather than because their eigenvalue had
     # underflowed, and by how much the likelihood moved when they were walked.
@@ -1690,14 +1730,15 @@ ctOptimCovFromHessian <- function(hess, ridge=1e-8, rtol=.ctFlatDirectionRtol(),
     cov <- widened$cov
     eW <- eigen(cov, symmetric=TRUE)
     held <- eW$values <= 1e-10 * max(eW$values)
-    heldMass <- if(any(held)) rowSums(eW$vectors[, held, drop=FALSE]^2) else
-      rep(0, nrow(cov))
+    heldVectors <- eW$vectors[, held, drop=FALSE]
+    heldMass <- rowSums(heldVectors^2)
     diagnostics$widened <- list(n=length(widened$widths), widths=widened$widths,
       directions=widened$directions, evaluations=widened$evaluations)
     # Per coordinate, as `nullMass`, but of the directions still held at no
     # width: what the intervals of the routes that drew from this have no
     # spread along (`.ctBackendHeldMass()`).
     diagnostics$heldMass <- heldMass
+    diagnostics$heldVectors <- heldVectors
     repairSteps <- c(repairSteps, paste0(length(widened$widths),
       ' of them given, for sampling, the width the log density falls half a ',
       'unit over along them'))
@@ -2138,6 +2179,8 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
     .ctDuration(proc.time()[["elapsed"]] - started)), "update")
   if (!is.null(progress)) on.exit(progress("", "break"), add = TRUE)
   bars <- .ctNormalResidualBars(coverage)
+  # Whole batches are drawn until `maxdraws` is reached, so this many at most.
+  most <- batch * max(1L, ceiling(maxdraws / batch))
   Z <- R <- matrix(0, 0L, ncol(A))
   drawn <- unusable <- 0L
   repeat {
@@ -2146,7 +2189,7 @@ ctOptimFullBootstrapDraws <- function(est, standata, sm, n=1000, cores=1,
     Rb <- as.matrix(out$gradient) %*% A + Zb
     usable <- is.finite(out$value) & out$value > -1e99 & rowSums(!is.finite(Rb)) == 0
     drawn <- drawn + batch
-    say(sprintf("%d of up to %d draws", drawn, maxdraws))
+    say(sprintf("%d of up to %d draws", drawn, as.integer(most)))
     unusable <- unusable + sum(!usable)
     Z <- rbind(Z, Zb[usable, , drop = FALSE])
     R <- rbind(R, Rb[usable, , drop = FALSE])
@@ -2667,7 +2710,7 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
         verbose=verbose, directions=-1, lpgFunc=lpgFunc,
         base_value=base[1], base_gradient=base_gradient, progress=progress)
       if (!is.null(progress)) progress('', 'break')
-      hessian_result <- processHessianMatrices(hess1, hess2, verbose, matsetup)
+      hessian_result <- processHessianMatrices(hess1, hess2, matsetup)
       hess <- hessian_result$hess
     }
     # Which of the flat directions in this curvature the likelihood is really
@@ -2705,8 +2748,12 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
     widen <- if(uncertainty %in% c('checked', 'is')) function(cov)
       .ctOptimZeroWidth(cov, lpgFunc, est, flat = if(!is.null(screen) &&
           any(screen$flat)) screen$eig$vectors[, screen$flat, drop = FALSE])
-    cov <- ctOptimCovFromHessian(hess, ridge=control$ridge, screen=screen,
-      widen=widen)
+    # A stan fit's reports have no rule for a direction left out, and print a
+    # narrow interval along it, so there only the eigenvalue rule leaves one out.
+    nocurvature <- if(is.function(flatscreen)) .ctOptimNoCurvatureRtol(screen) else
+      .ctFlatDirectionRtol()
+    cov <- ctOptimCovFromHessian(hess, ridge=control$ridge, rtol=nocurvature,
+      screen=screen, widen=widen)
     # A point better than the estimate, found while asking a different
     # question. Reported whether or not anything was confirmed flat: it says
     # the fit is not at a maximum, which is a more serious finding than
@@ -2724,6 +2771,9 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
       method_details$flatdirections <- list(
         n = sum(screen$flat), bar = screen$bar, lengths = screen$lengths,
         rtol = screen$rtol, candidates = length(screen$candidates),
+        # The relative curvature at or below which the covariance left a
+        # direction out, walked flat or not.
+        nocurvature = nocurvature,
         evaluations = screen$evaluations, walked = isTRUE(screen$walked),
         change = screen$change[screen$flat],
         eigenvalue = screen$eig$values[screen$flat] /
@@ -2748,7 +2798,7 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
       rough <- .ctVariationalRoughCheck(lpgFunc)
       on.exit(rough(), add = TRUE)
       method_details$normalcheck <- tryCatch(.ctOptimNormalCheck(.ctJuliaOr(
-        .ctImisGradient(lpgFunc, est), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
+        .ctImisGradient(lpgFunc), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
         est, cov, centre = uncertainty == 'checked',
         progress = .ctBackendProgressSink(verbose)),
         error = function(e) {
@@ -2966,7 +3016,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 # local).
 .ctImproperParameters <- function(lpg, est, cov, parameters) {
   if (!length(parameters)) return(NULL)
-  gradfun <- .ctJuliaOr(attr(lpg, 'fullgradbatch'), .ctImisGradient(lpg, est))
+  gradfun <- .ctJuliaOr(attr(lpg, 'fullgradbatch'), .ctImisGradient(lpg))
   if (!is.function(gradfun)) return(list(failed = "the density has no gradient"))
   tryCatch({
     eig <- eigen((cov + t(cov)) / 2, symmetric = TRUE)
@@ -3063,7 +3113,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     centre = as.numeric(centre - sweep(V, 2, sq, "*") %*% (U %*% crossprod(U, shift))))
 }
 
-# uncertainty='stored': redraw from the covariance the fit already carries.
+# uncertainty='redraw': redraw from the covariance the fit already carries.
 #
 # Every other method here builds a covariance out of model evaluations -- 2*npar
 # log-probability/gradient calls for the finite-difference Hessian, more for the
@@ -3172,12 +3222,12 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     # A density without a gradient, or without an engine (`.ctDaisEngine()`
     # then returns nothing), has no DAIS stage; `control$dais = FALSE` leaves
     # the Hessian's normal.
-    if (!isFALSE(control$dais) && is.function(.ctImisGradient(lpg, place$centre))) {
+    if (!isFALSE(control$dais) && is.function(.ctImisGradient(lpg))) {
       place <- .ctPlaceDais(place, lpg, est, control, hold, named, verbose)
       if (!ncol(place$directions)) return(normal(place))
     }
   }
-  .ctOptimImisSample(place, lpg, est, control, finishsamples, named, verbose,
+  .ctOptimImisSample(place, lpg, control, finishsamples, named, verbose,
     tailremedy, normal)
 }
 
@@ -3217,7 +3267,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     place$uncertaintyfit$details$dais <- dais
     return(place)
   }
-  recheck <- .ctOptimNormalCheck(.ctImisGradient(lpg, place$centre), dais$mean, dais$cov,
+  recheck <- .ctOptimNormalCheck(.ctImisGradient(lpg), dais$mean, dais$cov,
     progress = .ctBackendProgressSink(verbose))
   cov2 <- ctOptimSafeCov(if (!is.null(recheck$spread)) recheck$spread$cov else dais$cov)
   dais$check <- c(recheck[c('draws', 'unusable', 'slope', 'shape', 'widths',
@@ -3243,7 +3293,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 # answer where the weights hold, checked against the density's gradient
 # (`.ctSteinCheck()`); `normal(place)` where they do not, or where the sampler
 # cannot run.
-.ctOptimImisSample <- function(place, lpg, est, control, finishsamples, named,
+.ctOptimImisSample <- function(place, lpg, control, finishsamples, named,
   verbose, tailremedy, normal) {
   uncertaintyfit <- place$uncertaintyfit
   directions <- place$directions
@@ -3569,15 +3619,15 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
   cov <- if(julia) fit$estimate$cov else fit$stanfit$cov
   est <- if(julia) as.numeric(fit$estimate$raw) else fit$stanfit$rawest
   if(is.null(cov) || !length(cov) || any(!is.finite(cov))) stop(
-    "uncertainty='stored' redraws from the covariance already on the fit, and ",
+    "'redraw' draws again from the covariance already on the fit, and ",
     "this fit has no usable one. Run ctFitUncertainty() with a method that ",
     "computes one first -- 'hessian' is the default.", call.=FALSE)
   if(is.null(est) || length(est) != ncol(cov)) stop(
-    "uncertainty='stored' needs the fit's raw estimate and stored covariance ",
+    "'redraw' needs the fit's raw estimate and stored covariance ",
     "to describe the same parameters; they do not.", call.=FALSE)
 
   uncertaintyfit <- if(julia) fit$uncertainty else fit$stanfit$uncertainty
-  if(is.null(uncertaintyfit)) uncertaintyfit <- list(method='stored', cov=cov)
+  if(is.null(uncertaintyfit)) uncertaintyfit <- list(method='redraw', cov=cov)
   previousdraws <- uncertaintyfit$settings$draws
   if(!is.null(previousdraws) && !identical(previousdraws, 'normal')) {
     warning("This fit's draws came from '", previousdraws, "'; redrawing from ",
@@ -3598,7 +3648,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
   # records that the draws were regenerated from it afterwards.
   uncertaintyfit$draws <- 'normal'
   uncertaintyfit$settings$method <- .ctJuliaOr(uncertaintyfit$settings$method,
-    'stored')
+    'redraw')
   uncertaintyfit$settings$draws <- 'normal'
   uncertaintyfit$settings$finishsamples <- finishsamples
   uncertaintyfit$settings$cores <- cores
@@ -3655,14 +3705,14 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' against a more exact likelihood (\code{intoverpop = 'quadrature'} or
 #' \code{filter = 'particle'}), which moves the estimate to the corrected
 #' point. \code{method = 'sample'} draws from the posterior itself by MCMC and
-#' sets \code{$estimate$raw} to the posterior mean, as
-#' \code{ctFit(optimize = FALSE)} does. Both kinds of draws are stored in the
+#' sets \code{$estimate$raw} to the median of each raw parameter's draws, as
+#' \code{ctFit(sample = TRUE)} does. Both kinds of draws are stored in the
 #' same place. A fit with an approximate uncertainty carries
 #' \code{$uncertainty$settings}, and a sampled fit carries \code{$sample}.
 #' Methods other than \code{'sample'} refuse a fit that has been sampled.
 #' \code{'sample'} can be run again on a sampled fit to draw more.
 #'
-#' To change only the number of draws, use \code{method = 'stored'}, which
+#' To change only the number of draws, use \code{method = 'redraw'}, which
 #' redraws from the covariance the fit already carries.
 #'
 #' @section Methods:
@@ -3761,7 +3811,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' approximation is too far from the target to correct by reweighting, and
 #' \code{method = 'sample'} with \code{intoverpop = 'none'} should be used
 #' instead.}
-#' \item{\code{'stored'}}{Computes nothing new. Redraws \code{finishsamples}
+#' \item{\code{'redraw'}}{Computes nothing new. Redraws \code{finishsamples}
 #' normal draws from the covariance already on the fit, leaves the
 #' covariance, the Hessian and the recorded \code{method} unchanged, and sets
 #' \code{$uncertainty$settings$redrawn = TRUE}. Gives a warning if the
@@ -3777,103 +3827,94 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' @section Sampling (\code{method = 'sample'}):
 #' Draws from the posterior by Markov chain Monte Carlo, as
-#' \code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
+#' \code{ctFit(backend = 'julia', sample = TRUE)} does and with the same
 #' defaults. The settings are entries of \code{control}, and
 #' \code{finishsamples} is not used. The main ones are \code{chains} (4),
-#' \code{warmup} (200, not used by the map sampler), \code{draws} (800, after
-#' warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
+#' \code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
 #' \code{processes} (\code{FALSE}). \code{saveEffects = TRUE} keeps every draw
 #' of every random effect in \code{fit$sample$effects}. Their means and sds
 #' are always kept, in \code{fit$sample$effect_mean} and
 #' \code{fit$sample$effect_sd}. Random effects are reported as each subject's
 #' or group's deviation from the population value, on the raw scale.
 #'
-#' \emph{What is sampled} follows the fit's \code{intoverpop}, as for
-#' \code{ctFit(optimize = FALSE)}. For \code{'augmented'} it is the marginal
-#' posterior of the population parameters with the random effects integrated
-#' by the Kalman filter, and for a fit that asked for \code{'laplace'} the
-#' marginal posterior with the random effects integrated by the Laplace
-#' approximation. For \code{'none'}, or where \code{intoverpop = 'auto'}
-#' chose the Laplace approximation, it is the joint posterior of the
-#' population parameters and every subject's random effects. The
-#' \code{intoverpop} argument changes this: \code{'none'} for the joint
-#' posterior, or \code{'laplace'} for the Laplace marginal of a Laplace fit.
-#' \code{'augmented'} needs a fit made that way, and an augmented fit can only
-#' be sampled that way. Missing values of time independent predictors are
+#' \emph{What is sampled} is the joint posterior of the population parameters
+#' and the random effects, as for \code{ctFit(sample = TRUE)}, whichever
+#' approximation the fit was optimised with. Random effects that the Kalman
+#' filter integrates exactly (on intercepts, initial means, manifest means
+#' and time dependent predictor effects, in a linear Gaussian model) are
+#' integrated, and reported drawn from their exact conditional distribution.
+#' The others are sampled. A fit made with \code{intoverpop = 'augmented'}
+#' is sampled as the marginal posterior of the population parameters with the
+#' random effects integrated by the Kalman filter, and can only be sampled
+#' that way. The \code{intoverpop} argument takes \code{'none'} or
+#' \code{'augmented'}. Missing values of time independent predictors are
 #' sampled too, unless \code{tipredMissing} is \code{'impute'} in the fit's
 #' \code{optimcontrol} or in \code{control}.
 #'
-#' \emph{The sampler.} \code{control$sampler} chooses it. For the joint
-#' posterior the default is \code{'map'}, NUTS through a transport map learnt
-#' during warmup and refined while it samples, and \code{'nuts'} runs NUTS on
-#' the parameters and random effects together, which usually mixes poorly.
-#' Both integrate out exactly the random effects the Kalman filter can (on
-#' intercepts, initial means,
-#' manifest means and time dependent predictor effects, in a linear Gaussian
-#' model), and report them drawn from their exact conditional distribution.
-#' \code{'saem'} draws every random effect by Metropolis-within-Gibbs and the
-#' parameters given them by NUTS. All three sample the same posterior, and
-#' \code{'map'} is usually the fastest to reach the effective sample size
-#' target. With \code{placeUnits = TRUE} the map sampler finds each
-#' subject's most likely random effects at every step. A step then costs about
-#' 10 to 20 times as much, and this can help where the default map samples
-#' slowly. It applies to random effects at a single level.
+#' \emph{The sampler.} \code{control$sampler} chooses it. The default,
+#' \code{'nuts'}, is NUTS adapting through a transport map, which is learnt
+#' in windows before any draws are kept and refined while it samples. It
+#' takes its own warmup and does not use \code{warmup}. Without random
+#' effects, and for an augmented fit, the map starts from the interval
+#' check's estimate of the posterior, which is made first if the fit has
+#' none. \code{map = FALSE} runs NUTS without learning a map. Its metric
+#' then stays as it starts, \code{warmup} (200) iterations tune the step
+#' size, and the maximum check is not made. Use it to compare the default
+#' sampler's draws with a sampler that learns nothing.
+#' \code{'smc'} is tempered
+#' sequential Monte Carlo: it moves \code{particles} (200) draws from an
+#' approximation to the posterior in stages, then starts \code{chains} chains
+#' of NUTS through the learnt map from them, which stop by the same rules as
+#' NUTS. A setting that the sampler does not use gives a warning.
 #'
-#' By default the map sampler also learns a common scale for the random
-#' effects (\code{unitScale}), learns how each subject's random effects
-#' depend on the population parameters (\code{unitFunctions}), and keeps
-#' refining the map while it samples (\code{keepLearning}). Each is
-#' \code{TRUE} by default and usually makes sampling faster and more accurate.
-#' The time \code{unitFunctions} needs grows with the number of random
-#' effects per subject. With many random effects per subject it can add
-#' hours, so set \code{unitFunctions = FALSE} there.
-#' Setting all three to \code{FALSE} gives the map without them.
-#' The map sampler also follows how the population parameters move each
-#' subject's random effects through the model's equations
-#' (\code{cellCoupling}, \code{TRUE} by default). Set it to \code{FALSE} to
-#' follow them by a linear approximation only.
-#'
-#' A marginal posterior is sampled by tempered sequential Monte Carlo
-#' (\code{'smc'}) where the interval check found that the posterior departs
-#' from the Hessian's normal approximation, and otherwise by NUTS
-#' (\code{'nuts'}), whose metric is set from the checked widths. If the fit
-#' has no interval check, one is made first. Setting \code{warmup},
-#' \code{stepsize}, \code{adapt_metric}, \code{adapt_effects} or
-#' \code{settleTol} selects NUTS, and \code{sampler = 'smc'} together with
-#' \code{warmup} or \code{stepsize} is an error. \code{chains} does not
-#' select a sampler, and SMC does not use it (with a warning). Tempered SMC
-#' moves \code{particles} (200) draws from the normal approximation to the
-#' posterior in stages, then runs as many further chains as the effective
-#' sample size target needs. It is for posteriors that NUTS, started from the
-#' normal approximation, does not converge on, and costs about the same as
-#' NUTS. It reports no R-hat, and stops on the effective sample size alone.
-#' On a marginal posterior, both SMC and NUTS evaluate a weighted subset of
+#' With no sampled random effects (no random effects, an augmented fit, or
+#' random effects that the Kalman filter integrates) and at least two
+#' subjects, \code{'nuts'} and \code{'smc'} evaluate a weighted subset of
 #' the subjects for most steps and correct with the full density, so the
-#' draws are exact. \code{coreset = FALSE} evaluates every subject throughout.
+#' draws are exact. This is faster with many subjects. \code{coreset =
+#' FALSE} evaluates every subject throughout.
 #'
-#' \code{adapt_metric}, \code{adapt_effects} and \code{settleTol} apply to
-#' NUTS's warmup. All three are refused with \code{'saem'} and \code{'smc'},
-#' and the last two with \code{'map'}. \code{control$placement} sets where
-#' the chains start. \code{'fit'} starts them around the fit's estimate, and
-#' is the default. If the random-effects check finds that the Laplace
+#' With \code{placeUnits = TRUE} the map finds each subject's most likely
+#' random effects at every step. A step then costs about 10 to 20 times as
+#' much, and this can help where the default samples slowly. It applies to
+#' random effects at a single level.
+#'
+#' By default the map also learns a common scale for the random effects
+#' (\code{unitScale}), learns how each subject's random effects depend on the
+#' population parameters (\code{unitFunctions}), and keeps refining the map
+#' while it samples (\code{keepLearning}). Each is \code{TRUE} by default and
+#' usually makes sampling faster and more accurate. \code{unitFunctions}
+#' learns from exact calculations made in batches, and makes no more once a
+#' batch is not expected to save as much sampling time as it took. Setting
+#' all three to \code{FALSE} gives the map without them. The map also follows
+#' how the population parameters move each subject's random effects through
+#' the model's equations (\code{cellCoupling}, \code{TRUE} by default). Set
+#' it to \code{FALSE} to follow them by a linear approximation only.
+#'
+#' A fit made with \code{intoverstates = FALSE} is sampled over its latent
+#' states as well, which needs many more draws for the same effective sample
+#' size.
+#'
+#' \code{adapt_metric = TRUE} re-estimates NUTS's metric during a warmup of
+#' 150 iterations or more. It applies with \code{map = FALSE}.
+#' The chains start around the fit's estimate. If the random-effects check
+#' finds that the Laplace
 #' approximation moves an estimate by a standard error or more, the joint
 #' posterior can lie far from that estimate, so the model is first fitted
 #' again with \code{intoverpop = 'variational'}, from the Laplace estimate,
 #' and the chains start at the variational estimate. A fit with no check on
 #' record is checked first. Leaving
 #' \code{'randomeffects'} out of \code{checks} starts the chains at the
-#' Laplace estimate. \code{'saem'} is for \code{sampler = 'saem'}, and its
-#' default there: it runs SAEM from the fit's estimate and starts each chain
-#' from its estimate and its draws of the random effects.
+#' Laplace estimate.
 #'
 #' \emph{When it stops.} A run stops once every parameter's effective sample
 #' size reaches \code{minESS} (200) and R-hat is below \code{rhatTarget}
-#' (1.01), within a budget of four times \code{draws} per chain, or
-#' \code{maxDraws} if given. \code{meanESS} adds a target for the average
-#' effective sample size, and \code{minESS = 0} takes exactly \code{draws}.
-#' A run that uses its budget without reaching the targets gives a warning.
-#' \code{settleTol} ends warmup early once the metric stops changing (off by
-#' default). Lower targets give a quicker, rougher posterior. As a guide, the
+#' (1.01), or after \code{maxDraws} draws per chain. \code{maxDraws} is 10000
+#' by default, or four times \code{draws} if \code{draws} is given.
+#' \code{meanESS} adds a target for the average effective sample size, and
+#' \code{minESS = 0} takes exactly \code{draws}.
+#' A run that reaches \code{maxDraws} before the targets gives a warning.
+#' Lower targets give a quicker, rougher posterior. As a guide, the
 #' Monte Carlo error of a reported quantile is about
 #' \code{1.96 * 2.1 / sqrt(ESS)} posterior sds at the 5\% and 95\% points and
 #' \code{1.96 * 1.25 / sqrt(ESS)} at the median, and chains whose means differ
@@ -3886,8 +3927,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' \emph{Processes.} By default the chains run together in this session and
 #' share its \code{cores}. With \code{processes = TRUE} they run in up to
-#' \code{cores} worker processes, each starting its own Julia session, which
-#' takes longer than a short run saves. Each worker runs its share of the
+#' \code{cores} worker processes, each starting its own Julia session. This is
+#' typically slower than the default, because starting the sessions takes
+#' longer than the run saves. Each worker runs its share of the
 #' chains in turn, so four chains on two cores run two at a time. The worker
 #' processes stay open for the next call, and
 #' \code{\link{ctJuliaKill}('workers')} ends them.
@@ -3918,7 +3960,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \emph{Directions with no curvature.} A direction whose curvature is
 #' negligible compared with the largest is left out when the Hessian is
 #' inverted, and so is a direction along which the likelihood is flat
-#' (changing by less than 1.92 over four raw units). Parameters along such a
+#' (changing by less than 1.92 over four raw units). On a julia fit a
+#' curvature is also negligible when it is less than 1e-7 of the largest and
+#' implies a change of less than 1.92 over four raw units. Parameters along such a
 #' direction get no standard error and are named in
 #' \code{fit$identifiability}, and \code{$uncertainty$cov} records which
 #' directions were left out.
@@ -3933,7 +3977,9 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' parameter's share of the directions left out of the inversion, and
 #' \code{$unidentified} names the parameters with enough of it to have an
 #' infinite variance. \code{summary()} reports their sd, interval and z as
-#' \code{NA}.
+#' \code{NA}, and those of every system matrix cell, threshold, population sd
+#' and correlation that depends on them. \code{$directions} holds the
+#' directions left out, one per column.
 #'
 #' \emph{Backend specific arguments.} \code{method = 'fullbootstrap'},
 #' \code{control$bootstrapFitCores}, \code{control$bootstrapTol} and
@@ -3952,7 +3998,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' @param method How the posterior is described: \code{'hessian'} (the
 #' default), \code{'checked'}, \code{'is'}, \code{'sample'},
 #' \code{'sandwich'}, \code{'opg'}, \code{'bootstrap'},
-#' \code{'fullbootstrap'} or \code{'stored'}. See the Methods and Sampling
+#' \code{'fullbootstrap'} or \code{'redraw'}. See the Methods and Sampling
 #' sections.
 #' @param intoverpop How the random effects are integrated, with the values
 #' of \code{\link{ctFit}}'s argument. \code{NULL} (the default) keeps the
@@ -3963,8 +4009,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{ctFit(intoverpop = 'quadrature')} does. It works with
 #' \code{'hessian'}, \code{'checked'} and \code{'is'}. With
 #' \code{method = 'sample'}, \code{'none'} samples the random effects
-#' together with the parameters, and \code{'laplace'} samples the Laplace
-#' marginal (see Sampling).
+#' together with the parameters (see Sampling).
 #' @param filter How the latent states are integrated: \code{'kalman'} (the
 #' default), the fit's Kalman filter, or \code{'particle'}, a particle filter
 #' (see \code{\link{ctParticleLik}}). \code{'particle'} works with
@@ -3996,7 +4041,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' optimises from there, and gives a warning if this reaches a higher log
 #' posterior than the estimate's. The point is kept in
 #' \code{$sample$maximumcheck$raw}. It costs nothing unless the draws are far
-#' from the estimate.
+#' from the estimate. If the check was not made, printing \code{$sample} says
+#' why, and \code{$sample$nomaximumcheck} holds the reason.
 #' @param uncertainty,draws \code{ctOptimUncertainty()} only, with the
 #' argument names of ctsem 3.11.1. \code{uncertainty} is \code{method}, and
 #' \code{draws} (\code{'auto'}, \code{'normal'}, \code{'empirical'} or
@@ -4029,14 +4075,14 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' For \code{method = 'sample'} the entries are the sampler settings in the
 #' Sampling section: \code{chains}, \code{warmup}, \code{draws}, \code{seed},
 #' \code{saveEffects}, \code{processes}, \code{tipredMissing},
-#' \code{sampler}, \code{placeUnits}, \code{unitScale},
+#' \code{sampler}, \code{map}, \code{placeUnits}, \code{unitScale},
 #' \code{unitFunctions}, \code{keepLearning}, \code{cellCoupling},
 #' \code{particles},
-#' \code{coreset}, \code{placement},
+#' \code{coreset},
 #' \code{minESS}, \code{meanESS}, \code{rhatTarget}, \code{maxDraws},
-#' \code{settleTol}, \code{init_scale}, and for NUTS \code{maxdepth},
-#' \code{target_accept}, \code{adapt_metric} and \code{adapt_effects}. The
-#' entries below do not apply to it.
+#' \code{init_scale}, and for NUTS \code{maxdepth},
+#' \code{target_accept} and \code{adapt_metric}. The entries below do not
+#' apply to it.
 #'
 #' For the other methods, with their defaults: \code{ridge} (1e-8),
 #' \code{hessianStep} (1e-3), \code{bootstrapFitCores} (1),
@@ -4090,20 +4136,19 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' split R-hat and effective sample size per parameter, divergences, tree
 #' depths, step sizes, E-BFMI (NUTS only), \code{sampler}, \code{converged},
 #' \code{diagnosis}, and \code{target}, which names the posterior sampled.
-#' A sample drawn by the map sampler also has \code{map}: the gradients each
-#' effective draw cost, as a number and as a multiple of the cost on a normal
-#' posterior of the same size, and how well the sampler's learnt map fits the
+#' A sample drawn by NUTS through the map also has \code{map}: the gradients
+#' each effective draw cost, as a number and as a multiple of the cost on a
+#' normal posterior of the same size, and how well the learnt map fits the
 #' posterior.
-#' This is what \code{ctFit(optimize = FALSE)} returns too.
+#' This is what \code{ctFit(sample = TRUE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
-#' predecessor of \code{method = 'stored'}. \code{\link{ctFit}} with
-#' \code{optimize = FALSE} samples when fitting. \code{\link{ctLaplaceCheck}}
-#' and \code{\link{ctParticleLik}} measure the approximations a julia fit
-#' makes, which \code{intoverpop = 'quadrature'} and
-#' \code{filter = 'particle'} correct.
+#' predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
+#' \code{sample = TRUE} samples when fitting. \code{\link{ctParticleLik}}
+#' measures the approximation a julia fit's filter makes, which
+#' \code{filter = 'particle'} corrects.
 #' @examples
 #' # Redraw from the covariance already on the fit, evaluating no model:
-#' fit <- ctFitUncertainty(ctstantestfit, method = 'stored',
+#' fit <- ctFitUncertainty(ctstantestfit, method = 'redraw',
 #'   finishsamples = 200)
 #' fit$stanfit$uncertainty$settings$redrawn
 #'
@@ -4132,7 +4177,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' @export
 ctFitUncertainty <- function(fit,
   method=c('hessian','checked','is','sample','sandwich','opg','bootstrap',
-    'fullbootstrap','stored'),
+    'fullbootstrap','redraw'),
   intoverpop=NULL, filter=c('kalman','particle'), checks=TRUE,
   finishsamples=NULL, cores=getOption("mc.cores", 2L), control=list(),
   verbose=0, ...){
@@ -4181,6 +4226,8 @@ ctFitUncertainty <- function(fit,
         "by quadrature, for the methods that read a curvature or weigh draws. ",
         "For method = 'sample', intoverpop = 'none' samples the random ",
         "effects jointly, which takes no approximation of their integral.",
+        call.=FALSE)
+      if(identical(intoverpop, 'laplace')) stop(.ctSampleLaplaceRefusal(),
         call.=FALSE)
       control$intoverpop <- intoverpop
     } else if(identical(intoverpop, 'quadrature')) {
@@ -4256,7 +4303,7 @@ ctFitUncertainty <- function(fit,
 # controls.
 .ctFitUncertaintyImpl <- function(fit,
   uncertainty=c('hessian','checked','is','bootstrap','fullbootstrap',
-    'sandwich','opg','stored','sample'),
+    'sandwich','opg','redraw','sample'),
   draws=c('auto','normal','empirical','imis'), finishsamples=NULL,
   cores=getOption("mc.cores", 2L), control=list(), verbose=0){
   .ctUncertaintyRemoved(uncertainty)
@@ -4287,7 +4334,7 @@ ctFitUncertainty <- function(fit,
 
   # `'sample'` is a different kind of thing from the other eight methods --
   # genuine posterior draws by Hamiltonian Monte Carlo, through the runner
-  # `ctFit(backend = 'julia', optimize = FALSE)` uses to fit and sample
+  # `ctFit(backend = 'julia', sample = TRUE)` uses to fit and sample
   # together -- so it is dispatched here, before any of the curvature-based
   # machinery below, rather than threaded through it. Julia-only, refused by
   # name rather than left to fail inside `ctOptimComputeUncertainty()`, which
@@ -4297,9 +4344,9 @@ ctFitUncertainty <- function(fit,
       stop("uncertainty='sample' draws by Hamiltonian Monte Carlo through ",
         "the julia sampler; it is not available for a ctStanFit. Refit with ",
         "backend='julia', or sample a stan fit with ctFit(backend='stan', ",
-        "optimize=FALSE).", call.=FALSE)
+        "sample=TRUE).", call.=FALSE)
     }
-    # As ctFit(optimize = FALSE): its chains run at most `cores` at a time.
+    # As ctFit(sample = TRUE): its chains run at most `cores` at a time.
     if(is.null(cores)) cores <- getOption("mc.cores", 2L)
     cores <- max(1L, suppressWarnings(as.integer(cores[1])))
     if(is.na(cores)) cores <- 1L
@@ -4325,8 +4372,8 @@ ctFitUncertainty <- function(fit,
   draws <- .ctResolveDraws(uncertainty, draws)
   if(inherits(fit, 'ctJuliaFit')) {
     # `fit$sample` (class "ctSampleDiagnostics") is set only by
-    # `.ctBackendSampleAssemble()`, the routine shared by `ctFit(optimize =
-    # FALSE)` and `uncertainty = 'sample'` above -- so it marks a julia fit
+    # `.ctBackendSampleAssemble()`, the routine shared by `ctFit(sample =
+    # TRUE)` and `uncertainty = 'sample'` above -- so it marks a julia fit
     # built from real draws either way. Nothing below knows that:
     # `.ctBackendUncertainty()`
     # treats `fit$estimate$raw` as a point estimate, builds a Hessian or score
@@ -4339,7 +4386,7 @@ ctFitUncertainty <- function(fit,
     # populated); this mirrors it for julia.
     if(!is.null(fit$sample)) {
       stop("ctFitUncertainty() applies to an optimized ctJuliaFit; this fit ",
-        "was sampled (ctFit(optimize = FALSE) or uncertainty = 'sample') and ",
+        "was sampled (ctFit(sample = TRUE) or uncertainty = 'sample') and ",
         "already carries its posterior in fit$estimate$rawposterior. Read ",
         "that directly, resample it with uncertainty = 'sample', or refit ",
         "with optimize = TRUE if a curvature-based approximation is what you ",
@@ -4372,7 +4419,7 @@ ctFitUncertainty <- function(fit,
     if(is.null(cores)) cores <- getOption("mc.cores", 2L)
     cores <- max(1L, suppressWarnings(as.integer(cores[1])))
     if(is.na(cores)) cores <- 1L
-    if(uncertainty == 'stored') return(.ctOptimStoredRedraw(fit,
+    if(uncertainty == 'redraw') return(.ctOptimStoredRedraw(fit,
       finishsamples=finishsamples, cores=cores, verbose=verbose))
     if(!identical(likelihood, 'fit')) return(.ctBackendUncertaintyLikelihood(fit,
       uncertainty, likelihood, finishsamples=finishsamples, cores=cores,
@@ -4422,7 +4469,7 @@ ctFitUncertainty <- function(fit,
   if(!is.finite(cores) || is.na(cores) || cores < 1) cores <- 1L
   # Before `ctOptimFitLpgFunc()`, which reinitialises the stan model object,
   # and before any of it is needed: a stored redraw evaluates no model.
-  if(uncertainty == 'stored') return(.ctOptimStoredRedraw(fit,
+  if(uncertainty == 'redraw') return(.ctOptimStoredRedraw(fit,
     finishsamples=finishsamples, cores=cores, verbose=verbose))
   # The density in worker processes only for importance sampling, which
   # evaluates it thousands of times, on data large enough for that to run for
@@ -4501,7 +4548,7 @@ ctFitUncertainty <- function(fit,
     parnames = tryCatch(.ctFitRawParNames(fit), error = function(e) NULL),
     proper = identical(.ctFitPriorScope(fit), 'all'),
     lpg = .ctImisPointGradbatch(lpgsetup$lpg), verbose = verbose, backend = 'stan',
-    tailremedy = paste0("ctFit(..., optimize = FALSE) samples the posterior ",
+    tailremedy = paste0("ctFit(..., sample = TRUE) samples the posterior ",
       "itself, as does ctFitUncertainty(fit, 'sample') on a backend = 'julia' fit."))
   samples <- drawn$samples
   uncertaintyfit <- drawn$uncertaintyfit
@@ -4539,7 +4586,7 @@ ctFitUncertainty <- function(fit,
 #' @export
 ctOptimUncertainty <- function(fit,
   uncertainty=c('hessian','checked','is','bootstrap','fullbootstrap',
-    'sandwich','opg','stored'),
+    'sandwich','opg','redraw'),
   draws=c('auto','normal','empirical','imis'), finishsamples=NULL,
   cores=getOption("mc.cores", 2L), control=list(), verbose=0, ...){
   .ctUncertaintyRemoved(uncertainty)

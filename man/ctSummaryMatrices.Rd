@@ -56,7 +56,9 @@ covariances computed from them (\code{DIFFUSIONcov}, \code{MANIFESTcov}, and
 and \code{dtDRIFT} at \code{timeinterval}. Each covariance has a matching
 correlation matrix, \code{DIFFUSIONcor}, \code{MANIFESTcor}, \code{T0cor} and
 \code{asymDIFFUSIONcor}, computed for each draw before \code{calcfunc} is
-applied. A variable with zero variance has \code{NA} correlations. These
+applied. A variable with zero variance has \code{NA} correlations. An element
+that depends on parameters the data do not identify has no interval, so it is
+\code{NA} under any \code{calcfunc} other than the mean or median. These
 matrices give the size of a covariance or correlation. The off-diagonal
 parameters of \code{T0VAR}, \code{DIFFUSION} and \code{MANIFESTVAR} do not
 (see \code{\link{summary.ctStanFit}}).
@@ -87,8 +89,8 @@ estimate, unrounded. For example \code{ctSummaryMatrices(fit)$estimate$DRIFT}
 is the estimated drift matrix, and \code{ctSummaryMatrices(fit, state = s)$estimate$JAx} is the
 model linearised at \code{s} at the estimate. On a julia fit whose draws come
 from the normal approximation at its estimate, the median of an element that
-depends on a single parameter is its value at the estimate, and the default
-summary gives that value. A sampled fit has no \code{estimate}, and a
+is a monotone function of a single parameter is its value at the estimate,
+and the default summary gives that value. A sampled fit has no \code{estimate}, and a
 \code{backend='stan'} fit's has no \code{popcov}.
 }
 \description{
