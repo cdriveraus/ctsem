@@ -53,6 +53,15 @@ test_that('a shared effect name is one coefficient in the prepared spec', {
   expect_equal(length(unique(sp$coefficient)), 2L)
 })
 
+test_that('a predictor no cell names is reported as such, not as absent', {
+  skip_on_cran()
+  fit <- ctsemtestfit
+  fit$model_spec$model$n.TIpred <- 1L
+  fit$model_spec$model$TIpredNames <- 'age'
+  expect_error(suppressMessages(ctTIpredEffects(fit)),
+    'No parameter has an effect of the time independent predictors')
+})
+
 test_that('the same name under two predictors is not one coefficient', {
   skip_on_cran()
   # A coefficient multiplies one predictor's values, so sharing is scoped per

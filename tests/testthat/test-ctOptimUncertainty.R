@@ -737,6 +737,12 @@ test_that("ctFitAddSamples is deprecated and its draws have not moved", {
     'deprecated')
   expect_warning(suppressMessages(ctAddSamples(fit, nsamples=2, cores=1)),
     'deprecated')
+
+  # A direction the data do not identify has no variance, and no Cholesky root.
+  flat <- fit
+  flat$stanfit$cov[1, ] <- flat$stanfit$cov[, 1] <- 0
+  added <- suppressWarnings(suppressMessages(ctFitAddSamples(flat, nsamples=2, cores=1)))
+  expect_true(all(is.finite(added$stanfit$rawposterior)))
 })
 
 # --- a flat direction must not manufacture a standard error ------------------

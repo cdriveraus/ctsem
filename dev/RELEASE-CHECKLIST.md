@@ -88,10 +88,10 @@ lists the files under `release`, and `tt_area(<areas>, release = TRUE)` runs
 them with the gate set. CI runs them weekly, so a failure there is the first
 sign; confirm it before release rather than relying on the last weekly run.
 
-**Run the stan-julia parity suite deliberately.** It skips unless
-`CTSEM_JULIA_PROJECT` is set, so it does not run in an ordinary suite. It is the
-only mechanical check that the two backends agree, and several divergences this
-review found by hand would have been caught by it.
+**Run the stan-julia parity suite with the slow tests on.** Its models that
+compile a stan program skip unless `CTSEM_SLOW_TESTS=true`, so an ordinary run
+covers only part of it. It is the only mechanical check that the two backends
+agree.
 
 **Run the julia engine suite on both platforms.** Its assertions have not
 historically been portable: one test passed on Windows and failed on Linux for

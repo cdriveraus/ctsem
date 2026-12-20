@@ -165,8 +165,9 @@
   }
   effects <- spec$ti_effects
   if (is.null(effects) || !nrow(effects)) {
-    stop("This model has no time independent predictors, so there are no ",
-      "effects to report. Add them with n.TIpred and TIpredNames in ctModel().",
+    stop("No parameter has an effect of the time independent predictors, so ",
+      "there are no effects to report. Name them in the tipreds field of the ",
+      "cells they affect, such as 'cint||||", model$TIpredNames[1], "'.",
       call. = FALSE)
   }
   ntipred <- ncol(spec$tipred_data)

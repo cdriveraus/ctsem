@@ -142,3 +142,26 @@ test_that("an optimised stan fit's effects at its estimate are expm of its estim
     as.matrix(Matrix::expm(drift * times[k])), tolerance = 1e-8)
   expect_false(anyNA(summary(dp)$estimate[summary(dp)$quantity == 'peak']))
 })
+
+test_that("subjects who share DRIFT on stan each get the population's dynamics", {
+  skip_on_cran()
+  d <- as.data.frame(ctstantestdat)
+  d$TI1[is.na(d$TI1)] <- 0
+  m <- suppressMessages(ctModel(type = "ct", latentNames = "eta1", manifestNames = "Y1",
+    TIpredNames = "TI1", LAMBDA = matrix(1), MANIFESTMEANS = "mm||TRUE||TI1",
+    T0MEANS = "t0||FALSE"))
+  fit <- suppressWarnings(suppressMessages(ctFit(d, m, backend = "stan", cores = 1,
+    optimcontrol = list(finishsamples = 20))))
+  # 3.11.1 stopped here; a covariate on the intercept alone is now a usual model.
+  expect_message(each <- ctDiscretePars(fit, subjects = 2:3, times = 0:2, nsamples = 20),
+    "does not differ between subjects")
+  population <- suppressMessages(ctDiscretePars(fit, subjects = "popmean", times = 0:2,
+    nsamples = 20))
+  expect_equal(dimnames(each)$Subject, c("2", "3"))
+  for (s in 1:2) for (t in 1:3)
+    expect_equal(sort(unname(each[, s, t, 1, 1])), sort(unname(population[, 1, t, 1, 1])))
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off())
+  plots <- suppressWarnings(suppressMessages(ctPredictTIP(fit, tipreds = "TI1")))
+  expect_named(plots, c("Process", "Dynamics"))
+})

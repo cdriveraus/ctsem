@@ -21,9 +21,9 @@ test_that("a gap with a stated bar reports whether it cleared it", {
 })
 
 test_that("a gap with no stated bar says so rather than implying it passed", {
-  # Two of the three references have no tolerance anywhere in the package, and
+  # The particle filter reference has no tolerance anywhere in the package, and
   # inventing one would report "immaterial" against a bar nobody chose.
-  g <- ctsem:::.ctFitGap("quadrature", gap = 3.2)
+  g <- ctsem:::.ctFitGap("particle", gap = 3.2)
   expect_true(is.na(g$tolerance))
   expect_true(is.na(g$exceeds_tolerance))
   expect_match(paste(utils::capture.output(print(g)), collapse = " "),
@@ -39,7 +39,7 @@ test_that("a stochastic reference reports whether the gap beats its own noise", 
   clean <- ctsem:::.ctFitGap("particle", gap = 3, gap_se = 0.1)
   expect_true(clean$resolved)
   # No standard error is "not asked", not "not resolved".
-  expect_true(is.na(ctsem:::.ctFitGap("quadrature", gap = 3)$resolved))
+  expect_true(is.na(ctsem:::.ctFitGap("particle", gap = 3)$resolved))
 })
 
 test_that("exceeding a bar and beating the noise are reported separately", {
@@ -52,9 +52,9 @@ test_that("exceeding a bar and beating the noise are reported separately", {
 })
 
 test_that("the gap is normalised per subject when the count is known", {
-  g <- ctsem:::.ctFitGap("quadrature", gap = 10, nsubjects = 50L)
+  g <- ctsem:::.ctFitGap("particle", gap = 10, nsubjects = 50L)
   expect_equal(g$gap_per_subject, 0.2)
-  expect_true(is.na(ctsem:::.ctFitGap("quadrature", gap = 10)$gap_per_subject))
+  expect_true(is.na(ctsem:::.ctFitGap("particle", gap = 10)$gap_per_subject))
 })
 
 test_that("an unavailable gap prints as unavailable", {
