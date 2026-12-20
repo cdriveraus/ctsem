@@ -11,15 +11,15 @@
 #' prior distribution for the raw population standard deviation, or a numeric value to use for the raw population standard deviation
 #' for all subject level prior plots - the plots in dotted blue or red.
 #' @param inddifdevs numeric vector of length 2, setting the means for the individual differences distributions.
-#' @param inddifsd numeric, setting the standard deviation of the population means used to generate individual
+#' @param inddifsd numeric, setting the standard deviation of the raw population means used to generate individual
 #' difference distributions. 
 #' @param plot If FALSE, ouputs list of GGplot objects that can be further modified.
 #' @param ... not used.
-#' @details Plotted in black is the prior for the population mean. In red and blue are the subject level priors that result
-#' given that the population mean is estimated as 1 std deviation above the mean of the prior, or 1 std deviation below. 
+#' @details Plotted in black is the prior for the population-level parameter. In red and blue are the subject level priors that result
+#' given that the raw population mean is estimated as 1 std deviation above the mean of the prior, or 1 std deviation below. 
 #' The distributions around these two points are then obtained by marginalising over the prior for the raw population std deviation - 
 #' so the red and blue distributions do not represent any specific subject level prior, but rather characterise the general amount
-#' and shape of possible subject level priors at the specific points of the population mean prior.
+#' and shape of possible subject level priors at the specific points of the population-level prior.
 #' @method plot ctStanModel
 #' @export
 #' @examples
@@ -75,7 +75,7 @@ plot.ctStanModel<-function(x,rows='all',wait=FALSE,nsamples=1e6, rawpopsd='margi
       rawpopmeans=stats::rnorm(length(rawpopsdprior))
       # xmean=eval(parse(text=paste0(m$transform[rowi])))
       denslist[[1]]=tform(rawpopmeans,m$transform[rowi], m$multiplier[rowi], m$meanscale[rowi], m$offset[rowi],m$inneroffset[rowi])
-      leg <- c('Pop. mean prior')
+      leg <- c('Population-level prior')
       colvec <- c(1)
       
       if(varying[rowi]){
@@ -83,7 +83,7 @@ plot.ctStanModel<-function(x,rows='all',wait=FALSE,nsamples=1e6, rawpopsd='margi
         if(inddifdevs[1]=='marginalise'){
           param=stats::rnorm(length(rawpopsdprior),rawpopmeans,rawpopsdprior)
           denslist[[2]]=tform(param,m$transform[rowi], m$multiplier[rowi], m$meanscale[rowi], m$offset[rowi],m$inneroffset[rowi])
-          leg <- c('Pop. mean prior', paste0('Subject prior',lowmean))
+          leg <- c('Population-level prior', paste0('Subject prior',lowmean))
           colvec <- c(1,2)
         }
         if(inddifdevs[1]!='marginalise'){
@@ -95,7 +95,7 @@ plot.ctStanModel<-function(x,rows='all',wait=FALSE,nsamples=1e6, rawpopsd='margi
           param=stats::rnorm(length(rawpopsdprior),lowmean,rawpopsdprior)
           denslist[[3]]=tform(param,m$transform[rowi], m$multiplier[rowi], m$meanscale[rowi], m$offset[rowi],m$inneroffset[rowi])
           
-          leg <- c('Pop. mean prior', paste0('Subject prior\nrawmean ~ N(',inddifdevs[1],',',inddifsd,')'  ),
+          leg <- c('Population-level prior', paste0('Subject prior\nrawmean ~ N(',inddifdevs[1],',',inddifsd,')'  ),
             paste0('Subject prior\nrawmean ~ N(',inddifdevs[2],',',inddifsd,')'))
           colvec <- c(1,2,4)
         }

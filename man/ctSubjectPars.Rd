@@ -45,7 +45,7 @@ parameters at the estimate and draws only the subject's effects.
 \code{'population'} varies only the population parameters, with each
 subject at its estimate, which understates a subject's uncertainty when its
 own data are weak. A fit that sampled its random effects
-(\code{optimize=FALSE}) only supports \code{'total'}.}
+(\code{sample=TRUE}) only supports \code{'total'}.}
 }
 \value{
 an nsamples by nsubjects by nparams array, with the subjects (or

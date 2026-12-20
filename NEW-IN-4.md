@@ -23,7 +23,8 @@ while the engine compiles.
 - A saved fit can be summarised without Julia: `summary()`,
   `ctSummaryMatrices()`, `ctDiscretePars()`, `ctExtract()`, `ctModelLatex()`
   and `ctNetwork()` work on it. `ctsemtestfit` is an example fit.
-- `backend = 'stan'` fits as ctsem 3 did.
+- `backend = 'stan'` fits as ctsem 3 did. Where Julia is not available,
+  `ctFit()` fits with Stan and warns.
 
 ## Random effects
 
@@ -130,13 +131,16 @@ the choice and one for the response time given the choice.
 - `ctFitUncertainty()`, which replaces `ctOptimUncertainty()`, computes the
   uncertainty by other methods, such as a sandwich estimator, the bootstrap or
   importance sampling.
-- `ctFit(optimize = FALSE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
+- `ctFit(sample = TRUE)`, or `ctFitUncertainty(fit, 'sample')` after a fit,
   samples the posterior until the effective sample size reaches its target. See
   the [uncertainty vignette](https://cdriveraus.github.io/ctsem/articles/uncertainty.html).
+- `sample = TRUE` fits the model first and starts the chains there. This is
+  recommended. `optimize = FALSE`, as in scripts from version 3, samples from
+  the starting values with Stan's warmup schedule.
 - When sampling, ctsem checks whether the first draws are centred away from
   the estimate, which can mean the optimiser stopped at a local maximum. If
   optimising from there reaches a higher log posterior,
-  `ctFit(optimize = FALSE)` fits again from that point and
+  `ctFit(sample = TRUE)` fits again from that point and
   `ctFitUncertainty(fit, 'sample')` gives a warning.
 - If the approximation for the random effects would move an estimate by a
   standard error or more, sampling first fits the model again with
@@ -154,12 +158,15 @@ the choice and one for the response time given the choice.
   transformation.
 - Where no random effects are sampled, most steps use a weighted subset of
   the subjects, which is faster with many subjects. The draws are exact.
-- `ctFit(optimize = FALSE, intoverstates = FALSE)` samples the latent states as
+- `ctFit(sample = TRUE, intoverstates = FALSE)` samples the latent states as
   well as the parameters, and the fit reports the posterior mean and standard
   deviation of each state.
 - The median of the draws (the `50%` column) is the point value. For a single
   parameter of an optimised fit it is the estimate, without simulation noise.
   `ctSummaryMatrices(fit)$estimate` gives the matrices at the estimate.
+- `summary()` prints the population values (`$popmeans`) as population-level
+  parameters. For a parameter that varies between subjects, this is the value
+  of a subject whose random effects are zero.
 - `ctCalcPerDraw()` computes a quantity from the model's matrices for each draw,
   such as an explained variance or an indirect effect, and gives its median and
   interval.
@@ -217,6 +224,12 @@ values, and of persons with chosen values of a time independent predictor, as
   predictor, with its smoothness estimated from the data. For example
   `CINT = 's(eta1)'` beside a linear drift lets a process change at a rate that
   depends on its level in any smooth way.
+- `ctModelLatex()` writes the equations of any model, including the distribution
+  and transforms of the parameters that vary between subjects, and the
+  observation model of each kind of indicator. Given a fit, it shows the
+  diffusion, initial and measurement error covariance matrices. Use
+  `covariances = FALSE` for the standard deviations and correlation
+  parameters instead.
 - `ctGenerate()` simulates data from any model, including random effects and
   non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
@@ -242,7 +255,8 @@ values, and of persons with chosen values of a time independent predictor, as
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |
 | one subject, initial sd of a latent measured without measurement error | 0.001 | a hundredth of the variable's sd | `T0VAR` set in the model |
 
-A fit saved with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
+Fits saved with ctsem 3 work with the functions of version 4. A fit saved
+with ctsem 3 and passed to `ctFitUpdate()` is refitted with Stan.
 
 ## Renamed and removed
 

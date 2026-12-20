@@ -52,7 +52,7 @@ skip_on_cran()
 .lapx_sampled <- function() .lapx_get("sampled", function()
   suppressWarnings(suppressMessages(ctFit(.lapx_data(), .lapx_model(),
     backend = "julia", intoverpop = "augmented", priors = TRUE,
-    optimize = FALSE, verbose = 0))))
+    sample = TRUE, verbose = 0))))
 
 # Exact: log p(y_i | y_-i) = log int p(y | th) dth - log int p(y_-i | th) dth,
 # on a grid in the covariance's own axes wide enough that the tails beyond it

@@ -24,6 +24,7 @@ knitr::opts_chunk$set(
   message = FALSE,
   warning = FALSE
 )
+source('latex-figure.R')
 ```
 
 ```{r libs}
@@ -136,6 +137,12 @@ head(dmulti, 3)
 
 ## A single indicator
 
+The models in this vignette have no random effects. Setting
+`m$pars$indvarying <- FALSE` gives every subject the same parameters, and
+subjects differ only in their processes, which start from a normal
+distribution with mean 0 and an estimated variance (`T0VAR`). Without that
+line the intercepts would vary over subjects.
+
 With one indicator per process the loading cannot be estimated, and is fixed,
 by convention to 1. The measurement error can still be estimated. In a
 continuous time model, measurement error and process noise have different
@@ -157,13 +164,19 @@ summary(fsingle)$popmeans
 Freeing the other two loadings, with the first fixed at 1, makes `eta1` a
 common factor. The latent process then has the scale of the first indicator:
 
-```{r fit-multi}
+```{r model-multi}
 mmulti <- ctModel(type = 'ct', n.latent = 1, n.manifest = 3,
   manifestNames = c('y1', 'y2', 'y3'), latentNames = 'eta1',
   LAMBDA = matrix(c(1, 'lambda_y2', 'lambda_y3'), 3, 1),
   CINT = matrix(0), T0MEANS = matrix(0))
 mmulti$pars$indvarying <- FALSE
+```
 
+```{r latex-multi, echo = FALSE, out.width = '100%'}
+latexFigure(mmulti)
+```
+
+```{r fit-multi}
 fmulti <- ctFit(dmulti, mmulti, backend = 'julia', cores = 2)
 summary(fmulti)$popmeans
 ```
@@ -384,7 +397,7 @@ Indicators of different types can load on the same process. Each contributes
 its own likelihood term for the same predicted state, and the filter's update
 at that time uses all of them:
 
-```{r fit-mixed-onelatent}
+```{r model-mixed-onelatent}
 mixednames <- c('y1', 'b1', 'o1', 'c1', 'x1')
 mvar <- diag(0, 5)
 mvar[1, 1] <- 'mvar_y1'      # measurement error
@@ -401,7 +414,16 @@ mmixed <- ctModel(type = 'ct', n.latent = 1, n.manifest = 5,
   MANIFESTMEANS = matrix(paste0('mm_', mixednames), 5, 1),
   MANIFESTVAR = mvar, CINT = matrix(0), T0MEANS = matrix(0))
 mmixed$pars$indvarying <- FALSE
+```
 
+In the equations of this model each indicator has a linear predictor
+$\nu(t)$, and the observation model of its type is applied to it:
+
+```{r latex-mixed, echo = FALSE, out.width = '100%'}
+latexFigure(mmixed)
+```
+
+```{r fit-mixed-onelatent}
 fmixed <- ctFit(d, mmixed, backend = 'julia', cores = 2)
 summary(fmixed)$popmeans
 ```
@@ -460,7 +482,7 @@ warns if asked to generate from a model with non-Gaussian indicators.
 The estimation model has the same block structure, with the measurement
 parameters free:
 
-```{r fit-twolatent}
+```{r model-twolatent}
 estvar <- diag(0, 5)
 estvar[3, 3] <- 'mvar_c1'
 estvar[4, 4] <- 'mvar_x1'
@@ -475,7 +497,13 @@ m2 <- ctModel(type = 'ct', n.latent = 2, n.manifest = 5,
   MANIFESTMEANS = matrix(paste0('mm_', twonames), 5, 1),
   MANIFESTVAR = estvar, CINT = matrix(0, 2, 1), T0MEANS = matrix(0, 2, 1))
 m2$pars$indvarying <- FALSE
+```
 
+```{r latex-twolatent, echo = FALSE, out.width = '100%'}
+latexFigure(m2)
+```
+
+```{r fit-twolatent}
 f2 <- ctFit(d2, m2, backend = 'julia', cores = 2)
 summary(f2)$popmeans
 ```
@@ -535,7 +563,7 @@ head(dsd, 3)
 The estimation model uses the same two expressions, with parameter names in
 place of the generating constants:
 
-```{r fit-statedep}
+```{r model-statedep}
 msd <- ctModel(type = 'ct', n.latent = 1, n.manifest = 2,
   manifestNames = c('y1', 'y2'), latentNames = 'eta1',
   LAMBDA = matrix(c(1, 'lam0 + lamslope * eta1'), 2, 1),
@@ -545,7 +573,13 @@ msd <- ctModel(type = 'ct', n.latent = 1, n.manifest = 2,
   CINT = matrix(0), T0MEANS = matrix(0),
   PARS = matrix(c('lam0', 'lamslope', 'logsd0', 'logsdslope'), 4, 1))
 msd$pars$indvarying <- FALSE
+```
 
+```{r latex-statedep, echo = FALSE, out.width = '100%'}
+latexFigure(msd)
+```
+
+```{r fit-statedep}
 fsd <- ctFit(dsd, msd, backend = 'julia', cores = 2)
 summary(fsd)$popmeans
 ```

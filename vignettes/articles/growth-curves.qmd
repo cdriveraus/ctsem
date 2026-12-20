@@ -209,6 +209,13 @@ model3 <- ctModel(type = 'ct',
   MANIFESTMEANS = 0,
   MANIFESTVAR = 'log1p_exp(errorsd_intercept + errorsd_byeta1 * eta1)',
   PARS = c('errorsd_intercept', 'errorsd_byeta1'))
+```
+
+```{r latex-model3, echo = FALSE, out.width = '100%'}
+latexFigure(model3)
+```
+
+```{r fit3}
 fit3 <- ctFit(dat, model3, cores = 2)
 summary(fit3)$popmeans
 ```

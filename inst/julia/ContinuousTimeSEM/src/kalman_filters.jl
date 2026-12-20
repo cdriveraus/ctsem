@@ -506,11 +506,22 @@ a union at a call that runs once per row, where it used to be concrete.
 @inline function _ekf_binary_subset(ws::ContinuousEKFWorkspace, observed)
     types = ws.sp.manifesttype
     isempty(types) && return view(ws.binary_buf, 1:0)
+    # In the order the filter applies them (`CTSEMMeasurementRule.order`).
+    order = ws.sp.measurement.order
     n = 0
-    @inbounds for i in observed
-        if _ekf_is_categorical(types, i)
-            n += 1
-            ws.binary_buf[n] = i
+    if isempty(order)
+        @inbounds for i in observed
+            if _ekf_is_categorical(types, i)
+                n += 1
+                ws.binary_buf[n] = i
+            end
+        end
+    else
+        @inbounds for i in order
+            if _ekf_is_categorical(types, i) && i in observed
+                n += 1
+                ws.binary_buf[n] = i
+            end
         end
     end
     return view(ws.binary_buf, 1:n)
@@ -564,6 +575,21 @@ end
 
 function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
     data::AbstractMatrix, obs_col::Int, observed, generate, record)
+    # In the measurement rule's order where it has one
+    # (`CTSEMMeasurementRule.order`), as `_ekf_binary_subset` lists them for
+    # the record. Two methods rather than one loop over either, so the loop
+    # is over one concrete type.
+    order = ws.sp.measurement.order
+    return isempty(order) ?
+        _ekf_categorical_items!(ws, pars, data, obs_col, observed, observed, false,
+            generate, record) :
+        _ekf_categorical_items!(ws, pars, data, obs_col, order, observed, true,
+            generate, record)
+end
+
+function _ekf_categorical_items!(ws::ContinuousEKFWorkspace, pars,
+    data::AbstractMatrix, obs_col::Int, items, observed, check::Bool, generate,
+    record)
     T = eltype(ws.state)
     types = ws.sp.manifesttype
     n = ws.state_dim
@@ -572,8 +598,9 @@ function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
     @inbounds for j in 1:n
         prior[j] = ws.state[j]
     end
-    @inbounds for i in observed
+    @inbounds for i in items
         _ekf_is_categorical(types, i) || continue
+        check && !(i in observed) && continue
         # The direction the observation informs is the measurement's Jacobian,
         # as in the Gaussian update; see `_ekf_categorical_offset`.
         λ = view(pars.Jy, i, :)

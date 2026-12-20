@@ -145,7 +145,7 @@
 #'   level. A pair in which one block loads on every effect of the other
 #'   already has these covariances in the model, and is listed with a note but
 #'   not tested. Both take the variance of the heterogeneity tests and are
-#'   adjusted together (\code{p_adj}). An effect whose population mean is stated is
+#'   adjusted together (\code{p_adj}). An effect whose population-level value is stated is
 #'   tested through the model with that mean free and set to its stated value,
 #'   and only the fit's own parameters are projected out.
 #'   \code{\link{ctModelImprove}} acts on both, adding a dimension to a block
@@ -471,7 +471,7 @@ ctScoreTest <- function(fit, covariates = NULL,
   if (!.ctFitIsJulia(fit)) stop("ctScoreTest() needs a fit from ",
     "ctFit(backend = 'julia'). Refit on that backend to use it.", call. = FALSE)
   if (!is.null(fit$sample)) stop("Score tests are made at an optimum, and this ",
-    "fit was sampled. Fit with optimize = TRUE to test it.", call. = FALSE)
+    "fit was sampled. Fit with sample = FALSE to test it.", call. = FALSE)
   if (isFALSE(fit$args$resolved$intoverstates)) stop("intoverstates = FALSE ",
     "targets the joint density of parameters and states, whose maximum is not ",
     "an estimate of anything (see ?ctFit); there is no fitted model to test.",
@@ -747,11 +747,13 @@ ctScoreTest <- function(fit, covariates = NULL,
 # scales for covariates. `parameters` narrows either.
 .ctScoreSelect <- function(ptab, parameters, family, reduced = FALSE) {
   # On a reduced-rank level a varying parameter with no variance of its own
-  # (no popunique_) has none outside the shared dimensions: one of its own is
+  # (no popunique_, nor the popsd_ of loadings that set correlations,
+  # `.ctLoadingCorrelations()`) has none outside the shared dimensions: one of its own is
   # a boundary, testable as for a parameter that does not vary. A parameter
   # with its own variance already has that direction free, so a test there
   # asks nothing the fit did not estimate.
-  own <- paste0('popunique_', ptab$name) %in% ptab$name
+  own <- paste0('popunique_', ptab$name) %in% ptab$name |
+    paste0('popsd_', ptab$name) %in% ptab$name
   keep <- if (family == 'heterogeneity') {
     ptab$kind == 'model' & (!ptab$indvarying | (reduced & !own)) &
       !ptab$matrix %in% c('T0MEANS', 'T0VAR')
@@ -924,13 +926,16 @@ ctScoreTest <- function(fit, covariates = NULL,
 # (`popunique_<par>`, log1p_exp(2 raw - 1) times the scale; see
 # `_laplace_poploading`). Multiplying that row by exp(g) moves each loading's
 # raw value by g times itself and the own sd's by g f / f'. A covariate's
-# effect on g is its effect on the parameter's log sd, the correlations held.
+# effect on g is its effect on the parameter's log sd, the correlations held. A
+# parameter with a population sd (`popsd_<par>`) has that as its scale, which is
+# tested as a parameter.
 .ctScoreScaleDirections <- function(est, ptab, parameters = NULL) {
   nm <- ptab$name
   load <- grepl('^poploading_.*_dim[0-9]+$', nm)
   own <- grepl('^popunique_', nm) & !grepl('\\.', nm)
   pars <- unique(c(sub('_dim[0-9]+$', '', sub('^poploading_', '', nm[load])),
     sub('^popunique_', '', nm[own])))
+  pars <- setdiff(pars, sub('^popsd_', '', nm[grepl('^popsd_', nm)]))
   if (!is.null(parameters)) pars <- intersect(pars, parameters)
   W <- matrix(0, length(est), 0)
   for (par in pars) {
@@ -1281,8 +1286,7 @@ ctScoreTest <- function(fit, covariates = NULL,
 # them the level is one block of every effect, its rank the level's): each
 # block's name, rank, its effects and their raw population-mean coordinates
 # (`index`), and its fitted loadings as directions in those coordinates
-# (`dirs`, one column a dimension, each loading times the effect's sd scale
-# as `_laplace_poploading` builds it). An effect with a stated mean has no
+# (`dirs`, one column a dimension, `.ctLevelFactor()`'s shared part). An effect with a stated mean has no
 # coordinate in the fit (`stated` names them): given `ext`, the model with
 # those means estimated (`.ctScoreStatedSpec()`), the coordinates are that
 # model's and it has one. A dimension whose loadings are all zero gives no
@@ -1303,10 +1307,7 @@ ctScoreTest <- function(fit, covariates = NULL,
       names(ext$x2)[ext$delta])]
     npar <- length(ext$x2)
   }
-  entries <- .ctJuliaLoadingEntries(lv)
-  L <- matrix(0, k, lv$rank)
-  L[cbind(entries$row, entries$col)] <- est[lv$load_index] *
-    as.numeric(lv$sd_scale)[entries$row]
+  L <- .ctLevelFactor(lv, est)$shared
   blocks <- if (length(lv$blocks)) lv$blocks else
     list(list(name = 'level', rank = lv$rank, param = lv$param))
   start <- 0L

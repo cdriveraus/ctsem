@@ -216,15 +216,36 @@ test_that("priors cover a reduced level's loadings", {
   expect_true(is.finite(as.numeric(fit$estimate$loglik)))
 })
 
-test_that("a loading prior is scaled so the implied variance does not track rank", {
+test_that("a loading's prior scale is the same at any rank", {
   d <- levelframe()
-  spec <- levelspec(d, poprank = c(study = 2))
-  prior <- ctsem:::.ctBackendLaplacePriorSpec(spec$standata, spec$laplace,
-    spec$laplace$npar)
-  expect_equal(length(prior$index), spec$laplace$npar)
-  study <- spec$laplace$levels[[3]]
-  expect_equal(unique(prior$scale[match(study$load_index, prior$index)]),
-    1 / sqrt(2))
+  for (rank in 1:2) {
+    spec <- levelspec(d, poprank = c(study = rank))
+    prior <- ctsem:::.ctBackendLaplacePriorSpec(spec$standata, spec$laplace,
+      spec$laplace$npar)
+    expect_equal(length(prior$index), spec$laplace$npar)
+    study <- spec$laplace$levels[[3]]
+    expect_equal(unique(prior$scale[match(study$load_index, prior$index)]),
+      ctsem:::.ctLoadingPriorSd[["sd"]])
+  }
+  # An effect's loadings cost what a full-rank level's sd does, across the sds
+  # a fit meets.
+  sd <- c(0.3, 0.5, 1, 1.5, 2, 3)
+  full <- ((log(expm1(sd)) + 1) / 2)^2 / 2
+  expect_lt(max(abs(sd^2 / (2 * ctsem:::.ctLoadingPriorSd[["sd"]]^2) - full)), 0.15)
+  # Loadings that set correlations cost what those correlations do on a
+  # full-rank level: normals about zero on the cells below the diagonal of
+  # their 'z' coordinates.
+  set.seed(1)
+  for (rank in 1:2) {
+    cost <- t(replicate(200, {
+      L <- matrix(stats::rnorm(8 * rank, 0, 0.6), 8)
+      R <- tcrossprod(ctsem:::.ctLoadingShares(L))
+      diag(R) <- 1
+      c(sum(L^2) / (2 * ctsem:::.ctLoadingPriorSd[["correlation"]]^2),
+        sum(ctsem:::.ctCovHollowLog(R)[lower.tri(R)]^2) / 2)
+    }))
+    expect_equal(mean(cost[, 1]), mean(cost[, 2]), tolerance = 0.3, info = rank)
+  }
 })
 
 test_that("a reduced level's gradient matches finite differences", {

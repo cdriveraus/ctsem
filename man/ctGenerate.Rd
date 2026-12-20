@@ -66,7 +66,7 @@ does not support nonlinear models or non-Gaussian indicators, and reports
 which random effects or TI predictor effects of the model it leaves out.
 \code{'auto'} uses \code{'r'} unless the model or the call needs
 \code{'julia'}: a nonlinear model, a non-Gaussian indicator, initial
-conditions set to \code{'stationary'}, stated population means
+conditions set to \code{'stationary'}, stated population-level values
 (\code{ctPar(mean=)}), more than one count in \code{n}, \code{values}, or
 \code{datastruct}.}
 

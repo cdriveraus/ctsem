@@ -49,7 +49,8 @@ that extend past them are cut at the edge.}
 
 \item{splitSubjects}{if TRUE, subjects are plotted separately, if FALSE they are combined.}
 
-\item{colour}{Character string denoting how colour varies. 'Effect' or 'Subject'.}
+\item{colour}{What the colours of the lines and bands show: \code{'Effect'}
+(the default) or \code{'Subject'}.}
 
 \item{title}{Character string. 'auto' generates automatically, NULL can be used to disable title.}
 

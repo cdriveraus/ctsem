@@ -1771,11 +1771,7 @@ ctVarianceDecomposition <- function(fit, method = c('auto', 'moment', 'simulatio
   times = NULL, npersons = 200L, npaths = 20L, nsamples = 1000L, latents = TRUE,
   quadpoints = 21L, subjects = 'all', realid = TRUE, sources = NULL) {
 
-  # `ctFit`, which both backends' fits carry, rather than naming the two
-  # classes: this asks whether the argument is a fit at all, not which backend
-  # produced it, and spelling it with a class literal puts it in front of the
-  # duplication ratchet for a question it is not asking.
-  if (!inherits(fit, 'ctFit')) {
+  if (!.ctIsFit(fit)) {
     stop('fit object is not a ctsem fit!', call. = FALSE)
   }
   method <- match.arg(method)

@@ -119,6 +119,15 @@ test_that("the plot's data are the quantiles of the draws at each lag", {
   expect_true(all(is.finite(built$data[[1]]$ymin)))
   expect_s3_class(ctDiscreteParsPlot(x, indices = rbind(c(2, 1)),
     facets = c('Subject', 'Effect')), 'ggplot')
+  # One effect of two subjects: one colour, or one a subject, on the line and
+  # the band alike.
+  colours <- function(...) {
+    drawn <- ggplot2::ggplot_build(ctDiscreteParsPlot(x, indices = rbind(c(2, 1)), ...))$data
+    c(length(unique(drawn[[1]]$fill)), length(unique(drawn[[2]]$colour)))
+  }
+  expect_equal(colours(), c(1, 1))
+  expect_equal(colours(colour = 'Subject'), c(2, 2))
+  expect_error(ctDiscreteParsPlot(x, colour = 'Row'), 'Effect')
 })
 
 # The estimate's effects, on stan's bundled fit where it was optimised: the

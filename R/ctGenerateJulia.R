@@ -338,7 +338,7 @@
     }
     stated <- intersect(names(means), spec$anchors$param)
     if (length(stated)) {
-      stop("values gives a population mean for ", paste(stated, collapse = ", "),
+      stop("values gives a population-level value for ", paste(stated, collapse = ", "),
         ", which the model states (fixedpopmeans); change it there.", call. = FALSE)
     }
     for (nm in names(means)) {
@@ -369,10 +369,12 @@
   for (level in spec$laplace$levels) {
     sds <- sectionFor("popsd", level)
     cors <- sectionFor("rawpopcorr", level)
-    if ((length(sds) || length(cors)) && length(level$load_index)) {
+    cannot <- c(if (length(sds) && !length(level$sd_index)) "spread popsd",
+      if (length(cors)) "correlations rawpopcorr")
+    if (length(cannot) && length(level$load_index)) {
       stop("values: level ", level$name, " has a reduced-rank population ",
-        "covariance (poprank), whose spread popsd and rawpopcorr cannot set.",
-        call. = FALSE)
+        "covariance (poprank), whose ", paste(cannot, collapse = " and "),
+        " cannot set.", call. = FALSE)
     }
     unknown <- setdiff(names(sds), level$param)
     if (length(unknown)) stop("values$popsd names ", paste(unknown,
@@ -423,11 +425,14 @@
         lower <- lower[order(lower[, 2L], lower[, 1L]), , drop = FALSE]
         raw[index] <- cells[lower]
       }
-    } else if (length(level$load_index)) {
-      # A reduced-rank level: each basis effect's own loading at raw 1, which
-      # is one sdscale of spread, as a fit starts from.
-      raw[.ctJuliaLoadingStart(spec)] <- 1
-      spread <- c(spread, sprintf("rank %d loadings at their start [%s]",
+    }
+    if (length(level$load_index)) {
+      # A reduced-rank level: loadings in directions drawn at random, that give
+      # each effect one sdscale of shared spread, or where they set the
+      # correlations alone a multiple correlation of 0.76 with the dimensions.
+      drawn <- .ctLoadingDraw(.ctLoadingBlocks(level), rep(1, as.integer(level$nrandom)))
+      raw[drawn$index] <- drawn$value
+      spread <- c(spread, sprintf("rank %d loadings drawn at random [%s]",
         level$rank, level$name))
     }
     # Own variances (`popunique`) at one sdscale of spread, as a free

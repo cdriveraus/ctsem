@@ -2,12 +2,12 @@
 #'
 #' Gets internal stan parameter names of a ctStanFit object sampled via stan based on specified substrings.
 #'
-#' @param x ctStanFit object, sampled (\code{ctFit(backend = 'stan', optimize = FALSE)}).
+#' @param x ctStanFit object, sampled (\code{ctFit(backend = 'stan', sample = TRUE)}).
 #' @param substrings vector of character strings, parameter names of the stan model
 #' containing any of these strings will be returned. Useful strings may be 'pop_' for
-#' population means, 'popsd' for population standard deviations,
-#'  or specific combinations such as 'pop_DRIFT' for the population
-#' means of temporal dynamics parameters
+#' population-level parameters, 'popsd' for population standard deviations,
+#'  or specific combinations such as 'pop_DRIFT' for the population-level
+#' temporal dynamics parameters
 #' @return vector of character strings.
 #' @examples
 #' \donttest{
@@ -29,7 +29,7 @@
 #'  DIFFUSION=matrix(c(0, 0, 0, "diffusion"), ncol=2, nrow=2))
 #'
 #' #fit
-#' ssfit <- ctFit(datalong, ssmodel, optimize=FALSE, priors=TRUE,
+#' ssfit <- ctFit(datalong, ssmodel, sample=TRUE, priors=TRUE,
 #'   sampleControl=list(iter=2, chains=1), backend='stan')
 #' ctRawParnames(ssfit,substrings=c('pop_','popsd'))
 #' }
@@ -55,7 +55,7 @@ ctRawParnames <- function(x,substrings=c('pop_','popsd')){
 #'
 #'@param fit model fit from \code{\link{ctFit}}
 #'@param ctstanfitobj Deprecated. Use \code{fit}.
-#'@param subjects Either 'popmean', to use the population mean parameter, or the
+#'@param subjects Either 'popmean', to use the population-level parameters, or the
 #'subjects to use, as ids in the data (see \code{realid}).
 #'@param realid If TRUE (the default), subjects are read as the ids in the data,
 #' and integers that are not ids there are read as ctsem's numbering of the
@@ -742,7 +742,8 @@ ctDiscreteParsDrift<-function(ctpars,times, impulseType,  standardise,cov=FALSE,
 #'@param ylim Two values, the lower and upper limits of the y axis. Intervals
 #'that extend past them are cut at the edge.
 #'@param facets May be 'Subject' or 'Effect'.
-#'@param colour Character string denoting how colour varies. 'Effect' or 'Subject'.
+#'@param colour What the colours of the lines and bands show: \code{'Effect'}
+#'(the default) or \code{'Subject'}.
 #'@param title Character string. 'auto' generates automatically, NULL can be used to disable title.
 #'@param splitSubjects if TRUE, subjects are plotted separately, if FALSE they are combined.
 #'@param ggcode if TRUE, returns a list containing the data.table to plot (for each curve and time interval,
@@ -770,6 +771,7 @@ ctDiscreteParsPlot<- function(x,indices='all',
 
   if(is.data.frame(indices)) indices <- as.matrix(indices)
   line <- match.arg(line)
+  colour <- match.arg(colour, c('Effect','Subject'))
   # The line at the fit's estimate where the object carries it, one subject
   # (the population) deep, so it serves split or combined subjects alike.
   estimate <- if(line %in% 'estimate') attributes(x)$estimate
@@ -880,8 +882,8 @@ ctDiscreteParsPlot<- function(x,indices='all',
   # The interval first and the median line second: code that adjusts the
   # layers by position, as the ctsem book does, relies on that order.
   g<-paste0('ggplot2::ggplot(data = ym,mapping=aes(x=`Time interval`,
-    colour=Effect,group=interaction(Effect, Subject),
-    fill=Effect))+
+    colour=',colour,',group=interaction(Effect, Subject),
+    fill=',colour,'))+
     theme_bw()+
     ylab("',ylab,'")+
     xlab("',xlab,'")+

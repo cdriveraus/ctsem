@@ -284,12 +284,9 @@
   levels <- spec$laplace$levels
   if (!length(levels)) return(table)
   # A rank-0 level (own variances only) has independent effects already, and
-  # needs no isolating; nor does a full-rank level without blocks.
-  isolated <- function(lv) {
-    k <- as.integer(lv$nrandom)
-    length(lv$load_index) > 0L && k > 0L &&
-      (as.integer(.ctJuliaOr(lv$rank, k)) < k || length(lv$load_row) > 0L)
-  }
+  # needs no isolating; nor does a level whose covariance the engine factors as
+  # one (`.ctJuliaFullRoot()`), whose coordinates are its effects'.
+  isolated <- function(lv) length(lv$load_index) > 0L && !.ctJuliaFullRoot(lv)
   total <- sum(vapply(levels, function(lv) if (isolated(lv))
     as.integer(lv$nrandom) else 0L, integer(1)))
   done <- 0L

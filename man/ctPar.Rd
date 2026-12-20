@@ -44,9 +44,9 @@ error. \code{character(0)} (or \code{tipreds=} with nothing after it, in a
 cell) means no predictor acts on this cell. Leaving the argument out keeps
 the model's default.}
 
-\item{mean}{A fixed population mean for a parameter that varies
-(\code{indvarying}), on the scale \code{summary()} reports population
-means on. Only the random effects around it are then estimated, as for a
+\item{mean}{A fixed population-level value for a parameter that varies
+(\code{indvarying}), on the scale \code{summary()} reports
+population-level parameters on. Only the random effects around it are then estimated, as for a
 person-level intercept with mean zero. Written into the cell as
 \code{'name=value|...'}, and stored on the model in
 \code{fixedpopmeans}, a named vector that may also be set directly. Needs
@@ -93,7 +93,7 @@ ctPar('drift11', transform = '-exp(param)')
 ctPar('mm', indvarying = TRUE, tipreds = c('age', 'sex'))
 # varying between couples only, in a model with id = c('person', 'couple')
 ctPar('cross', indvarying = 'couple')
-# a person-level intercept whose population mean is zero
+# a person-level intercept whose population-level value is zero
 ctPar('lev', indvarying = TRUE, mean = 0)
 
 \dontrun{

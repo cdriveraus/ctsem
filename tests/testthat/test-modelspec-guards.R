@@ -681,3 +681,14 @@ test_that("a parameter's fields are read off the cell that holds it", {
   m$fixedpopmeans <- c(mmr = 2)
   expect_equal(.ctFixedPopMeans(m)$raw, 2)
 })
+
+# A transform that names a state stopped in the search for its shape, with
+# `object 'eta' not found`.
+test_that("a transform that reads more than its parameter is refused by name", {
+  model <- function(cell) suppressMessages(ctModel(type = 'ct', manifestNames = 'Y1',
+    latentNames = 'eta', LAMBDA = matrix(1), DRIFT = cell, silent = TRUE))
+  expect_error(ctsem:::.ctCheckTransformNames(model('dr | -exp(param) * (1 + eta^2)')),
+    'DRIFT = "-exp(dr)*(1+eta^2)"', fixed = TRUE)
+  expect_no_error(ctsem:::.ctCheckTransformNames(model('dr | -log1p_exp(pi * param) - 1e-5')))
+  expect_no_error(ctsem:::.ctCheckTransformNames(model('-exp(eta)')))
+})

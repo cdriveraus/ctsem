@@ -299,13 +299,16 @@
 
 # The engine's files the build reads: everything but its `test/` directory.
 # Top-level entries when not `recursive` (what a copy of the engine takes),
-# every file below them when it is (what its hash takes), sorted.
+# every file below them when it is (what its hash takes), sorted the same in
+# every locale: the hash is of the files in this order, and testthat collates
+# in C where a session does not, so a locale's order would give one engine two
+# hashes and two compiled images.
 .ctJuliaEngineFiles <- function(path, recursive = FALSE) {
   top <- list.files(path, full.names = TRUE)
   top <- top[basename(top) != "test"]
   if (!recursive) return(top)
   sort(unlist(lapply(top, function(f) if (dir.exists(f))
-    list.files(f, recursive = TRUE, full.names = TRUE) else f)))
+    list.files(f, recursive = TRUE, full.names = TRUE) else f)), method = "radix")
 }
 
 # Path to the copy of ContinuousTimeSEM.jl shipped inside this ctsem install.
@@ -616,7 +619,7 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
   .ct_julia_cache$build_cores <- NULL
   loadfail <- NULL
   ready <- tryCatch({
-    .ctJuliaEval("using ContinuousTimeSEM")
+    .ctJuliaUseEngine()
     TRUE
   }, error = function(e) { loadfail <<- conditionMessage(e); FALSE })
 
@@ -682,12 +685,12 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
       TRUE
     }, error = function(e) FALSE)
     if (!instantiated) reresolve()
-    loaded <- tryCatch({ .ctJuliaEval("using ContinuousTimeSEM"); TRUE },
+    loaded <- tryCatch({ .ctJuliaUseEngine(); TRUE },
       error = function(e) e)
     if (!isTRUE(loaded)) {
       if (!instantiated || !other) stop(loaded)
       reresolve()
-      .ctJuliaEval("using ContinuousTimeSEM")
+      .ctJuliaUseEngine()
     }
   }
   .ctJuliaTuneBridge()
@@ -1366,38 +1369,43 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   .ctJuliaPut(if (length(values) == 1L) list(values) else values)
 }
 
-# Raw starting values for the reduced-rank loadings, or NULL when the model has
-# none.
+# Where a random start puts the reduced-rank loadings: their raw positions
+# (`index`) and values (`value`), or NULL when the model has none.
 #
 # Every other parameter can start at raw zero because its transform decides what
 # that means. A loading's transform is linear, so raw zero means a population
-# covariance of zero -- and `Sigma = L L'` has `dSigma/dL = 0` there, so the
-# origin is a stationary point of the map rather than merely a small value.
-# Measured fit-free on a 3-latent, 6-effect model at 90 subjects, the loading
-# gradients at `initsd = .01` are 6.3 against 131.9 for the rest of the model,
-# where the full covariance's own block is 52.4 at the same point: `initsd` was
-# tuned for coordinates in which raw zero means a population sd of 3.47.
+# covariance of zero, and `Sigma = L L'` has `dSigma/dL = 0` there: the origin
+# is a stationary point of the map.
 #
-# So each basis effect's own diagonal loading starts at raw 1, which its linear
-# transform turns into one `sdscale` of spread: a diagonal population covariance
-# of `sdscale^2`. The off-diagonals need nothing, because
-# `dSigma[i,m]/dL[i,m] = L[m,m]` and a unit diagonal gives them an O(1)
-# gradient too.
-#
-# The diagonal is the largest dimension each basis effect loads on: the matrix
-# is triangular in its first `r` rows, so the effect at position `pos` loads on
-# dimensions `1..pos` and `pos` is its own.
-.ctJuliaLoadingStart <- function(spec) {
+# Where the engine builds the loadings (the Laplace route and `'none'`) they
+# are in the specification's levels, and a fit of its own start takes them from
+# the gradient there (`.ctLoadingGradientStart()`). Where that cannot be
+# evaluated, or nothing evaluates it, each effect's loadings start with norm
+# `sd` along a direction of its own (`.ctLoadingDraw()`), which favours no
+# effect, whichever lead the triangle. `.ctLoadingStartSd` is what a full-rank
+# level's sd is at raw zero. Until 2026-12-17 the leading loadings started at 1
+# and the rest at zero, as the augmented route's, in its parameter table, still
+# do.
+.ctLoadingStartSd <- log1p(exp(-1))
+
+.ctJuliaLoadingStart <- function(spec, sd = .ctLoadingStartSd) {
+  engine <- lapply(spec$laplace$levels, function(level) {
+    blocks <- .ctLoadingBlocks(level)
+    if (length(blocks)) .ctLoadingDraw(blocks, rep(sd, as.integer(level$nrandom)))
+  })
+  index <- unlist(lapply(engine, `[[`, "index"))
+  if (length(index)) return(list(index = index,
+    value = unlist(lapply(engine, `[[`, "value"))))
   loadings <- spec$model$popregression$loadings
   if (is.null(loadings) || !nrow(loadings)) return(NULL)
   pt <- spec$parameter_table
   if (is.null(pt) || !all(c("param", "parnumber") %in% names(pt))) return(NULL)
+  # The largest dimension each basis effect loads on, its own.
   own <- vapply(split(loadings, loadings$param), function(rows)
     rows$loading[which.max(rows$dimension)], character(1L))
   number <- pt$parnumber[match(own, as.character(pt$param))]
   number <- number[!is.na(number)]
-  if (!length(number)) return(NULL)
-  number
+  if (length(number)) list(index = number, value = rep(1, length(number)))
 }
 
 # How much a raw unit is worth, per parameter.
@@ -1462,13 +1470,26 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # its name for the scale, with its default.
   if (is.null(inits) || identical(inits, "random")) {
     out <- stats::rnorm(npar, 0, as.numeric(initsd)[1L])
+    # The draws go to the parameters in the order of their names, so that a
+    # model written with its variables in another order starts each parameter
+    # at the same value. Sorted in C order (`method = 'radix'`), which does
+    # not depend on the locale.
+    names <- if (is.null(spec)) NULL else tryCatch(
+      .ctBackendRawParameterNames(list(model_spec = spec), npar),
+      error = function(e) NULL)
+    if (length(names) == npar && !anyNA(names) && !anyDuplicated(names)) {
+      rank <- integer(npar)
+      rank[order(names, method = "radix")] <- seq_len(npar)
+      out <- out[rank]
+    }
     # Not optional and not jittered. A supplied `inits` is never touched --
     # a starting value the caller chose is the one thing here that is not a
     # guess -- but a random start has to leave the origin, whatever
     # `optimcontrol$datastart` says, because this is the parameterisation and
     # not the data's scale.
-    diagonal <- if (is.null(spec)) NULL else .ctJuliaLoadingStart(spec)
-    if (length(diagonal)) out[diagonal[diagonal <= npar]] <- 1
+    loadings <- if (is.null(spec)) NULL else .ctJuliaLoadingStart(spec)
+    use <- loadings$index <= npar
+    if (any(use)) out[loadings$index[use]] <- loadings$value[use]
     return(out)
   }
   # Another julia fit's estimates, matched to this model by name.
@@ -1554,7 +1575,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   .ctBackendResumeInverse(list(hessian = hessian[index, index, drop = FALSE]))
 }
 
-.ctJuliaUnsupported <- function(model, optimize, priors, intoverpop, gendata,
+.ctJuliaUnsupported <- function(model, priors, intoverpop, gendata,
   stanmodeltext, compileArgs, forcerecompile, intoverstates = TRUE,
   optimcontrol = list(), savescores = FALSE, savesubjectmatrices = FALSE,
   dots = character()) {
@@ -1585,9 +1606,6 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # `'augmented'`), so a `'laplace'` route and a `'none'` route are both FALSE
   # here. Ask the prepared `model_spec` in `.ctFitJuliaBackendImpl()` instead,
   # with `.ctBackendIntOverPop()`.
-  # `optimize=FALSE` is supported now: the engine has its own No-U-Turn sampler,
-  # and which target it samples is decided by `intoverpop`. See
-  # `.ctJuliaSampleFit`.
   # Binary and ordinal manifest variables are supported now: the filter
   # integrates the observation rather than linearising it, which is why it is
   # worth having here at all. See
@@ -2495,6 +2513,20 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
         call. = FALSE)
     }
   }
+  # Nor may two blocks share a position: a level's loadings once took the raw
+  # positions of its scales, the fit moved both as one, and nothing read the
+  # positions left over. A varying parameter's position is a model
+  # parameter's, and a model parameter may sit in several cells.
+  owned <- lapply(used[!grepl("varying parameters$", names(used))], unique)
+  who <- rep(names(owned), lengths(owned))
+  at <- unlist(owned, use.names = FALSE)
+  shared <- unique(at[duplicated(at) & !is.na(at)])
+  if (length(shared)) {
+    stop("Internal layout error: raw parameter ", shared[1L], " is held by the ",
+      paste(unique(who[at %in% shared[1L]]), collapse = " and the "),
+      ". This is a bug in ctsem rather than in the model; please report it.",
+      call. = FALSE)
+  }
   invisible(TRUE)
 }
 
@@ -2739,27 +2771,33 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       stated(pairs[t, "row"], pairs[t, "col"]), numeric(1))
     if (reduced && any(is.finite(c(sd_fixed, cor_fixed)))) {
       stop(field, " states values for level '", hierarchy[[l]]$name,
-        "', which poprank reduces to rank ", rank, ": a loading matrix has no ",
-        "scale or correlation of its own to fix. Use poprank=NA for that level, ",
-        "or leave ", field, " free.", call. = FALSE)
+        "', which poprank reduces to rank ", rank, ", where a scale or ",
+        "correlation cannot be fixed. Use poprank=NA for that level, or leave ",
+        field, " free.", call. = FALSE)
     }
-    # A level is described one way or the other, never both: scales and
-    # correlations at full rank, a loading matrix below it. Allocating the
-    # unused set anyway would leave parameters in the vector that nothing
-    # reads, which the optimiser would then wander along.
-    sdfree <- if (reduced) logical() else !is.finite(sd_fixed)
-    corfree <- if (reduced) logical() else !is.finite(cor_fixed)
-    nsd <- sum(sdfree)
-    noff <- sum(corfree)
-    nload <- if (!is.null(pattern)) length(pattern$row) else
-      if (reduced) as.integer(k * rank - rank * (rank - 1L) / 2L) else 0L
-    # Own variances (`popunique`), one raw position each after the loadings,
-    # 0 for an effect without one. Only on a reduced level: `ctFit()` refuses
+    # Own variances (`popunique`). Only on a reduced level: `ctFit()` refuses
     # them at full rank, where they would not be identified.
     own <- lv_names %in% model[['laplaceunique']][[hierarchy[[l]]$name]]
     if (any(own) && !reduced) stop("popunique gives level '",
       hierarchy[[l]]$name, "' own variances, which need a reduced rank there.",
       call. = FALSE)
+    # What the level's covariance is made of: scales and correlations at full
+    # rank; below it loadings, and an own variance for each effect given one, or
+    # with one on every effect loadings that set the correlations and the
+    # effects' scales (`.ctLoadingCorrelations()`). Allocating what is unused
+    # would leave parameters in the vector that nothing reads, which the
+    # optimiser would then wander along.
+    correlations <- reduced && rank > 0L && all(own)
+    if (correlations) own[] <- FALSE
+    sdfree <- if (reduced) rep(correlations, if (correlations) k else 0L) else
+      !is.finite(sd_fixed)
+    corfree <- if (reduced) logical() else !is.finite(cor_fixed)
+    nsd <- sum(sdfree)
+    noff <- sum(corfree)
+    nload <- if (!is.null(pattern)) length(pattern$row) else
+      if (reduced) as.integer(k * rank - rank * (rank - 1L) / 2L) else 0L
+    # An own variance's raw position comes after the loadings, 0 for an effect
+    # without one.
     nown <- sum(own)
     unique_index <- integer(k)
     unique_index[own] <- cursor + nsd + noff + nload + seq_len(nown)
@@ -2772,16 +2810,16 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       re_index = as.integer(lv_varying),
       sd_index = as.integer(sd_index),
       cor_index = as.integer(cor_index),
-      sd_fixed = if (reduced) numeric() else as.numeric(sd_fixed),
+      # One entry for each sd the level has, which on a level whose loadings
+      # set its correlations is every effect's; none of those is stated.
+      sd_fixed = if (reduced) rep(NA_real_, nsd) else as.numeric(sd_fixed),
       cor_fixed = if (reduced) numeric() else as.numeric(cor_fixed),
-      load_index = if (nload) as.integer(cursor + seq_len(nload)) else integer(),
+      load_index = if (nload) as.integer(cursor + nsd + noff + seq_len(nload)) else integer(),
       unique_index = if (nown) as.integer(unique_index) else integer(),
-      # The effect and dimension of each loading, and its prior scale, where
-      # the level has blocks; absent for the triangle
-      # (`.ctJuliaLoadingEntries()`).
+      # The effect and dimension of each loading where the level has blocks;
+      # absent for the triangle (`.ctJuliaLoadingEntries()`).
       load_row = if (!is.null(pattern)) pattern$row else NULL,
       load_col = if (!is.null(pattern)) pattern$col else NULL,
-      load_prior = if (!is.null(pattern)) pattern$prior else NULL,
       blocks = blocks,
       rank = as.integer(rank),
       sd_scale = as.numeric(lv_scale),
@@ -2850,11 +2888,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # manifest intercept, 2 an initial state mean, 3 a continuous intercept, 4 a
 # time dependent predictor's effect), the manifest or latent it moves, that
 # cell's transform's slope in the raw value, a predictor effect's predictor
-# (`pred`, 0 for the others), and `block` -- or NULL. On a reduced-rank level the candidates are the own
-# variances (`popunique`), the shared loadings staying in the layer; on a
-# full-rank level every effect is (`block`), and the filter integrates the
-# qualifying ones given the rest, the layer keeping the rest as its
-# coordinates.
+# (`pred`, 0 for the others), and `block` -- or NULL. On a full-rank level, or
+# one whose loadings set its correlations
+# (`.ctJuliaFullRoot()`), every effect is a candidate (`block`), and the filter
+# integrates the qualifying ones given the rest, the layer keeping the rest as
+# its coordinates; on another reduced-rank level the candidates are the own
+# variances it has (`popunique`), the shared loadings staying in the layer.
 #
 # An effect qualifies when every matsetup cell carrying its raw position
 # is one MANIFESTMEANS, T0MEANS, CINT or TDPREDEFFECT cell with the affine
@@ -2895,8 +2934,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # posteriors, and the deviations the filter carries are not mixed with them.
   if (any(.ctTDrandomRowValues(model))) return(NULL)
   lv <- levels[[1]]
-  rank <- as.integer(if (is.null(lv$rank)) lv$nrandom else lv$rank)
-  block <- rank == as.integer(lv$nrandom) && is.null(lv$load_row)
+  # A level whose root is its covariance's factor (`.ctJuliaFullRoot()`) gives
+  # the filter an effect whole; another, the effects' own variances alone.
+  block <- .ctJuliaFullRoot(lv)
   own <- if (block) seq_along(lv$re_index) else which(as.integer(lv$unique_index) > 0L)
   if (!length(own)) return(NULL)
   fold <- length(model$manifesttype) > 0L && any(as.integer(model$manifesttype) != 0L)
@@ -4269,7 +4309,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # fit's route integrates them (`.ctJuliaTIIntegrateSetup()`), sampled when
 # sampling -- and 'impute' holds it at its imputed mean. 'auto' and 'sample',
 # the earlier names (an optimised 'auto' imputed, 'sample' needed
-# optimize = FALSE), now mean 'integrate', for scripts that name them.
+# sample = TRUE), now mean 'integrate', for scripts that name them.
 .ctJuliaTIMissingRequest <- function(x, name = "optimcontrol$tipredMissing") {
   if (is.null(x)) return("integrate")
   if (!is.character(x) || length(x) != 1L ||
@@ -4517,7 +4557,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # values holds no Hessian conditional on them at all; beside conditional
 # columns its curvature made a metric the chains could not move on either. The
 # values are not estimated by this: the modes only place the chains.
-.ctJuliaTIMissingSampleFit <- function(fit) {
+#
+# With `atmodes = FALSE` the values start at their imputed means and nothing is
+# solved for: a run from the starting values has no estimate to condition on.
+.ctJuliaTIMissingSampleFit <- function(fit, atmodes = TRUE) {
   cells <- fit$model_spec$ti_imputed
   if (!NROW(cells)) return(fit)
   npar <- length(fit$estimate$raw)
@@ -4525,9 +4568,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     stop("The fit's estimate does not match its specification.", call. = FALSE)
   }
   spec <- fit$model_spec
-  tiint <- .ctJuliaTIIntegrated(spec)
+  tiint <- if (atmodes) .ctJuliaTIIntegrated(spec)
   start <- cells$mu
-  if (is.null(tiint) && !is.null(spec$laplace)) {
+  if (atmodes && is.null(tiint) && !is.null(spec$laplace)) {
     # The fit held the values at their means: the specification that
     # integrates them, for their modes alone.
     spec$tipredMissing <- "integrate"
@@ -5191,6 +5234,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
       as.integer(model$manifesttype),
     ncategories = if (is.null(model$ncategories)) integer(0) else
       as.integer(model$ncategories),
+    # The order a row's categorical items are applied in; see
+    # `.ctCategoricalOrder()`.
+    categorical_order = .ctCategoricalOrder(model),
     # Per manifest variable, the ASYMPTOTES row it reads, 0 for none; see
     # `.ctAsymptoteRows()`.
     asymptoterow = .ctAsymptoteRows(model$pars, model$manifesttype),
@@ -5510,6 +5556,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (any(spec$manifesttype %in% 2)) {
     arguments$ncategories <- V(as.integer(spec$ncategories))
   }
+  if (length(spec$categorical_order)) {
+    arguments$categorical_order <- V(as.integer(spec$categorical_order))
+  }
   # Sent only where there is something to integrate, so every other model
   # builds exactly as it did.
   if (!is.null(spec$measurement)) {
@@ -5559,12 +5608,6 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     objective_args$prior_index <- V(spec$priors$index)
     objective_args$prior_scale <- V(spec$priors$scale)
     objective_args$prior_weight <- spec$priors$weight
-    # The loading triangle's Jacobian (`.ctLoadingLeaders()`), omitted, not
-    # sent empty, without a reduced-rank level of rank 2 or more.
-    if (length(spec$priors$logabs_index)) {
-      objective_args$prior_logabs_index <- V(as.integer(spec$priors$logabs_index))
-      objective_args$prior_logabs_power <- V(as.numeric(spec$priors$logabs_power))
-    }
   }
   # Sampling weights (R/ctWeights.R); omitted, not sent empty, without them.
   if (length(spec$subject_weights)) {
@@ -5578,12 +5621,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     objective_args$penalty_index <- V(penalty$index)
     objective_args$penalty_precision <- V(penalty$precision)
   }
-  # The natural-scale prior (R/ctNaturalPrior.R), which only the objective an
-  # uncertainty method integrates over carries; omitted otherwise.
-  if (!is.null(spec$naturalprior) && nrow(spec$naturalprior)) {
-    objective_args$jacobian_index <- V(as.integer(spec$naturalprior$index))
-    objective_args$jacobian_value <- V(as.character(spec$naturalprior$value))
-    objective_args$jacobian_slope <- V(as.character(spec$naturalprior$slope))
+  # A density's own terms (`.ctJuliaDensityPrior()`), which only an objective
+  # that is sampled or integrated over carries; omitted otherwise.
+  if (NROW(spec$densityprior)) {
+    objective_args <- c(objective_args, .ctJuliaDensityInputs(spec$densityprior))
   }
   # The bounded population correlation blocks (R/ctCorBound.R), omitted when
   # there are none.
@@ -5599,6 +5640,10 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     zero <- unlist(lapply(bounds, function(b)
       if (is.null(b$zero)) rep(FALSE, length(b$index)) else b$zero))
     if (any(zero)) objective_args$corbound_zero <- V(as.integer(zero))
+    # A loadings block's number of entries does not follow from its size.
+    if (any(vapply(bounds, function(b) b$code == 3L, logical(1)))) {
+      objective_args$corbound_cells <- V(lengths(lapply(bounds, `[[`, "index")))
+    }
   }
   # Sampled TI-predictor values, one entry per missing cell -- omitted
   # entirely (not sent as empty vectors) for every model with none, which is
@@ -5665,6 +5710,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     if (patterned ||
         any(ranks < as.integer(vapply(levels, function(x) x$nrandom, integer(1))))) {
       laplace_args$level_rank <- V(ranks)
+      # A reduced level has a scale for each effect or none.
+      laplace_args$level_nsd <- V(as.integer(vapply(levels, function(x)
+        length(x$sd_index), integer(1))))
       # Absent rather than empty when every reduced level has rank 0 (own
       # variances only): a zero-length vector deadlocks the bridge.
       if (length(grab("load_index"))) {
@@ -5775,6 +5823,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   }
   list(ekf = arguments, objective = objective_args, laplace = laplace_args)
 }
+
+# A density's own terms (`.ctJuliaDensityPrior()`) as the engine takes them.
+.ctJuliaDensityInputs <- function(density) list(
+  jacobian_index = .ctJuliaVector(as.integer(density$index)),
+  jacobian_value = .ctJuliaVector(as.character(density$value[nzchar(density$value)])),
+  jacobian_slope = .ctJuliaVector(as.character(density$slope)))
 
 # Whether a fit's reports read the effects from the fit's objective rather
 # than the layer: a Laplace fit's do where its subject filter integrates
@@ -6424,6 +6478,19 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctMeasurementNodesStart <- 3L
 .ctMeasurementNodesMax <- 11L
 .ctMeasurementPointsStart <- 16L
+# The order a row's categorical items are applied in: the manifests by name,
+# in C order, so that the order a model lists them in does not matter. The
+# filter applies them one at a time with a Gaussian projection between, so the
+# order changes the likelihood a little. Empty where it would not change
+# anything: fewer than two categorical items, or names already in order. A
+# specification stored without it applies them in the manifests' order.
+.ctCategoricalOrder <- function(model) {
+  types <- as.integer(model$manifesttype)
+  if (sum(types > 0L) < 2L) return(integer(0))
+  order <- order(as.character(model$manifestNames), method = "radix")
+  if (identical(order, seq_along(order))) integer(0) else as.integer(order)
+}
+
 .ctJuliaMeasurementRule <- function(model, table) {
   hidden <- .ctWienerHidden(model$pars, model$manifesttype)
   cells <- as.character(table$matrix) %in% c("MANIFESTVAR", "THRESHOLDS",
@@ -6858,13 +6925,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 
 # What a checkpoint's point was optimised on, beyond the parameters: the
 # smoothing parameters (R/ctTIpredSmooth.R), which a fit estimates between
-# stages and a resume goes on from, and the substep mesh and relinearisation
-# plan, which a fit learns at its start and again at its optimum. A Hessian the
-# checkpoint kept is the objective's at these, so a resume uses it only where
-# its own are the same.
+# stages and a resume goes on from, the effects that lead the loading triangles
+# (R/ctLoadingAnchors.R), which say what the raw loadings are, and the substep
+# mesh and relinearisation plan, which a fit learns at its start and again at
+# its optimum. A Hessian the checkpoint kept is the objective's at these, so a
+# resume uses it only where its own are the same.
 .ctJuliaCheckpointState <- function(model_spec) {
   list(lambda = if (!is.null(model_spec$penalty))
       as.numeric(model_spec$penalty$lambda),
+    leaders = .ctLoadingLeadersKept(model_spec),
     max_timestep = model_spec$max_timestep, relinsteps = model_spec$relinsteps)
 }
 
@@ -7887,7 +7956,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctFitJuliaBackend <- function(datalong, model, prepared_data = NULL, inits = NULL, cores = 1L,
   optimcontrol = list(), verbose = 0L, fit = TRUE,
   priors = FALSE, priorscope = NULL,
-  intoverpop = "augmented", optimize = TRUE, chains = 4L,
+  intoverpop = "augmented", optimize = TRUE, sample = FALSE, chains = 4L,
   iter = 2000L, control = list(), intoverstates = TRUE, forcerecompile = FALSE,
   weights = NULL) {
   .ctJuliaInterruptSafe(.ctFitJuliaBackendImpl(datalong = datalong,
@@ -7895,8 +7964,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     optimcontrol = optimcontrol,
     verbose = verbose, fit = fit, priors = priors, priorscope = priorscope,
     intoverpop = intoverpop,
-    optimize = optimize, chains = chains, iter = iter, control = control,
-    intoverstates = intoverstates, forcerecompile = forcerecompile,
+    optimize = optimize, sample = sample, chains = chains, iter = iter,
+    control = control, intoverstates = intoverstates, forcerecompile = forcerecompile,
     weights = weights))
 }
 
@@ -7905,7 +7974,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   inits = NULL, cores = 1L,
   optimcontrol = list(), verbose = 0L, fit = TRUE,
   priors = FALSE, priorscope = NULL,
-  intoverpop = "augmented", optimize = TRUE, chains = 4L,
+  intoverpop = "augmented", optimize = TRUE, sample = FALSE, chains = 4L,
   iter = 2000L, control = list(), intoverstates = TRUE, forcerecompile = FALSE,
   weights = NULL) {
   # The engine environment and a session restart are ctJuliaSetup()'s own
@@ -7937,7 +8006,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # Resolved, and refused by name where it cannot apply, before anything is
   # prepared or fitted (`.ctLaplaceCorrectResolve()`).
   correctlaplace <- .ctLaplaceCorrectResolve(optimcontrol, intoverpop = intoverpop,
-    optimize = optimize, intoverstates = intoverstates)
+    sample = sample, intoverstates = intoverstates)
   .ctJuliaSaemIterations(optimcontrol, intoverpop = intoverpop,
     intoverstates = intoverstates)
   gradient <- .ctJuliaOr(optimcontrol$gradient, "adjoint")
@@ -7986,7 +8055,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         .ctJuliaOr(optimcontrol$laplace_soft_directions, .ctJuliaSoftDirectionsDefault)
         else optimcontrol$laplace_soft_directions))
   model_spec <- .ctJuliaTIIntegrateSetup(model_spec, tipredMissing, intoverpop, optimcontrol)
-  if (isTRUE(optimize) && NROW(model_spec$ti_imputed) &&
+  if (!isTRUE(sample) && NROW(model_spec$ti_imputed) &&
       identical(model_spec[["tipredMissing"]], "auto") &&
       identical(optimcontrol[["tipredMissing"]], "integrate")) {
     stop("optimcontrol$tipredMissing = 'integrate': missing TI predictor ",
@@ -8010,7 +8079,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (isTRUE(forcerecompile)) model_spec$compiletransforms <- TRUE
   .ctJuliaTIMissingCheck(model_spec)
   .ctJuliaTIMissingWarn(model_spec,
-    sampled = !isTRUE(optimize) && .ctJuliaTIMissingSamples(model_spec))
+    sampled = isTRUE(sample) && .ctJuliaTIMissingSamples(model_spec))
   if (!fit) return(structure(model_spec, class = c("ctJuliaModel", "ctFitModel")))
 
   # Forward-mode gradients for explosive subjects, when asked for: a session
@@ -8025,17 +8094,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       as.numeric(previous), .defer = TRUE), silent = TRUE), add = TRUE)
   }
 
-  # `optimize=FALSE` fits by sampling. Which sampler is decided by
-  # `intoverpop`, which says what has already been integrated out; see
+  # What `sample=TRUE` samples is decided by `intoverpop`, which says what has
+  # already been integrated out, and where its chains start by `optimize`; see
   # `.ctJuliaSampleFit`.
-  out <- if (!isTRUE(optimize)) {
+  out <- if (isTRUE(sample)) {
     .ctJuliaSampleFit(model_spec, datalong = datalong, model = model,
       prepared_data = prepared_data, inits = inits, cores = cores,
       optimcontrol = optimcontrol, chains = chains, iter = iter,
       control = control, priors = priors, priorscope = priorscope,
       intoverpop = intoverpop,
       gradient = gradient, verbose = verbose,
-      intoverstates = intoverstates)
+      intoverstates = intoverstates, optimize = optimize)
   } else {
     .ctJuliaOptimiseFit(model_spec = model_spec, datalong = datalong,
       model = model, prepared_data = prepared_data, inits = inits, cores = cores,
@@ -8149,6 +8218,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
   checkpoint <- .ctJuliaCheckpoint(optimcontrol, model_spec, npar, intoverstates)
   if (!is.null(checkpoint$start)) inits <- checkpoint$start
+  # Its loadings are on the triangles the run had written by then.
+  model_spec <- .ctLoadingLeadersSet(model_spec, checkpoint$state$leaders)
   # The smoothing parameters the checkpoint's point was optimised at, which the
   # fit goes on from rather than estimating them again from their start, and
   # the exact Hessian it kept, for the first stage's finish to walk on where
@@ -8176,25 +8247,24 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # why; `optimcontrol$datastart = FALSE` restores the fixed start. Supplied
   # `inits` are never overridden -- a starting value the caller chose is the
   # one thing here that is not a guess.
-  datastart <- .ctJuliaOr(optimcontrol$datastart, TRUE)
-  # `base` with the values read off the data; `say` for the fit's own start, not
-  # for the run-off escape's (below).
-  withdata <- function(base, say = TRUE) {
-    if (!isTRUE(datastart) || is.null(datalong)) return(base)
-    derived <- try(.ctDataStart(datalong, model, model_spec, npar), silent = TRUE)
-    if (inherits(derived, "try-error") || is.null(derived)) return(base)
-    use <- is.finite(derived)
-    # Exactly, not jittered: where the data decided the value, two runs of
-    # the same fit should start in the same place.
-    base[use] <- derived[use]
-    if (say && verbose > 0) message("Starting values derived from the data for ",
-      sum(use), " of ", npar, " parameters.")
-    base
-  }
+  # `say` for the fit's own start, not for the run-off escape's (below).
+  withdata <- function(base, say = TRUE) .ctWithDataStart(base, datalong, model,
+    model_spec, optimcontrol, say = say && verbose > 0)
   if (is.null(inits)) start <- withdata(start)
   # A start of ctsem's own may be moved where the engine refuses it
   # (`.ctStartFallback()`), one the caller supplied never is.
   ownstart <- is.null(inits) || identical(inits, "random")
+  # Its loadings along the gradient there, and the effects that lead them
+  # (R/ctLoadingAnchors.R).
+  if (ownstart && isTRUE(intoverstates)) {
+    led <- .ctLoadingGradientStart(model_spec, start, gradient, cores)
+    if (!is.null(led)) {
+      if (!identical(led$spec, model_spec)) .ctJuliaForgetObjective(model_spec)
+      model_spec <- led$spec
+      start <- led$values
+      .ctJuliaVariationalReset(model_spec)
+    }
+  }
   # The state-explicit target, when asked for: the same optimiser over a longer
   # vector. The innovations start at zero, which is both their prior mode and
   # the trajectory the parameters alone imply -- there is nothing better to
@@ -8500,13 +8570,23 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   targeted <- !is.null(substeps) && isTRUE(substeps$finite) &&
     (!is.null(model_spec$substeps) || nodelevels) &&
     is.null(jointobjective) && is.null(checkpoint$hessian)
+  # Whether effects lead a reduced-rank level's loading triangle
+  # (R/ctLoadingAnchors.R), to be chosen again if they are weak there.
+  leading <- is.null(jointobjective) && is.null(checkpoint$hessian) &&
+    .ctLoadingLed(model_spec)
   reanchored <- FALSE
   # Each mesh's spec a level finer than the one kept, at given values, where
   # the mesh stopped on a comparison (`finerat`, set below), for its error in
   # the log likelihood once the fit has ended; and which meshes did.
   finerat <- NULL
   metat <- c(time = FALSE, nodes = FALSE)
-  if (targeted) {
+  if (targeted || leading) {
+    # L-BFGS stages with no finish, which place the choices a fit makes near
+    # its optimum -- the filter's meshes (`targeted`) and the effects that lead
+    # a loading triangle (`leading`) -- and then the fit from where they ended,
+    # which forms its Hessian once. With no mesh to choose there is one stage,
+    # and the fit goes on from it with its pairs.
+    #
     # The filter mesh loop. The filter has two meshes, each with levels of its
     # own: the time mesh, the substeps the prediction takes within each
     # observation interval (`.ctTimeMeshLevel()`: a level doubles the floor of
@@ -8566,7 +8646,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
         coldstart = coldstart, resume = if (first) resume else modes,
         fallback = first && ownstart,
-        inverse = if (first) handed, progress_label = "choosing substeps"))
+        inverse = if (first) handed,
+        progress_label = if (targeted) "choosing substeps"))
       rough <<- if (is.null(rough)) stage else .ctJuliaAddRunCounts(stage, rough)
       lastmodes <<- .ctJuliaResultModes(stage)
       forgetcheckpoint()
@@ -8608,7 +8689,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     targets <- c(time = as.numeric(.ctJuliaOr(model_spec$substeps$target, NA_real_)),
       nodes = as.numeric(.ctJuliaOr(model_spec$measurement$target, NA_real_)))
     levels <- c(time = 0L, nodes = 0L)
-    top <- c(time = .ctTimeMeshLevels(model_spec), nodes = .ctNodeMeshLevels(model_spec))
+    top <- if (!targeted) levels else
+      c(time = .ctTimeMeshLevels(model_spec), nodes = .ctNodeMeshLevels(model_spec))
     point <- runstage(model_spec, start, first = TRUE)
     pointmodes <- lastmodes
     # Dynamics the filter integrates exactly need no time mesh levels: the
@@ -8619,7 +8701,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       top[["time"]] <- 0L
     # The start's mesh was chosen for dynamics the fit has left: level 0
     # chosen again where the fit is, before any is judged.
-    placed <- remeshat(model_spec, point, levels, NULL)
+    placed <- if (targeted) remeshat(model_spec, point, levels, NULL)
     if (!is.null(placed)) {
       model_spec <- placed$spec
       substeps <- placed$summary
@@ -8678,7 +8760,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       point <- last$moved
       pointmodes <- last$modes
     }
-    if (!is.null(model_spec$substeps)) {
+    if (targeted && !is.null(model_spec$substeps)) {
       substeps$level <- levels[["time"]]
       substeps$target <- targets[["time"]]
       if (compared[["time"]]) substeps$shift <- shifts[["time"]]
@@ -8694,8 +8776,20 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       up[[mesh]] <- up[[mesh]] + 1L
       meshat(model_spec, at, up, keptlevels)
     }
-    # Rewritten loadings (below) are other coordinates, so no curvature goes
-    # with them.
+    # The measurement update's plan where the fit is, which a level above
+    # brings with it.
+    if (!targeted && replan && length(model_spec$relinsteps)) {
+      planned <- .ctJuliaRelinPlan(model_spec, point, cores = cores)
+      if (!identical(planned$relinsteps, model_spec$relinsteps)) {
+        .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
+          heldobjective(planned), heldobjective(model_spec))
+        model_spec <- planned
+      }
+    }
+    # A reduced-rank level's triangle led by effects that barely vary there is
+    # written again with the effects that vary most leading: the same
+    # covariance, so the fit goes on from the same point. Rewritten loadings
+    # are other coordinates, so no curvature goes with them.
     anchored <- .ctLoadingAnchorsChoose(model_spec, point)
     if (!is.null(anchored)) {
       model_spec <- anchored$spec
@@ -8734,19 +8828,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       before <- model_spec$relinsteps
       model_spec <- .ctJuliaRelinPlan(model_spec, optimum, cores = cores)
       moved <- moved || !identical(model_spec$relinsteps, before)
-    }
-    # A reduced-rank level's triangle led by effects that barely vary there is
-    # written again with the effects that vary most leading, from the optimum
-    # (R/ctLoadingAnchors.R): the same covariance, so the refit starts where the
-    # optimum is under maximum likelihood and beside it under priors, whose mode
-    # in the loadings moves with how they are written.
-    if (is.null(jointobjective)) {
-      anchored <- .ctLoadingAnchorsChoose(model_spec, optimum)
-      if (!is.null(anchored)) {
-        model_spec <- anchored$spec
-        optimum <- anchored$values[seq_len(npar)]
-        moved <- reanchored <- TRUE
-      }
     }
     if (moved) {
       restart <- if (is.null(jointobjective)) optimum else c(optimum, numeric(nstate))
@@ -9542,7 +9623,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (!inherits(profiled, "try-error")) out$optim$hessian_profile <- profiled
     message("No standard errors: an optimised intoverstates=FALSE fit has ",
       "only the profile curvature, which the states flatten. Use ",
-      "optimize=FALSE to sample them, or intoverstates=TRUE.")
+      "sample=TRUE to sample them, or intoverstates=TRUE.")
   }
   # A fit's default is for building a model: the curvature's normal, on the
   # density the fit ends on, with the normal check made and recorded beside
@@ -9564,17 +9645,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   uncertaintycontrol$check <- identical(uncertainty, "hessian") &&
     "intervals" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
   uncertain <- isTRUE(intoverstates) && !isTRUE(optimcontrol$estonly)
-  # One way to sample: `ctFit(optimize = FALSE)`, which places the sampler
+  # One way to sample: `ctFit(sample = TRUE)`, which places the sampler
   # through this same pipeline before ever reaching this stage (see
   # `.ctJuliaSampleFit()`, R/ctBackendSample.R). Asking for
   # `uncertainty = 'sample'` here would mean sampling immediately after an
   # ML/MAP optimisation that never wanted a metric built for it, on a fit
-  # whose `optimize = TRUE` the caller specifically chose -- refused by
-  # name rather than left to run two optimisations for one fit.
+  # the caller did not ask to sample -- refused by name rather than left to
+  # run two optimisations for one fit.
   if (uncertain && identical(uncertainty, "sample")) {
     stop("optimcontrol$uncertainty = 'sample' is refused here: sampling ",
-      "needs its own placement, which optimize = TRUE does not run. Use ",
-      "ctFit(optimize = FALSE) to fit and sample together, or ",
+      "needs its own placement, which an optimised fit does not run. Use ",
+      "ctFit(sample = TRUE) to fit and sample together, or ",
       "ctFitUncertainty(fit, 'sample') on this fit once it is made.",
       call. = FALSE)
   }
@@ -9889,7 +9970,7 @@ print.ctJuliaFit <- function(x, ...) {
 #' \code{'trace'} plots the log posterior and the gradient norm against
 #' iteration, from the record the engine kept while fitting
 #' (\code{fit$optim$trace}), or for a sampled fit each chain's draws of every
-#' population mean and standard deviation, on the scale \code{summary()}
+#' population-level parameter and population standard deviation, on the scale \code{summary()}
 #' reports them on, so chains that have not settled on one distribution can
 #' be seen. The stan plot types
 #' \code{'density'} and \code{'intervals'} are not available, and

@@ -697,7 +697,7 @@ test_that('the integration method is read from the fit rather than guessed', {
   cases <- list(
     augmented = list(intoverpop = "augmented", optimize = TRUE),
     laplace = list(intoverpop = 'laplace', optimize = TRUE),
-    none = list(intoverpop = FALSE, optimize = FALSE))
+    none = list(intoverpop = FALSE, sample = TRUE))
 
   for (nm in names(cases)) {
     args <- c(list(datalong = dat, model = model, backend = 'julia', cores = 1,

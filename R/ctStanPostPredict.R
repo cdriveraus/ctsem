@@ -344,6 +344,10 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
 #   cellterms  the labels of those terms
 #   reads    the manifest variables the terms read
 #   outcome  whether any term reads one
+#   panels   per group, its QuantileProbability panel: its values of the terms
+#            that read no manifest variable, after the first of them. NULL
+#            where there is at most one such term.
+#   shortlabels  per group, its label without the panel's terms, or NULL
 .ctPostPredBy <- function(fit, by, bydata = NULL, env = parent.frame()){
   ctm <- .ctFitModelObject(fit)
   mans <- ctm$manifestNames
@@ -454,9 +458,10 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
     }
     out + 1
   }
-  label <- function(ks, code){
+  # Labels of combined codes over the terms ks, naming the terms `show`.
+  label <- function(ks, code, show = ks){
     vapply(code, function(cc){
-      parts <- vapply(ks, function(k){
+      parts <- vapply(show, function(k){
         mult <- prod(nlev[ks[ks > k]])
         paste0(labs[k], ': ', levs[[k]][((cc - 1) %/% mult) %% nlev[k] + 1])
       }, character(1))
@@ -481,11 +486,18 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
     out[!is.na(cc)] <- label(design, cc[!is.na(cc)])
     out
   } else rep('All', N)
+  # The first term that reads no manifest variable places the groups along a
+  # QuantileProbability panel, and each combination of the later such terms
+  # has a panel of its own, so that a panel's lines join groups that differ in
+  # one condition.
+  later <- design[-1L]
 
   list(labels = label(ks, occur), obs = match(obscode, occur),
     gen = if(!is.null(gencode)) matrix(match(gencode, occur), nrow(gencode)),
     cell = cell, cellterms = labs[design], reads = unique(unlist(reads)),
-    outcome = any(outcome))
+    outcome = any(outcome),
+    panels = if(length(later)) label(ks, occur, later),
+    shortlabels = if(length(later)) label(ks, occur, setdiff(ks, later)))
 }
 
 # The fitted rows with the columns of `bydata` they lack, matched by id and
@@ -549,7 +561,9 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
     genGroup = if(is.null(groups$gen)) matrix(groups$obs[datarows], S,
       length(datarows), byrow = TRUE) else groups$gen[, datarows, drop = FALSE],
     cell = groups$cell[datarows],
-    cellterms = groups$cellterms
+    cellterms = groups$cellterms,
+    panels = groups$panels,
+    shortlabels = groups$shortlabels
   )
 }
 
@@ -871,13 +885,16 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
 # value reached unless `by` already reads it -- each group sits at its share
 # of the rows of its cell, the rows that agree with it on the terms that read
 # no manifest variable. With accuracy coding and the condition as the cell,
-# that is the quantile probability plot. Otherwise the groups are places on a
-# discrete axis. A choice and response time shows the response time.
+# that is the quantile probability plot, with a panel for each combination of
+# the cell's terms after the first (`arr$panels`). Otherwise the groups are
+# placed on a discrete axis. A choice and response time shows the response
+# time.
 .ctPostPredQuantiles <- function(arr, v, wiener = FALSE, reads = NULL,
   interval = .95, probs = c(.1, .3, .5, .7, .9)){
   if(1 == 99) Group <- cell <- value <- share <- n <- q <- prob <- QLo <- NULL
   if(1 == 99) QMid <- QHi <- Share <- ShareLo <- ShareMid <- ShareHi <- NULL
   if(1 == 99) Observed <- x <- y <- label <- ly <- lvjust <- xmin <- xmax <- ymin <- ymax <- NULL
+  if(1 == 99) Panel <- pan <- wide <- hj <- left <- right <- lrow <- XPos <- NULL
 
   S <- arr$ndraws
   N <- nrow(arr$Yobs)
@@ -888,6 +905,8 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
   og <- arr$obsGroup
   mg <- arr$genGroup
   labels <- arr$labels
+  panels <- arr$panels
+  shortlabels <- arr$shortlabels
   split <- length(reads) > 0L
   if(wiener && !v %in% reads){
     side <- c('lower', 'upper')
@@ -895,8 +914,14 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
     mg <- (mg - 1L) * 2L + (gen > 0) + 1L
     labels <- if(identical(labels, 'All')) side else
       paste0(rep(labels, each = 2L), ', ', rep(side, length(labels)))
+    if(!is.null(panels)){
+      panels <- rep(panels, each = 2L)
+      shortlabels <- paste0(rep(shortlabels, each = 2L), ', ',
+        rep(side, length(shortlabels)))
+    }
     split <- TRUE
   }
+  facet <- split && !is.null(panels)
   if(wiener){
     y <- abs(y)
     gen <- abs(gen)
@@ -934,10 +959,11 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
   tab <- merge(tab, sband, by = 'Group', all.x = TRUE)
   tab[is.na(n), n := 0L]
   tab[, variable := v]
+  if(facet) tab[, Panel := factor(panels[Group], levels = unique(panels))]
   tab[, Group := factor(labels[Group], levels = labels)]
   setorder(tab, Group, prob)
-  tab <- tab[, c('variable', 'Group', 'prob', 'Observed', 'QLo', 'QMid', 'QHi', 'n',
-    'Share', 'ShareLo', 'ShareMid', 'ShareHi'), with = FALSE]
+  tab <- tab[, c('variable', 'Group', if(facet) 'Panel', 'prob', 'Observed', 'QLo',
+    'QMid', 'QHi', 'n', 'Share', 'ShareLo', 'ShareMid', 'ShareHi'), with = FALSE]
 
   ylab <- if(wiener) paste0('Response time (', v, ')') else v
   cellterms <- arr$cellterms
@@ -952,46 +978,65 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
   cols <- scale_colour_manual(name = '', values = .ctPostPredCols,
     breaks = c('Observed', 'Model'), labels = c('Observed',
       paste0('Model quantile, central ', pc)))
-  glab <- tab[, .(label = paste0(Group[1], ' (', n[1], ')')), by = Group]
+  # A panel's groups are labelled without the panel's terms, which its strip
+  # names.
+  glabels <- if(facet) shortlabels else labels
+  glab <- tab[, .(label = paste0(glabels[as.integer(Group[1])], ' (', n[1], ')')),
+    by = Group]
 
   if(split){
-    # Lines join each quantile's model median across groups, in order of
-    # share, as a quantile probability plot draws them. The model's shares are
-    # a shaded column behind each group.
+    # Each quantile's cross sits on its own bar, and a group's quantiles stand
+    # side by side around its share, a small step apart, so that intervals of
+    # neighbouring quantiles that overlap stay apart. The model's shares are
+    # the shaded column behind the group. Lines join each quantile's model
+    # median across the groups of a panel, in order of share, as a quantile
+    # probability plot draws them.
+    tab[, XPos := ifelse(is.na(Share), ShareMid, Share) +
+      (match(prob, probs) - (length(probs) + 1) / 2) * .006]
     col <- tab[, .(xmin = ShareLo[1], xmax = ShareHi[1],
       x = if(is.na(Share[1])) ShareMid[1] else Share[1],
       ymin = min(c(QLo, Observed), na.rm = TRUE),
-      ymax = max(c(QHi, Observed), na.rm = TRUE)), by = Group]
+      ymax = max(c(QHi, Observed), na.rm = TRUE)),
+      by = c('Group', if(facet) 'Panel')]
     col <- merge(col[is.finite(ymin) & is.finite(ymax)], glab, by = 'Group')
-    # Labels go below the columns, in as many rows as keep them apart. A
-    # label's width in shares is a guess for a panel about six inches wide.
-    setorder(col, x)
-    half <- nchar(col$label) * .0045 + .005
-    ends <- numeric(0)
-    rows <- integer(nrow(col))
-    for(i in seq_len(nrow(col))){
-      r <- which(ends < col$x[i] - half[i])[1]
-      if(is.na(r)) r <- length(ends) + 1L
-      ends[r] <- col$x[i] + half[i]
-      rows[i] <- r
+    # Labels go below the columns, in as many rows as keep them apart within
+    # a panel, and run inward from a column near either edge. A label's width
+    # in shares is a guess for a panel about six inches wide.
+    col[, wide := nchar(label) * .009 + .01]
+    col[, hj := ifelse(x - wide / 2 < 0, 0, ifelse(x + wide / 2 > 1, 1, .5))]
+    col[, `:=`(left = x - wide * hj, right = x + wide * (1 - hj),
+      pan = if(facet) as.character(Panel) else '')]
+    setorder(col, left)
+    pack <- function(left, right){
+      ends <- numeric(0)
+      r <- integer(length(left))
+      for(i in seq_along(left)){
+        k <- which(ends < left[i])[1]
+        if(is.na(k)) k <- length(ends) + 1L
+        ends[k] <- right[i]
+        r[i] <- k
+      }
+      r
     }
-    col[, `:=`(ly = min(ymin), lvjust = 1.5 + 1.25 * (rows - 1L))]
+    col[, lrow := pack(left, right), by = pan]
+    col[, `:=`(ly = min(ymin), lvjust = 1.5 + 1.25 * (lrow - 1L))]
     ggplot(tab) +
       geom_rect(data = col, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax,
         fill = 'Model'), alpha = .12) +
-      geom_line(aes(x = ShareMid, y = QMid, group = prob, colour = 'Model'),
+      geom_line(aes(x = XPos, y = QMid, group = prob, colour = 'Model'),
         linewidth = .35, alpha = .6) +
-      geom_linerange(aes(x = ShareMid, ymin = QLo, ymax = QHi, colour = 'Model'),
+      geom_linerange(aes(x = XPos, ymin = QLo, ymax = QHi, colour = 'Model'),
         linewidth = .7) +
-      geom_point(aes(x = Share, y = Observed, colour = 'Observed'), shape = 4,
-        size = 2.4, stroke = 1) +
-      geom_text(data = col, aes(x = x, y = ly, label = label, vjust = lvjust),
-        size = 2.6, colour = 'grey30') +
+      geom_point(aes(x = XPos, y = Observed, colour = 'Observed'), shape = 4,
+        size = 1.6, stroke = .7) +
+      geom_text(data = col, aes(x = x, y = ly, label = label, vjust = lvjust,
+        hjust = hj), size = 2.6, colour = 'grey30') +
+      (if(facet) facet_wrap(vars(Panel), ncol = 1)) +
       cols +
       scale_fill_manual(name = '', values = .ctPostPredCols['Model'],
         labels = paste0('Model share, central ', pc)) +
       coord_cartesian(xlim = c(0, 1)) +
-      scale_y_continuous(expand = expansion(mult = c(.06 + .055 * max(rows), .05))) +
+      scale_y_continuous(expand = expansion(mult = c(.06 + .055 * max(col$lrow), .05))) +
       labs(x = 'Share of rows', y = ylab, title = v, subtitle = qnote) + base
   } else {
     dodge <- position_dodge(width = .5)
@@ -999,7 +1044,7 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
       geom_linerange(aes(ymin = QLo, ymax = QHi, colour = 'Model'),
         position = dodge, linewidth = .7) +
       geom_point(aes(y = Observed, colour = 'Observed'), position = dodge,
-        shape = 4, size = 2.4, stroke = 1) +
+        shape = 4, size = 1.6, stroke = .7) +
       cols +
       scale_x_discrete(labels = stats::setNames(glab$label, as.character(glab$Group))) +
       labs(x = if(identical(labels, 'All')) NULL else 'Group', y = ylab, title = v,
@@ -1079,7 +1124,10 @@ ctPostPredData <- function(fit, residuals = FALSE, nsamples = NA, by = NULL,
 #' the same quantiles over the generated datasets. Without \code{by} there is
 #' one group. When \code{by} splits the rows by their values, the x axis is
 #' each group's share of the rows that have the same values of the other
-#' terms. For a choice and response time variable (\code{manifesttype = 5}) the
+#' terms. If two or more terms do not read a manifest variable, the second and
+#' later of these give one panel for each combination of their values, for
+#' example one panel per instruction with \code{by = ~ difficulty + speed}.
+#' For a choice and response time variable (\code{manifesttype = 5}) the
 #' panel shows the response time, with the rows also split by the boundary
 #' reached. With accuracy coding and \code{by} naming the condition, this is the
 #' quantile probability plot of a drift diffusion model.

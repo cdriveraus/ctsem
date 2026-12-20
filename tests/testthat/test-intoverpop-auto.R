@@ -95,7 +95,7 @@ test_that("named routes, stan, sampling and the state-explicit target", {
   expect_match(r$reason, "backend='stan'")
   # Sampling integrates nothing, and the state-explicit target composes with
   # the augmented route only.
-  expect_identical(.auto_resolve(drift, optimize = FALSE)$route, "none")
+  expect_identical(.auto_resolve(drift, sample = TRUE)$route, "none")
   # Asked of the helper, because ctFit() refuses this model's free Gaussian
   # MANIFESTVAR with intoverstates = FALSE before it gets that far.
   expect_identical(ctsem:::.ctIntOverPopAuto(drift, backend = "julia",
@@ -127,10 +127,10 @@ test_that("an outer level takes laplace", {
   # indicator) or not.
   nested <- .auto_data()
   nested$study <- ifelse(nested$id <= 3, 1L, 2L)
-  expect_identical(.auto_resolve(m, data = nested, optimize = FALSE)$route, "none")
+  expect_identical(.auto_resolve(m, data = nested, sample = TRUE)$route, "none")
   d <- .auto_model("df", LAMBDA = matrix(1), DRIFT = matrix("df"))
   d$groupIDnames <- "study"
-  expect_identical(.auto_resolve(d, data = nested, optimize = FALSE)$route, "none")
+  expect_identical(.auto_resolve(d, data = nested, sample = TRUE)$route, "none")
 })
 
 test_that("the variance-cell warning still fires for an explicit augmented route", {

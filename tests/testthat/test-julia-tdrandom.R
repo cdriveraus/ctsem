@@ -564,7 +564,7 @@ test_that("a value acts on the processes through its TDPREDEFFECT, at each row o
   expect_lt(.drawn_gradient_error(p, stats::rnorm(ctsem:::.ctBackendNpar(p), 0, 0.3)), 1e-5)
   # Sampling the states does not take such a value, and its effect reads no
   # state.
-  expect_error(suppressMessages(ctFit(d, m, optimize = FALSE, intoverstates = FALSE,
+  expect_error(suppressMessages(ctFit(d, m, sample = TRUE, intoverstates = FALSE,
     fit = FALSE)), "intoverstates = TRUE")
   expect_error(suppressMessages(ctFit(d, jump(TDrandom = list(name = "shock",
     TDPREDEFFECT = c(eta = "0.5 * eta"))), fit = FALSE)), "reads a latent state")

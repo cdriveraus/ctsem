@@ -232,15 +232,13 @@
     stop("uncertainty='", uncertainty, "' is not available for an ",
       "intoverstates=FALSE fit: it would score the marginal likelihood, ",
       "which is not what this fit maximised. Use uncertainty='hessian', ",
-      "which profiles the states out, or fit with optimize=FALSE to sample ",
+      "which profiles the states out, or fit with sample=TRUE to sample ",
       "the states and read the posterior directly.", call. = FALSE)
   }
 
   # `control$flat = 'natural'`: the parameters without a prior are flat on
   # their natural scale rather than on the raw one (R/ctNaturalPrior.R), in the
-  # density the method integrates over. `target`, below, is the fit with that
-  # prior on its specification, which builds an objective of its own; the fit,
-  # its estimate and its optimisation objective are untouched.
+  # density the method integrates over.
   flat <- .ctJuliaOr(control$flat, "raw")
   control$flat <- NULL
   if (!identical(flat, "raw") && !identical(flat, "natural")) stop(
@@ -254,17 +252,21 @@
     stop("The fit has no finite raw parameter estimate to work from.", call. = FALSE)
   }
   shape <- .ctBackendDataShape(fit)
-  natural <- NULL
+  # The methods that integrate over a density take the terms it has beyond the
+  # objective (`.ctJuliaDensityPrior()`): `target` is the fit with them on its
+  # specification, which builds an objective of its own; the fit, its estimate
+  # and its optimisation objective are untouched. The others describe the
+  # objective's curvature or its scores, and evaluate the objective.
   target <- fit
-  if (identical(flat, "natural")) {
-    natural <- .ctJuliaNaturalPrior(fit$model_spec)
-    if (nrow(natural)) target$model_spec$naturalprior <- natural
-  }
+  density <- if (uncertainty %in% c("checked", "is"))
+    .ctJuliaDensityPrior(fit$model_spec, flat)
+  if (NROW(density)) target$model_spec$densityprior <- density
   lpgFunc <- lpg(target)
   # The fit's modes held while this stage evaluates its objective
   # (R/ctJuliaFitModes.R): the curvature, the screen, the interval check and
   # any draws read the function the estimate and its Hessian were reached on.
-  .ctJuliaHoldModes(target$model_spec, .ctJuliaFitModes(fit))
+  .ctJuliaHoldModes(fit$model_spec, .ctJuliaFitModes(fit))
+  if (NROW(density)) .ctJuliaHoldModes(target$model_spec, .ctJuliaFitModes(fit))
 
   # `cores` here means engine threads, not R processes: the Julia engine splits
   # its own subject loop, so each log-probability evaluation is parallel and
@@ -337,22 +339,22 @@
     .ctBackendHessian(fit, est, verbose = verbose)
   } else NULL
   control$analyticHessian <- NULL
-  # The natural-scale prior's curvature, which is separable: its diagonal. For
+  # The density's own terms' curvature, which is separable: its diagonal. For
   # this call's check and sampling only: the fit keeps its objective's own
   # curvature (below), which its certification, the continuation, adequacy and
-  # a later raw-flat call read.
+  # a later call read.
   objectivehessian <- hessian
-  if (!is.null(hessian) && length(natural) && nrow(natural)) {
-    curvature <- .ctNaturalCurvature(natural, .ctBackendRawFull(fit$model_spec, est))
-    hessian[cbind(natural$index, natural$index)] <-
-      hessian[cbind(natural$index, natural$index)] + curvature
+  if (!is.null(hessian) && NROW(density)) {
+    curvature <- .ctDensityCurvature(density, .ctBackendRawFull(fit$model_spec, est))
+    hessian[cbind(density$index, density$index)] <-
+      hessian[cbind(density$index, density$index)] + curvature
   }
 
   # The flat directions of that Hessian, as the engine walked them: the fit's
   # finish where the Hessian is its own, else a walk now
-  # (`.ctBackendFlatScreen()`).
+  # (`.ctBackendFlatScreen()`), on the objective the Hessian is of.
   flatscreen <- .ctBackendFlatScreen(stored, objectivehessian, hessian, est,
-    lpgFunc, cores)
+    lpg(fit), cores)
   uncertaintyfit <- ctOptimComputeUncertainty(est = est, standata = shape,
     sm = NULL, lpgFunc = lpgFunc, uncertainty = uncertainty,
     finishsamples = finishsamples, cores = cores, matsetup = NA,
@@ -620,8 +622,8 @@
 # What `priors = TRUE` builds on the Laplace route: a standard
 # `normal(0, 1)` on every raw coordinate the loop below reaches -- each
 # level's random-effect sds, its correlations, and, for a reduced-rank level,
-# its loadings instead of the scales (see the comment at `load_index` below
-# for why those are scaled by `1 / sqrt(rank)` rather than left at 1). Time
+# its loadings instead of the scales, whose prior has a scale of its own
+# (`.ctLoadingPriorSd`). Time
 # independent predictor effects get their own scale from `standata`, not this
 # one. One of the seven leverage constants that move where a fit ends
 # (`review/OPTIM-consolidation-plan-2026-09-25.md` Appendix B) --
@@ -638,9 +640,6 @@
   if (is.na(nparams)) nparams <- 0L
   index <- seq_len(nparams)
   scale <- rep(1, nparams)
-  logabs_index <- integer()
-  logabs_power <- numeric()
-  loadblocks <- list()
 
   for (level in laplace$levels) {
     # Stated entries (index 0) are not parameters and take no prior.
@@ -654,30 +653,11 @@
       index <- c(index, corfree)
       scale <- c(scale, rep(1, length(corfree)))
     }
-    # A reduced level carries loadings instead, and they need a prior of their
-    # own rather than the scales' -- a row of `L` contributes its squared norm
-    # to that parameter's population variance, so `rank` independent
-    # `normal(0, 1)` loadings would imply a variance of `rank` rather than of
-    # 1, and the same nominal prior would mean something different at every
-    # rank. Scaling by `1/sqrt(rank)` keeps the implied population variance at
-    # 1 whatever rank was asked for, which is what makes a rank a restriction
-    # on shape rather than an accidental change of scale. That holds for an
-    # effect with `rank` loadings; the effects leading the triangle have fewer,
-    # and the triangle's Jacobian (`.ctLoadingLeaders()`) makes up for that,
-    # so the prior on the covariance does not depend on which effects lead.
+    # A reduced level carries loadings, at one scale whatever the rank
+    # (`.ctLoadingPriorSd`).
     if (length(level$load_index)) {
-      rank <- as.integer(if (is.null(level$rank)) 1L else level$rank)[1L]
-      if (!is.finite(rank) || rank < 1L) rank <- 1L
       index <- c(index, as.integer(level$load_index))
-      # A level with blocks scales each loading by the dimensions its own
-      # effect shares (`.ctJuliaBlockPattern()`), the same rule.
-      scale <- c(scale, if (length(level$load_prior) == length(level$load_index))
-        as.numeric(level$load_prior) else rep(1 / sqrt(rank), length(level$load_index)))
-      leaders <- .ctLoadingLeaders(level)
-      logabs_index <- c(logabs_index, leaders$index)
-      logabs_power <- c(logabs_power, leaders$power)
-      loadblocks <- c(loadblocks, Filter(function(M) ncol(M) > 1L,
-        lapply(.ctLoadingBlocks(level), `[[`, "index")))
+      scale <- c(scale, rep(.ctLoadingPriorScale(level), length(level$load_index)))
     }
     # Own variances (`popunique`) take a full-rank sd's transform, and so its
     # prior.
@@ -705,16 +685,9 @@
   if (!is.finite(priormod)) priormod <- 1
   nsubsets <- as.numeric(standata$nsubsets)[1L]
   if (!is.finite(nsubsets) || nsubsets <= 0) nsubsets <- 1
-  out <- list(index = as.integer(index), scale = as.numeric(scale),
-    weight = priormod / nsubsets)
-  # The loading triangle's Jacobian and blocks, only where a block has two or
-  # more dimensions: a spec without one is the list it always was.
-  if (length(logabs_index)) {
-    out$logabs_index <- as.integer(logabs_index)
-    out$logabs_power <- as.numeric(logabs_power)
-    out$loadblocks <- loadblocks
-  }
-  out
+  .ctLoadingPriorRefresh(list(laplace = laplace, priors = list(
+    index = as.integer(index), scale = as.numeric(scale),
+    weight = priormod / nsubsets)))$priors
 }
 
 # The prior families these engines cannot evaluate, refused identically

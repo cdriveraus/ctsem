@@ -644,7 +644,7 @@ bootstrapHessian <- function(standata, sm, est, finishsamples, cores, scores=NUL
 # and the particle-filter density of `.ctParticleCorrect()` carries none and
 # skips the search. Probing would cost a particle filter per call there, and
 # put a row in its evaluation record.
-.ctImisGradient <- function(parlp, centre) {
+.ctImisGradient <- function(parlp) {
   gb <- attr(parlp, 'gradbatch')
   if (is.function(gb)) gb else NULL
 }
@@ -2710,7 +2710,7 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
         verbose=verbose, directions=-1, lpgFunc=lpgFunc,
         base_value=base[1], base_gradient=base_gradient, progress=progress)
       if (!is.null(progress)) progress('', 'break')
-      hessian_result <- processHessianMatrices(hess1, hess2, verbose, matsetup)
+      hessian_result <- processHessianMatrices(hess1, hess2, matsetup)
       hess <- hessian_result$hess
     }
     # Which of the flat directions in this curvature the likelihood is really
@@ -2798,7 +2798,7 @@ ctOptimComputeUncertainty <- function(est, standata, sm, lpgFunc,
       rough <- .ctVariationalRoughCheck(lpgFunc)
       on.exit(rough(), add = TRUE)
       method_details$normalcheck <- tryCatch(.ctOptimNormalCheck(.ctJuliaOr(
-        .ctImisGradient(lpgFunc, est), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
+        .ctImisGradient(lpgFunc), attr(.ctImisPointGradbatch(lpgFunc), 'gradbatch')),
         est, cov, centre = uncertainty == 'checked',
         progress = .ctBackendProgressSink(verbose)),
         error = function(e) {
@@ -3016,7 +3016,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 # local).
 .ctImproperParameters <- function(lpg, est, cov, parameters) {
   if (!length(parameters)) return(NULL)
-  gradfun <- .ctJuliaOr(attr(lpg, 'fullgradbatch'), .ctImisGradient(lpg, est))
+  gradfun <- .ctJuliaOr(attr(lpg, 'fullgradbatch'), .ctImisGradient(lpg))
   if (!is.function(gradfun)) return(list(failed = "the density has no gradient"))
   tryCatch({
     eig <- eigen((cov + t(cov)) / 2, symmetric = TRUE)
@@ -3222,12 +3222,12 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     # A density without a gradient, or without an engine (`.ctDaisEngine()`
     # then returns nothing), has no DAIS stage; `control$dais = FALSE` leaves
     # the Hessian's normal.
-    if (!isFALSE(control$dais) && is.function(.ctImisGradient(lpg, place$centre))) {
+    if (!isFALSE(control$dais) && is.function(.ctImisGradient(lpg))) {
       place <- .ctPlaceDais(place, lpg, est, control, hold, named, verbose)
       if (!ncol(place$directions)) return(normal(place))
     }
   }
-  .ctOptimImisSample(place, lpg, est, control, finishsamples, named, verbose,
+  .ctOptimImisSample(place, lpg, control, finishsamples, named, verbose,
     tailremedy, normal)
 }
 
@@ -3267,7 +3267,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
     place$uncertaintyfit$details$dais <- dais
     return(place)
   }
-  recheck <- .ctOptimNormalCheck(.ctImisGradient(lpg, place$centre), dais$mean, dais$cov,
+  recheck <- .ctOptimNormalCheck(.ctImisGradient(lpg), dais$mean, dais$cov,
     progress = .ctBackendProgressSink(verbose))
   cov2 <- ctOptimSafeCov(if (!is.null(recheck$spread)) recheck$spread$cov else dais$cov)
   dais$check <- c(recheck[c('draws', 'unusable', 'slope', 'shape', 'widths',
@@ -3293,7 +3293,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 # answer where the weights hold, checked against the density's gradient
 # (`.ctSteinCheck()`); `normal(place)` where they do not, or where the sampler
 # cannot run.
-.ctOptimImisSample <- function(place, lpg, est, control, finishsamples, named,
+.ctOptimImisSample <- function(place, lpg, control, finishsamples, named,
   verbose, tailremedy, normal) {
   uncertaintyfit <- place$uncertaintyfit
   directions <- place$directions
@@ -3706,7 +3706,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{filter = 'particle'}), which moves the estimate to the corrected
 #' point. \code{method = 'sample'} draws from the posterior itself by MCMC and
 #' sets \code{$estimate$raw} to the median of each raw parameter's draws, as
-#' \code{ctFit(optimize = FALSE)} does. Both kinds of draws are stored in the
+#' \code{ctFit(sample = TRUE)} does. Both kinds of draws are stored in the
 #' same place. A fit with an approximate uncertainty carries
 #' \code{$uncertainty$settings}, and a sampled fit carries \code{$sample}.
 #' Methods other than \code{'sample'} refuse a fit that has been sampled.
@@ -3827,7 +3827,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' @section Sampling (\code{method = 'sample'}):
 #' Draws from the posterior by Markov chain Monte Carlo, as
-#' \code{ctFit(backend = 'julia', optimize = FALSE)} does and with the same
+#' \code{ctFit(backend = 'julia', sample = TRUE)} does and with the same
 #' defaults. The settings are entries of \code{control}, and
 #' \code{finishsamples} is not used. The main ones are \code{chains} (4),
 #' \code{draws} (800, after warmup), \code{seed}, \code{saveEffects} (\code{FALSE}) and
@@ -3838,7 +3838,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' or group's deviation from the population value, on the raw scale.
 #'
 #' \emph{What is sampled} is the joint posterior of the population parameters
-#' and the random effects, as for \code{ctFit(optimize = FALSE)}, whichever
+#' and the random effects, as for \code{ctFit(sample = TRUE)}, whichever
 #' approximation the fit was optimised with. Random effects that the Kalman
 #' filter integrates exactly (on intercepts, initial means, manifest means
 #' and time dependent predictor effects, in a linear Gaussian model) are
@@ -4140,10 +4140,10 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' each effective draw cost, as a number and as a multiple of the cost on a
 #' normal posterior of the same size, and how well the learnt map fits the
 #' posterior.
-#' This is what \code{ctFit(optimize = FALSE)} returns too.
+#' This is what \code{ctFit(sample = TRUE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
 #' predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
-#' \code{optimize = FALSE} samples when fitting. \code{\link{ctLaplaceCheck}}
+#' \code{sample = TRUE} samples when fitting. \code{\link{ctLaplaceCheck}}
 #' and \code{\link{ctParticleLik}} measure the approximations a julia fit
 #' makes, which \code{intoverpop = 'quadrature'} and
 #' \code{filter = 'particle'} correct.
@@ -4335,7 +4335,7 @@ ctFitUncertainty <- function(fit,
 
   # `'sample'` is a different kind of thing from the other eight methods --
   # genuine posterior draws by Hamiltonian Monte Carlo, through the runner
-  # `ctFit(backend = 'julia', optimize = FALSE)` uses to fit and sample
+  # `ctFit(backend = 'julia', sample = TRUE)` uses to fit and sample
   # together -- so it is dispatched here, before any of the curvature-based
   # machinery below, rather than threaded through it. Julia-only, refused by
   # name rather than left to fail inside `ctOptimComputeUncertainty()`, which
@@ -4345,9 +4345,9 @@ ctFitUncertainty <- function(fit,
       stop("uncertainty='sample' draws by Hamiltonian Monte Carlo through ",
         "the julia sampler; it is not available for a ctStanFit. Refit with ",
         "backend='julia', or sample a stan fit with ctFit(backend='stan', ",
-        "optimize=FALSE).", call.=FALSE)
+        "sample=TRUE).", call.=FALSE)
     }
-    # As ctFit(optimize = FALSE): its chains run at most `cores` at a time.
+    # As ctFit(sample = TRUE): its chains run at most `cores` at a time.
     if(is.null(cores)) cores <- getOption("mc.cores", 2L)
     cores <- max(1L, suppressWarnings(as.integer(cores[1])))
     if(is.na(cores)) cores <- 1L
@@ -4373,8 +4373,8 @@ ctFitUncertainty <- function(fit,
   draws <- .ctResolveDraws(uncertainty, draws)
   if(inherits(fit, 'ctJuliaFit')) {
     # `fit$sample` (class "ctSampleDiagnostics") is set only by
-    # `.ctBackendSampleAssemble()`, the routine shared by `ctFit(optimize =
-    # FALSE)` and `uncertainty = 'sample'` above -- so it marks a julia fit
+    # `.ctBackendSampleAssemble()`, the routine shared by `ctFit(sample =
+    # TRUE)` and `uncertainty = 'sample'` above -- so it marks a julia fit
     # built from real draws either way. Nothing below knows that:
     # `.ctBackendUncertainty()`
     # treats `fit$estimate$raw` as a point estimate, builds a Hessian or score
@@ -4387,7 +4387,7 @@ ctFitUncertainty <- function(fit,
     # populated); this mirrors it for julia.
     if(!is.null(fit$sample)) {
       stop("ctFitUncertainty() applies to an optimized ctJuliaFit; this fit ",
-        "was sampled (ctFit(optimize = FALSE) or uncertainty = 'sample') and ",
+        "was sampled (ctFit(sample = TRUE) or uncertainty = 'sample') and ",
         "already carries its posterior in fit$estimate$rawposterior. Read ",
         "that directly, resample it with uncertainty = 'sample', or refit ",
         "with optimize = TRUE if a curvature-based approximation is what you ",
@@ -4549,7 +4549,7 @@ ctFitUncertainty <- function(fit,
     parnames = tryCatch(.ctFitRawParNames(fit), error = function(e) NULL),
     proper = identical(.ctFitPriorScope(fit), 'all'),
     lpg = .ctImisPointGradbatch(lpgsetup$lpg), verbose = verbose, backend = 'stan',
-    tailremedy = paste0("ctFit(..., optimize = FALSE) samples the posterior ",
+    tailremedy = paste0("ctFit(..., sample = TRUE) samples the posterior ",
       "itself, as does ctFitUncertainty(fit, 'sample') on a backend = 'julia' fit."))
   samples <- drawn$samples
   uncertaintyfit <- drawn$uncertaintyfit

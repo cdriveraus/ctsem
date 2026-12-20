@@ -297,7 +297,7 @@ test_that("a joint sample of a fit flagged a standard error or more starts from 
   expect_identical(kept, flagged)
 })
 
-test_that("ctFit(optimize = FALSE) samples from a variational placement where the check flags a standard error", {
+test_that("ctFit(sample = TRUE) samples from a variational placement where the check flags a standard error", {
   skip_without_julia()
   # The placement's check, made quietly before sampling, read as a move of a
   # standard error or more: the placement is then made again on the
@@ -311,7 +311,7 @@ test_that("ctFit(optimize = FALSE) samples from a variational placement where th
   })
   said <- character()
   fit <- suppressWarnings(withCallingHandlers(ctFit(.lc_nonlinear_data(),
-      .lc_nonlinear_model(), backend = "julia", optimize = FALSE, chains = 1,
+      .lc_nonlinear_model(), backend = "julia", sample = TRUE, chains = 1,
       cores = 1, sampleControl = list(iter = 60L, warmup = 30L)),
     message = function(m) {
       said <<- c(said, conditionMessage(m))
@@ -780,8 +780,8 @@ test_that("every unit is scored whatever its width, and Laplace is exact on a Ga
 
 test_that("requests that cannot apply are refused by name", {
   # No julia needed.
-  resolve <- function(oc, intoverpop = "laplace", optimize = TRUE,
-    intoverstates = TRUE) .ctLaplaceCorrectResolve(oc, intoverpop, optimize,
+  resolve <- function(oc, intoverpop = "laplace", sample = FALSE,
+    intoverstates = TRUE) .ctLaplaceCorrectResolve(oc, intoverpop, sample,
       intoverstates)
   # The default checks; a refit (`.refit`, which ctFit sets for
   # intoverpop = 'quadrature') checks first, whatever `checks` says; FALSE,
@@ -800,8 +800,8 @@ test_that("requests that cannot apply are refused by name", {
   expect_false(resolve(list(), intoverpop = "augmented"))
   expect_error(resolve(list(.refit = TRUE), intoverpop = "augmented"),
     "intoverpop = 'quadrature' applies to intoverpop='laplace' only", fixed = TRUE)
-  expect_false(resolve(list(), optimize = FALSE))
-  expect_error(resolve(list(.refit = TRUE), optimize = FALSE), "sampled fit")
+  expect_false(resolve(list(), sample = TRUE))
+  expect_error(resolve(list(.refit = TRUE), sample = TRUE), "sampled fit")
   expect_false(resolve(list(), intoverstates = FALSE))
   expect_error(resolve(list(.refit = TRUE), intoverstates = FALSE),
     "intoverstates=FALSE")
@@ -818,7 +818,7 @@ test_that("refused at ctFit by name, before anything is fitted", {
   expect_error(ctFit(data, model, backend = "stan", intoverpop = "quadrature"),
     "needs backend = 'julia'")
   expect_error(ctFit(data, model, backend = "julia", intoverpop = "quadrature",
-    optimize = FALSE), "sampled fit")
+    sample = TRUE), "sampled fit")
   expect_error(ctFit(data, model, backend = "julia", intoverpop = "quadrature",
     optimcontrol = list(estonly = TRUE)), "estonly")
   # The names of 4.0.0's development, refused with what they are now.

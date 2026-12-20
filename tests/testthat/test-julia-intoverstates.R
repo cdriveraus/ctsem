@@ -407,11 +407,11 @@ test_that("optimising the joint density is refused unless estonly asks for it", 
   model$pars$indvarying <- FALSE
   expect_error(suppressWarnings(suppressMessages(ctFit(data, model,
     backend = "stan", intoverstates = FALSE, verbose = 0))),
-    "optimize=FALSE to sample the states", fixed = TRUE)
+    "sample=TRUE to sample the states", fixed = TRUE)
   skip_without_julia()
   expect_error(suppressWarnings(suppressMessages(ctFit(data, model,
     backend = "julia", intoverstates = FALSE, verbose = 0))),
-    "optimize=FALSE to sample the states", fixed = TRUE)
+    "sample=TRUE to sample the states", fixed = TRUE)
   # Preparing is not optimising: `fit = FALSE` returns the model, whose joint
   # density is a fair thing to evaluate.
   prepared <- suppressWarnings(suppressMessages(ctFit(data, model,
@@ -430,11 +430,11 @@ test_that("the Laplace random-effect route and sampled states are refused togeth
   # A model check, so no Julia session is needed. Every other intoverpop
   # composes: augmented random effects are extra latent states, and the state
   # path samples them along with the rest.
-  expect_error(ctsem:::.ctJuliaUnsupported(.states_model(), optimize = TRUE,
+  expect_error(ctsem:::.ctJuliaUnsupported(.states_model(),
     priors = FALSE, intoverpop = "laplace", gendata = FALSE,
     stanmodeltext = NA, compileArgs = list(), forcerecompile = FALSE,
     intoverstates = FALSE), "intoverstates=FALSE")
-  expect_silent(ctsem:::.ctJuliaUnsupported(.states_model(), optimize = TRUE,
+  expect_silent(ctsem:::.ctJuliaUnsupported(.states_model(),
     priors = FALSE, intoverpop = TRUE, gendata = FALSE,
     stanmodeltext = NA, compileArgs = list(), forcerecompile = FALSE,
     intoverstates = FALSE))
@@ -465,7 +465,7 @@ test_that("sampling the joint density gives a posterior over both", {
   fitmodel$pars$indvarying <- FALSE
 
   fit <- suppressWarnings(suppressMessages(ctFit(data, fitmodel,
-    backend = "julia", intoverstates = FALSE, optimize = FALSE, priors = TRUE,
+    backend = "julia", intoverstates = FALSE, sample = TRUE, priors = TRUE,
     verbose = 0, iter = 120, chains = 1)))
 
   npar <- length(fit$estimate$raw)
@@ -521,7 +521,7 @@ test_that("sampled states agree with the integrated sample on a linear Gaussian 
     MANIFESTMEANS = matrix("mmean"), Tpoints = 6)))
   model$pars$indvarying <- FALSE
   ask <- function(...) suppressWarnings(suppressMessages(ctFit(data, model,
-    backend = "julia", optimize = FALSE, priors = TRUE, verbose = 0, cores = 2,
+    backend = "julia", sample = TRUE, priors = TRUE, verbose = 0, cores = 2,
     sampleControl = list(chains = 2, draws = 400, minESS = 400, seed = 4), ...)))
   states <- ask(intoverstates = FALSE)
   filter <- ask()

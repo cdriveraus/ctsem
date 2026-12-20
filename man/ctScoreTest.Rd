@@ -196,7 +196,7 @@ relaxations that matter before interpreting their sizes.
   level. A pair in which one block loads on every effect of the other
   already has these covariances in the model, and is listed with a note but
   not tested. Both take the variance of the heterogeneity tests and are
-  adjusted together (\code{p_adj}). An effect whose population mean is stated is
+  adjusted together (\code{p_adj}). An effect whose population-level value is stated is
   tested through the model with that mean free and set to its stated value,
   and only the fit's own parameters are projected out.
   \code{\link{ctModelImprove}} acts on both, adding a dimension to a block

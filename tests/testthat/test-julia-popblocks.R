@@ -59,7 +59,6 @@ test_that("blocks are read, laid out and refused where they cannot apply", {
   pattern <- ctsem:::.ctJuliaBlockPattern(b$id, names)
   expect_equal(pattern$row, c(1L, 4L, 1L, 2L, 3L))
   expect_equal(pattern$col, c(1L, 1L, 2L, 2L, 2L))
-  expect_equal(pattern$prior, 1 / sqrt(c(2, 1, 2, 1, 1)))
   one <- ctsem:::.ctJuliaBlockPattern(list(list(name = "all", rank = 2L,
     param = names)), names)
   tri <- ctsem:::.ctJuliaLoadingEntries(list(nrandom = 4L, rank = 2L,

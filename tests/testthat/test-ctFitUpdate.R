@@ -126,6 +126,33 @@ test_that("an update that keeps the estimates keeps their backend", {
 
 # Refusals that need no julia session --------------------------------------
 
+test_that("a julia fit with nested ids keeps its group ids, and refits", {
+  skip_without_julia()
+  # A fit's long data are rebuilt from `standata`, which holds the subject's id
+  # and not the ids of the levels above it: a refit of a model with nested ids
+  # stopped at "Grouping id column 'study' not found in the data", and the
+  # sampler's variational start with it. Ids that are not 1:N, so the group
+  # ids are read through the subjects' own ids.
+  data <- withr::with_seed(4, do.call(rbind, lapply(seq_len(12L), function(i) {
+    data.frame(id = paste0("p", 100L + i), study = paste0("s", (i - 1L) %/% 4L + 1L),
+      time = 0:4, Y1 = stats::rnorm(1) + stats::rnorm(5, 0, 0.5))
+  })))
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+    id = c("id", "study"), time = "time")))
+  model$pars$indvarying <- ifelse(model$pars$matrix %in% "MANIFESTMEANS",
+    "id,study", FALSE)
+  fit <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
+    optimcontrol = list(estonly = TRUE)))
+  long <- as.data.frame(ctsem:::.ctFitLongData(fit))
+  expect_true("study" %in% names(long))
+  expect_equal(as.character(long$study),
+    data$study[match(as.character(long$id), data$id)])
+  refitted <- .quietly(ctFitUpdate(fit, refit = TRUE))
+  expect_s3_class(refitted, "ctJuliaFit")
+  expect_equal(refitted$estimate$loglik, fit$estimate$loglik, tolerance = 1e-3)
+})
+
 test_that("a julia fit refuses recompile by name", {
   # `model_spec`, not the class, is what marks a julia fit (.ctFitIsJulia).
   fit <- structure(list(modelbase = ctstantestfit$ctstanmodelbase,
@@ -185,7 +212,7 @@ test_that("a julia fit without the model it was built from says how to refit", {
       priors = "randomCorr",
       optimcontrol = list(finishsamples = 20)))
     sampled <- .quietly(ctFit(data, model, backend = "julia", cores = 1,
-      optimize = FALSE, sampleControl = list(chains = 1, draws = 25)))
+      sample = TRUE, sampleControl = list(chains = 1, draws = 25)))
     meshed <- .quietly(ctFit(data, .update_model(nonlinear = TRUE), backend = "julia",
       cores = 1, nlcontrol = list(maxtimestep = "auto"),
       optimcontrol = list(finishsamples = 20)))

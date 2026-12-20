@@ -98,7 +98,8 @@ term's log determinant weighted one.
 
 using LinearAlgebra
 
-export ctsem_laplace_placed, ctsem_laplace_placed_evaluate, ctsem_laplace_placed_check,
+export ctsem_laplace_placed, ctsem_laplace_placed_density,
+    ctsem_laplace_placed_evaluate, ctsem_laplace_placed_check,
     ctsem_laplace_placed_hessian, ctsem_laplace_placed_curvature, ctsem_laplace_placed_info,
     ctsem_laplace_placed_optimize, ctsem_laplace_placed_quadrature,
     ctsem_laplace_placed_error
@@ -176,6 +177,35 @@ function ctsem_laplace_placed(o::CTSEMLaplaceContinuation)
         fill(NaN, nunits), fill(NaN, nunits), Float64[], Float64[])
     _placed_search!(P, copy(o.centre); join=false)
     return P
+end
+
+"""
+    ctsem_laplace_placed_density(P, jacobian_index, jacobian_value, jacobian_slope)
+
+`P` with a density's own terms (`_ctsem_density_prior`, as `ctsem_objective`
+takes them) in its prior: what an uncertainty method integrates over where the
+refined fit maximised `P`. The rules, the units' modes and the workspaces are
+`P`'s, so one of the two is evaluated at a time.
+"""
+function ctsem_laplace_placed_density(P::CTSEMLaplacePlaced, jacobian_index,
+    jacobian_value, jacobian_slope)
+    function with_terms(laplace)
+        objective = _ctsem_shallow_copy(laplace.objective)
+        objective.jacobian_index = Int.(jacobian_index)
+        objective.jacobian_value = _ctsem_density_exprs(jacobian_value)
+        objective.jacobian_slope = _ctsem_density_exprs(jacobian_slope)
+        objective.unit_sum = nothing
+        out = _ctsem_shallow_copy(laplace)
+        out.objective = objective
+        return out
+    end
+    cont = _ctsem_shallow_copy(P.cont)
+    cont.laplace = with_terms(P.cont.laplace)
+    cont.rest = P.cont.rest === P.cont.laplace ? cont.laplace : with_terms(P.cont.rest)
+    Q = _ctsem_shallow_copy(P)
+    Q.cont = cont
+    Q.cache = Q.value_cache = nothing
+    return Q
 end
 
 """

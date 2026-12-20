@@ -1366,12 +1366,21 @@ budget is iterated in the caller's arithmetic, as before.
 @inline function _binary_mode(ηbar::T, s2::T, y::Real, thresholds,
     kind::Int) where {T}
     τ = _carries_derivatives(T) ? _primals(thresholds) : thresholds
-    base, curvature, converged = _binary_mode_solve(_primal(ηbar),
-        _primal(s2), _primal(y), τ, kind)
+    # Where `T` carries derivatives both solves are calls. The solve on values
+    # is the same Float64 code at every dual type, and the solve in `T` runs
+    # only where that one used its budget. Inlined, both were copied into every
+    # dual instance of the rules that inline this function: the engine's image
+    # was 180 MB larger and its build peaked about 1.4 GB higher, and the rules
+    # were no faster (dev1 and dev4, 2026-12-18). On values the solve stays
+    # inline, where a call cost up to 1% of an observation's rule.
+    base, curvature, converged = _carries_derivatives(T) ?
+        (@noinline _binary_mode_solve(_primal(ηbar), _primal(s2), _primal(y),
+            τ, kind)) :
+        _binary_mode_solve(_primal(ηbar), _primal(s2), _primal(y), τ, kind)
     if !converged
         _carries_derivatives(T) || return (base, curvature, false)
-        offset, curvature, _ = _binary_mode_solve(ηbar, s2, y, thresholds,
-            kind)
+        offset, curvature, _ = @noinline _binary_mode_solve(ηbar, s2, y,
+            thresholds, kind)
         return (offset, curvature, false)
     end
     precision = inv(s2)
@@ -2240,8 +2249,12 @@ finite input, so there is no iteration in the caller's arithmetic to fall back
 on; `converged` is false only for a non-finite one.
 """
 @inline function _binary_vmode(lo, hi, s::T) where {T}
-    base, curvature, converged = _binary_vmode_solve(_vwindow_primal(lo),
-        _vwindow_primal(hi), _primal(s))
+    # A call where `T` carries derivatives, inline on values, as
+    # `_binary_mode`'s solve and for the same reason.
+    base, curvature, converged = _carries_derivatives(T) ?
+        (@noinline _binary_vmode_solve(_vwindow_primal(lo), _vwindow_primal(hi),
+            _primal(s))) :
+        _binary_vmode_solve(_vwindow_primal(lo), _vwindow_primal(hi), _primal(s))
     converged || return (convert(T, base), convert(T, curvature), false)
     v = convert(T, base)
     for _ in 1:_mode_polish_steps(T)

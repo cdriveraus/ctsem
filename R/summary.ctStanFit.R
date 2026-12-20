@@ -218,7 +218,7 @@ ctStanContinuousPars <- ctSummaryMatrices
 #' \code{'population'} varies only the population parameters, with each
 #' subject at its estimate, which understates a subject's uncertainty when its
 #' own data are weak. A fit that sampled its random effects
-#' (\code{optimize=FALSE}) only supports \code{'total'}.
+#' (\code{sample=TRUE}) only supports \code{'total'}.
 #'
 #' @details This function returns the estimates of individual parameters, taking into account any
 #' covariates and random effects, at every level of a nested model.
@@ -427,7 +427,10 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #'   monotone function of a single parameter is that quantity at the estimate,
 #'   and \code{50\%} holds it. The matrices at the estimate are \code{ctSummaryMatrices(fit)$estimate}.
 #'
-#'   \code{popmeans} reports each free parameter. A \code{T0VAR},
+#'   \code{popmeans} reports each free parameter at the population level.
+#'   For a parameter that varies between subjects, this is the value of a
+#'   subject whose random effects are zero. It differs from the mean of the
+#'   subjects' values if the parameter's transform is not linear. A \code{T0VAR},
 #'   \code{DIFFUSION} or \code{MANIFESTVAR} parameter on the diagonal is a
 #'   standard deviation. Off the diagonal it is a parameter that the model's
 #'   \code{covmattransform} turns into correlations. Under the default
@@ -451,7 +454,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' # Printing shows every section, some with a note on how to read them.
 #' s
 #'
-#' # The population means of the free parameters, and the standard deviations
+#' # The population-level parameters, and the standard deviations
 #' # over subjects of those that vary, each with its uncertainty.
 #' s$popmeans
 #' s$popsd
@@ -618,7 +621,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   freematrix <- names(allmats)[match(free$matrix, allmats)]
   offdiagonal <- freematrix %in% .ctCovSystemMatrices & free$row != free$col &
     free$parname %in% parnames
-  out$popNote <- paste0('Population values on the transformed scale.',
+  out$popNote <- paste0('Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.',
     .ctCovParameterNote(free$parname[offdiagonal], freematrix[offdiagonal]))
   
   out$logposterior=logposterior
@@ -682,7 +685,7 @@ summaryCtStanFitLabel <- function(x){
     smoothsNote = 'Note',
     parmatrices = 'System Matrices',
     popsd = 'Random-effects standard deviations',
-    popmeans = 'Fixed-effects / Population means',
+    popmeans = 'Population-level parameters',
     thresholds = 'Ordinal thresholds',
     thresholdsNote = 'Note',
     popNote = 'Note',
@@ -790,7 +793,7 @@ summaryCtStanFitLoglikDuplicatesPosterior <- function(x){
 #' # The section names are the names of the summary list.
 #' names(s)
 #'
-#' # Print only the population means and the log likelihood.
+#' # Print only the population-level parameters and the log likelihood.
 #' print(s, sections = c('popmeans', 'loglik'))
 #' @method print summary.ctStanFit
 #' @export

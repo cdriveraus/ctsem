@@ -11,9 +11,12 @@
 # covariance their author never asked for and could not see. That was visible in
 # the dump as a logical column, and invisible as a fact.
 
+# The parameters a model estimates: the labels of the cells that hold one. A
+# cell written as an expression, one that refers to a process, a predictor or a
+# PARS label, and the 'stationary' of T0MEANS and T0VAR hold none of their own.
 #' @keywords internal
-.ctModelFreeNames <- function(pars) {
-  free <- is.na(pars$value) & !is.na(pars$param)
+.ctModelFreeNames <- function(pars, latentNames, TDpredNames) {
+  free <- .ctSpecHoldsParameter(pars, latentNames, TDpredNames)
   unique(as.character(pars$param[free]))
 }
 
@@ -28,7 +31,21 @@
   mat <- listOfMatrices(pars[rows, , drop = FALSE])[[name]]
   latent <- model$latentNames
   manifest <- model$manifestNames
+  # A matrix of one kind of indicator has a row for each of them, or for every
+  # manifest variable, of which only that kind's rows are read.
+  kind <- c(THRESHOLDS = 2L, RESPONSE = 4L, WIENER = 5L)[name]
+  if (!is.na(kind)) {
+    if (nrow(mat) != length(manifest)) return(invisible(NULL))
+    read <- model$manifesttype %in% kind
+    if (!any(read)) return(invisible(NULL))
+    mat <- mat[read, , drop = FALSE]
+    manifest <- manifest[read]
+  }
   axes <- switch(name,
+    THRESHOLDS = list(manifest, paste0("threshold", seq_len(ncol(mat)))),
+    ASYMPTOTES = list(manifest[model$manifesttype %in% 1L], c("lower", "upper")),
+    RESPONSE = list(manifest, c("halfwidth", "power")),
+    WIENER = list(manifest, .ctWienerColumns),
     T0MEANS = list(latent, ""),
     CINT = list(latent, ""),
     T0VAR = list(latent, latent),
@@ -178,10 +195,10 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
   # A parameter whose population mean is stated (ctPar(mean=)) has no mean of
   # its own to estimate, only its random effects.
   stated <- x[['fixedpopmeans']]
-  free <- setdiff(.ctModelFreeNames(pars), names(stated))
+  free <- setdiff(.ctModelFreeNames(pars, x$latentNames, x$TDpredNames), names(stated))
   cat("\n", length(free), " free parameter", if (length(free) != 1L) "s" else "",
     "\n", sep = "")
-  if (length(stated)) cat("  Population means stated, not estimated: ",
+  if (length(stated)) cat("  Population-level values stated, not estimated: ",
     paste0(names(stated), " = ", format(stated), collapse = ", "), "\n", sep = "")
 
   # The implication, stated rather than left to be inferred from a column --
@@ -219,7 +236,7 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
     cat("  Set the levels with indvarying, in a cell or in pars$indvarying: TRUE,",
       " FALSE or level names (see ?ctPar).\n", sep = "")
   } else {
-    cat("\nNo individually varying parameters: a fixed effects model.\n")
+    cat("\nNo individually varying parameters.\n")
   }
 
   # Which parameters the time independent predictors act on, which otherwise
@@ -242,7 +259,8 @@ print.ctStanModel <- function(x, matrices = NULL, ...) {
   if (is.null(matrices)) matrices <- x$n.latent <= 4L && x$n.manifest <= 6L
   if (isTRUE(matrices)) {
     for (name in c("T0MEANS", "T0VAR", "DRIFT", "DIFFUSION", "CINT",
-      "LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "TDPREDEFFECT", "PARS")) {
+      "LAMBDA", "MANIFESTMEANS", "MANIFESTVAR", "THRESHOLDS", "ASYMPTOTES",
+      "RESPONSE", "WIENER", "TDPREDEFFECT", "PARS")) {
       .ctModelPrintMatrix(shownpars, name, x)
     }
   } else {

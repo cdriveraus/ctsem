@@ -252,6 +252,38 @@ test_that("a model still prepares on a machine with no Julia at all", {
     "Julia was not found")
 })
 
+test_that("without Julia a fit that names no backend runs on stan, with a warning", {
+  # CRAN's check machines have no Julia, and neither do packages' checks that
+  # call ctFit() as ctsem 3.x was called, without a backend.
+  withr::local_envvar(CTSEM_JULIA_AGREE = "no", JULIACONNECTOR_SERVER = NA)
+  testthat::local_mocked_bindings(.ctJuliaBin = function(julia_bin = NULL) NULL,
+    .ctJuliaSessionRunning = function() FALSE, .ctJuliaWire = function() NULL)
+  expect_false(ctsem:::.ctJuliaFitReady())
+
+  model <- suppressWarnings(ctModel(type = "ct", LAMBDA = diag(1),
+    DRIFT = matrix("drift", 1, 1), DIFFUSION = matrix("diffusion", 1, 1),
+    MANIFESTVAR = matrix("residual", 1, 1), MANIFESTMEANS = matrix(0, 1, 1),
+    T0VAR = matrix(1, 1, 1), T0MEANS = matrix(0, 1, 1)))
+  set.seed(1)
+  dat <- data.frame(id = rep(1:4, each = 6), time = rep(0:5, 4), Y1 = rnorm(24))
+  warned <- character()
+  fit <- withCallingHandlers(suppressMessages(ctFit(dat, model, cores = 1)),
+    warning = function(w) {
+      warned <<- c(warned, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  expect_true(any(grepl("Julia is not available", warned)))
+  expect_s3_class(fit, "ctStanFit")
+  # And a refit stays there.
+  expect_identical(ctsem:::.ctFitReplayArgs(fit)$backend, "stan")
+
+  # Where Julia is ready, the default stays julia.
+  testthat::local_mocked_bindings(.ctJuliaFitReady = function() TRUE,
+    .ctJuliaEnsureInstalled = function() stop("reached the julia path"))
+  expect_error(suppressMessages(ctFit(dat, model, cores = 1)),
+    "reached the julia path")
+})
+
 test_that("a stored julia fit reports without Julia, and says so where it cannot", {
   # A fit read on a machine with no Julia -- every CRAN machine: the extract and
   # the LaTeX are R work on the draws the fit carries, and setting the engine's
@@ -334,9 +366,8 @@ test_that("ctJuliaSetup declines to instantiate the engine's Julia dependencies 
   # in this suite -- it is never reached at all, because the environment loads
   # on the first try. To exercise the consent gate this test has to simulate an
   # environment that does *not* yet load, and it does that with the smallest
-  # possible mock: every call to ctsem's .ctJuliaEval() -- the one route
-  # ctJuliaSetup() evaluates Julia code by -- is real except the one it uses to
-  # test readiness, which is made to report "not ready". Consent is explicitly
+  # possible mock: every call into Julia is real except the engine's load
+  # (`.ctJuliaUseEngine()`), which is made to report "not ready". Consent is explicitly
   # declined (CTSEM_JULIA_AGREE="no"), so the
   # function must stop before ever reaching Pkg.instantiate() -- this test
   # cannot itself trigger a download either way.
@@ -347,14 +378,10 @@ test_that("ctJuliaSetup declines to instantiate the engine's Julia dependencies 
   # Worded as Julia words a missing package, because only that failure reaches
   # the gate: any other is an engine that is broken, which installing cannot
   # fix, and ctJuliaSetup() says so instead of asking.
-  real_juliaEval <- ctsem:::.ctJuliaEval
   testthat::local_mocked_bindings(
-    .ctJuliaEval = function(expr) {
-      if (identical(expr, "using ContinuousTimeSEM")) {
-        stop("simulated: ArgumentError: Package ContinuousTimeSEM not found in ",
-          "current path.")
-      }
-      real_juliaEval(expr)
+    .ctJuliaUseEngine = function() {
+      stop("simulated: ArgumentError: Package ContinuousTimeSEM not found in ",
+        "current path.")
     },
     .package = "ctsem")
 

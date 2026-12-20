@@ -38,7 +38,7 @@ test_that("a sampled fit places with a missing TI predictor imputed, then sample
     group = rep(c(-1, 2, NA), each = 3))
 
   prepped <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, fit = FALSE, intoverpop = "augmented")))
+    sample = TRUE, fit = FALSE, intoverpop = "augmented")))
   expect_s3_class(prepped, "ctJuliaModel")
   # The placement optimises with the value at its imputed mean. A single
   # predictor and the data left out leave nothing to condition on: the
@@ -67,7 +67,7 @@ test_that("a sampled fit places with a missing TI predictor imputed, then sample
   # new machinery is about the missing cell specifically.
   dat$group[dat$id == 3] <- .5
   prepared <- suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, fit = FALSE, intoverpop = "augmented"))
+    sample = TRUE, fit = FALSE, intoverpop = "augmented"))
   expect_null(prepared$ti_missing)
   expect_null(prepared$ti_imputed)
   expect_equal(as.numeric(prepared$tipred_data), c(-1, 2, .5))
@@ -88,12 +88,12 @@ test_that("fitting a missing TI predictor with the default (adjoint) gradient no
     Y1 = rnorm(9), group = rep(c(-1, 2, NA), each = 3))
 
   fit_default <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, intoverpop = "augmented", chains = 1, iter = 10,
+    sample = TRUE, intoverpop = "augmented", chains = 1, iter = 10,
     cores = 1, sampleControl = list(warmup = 5))))
   expect_s3_class(fit_default, "ctJuliaFit")
 
   fit_forward <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, intoverpop = "augmented", chains = 1, iter = 10,
+    sample = TRUE, intoverpop = "augmented", chains = 1, iter = 10,
     cores = 1, sampleControl = list(warmup = 5),
     optimcontrol = list(gradient = "forward"))))
   expect_s3_class(fit_forward, "ctJuliaFit")
@@ -147,12 +147,12 @@ test_that("optimcontrol$tipredMissing chooses integrating or imputing, on every 
   # Sampling needs no particular route: the joint posterior is sampled (here
   # with the random initial mean integrated exactly by the Kalman filter), the
   # values with it.
-  defaulted <- prep(optimize = FALSE)
+  defaulted <- prep(sample = TRUE)
   expect_identical(defaulted$args$resolved$intoverpop, "none")
   expect_identical(defaulted$tipredMissing, "integrate")
   expect_true(ctsem:::.ctJuliaTIMissingSamples(defaulted))
   expect_false(ctsem:::.ctJuliaTIMissingSamples(defaulted, "impute"))
-  expect_false(ctsem:::.ctJuliaTIMissingSamples(prep(optimize = FALSE,
+  expect_false(ctsem:::.ctJuliaTIMissingSamples(prep(sample = TRUE,
     optimcontrol = list(tipredMissing = "impute"))))
 
   # Optimising on Laplace integrates them by default; 'auto' and 'sample', the
@@ -185,7 +185,7 @@ test_that("optimcontrol$tipredMissing chooses integrating or imputing, on every 
   expect_true(ctsem:::.ctJuliaTIMissingSamples(augmented))
   expect_error(prep(intoverpop = "augmented",
     optimcontrol = list(tipredMissing = "integrate")), "not by intoverpop = 'augmented'")
-  expect_identical(prep(intoverpop = "augmented", optimize = FALSE,
+  expect_identical(prep(intoverpop = "augmented", sample = TRUE,
     optimcontrol = list(tipredMissing = "integrate"))$tipredMissing, "auto")
 
   # Refused by name: a value that is not one, the setting on stan, and the
@@ -401,7 +401,7 @@ test_that("a model without random effects integrates its missing values, and sam
   expect_false(is.null(ctsem:::.ctJuliaTIIntegrated(fit$model_spec)))
   expect_true(is.finite(fit$estimate$loglik))
   sampled <- suppressWarnings(suppressMessages(ctFit(dat, model, cores = 1,
-    optimize = FALSE, chains = 1, sampleControl = list(iter = 300L, warmup = 150L))))
+    sample = TRUE, chains = 1, sampleControl = list(iter = 300L, warmup = 150L))))
   cells <- sampled$model_spec$ti_missing$parameter
   expect_length(cells, 2L)
   draws <- sampled$estimate$rawposterior[, cells, drop = FALSE]
@@ -540,7 +540,7 @@ test_that("the imputation fallback rule warns naming the fallback taken, and onl
   warned <- character()
   withCallingHandlers({
     prepped <- suppressMessages(ctFit(dat, model, backend = "julia",
-      optimize = FALSE, fit = FALSE, intoverpop = "augmented",
+      sample = TRUE, fit = FALSE, intoverpop = "augmented",
       optimcontrol = list(tipredMissingIncludeOutcome = TRUE)))
   }, warning = function(w) { warned[[length(warned) + 1L]] <<- conditionMessage(w); invokeRestart("muffleWarning") })
   fallback_warning <- grep("not enough complete cases", warned, value = TRUE)
@@ -554,7 +554,7 @@ test_that("the imputation fallback rule warns naming the fallback taken, and onl
   warned2 <- character()
   withCallingHandlers({
     prepped2 <- suppressMessages(ctFit(dat, model, backend = "julia",
-      optimize = FALSE, fit = FALSE, intoverpop = "augmented"))
+      sample = TRUE, fit = FALSE, intoverpop = "augmented"))
   }, warning = function(w) { warned2[[length(warned2) + 1L]] <<- conditionMessage(w); invokeRestart("muffleWarning") })
   expect_length(grep("not enough complete cases", warned2, value = TRUE), 0L)
   expect_equal(prepped2$ti_imputed[, c("subject", "predictor")],
@@ -615,7 +615,7 @@ test_that("the joint posterior with missing TI predictor values sampled is drawn
     Y1 = rnorm(24, 0, 1),
     group = rep(c(-1, 2, 0.3, -0.7, 1.5, NA), each = 4))
   suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, intoverpop = "augmented", chains = 1, iter = 60,
+    sample = TRUE, intoverpop = "augmented", chains = 1, iter = 60,
     cores = 1, sampleControl = list(warmup = 30),
     optimcontrol = list(gradient = "forward"))))
 })
@@ -673,7 +673,7 @@ test_that("a sampled fit holds the missing value of a predictor with no effect",
     Y1 = rnorm(24, 0, 1),
     group = rep(c(-2, -1, 1, 2, 0.5, NA), each = 4))
   fit <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, chains = 1, cores = 1,
+    sample = TRUE, chains = 1, cores = 1,
     sampleControl = list(iter = 300L, warmup = 150L))))
   expect_null(fit$model_spec$ti_missing)
   expect_null(fit$model_spec$ti_imputed)
@@ -700,7 +700,7 @@ test_that("targeted stan comparison: same model, same gap, agreeing posteriors",
     Y1 = rnorm(20, 0, 1), group = rep(groupvals, each = 4))
 
   jfit <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "julia",
-    optimize = FALSE, intoverpop = "augmented",
+    sample = TRUE, intoverpop = "augmented",
     cores = 1, sampleControl = list(chains = 1, iter = 800L, warmup = 300L),
     optimcontrol = list(gradient = "forward",
       tipredMissingIncludeOutcome = FALSE))))
@@ -708,7 +708,7 @@ test_that("targeted stan comparison: same model, same gap, agreeing posteriors",
   jdraws <- jfit$estimate$rawposterior[, jidx]
 
   sfit <- suppressWarnings(suppressMessages(ctFit(dat, model, backend = "stan",
-    optimize = FALSE, iter = 800L, chains = 1, cores = 1, verbose = 0)))
+    sample = TRUE, iter = 800L, chains = 1, cores = 1, verbose = 0)))
   sdraws <- as.numeric(rstan::extract(sfit$stanfit$stanfit)$tipredsimputed)
 
   # Observed on this machine: julia mean 0.150 sd 1.738 (500 draws), stan

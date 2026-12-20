@@ -7,8 +7,12 @@ context('latexnonlinear')
 # equation into a linear model's equation. These pin the alternative: keep the
 # structure, substitute only the labels.
 
+# An expression with estimates for its parameters, as a fit's cell is shown.
+render <- function(expression, estimates, latent, tdpred, digits = 3)
+  ctsem:::.ctLatexMath(expression, ctsem:::.ctLatexNumber(estimates, digits),
+    latent, tdpred)
+
 test_that('parameter labels become estimates and references become math', {
-  render <- ctsem:::.ctLatexRenderExpression
   estimates <- c(dr11 = -0.3123, a21 = 1.5, a1 = 99)
   latent <- c('eta1', 'eta2')
   tdpred <- 'TD1'
@@ -27,7 +31,7 @@ test_that('parameter labels become estimates and references become math', {
     '1.5 \\cdot \\text{TD}_{2}')
   # A name's underscore is escaped, by name and by place.
   expect_equal(render('a21 * dose_mg + tdpreds[rowi, 1]', estimates, latent, 'dose_mg', 3),
-    '1.5 \\cdot \\text{dose\\_mg} + \\text{dose\\_mg}')
+    '1.5 \\cdot \\text{dose\\_mg}+\\text{dose\\_mg}')
 })
 
 test_that("a PARS cell's name in an expression takes the PARS matrix's estimate", {
@@ -52,13 +56,13 @@ test_that("a PARS cell's name in an expression takes the PARS matrix's estimate"
 
 test_that('a longer parameter name is substituted before a shorter prefix of it', {
   # `a1` must not eat the `a1` inside `a21`... nor `a2` inside `a21`.
-  expect_equal(ctsem:::.ctLatexRenderExpression('a21', c(a21 = 1.5, a1 = 99),
+  expect_equal(render('a21', c(a21 = 1.5, a1 = 99),
     character(), character(), 3), '1.5')
 })
 
 test_that('a macro followed by a parenthesis is not read as a function name', {
   # `\\cdot (` was previously rewritten to `\\mathrm{cdot} (`.
-  out <- ctsem:::.ctLatexRenderExpression('dr11*(1+eta1)', c(dr11 = 2),
+  out <- render('dr11*(1+eta1)', c(dr11 = 2),
     c('eta1'), character(), 3)
   expect_false(grepl('mathrm{cdot}', out, fixed = TRUE))
   expect_true(grepl('\\cdot', out, fixed = TRUE))
@@ -86,7 +90,7 @@ test_that('a linear fit renders exactly as before, with no caveat', {
   skip_if_not(exists('ctstantestfit'))
   tex <- paste(ctModelLatex(ctstantestfit, equationonly = TRUE, compile = FALSE,
     open = FALSE, tex = FALSE), collapse = '')
-  expect_false(grepl('keep their expression', tex, fixed = TRUE))
+  expect_false(grepl('keeps its expression', tex, fixed = TRUE))
 })
 
 test_that('a context-dependent cell survives into the equation', {
@@ -102,5 +106,5 @@ test_that('a context-dependent cell survives into the equation', {
     open = FALSE, tex = FALSE), collapse = '')
   # The point of the whole exercise: the equation still says it depends on eta2.
   expect_true(grepl('eta_{2}', tex, fixed = TRUE))
-  expect_true(grepl('keep their expression', tex, fixed = TRUE))
+  expect_true(grepl('keeps its expression', tex, fixed = TRUE))
 })

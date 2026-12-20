@@ -28,6 +28,10 @@
 #              problem as 'state', and treated identically. The package currently
 #              evaluates these at zero without saying so.
 #
+#   'tipred'   `tipreds[j]` -- a covariate, one value a subject. Constant along
+#              a trajectory, so not conditional on a time or a state; a reported
+#              cell has the covariates at zero.
+#
 #   (time)     Not reachable from the spec language today: no rewrite rule
 #              produces a `t` or `dt` reference, though the Julia engine's row
 #              context carries both. Included in the evaluation context
@@ -46,7 +50,8 @@
 .ctContextKindLabels <- c(
   carrier = "individually varying parameter (carrier state)",
   state = "latent state",
-  tdpred = "time dependent predictor")
+  tdpred = "time dependent predictor",
+  tipred = "time independent predictor")
 
 # Kinds that make a reported value conditional on an evaluation context. A
 # carrier reference does not: see the header.
@@ -87,6 +92,7 @@
     if (any(states > nlatent)) kinds <- c(kinds, "carrier")
   }
   if (length(.ctExpressionIndices(expression, "tdpreds"))) kinds <- c(kinds, "tdpred")
+  if (length(.ctExpressionIndices(expression, "tipreds"))) kinds <- c(kinds, "tipred")
   kinds
 }
 
@@ -145,8 +151,9 @@
     # `param` is blanked for dynamic cells when the parameter table is built
     # (R/ctJuliaBackend.R), the expression having moved into the three transform
     # columns -- so read those, and keep `param` too for anything not rewritten.
+    # A cell that reads a covariate is evaluated once a subject, in `transform`.
     expression <- trimws(paste(blank(table$predicttransform), blank(table$updatetransform),
-      blank(table$tdtransform), blank(table$param)))
+      blank(table$tdtransform), blank(table$transform), blank(table$param)))
     return(data.frame(matrix = as.character(table$matrix), row = as.integer(table$row),
       col = as.integer(table$col), expression = expression, stringsAsFactors = FALSE))
   }
@@ -184,8 +191,8 @@
 #'
 #' Internal. Returns a long data frame -- one row per (cell, kind of
 #' dependence) -- naming every cell whose value is written by an expression
-#' referencing a latent state, a random-effect carrier state, or a time
-#' dependent predictor. Zero rows for an ordinary linear model.
+#' referencing a latent state, a random-effect carrier state, or a
+#' predictor. Zero rows for an ordinary linear model.
 #'
 #' Dependence is transitive through PARS: a cell referencing `PARS[r,c]`
 #' inherits whatever that PARS cell depends on, so the search runs to a fixed
@@ -193,7 +200,7 @@
 #'
 #' @param fit A ctStanFit or ctJuliaFit.
 #' @return data.frame(matrix, row, col, kind), kind one of 'carrier', 'state',
-#'   'tdpred'.
+#'   'tdpred', 'tipred'.
 #' @noRd
 .ctFitContextDependentCells <- function(fit) {
   cells <- .ctContextCellTable(fit)

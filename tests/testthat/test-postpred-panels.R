@@ -512,6 +512,31 @@ test_that("QuantileProbability splits a choice-RT item by the boundary reached (
   }
   expect_match(p$QuantileProbability_rt$labels$subtitle, "rows with the same x")
 
+  # A second condition: a panel for each of its values, the groups labelled
+  # without it, shares within both conditions, and each quantile's cross on
+  # its own bar, the quantiles side by side around the group's share.
+  long <- ctsem:::.ctFitLongData(f)
+  bd <- data.frame(id = long$id, time = long$time,
+    half = ifelse(long$time > 25, "late", "early"))
+  p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
+    panels = "QuantileProbability", by = ~ x + half, bydata = bd)))
+  g <- p$QuantileProbability_rt
+  tab <- data.table::as.data.table(g$data)
+  expect_identical(levels(tab$Panel), c("half: early", "half: late"))
+  expect_identical(as.character(tab$Panel),
+    sub("^x: [^,]+, (half: [a-z]+), .*$", "\\1", as.character(tab$Group)))
+  shares <- unique(tab[, .(Group, Share, cell = sub(", [a-z]+$", "", Group))])
+  expect_equal(shares[, sum(Share), by = cell]$V1, rep(1, 4))
+  expect_s3_class(g$facet, "FacetWrap")
+  text <- ggplot2::layer_data(g, 5)$label
+  expect_length(text, nrow(shares))
+  expect_false(any(grepl("half", text)))
+  bars <- ggplot2::layer_data(g, 3)$x
+  expect_equal(bars - ifelse(is.na(tab$Share), tab$ShareMid, tab$Share),
+    (match(tab$prob, probs) - 3) * .006)
+  crosses <- ggplot2::layer_data(g, 4)
+  expect_equal(crosses$x[!is.na(crosses$y)], bars[!is.na(tab$Observed)])
+
   # A by term that reads the item replaces the split by the boundary.
   p <- suppressWarnings(suppressMessages(ctPostPredPlots(f,
     panels = "QuantileProbability", by = ~ I(rt > 0))))

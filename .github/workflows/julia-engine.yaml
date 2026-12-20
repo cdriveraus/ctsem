@@ -30,9 +30,9 @@ jobs:
   engine-tests:
     runs-on: ubuntu-latest
     # The suite takes about 22 minutes on a 23-core box, and on a hosted
-    # runner about 82 after 8 of setup (2026-10-15; test_laplace.jl alone 46).
+    # runner 95 to 112 after 15 to 19 of setup (2026-12-15 and 16).
     # This cap is a guard against a hang: at 90 it cut ordinary runs off.
-    timeout-minutes: 150
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
 
@@ -53,7 +53,21 @@ jobs:
       # the suite, and on a hosted runner that precompile was killed 23 minutes
       # in (2026-10-16, a runner shutdown signal: the shape memory exhaustion
       # takes there).
+      #
+      # The engine image's build peaked at 18.6 GB at two image threads,
+      # Julia's default on a four-CPU runner, and a hosted runner has 16 GB:
+      # every run from 2026-12-16 but one lost its runner here. Most of that
+      # was glibc's per-thread malloc arenas, which keep the image threads from
+      # reusing the memory the main thread frees before they start. With one
+      # arena the build peaked at 13.4 GB at two to eight threads, against
+      # 13.9 GB at one thread, and four threads took 1310 s against one
+      # thread's 1890 (dev4, juliaFit ddb56133, 2026-12-18; CT-SEM
+      # review/PRECOMPILE-memory-week-2026-10-26.md). Set for this step only,
+      # so the suite runs with glibc's default.
       - name: Test environment
+        env:
+          JULIA_IMAGE_THREADS: '4'
+          MALLOC_ARENA_MAX: '1'
         run: |
           julia -e '
             using Pkg

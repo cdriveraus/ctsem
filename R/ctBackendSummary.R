@@ -1824,22 +1824,25 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # its covariate by, and it needs no derivation at all: an effect is a free
 # parameter, and `ti_effects$coefficient` is its index in the raw vector.
 #
-# Zero where a parameter takes one predictor and not another, which is the same
-# rectangle Stan's `TIPREDEFFECT` is, rather than a ragged list.
+# An effect fixed at a value is that value. Zero where a parameter takes one
+# predictor and not another, which is the same rectangle Stan's `TIPREDEFFECT`
+# is, rather than a ragged list.
 .ctBackendRawTipredEffects <- function(fit) {
   spec <- .ctBackendSpec(fit)
-  effects <- spec$ti_effects
-  if (is.null(effects) || !nrow(effects)) return(NULL)
-  effects <- as.data.frame(effects, stringsAsFactors = FALSE)
+  free <- as.data.frame(spec$ti_effects)
+  effects <- rbind(
+    if (NROW(free)) data.frame(parameter = as.integer(free$parameter),
+      predictor = as.integer(free$predictor),
+      value = .ctFitRawEstimate(fit)[as.integer(free$coefficient)]),
+    if (NROW(spec$ti_fixed)) as.data.frame(spec$ti_fixed)[c("parameter", "predictor", "value")])
+  if (is.null(effects)) return(NULL)
   cells <- .ctBackendFreeParameterCells(fit)
   parname <- stats::setNames(.ctBackendParameterNames(cells), cells$parnumber)
   predictors <- .ctBackendModel(fit)$TIpredNames
-  parameters <- sort(unique(as.integer(effects$parameter)))
+  parameters <- sort(unique(effects$parameter))
   out <- matrix(0, length(parameters), length(predictors),
     dimnames = list(unname(parname[as.character(parameters)]), predictors))
-  out[cbind(match(as.integer(effects$parameter), parameters),
-    as.integer(effects$predictor))] <-
-    .ctFitRawEstimate(fit)[as.integer(effects$coefficient)]
+  out[cbind(match(effects$parameter, parameters), effects$predictor)] <- effects$value
   out
 }
 
@@ -2544,11 +2547,11 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     .ctBackendPopCellsFromFlat(part$flat, fixed, layout), identity)
   offdiagonal <- fixed[fixed$matrix %in% .ctCovSystemMatrices &
     fixed$row != fixed$col, , drop = FALSE]
-  out$popNote <- paste0("Population values on the transformed scale.",
+  out$popNote <- paste0("Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.",
     .ctCovParameterNote(.ctBackendParameterNames(offdiagonal), offdiagonal$matrix))
   anchors <- .ctBackendSpec(object)$anchors
   if (length(anchors$index)) out$popNote <- paste0(out$popNote,
-    " Population means stated in the model, not estimated: ",
+    " Population-level values stated in the model, not estimated: ",
     paste0(anchors$param, " = ", format(anchors$value), collapse = ", "), ".")
 
   # Immediately after the parameters it re-expresses, because the `threshold_`
@@ -2559,7 +2562,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$thresholds <- table(thresholds)
     out$thresholdsNote <- paste(c(paste0("Where each category boundary sits on the ",
       "latent process: 'y1 2|3' is the point above which y1 is answered 3 ",
-      "rather than 2. The threshold_ rows in the population means are the ",
+      "rather than 2. The threshold_ rows in the population-level parameters are the ",
       "estimated gaps between these, which is what keeps them ordered."),
       .ctNoWidthNote(out$thresholds)), collapse = " ")
   }
@@ -2660,7 +2663,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # uncertainty draws and read as MCMC samples -- a fit that never sampled
   # reporting a sample count.
   if (has_posterior) {
-    out[[if (isTRUE(object$args$resolved$optimize %in% FALSE)) "nsamples" else "ndraws"]] <-
+    out[[if (.ctFitCallSampled(object)) "nsamples" else "ndraws"]] <-
       nrow(object$estimate$rawposterior)
   }
   likelihood <- object$uncertainty$settings$control$likelihood

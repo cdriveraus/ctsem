@@ -41,7 +41,7 @@ test_that("the engine's natural-scale prior is the terms R writes, on both route
     expect_setequal(names[nat$index], c("drift_eta1", "diff_eta1", "mvar", "T0var_eta1",
       "popsd_cint"))
     spec2 <- spec
-    spec2$naturalprior <- nat
+    spec2$densityprior <- nat
     set.seed(3)
     x <- stats::rnorm(ctsem:::.ctBackendNpar(spec), 0, 0.7)
     e1 <- ctFitObjective(handle(spec), x, cores = 1L)
@@ -56,7 +56,7 @@ test_that("the engine's natural-scale prior is the terms R writes, on both route
     h <- function(s) as.matrix(ctsem:::.ctBackendJuliaValue(module$ctsem_hessian(
       ctsem:::.ctJuliaObjective(handle(s)), ctsem:::.ctJuliaNumericVector(x))))
     C <- matrix(0, length(x), length(x))
-    C[cbind(nat$index, nat$index)] <- ctsem:::.ctNaturalCurvature(nat, x)
+    C[cbind(nat$index, nat$index)] <- ctsem:::.ctDensityCurvature(nat, x)
     expect_equal(h(spec2) - h(spec), C, tolerance = 1e-10, info = route)
   }
 })

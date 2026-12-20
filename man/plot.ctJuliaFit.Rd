@@ -36,7 +36,7 @@ parameter's prior and posterior (\code{\link{ctPlotPosterior}}), and
 \code{'trace'} plots the log posterior and the gradient norm against
 iteration, from the record the engine kept while fitting
 (\code{fit$optim$trace}), or for a sampled fit each chain's draws of every
-population mean and standard deviation, on the scale \code{summary()}
+population-level parameter and population standard deviation, on the scale \code{summary()}
 reports them on, so chains that have not settled on one distribution can
 be seen. The stan plot types
 \code{'density'} and \code{'intervals'} are not available, and

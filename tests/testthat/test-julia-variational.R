@@ -727,5 +727,5 @@ test_that("intoverpop = 'variational' is refused where it cannot apply", {
     "needs backend = 'julia'")
   expect_error(suppressWarnings(suppressMessages(ctFit(.vf_linear_data(5, 3),
     .vf_linear_model(), backend = "julia", intoverpop = "variational",
-    optimize = FALSE))), "fits by optimizing")
+    sample = TRUE))), "fits by optimizing")
 })

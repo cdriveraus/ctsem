@@ -5,13 +5,14 @@
 ## 14/10/2026
 ### 4.0.0
 
-A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour.
+A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour. Where Julia is not available, `ctFit()` uses Stan, with a warning.
 
 - New `backend='julia'` for `ctFit()`, with exact gradients and Hessians, using multiple cores. `ctJuliaInstall()` installs Julia and the engine, asking before each download, and `ctJuliaStatus()`, `ctJuliaSetup()`, `ctJuliaProcesses()` and `ctJuliaKill()` manage Julia sessions.
 - Random effects on any parameter, including variances, nonlinear dynamics and non-Gaussian indicators, are integrated with a Laplace approximation (`intoverpop='laplace'`, the default when optimising). Each fit checks the approximation, and `intoverpop='quadrature'` refines the fit where needed. Julia backend only.
 - Nested grouping levels, such as `id=c('person','couple')`. Each parameter's `indvarying` names the levels it varies at, and `poprank` can be set per level. Julia backend only.
 - Ordinal, count and censored indicators, and lower and upper asymptotes for binary indicators (`ASYMPTOTES` in `ctModel()`). Julia backend only.
-- Posterior sampling with `ctFit(backend='julia', optimize=FALSE)`, or with `ctFitUncertainty(fit, 'sample')` after an optimised fit. Sampling continues until the target effective sample size is reached.
+- Posterior sampling on the julia backend with `ctFit(sample=TRUE)`, or with `ctFitUncertainty(fit, 'sample')` after an optimised fit. Sampling continues until the target effective sample size is reached.
+- New argument `sample` for `ctFit()`. On julia, `sample=TRUE` fits the model first and starts the chains there, which is recommended. `optimize=FALSE` samples from the starting values, as before.
 - Smooth effects of time independent predictors, such as `ctModel(TIpredNames = ~ s(age) + sex)`, with the smoothness estimated from the data. `ctTIpredEffects(fit, whichTIpreds = 'age')` shows the estimated effect. Julia backend only.
 - Sampling weights, one per subject, with `ctFit(weights=)`. Fits maximise the weighted pseudo-likelihood and report robust standard errors. See the sampling weights vignette. Julia backend only.
 - `ctOptimUncertainty()` is renamed `ctFitUncertainty()`, and the old name still works. New methods include `'sample'`, `'redraw'` to draw again from the covariance stored with a fit, and importance sampling against the quadrature or particle filter likelihood (`intoverpop='quadrature'`, `filter='particle'`).
@@ -58,6 +59,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - Fixed: `ctACF()` and `ctACFresiduals()` dropped lag 0 from cross correlations.
 - Fixed: `ctACF()` and `ctACFresiduals()` counted pairs of observations at the wrong time lags unless every time fell on the time step's grid, which could show large spurious correlations. `ctDiscretiseData()` left such times off its grid, and shifted every time by an offset.
 - Fixed: `ctDiscretePars()` given subjects out of ascending order labelled each subject's results with another's id.
+- Fixed: `ctDiscreteParsPlot()` ignored `colour='Subject'`.
 - Fixed: `ctIntervalise()` read columns by position, so wide data with ctsem's column names in another order had values moved to the wrong variable and occasion. Columns are now matched by name. It also set observations at other occasions to missing where an occasion's time was missing.
 - Fixed: `ctPredictTIP()`'s dynamics panels gave curves each other's labels when two or more moderator values were negative, as for a centred moderator, and with several predictors could show another predictor's curves.
 - Fixed: data values that do not read as numbers were treated as missing. `ctFit()` now stops and names them.

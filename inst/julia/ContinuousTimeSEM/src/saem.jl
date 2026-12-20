@@ -572,8 +572,8 @@ function _saem_centre!(st::CTSEMSAEMState, laplace::CTSEMLaplaceObjective,
         S ./= K
         S = Matrix(Symmetric(G .* Matrix{Float64}(I, r, r) .+
             Whalf * (S .- G .* Matrix{Float64}(I, r, r)) * Whalf))
-        T = isreducedrank(level) ? _saem_centre_loadings!(st, laplace, l, S, G, prec) :
-            _saem_centre_scale!(st, laplace, l, S, G, prec)
+        T = _laplace_full_root(level) ? _saem_centre_scale!(st, laplace, l, S, G, prec) :
+            _saem_centre_loadings!(st, laplace, l, S, G, prec)
         T === nothing && continue
         Tinv = inv(T)
         for (U, b) in sites
@@ -1300,7 +1300,7 @@ The TI coefficients a centred move can carry with level `l`'s mean, each as
 has, `row` the parameter's place in `re_index`. A coefficient moves its
 parameters by its change times each group's predictor, and the move takes that
 back out of the group's effects -- which needs the shift of one parameter to
-be one of `u` (a full-rank level with no own variances), one predictor value
+be one of `u` (a level whose root is square), one predictor value
 per group (a level whose groups are single subjects), and every parameter the
 coefficient reaches to be one of the level's, or that parameter's members
 would move. Fixed effects have no coefficient. Empty where nothing qualifies.
@@ -1310,8 +1310,7 @@ function _saem_level_ti(laplace::CTSEMLaplaceObjective, l::Integer)
     out = Tuple{Int,Vector{Tuple{Int,Int}}}[]
     isempty(sp.ti_parameter_indices) && return out
     level = laplace.spec.levels[l]
-    (!isreducedrank(level) && nlatent(level) == nrandomeffects(level) == level.rank) ||
-        return out
+    (_laplace_full_root(level) && nlatent(level) == nrandomeffects(level)) || return out
     for U in eachindex(laplace.units.blocks), blk in laplace.units.blocks[U]
         blk.level == l && length(blk.members) != 1 && return out
     end
