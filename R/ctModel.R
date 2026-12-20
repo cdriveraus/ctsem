@@ -395,7 +395,12 @@
 #' name, in any cell and of any argument, is one function with one set of
 #' coefficients, so two partners can share a response function, or a mean and
 #' a variance one shape. \code{ds(x, name = 'f')} is the slope of the named
-#' function at \code{x}. \code{s(x, monotone = TRUE)} is a function that only
+#' function at \code{x}. A free multiplier of a named function, such as
+#' \code{b} in \code{'b * s(eta1, name = "f")'}, can grow without limit while
+#' the function shrinks, so fit a model with one using \code{priors = TRUE} in
+#' \code{\link{ctFit}}.
+#'
+#' \code{s(x, monotone = TRUE)} is a function that only
 #' rises or only falls over the whole range of \code{x}. Unlike the default
 #' form it is the whole function of \code{x}, with its own scale, so the cell
 #' needs no separate linear term. At its smoothest it is an exponential curve

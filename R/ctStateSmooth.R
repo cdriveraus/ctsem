@@ -32,6 +32,11 @@
 # variance one shape. `ds(x, name = 'f')` is that curve's slope in its
 # argument at `x`. An s() without a name is a curve of its own, with
 # coefficients `smooth<i>_<m>` numbered by the term's place in the model.
+# A free multiplier `b` of a named curve defeats the penalty, which holds the
+# coefficients and leaves `b` free: on three processes with a cubic drift the
+# smoothing passes took `b * ds(f)` from b = 4 to 236, still rising, the
+# coefficients shrinking with it. With `priors = TRUE` it converged at 0.4 to
+# 0.5 (0.3 in the data), which is what `?ctModel` says to use.
 #
 # `s(x, monotone = TRUE)` is a curve that only rises or only falls, with its
 # own line: `scale * F(x)`, F rising, zero at the centre of the range, its
