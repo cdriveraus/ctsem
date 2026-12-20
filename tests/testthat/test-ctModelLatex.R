@@ -805,6 +805,7 @@ test_that("named curves, their slopes and a shaped response transform are writte
   tex <- ctModelLatex(m, tex = FALSE, compile = FALSE, open = FALSE)
   expect_match(tex, "\\mathrm{f}(\\eta_{1})", fixed = TRUE)
   expect_match(tex, "2 \\cdot \\mathrm{f}'(\\eta_{1})+\\mathrm{s}(\\eta_{2})", fixed = TRUE)
+  expect_match(tex, "\\mathrm{s}(), \\mathrm{f}()\\textrm{ are smooth functions", fixed = TRUE)
   expect_match(tex, "G\\left(0\\right) = 0, \\; G \\textrm{ smooth and increasing}", fixed = TRUE)
 })
 

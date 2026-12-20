@@ -1161,7 +1161,10 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   }
   cells <- as.character(as.matrix(ctmodel$RESPONSE)[i,1:2])
   halfwidth <- ctModelLatexMathElement(cells[1])
-  shaped <- grepl('^\\s*s\\(', cells[2])
+  # An estimated shape, s() in the power column, read off the model's own cell.
+  pars <- ctmodel[['pars']]
+  shaped <- grepl('^\\s*s\\(',
+    pars$param[pars$matrix %in% 'RESPONSE' & pars$row %in% i & pars$col %in% 2L])
   power <- if(!shaped) ctModelLatexMathElement(cells[2])
   origin <- if(is.finite(lower)) lower else 0
   scale <- function(r) if(cells[2] %in% '1') r else paste0('G\\left(',r,'\\right)')
@@ -1879,6 +1882,10 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
       ifelse(continuoustime,'-u',''),")   \\sim  \\mathrm{N}(0,",W,") \\\\ \\\\
       \\end{aligned} \\\\")
     holds <- function(text) grepl(text, equations, fixed=TRUE)
+    # The smooth functions shown: s(), and the curves named in it.
+    curves <- unique(c('s', unlist(lapply(.ctStateSmoothTerms(ctmodel), `[[`, 'name'))))
+    curves <- curves[vapply(curves, function(x)
+      holds(paste0('\\mathrm{',texPrep(x),'}(')) || holds(paste0('\\mathrm{',texPrep(x),"}'(")), NA)]
     notes <- if(includeNote) paste0(
         if(holds("\\mathrm{cov}")) "&\\mathrm{cov}\\textrm{ gives the covariance from the standard deviations on a matrix's diagonal and the parameters below it,} \\\\
 &\\textrm{as the model's covmattransform sets (see ?ctCov).} \\\\",
@@ -1900,7 +1907,9 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         # Only for a model that has such cells: for every other model this line
         # would be a caveat about something the reader cannot see.
         if(isTRUE(nrow(contextcells) > 0)) "&\\textrm{A cell that reads a state, a predictor or a parameter that differs between subjects keeps its expression, with the estimates in place of the parameters.} \\\\",
-        if(holds("\\mathrm{s}(")) "&\\mathrm{s}()\\textrm{ is a smooth function estimated from the data.} \\\\",
+        if(length(curves)) paste0("&",paste0("\\mathrm{",texPrep(curves),"}()",collapse=", "),
+          if(length(curves) > 1L) "\\textrm{ are smooth functions" else "\\textrm{ is a smooth function",
+          " estimated from the data.} \\\\"),
         if(holds("log1p\\_exp") && !holds("log1p\\_exp}(x) =")) "&\\mathrm{log1p\\_exp}(x) = \\log\\left(1+e^{x}\\right) \\\\",
         if(drawn) "&\\textrm{The values in }\\vect{z}(t)\\textrm{ are drawn at each row of the data, independently of the processes, of each other and of every other row.} \\\\",
         # A reduced-rank population covariance is a claim about the individual
