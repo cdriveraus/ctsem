@@ -130,7 +130,10 @@ test_that("the number of two-implementation forks does not grow", {
   # counts and that are not two implementations, a number in .ctLatexMath's
   # walk over an expression (.ctLatexNumber) and a T0VAR of numbers in
   # ctModelLatexT0DisplayCov (.ctCovForward), each one value computed once.
-  expect_lte(nforks, 40L)
+  # 41 since the deprecated ctFitAddSamples() takes a julia fit (2026-12-20),
+  # by ctFitUncertainty(fit, 'redraw'); its stan body stays as it was so that a
+  # seed still gives the same draws.
+  expect_lte(nforks, 41L)
 })
 
 test_that("the duplication detectors are present and runnable", {
