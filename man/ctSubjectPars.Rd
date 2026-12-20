@@ -99,6 +99,7 @@ print(apply(draws[, 1:5, 'mm_Y1'], 2, sd))
 conditional <- ctSubjectPars(fit, pointest = FALSE, nsamples = 100,
   uncertainty = 'conditional')
 print(apply(conditional[, 1:5, 'mm_Y1'], 2, sd))
+ctJuliaKill("session")
 }
 }
 }

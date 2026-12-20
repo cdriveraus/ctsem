@@ -39,6 +39,7 @@ plot(result)
 
 # One parameter only.
 plot(result, parameters = 'drift_eta1')
+ctJuliaKill("session")
 }
 }
 }

@@ -427,7 +427,8 @@ ctStanKalman <- ctKalmanArray
 #' # Persons one standard deviation either side of the population mean in each
 #' # random effect, and at each quantile of the predictors.
 #' p <- ctPredictVarying(ctsemtestfit, doDynamics = FALSE)
-#' names(p$Process$Observed)
+#' print(names(p$Process$Observed))
+#' ctJuliaKill("session")
 #' }
 #' }
 #' @export

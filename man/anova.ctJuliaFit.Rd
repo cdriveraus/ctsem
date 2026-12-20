@@ -62,7 +62,8 @@ fits have no single log likelihood. Compare them with \code{\link{ctLOO}}.
 
       test <- anova(f1, f2)
       print(test)
-      test$Chisq[2]
+      print(test$Chisq[2])
+      ctJuliaKill("session")
     }
 }
 }

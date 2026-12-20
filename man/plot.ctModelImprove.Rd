@@ -37,6 +37,7 @@ improved <- ctModelImprove(fit)
 # starting fit. Here round 1 keeps the freed innovation covariance (filled
 # point), and round 2 tries further changes and keeps none (open points).
 print(plot(improved))
+ctJuliaKill("session")
 }
 }
 }

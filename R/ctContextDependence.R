@@ -539,6 +539,7 @@
 #' print(ctSummaryMatrices(fit, state = 'asymptotic')$estimate$DRIFT)
 #' print(ctSummaryMatrices(fit, state = 'mean')$estimate$DRIFT)
 #' print(ctSummaryMatrices(fit, state = c(8, 14))$estimate$DRIFT)
+#' ctJuliaKill("session")
 #' }
 #' }
 #'

@@ -2,7 +2,7 @@ Package: ctsem
 Type: Package
 Title: Continuous Time Structural Equation Modelling
 Version: 4.0.0
-Date: 2026-10-14
+Date: 2026-12-20
 Authors@R: c(person("Charles", "Driver", role =
     c("aut","cre","cph"),email="charles.driver2@uzh.ch"),
     person("Manuel", "Voelkle", role = c("aut","cph")),
@@ -20,7 +20,7 @@ Description: Hierarchical continuous (and discrete) time state space modelling,
     sampling the posterior, using the 'Julia' engine that ctJuliaInstall() sets
     up, or 'Stan'.
     See <https://github.com/cdriveraus/ctsem/raw/master/vignettes/hierarchicalmanual.pdf>
-    for details, and <https://osf.io/preprints/psyarxiv/4q9ex_v3> for a detailed
+    for details, and <doi:10.31234/osf.io/4q9ex> for a detailed
     tutorial. For the conceptual overview of the hierarchical Bayesian linear SDE
     approach, see <https://www.researchgate.net/publication/324093594_Hierarchical_Bayesian_Continuous_Time_Dynamic_Modeling>.
     Exogenous inputs may also be included; for an overview of such possibilities

@@ -34,7 +34,8 @@ degrees of freedom and the p-value.
       f1 <- ctFit(df,m1,cores=1)
       f2 <- ctFit(df,m2,cores=1)
 
-      ctChisqTest(f1,f2)
+      print(ctChisqTest(f1,f2))
+      ctJuliaKill("session")
     }
 }
 }

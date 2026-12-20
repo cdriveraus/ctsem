@@ -23,7 +23,7 @@ between subjects.
 [Website](https://cdriveraus.github.io/ctsem/) · [Getting
 started](https://cdriveraus.github.io/ctsem/articles/ctsem.html) · [New
 in version 4](NEW-IN-4.md) · [Tutorial
-paper](https://osf.io/preprints/psyarxiv/4q9ex_v3)
+paper](https://doi.org/10.31234/osf.io/4q9ex)
 
 ## Features
 
@@ -253,7 +253,7 @@ Predicted growth for one chick on each diet, from the diet alone.
 - The [website](https://cdriveraus.github.io/ctsem/) has the help pages
   grouped by task, the vignettes and the
   [manual](https://cdriveraus.github.io/ctsem/articles/hierarchicalmanual.pdf).
-- A [tutorial paper](https://osf.io/preprints/psyarxiv/4q9ex_v3) works
+- A [tutorial paper](https://doi.org/10.31234/osf.io/4q9ex) works
   through an applied example, with [code and
   materials](https://osf.io/xh6ue/).
 - Vignettes: [getting

@@ -73,6 +73,7 @@ print(step$history)
 # With an adequacy check as well, the structural changes its families
 # point to are listed too, such as a slow process or a cycle.
 print(ctModelImproveProposals(fit, score = score, adequacy = ctFitAdequacy(fit)))
+ctJuliaKill("session")
 }
 }
 }

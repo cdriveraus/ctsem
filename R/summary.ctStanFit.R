@@ -267,6 +267,7 @@ ctStanContinuousPars <- ctSummaryMatrices
 #' conditional <- ctSubjectPars(fit, pointest = FALSE, nsamples = 100,
 #'   uncertainty = 'conditional')
 #' print(apply(conditional[, 1:5, 'mm_Y1'], 2, sd))
+#' ctJuliaKill("session")
 #' }
 #' }
 ctSubjectPars <- function(fit,pointest=TRUE,cores=getOption("mc.cores", 2L),nsamples='all',level=NULL,
