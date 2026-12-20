@@ -467,7 +467,8 @@ NULL
     off <- is.na(num) | num != matrix(c(0, 1), nrow(x), 2, byrow = TRUE)
     return(off[, 1] | off[, 2])
   }
-  default <- ifelse(x$col == 1L, 0, 1)
+  # A shaped transform's knot values, past the power, default to 0.
+  default <- ifelse(x$col == 2L, 1, 0)
   off <- !is.na(x$param) | (!is.na(x$value) & x$value != default)
   # Named by row, which is how the callers find the rows: `as.logical()` alone
   # would drop the names `tapply()` gives.

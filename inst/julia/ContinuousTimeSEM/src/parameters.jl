@@ -597,14 +597,18 @@ reads (`_ekf_mixture_update!`; one is the plug-in update, at the predicted
 state) and per Wiener variability (`_wiener_mixture!`); `points`, where
 positive, the points a shift of a lattice rule a group of states the mixture
 integrates together takes where its product rule, `nodes` to the power of its
-states, has more (`_mixture_rule!`); and `wienerhidden`,
+states, has more (`_mixture_rule!`); `wienerhidden`,
 per manifest, whether a Wiener item has a range of its nondecision time or
-start (WIENER's fourth and fifth columns), whose extras then carry them; and
+start (WIENER's fourth and fifth columns), whose extras then carry them;
 `mixtures`, per manifest, its mixture components (`CTSEMItemMixture`), empty
-for a model without any; and `drawn`, the values drawn at each row
+for a model without any; `drawn`, the values drawn at each row
 (`CTSEMDrawn`), whose normal ones a row takes at `nodes` too
-(`_ekf_drawn_update!`). From the
-specification (`ekf_from_columns`), so a fit's objective is its own.
+(`_ekf_drawn_update!`); and
+per manifest a censored item's shaped response transform (`_ResponseSpline`):
+`responseknots` its knot count, 0 for none, whose values are RESPONSE's
+columns from the third, and `responsestart` and `responsestep` its first knot
+and the step between knots. From the specification (`ekf_from_columns`), so a
+fit's objective is its own.
 """
 mutable struct CTSEMMeasurementRule
     nodes::Int
@@ -621,9 +625,13 @@ mutable struct CTSEMMeasurementRule
     # (`_ekf_binary_subset`, whose list the reverse pass and the item PIT
     # replay) and the tangent sweep's (`TanCatPlan.order`).
     order::Vector{Int}
+    # Shaped response transforms, per manifest (the docstring above).
+    responseknots::Vector{Int}
+    responsestart::Vector{Float64}
+    responsestep::Vector{Float64}
 end
 CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[],
-    CTSEMDrawn(), Int[])
+    CTSEMDrawn(), Int[], Int[], Float64[], Float64[])
 
 """
 A covariance construction code with the matrix's solved zero cells, which

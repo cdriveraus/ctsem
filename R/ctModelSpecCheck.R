@@ -37,8 +37,14 @@
   if (is.null(txt) || length(txt) != 1L || is.na(txt) || !nzchar(txt)) {
     return(character(0))
   }
-  # A named argument, the k of s(x, k = 6), names no model quantity.
+  # A quoted string, and the curve name of s(x, name = f), name no model
+  # quantity; nor does a named argument, the k of s(x, k = 6).
+  txt <- gsub("'[^']*'|\"[^\"]*\"", "", txt)
+  txt <- gsub("(?<![A-Za-z0-9._])name[[:space:]]*=[[:space:]]*[A-Za-z][A-Za-z0-9_]*",
+    "", txt, perl = TRUE)
   txt <- gsub("[A-Za-z.][A-Za-z0-9._]*[[:space:]]*=(?!=)", "", txt, perl = TRUE)
+  # The value of a logical argument, the TRUE of s(x, monotone = TRUE).
+  txt <- gsub("(?<![A-Za-z0-9._])(TRUE|FALSE)(?![A-Za-z0-9._])", "", txt, perl = TRUE)
   got <- regmatches(txt, gregexpr(.ctSpecNameRE, txt, perl = TRUE))[[1]]
   if (!length(got)) return(character(0))
   got <- got[!grepl('[([]$', got)]
@@ -298,7 +304,10 @@
             fixable[1], '|-exp(param)".') else '',
           call. = FALSE)
       }
-      computable <- grepl('[', p, fixed = TRUE) || length(bare) > 0
+      # s() in RESPONSE is a curve in the item's recorded value, which the
+      # cell does not name.
+      computable <- grepl('[', p, fixed = TRUE) || length(bare) > 0 ||
+        grepl(.CT_STATESMOOTH_RE, p, perl = TRUE)
       if (!computable) {
         # A decimal comma is the likeliest way to get here, and the generic
         # message did not say what was wrong with "0,5".

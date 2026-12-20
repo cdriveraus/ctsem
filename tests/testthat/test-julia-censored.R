@@ -617,3 +617,67 @@ test_that("a response scale is exact in the filter, through the reverse pass and
   expect_true(all(abs(y / (10 / 6) - round(y / (10 / 6))) < 1e-8))
   expect_true(all(y >= 0 & y <= 10))
 })
+
+test_that("a shaped response transform differentiates exactly and generates on its grid", {
+  skip_without_julia()
+  set.seed(8)
+  rec <- function(z) pmin(pmax(round(z / (10 / 6)) * (10 / 6), 0), 10)
+  d <- do.call(rbind, lapply(1:14, function(i) {
+    eta <- as.numeric(stats::filter(stats::rnorm(8, 0, 0.6), 0.6, method = "recursive"))
+    u <- stats::rnorm(2, 0, 0.6)
+    data.frame(id = i, time = cumsum(stats::rexp(8, 2)),
+      y1 = rec(2 * stats::plogis(1 + u[1] + 1.5 * eta + stats::rnorm(8, 0, 0.5)) * 5),
+      y2 = rec(2 * stats::plogis(0.5 + u[2] + 1.2 * eta + stats::rnorm(8, 0, 0.5)) * 5))
+  }))
+  model <- function(varying, random = NULL) {
+    m <- suppressWarnings(suppressMessages(ctModel(type = "ct", manifestNames = c("y1", "y2"),
+      latentNames = "eta", LAMBDA = matrix(c("1", "lam2"), 2),
+      MANIFESTMEANS = matrix(c("mm1", "mm2"), 2),
+      MANIFESTVAR = matrix(c("mv1", "0", "0", "mv2"), 2), CINT = matrix(0),
+      T0MEANS = matrix(0), manifesttype = c(4L, 4L), censormin = c(0, 0),
+      censormax = c(10, 10), RESPONSE = matrix(c(5 / 6, 5 / 6,
+        "s(k = 5, name = 'face')", "s(k = 5, name = 'face')"), 2),
+      TDrandom = random, silent = TRUE)))
+    m$pars$indvarying <- varying & m$pars$matrix %in% "MANIFESTMEANS"
+    # The knots come from the recorded values, so no fit is needed to place them.
+    ctsem:::.ctStateSmoothPlace(m, d)
+  }
+  prep <- function(m, route) suppressWarnings(suppressMessages(ctFit(d, m,
+    backend = "julia", intoverpop = route, fit = FALSE, cores = 1L)))
+  # Beside careless responses and a shifted intercept too, whose components
+  # carry the curve among the item's own extras.
+  random <- list(list(name = "careless", manifest = "y1", density = "uniform"),
+    list(name = "moved", manifest = "y2", shift = "dshift"))
+  for (route in c("laplace", "augmented", "components")) {
+    h <- prep(model(TRUE, if (route == "components") random),
+      if (route == "components") "laplace" else route)
+    at <- stats::rnorm(.ctBackendNpar(h), 0, 0.3)
+    adjoint <- ctFitObjective(h, at, gradient = TRUE, gradient_method = "adjoint")
+    forward <- ctFitObjective(h, at, gradient = TRUE, gradient_method = "forward")
+    expect_true(is.finite(adjoint$value))
+    expect_equal(as.numeric(adjoint$gradient), as.numeric(forward$gradient),
+      tolerance = 1e-8)
+  }
+  # The hand-coded Hessian against differences of the gradient.
+  for (components in list(NULL, random)) {
+    h <- prep(model(FALSE, components), "none")
+    npar <- .ctBackendNpar(h)
+    at <- stats::rnorm(npar, 0, 0.3)
+    hessian <- .ctBackendHessianAt(h, at)
+    gradient <- function(x) as.numeric(ctFitObjective(h, x, gradient = TRUE)$gradient)
+    differenced <- vapply(seq_len(npar), function(j) {
+      up <- at; up[j] <- up[j] + 1e-5
+      down <- at; down[j] <- down[j] - 1e-5
+      (gradient(up) - gradient(down)) / 2e-5
+    }, numeric(npar))
+    expect_equal(hessian, differenced, tolerance = 1e-5)
+  }
+  # Generation inverts the transform onto the half-width's grid.
+  gen <- suppressWarnings(suppressMessages(ctGenerate(model(FALSE), n = 6,
+    Tpoints = 10, backend = "julia")))
+  y <- unlist(as.data.frame(gen)[c("y1", "y2")])
+  y <- y[!is.na(y)]
+  expect_true(length(y) > 0)
+  expect_true(all(abs(y / (10 / 6) - round(y / (10 / 6))) < 1e-8))
+  expect_true(all(y >= 0 & y <= 10))
+})

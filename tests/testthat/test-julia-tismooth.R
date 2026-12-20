@@ -106,6 +106,18 @@ test_that("the Fellner-Schall update reaches the REML smoothing parameter", {
   expect_equal(again$point, c(gfs$point, 0.3), tolerance = 1e-8)
 })
 
+test_that("a smoothing pass starts no lower than the last one ended", {
+  # A quadratic objective takes the step's point as it is.
+  quadratic <- function(x) -sum((x - c(1, 2))^2)
+  expect_equal(ctsem:::.ctTIsmoothStart(c(0, 0), c(1, 2), quadratic), c(1, 2))
+  # One with a wall past the optimum, or none at all there, halves the step.
+  wall <- function(x) if (x > 3) -Inf else if (x > 2) NaN else -(x - 1)^2
+  expect_equal(ctsem:::.ctTIsmoothStart(0, 8, wall), 2)
+  expect_equal(ctsem:::.ctTIsmoothStart(0, 6, wall), 1.5)
+  # And where no shorter step is as good, the pass starts where it was.
+  expect_equal(ctsem:::.ctTIsmoothStart(1, 8, wall), 1)
+})
+
 test_that("smooths are refused where they cannot be estimated", {
   dat <- data.frame(id = rep(1:3, each = 3), time = rep(0:2, 3), Y1 = rnorm(9),
     age = rep(c(20, 30, 40), each = 3))

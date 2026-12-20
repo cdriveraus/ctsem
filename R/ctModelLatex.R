@@ -266,7 +266,8 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
 # dots, and comparisons and logic as symbols. `known` is a named character
 # vector of names that stand for something else, a number or a symbol; the
 # latent processes are eta_k, the predictors their own names, by name or by
-# place, and a smooth of a state, s(x, k = 10), the function alone. Every
+# place, and a smooth of a state, s(x, k = 10), the function alone, by its
+# name where it has one, with a prime for its slope, ds(). Every
 # expression the equations show is written here: a model's cells, a fit's, and
 # the transforms.
 .ctLatexMath <- function(expression, known=character(), latentNames=character(),
@@ -303,6 +304,11 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
     f <- paste(deparse(e[[1L]], backtick=FALSE), collapse='')
     if(f %in% '[') return(element(deparse(e[[2L]]),
       vapply(as.list(e)[-(1:2)], deparse, character(1))))
+    if(f %in% c('s','ds')) {
+      named <- e[['name']]
+      return(paste0('\\mathrm{', texPrep(if(is.null(named)) 's' else as.character(named)), '}',
+        if(f %in% 'ds') "'", '(', if(length(e) > 1L) show(e[[2L]]), ')'))
+    }
     x <- vapply(as.list(e)[-1L], show, character(1))
     # An estimate in the place of a name can be negative, or a product with a
     # power of ten, where the name needed no brackets.
@@ -321,8 +327,7 @@ texPrep <- function(x){ #replaces certain characters with tex safe versions
     }
     if(f %in% names(infix)) return(paste0(x[1L], infix[[f]],
       bracket(x[2L], negative(x[2L]) || (f %in% '/' && product[2L]))))
-    paste0('\\mathrm{', texPrep(f), '}(',
-      paste(if(f %in% 's') x[1L] else x, collapse=', '), ')')
+    paste0('\\mathrm{', texPrep(f), '}(', paste(x, collapse=', '), ')')
   }
   show(parsed[[1L]])
 }
@@ -1156,12 +1161,18 @@ ctModelLatexMeasurementBlock <- function(ctmodel, matrixnames=TRUE,
   }
   cells <- as.character(as.matrix(ctmodel$RESPONSE)[i,1:2])
   halfwidth <- ctModelLatexMathElement(cells[1])
-  power <- ctModelLatexMathElement(cells[2])
+  # An estimated shape, s() in the power column, read off the model's own cell.
+  pars <- ctmodel[['pars']]
+  shaped <- grepl('^\\s*s\\(',
+    pars$param[pars$matrix %in% 'RESPONSE' & pars$row %in% i & pars$col %in% 2L])
+  power <- if(!shaped) ctModelLatexMathElement(cells[2])
   origin <- if(is.finite(lower)) lower else 0
   scale <- function(r) if(cells[2] %in% '1') r else paste0('G\\left(',r,'\\right)')
   recorded <- if(cells[1] %in% '0') paste0(scale('r'),' = ',latent) else
     paste0(scale(paste0('r-',halfwidth)),' < ',latent,' \\leq ',scale(paste0('r+',halfwidth)))
   paste0(name,'(t) = r \\textrm{ if } ',recorded,
+    if(shaped) paste0(', \\quad G\\left(',format(origin),'\\right) = ',format(origin),
+      ', \\; G \\textrm{ smooth and increasing}') else
     if(!cells[2] %in% '1') paste0(', \\quad G(x) = ',
       if(origin != 0) paste0(format(origin),'+'),'\\tfrac{1}{',power,
       '}\\left(\\left(1+x',if(origin != 0) paste0(ifelse(origin > 0,'-','+'),format(abs(origin))),
@@ -1871,6 +1882,10 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
       ifelse(continuoustime,'-u',''),")   \\sim  \\mathrm{N}(0,",W,") \\\\ \\\\
       \\end{aligned} \\\\")
     holds <- function(text) grepl(text, equations, fixed=TRUE)
+    # The smooth functions shown: s(), and the curves named in it.
+    curves <- unique(c('s', unlist(lapply(.ctStateSmoothTerms(ctmodel), `[[`, 'name'))))
+    curves <- curves[vapply(curves, function(x)
+      holds(paste0('\\mathrm{',texPrep(x),'}(')) || holds(paste0('\\mathrm{',texPrep(x),"}'(")), NA)]
     notes <- if(includeNote) paste0(
         if(holds("\\mathrm{cov}")) "&\\mathrm{cov}\\textrm{ gives the covariance from the standard deviations on a matrix's diagonal and the parameters below it,} \\\\
 &\\textrm{as the model's covmattransform sets (see ?ctCov).} \\\\",
@@ -1892,7 +1907,9 @@ pars <- unique(c(rownames(popcov),unlist(lapply(extracov,rownames)),
         # Only for a model that has such cells: for every other model this line
         # would be a caveat about something the reader cannot see.
         if(isTRUE(nrow(contextcells) > 0)) "&\\textrm{A cell that reads a state, a predictor or a parameter that differs between subjects keeps its expression, with the estimates in place of the parameters.} \\\\",
-        if(holds("\\mathrm{s}(")) "&\\mathrm{s}()\\textrm{ is a smooth function estimated from the data.} \\\\",
+        if(length(curves)) paste0("&",paste0("\\mathrm{",texPrep(curves),"}()",collapse=", "),
+          if(length(curves) > 1L) "\\textrm{ are smooth functions" else "\\textrm{ is a smooth function",
+          " estimated from the data.} \\\\"),
         if(holds("log1p\\_exp") && !holds("log1p\\_exp}(x) =")) "&\\mathrm{log1p\\_exp}(x) = \\log\\left(1+e^{x}\\right) \\\\",
         if(drawn) "&\\textrm{The values in }\\vect{z}(t)\\textrm{ are drawn at each row of the data, independently of the processes, of each other and of every other row.} \\\\",
         # A reduced-rank population covariance is a claim about the individual

@@ -946,7 +946,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   for (name in c("MANIFESTVAR", "MANIFESTcov", "MANIFESTcor")) label(name, mn, mn)
   if (!is.null(e$pop_TDPREDEFFECT)) label("TDPREDEFFECT", ln, tdn)
   if (length(binaryNames)) label("ASYMPTOTES", binaryNames, c('lower', 'upper'))
-  label("RESPONSE", mn, c('halfwidth', 'power'))
+  # A shaped transform's knot values follow the power (R/ctStateSmooth.R).
+  shapes <- if (!is.null(out$RESPONSE)) dim(out$RESPONSE)[3L] - 2L else 0L
+  label("RESPONSE", mn, c('halfwidth', 'power', if (shapes > 0L)
+    paste0('shape', seq_len(shapes))))
   label("WIENER", mn, .ctWienerColumns)
 
   out$MANIFESTVAR <- NULL

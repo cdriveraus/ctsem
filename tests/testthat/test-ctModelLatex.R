@@ -796,6 +796,19 @@ test_that("the reduced form has the model's time, dimensions and indicators", {
   expect_match(count, "\\exp(\\nu_{2}(t)+\\xi_{2}(t))", fixed = TRUE)
 })
 
+test_that("named curves, their slopes and a shaped response transform are written", {
+  m <- suppressMessages(ctModel(type = "ct", manifestNames = c("a", "b"),
+    latentNames = c("eta1", "eta2"), LAMBDA = diag(2), manifesttype = c(4, 0),
+    censormin = c(0, -Inf), censormax = c(100, Inf),
+    RESPONSE = matrix(c("0.5", "s(k = 6)", "0", "1"), 2, 2, byrow = TRUE),
+    CINT = c("s(eta1, name = 'f')", "2 * ds(eta1, name = 'f') + s(eta2, monotone = TRUE)")))
+  tex <- ctModelLatex(m, tex = FALSE, compile = FALSE, open = FALSE)
+  expect_match(tex, "\\mathrm{f}(\\eta_{1})", fixed = TRUE)
+  expect_match(tex, "2 \\cdot \\mathrm{f}'(\\eta_{1})+\\mathrm{s}(\\eta_{2})", fixed = TRUE)
+  expect_match(tex, "\\mathrm{s}(), \\mathrm{f}()\\textrm{ are smooth functions", fixed = TRUE)
+  expect_match(tex, "G\\left(0\\right) = 0, \\; G \\textrm{ smooth and increasing}", fixed = TRUE)
+})
+
 # One fit for the cells a fit has to be asked about: a covariate in a cell, a
 # cell reached through another, a smooth, and a fixed effect on an initial mean.
 test_that("a julia fit's cells keep what they read", {

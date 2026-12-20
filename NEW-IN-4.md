@@ -66,7 +66,7 @@ choice with its response time, in any mix, set for each variable with
 | 1 | binary | optional `ASYMPTOTES` for guessing and ceiling |
 | 2 | ordinal | `ncategories`, optional `THRESHOLDS` to fix thresholds or share them across variables |
 | 3 | count | |
-| 4 | censored | `censormin`, `censormax` |
+| 4 | censored | `censormin`, `censormax`, and optional `RESPONSE` for the width a recorded value stands for and the transform to the latent scale, a power or an estimated monotone shape |
 | 5 | choice and response time (drift diffusion model) | optional `WIENER` for boundary, nondecision time, bias and the trial to trial ranges of the last two |
 
 `TDrandom` (experimental) adds values that are drawn at each occasion and not observed. A
@@ -227,7 +227,9 @@ values, and of persons with chosen values of a time independent predictor, as
 - `s()` in a cell is a smooth function of a latent state or time dependent
   predictor, with its smoothness estimated from the data. For example
   `CINT = 's(eta1)'` beside a linear drift lets a process change at a rate that
-  depends on its level in any smooth way.
+  depends on its level in any smooth way. `s(x, name = 'f')` in several cells
+  is one function, `ds(x, name = 'f')` its slope, and `s(x, monotone = TRUE)`
+  a function that only rises or only falls.
 - `ctModelLatex()` writes the equations of any model, including the distribution
   and transforms of the parameters that vary between subjects, and the
   observation model of each kind of indicator. Given a fit, it shows the

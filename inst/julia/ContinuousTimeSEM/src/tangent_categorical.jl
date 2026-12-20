@@ -201,7 +201,9 @@ function _tan_cat_each(f::F, sp) where {F}
             s = _layout_index(l, :RESPONSE)
             s == 0 && continue
             nr = l.nrows[s]
-            for j in 1:2
+            # A shaped transform's knot values follow (`_ordinal_thresholds!`).
+            knots = sp.measurement.responseknots
+            for j in 1:(2 + (i <= length(knots) ? knots[i] : 0))
                 k += 1
                 f(k, l.first[s] + (i - 1) + nr * (j - 1), i)
             end
@@ -257,9 +259,13 @@ struct TanCatPlan
     # The manifests in the order the filter applies a row's categorical items
     # (`CTSEMMeasurementRule.order`), all of them.
     order::Vector{Int}
+    # A censored row with a shaped transform carries its first knot and step
+    # after its cells, constants; a step of zero where it has none.
+    rstart::Vector{Float64}
+    rstep::Vector{Float64}
 end
 TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1,
-    Int[], Int[], Int[], CTSEMItemMixture[], Int[])
+    Int[], Int[], Int[], CTSEMItemMixture[], Int[], Float64[], Float64[])
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
@@ -286,11 +292,18 @@ function _tan_cat_plan(sp, m::Int)
     end
     mx = sp.measurement.mixtures
     mix = [i <= length(mx) ? mx[i] : CTSEMItemMixture() for i in 1:m]
+    rstart, rstep = zeros(m), zeros(m)
+    knots = sp.measurement.responseknots
     for i in 1:m
         if base[i] == CTSEM_OBS_CENSORED
             nbase[i] = 2 + ncell[i]
             i <= length(sp.censormin) && (lo[i] = sp.censormin[i])
             i <= length(sp.censormax) && (hi[i] = sp.censormax[i])
+            if i <= length(knots) && knots[i] > 0
+                nbase[i] += 2
+                rstart[i] = sp.measurement.responsestart[i]
+                rstep[i] = sp.measurement.responsestep[i]
+            end
         elseif base[i] == CTSEM_OBS_WIENER && ncell[i] == _WIENER_HIDDEN_EXTRAS - 1
             nbase[i] = ncell[i] + 1
         else
@@ -300,7 +313,7 @@ function _tan_cat_plan(sp, m::Int)
     end
     order = isempty(sp.measurement.order) ? collect(1:m) : copy(sp.measurement.order)
     return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
-        sp.measurement.nodes, base, nbase, mixfirst, mix, order)
+        sp.measurement.nodes, base, nbase, mixfirst, mix, order, rstart, rstep)
 end
 
 """
@@ -312,8 +325,12 @@ function _tan_cat_tau!(tau::TanVec{W}, XC::TanVec{W}, plan::TanCatPlan, i::Int) 
     if kind == CTSEM_OBS_CENSORED
         _ts_set!(tau, 1, TanS{W}(plan.lo[i]))
         _ts_set!(tau, 2, TanS{W}(plan.hi[i]))
-        for j in 3:e
+        for j in 3:(2 + plan.ncell[i])
             _ts_set!(tau, j, _ts_get(XC, f + j - 2))
+        end
+        if plan.rstep[i] > 0
+            _ts_set!(tau, e - 1, TanS{W}(plan.rstart[i]))
+            _ts_set!(tau, e, TanS{W}(plan.rstep[i]))
         end
     elseif kind == CTSEM_OBS_ORDINAL
         for j in 1:e
@@ -406,7 +423,7 @@ function _tan_cat_extras_bar!(XCbar::TanVec{W}, plan::TanCatPlan, i::Int,
             _ts_addat!(XCbar, f + j, _ts_scale(running, w))
         end
     elseif kind == CTSEM_OBS_CENSORED
-        for j in 3:e
+        for j in 3:min(e, 2 + plan.ncell[i])
             _ts_addat!(XCbar, f + j - 2, _ts_scale(tb[j], w))
         end
     else

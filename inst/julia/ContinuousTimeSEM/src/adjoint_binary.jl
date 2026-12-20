@@ -116,11 +116,16 @@ mode.
         return _mixture_extras_cotangent!(θ̄ca, row, asymrow, τ, kind, cot)
     if kind == CTSEM_OBS_CENSORED
         @inbounds θ̄ca.MANIFESTVAR[row, row] += cot(3)
-        # A response scale's half-width and power are RESPONSE's two cells.
+        # A response scale's half-width and power are RESPONSE's first two
+        # cells, and a shaped transform's knot values the next; its first
+        # knot and step, the last two extras, are constants.
         if length(τ) >= 5
             @inbounds begin
                 θ̄ca.RESPONSE[row, 1] += cot(4)
                 θ̄ca.RESPONSE[row, 2] += cot(5)
+                for j in 1:(length(τ) - 7)
+                    θ̄ca.RESPONSE[row, 2 + j] += cot(5 + j)
+                end
             end
         end
         return nothing
