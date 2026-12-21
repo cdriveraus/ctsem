@@ -394,13 +394,14 @@ end
 One prediction substep's share: `X = A X`, into the spare and swapped in, and
 for a continuous intercept's column (`ckind` 3) the discrete intercept's
 Jacobian in a unit of the cell's value, `J^-1 (A - I) e_l` over the affine
-block `naff` by the engine's own solve, or `Phi e_l` where the substep took the
+block `naff` by the drift's factors, which the intercept's own solve has just
+used, or `Phi e_l` where the substep took the
 series (`series.intercept`, set by `_compute_discrete_time_form!` just
 before, which left `Phi` in `series.out`: `series` is the intercept kernel's
 buffer); in a discrete-time model, whose intercept is added as it stands
 (`_compute_one_step_form!`), `e_l`. Kept in `Xinc` for the tape.
 """
-function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, JAx, series, naff::Int,
+function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, factors::DriftFactors, series, naff::Int,
     dt, n::Int, continuous_time::Bool) where {T}
     q = hb.q
     X, Xt = hb.X, hb.Xt
@@ -408,9 +409,6 @@ function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, JAx, series, naff::Int,
     hb.X, hb.Xt = Xt, X
     X, Xinc = hb.X, hb.Xinc
     phi = nothing
-    # Every continuous intercept's column solves against the same `JAx`: it is
-    # factored once, at the first.
-    factored = false
     @inbounds for c in 1:q
         hb.ckind[c] == 3 || continue
         l = hb.clat[c]
@@ -429,23 +427,12 @@ function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, JAx, series, naff::Int,
                 Xinc[r, c] = phi[r, l]
             end
         else
-            if !factored
-                if size(hb.Jc, 1) < naff
-                    hb.Jc = zeros(T, naff, naff)
-                    hb.jv = zeros(T, naff)
-                    hb.piv = zeros(Int, naff)
-                end
-                for j in 1:naff, i in 1:naff
-                    hb.Jc[i, j] = JAx[i, j]
-                end
-                _lu_factor_generic!(hb.Jc, hb.piv, naff)
-                factored = true
-            end
+            length(hb.jv) < naff && (hb.jv = zeros(T, naff))
             jv = hb.jv
             for i in 1:naff
                 jv[i] = A[i, l] - (i == l ? one(T) : zero(T))
             end
-            _lu_solve_generic!(hb.Jc, hb.piv, jv, naff)
+            _lu_solve_generic!(factors.LU, factors.piv, jv, naff)
             for r in 1:naff
                 Xinc[r, c] = jv[r]
             end
@@ -1352,10 +1339,11 @@ intercept is in `_reverse_predict!`: `sbar = J^-T Xbar[1:naff, c]`,
 `JAx_bar -= sbar Xinc[1:naff, c]'`, `Abar[:, l] += sbar`; or on the
 series route the series pullback of `Xbar[1:naff, c] e_l'`, which reads
 no exponential. In a discrete-time model (`continuous_time` false) the
-increment is `e_l` and reads no parameter. Scratch from `sc` (`av1`, `aa1`,
-`piv`, `series`), used before the intercept's own reverse reuses them.
+increment is `e_l` and reads no parameter. `factors` are the drift's; scratch
+from `sc` (`av1`, `aa1`, `series`), used before the intercept's own reverse
+reuses them.
 """
-function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T},
+function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, factors, rec::CTSEMHybridTape{T},
     h::CTSEMHybrid, record::CTSEMPredictRecord{T}, n::Int, naff::Int, sc,
     dt; continuous_time::Bool=true) where {T}
     q = rec.q
@@ -1366,10 +1354,6 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T}
     series_done = false
     sbar = _rs(sc.av1, naff)
     aa1 = _rs(sc.aa1, naff, naff)
-    # `JAx'` is factored once, at the first column that solves against it; the
-    # series route, which uses `aa1` as scratch instead, holds for the whole
-    # record.
-    factored = false
     @inbounds for c in 1:q
         continuous_time || break
         k = rec.item[c]
@@ -1388,14 +1372,7 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T}
             for i in 1:naff
                 sbar[i] = Xbar[i, c]
             end
-            if !factored
-                for j in 1:naff, i in 1:naff
-                    aa1[i, j] = JAx[j, i]
-                end
-                _lu_factor_generic!(aa1, sc.piv, naff)
-                factored = true
-            end
-            _lu_solve_generic!(aa1, sc.piv, sbar, naff)
+            _lu_solve_transposed!(factors.LU, factors.piv, sbar, naff)
             for j in 1:naff, i in 1:naff
                 JAx_bar[i, j] -= sbar[i] * Xinc[j, c]
             end

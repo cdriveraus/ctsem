@@ -266,18 +266,16 @@ struct TanAugFw{W}
     JTa::TanMat{W}; FTa::Matrix{Float64}; pivTa::Vector{Int}
     seria::TanSeries{W}; serna::TanSeries{W}
     tabi::TanSeriesTable{W}; tabn::TanSeriesTable{W}
-    Aa::TanMat{W}; Ad::TanMat{W}; kk1::TanMat{W}; kk2::TanMat{W}; Qb::TanMat{W}
-    Xbar::TanMat{W}; Adbar::TanMat{W}; JAdbar::TanMat{W}; Qdbar::TanMat{W}
+    Aa::TanMat{W}; Qb::TanMat{W}; JAdbar::TanMat{W}; Qdbar::TanMat{W}
     JAabar::TanMat{W}; Phibar::TanMat{W}
     ra::TanVec{W}; dINTa::TanVec{W}; sbar::TanVec{W}; affa::TanVec{W}
-    dD::TanMat{W}
 end
 TanAugFw(n::Int, na::Int, k::Int, W::Int) = TanAugFw{W}(TanLyap(k, W), TanMat{W}(k, k),
     zeros(na, na), zeros(Int, na), TanMat{W}(na, na), zeros(na, na), zeros(Int, na),
     TanSeries(na, W), TanSeries(k, W), TanSeriesTable(na, W, false),
     TanSeriesTable(k, W, true), TanMat{W}(na, na),
-    (TanMat{W}(k, k) for _ in 1:8)..., TanMat{W}(na, na), TanMat{W}(na, na),
-    (TanVec{W}(na) for _ in 1:4)..., TanMat{W}(n, n))
+    (TanMat{W}(k, k) for _ in 1:3)..., TanMat{W}(na, na), TanMat{W}(na, na),
+    (TanVec{W}(na) for _ in 1:4)...)
 
 """JAx's and Qc's blocks into the model, where it has blocks."""
 function _tan_aug_refresh!(mod::TanModel)
@@ -287,6 +285,21 @@ function _tan_aug_refresh!(mod::TanModel)
     _tan_gather!(mod.Qd, mod.Qc, mod.dyn, mod.dyn)
     return mod
 end
+
+"""
+The cotangent of the stationary covariance `X` from the predictions under one
+drift and diffusion, weighted (`_tan_stationary_add!`), held `pending` until
+either changes and pulled back once (`_tan_intervals_release!`), into `Jbar`
+and `Qbar`; over the diffusing states.
+"""
+mutable struct TanStationaryBar{W}
+    pending::Bool
+    const Xbar::TanMat{W}
+    const Jbar::TanMat{W}
+    const Qbar::TanMat{W}
+end
+TanStationaryBar(k::Int, W::Int) =
+    TanStationaryBar{W}(false, TanMat{W}(k, k), TanMat{W}(k, k), TanMat{W}(k, k))
 
 """
 A block's forward state: the Lyapunov solution and the drift's factors, which
@@ -303,6 +316,7 @@ struct TanForward{W}
     fr::TanFrechet{W}
     ly::TanLyap{W}
     X::TanMat{W}                        # lyap(JAx, Qc)
+    stat::TanStationaryBar{W}           # its cotangent
     FJ::Matrix{Float64}                 # LU of JAx's values
     pivJ::Vector{Int}
     minpivot::Base.RefValue{Float64}    # JAx's smallest pivot
@@ -311,7 +325,7 @@ struct TanForward{W}
     exps::Vector{TanMat{W}}
     count::Base.RefValue{Int}
     next::Base.RefValue{Int}
-    As::TanMat{W}; nn1::TanMat{W}; nn2::TanMat{W}; v1::TanVec{W}
+    As::TanMat{W}; nn1::TanMat{W}; v1::TanVec{W}
     upd::TanUpdScratch{W}
     seri::TanSeries{W}      # the intercept's series, and the noise's
     sern::TanSeries{W}
@@ -320,10 +334,10 @@ struct TanForward{W}
 end
 TanForward(n::Int, m::Int, nh::Int, W::Int, na::Int=n, k::Int=n) = TanForward{W}(n, m, nh,
     na < n || k < n ? TanAugFw(n, na, k, W) : nothing, TanFrechet(n, W),
-    TanLyap(n, W),
-    TanMat{W}(n, n), zeros(n, n), zeros(Int, n), Ref(0.0), Ref(0.0),
+    TanLyap(n, W), TanMat{W}(n, n), TanStationaryBar(k, W),
+    zeros(n, n), zeros(Int, n), Ref(0.0), Ref(0.0),
     zeros(_CTSEM_EXP_TABLE), [TanMat{W}(n, n) for _ in 1:_CTSEM_EXP_TABLE], Ref(0), Ref(1),
-    TanMat{W}(n, n), TanMat{W}(n, n), TanMat{W}(n, n), TanVec{W}(n),
+    TanMat{W}(n, n), TanMat{W}(n, n), TanVec{W}(n),
     TanUpdScratch(n, m, nh, W), TanSeries(n, W), TanSeries(n, W),
     TanSeriesTable(n, W, false), TanSeriesTable(n, W, true))
 
@@ -364,37 +378,74 @@ ctsem_set_chain_exponential!(on::Bool) = (_TAN_CHAIN_EXP[] = on)
 @inline _tan_chain_exp(mod::TanModel, sint::Bool, n::Int) =
     _TAN_CHAIN_EXP[] && sint && !mod.drows && (!mod.aug || mod.na == n)
 
-# `out = A P A'` through `tmp`, by `lists`' terms where the exponential is the
+"""The stationary covariance every prediction under this drift and diffusion
+shares, over the diffusing states."""
+@inline _tan_stationary(fw::TanForward{W}, mod::TanModel{W}) where {W} =
+    mod.aug ? (fw.aug::TanAugFw{W}).Xd : fw.X
+
+"""`P += c X`, `X` over the diffusing states."""
+@inline function _tan_add_stationary!(P::TanMat{W}, c::Float64, X::TanMat{W},
+    mod::TanModel{W}) where {W}
+    mod.aug ? _tan_scatter!(P, c, X, mod.dyn, mod.dyn) : _tan_comb!(P, ((c, X),), true)
+    return P
+end
+
+# `P = A P A'` through `tmp`, by `lists`' terms where the exponential is the
 # chain's and so has its pattern, the covariance taken as dense.
-function _tan_apa!(out::TanMat{W}, tmp::TanMat{W}, A::TanMat{W}, P::TanMat{W},
+function _tan_apa!(P::TanMat{W}, tmp::TanMat{W}, A::TanMat{W},
     lists::Union{Nothing,TanSeriesLists}) where {W}
     if lists === nothing
         _tan_mul!(tmp, A, P)
-        _tan_mulNT!(out, tmp, A)
+        _tan_mulNT!(P, tmp, A)
     else
         _tan_mul_list!(tmp, A, P, lists.ED)
-        _tan_mul_list!(out, tmp, A, lists.DEt)
+        _tan_mul_list!(P, tmp, A, lists.DEt)
     end
-    return out
+    return P
 end
 
 # The reverse of `A Pt A'` for the cotangent `Ps`: `Abar += 2 Ps A Pt` and
-# `Pnew = A' Ps A`, through `t1` and `t2`.
-function _tan_apa_reverse!(Abar::TanMat{W}, Pnew::TanMat{W}, t1::TanMat{W}, t2::TanMat{W},
+# `Pnew = A' Ps A`, through `t`.
+function _tan_apa_reverse!(Abar::TanMat{W}, Pnew::TanMat{W}, t::TanMat{W},
     Ps::TanMat{W}, A::TanMat{W}, Pt::TanMat{W},
     lists::Union{Nothing,TanSeriesLists}) where {W}
     if lists === nothing
-        _tan_mul!(t1, Ps, A)
-        _tan_mul!(Abar, t1, Pt, 2.0, true)
-        _tan_mulTN!(t2, A, Ps)
-        _tan_mul!(Pnew, t2, A)
+        _tan_mul!(t, Ps, A)
+        _tan_mulTN!(Pnew, A, t)
     else
-        _tan_mul_list!(t1, Ps, A, lists.DE)
-        _tan_mul!(Abar, t1, Pt, 2.0, true)
-        _tan_mul_list!(t2, A, Ps, lists.EtD)
-        _tan_mul_list!(Pnew, t2, A, lists.DE)
+        _tan_mul_list!(t, Ps, A, lists.DE)
+        _tan_mul_list!(Pnew, A, t, lists.EtD)
     end
+    _tan_mul!(Abar, t, Pt, 2.0, true)
     return Abar
+end
+
+"""
+The covariance's share of a prediction, `P` already in `P`: `X + A (P + eps I
+- X) A'`, `X` the stationary covariance over the diffusing states, or, where
+the noise is taken as a series, `A (P + eps I) A' + V` (`_ekf_predict_step!`).
+"""
+function _tan_predict_cov!(P::TanMat{W}, A::TanMat{W}, fw::TanForward{W}, mod::TanModel{W},
+    dt::Float64, snoise::Bool, lists::Union{Nothing,TanSeriesLists}) where {W}
+    _tan_diag!(P, 1e-10)
+    _tan_lower_to_upper!(P)
+    if snoise
+        _tan_apa!(P, fw.nn1, A, lists)
+        V = if mod.aug
+            fa = fw.aug::TanAugFw{W}
+            _tan_noise_series!(fa.serna, fa.tabn, mod.JAd, mod.Qd, dt, mod.drows)
+        else
+            _tan_noise_series!(fw.sern, fw.tabn, mod.JAx, mod.Qc, dt, mod.drows)
+        end
+        _tan_add_stationary!(P, 1.0, V, mod)
+    else
+        X = _tan_stationary(fw, mod)
+        _tan_add_stationary!(P, -1.0, X, mod)
+        _tan_apa!(P, fw.nn1, A, lists)
+        _tan_add_stationary!(P, 1.0, X, mod)
+    end
+    _tan_lower_to_upper!(P)
+    return P
 end
 
 """exp(JAx dt) with tangents, from the ring or computed into it."""
@@ -414,11 +465,11 @@ function _tan_exp_cached!(fw::TanForward{W}, mod::TanModel{W}, dt::Float64) wher
 end
 
 """
-One prediction over `dt`: `x <- A x + dINT`, `P <- A (P + eps I) A' + dDIFF`,
-`A = exp(JAx dt)`, `dINT = JAx \\ (A CINT - CINT)`, `dDIFF = X - A X A'`;
-recorded into `rec`. Where a pivot is small against the interval
-(`_series_needed`) the filter takes `dINT = Phi CINT` and `dDIFF = V` as
-series instead, and so does this (`tangent_series.jl`).
+One prediction over `dt`: `x <- A x + dINT`, `P <- X + A (P + eps I - X) A'`,
+`A = exp(JAx dt)`, `dINT = JAx \\ (A CINT - CINT)`, `X` the stationary
+covariance; recorded into `rec`. Where a pivot is small against the interval
+(`_series_needed`) the filter takes `dINT = Phi CINT` and `P <- A (P + eps I) A'
++ V` with `V` a series instead, and so does this (`tangent_series.jl`).
 """
 function _tan_predict!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W}, fw::TanForward{W},
     mod::TanModel{W}, dt::Float64, hs::TanHybState{W}, lin::TanVec{W}=x,
@@ -462,20 +513,7 @@ function _tan_predict!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W}, fw::TanFo
     # The mean.
     _tan_mulvec!(fw.v1, A, x)
     _tan_lincomb!(x, true, fw.v1, true, dINT)
-    # The covariance, ridged before the propagation as the filter does.
-    _tan_diag!(P, 1e-10)
-    _tan_lower_to_upper!(P)
-    _tan_apa!(fw.nn2, fw.nn1, A, P, lists)  # A P A'
-    # dDIFF = X - (A X) A', or V, added in.
-    if snoise
-        _tan_comb!(P, ((1.0, fw.nn2),
-            (1.0, _tan_noise_series!(fw.sern, fw.tabn, mod.JAx, mod.Qc, dt, mod.drows))))
-    else
-        _tan_mul!(fw.nn1, A, fw.X)
-        _tan_comb!(P, ((1.0, fw.nn2), (1.0, fw.X)))
-        _tan_mulNT!(P, fw.nn1, A, -1.0, true)
-    end
-    _tan_lower_to_upper!(P)
+    _tan_predict_cov!(P, A, fw, mod, dt, snoise, lists)
     _tan_hcols(mod) && _tan_hybrid_predict!(hs, rec.Xh, rec.Xinc, mod.hyb, A, mod.JAx, fw.FJ,
         fw.pivJ, Phi)
     return true
@@ -646,8 +684,8 @@ function _tan_enqueue!(acc::TanAcc{W}, dt::Float64, Abar::TanMat{W}, w::Float64)
 end
 
 """The queued directions into JAx's cotangent, `dt L(dt JAx', Abar)` each, and
-the series tables' pending cotangents into JAx's and Qc's
-(`_tan_series_release!`)."""
+the pending cotangents of what the intervals share into JAx's and Qc's
+(`_tan_intervals_release!`)."""
 function _tan_flush_frechet!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanModel{W},
     sT::TanMat{W}) where {W}
     for (dt, k) in acc.queue
@@ -656,14 +694,26 @@ function _tan_flush_frechet!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanModel{W}
         _tan_comb!(acc.JAx, ((dt, fw.fr.L),), true)
     end
     empty!(acc.queue)
-    _tan_series_release!(acc, fw, mod)
+    _tan_intervals_release!(acc, fw, mod)
     return acc
 end
 
-"""The forward's series tables' pending cotangents, weighted as they were
-added, pulled back through their powers into `acc`: JAx's and Qc's, or their
-blocks' where the model has blocks (`TanAugFw`)."""
-function _tan_series_release!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanModel{W}) where {W}
+"""The pending cotangents of the stationary covariance and of the forward's
+series tables, weighted as they were added, pulled back into `acc`: JAx's and
+Qc's, or their blocks' where the model has blocks (`TanAugFw`)."""
+function _tan_intervals_release!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanModel{W}) where {W}
+    st = fw.stat
+    if st.pending
+        st.pending = false
+        if mod.aug
+            fa = fw.aug::TanAugFw{W}
+            _tan_lyap_pullback!(st.Jbar, st.Qbar, fa.lya, mod.JAd, fa.Xd, st.Xbar)
+        else
+            _tan_lyap_pullback!(st.Jbar, st.Qbar, fw.ly, mod.JAx, fw.X, st.Xbar)
+        end
+        _tan_add_stationary!(acc.JAx, 1.0, st.Jbar, mod)
+        _tan_add_stationary!(acc.Qc, 1.0, st.Qbar, mod)
+    end
     if mod.aug
         fa = fw.aug::TanAugFw{W}
         _tan_table_release!(fa.tabi) &&
@@ -682,8 +732,9 @@ function _tan_series_release!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanModel{W
     return acc
 end
 
-"""Drop the series tables' cotangents: what a walk that stopped short left."""
-function _tan_series_drop!(fw::TanForward{W}) where {W}
+"""Drop the pending cotangents: what a walk that stopped short left."""
+function _tan_intervals_drop!(fw::TanForward{W}) where {W}
+    fw.stat.pending = false
     fw.tabi.pending = false
     fw.tabn.pending = false
     if fw.aug !== nothing
@@ -697,8 +748,7 @@ end
 """The reverse of a prediction's scratch, and JAx' with its factors."""
 struct TanPredRev{W}
     Abar::TanMat{W}; JAxbar::TanMat{W}; Pnew::TanMat{W}; Ps::TanMat{W}; Pt::TanMat{W}
-    nn1::TanMat{W}; nn2::TanMat{W}; Xbar::TanMat{W}; Adbar::TanMat{W}; kk6::TanMat{W}
-    JAxdbar::TanMat{W}; Qcdbar::TanMat{W}
+    nn1::TanMat{W}; JAxdbar::TanMat{W}; Qcdbar::TanMat{W}
     xnew::TanVec{W}; sbar::TanVec{W}; affbar::TanVec{W}
     JT::TanMat{W}
     FT::Matrix{Float64}
@@ -710,9 +760,68 @@ struct TanPredRev{W}
     midx::TanVec{W}
     midP::TanMat{W}
 end
-TanPredRev(n::Int, W::Int) = TanPredRev{W}((TanMat{W}(n, n) for _ in 1:12)...,
+TanPredRev(n::Int, W::Int) = TanPredRev{W}((TanMat{W}(n, n) for _ in 1:8)...,
     (TanVec{W}(n) for _ in 1:3)..., TanMat{W}(n, n), zeros(n, n), zeros(Int, n),
     TanMat{W}(n, n), TanVec{W}(n), TanVec{W}(n), TanMat{W}(n, n))
+
+"""
+Undo a prediction's covariance (`_tan_predict_cov!`), the cotangent `Pbar` in
+and `rv.Pnew` out: the exponential's onto `Abar`, the stationary covariance's
+or the noise series' with the subject's weight `w` onto what the intervals
+share, or, where the drift changes by row, that series' own pulled back at once.
+"""
+function _tan_reverse_predict_cov!(Abar::TanMat{W}, JAxbar::TanMat{W}, Pbar::TanMat{W},
+    rec::TanPredRec{W}, rv::TanPredRev{W}, fw::TanForward{W}, mod::TanModel{W},
+    acc::TanAcc{W}, w::Float64, lists::Union{Nothing,TanSeriesLists}) where {W}
+    Ps, Pt, dyn = rv.Ps, rv.Pt, mod.dyn
+    snoise, dt = rec.snoise[], rec.dt[]
+    _tan_sym!(Ps, Pbar)
+    _tan_copy!(Pt, rec.P)
+    _tan_diag!(Pt, 1e-10)
+    snoise || _tan_add_stationary!(Pt, -1.0, _tan_stationary(fw, mod), mod)
+    _tan_apa_reverse!(Abar, rv.Pnew, rv.nn1, Ps, rec.A, Pt, lists)
+    if !snoise
+        # X's cotangent, `Ps - A' Ps A` over the diffusing states.
+        st = fw.stat
+        if mod.aug
+            Qb = (fw.aug::TanAugFw{W}).Qb
+            _tan_gather!(Qb, Ps, dyn, dyn)
+            _tan_comb!(st.Xbar, ((w, Qb),), st.pending)
+            _tan_gather!(Qb, rv.Pnew, dyn, dyn)
+            _tan_comb!(st.Xbar, ((-w, Qb),), true)
+        else
+            _tan_comb!(st.Xbar, ((w, Ps), (-w, rv.Pnew)), st.pending)
+        end
+        st.pending = true
+    elseif mod.aug
+        fa = fw.aug::TanAugFw{W}
+        _tan_gather!(fa.Qb, Ps, dyn, dyn)
+        _tan_noise_series!(fa.serna, fa.tabn, mod.JAd, mod.Qd, dt, mod.drows)
+        if mod.drows
+            _tan_zero!(fa.JAdbar)
+            _tan_zero!(fa.Qdbar)
+            _tan_series_noise_pullback!(fa.JAdbar, fa.Qdbar, fa.serna, fa.Qb)
+            _tan_scatter!(JAxbar, 1.0, fa.JAdbar, dyn, dyn)
+            _tan_scatter!(acc.Qc, w, fa.Qdbar, dyn, dyn)
+        else
+            _tan_series_noise_table_pullback!(fa.tabn, fa.serna, fa.Qb, w)
+        end
+    else
+        # The series run again and pulled back, onto its table's powers,
+        # weighted, where it has one.
+        _tan_noise_series!(fw.sern, fw.tabn, mod.JAx, mod.Qc, dt, mod.drows)
+        if mod.drows
+            _tan_zero!(rv.JAxdbar)
+            _tan_zero!(rv.Qcdbar)
+            _tan_series_noise_pullback!(rv.JAxdbar, rv.Qcdbar, fw.sern, Ps)
+            _tan_comb!(JAxbar, ((1.0, rv.JAxdbar),), true)
+            _tan_comb!(acc.Qc, ((w, rv.Qcdbar),), true)
+        else
+            _tan_series_noise_table_pullback!(fw.tabn, fw.sern, Ps, w)
+        end
+    end
+    return nothing
+end
 
 """
 Undo one prediction (`_reverse_predict!`, continuous time, closed forms, every
@@ -725,9 +834,9 @@ function _tan_reverse_predict!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPredRec
     w::Float64, hs::TanHybState{W}) where {W}
     mod.ct || return _tan_reverse_predict_dt!(xbar, Pbar, rec, rv, mod, acc, w, hs)
     mod.aug && return _tan_reverse_predict_aug!(xbar, Pbar, rec, rv, fw, mod, acc, w, hs)
-    A, JAx, X = rec.A, mod.JAx, fw.X
-    Abar, JAxbar, Ps = rv.Abar, rv.JAxbar, rv.Ps
-    sint, snoise, dt = rec.sint[], rec.snoise[], rec.dt[]
+    A, JAx = rec.A, mod.JAx
+    Abar, JAxbar = rv.Abar, rv.JAxbar
+    sint, dt = rec.sint[], rec.dt[]
     chain = _tan_chain_exp(mod, sint, fw.n)
     lists = chain && fw.tabi.lists.on ? fw.tabi.lists : nothing
     _tan_zero!(JAxbar)
@@ -746,36 +855,7 @@ function _tan_reverse_predict!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPredRec
         end
     end
     _tan_mulTvec!(rv.xnew, A, xbar)
-    # The covariance: P+ = A (P + eps I) A' + dDIFF.
-    _tan_sym!(Ps, Pbar)
-    _tan_copy!(rv.Pt, rec.P)
-    _tan_diag!(rv.Pt, 1e-10)
-    _tan_apa_reverse!(Abar, rv.Pnew, rv.nn1, rv.nn2, Ps, A, rv.Pt, lists)
-    if snoise
-        # dDIFF = V, its series run again and pulled back -- onto its table's
-        # powers, weighted, where it has one; it reads no A.
-        _tan_noise_series!(fw.sern, fw.tabn, JAx, mod.Qc, dt, mod.drows)
-        _tan_zero!(rv.JAxdbar)
-        _tan_zero!(rv.Qcdbar)
-        if mod.drows
-            _tan_series_noise_pullback!(rv.JAxdbar, rv.Qcdbar, fw.sern, Ps)
-        else
-            _tan_series_noise_table_pullback!(fw.tabn, fw.sern, Ps, w)
-        end
-    else
-        # dDIFF = X - A X A', its cotangent Ps (symmetric already).
-        _tan_mulTN!(rv.kk6, A, Ps)
-        _tan_mul!(rv.Xbar, rv.kk6, A)
-        _tan_comb!(rv.Xbar, ((1.0, Ps),), -1.0)  # Xbar = Qb - A' Qb A
-        _tan_mul!(rv.kk6, Ps, A)
-        _tan_mulNT!(rv.Adbar, rv.kk6, X)
-        _tan_mulTN!(rv.kk6, Ps, A)
-        _tan_mul!(rv.Adbar, rv.kk6, X, true, true)
-        _tan_scale!(rv.Adbar, -1.0)  # -(Qb A X' + Qb' A X)
-        _tan_comb!(Abar, ((1.0, rv.Adbar),), true)
-        # X = lyap(JAx, Qc).
-        _tan_lyap_pullback!(rv.JAxdbar, rv.Qcdbar, fw.ly, JAx, X, rv.Xbar)
-    end
+    _tan_reverse_predict_cov!(Abar, JAxbar, Pbar, rec, rv, fw, mod, acc, w, lists)
     if sint
         # dINT = Phi affine, the series run again: affine's cotangent Phi'
         # xbar, and Phi's, with the hybrid's columns', pulled back.
@@ -802,9 +882,7 @@ function _tan_reverse_predict!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPredRec
     # parts cancel where DRIFT is JAx, and otherwise go to each, and to x.
     _tan_lincomb!(acc.CINT, true, acc.CINT, w, rv.affbar)
     mod.rows && _tan_offset_reverse!(acc, JAxbar, rv, rec, mod, rv.affbar, w)
-    _tan_comb!(JAxbar, ((1.0, rv.JAxdbar),), true)
     _tan_comb!(acc.JAx, ((w, JAxbar),), true)
-    _tan_comb!(acc.Qc, ((w, rv.Qcdbar),), true)
     chain || _tan_enqueue!(acc, rec.dt[], Abar, w)
     return _tan_predict_handback!(xbar, Pbar, rv, rec)
 end
@@ -877,10 +955,7 @@ function _tan_reverse_predict_dt!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPred
     _tan_sym!(Ps, Pbar)
     _tan_copy!(rv.Pt, rec.P)
     _tan_diag!(rv.Pt, 1e-10)
-    _tan_mul!(rv.nn1, Ps, A)
-    _tan_mul!(Abar, rv.nn1, rv.Pt, 2.0, true)
-    _tan_mulTN!(rv.nn2, A, Ps)
-    _tan_mul!(rv.Pnew, rv.nn2, A)
+    _tan_apa_reverse!(Abar, rv.Pnew, rv.nn1, Ps, A, rv.Pt, nothing)
     _tan_comb!(acc.Qc, ((w, Ps),), true)
     _tan_comb!(acc.JAx, ((w, Abar),), true)
     _tan_copy!(xbar, rv.xnew)
@@ -1079,10 +1154,10 @@ function _tan_reverse_errors!(Rbar::TanMat{W}, w::Float64, c::TanUpdScratch{W},
 end
 
 """What a block's subjects share: `_tan_forward_begin!`, and JAx' and its
-factors; no series cotangents pending."""
+factors; no cotangents pending."""
 function _tan_sweep_begin!(sw::TanSweep{W}, mod::TanModel{W}) where {W}
     _tan_forward_begin!(sw.fw, mod)
-    _tan_series_drop!(sw.fw)
+    _tan_intervals_drop!(sw.fw)
     mod.ct || return sw
     if mod.aug
         fa = sw.fw.aug::TanAugFw{W}
@@ -1102,15 +1177,14 @@ end
 `_tan_predict!` where the model has states outside its blocks
 (`_compute_discrete_time_form!`'s `naff` and `dyn`): the exponential over every
 state, the intercept's solve over the leading block of genuine dynamics,
-`dINT = JAa \\ (Aa affine_a - affine_a)` or its series, zero beyond it, and the
-noise over the diffusing states, `X - Ad X Ad'` or its series, zero elsewhere;
-the hybrid's columns as the intercept (`_tan_hybrid_predict_aug!`).
+`dINT = JAa \\ (Aa affine_a - affine_a)` or its series, zero beyond it; the
+hybrid's columns as the intercept (`_tan_hybrid_predict_aug!`).
 """
 function _tan_predict_aug!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
     fw::TanForward{W}, mod::TanModel{W}, dt::Float64, hs::TanHybState{W},
     lin::TanVec{W}=x, mid::Bool=false) where {W}
     fa = fw.aug::TanAugFw{W}
-    na, dyn = mod.na, mod.dyn
+    na = mod.na
     sint = _series_needed(fw.minpivot[], dt)
     snoise = _series_needed(fw.conditioning[], dt)
     rec.sint[] = sint
@@ -1150,23 +1224,7 @@ function _tan_predict_aug!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
     _tan_scatter!(dINT, 1.0, da, 1:na)
     _tan_mulvec!(fw.v1, A, x)
     _tan_lincomb!(x, true, fw.v1, true, dINT)
-    _tan_diag!(P, 1e-10)
-    _tan_lower_to_upper!(P)
-    _tan_apa!(fw.nn2, fw.nn1, A, P, lists)
-    D = fa.dD
-    _tan_zero!(D)
-    if snoise
-        _tan_scatter!(D, 1.0,
-            _tan_noise_series!(fa.serna, fa.tabn, mod.JAd, mod.Qd, dt, mod.drows), dyn, dyn)
-    else
-        _tan_gather!(fa.Ad, A, dyn, dyn)
-        _tan_mul!(fa.kk1, fa.Ad, fa.Xd)
-        _tan_copy!(fa.kk2, fa.Xd)
-        _tan_mulNT!(fa.kk2, fa.kk1, fa.Ad, -1.0, true)
-        _tan_scatter!(D, 1.0, fa.kk2, dyn, dyn)
-    end
-    _tan_comb!(P, ((1.0, fw.nn2), (1.0, D)))
-    _tan_lower_to_upper!(P)
+    _tan_predict_cov!(P, A, fw, mod, dt, snoise, lists)
     # The hybrid's columns, on scratch the intercept is done with; each branch
     # a call of its own, as `_tan_reverse_predict!`'s.
     if _tan_hcols(mod)
@@ -1187,10 +1245,10 @@ function _tan_reverse_predict_aug!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPre
     rv::TanPredRev{W}, fw::TanForward{W}, mod::TanModel{W}, acc::TanAcc{W},
     w::Float64, hs::TanHybState{W}) where {W}
     fa = fw.aug::TanAugFw{W}
-    na, dyn = mod.na, mod.dyn
+    na = mod.na
     A = rec.A
-    Abar, JAxbar, Ps = rv.Abar, rv.JAxbar, rv.Ps
-    sint, snoise, dt = rec.sint[], rec.snoise[], rec.dt[]
+    Abar, JAxbar = rv.Abar, rv.JAxbar
+    sint, dt = rec.sint[], rec.dt[]
     chain = _tan_chain_exp(mod, sint, fw.n)
     lists = chain && fa.tabi.lists.on ? fa.tabi.lists : nothing
     _tan_zero!(JAxbar)
@@ -1208,39 +1266,7 @@ function _tan_reverse_predict_aug!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPre
         end
     end
     _tan_mulTvec!(rv.xnew, A, xbar)
-    # The covariance, P+ = A (P + eps I) A' + dDIFF.
-    _tan_sym!(Ps, Pbar)
-    _tan_copy!(rv.Pt, rec.P)
-    _tan_diag!(rv.Pt, 1e-10)
-    _tan_apa_reverse!(Abar, rv.Pnew, rv.nn1, rv.nn2, Ps, A, rv.Pt, lists)
-    # The noise over the diffusing states.
-    Qb = fa.Qb
-    _tan_gather!(Qb, Ps, dyn, dyn)
-    _tan_zero!(fa.JAdbar)
-    _tan_zero!(fa.Qdbar)
-    if snoise
-        _tan_noise_series!(fa.serna, fa.tabn, mod.JAd, mod.Qd, dt, mod.drows)
-        if mod.drows
-            _tan_series_noise_pullback!(fa.JAdbar, fa.Qdbar, fa.serna, Qb)
-        else
-            _tan_series_noise_table_pullback!(fa.tabn, fa.serna, Qb, w)
-        end
-    else
-        Ad, Xd = fa.Ad, fa.Xd
-        _tan_gather!(Ad, A, dyn, dyn)
-        _tan_mulTN!(fa.kk1, Ad, Qb)
-        _tan_mul!(fa.Xbar, fa.kk1, Ad)
-        _tan_comb!(fa.Xbar, ((1.0, Qb),), -1.0)  # Xbar = Qb - Ad' Qb Ad
-        _tan_mul!(fa.kk1, Qb, Ad)
-        _tan_mulNT!(fa.Adbar, fa.kk1, Xd)
-        _tan_mulTN!(fa.kk1, Qb, Ad)
-        _tan_mul!(fa.Adbar, fa.kk1, Xd, true, true)
-        _tan_scale!(fa.Adbar, -1.0)
-        _tan_scatter!(Abar, 1.0, fa.Adbar, dyn, dyn)
-        _tan_lyap_pullback!(fa.JAdbar, fa.Qdbar, fa.lya, mod.JAd, Xd, fa.Xbar)
-    end
-    _tan_scatter!(JAxbar, 1.0, fa.JAdbar, dyn, dyn)
-    _tan_scatter!(acc.Qc, w, fa.Qdbar, dyn, dyn)
+    _tan_reverse_predict_cov!(Abar, JAxbar, Pbar, rec, rv, fw, mod, acc, w, lists)
     # The intercept over the leading block.
     ra, xa, affa = fa.ra, fa.sbar, fa.affa
     _tan_gather!(ra, rec.affine, 1:na)

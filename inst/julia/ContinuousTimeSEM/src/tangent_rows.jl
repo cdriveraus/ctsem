@@ -773,11 +773,12 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         kind, idx, s = R.prog[e]
         if kind == 1
             # The stretch this group began is over: the cotangents of what it
-            # wrote onto the cells -- the exponential's directions first where
-            # it wrote the drift, on the drift they were queued at -- then
-            # through the group.
+            # wrote onto the cells -- the exponential's directions and the
+            # stationary covariance's first where it wrote the drift or the
+            # diffusion, on those they were taken at -- then through the group.
             sn = R.snaps[s]
-            (sn.mask[] & _TAN_M_JAX) != 0 && _tan_flush_frechet!(acc, fw, mod, sw.sT)
+            (sn.mask[] & (_TAN_M_JAX | _TAN_M_QC)) != 0 &&
+                _tan_flush_frechet!(acc, fw, mod, sw.sT)
             _tan_rows_flush!(R, acc, sp, sn, sn.mask[])
             fill!(R.xbarW, zero(DW))
             _reverse_group!(R.allbar, R.xbarW, awsW.tape.groups[idx], sp, awsW)

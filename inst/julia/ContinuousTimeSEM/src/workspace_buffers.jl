@@ -121,7 +121,7 @@ the column of manifest `j`, 0 for none; `item[c]` the hybrid item of column
 slope and, for a predictor's effect, predictor); `X`, the state mean's
 dependence on them (`n x q`); `Xinc`, what the last prediction substep added to
 a continuous intercept's column, which the tape records; the accumulated `S = sum V' S_t^-1 V` and `s = sum V' S_t^-1 y_t`;
-row scratch; and `Jc`, `jv`, `piv` for the intercept Jacobian's solve. Mutable so
+row scratch; and `jv` for the intercept Jacobian's solve. Mutable so
 the arrays can grow when a model needs more than the empty default -- the
 workspace may be built before the Laplace objective fills `CTSEMHybrid`.
 
@@ -188,9 +188,7 @@ mutable struct CTSEMHybridBuffers{T}
     Xinc::Matrix{T}
     S::Matrix{T}
     s::Vector{T}
-    Jc::Matrix{T}
     jv::Vector{T}
-    piv::Vector{Int}
     J::Matrix{T}
     svj::Vector{T}
     apj::Vector{T}
@@ -201,7 +199,7 @@ CTSEMHybridBuffers{T}() where {T} = CTSEMHybridBuffers{T}(false, false, _HYBRID_
     zeros(T, 0, 0), 0, Int[], zeros(T, 0, 0), T[], false, -1, 0,
     Int[], Int[], Int[], Int[], Float64[], Int[],
     zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), T[],
-    zeros(T, 0, 0), T[], Int[], zeros(T, 0, 0), T[], T[], zeros(T, 0, 0))
+    T[], zeros(T, 0, 0), T[], T[], zeros(T, 0, 0))
 
 """
     CTSEMMomentClass

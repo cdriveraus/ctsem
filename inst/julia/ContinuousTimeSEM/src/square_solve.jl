@@ -153,3 +153,33 @@ function _lu_solve_generic!(LU::AbstractMatrix{T}, piv::AbstractVector{Int},
     end
     return B
 end
+
+"""
+    _lu_solve_transposed!(LU, piv, b, n)
+
+Solve `A' x = b` in place for a vector `b`, given `A`'s factors as
+`_lu_factor_generic!` left them: `U'` by forward substitution, then each step of
+the elimination transposed, last first.
+"""
+function _lu_solve_transposed!(LU::AbstractMatrix{T}, piv::AbstractVector{Int},
+    b::AbstractVector{T}, n::Int) where {T}
+    @inbounds for i in 1:n
+        acc = b[i]
+        for k in 1:(i - 1)
+            acc -= LU[k, i] * b[k]
+        end
+        b[i] = acc / LU[i, i]
+    end
+    @inbounds for k in n:-1:1
+        acc = b[k]
+        for i in (k + 1):n
+            acc -= LU[i, k] * b[i]
+        end
+        b[k] = acc
+        p = piv[k]
+        if p != k
+            b[k], b[p] = b[p], b[k]
+        end
+    end
+    return b
+end

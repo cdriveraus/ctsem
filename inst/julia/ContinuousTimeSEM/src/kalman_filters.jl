@@ -240,7 +240,8 @@ end
 @inline function _ekf_predict_step!(ws::ContinuousEKFWorkspace, pars, Δt,
     DIFFUSIONcov::AbstractMatrix, lin::AbstractArray=ws.state)
     # Map continuous-time dynamics to discrete time. Discretization provides:
-    #   A_d = dDRIFT, b_d = dINT, Q_d = dDIFFUSION
+    #   A_d = dDRIFT, b_d = dINT, and Q_d as `_compute_discrete_time_form!`
+    #   leaves it
     # The moment-matched prediction's correction to the mean
     # (`_ekf_moment_cells!`), empty when this substep is the EKF's. `lin` is
     # the state the local affine model is taken about, the state the step
@@ -260,6 +261,11 @@ end
     # Predict mean and covariance.
     #   x_{t|t-1} = A_d * x_{t-1|t-1} + b_d
     #   P_{t|t-1} = A_d * P_{t-1|t-1} * A_d' + Q_d
+    # and where Q_d = X - A_d X A_d', with X the stationary covariance over the
+    # diffusing states,
+    #   P_{t|t-1} = X + A_d * (P_{t-1|t-1} - X) * A_d'
+    # at half the products, forward and in reverse. `X` is zero past those
+    # states, which none of them drives, so `A_d X A_d'` is too.
     _ctsem_mulvec!(ws.bufferQ.r, ws.discrete_ca.dDRIFT, ws.state)
     @. ws.state = ws.bufferQ.r + ws.discrete_ca.dINT
 
@@ -285,13 +291,21 @@ end
     # wrapper's upper triangle is filled in and the product taken on `.data`
     # by the engine's own kernels.
     _copy_lower_to_upper!(ws.P_update.data, ws.state_dim)
+    stationary = ws.continuous_time && !ws.discretization_buffer.series.noise
+    X, dyn = ws.diffusion_buffer.out, ws.diffusion_state_indices
+    stationary && _add_block!(ws.P_update.data, -1, X, dyn)
     _ctsem_mul!(ws.bufferQ.intermediate, ws.discrete_ca.dDRIFT, ws.P_update.data)
     _mul_right_transpose!(ws.P_predict.data, ws.bufferQ.intermediate, ws.discrete_ca.dDRIFT, ws.state_dim, ws.state_dim, ws.state_dim)
-    ws.P_predict.data .+= ws.discrete_ca.dDIFFUSION
+    if stationary
+        _add_block!(ws.P_predict.data, 1, X, dyn)
+    else
+        ws.P_predict.data .+= ws.discrete_ca.dDIFFUSION
+    end
     _copy_lower_to_upper!(ws.P_predict.data, ws.state_dim)
     ws.hyb.active && ws.hyb.q > 0 &&
         _ekf_gaussian_call(ws, _hybrid_predict!, _ekf_hybrid_refused, ws.hyb,
-            ws.discrete_ca.dDRIFT, pars.JAx, ws.discretization_buffer.series_icpt,
+            ws.discrete_ca.dDRIFT, ws.discretization_cache.factors,
+            ws.discretization_buffer.series_icpt,
             ws.affine_buffer.dim, Δt, ws.state_dim, ws.continuous_time)
     return nothing
 end

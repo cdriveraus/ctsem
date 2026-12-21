@@ -376,7 +376,7 @@ end
 # O(m n^2) where Horner's rule is O(m n^3); only the doublings stay products.
 # The reverse adds each interval's cotangents onto the powers, already
 # weighted, and pulls them through the power chains once
-# (`_tan_series_release!`), where the exponential's queued directions are
+# (`_tan_intervals_release!`), where the exponential's queued directions are
 # released (`_tan_flush_frechet!`) -- which every reverse sweep does before its
 # cotangents are read. On the affect pilot, whose slow tier puts nearly every
 # interval on the series, Horner's rule was half of a Laplace value and
@@ -474,7 +474,7 @@ end
 where it holds another drift's, built as the series asks (`_tan_table_extend!`).
 Cotangents pending on the drift it leaves are an error: a reverse sweep
 releases them before its drift changes, and a sweep starts with none
-(`_tan_series_drop!`)."""
+(`_tan_intervals_drop!`)."""
 function _tan_table_for!(tab::TanSeriesTable{W}, J::TanMat{W}, Q) where {W}
     tab.valid && _tan_identical(tab.J, J) && (!tab.noise || _tan_identical(tab.Q, Q)) &&
         return tab

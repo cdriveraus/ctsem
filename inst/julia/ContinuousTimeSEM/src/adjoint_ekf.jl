@@ -1316,21 +1316,24 @@ Forward, on the dynamic index subset `D = dyn` of size `k`:
     affine[i]    = CINT[i] + Σⱼ (DRIFT[i,j] - JAx[i,j]) x[j]      (i ≤ naff)
     s[i]         = -affine[i] + Σ_q A[i,q] affine[q]              (q ≤ naff)
     dINT[1:naff] = JAx[1:naff,1:naff] \\ s
-    X            = lyap(JAx[D,D], Qc[D,D])
-    dDIFF[D,D]   = X - A[D,D] X A[D,D]'
+    X            = lyap(JAx[D,D], Qc[D,D]), zero outside D
     x⁺           = A x + dINT
-    P⁺           = A (P + εI) A' + dDIFF
+    P⁺           = X + A (P + εI - X) A'
 
 Note `A` is the matrix exponential itself: this port sets `dDRIFT = eJAx`, so
 the discrete drift and the exponential are the same object and share one
 cotangent.
 
-Where a pivot was small against the interval the forward pass took either of
-two lines as the integral it is instead -- `dINT[1:naff] = Φ affine` with
-`Φ = ∫₀^dt e^{JAx s} ds`, and `dDIFF[D,D] = ∫₀^dt e^{JAx s} Qc e^{JAx' s} ds`
--- and the record says which (`series_intercept`, `series_noise`). Neither
-reads `A`, so on those lines nothing reaches `Ā`; see
+Where a pivot was small against the interval the forward pass took either the
+intercept or the noise as the integral it is instead -- `dINT[1:naff] = Φ affine`
+with `Φ = ∫₀^dt e^{JAx s} ds`, and `P⁺ = A (P + εI) A' + V` with
+`V[D,D] = ∫₀^dt e^{JAx s} Qc e^{JAx' s} ds` -- and the record says which
+(`series_intercept`, `series_noise`). Neither integral reads `A`; see
 `series_discretization.jl`.
+
+`X` is one matrix for every interval under a drift and a diffusion, so its
+cotangent waits for the others' (`_defer_stationary!`), as the exponential's
+direction does for those of its interval (`_frechet_enqueue!`).
 
 Two different sub-blocks appear, and conflating them was a bug. `D = dyn` is
 `diffusion_state_indices`, the states with their own diffusion; the Lyapunov
@@ -1378,15 +1381,7 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     Ps         = _rs(sc.Ps, n, n)
     Ptilde     = _rs(sc.Pr, n, n)
     nn1        = _rs(sc.nn1, n, n)
-    nn2        = _rs(sc.nn2, n, n)
     scaled     = _rs(sc.nn4, n, n)
-    Qc_bar     = _rs(sc.nn5, n, n)
-    Ad         = _rs(sc.kk1, k, k)
-    JAxd       = _rs(sc.kk2, k, k)
-    Qb         = _rs(sc.kk3, k, k)
-    X̄          = _rs(sc.kk4, k, k)
-    Ād         = _rs(sc.kk5, k, k)
-    kk6        = _rs(sc.kk6, k, k)
     x̄_new      = _rs(sc.xbar_new, n)
     dINT_bar   = _rs(sc.nv1, n)
     # The intercept solve and the affine offset run over the leading `naff`
@@ -1396,11 +1391,11 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     s̄          = _rs(sc.av1, naff)
     affine_bar = _rs(sc.av2, naff)
     aa1        = _rs(sc.aa1, naff, naff)
+    # The drift's factors, which the forward pass left for its last interval's
+    # drift: a linear model's only one.
+    factors = aws.ekf_ws.discretization_cache.factors
+    record.series_intercept || _drift_factors!(factors, JAx, naff)
 
-    @inbounds for j in 1:k, i in 1:k
-        Ad[i, j] = A[dyn[i], dyn[j]]
-        JAxd[i, j] = JAx[dyn[i], dyn[j]]
-    end
     fill!(Ā, zero(T))
     fill!(JAx_bar, zero(T))
 
@@ -1409,40 +1404,34 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # and the integrated deviations' X⁺ = A X + Xinc (`CTSEMHybrid`), a
     # continuous intercept's increment reversed through `JAx_bar` and `Ā` as
     # the intercept's own is below.
-    hyb === nothing || _hybrid_reverse_predict!(Ā, JAx_bar, A, JAx, hyb,
+    hyb === nothing || _hybrid_reverse_predict!(Ā, JAx_bar, A, JAx, factors, hyb,
         aws.sp.hybrid, record, n, aws.affine_dim, sc, record.dt)
     copyto!(dINT_bar, x̄)
     _ctsem_mulTvec!(x̄_new, A, x̄)
 
-    # --- covariance: P⁺ = A (P + εI) A' + dDIFF
+    # --- covariance: P⁺ = X + A (P + εI - X) A', or A (P + εI) A' + V
     _symmetrize_into!(Ps, P̄)
+    _ctsem_mul!(nn1, Ps, A)
+    _ctsem_mulTN!(P̄_new, A, nn1)
     if jaxfree
         copyto!(Ptilde, record.P_in)
         _ridge_diagonal!(Ptilde, n, _CTSEM_RIDGE)
+        record.series_noise || _add_block!(Ptilde, -1, record.Xlyap, dyn)
         # d(A P̃ A')/dA contracted with P̄ is P̄ A P̃' + P̄' A P̃; both P̄
         # (symmetrised just above) and P̃ are symmetric, so that collapses to
         # twice one term.
-        _ctsem_mul!(nn1, Ps, A)
         _ctsem_mul!(Ā, nn1, Ptilde, T(2), one(T))
     end
-    _ctsem_mulTN!(nn2, A, Ps)
-    _ctsem_mul!(P̄_new, nn2, A)
-    # `dDIFF_bar` is `Ps`, so `Ps` has to survive until `Qb` is taken from it.
 
-    # --- dDIFF[D,D] = X - Ad X Ad'
-    @inbounds for j in 1:k, i in 1:k
-        Qb[i, j] = (Ps[dyn[i], dyn[j]] + Ps[dyn[j], dyn[i]]) / 2
-    end
-    JAxd_bar = sc.kk7
-    Qcd_bar = sc.kk8
     if record.series_noise
-        # --- dDIFF[D,D] = V(JAx[D,D], Qc[D,D], dt), the integral itself; see
-        # `series_discretization.jl`. It reads no exponential, so Ād is zero.
-        # Its cotangents wait on the table's powers until `_flush_series!`, so
-        # nothing reaches JAx or DIFFUSION from this row directly.
-        fill!(Ād, zero(T))
-        fill!(JAxd_bar, zero(T))
-        fill!(Qcd_bar, zero(T))
+        # --- V(JAx[D,D], Qc[D,D], dt), whose cotangent is Ps over D, waits on
+        # its table's powers until `_flush_intervals!`.
+        JAxd = _rs(sc.kk2, k, k)
+        Qb = _rs(sc.kk3, k, k)
+        @inbounds for j in 1:k, i in 1:k
+            JAxd[i, j] = JAx[dyn[i], dyn[j]]
+            Qb[i, j] = Ps[dyn[i], dyn[j]]
+        end
         sr = aws.series_reverse
         if !(_series_table_matches(sr.noise, JAxd, record.Qd, k) &&
                 _ctsem_same_matrix(sr.diffusion, record.DIFFUSION, n))
@@ -1456,29 +1445,14 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         _series_table_extend!(sr.noise, sc.series.m)
         _series_noise_table_pullback!(sr.noise_bar, sc.series, sr.noise, k, Qb)
     else
-        X = record.Xlyap
-        _ctsem_mulTN!(kk6, Ad, Qb)
-        _ctsem_mul!(X̄, kk6, Ad)
-        X̄ .= Qb .- X̄                                   # X̄ = Qb - Ad' Qb Ad
-        if jaxfree
-            _ctsem_mul!(kk6, Qb, Ad)
-            _ctsem_mulNT!(Ād, kk6, X)
-            _ctsem_mulTN!(kk6, Qb, Ad)
-            _ctsem_mul!(Ād, kk6, X, one(T), one(T))
-            Ād .= .-Ād                                 # Ād = -(Qb Ad X' + Qb' Ad X)
-        else
-            fill!(Ād, zero(T))
-        end
-
-        # --- X = lyap(JAx[D,D], Qc[D,D])
-        _ctsem_lyap_pullback!(JAxd_bar, Qcd_bar, sc.kk9, JAxd, X, X̄, lyap_buffer)
+        _defer_stationary!(aws, record, Ps, P̄_new, θ̄ca, dyn, n)
     end
 
     if record.series_intercept
         # --- dINT[1:naff] = Phi affine, Phi = int_0^dt e^{JAx s} ds over the
         # leading block, taken as a series; see `series_discretization.jl`.
         # Like the noise series it reads no exponential, so nothing reaches Ā,
-        # and its cotangent waits on the table's powers (`_flush_series!`).
+        # and its cotangent waits on the table's powers (`_flush_intervals!`).
         sr = aws.series_reverse
         if jaxfree && !_series_table_matches(sr.intercept, JAx, nothing, naff)
             _flush_series_intercept!(aws, θ̄ca)
@@ -1508,12 +1482,7 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         # with no gather, and its two outer products go straight into the full
         # cotangents rather than through a sub-block that then has to be scattered.
         @inbounds for i in 1:naff; s̄[i] = dINT_bar[i]; end
-        # `transpose(JAx) \ s̄` would be a LAPACK `getrf!`/`getrs!` pair, once per
-        # prediction substep, on a matrix of the dynamic-state size. At that size
-        # the call is mostly OpenBLAS's process-global buffer lock -- see
-        # `small_linalg.jl` -- so it goes through the engine's own LU instead.
-        @inbounds for j in 1:naff, i in 1:naff; aa1[i, j] = JAx[j, i]; end
-        _solve_square_system_generic!(aa1, s̄, sc.piv, naff)
+        _lu_solve_transposed!(factors.LU, factors.piv, s̄, naff)
         @inbounds for j in 1:naff, i in 1:naff
             JAx_bar[i, j] -= s̄[i] * record.dINT_dynamic[j]
         end
@@ -1552,12 +1521,6 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # correction, whose cotangent is the offset's (`_reverse_moment!`).
     record.moment && _moment_cbar!(aws, affine_bar, naff)
 
-    # Scatter the dynamic-block contributions back into the full matrices.
-    @inbounds for j in 1:k, i in 1:k
-        Ā[dyn[i], dyn[j]] += Ād[i, j]
-        JAx_bar[dyn[i], dyn[j]] += JAxd_bar[i, j]
-    end
-
     @inbounds for j in 1:n, i in 1:n
         θ̄JAx[i, j] += JAx_bar[i, j]
     end
@@ -1578,13 +1541,6 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         # value here and constructing the `Val` costs a dynamic dispatch per row.
         _frechet_enqueue!(aws, record.dt, scaled, Ā)
     end
-
-    # --- Qc = sdcovsqrt2cov(DIFFUSION); only the dynamic block was consumed.
-    fill!(Qc_bar, zero(T))
-    @inbounds for j in 1:k, i in 1:k
-        Qc_bar[dyn[i], dyn[j]] = Qcd_bar[i, j]
-    end
-    _defer_diffusion!(aws, record.DIFFUSION, Qc_bar, θ̄ca, n)
 
     if record.mid
         # A midpoint step's second stage (`_ekf_midpoint_substep!`): what
@@ -2540,6 +2496,7 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
     (aws.chunk_active && aws.chunk_dvar) || (aws.dvar_pending = false)
     aws.series_reverse.noise_bar.pending = false
     aws.series_reverse.intercept_bar.pending = false
+    aws.stationary_bar.pending = false
     # Constructed here rather than read from the workspace on purpose: a
     # `ComponentVector` view is a free wrapper around `θ̄`, but a workspace
     # field holding one has to be `Any`-typed (its axis type is model
@@ -2571,9 +2528,9 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
         end
         entry_index -= 1
     end
-    # Before the diffusion's release, which the noise table's feeds. A batch
+    # Before the diffusion's release, which these feed. A batch
     # that spans the chunk's subjects stays pending; the chunk releases it.
-    _flush_series!(aws, θ̄ca, n)
+    _flush_intervals!(aws, θ̄ca, n)
     (aws.chunk_active && aws.chunk_mvar) || _flush_manifestvar!(aws, θ̄ca, m)
     (aws.chunk_active && aws.chunk_dvar) || _flush_diffusion!(aws, θ̄ca, n)
 
@@ -2633,7 +2590,7 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         # puts a group between every pair of prediction substeps in an
         # otherwise entirely linear model.
         (aws.groups_write_jax || aws.groups_write_diffusion) &&
-            _flush_series!(aws, θ̄ca, n)
+            _flush_intervals!(aws, θ̄ca, n)
         aws.groups_write_jax && _flush_frechet!(aws)
         aws.groups_write_manifestvar && _flush_manifestvar!(aws, θ̄ca, m)
         aws.groups_write_diffusion && _flush_diffusion!(aws, θ̄ca, n)
@@ -2767,18 +2724,91 @@ function _defer_diffusion!(aws, mat, cov_bar, θ̄ca, n::Int)
 end
 
 """
-    _flush_series!(aws, θ̄ca, n)
+The cotangent of the stationary covariance `X` that the intervals under one
+drift and diffusion share (`_reverse_predict!`), held until either changes:
+`X`'s pullback, a transposed Lyapunov solve and two products, is linear in it.
+`J` and `X` are the blocks over the `k` diffusing states, `DIFFUSION` the raw
+matrix the covariance was built from.
+"""
+mutable struct CTSEMStationaryBar{T}
+    pending::Bool
+    J::Matrix{T}
+    X::Matrix{T}
+    DIFFUSION::Matrix{T}
+    Xbar::Matrix{T}
+    Jbar::Matrix{T}
+    Qbar::Matrix{T}
+    rhs::Matrix{T}
+    Qfull::Matrix{T}
+end
+CTSEMStationaryBar(::Type{T}, n::Int, k::Int) where {T} = CTSEMStationaryBar{T}(false,
+    zeros(T, k, k), zeros(T, k, k), zeros(T, n, n), zeros(T, k, k), zeros(T, k, k),
+    zeros(T, k, k), zeros(T, k, k), zeros(T, n, n))
 
-Release the cotangents the series route's intervals left on their tables'
-powers (`SeriesTable`): pull them through the power chains once, into JAx's
+"""
+Add `X`'s cotangent from one interval, `Ps - A' Ps A` over the diffusing states
+`dyn`, to what is held, releasing that first where it belongs to another drift
+or diffusion. A model with no group writing either has one of each for the walk,
+and is not compared.
+"""
+function _defer_stationary!(aws, record, Ps, APA, θ̄ca, dyn, n::Int)
+    sb = aws.stationary_bar
+    k = length(dyn)
+    JAx = record.JAx
+    if sb.pending && (aws.groups_write_jax || aws.groups_write_diffusion)
+        same = _blocks_identical(sb.X, record.Xlyap, k, k) &&
+            _ctsem_same_matrix(sb.DIFFUSION, record.DIFFUSION, n)
+        @inbounds for j in 1:k, i in 1:k
+            same &= sb.J[i, j] == JAx[dyn[i], dyn[j]]
+        end
+        same || _flush_stationary!(aws, θ̄ca, n)
+    end
+    if !sb.pending
+        @inbounds for j in 1:k, i in 1:k
+            sb.J[i, j] = JAx[dyn[i], dyn[j]]
+        end
+        _copy_block!(sb.X, record.Xlyap, k, k)
+        _copy_block!(sb.DIFFUSION, record.DIFFUSION, n, n)
+        fill!(sb.Xbar, zero(eltype(sb.Xbar)))
+        sb.pending = true
+    end
+    @inbounds for j in 1:k, i in 1:k
+        sb.Xbar[i, j] += Ps[dyn[i], dyn[j]] - APA[dyn[i], dyn[j]]
+    end
+    return nothing
+end
+
+"""Push back whatever `_defer_stationary!` is holding, if anything: into JAx's
+diffusing block, and into the diffusion covariance's cotangent, which goes on
+to `_defer_diffusion!`."""
+function _flush_stationary!(aws, θ̄ca, n::Int)
+    sb = aws.stationary_bar
+    sb.pending || return nothing
+    sb.pending = false
+    dyn = aws.diffusion_state_indices
+    _ctsem_lyap_pullback!(sb.Jbar, sb.Qbar, sb.rhs, sb.J, sb.X, sb.Xbar, aws.lyap_buffer)
+    _add_block!(θ̄ca.JAx, 1, sb.Jbar, dyn)
+    fill!(sb.Qfull, zero(eltype(sb.Qfull)))
+    _add_block!(sb.Qfull, 1, sb.Qbar, dyn)
+    _defer_diffusion!(aws, sb.DIFFUSION, sb.Qfull, θ̄ca, n)
+    return nothing
+end
+
+"""
+    _flush_intervals!(aws, θ̄ca, n)
+
+Release the cotangents the intervals left on what they share: the stationary
+covariance (`_flush_stationary!`), and the series route's powers
+(`SeriesTable`), pulled through the power chains once, into JAx's
 diffusing and affine blocks and, for the noise, into the diffusion covariance,
 which goes on to `_defer_diffusion!` against the raw DIFFUSION the intervals
 read. Linear in what was accumulated, so releasing once for a run of intervals
-on one table is exact. The tape walk calls it when a table's drift changes,
-before a transform group that writes JAx or DIFFUSION cells (whose reverse
-zeroes those cotangents), and at the end of the subject.
+is exact. The tape walk calls it before a transform group that writes JAx or
+DIFFUSION cells (whose reverse zeroes those cotangents) and at the end of the
+subject; each is also released when an interval arrives with another drift.
 """
-function _flush_series!(aws, θ̄ca, n::Int)
+function _flush_intervals!(aws, θ̄ca, n::Int)
+    _flush_stationary!(aws, θ̄ca, n)
     _flush_series_noise!(aws, θ̄ca, n)
     _flush_series_intercept!(aws, θ̄ca)
     return nothing
@@ -3019,7 +3049,7 @@ function _reverse_moment!(x̄::Vector{T}, P̄::Matrix{T}, θ̄::Vector{T}, θ̄c
     record::CTSEMMomentRecord{T}, tape::CTSEMAdjointTape{T}, sp::EKFParameters, aws,
     n::Int, m::Int) where {T}
     # As before any group that writes these cells; see `_ctsem_reverse_tape!`.
-    (aws.groups_write_jax || aws.groups_write_diffusion) && _flush_series!(aws, θ̄ca, n)
+    (aws.groups_write_jax || aws.groups_write_diffusion) && _flush_intervals!(aws, θ̄ca, n)
     aws.groups_write_jax && _flush_frechet!(aws)
     aws.groups_write_manifestvar && _flush_manifestvar!(aws, θ̄ca, m)
     aws.groups_write_diffusion && _flush_diffusion!(aws, θ̄ca, n)
@@ -3302,7 +3332,7 @@ function _reverse_predict_discrete!(XBAR::Vector{T}, PBAR::Matrix{T}, THETA,
     # X_next = A X + Xinc (`CTSEMHybrid`), whose intercept increment reads no
     # parameter here.
     _ctsem_outer!(Abar, XBAR, x, one(T), one(T))
-    hyb === nothing || _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, hyb,
+    hyb === nothing || _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, nothing, hyb,
         aws.sp.hybrid, record, n, aws.affine_dim, sc, record.dt;
         continuous_time=false)
     copyto!(dINT_bar, XBAR)

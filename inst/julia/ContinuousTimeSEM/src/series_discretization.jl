@@ -568,7 +568,7 @@ end
 # The reverse pass adds each interval's cotangents onto the powers
 # (`SeriesTableBar`) and pulls them through the power chains once for the run
 # of intervals that share a table (`_series_table_pullback!`, released by
-# `_flush_series!` in adjoint_ekf.jl as the Fréchet and diffusion cotangents
+# `_flush_intervals!` in adjoint_ekf.jl as the Fréchet and diffusion cotangents
 # are). A drift that changes every row, as a state-dependent one does, builds
 # and releases a table each row, which costs about what Horner's rule did.
 #
@@ -662,7 +662,7 @@ The reverse pass's series tables (`SeriesTable`), one for the noise over the
 `k` diffusing states and one for the intercept over the affine block, with the
 cotangents waiting on their powers, the raw DIFFUSION matrix the noise table's
 intervals defer their diffusion cotangent against, and scratch for releasing
-them (`_flush_series!` in adjoint_ekf.jl).
+them (`_flush_intervals!` in adjoint_ekf.jl).
 """
 struct CTSEMSeriesReverse{T}
     noise::SeriesTable{T}
