@@ -63,7 +63,8 @@ end
 @testset "the sampler's line keeps its estimate" begin
     text = _capture_progress() do
         p = ContinuousTimeSEM.CTSEMProgress(true; label="sampling", overwrite=false)
-        ContinuousTimeSEM._progress_line(p, 188, 200, "logp -253.32")
+        ContinuousTimeSEM._progress_line(p, 188, 200, "logp -253.32";
+            elapsed=3.0)
     end
     # `ndraws` is reached exactly, so extrapolating to it is sound here.
     @test occursin("at this rate", text)
