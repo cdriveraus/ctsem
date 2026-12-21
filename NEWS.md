@@ -2,7 +2,7 @@
 
 
 
-## 20/12/2026
+## 21/12/2026
 ### 4.0.0
 
 A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour. Where Julia is not available, `ctFit()` uses Stan, with a warning.

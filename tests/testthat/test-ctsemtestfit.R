@@ -94,6 +94,10 @@ test_that("the example fit's stored values are the engine's", {
   fresh <- .ctBackendConstrain(ctsemtestfit, tp$samples[rows, , drop = FALSE])
   expect_equal(.ctBackendConstrainRows(tp, rows)[names(fresh)], fresh,
     tolerance = 1e-6, info = stale)
+  # summary() prints the residual covariance from the errors the fit stores.
+  expect_equal(unname(ctsemtestfit$priorerrors),
+    unname(.ctBackendPriorErrors(ctsemtestfit, compute = TRUE)),
+    tolerance = 1e-6, info = stale)
   # And the engine still takes the stored fit.
   k <- ctKalman(ctsemtestfit, subjects = 1)
   expect_gt(nrow(k), 0)
