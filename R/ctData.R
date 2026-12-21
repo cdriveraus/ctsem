@@ -45,6 +45,18 @@ expmGetSubsets <- function(m){
   out
 }
 
+# Each row's selected columns, in order, then zeros: an n x m integer matrix
+# from an n x m 0/1 matrix `sel`.
+.ctPackedColumns <- function(sel) {
+  out <- matrix(0L, nrow(sel), ncol(sel))
+  at <- which(sel == 1L, arr.ind = TRUE)
+  if (nrow(at)) {
+    at <- at[order(at[, 1], at[, 2]), , drop = FALSE]
+    out[cbind(at[, 1], sequence(tabulate(at[, 1], nrow(sel))))] <- as.integer(at[, 2])
+  }
+  out
+}
+
 # Builds the prepared data list (historically "standata"). Shared: ctFit runs it
 # before backend dispatch and passes the result to the julia engine as
 # prepared_data. Do not delete with stan.
@@ -187,40 +199,24 @@ expmGetSubsets <- function(m){
   datalong[,ctm$manifestNames][is.na(datalong[,ctm$manifestNames])]<-99999 #missing data
   
   
+  Ym <- as.matrix(datalong[,ctm$manifestNames,drop=FALSE])
+  observed <- Ym != 99999
+  type <- matrix(ctm$manifesttype, nrow(Ym), ncol(Ym), byrow = TRUE)
+  binary <- observed & type == 1
+  continuous <- observed & type == 0
+  storage.mode(observed) <- storage.mode(binary) <- storage.mode(continuous) <- "integer"
+
   standata <- list(
     Y=cbind(as.matrix(datalong[,ctm$manifestNames])),
     subject=array(as.integer(datalong[,ctm$subjectIDname])),
     time=array(as.numeric(datalong[,ctm$timeName])), 
     ndatapoints=as.integer(nrow(datalong)),
-    nobs_y=array(as.integer(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) length(x[x!=99999]))),dim=nrow(datalong)),
-    whichobs_y=matrix(as.integer(t(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) {
-      out<-as.numeric(which(x!=99999))
-      if(length(out)==0) out<-rep(0,ctm$n.manifest)
-      if(length(out)<ctm$n.manifest) out<-c(out,rep(0,ctm$n.manifest-length(out)))
-      out
-    }) )),nrow=c(nrow(datalong),ncol=ctm$n.manifest)),
-    nbinary_y=array(as.integer(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) 
-      length(x[ctm$manifesttype==1 & x!=99999]))),dim=nrow(datalong)),
-    whichbinary_y=matrix(as.integer(t(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) {
-      out<-as.numeric(which(ctm$manifesttype==1 & x!=99999)) #conditional on whichobs_y
-      if(length(out)==0) out<-rep(0,ctm$n.manifest)
-      if(length(out)<ctm$n.manifest) out<-c(out,rep(0,ctm$n.manifest-length(out)))
-      out}) )),nrow=c(nrow(datalong),ncol=ctm$n.manifest)),
-    # nordinal_y=array(as.integer(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) 
-    #   length(x[ctm$manifesttype==2 & x!=99999]))),dim=nrow(datalong)),
-    # whichordinal_y=matrix(as.integer(t(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) {
-    #   out<-as.numeric(which(ctm$manifesttype==2 & x!=99999)) #conditional on whichobs_y
-    #   if(length(out)==0) out<-rep(0,ctm$n.manifest)
-    #   if(length(out)<ctm$n.manifest) out<-c(out,rep(0,ctm$n.manifest-length(out)))
-    #   out}) )),nrow=c(nrow(datalong),ncol=ctm$n.manifest)),
-    ncont_y=array(as.integer(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) 
-      length(x[(ctm$manifesttype==0) & x!=99999]))),dim=nrow(datalong)),
-    whichcont_y=matrix(as.integer(t(apply(datalong[,ctm$manifestNames,drop=FALSE],1,function(x) {
-      out<-as.numeric(which( (ctm$manifesttype==0) & x!=99999)) #conditional on whichobs_y
-      if(length(out)==0) out<-rep(0,ctm$n.manifest)
-      if(length(out)<ctm$n.manifest) out<-c(out,rep(0,ctm$n.manifest-length(out)))
-      out
-    }) )),nrow=c(nrow(datalong),ncol=ctm$n.manifest))
+    nobs_y=array(as.integer(rowSums(observed)),dim=nrow(datalong)),
+    whichobs_y=.ctPackedColumns(observed),
+    nbinary_y=array(as.integer(rowSums(binary)),dim=nrow(datalong)),
+    whichbinary_y=.ctPackedColumns(binary),
+    ncont_y=array(as.integer(rowSums(continuous)),dim=nrow(datalong)),
+    whichcont_y=.ctPackedColumns(continuous)
   )
   
   if(ctm$n.TDpred > 0) {
@@ -351,26 +347,17 @@ expmGetSubsets <- function(m){
   if (!(ctm$timeName %in% colnames(datalong))) stop(paste('time column', (ctm$timeName), "not found in data"))
   if(any(is.na(datalong[,ctm$timeName]))) stop('Missings in time column!')
   
-  oldsubi<-datalong[1,ctm$subjectIDname]-1
-  dT<-rep(-1,length(datalong[,ctm$timeName]))
-  
-  dt0rows <- c()
-  for(rowi in 1:length(datalong[,ctm$timeName])) {
-    subi<-datalong[rowi,ctm$subjectIDname]
-    # if(rowi==1 && subi!=1) stop('subject id column must ascend from 1 to total subjects without gaps')
-    # if(oldsubi!=subi && subi-oldsubi!=1) stop('subject id column must ascend from 1 to total subjects without gaps')
-    if(subi - oldsubi == 1) {
-      dT[rowi]<-0
-      subistartrow<-rowi
-    }
-    if(subi - oldsubi == 0) {
-      dT[rowi]<-datalong[rowi,ctm$timeName] - datalong[rowi-1,ctm$timeName]
-      if(dT[rowi] < 0) stop(paste0('A time interval of ', dT[rowi],' was found at row ',rowi))
-      if(dT[rowi] == 0) dt0rows <- c(dt0rows,rowi) 
-    }
-    if(length(dt0rows)>0) warning(paste0('A time interval of 0 was found at row/s: ',paste0(dt0rows,collapse=', ')))
-    oldsubi<-subi
-  }
+  # Intervals within a subject: an error at the first negative one, a warning
+  # listing those of zero before it.
+  id <- datalong[[ctm$subjectIDname]]
+  tm <- datalong[[ctm$timeName]]
+  same <- which(diff(id) == 0) + 1L
+  dT <- tm[same] - tm[same - 1L]
+  neg <- same[dT < 0]
+  dt0rows <- same[dT == 0]
+  if(length(neg)) dt0rows <- dt0rows[dt0rows < neg[1]]
+  if(length(dt0rows)>0) warning(paste0('A time interval of 0 was found at row/s: ',paste0(dt0rows,collapse=', ')))
+  if(length(neg)) stop(paste0('A time interval of ', tm[neg[1]] - tm[neg[1] - 1L],' was found at row ',neg[1]))
   
   # if(mean(dT) > 3) message('Average time interval > 3 -- in typical settings this can be too large, consider time scaling...')
   
