@@ -1,26 +1,25 @@
 ## Submission
 
-This is ctsem 4.0.0, a major update of ctsem 3.11.1.
-
-It fixes the problem CRAN asked to have corrected by 2027-01-11. The
-`ctLOO()` example failed in the donttest additional check since mize 0.3.0,
-because ctsem passed `mize()` a one-column matrix of starting values. It now
-passes a numeric vector, and the example runs with mize 0.3.0.
-
-It also removes the second entry of RcppParallel in LinkingTo, which r-devel
-reports for 3.11.1.
+ctsem 4.0.0, a major update of 3.11.1. It fixes the donttest failure CRAN
+asked to have corrected by 2027-01-11: the `ctLOO()` example failed under
+mize 0.3.0 because ctsem passed `mize()` a one-column matrix of starting
+values, and it now passes a vector. It also removes the duplicate RcppParallel
+entry in LinkingTo that r-devel reports for 3.11.1.
 
 ## Julia
 
-4.0.0 adds a second estimation engine, written in Julia, whose source is in
-`inst/julia`. Julia is optional and is listed in SystemRequirements. Where it is
-not available, fits use Stan, as in 3.11.1.
+4.0.0 adds an optional estimation engine written in Julia, with its source in
+`inst/julia` and Julia listed in SystemRequirements. Without Julia, fits use
+Stan as in 3.11.1.
 
-Loading the package does not start Julia or download anything.
-`ctJuliaInstall()` downloads Julia and the packages the engine needs, after
-asking the user, and installs them under `tools::R_user_dir("ctsem", "data")`.
-Examples that use Julia run only where it is already installed, so on CRAN
-they are skipped, and no test that runs on CRAN starts it.
+Loading ctsem does not start Julia. Julia is installed only after the user
+agrees in an interactive session, through `ctJuliaInstall()` or the prompt at
+the first Julia fit. A non-interactive session downloads nothing unless
+consent was given beforehand (`CTSEM_JULIA_AGREE`). Julia itself, a fixed
+version checked against its sha256, goes under
+`tools::R_user_dir("ctsem", "data")`. The Julia packages the engine needs go
+into Julia's own package folder (`~/.julia` by default). On CRAN, the examples
+and tests that need Julia are skipped.
 
 ## Test environments
 
@@ -28,29 +27,18 @@ they are skipped, and no test that runs on CRAN starts it.
 * Ubuntu 26.04, R 4.6.1, with and without Julia.
 * GitHub Actions: Windows (R release), Ubuntu (R oldrel, release and devel),
   without Julia.
-* R-universe: Linux, macOS and Windows, x86_64 and arm64, R oldrel to devel,
-  without Julia.
+* R-universe: Linux, macOS and Windows, from the development version on
+  GitHub.
 
 ## R CMD check results
 
-0 errors | 0 warnings | 0 notes, apart from notes that come from the machine
-used: compiler flags set by Ubuntu's R build, and V8 not installed.
+0 errors | 0 warnings | 0 notes, apart from Ubuntu's compiler flags.
 
-Without Julia, as on CRAN, the examples take 40 seconds, the examples in
-`\donttest` 2.5 minutes more, and the tests 2.5 minutes (Ubuntu).
-
-## Size
-
-The source package is 7.4 MB (3.11.1 was 1.9 MB). The increase is the Julia
-engine and its tests, and four vignettes as HTML pages. The vignettes are
-rendered before the package is built, because most of them fit models with
-Julia.
-
-The installed size is large because of the compiled Stan models in `libs`, as
-in earlier versions.
+The source package is 7.4 MB, mostly the Julia engine and four vignettes
+included as HTML, since they fit models with Julia. The installed size is large
+because of the compiled Stan models, as in earlier versions.
 
 ## Reverse dependencies
 
-CoTiMA 1.0.7 and tidyILD 0.4.1 pass `R CMD check --as-cran` with this version
-installed, without Julia. semtree 0.10.0 suggests ctsem and uses only
-ctsemOMX.
+CoTiMA and tidyILD pass `R CMD check --as-cran` with this version. semtree
+suggests ctsem but uses only ctsemOMX.
