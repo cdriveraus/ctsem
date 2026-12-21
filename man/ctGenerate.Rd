@@ -124,7 +124,8 @@ cannot also be given here.}
 \value{
 A long format matrix with one row per subject and time point, or
   wide format with \code{wide = TRUE}. From the julia generator it carries
-  the attributes described under Generating values. With \code{fromPriors = TRUE}, a list: \code{Y}, an
+  the attributes described under Generating values. With
+  \code{fromPriors = TRUE}, a list: \code{Y}, an
   \code{nsamples} by data rows by manifest variables array of generated
   data, and \code{llrow}, the matching array of row log likelihoods.
 }
