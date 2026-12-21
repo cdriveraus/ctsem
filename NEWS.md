@@ -5,82 +5,80 @@
 ## 20/12/2026
 ### 4.0.0
 
-A major release. ctsem has a second estimation engine, written in Julia, which most of the new features below need and which is now the default for `ctFit()`. Use `backend='stan'` for the previous behaviour. Where Julia is not available, `ctFit()` uses Stan, with a warning.
+A major release. `ctFit()` now uses an estimation engine written in Julia, which most of the new features need. `ctJuliaInstall()` installs it. Use `backend='stan'` for the previous engine, which `ctFit()` also uses, with a warning, where Julia is not available. Most code written for version 3 still runs, and fits saved by 3.11 work with the functions of this version. For examples see [New in ctsem 4](https://github.com/cdriveraus/ctsem/blob/master/NEW-IN-4.md).
 
-- New `backend='julia'` for `ctFit()`, with exact gradients and Hessians, using multiple cores. `ctJuliaInstall()` installs Julia and the engine, asking before each download, and `ctJuliaStatus()`, `ctJuliaSetup()`, `ctJuliaProcesses()` and `ctJuliaKill()` manage Julia sessions.
-- Random effects on any parameter, including variances, nonlinear dynamics and non-Gaussian indicators, are integrated with a Laplace approximation (`intoverpop='laplace'`, the default when optimising). Each fit checks the approximation, and `ctFitUncertainty(fit, intoverpop='quadrature')` refines the fit where needed. Use `intoverpop='augmented'` for the previous method.
-- `intoverpop='variational'` (experimental) fits an approximation to each subject's random effects, for models where the Laplace approximation is not accurate enough. Julia backend only.
-- Nested grouping levels, such as `id=c('person','couple')`. Each parameter's `indvarying` names the levels it varies at. Julia backend only.
-- `poprank`, `popunique` and `popblocks` in `ctFit()` give the random effects covariance fewer parameters when many parameters vary. Julia backend only.
-- Ordinal, count and censored indicators, and lower and upper asymptotes for binary indicators (`ASYMPTOTES` in `ctModel()`). Julia backend only.
-- Drift diffusion models of choices and their response times, as an indicator type (`manifesttype` 5). `ctModelDDM()` builds such a model. Julia backend only.
-- `TDrandom` in `ctModel()` (experimental) adds values drawn at each occasion, for outlying measurements, careless responses, zero inflation or jumps in the processes. Julia backend only.
-- Posterior sampling on the julia backend with `ctFit(sample=TRUE)`, or with `ctFitUncertainty(fit, 'sample')` after an optimised fit. Sampling continues until the target effective sample size is reached.
-- New argument `sample` for `ctFit()`. On julia, `sample=TRUE` fits the model first and starts the chains there, which is recommended. `optimize=FALSE` samples from the starting values, as before.
-- Smooth effects of time independent predictors, such as `ctModel(TIpredNames = ~ s(age) + sex)`, with the smoothness estimated from the data. `ctTIpredEffects(fit, whichTIpreds = 'age')` shows the estimated effect. Julia backend only.
-- `s()` in a model matrix cell, such as `CINT = 's(eta1)'`, estimates a smooth function of a latent state or time dependent predictor. `s(eta1, name='f')` shares one function between cells, `ds(eta1, name='f')` is its slope, and `monotone=TRUE` keeps it rising or falling. Julia backend only.
-- Sampling weights, one per subject, with `ctFit(weights=)`. Fits maximise the weighted pseudo-likelihood and report robust standard errors. See the sampling weights vignette. Julia backend only.
-- `ctOptimUncertainty()` is renamed `ctFitUncertainty()`, and the old name still works. New methods include `'sample'`, `'redraw'` to draw again from the covariance stored with a fit, and importance sampling against the quadrature or particle filter likelihood (`intoverpop='quadrature'`, `filter='particle'`).
-- New `uncertainty='checked'`, which checks the Hessian's normal approximation and uses importance sampling where it does not hold. `uncertainty='surrogate'` is removed. Use `'checked'` instead.
-- On the julia backend, missing values of time independent predictors are integrated with the random effects when optimising and sampled when sampling (use `optimcontrol=list(tipredMissing='impute')` to impute them), and the number of integration steps for nonlinear dynamics is chosen for each observation interval (`nlcontrol$maxtimestep='auto'`). Use `nlcontrol=list(maxtimestep=Inf)` for one step per interval.
-- On the julia backend, a measurement variance, threshold or asymptote that depends on a latent state is averaged over the state's uncertainty. Use `nlcontrol=list(measurementnodes=1)` to evaluate it at the predicted state, as before.
-- `ctFit(stationary=TRUE)` works again, with `backend='julia'`.
-- `ctModel(syntax=)` creates a model from lavaan, Mplus or brms style syntax, and `ctModelSyntax()` writes a model in any of them.
-- `ctModelSlowComponent()`, `ctModelPeriodicComponent()` and `ctModelUniqueProcess()` add slow processes, cycles and processes specific to one indicator to a model. `ctModelLatentLevel()` moves subjects' levels from the indicators to the latent processes.
-- Model matrix cells accept a named form, `'mm, indvarying=TRUE, sdscale=0.5'`, as well as `'mm||TRUE|0.5'`. `ctPar()` writes either form, and `ctCov()` writes a covariance matrix as cells.
-- Covariance matrices are parameterised by a matrix logarithm, so any positive definite matrix can be reached, and a covariance parameter fixed to zero gives a covariance of zero. Use `model$covmattransform='rawcorr'` for the previous parameterisation, with off-diagonal parameters now reported before their transform to (-1, 1).
-- A parameter used in cells with different default transforms, such as a DRIFT diagonal and an off-diagonal, now gives an error. Previously each cell transformed it differently.
-- New checks: `ctReport()` runs the reporting and checking functions on a fit and saves the results to a folder. `ctIdentify()` and `ctFitProfile()` check identification on the julia backend, `ctParticleLik()` checks the Kalman filter's approximation, `ctFitFlatRetry()` fits again from the other end of a parameter's range, `ctFitObjective()` evaluates a fit's objective and gradient at given parameters, and `plot(fit, types = 'trace')` plots a julia fit's optimisation or chains.
-- New tests of a fitted model on the julia backend: `ctScoreTest()` tests for missing random effects, covariate effects and nonlinear dynamics without refitting, `ctFitAdequacy()` tests the one-step-ahead predictions, and `ctModelImprove()` searches for a better model step by step, from the changes `ctModelImproveProposals()` lists.
-- `ctPower()` compares study designs by simulation, with bias, interval coverage and power for chosen quantities.
-- `ctCalcPerDraw()` computes a quantity from a fit's matrices for each draw, with its median and interval. `ctPredictVarying()` plots the expected trajectories of persons who differ in one parameter or covariate.
-- New plots of the dynamics: `ctNetwork()`, `ctPhasePortrait()`, `ctStateDependencePlot()` and `ctVarianceDecomposition()`.
-- Posterior predictive checks are combined in `ctPostPredPlots()`, with panels for the mean trajectory and the lagged covariance. `ctFitCovCheck()` is renamed `ctFitCheckCov()` and can split by group. The old name still works.
-- `ctModelLatex()` writes the observation model of each indicator type, and shows a fit's covariance matrices. Use `covariances=FALSE` for standard deviations and correlation parameters, as before.
-- `ctLOO(method='psis')` cross-validates a Laplace fit without refitting.
-- `coef()`, `vcov()`, `logLik()`, `residuals()`, `print()` and `anova()`, a likelihood ratio test table for nested fits, work for fits from either backend, and `summary()`, `plot()` and `ctPlotPosterior()` for julia fits.
-- Fits and models saved by ctsem 3.11 work with the functions of this version.
-- For fits made with `priors=TRUE`, `ctChisqTest()` now compares log likelihoods. It compared log posteriors before.
-- `ctGenerate(fromPriors=TRUE)` generates data sets from a model's prior predictive distribution, without a fit or data, and `ctGenerateFromPriors()` is deprecated. `ctGenerate(backend='julia')` generates random effects at every level, nonlinear dynamics and non-Gaussian indicators. It fills in a given design with `datastruct=`, and takes population values with `values=`, on the scales `summary()` reports.
-- `ctGenerate()`'s `n.subjects` is now `n`, one count per id level. `n.subjects` still works, with a warning.
-- ACF plots fit a precision weighted spline by default, `method='weighted'`. Use `method='quantile'` for the previous plot.
-- Functions that run fits or engine loops use `cores=getOption('mc.cores', 2)` by default, as `ctFit()` does. For `ctOptimUncertainty()`, `ctFitCovCheck()` and `ctKalmanArray()` this is up from one. Use `cores=1` for the previous behaviour.
-- When sampling, `ctFit()` uses `getOption('mc.cores', 2)` cores by default. It used one per chain before. Use `cores='maxneeded'` for the previous behaviour.
-- When sampling, `ctFit()` puts ctsem's normal(0,1) prior on every parameter by default (`priors='auto'`). Use `priors=FALSE` for the previous behaviour.
-- Time independent predictors affect only the parameters whose cells name them in the `tipreds` field (`tipredDefault=FALSE` in `ctModel()` and `ctModelConvertOMX()`). They affected every free parameter by default. Use `tipredDefault=TRUE` for the previous behaviour.
-- `summary()` no longer rounds the values it returns, and prints each number to `digits` significant digits, `max(3, getOption('digits') - 3)` by default. It rounded to 3 decimal places before. Use `round(summary(fit)$popmeans, 3)` for the previous values.
-- With one subject, free initial sds (`T0VAR`) of latents measured by a variable without measurement error are fixed to a hundredth of that variable's sd. They were fixed to 0.001, which made standard errors unreliable. Set `T0VAR` in the model for the previous values.
-- `uncertainty='is'` samples adaptively, and warns when the Pareto k of its weights exceeds 0.7. Its effective sample size target is now 200. Use `optimcontrol$isESS=100` for the previous target.
-- `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()` and `ctKalmanArray()` select subjects by their ids in the data, as `ctPredict()` does. Use `realid=FALSE` for the previous behaviour.
-- `ctDiscretePars()`'s `observational` is deprecated in favour of `impulseType`. `'unit'` replaces `observational=FALSE` and `'observed'` replaces `observational=TRUE`.
-- For a model whose dynamics depend on the state, `ctDiscretePars()` on a julia fit now uses the drift's Jacobian at the evaluation point, which is the model linearised there. `ctSummaryMatrices(fit, state=)$DRIFT` gives DRIFT's value at that point.
-- `ctFit()`'s `iter`, `chains` and `control` are deprecated in favour of entries of `sampleControl`. They still work, with a warning.
-- `ctModelCoverage_check()` is defunct. `ctPower(fit)` checks interval coverage by simulation from a fit.
-- `ctCheckFit()` is defunct, replaced by `ctPostPredPlots()` and `ctFitCheckCov()`.
-- `ctFitUpdateModel()` and `ctStanUpdModel()` are defunct. Use `ctFitUpdate()`.
-- The `vb` argument of `ctFit()` (Stan's variational inference) is removed.
-- `ctEmpiricalBayesFit()` is defunct. Fit random effects with `ctFit()` and get each subject's estimates with `ctSubjectPars()`.
-- `ctFitAddSamples()` and `ctAddSamples()` are deprecated. Use `ctFitUncertainty(fit, 'redraw', finishsamples=n)`.
-- `ctPlotArray()`, `ctPoly()`, `sdpcor2cov()`, `stanWplot()` and `test_isclose()` are deprecated. Use `ctTIpredEffects(plot=TRUE)` in place of `ctPlotArray()`.
-- `ctDocs()` is removed. The manual is linked from https://github.com/cdriveraus/ctsem.
-- `ctRawParnames()`, `ctStanParnames()`, `ctWideNames()`, `stan_reinitsf()`, `stan_unconstrainsamples()` and `standatact_specificsubjects()` are no longer exported.
-- Fixed: in `ctPredict()` and `ctKalmanArray()`, integer `removeObs` now counts observed occasions within each subject. Adding interpolation times or rows with all indicators missing no longer changes which observations enter the filter.
-- Fixed: standard errors for combinations of parameters the data do not identify came from numerical rounding, and could inflate the standard errors of other parameters. Such parameters are now reported as unidentified, and the reports and plots of a julia fit give no standard error or interval for them or for the quantities that depend on them.
-- Fixed: computing quantities over several posterior draws with `cores > 1` could stop with a Stan exception, or return draws out of order, in `ctGenerateFromPriors()`, `ctKalman()`, `ctPredict()` and `plot()`.
-- Fixed: `backend='stan'` with `optimcontrol$estonly=TRUE` failed for models with time independent predictors, which also stopped `ctLOO()`.
-- Fixed: `ctLOO()` failed with version 0.3.0 of the mize package.
-- Fixed: a time independent predictor effect fixed to a value, such as `age=0.5`, was ignored by `backend='stan'`. Stan now gives an error for such effects, and `backend='julia'` fits them.
-- Fixed: with `backend='stan'`, a continuous time model whose DIFFUSION differed between subjects while DRIFT did not used the previous subject's diffusion for a subject whose first time interval equalled the previous subject's last.
-- Fixed: `ctACF()` and `ctACFresiduals()` dropped lag 0 from cross correlations.
-- Fixed: `ctACF()` and `ctACFresiduals()` counted pairs of observations at the wrong time lags unless every time fell on the time step's grid, which could show large spurious correlations. `ctDiscretiseData()` left such times off its grid, and shifted every time by an offset.
-- Fixed: `ctDiscretePars()` given subjects out of ascending order labelled each subject's results with another's id.
-- Fixed: `ctDiscreteParsPlot()` ignored `colour='Subject'`.
-- Fixed: `ctIntervalise()` read columns by position, so wide data with ctsem's column names in another order had values moved to the wrong variable and occasion. Columns are now matched by name. It also set observations at other occasions to missing where an occasion's time was missing.
-- Fixed: `ctPredictTIP()`'s dynamics panels gave curves each other's labels when two or more moderator values were negative, as for a centred moderator, and with several predictors could show another predictor's curves.
-- Fixed: data values that do not read as numbers were treated as missing. `ctFit()` now stops and names them.
-- Fixed: in a nonlinear model, a cell using `min()` or `max()` of a state was linearised as if it did not depend on that state.
-- Fixed: `ctGenerate()` stopped with an error for a model with a DRIFT diagonal of 0, such as a linear trend.
-- Fixed: with RcppEigen 0.5, installing from source failed when compiling with AVX instructions, such as with `-march=native`, and so did Stan models compiled during a fit.
+#### New features
+
+- Faster fits that use multiple cores. Nonlinear models no longer need compiling.
+- Nested grouping levels, such as `id=c('person','couple')`. Each parameter's `indvarying` names the levels it varies at.
+- More accurate integration of random effects, for models where the default approximation is not accurate enough: `ctFitUncertainty(fit, intoverpop='quadrature')`, or `intoverpop='variational'` in `ctFit()` (experimental).
+- `poprank`, `popunique` and `popblocks` in `ctFit()` give the random effects covariance fewer parameters when many parameters vary.
+- Ordinal, count and censored indicators, and lower and upper asymptotes for binary indicators.
+- Drift diffusion models of choices and response times, with `ctModelDDM()`.
+- `TDrandom` in `ctModel()` (experimental), for outlying measurements, careless responses, zero inflation or jumps in the processes.
+- `ctFit(sample=TRUE)`, or `ctFitUncertainty(fit, 'sample')` after a fit, samples the posterior until the target effective sample size is reached.
+- `ctFitUncertainty(fit, 'checked')` checks the normal approximation behind the standard errors, and uses importance sampling where it does not hold.
+- Smooth effects of time independent predictors, such as `TIpredNames = ~ s(age) + sex`, and smooth functions of latent states and time dependent predictors, such as `CINT='s(eta1)'`.
+- Sampling weights for subjects, with `ctFit(weights=)`.
+- `ctFit(stationary=TRUE)` works again.
+- `ctModel(syntax=)` creates a model from lavaan, Mplus or brms style syntax, and `ctModelSyntax()` translates between them.
+- Parameter options can be named, as in `'mm, indvarying=TRUE, sdscale=0.5'`. `ctPar()` writes these, and `ctCov()` writes covariance matrices.
+- `ctModelSlowComponent()`, `ctModelPeriodicComponent()`, `ctModelUniqueProcess()` and `ctModelLatentLevel()` extend a model with slow processes, cycles, processes specific to one indicator, and subject levels on the latent processes.
+- `ctReport()` saves the main summaries, plots and checks of a fit to a folder.
+- `ctIdentify()` and `ctFitProfile()` check which parameters the data can inform.
+- `ctFitAdequacy()` tests a model's predictions, `ctScoreTest()` tests for missing random effects, covariate effects and nonlinearity without refitting, and `ctModelImprove()` searches for a better model.
+- `ctPower()` compares study designs by simulation.
+- `ctCalcPerDraw()` computes a quantity from a fit's matrices, such as an indirect effect, with an interval.
+- New summaries and plots: `ctNetwork()`, `ctPhasePortrait()`, `ctStateDependencePlot()`, `ctVarianceDecomposition()` and `ctPredictVarying()`.
+- `ctPostPredPlots()` has new panels for the mean trajectory and the lagged covariance, and it and `ctFitCheckCov()` can split by group.
+- `ctLOO(method='psis')` cross-validates without refitting.
+- `ctGenerate(backend='julia')` generates data with random effects, nonlinear dynamics and non-Gaussian indicators, at parameter values given with `values=`.
+- `anova()`, `coef()`, `vcov()`, `logLik()` and `residuals()` work on fits.
+
+#### Changed defaults
+
+- Random effects are integrated with a Laplace approximation when optimising, and each fit checks the approximation. Use `intoverpop='augmented'` for the previous method.
+- Covariance matrices are parameterised by a matrix logarithm, so off-diagonal parameters are not correlations. `summary()` reports the correlation matrices. Use `model$covmattransform='rawcorr'` for the previous parameterisation, with off-diagonal parameters now reported before their transform to (-1, 1).
+- Time independent predictors affect only the parameters whose cells name them. Use `tipredDefault=TRUE` in `ctModel()` for effects on every free parameter, as before.
+- Missing values of time independent predictors are integrated with the random effects when optimising. Use `optimcontrol=list(tipredMissing='impute')` to impute them, as before.
+- Nonlinear dynamics use as many integration steps between observations as they need. Use `nlcontrol=list(maxtimestep=Inf)` for one step, as before.
+- A measurement variance or threshold that depends on a latent state is averaged over the state's uncertainty. Use `nlcontrol=list(measurementnodes=1)` to evaluate it at the predicted state, as before.
+- Sampling uses a normal(0,1) prior on every raw parameter. Use `priors=FALSE` for the previous behaviour.
+- Functions use `getOption('mc.cores', 2)` cores by default. Sampling used one core per chain before (`cores='maxneeded'`), and `ctOptimUncertainty()`, `ctFitCovCheck()` and `ctKalmanArray()` used one (`cores=1`).
+- `summary()` returns unrounded values and prints them to 4 significant digits. Use `round(summary(fit)$popmeans, 3)` for the previous values.
+- `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()` and `ctKalmanArray()` select subjects by their ids in the data. Use `realid=FALSE` to select by position, as before.
+- `ctDiscretePars()` linearises state dependent dynamics with the Jacobian of the drift, which can differ from the DRIFT matrix.
+- With one subject, free initial sds of latents measured without error are fixed to a hundredth of the variable's sd. They were fixed to 0.001, which made standard errors unreliable. Set `T0VAR` in the model to change this.
+- A parameter used in cells with different default transforms, such as a DRIFT diagonal and an off-diagonal, gives an error. Each cell transformed it differently before.
+- ACF plots use a weighted spline. Use `method='quantile'` for the previous plot.
+- `ctModelLatex()` shows a fit's covariance matrices. Use `covariances=FALSE` for standard deviations and correlation parameters, as before.
+
+#### Renamed and removed
+
+- `ctOptimUncertainty()` is now `ctFitUncertainty()`, `ctFitCovCheck()` is `ctFitCheckCov()`, and the data set `ctstantestdat` is `ctsemtestdat`. The old names still work.
+- Deprecated arguments: `iter`, `chains` and `control` of `ctFit()` (use `sampleControl`), `n.subjects` of `ctGenerate()` (use `n`) and `observational` of `ctDiscretePars()` (use `impulseType`).
+- Deprecated functions: `ctGenerateFromPriors()` (use `ctGenerate(fromPriors=TRUE)`), `ctFitAddSamples()` (use `ctFitUncertainty(fit, 'redraw')`), `ctPlotArray()` (use `ctTIpredEffects(plot=TRUE)`), `ctPoly()`, `sdpcor2cov()`, `stanWplot()` and `test_isclose()`.
+- Removed functions: `ctCheckFit()` (use `ctPostPredPlots()` and `ctFitCheckCov()`), `ctModelCoverage_check()` (use `ctPower(fit)`), `ctFitUpdateModel()` and `ctStanUpdModel()` (use `ctFitUpdate()`), `ctEmpiricalBayesFit()` (use `ctFit()` with random effects) and `ctDocs()`.
+- Removed options: `ctFit(vb=TRUE)` and `uncertainty='surrogate'` (use `'checked'`).
+- No longer exported: `ctRawParnames()`, `ctStanParnames()`, `ctWideNames()`, `stan_reinitsf()`, `stan_unconstrainsamples()` and `standatact_specificsubjects()`.
+
+#### Bug fixes
+
+- Models where DIFFUSION differed between subjects and DRIFT did not could use the previous subject's diffusion.
+- In nonlinear models, a cell using `min()` or `max()` of a state was linearised as if it did not depend on that state.
+- A time independent predictor effect fixed to a value, such as `age=0.5`, was ignored. It is now used, or gives an error with `backend='stan'`.
+- Data values that do not read as numbers were treated as missing. `ctFit()` now stops and names them.
+- Standard errors of parameters the data do not identify came from rounding error, and could inflate those of other parameters. Such parameters are now reported as unidentified.
+- With `cores > 1`, `ctPredict()`, `plot()` and `ctGenerateFromPriors()` could stop with an error or return draws out of order.
+- An integer `removeObs` in `ctPredict()` counted rows without observations, and counted across subjects. It now counts each subject's observed occasions.
+- `ctChisqTest()` compared log posteriors for fits with priors. It now compares log likelihoods.
+- `ctLOO()` failed with version 0.3.0 of the mize package, and for models with time independent predictors.
+- `ctACF()` and `ctACFresiduals()` dropped lag 0 from cross correlations, and could show large spurious correlations when observation times were not multiples of the time step.
+- `ctDiscretePars()` mislabelled subjects given out of ascending order.
+- `ctPredictTIP()` mislabelled curves in its dynamics panels when moderator values were negative, or with several predictors.
+- `ctIntervalise()` moved values to the wrong variable and occasion when columns were not in ctsem's order.
+- `ctGenerate()` failed for models with a DRIFT diagonal of 0, such as a linear trend.
+- Installing from source failed with RcppEigen 0.5 and AVX instructions.
 
 ## 13/7/2026
 ### 3.11.1
