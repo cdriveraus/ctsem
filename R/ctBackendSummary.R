@@ -2768,7 +2768,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   if (!isTRUE(spec$laplace$hybrid$fold) && identical(as.integer(
       .ctJuliaModule(spec$project)$ctsem_laplace_coordinate_dimension(
         .ctJuliaObjective(fit))), 0L)) return(NULL)
-  paste("not computed, as it can be slow for this model.",
+  paste("not computed, as it can be slow for models with nonlinear random effects.",
     "summary(fit, residualcov = TRUE) computes it.")
 }
 

@@ -397,7 +397,7 @@ test_that("sequential trajectories take a row with nothing observed as no new in
   longfit <- ctsem:::.ctFitReplaceData(fit, long)
   expect_null(longfit$priorerrors)
   s <- summary(longfit)
-  expect_match(s$residCovStd, "residualcov = TRUE")
+  expect_match(s$residCovStd, "nonlinear random effects.*residualcov = TRUE")
   expect_match(paste(capture.output(print(s)), collapse = " "),
     "Standardised residual covariance: not computed")
   asked <- summary(longfit, residualcov = TRUE)$residCovStd

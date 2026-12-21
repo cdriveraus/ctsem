@@ -48,9 +48,9 @@ prediction errors, divided by the standard deviations of the observed
 variables. A diagonal value is the proportion of a variable's variance
 that is not predicted from the subject's earlier observations. The default
 \code{'auto'} reports it where the fit computed the errors, which it leaves
-out where they take long: models with random effects on parameters other than
-intercepts and initial states, and more than about 20 observations per
-subject. \code{TRUE} computes them now, and \code{FALSE} leaves the
+out where they take long: models with nonlinear random effects, those on
+parameters other than intercepts and initial states, and more than about 20
+observations per subject. \code{TRUE} computes them now, and \code{FALSE} leaves the
 covariance out. Not available with more than one level of random effects.}
 
 \item{...}{Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.}
