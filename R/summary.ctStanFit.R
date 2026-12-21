@@ -417,7 +417,13 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @param priorcheck Whether or not to use \code{priorchecking} to compare
 #'   posterior mean and sd to prior mean and sd. \code{backend='stan'} only.
 #'   \code{priorcheck = TRUE} is an error for a julia fit.
-#' @param residualcov Whether or not to show standardised residual covariance. Takes a little longer to compute.
+#' @param residualcov If TRUE, also report the covariance of the one step ahead
+#'   prediction errors, divided by the standard deviations of the observed
+#'   variables, so a diagonal value is the proportion of a variable's variance
+#'   that is not predicted. When random effects are integrated with a Laplace
+#'   approximation, the default, each subject's effects are estimated from all
+#'   of their observations, and the values are smaller than for predicting new
+#'   observations.
 #' @param ... Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.
 #' @return List containing summary items, with a \code{print} method for readable console and knitr output.
 #'   The values are not rounded.
@@ -469,7 +475,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @method summary ctStanFit
 #' @export
 
-summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = TRUE,...){
+summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = FALSE,...){
   
   if(!'ctStanFit' %in% class(object)) stop('Not a ctStanFit object!')
   
@@ -622,14 +628,13 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   freematrix <- names(allmats)[match(free$matrix, allmats)]
   offdiagonal <- freematrix %in% .ctCovSystemMatrices & free$row != free$col &
     free$parname %in% parnames
-  out$popNote <- paste0('Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.',
-    .ctCovParameterNote(free$parname[offdiagonal], freematrix[offdiagonal]))
+  out$popNote <- .ctCovParameterNote(free$parname[offdiagonal], freematrix[offdiagonal])
   
   out$logposterior=logposterior
   if(optimize) {
-    # Identical whenever there are no priors -- the print method (not this
-    # builder) skips the duplicate row, so summary(fit)$loglik is always
-    # present. See summaryCtStanFitLoglikDuplicatesPosterior() below.
+    # Identical whenever there are no priors, where the print method (not this
+    # builder) prints the log likelihood alone, so both are always returned.
+    # See summaryCtStanFitLoglikDuplicatesPosterior() below.
     out$loglik=loglik
     out$npars = npars
     out$aic = aic
@@ -705,9 +710,8 @@ summaryCtStanFitLabel <- function(x){
     # whether the tables below it are a posterior at all, so it is labelled for
     # what it is rather than filed with the footnotes.
     sampleNote = 'Sampling',
-    uncertaintyNote = 'Note',
-    # The certification's verdict; the field name read as 'optimgap Note'.
-    optimgapNote = 'Convergence',
+    intervals = 'Intervals',
+    converged = 'Converged',
     parmatNote = 'Note')
   if(x %in% names(labels)) return(unname(labels[x]))
   # A hierarchy names its levels, so a section can be `popsd.study`. The label
@@ -766,10 +770,9 @@ printSummaryCtStanFitScalar <- function(label,x,width,objective=FALSE){
 # Log likelihood and log posterior are identical whenever there are no
 # priors -- true of essentially every optimised fit with default arguments,
 # since ctFit()'s priors='auto' is FALSE when optimising. Printing one number
-# twice under two names
-# invites the reader to look for a difference that is not there, so the
-# print method skips the row; the value itself is always returned by
-# summary(). Shared by both summary.ctStanFit() and .ctBackendSummary(),
+# twice under two names invites the reader to look for a difference that is not
+# there, so the print method prints the log likelihood alone; both are always
+# returned by summary(). Shared by both summary.ctStanFit() and .ctBackendSummary(),
 # which produce objects of the same print class.
 summaryCtStanFitLoglikDuplicatesPosterior <- function(x){
   !is.null(x$loglik) && !is.null(x$logposterior) &&
@@ -815,13 +818,17 @@ print.summary.ctStanFit <- function(x,width=getOption('width'),sections=names(x)
   # each holding the raw draws. Reachable as `summary(fit)$randomEffects`, but
   # printing it means thousands of rows of draws ahead of the tables that
   # summarise them, so it is skipped unless asked for by name.
-  if(defaultsections) sections <- setdiff(sections,'randomEffects')
+  # The number of draws is in `intervals`, where there is one.
+  if(defaultsections) sections <- setdiff(sections,c('randomEffects',
+    if(!is.null(x$intervals)) c('ndraws','nsamples')))
   loglikDuplicatesPosterior <- summaryCtStanFitLoglikDuplicatesPosterior(x)
+  tablebefore <- FALSE
   for(section in sections){
-    if(identical(section,'loglik') && loglikDuplicatesPosterior) next
+    if(defaultsections && identical(section,'logposterior') && loglikDuplicatesPosterior) next
     label <- summaryCtStanFitLabel(section)
     if(summaryCtStanFitIsScalar(x[[section]])){
-      if(summaryCtStanFitIsNote(section)) cat('\n')
+      if(tablebefore || summaryCtStanFitIsNote(section)) cat('\n')
+      tablebefore <- FALSE
       printSummaryCtStanFitScalar(label,x[[section]],width=width,
         objective=section %in% .ctSummaryObjectiveSections)
       if(summaryCtStanFitIsNote(section)) {
@@ -831,6 +838,7 @@ print.summary.ctStanFit <- function(x,width=getOption('width'),sections=names(x)
     }
     cat('\n',label,'\n',paste(rep('-',nchar(label)),collapse=''),'\n',sep='')
     printSummaryCtStanFitValue(x[[section]],width=width,row.names=row.names,digits=digits,...)
+    tablebefore <- TRUE
   }
   invisible(x)
 }

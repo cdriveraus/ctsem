@@ -49,6 +49,7 @@ A major release. ctsem has a second estimation engine, written in Julia, which m
 - When sampling, `ctFit()` puts ctsem's normal(0,1) prior on every parameter by default (`priors='auto'`). Use `priors=FALSE` for the previous behaviour.
 - Time independent predictors affect only the parameters whose cells name them in the `tipreds` field (`tipredDefault=FALSE` in `ctModel()` and `ctModelConvertOMX()`). They affected every free parameter by default. Use `tipredDefault=TRUE` for the previous behaviour.
 - `summary()` no longer rounds the values it returns, and prints each number to `digits` significant digits, `max(3, getOption('digits') - 3)` by default. It rounded to 3 decimal places before. Use `round(summary(fit)$popmeans, 3)` for the previous values.
+- `summary()` no longer shows the residual covariance by default. Use `residualcov=TRUE` to show it.
 - With one subject, free initial sds (`T0VAR`) of latents measured by a variable without measurement error are fixed to a hundredth of that variable's sd. They were fixed to 0.001, which made standard errors unreliable. Set `T0VAR` in the model for the previous values.
 - `uncertainty='is'` samples adaptively, and warns when the Pareto k of its weights exceeds 0.7. Its effective sample size target is now 200. Use `optimcontrol$isESS=100` for the previous target.
 - `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()` and `ctKalmanArray()` select subjects by their ids in the data, as `ctPredict()` does. Use `realid=FALSE` for the previous behaviour.

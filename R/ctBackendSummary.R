@@ -832,7 +832,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   cors <- c(T0VAR = "T0cor", DIFFUSION = "DIFFUSIONcor",
     MANIFESTVAR = "MANIFESTcor")
   cors <- cors[names(cors) %in% matrices]
-  paste0(" Off-diagonal covariance parameters (", paste(names, collapse = ", "),
+  paste0("Off-diagonal covariance parameters (", paste(names, collapse = ", "),
     ") are not correlations; ", paste(cors, collapse = ", "), " under System ",
     "Matrices, or ctSummaryMatrices(), ", if (length(cors) > 1L) "give" else
     "gives", " the correlations. With three or more variables an estimate ",
@@ -2343,7 +2343,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 }
 
 .ctBackendSummary <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
-  residualcov = TRUE, ...) {
+  residualcov = FALSE, ...) {
   has_posterior <- !is.null(object$estimate$rawposterior)
   out <- list()
 
@@ -2550,12 +2550,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     .ctBackendPopCellsFromFlat(part$flat, fixed, layout), identity)
   offdiagonal <- fixed[fixed$matrix %in% .ctCovSystemMatrices &
     fixed$row != fixed$col, , drop = FALSE]
-  out$popNote <- paste0("Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.",
-    .ctCovParameterNote(.ctBackendParameterNames(offdiagonal), offdiagonal$matrix))
   anchors <- .ctBackendSpec(object)$anchors
-  if (length(anchors$index)) out$popNote <- paste0(out$popNote,
-    " Population-level values stated in the model, not estimated: ",
-    paste0(anchors$param, " = ", format(anchors$value), collapse = ", "), ".")
+  popnote <- c(
+    .ctCovParameterNote(.ctBackendParameterNames(offdiagonal), offdiagonal$matrix),
+    if (length(anchors$index)) paste0(
+      "Population-level values stated in the model, not estimated: ",
+      paste0(anchors$param, " = ", format(anchors$value), collapse = ", "), "."))
+  if (length(popnote)) out$popNote <- paste(popnote, collapse = " ")
 
   # Immediately after the parameters it re-expresses, because the `threshold_`
   # rows above are gaps and are not readable on their own -- which is the whole
@@ -2594,10 +2595,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   weighted <- .ctFitWeighted(object)
   if (!sampled && (!weighted || !isTRUE(all.equal(as.numeric(logposterior),
       as.numeric(object$estimate$loglik_weighted))))) out$logposterior <- logposterior
-  # Without priors these are the same number; the shared print method (not
-  # this builder) skips the duplicate row -- see
+  # Without priors these are the same number, and the shared print method (not
+  # this builder) prints the log likelihood alone -- see
   # summaryCtStanFitLoglikDuplicatesPosterior() in R/summary.ctStanFit.R.
-  # The likelihood is always returned, priors or not.
   if (!sampled) out$loglik <- object$estimate$loglik
   if (!sampled && identical(object$estimate$loglik_method, "checked")) {
     out$loglikNote <- paste0("The log likelihood is Laplace's (",
@@ -2644,67 +2644,44 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # A weighted fit maximises a pseudo-likelihood, whose differences are not
   # chi-square, so it has no AIC.
   if (!weighted && !sampled) out$aic <- 2 * effective - 2 * object$estimate$loglik
-  # How far this estimate is from the optimum, when the curvature to say so was
-  # computed. Absent rather than zero when it was not -- `estonly = TRUE`
-  # computes no Hessian, and reporting a gap of zero for a fit nobody checked
-  # would be the most expensive kind of wrong answer here.
-  certification <- object$uncertainty$certification
-  if (!is.null(certification) && is.finite(certification$gap)) {
-    # As a sentence, with where the exact value is kept. A gap worth reporting
-    # spans 1e-8 to 1e2; when summaries rounded to three decimals, a converged
-    # fit's 1.9e-04 printed as `0`, a measurement turned into a claim of
-    # exactness.
-    out$optimgapNote <- paste0(
-      "Predicted objective still available at this estimate: ",
-      signif(certification$gap, 3), " (joint displacement ",
-      signif(certification$lambda, 3),
-      " in the information metric). Status: ",
-      .ctBackendCertificationStatus(certification),
-      ". Exact value: fit$uncertainty$certification$gap.")
-  }
+  # Whether the estimate is the optimum, where the curvature to say so was
+  # computed. Absent where it was not (`estonly = TRUE`): nobody checked that
+  # fit. The distance itself is in `fit$uncertainty$certification`. A sampled
+  # fit's convergence is its chains', in `sampleNote`.
+  if (!sampled) out$converged <- .ctBackendConvergedText(object$uncertainty$certification)
   # Named for what they are. "Number of samples" on an optimised fit meant the
   # uncertainty draws and read as MCMC samples -- a fit that never sampled
-  # reporting a sample count.
+  # reporting a sample count. Returned, and printed as part of `intervals`.
   if (has_posterior) {
     out[[if (.ctFitCallSampled(object)) "nsamples" else "ndraws"]] <-
       nrow(object$estimate$rawposterior)
   }
   likelihood <- object$uncertainty$settings$control$likelihood
   checknote <- .ctUncertaintyCheckNote(object)
-  out$uncertaintyNote <- if (!is.null(chains)) {
-    # A sampled fit ran no uncertainty pass, and saying it did was not a
-    # cosmetic slip: `uncertainty$settings$method` is NULL on this route, so the
-    # note read "intervals from ctOptimUncertainty(uncertainty='')" -- a normal
-    # approximation named on the one fit that does not use one.
-    paste0("Julia backend; intervals from posterior draws (",
-      if (identical(object$sample$sampler, "smc")) "tempered SMC" else "NUTS",
-      ") pushed through the transforms.")
+  # What the intervals come from: a sampled fit's chains, which ran no
+  # uncertainty pass (`uncertainty$settings$method` is NULL there), or
+  # ctFitUncertainty()'s draws.
+  ndraws <- nrow(object$estimate$rawposterior)
+  out$intervals <- if (!is.null(chains)) {
+    paste0(ndraws, " posterior draws (",
+      if (identical(object$sample$sampler, "smc")) "tempered SMC" else "NUTS", ").")
   } else if (has_posterior) {
-    # Draws taken on the quadrature hybrid say what that density is known to
-    # (`fit$laplace$correction$error`, piece B of the fitting consolidation).
-    error <- if (!is.null(object$uncertainty$details$laplace_correction$error))
-      object$laplace$correction$error else NULL
-    paste0("Julia backend; intervals from ctFitUncertainty(method = '",
+    paste0(ndraws, " draws from ctFitUncertainty(method = '",
       object$uncertainty$settings$method, "'", if (length(likelihood))
-        paste0(", ", .ctLikelihoodWords(likelihood)),
-      ") draws pushed through the transforms.",
-      if (!is.null(error) && isTRUE(is.finite(error$nats))) paste0(
-        " The density drawn from is the quadrature hybrid, known to within ",
-        signif(error$nats, 2), " nats (", signif(error$se, 2),
-        " standard errors)."),
+        paste0(", ", .ctLikelihoodWords(likelihood)), ").",
       if (!is.null(checknote)) paste0(" ", checknote))
   } else {
-    paste0("Julia backend; point estimates only. ",
+    paste0("none, point estimates only. ",
       "Run ctFitUncertainty() for standard errors and intervals.")
   }
-  # One sentence, in the note that is already about what the intervals are, and
+  # One sentence, in the line that is already about what the intervals are, and
   # only when there is something to say -- rather than a section that appears
   # on some fits and not others, which is a summary shape this codebase does
   # not vary. The NAs in the tables above are the marker; this says what they
   # are and where to read the detail.
   flat <- points$unidentified
   if (length(flat)) {
-    out$uncertaintyNote <- paste0(out$uncertaintyNote,
+    out$intervals <- paste0(out$intervals,
       " No curvature at the estimate along ",
       paste(utils::head(flat, 6), collapse = ", "),
       if (length(flat) > 6) ", ..." else "",
@@ -2791,8 +2768,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
       "subject's random effects re-estimated from their whole record"))
   }
   if (laplace) {
-    return(paste("on each subject's random effects estimated from their whole",
-      "record, so these are smoothed rather than filtered residuals"))
+    return(paste("each subject's random effects are estimated from all of their",
+      "observations, so these are smaller than the errors of predicting new ones"))
   }
   paste("on random effects carried as states and learned observation by",
     "observation, so early residuals for a subject are larger than late ones")

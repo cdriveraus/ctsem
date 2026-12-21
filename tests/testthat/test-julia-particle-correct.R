@@ -93,9 +93,9 @@ test_that("sampling against the particle filter records everything it did", {
 
   expect_output(print(pc), "Particle-filter correction applied")
   expect_output(print(pc), "effective sample size")
-  expect_match(suppressMessages(summary(out))$uncertaintyNote,
+  expect_match(suppressMessages(summary(out))$intervals,
     "method = 'is', filter = 'particle'", fixed = TRUE)
-  expect_match(suppressMessages(summary(fit))$uncertaintyNote, "ctFitUncertainty")
+  expect_match(suppressMessages(summary(fit))$intervals, "ctFitUncertainty")
 })
 
 test_that("correctEstimate = FALSE leaves the point where it was", {

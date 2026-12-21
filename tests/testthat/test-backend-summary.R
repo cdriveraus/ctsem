@@ -624,8 +624,10 @@ test_that("summary reports fixed effects and system matrices, with intervals onl
   expect_false(any(c("DIFFUSION", "T0VAR") %in% point$parmatrices$matrix))
   expect_true(all(c("DRIFT", "DIFFUSIONcov", "T0cov", "dtDRIFT") %in%
       point$parmatrices$matrix))
-  expect_true(grepl("point estimates only", point$uncertaintyNote))
+  expect_true(grepl("point estimates only", point$intervals))
   expect_null(point$nsamples)
+  # Nobody checked this fit, so the summary says nothing about convergence.
+  expect_null(point$converged)
 
   # A summary must not print a zero-width interval as if it were an interval.
   expect_false("2.5%" %in% colnames(point$parmatrices))
@@ -684,11 +686,33 @@ test_that("summary reports fixed effects and system matrices, with intervals onl
   expect_true(isTRUE(measured$walked))
   # And the reader is told, in the note that is always there rather than in a
   # section that comes and goes.
-  expect_match(interval$uncertaintyNote, "No curvature at the estimate along")
-  expect_match(interval$uncertaintyNote, flat, fixed = TRUE)
+  expect_match(interval$intervals, "No curvature at the estimate along")
+  expect_match(interval$intervals, flat, fixed = TRUE)
+
+  # What every summary prints after its tables, each on a line. Without priors
+  # there is a log likelihood and no posterior beside it.
+  printed <- capture.output(print(interval))
+  expect_true("Converged: yes" %in% printed)
+  expect_true(any(startsWith(printed,
+    "Intervals: 100 draws from ctFitUncertainty(method = 'hessian').")))
+  expect_true(any(startsWith(printed, "Log likelihood: ")))
+  expect_false(any(grepl("Log posterior|Uncertainty draws|residual covariance", printed)))
+  expect_output(print(interval, sections = "logposterior"), "Log posterior")
 
   expect_output(print(interval), "System Matrices")
   expect_output(print(interval), "Population-level parameters")
+})
+
+test_that("the summary says in a line whether the fit converged, and why not", {
+  text <- ctsem:::.ctBackendConvergedText
+  gap <- function(value) list(ok = TRUE, gap = value, nnegative = 0L, nflat = 1L)
+  expect_null(text(NULL))
+  expect_identical(text(ctsem:::.ctBackendCertify(gap(1e-7))), "yes")
+  expect_match(text(ctsem:::.ctBackendCertify(gap(1e-7), saturated = TRUE)),
+    "^yes, but the data do not determine every parameter")
+  expect_match(text(ctsem:::.ctBackendCertify(gap(2))),
+    "^no, the optimum is about 2 log likelihood above this estimate\\. See")
+  expect_match(text(ctsem:::.ctBackendCertify(NULL)), "^not known, ")
 })
 
 test_that("a default julia fit carries uncertainty, as an optimized Stan fit does", {
@@ -712,7 +736,8 @@ test_that("a default julia fit carries uncertainty, as an optimized Stan fit doe
   expect_false(is.null(fit$uncertainty$details$normalcheck))
   expect_true(all(is.finite(fit$estimate$se)))
 
-  out <- summary(fit, parmatrices = FALSE)
+  expect_null(summary(fit, parmatrices = FALSE)$residCovStd)
+  out <- summary(fit, parmatrices = FALSE, residualcov = TRUE)
   expect_identical(colnames(out$popmeans),
     c("mean", "sd", "2.5%", "50%", "97.5%"))
   expect_false(is.null(out$residCovStd))

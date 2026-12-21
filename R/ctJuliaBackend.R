@@ -6063,7 +6063,7 @@ ctFitObjective <- function(object, pars = NULL, gradient = TRUE, contributions =
 #' @method summary ctJuliaFit
 #' @export
 summary.ctJuliaFit <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
-  priorcheck = TRUE, residualcov = TRUE, ...) {
+  priorcheck = TRUE, residualcov = FALSE, ...) {
   # `priorcheck` reports posterior means and sds against ctsem's normal(0,1) raw
   # priors, which needs the Stan model's own prior block. This backend does not
   # carry one, so there is nothing here to report.

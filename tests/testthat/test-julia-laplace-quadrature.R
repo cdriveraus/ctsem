@@ -519,7 +519,7 @@ test_that("a default fit keeps the Laplace curvature's normal, beside both check
   expect_null(dev$uncertainty$details$importance_sampling)
   # And summary() says what it found, where it found something.
   named <- if (is.matrix(check$directions)) ncol(check$directions) else 0L
-  note <- suppressMessages(summary(dev, parmatrices = FALSE))$uncertaintyNote
+  note <- suppressMessages(summary(dev, parmatrices = FALSE))$intervals
   expect_identical(grepl("ctFitUncertainty(fit, 'sample')", note, fixed = TRUE),
     named > 0L)
 })

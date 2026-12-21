@@ -11,7 +11,7 @@
   digits = NULL,
   parmatrices = TRUE,
   priorcheck = TRUE,
-  residualcov = TRUE,
+  residualcov = FALSE,
   ...
 )
 
@@ -21,7 +21,7 @@
   digits = NULL,
   parmatrices = TRUE,
   priorcheck = TRUE,
-  residualcov = TRUE,
+  residualcov = FALSE,
   ...
 )
 }
@@ -43,7 +43,13 @@ for large models with many samples.}
 posterior mean and sd to prior mean and sd. \code{backend='stan'} only.
 \code{priorcheck = TRUE} is an error for a julia fit.}
 
-\item{residualcov}{Whether or not to show standardised residual covariance. Takes a little longer to compute.}
+\item{residualcov}{If TRUE, also report the covariance of the one step ahead
+prediction errors, divided by the standard deviations of the observed
+variables, so a diagonal value is the proportion of a variable's variance
+that is not predicted. When random effects are integrated with a Laplace
+approximation, the default, each subject's effects are estimated from all
+of their observations, and the values are smaller than for predicting new
+observations.}
 
 \item{...}{Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.}
 }

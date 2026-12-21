@@ -368,7 +368,7 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
   # and an effect's mean by a good part of its sd; these see that.
   expect_lt(r$z, 4)
   expect_lt(r$effects, 0.5)
-  expect_match(summary(r$map)$uncertaintyNote, "posterior draws (NUTS)", fixed = TRUE)
+  expect_match(summary(r$map)$intervals, "posterior draws (NUTS)", fixed = TRUE)
   # How well the map fits (`_jmap_fit_reading`): every effect integrated, so
   # no unit keeps a coordinate and there is no random effects' spread to read.
   # Learning ends with a word, and a direction, only where its last full
@@ -2218,8 +2218,8 @@ test_that("a sampled fit reports n_eff and Rhat where a ctStanFit does, and an o
   expect_identical(names(summarised)[1L], "sampleNote")
   # A sampled fit did not run an uncertainty pass, and used to say it had.
   # Naming the sampler that drew them, the default.
-  expect_match(summarised$uncertaintyNote, "posterior draws (NUTS)", fixed = TRUE)
-  expect_false(grepl("ctFitUncertainty", summarised$uncertaintyNote, fixed = TRUE))
+  expect_match(summarised$intervals, "posterior draws (NUTS)", fixed = TRUE)
+  expect_false(grepl("ctFitUncertainty", summarised$intervals, fixed = TRUE))
 
   # The optimised fit it started from has draws too -- from a covariance fitted
   # at the mode -- and there is no between-chain variance for those. Same
