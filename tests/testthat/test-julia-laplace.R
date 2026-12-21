@@ -388,6 +388,30 @@ test_that("sequential trajectories take a row with nothing observed as no new in
   expect_equal(as.numeric(rowsof(withempty$llrow, !observed)), rep(0, sum(!observed)))
   expect_equal(rowsof(withempty$etaupd, !observed),
     rowsof(withempty$etaprior, !observed), tolerance = 1e-10)
+
+  # The summary's residuals are these predictions' errors. From a subject's
+  # tenth observation on, its drift is estimated again only where the record has
+  # grown by a tenth: a prediction moves a little, and never on what comes
+  # after it.
+  expect_equal(as.numeric(fit$priorerrors), as.numeric(plain$errprior), tolerance = 1e-8)
+  long <- rbind(.laplace_test_data(nsubjects = 4, nobs = 30),
+    data.frame(id = 1:4, time = 40, Y1 = NA_real_))
+  long <- long[order(long$id, long$time), ]
+  errors <- function(d) {
+    f <- ctsem:::.ctFitReplaceData(fit, d)
+    list(summary = as.numeric(ctsem:::.ctBackendPriorErrors(f)),
+      every = as.numeric(suppressMessages(ctKalmanArray(f))$errprior))
+  }
+  e <- errors(long)
+  early <- long$time < 10
+  expect_equal(e$summary[early], e$every[early], tolerance = 1e-8)
+  moved <- (e$summary - e$every)[!early & !is.na(long$Y1)]
+  expect_gt(max(abs(moved)), 1e-6)
+  expect_lt(sqrt(mean(moved^2)), 0.05 * stats::sd(long$Y1, na.rm = TRUE))
+  cut <- long
+  cut$Y1[cut$time > 20] <- NA
+  expect_equal(errors(cut)$summary[long$time <= 20], e$summary[long$time <= 20],
+    tolerance = 1e-8)
 })
 
 # --- subjects nested in studies ----------------------------------------------

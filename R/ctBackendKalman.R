@@ -1271,6 +1271,10 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
   }
   fit$standata <- standata
   fit$data <- .ctStandataNA(standata)
+  # The stored prediction errors are the old data's. A julia fit's summary
+  # computes them again (`.ctFitPriorErrors()`).
+  fit$priorerrors <- NULL
+  if (!is.null(fit$stanfit$kalman)) fit$stanfit$kalman <- NULL
   if (!julia) return(fit)
   spec <- .ctBackendSpec(fit)
   prepared <- suppressMessages(.ctJuliaPrepare(datalong, model,
