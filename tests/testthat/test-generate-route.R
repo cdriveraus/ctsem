@@ -28,6 +28,86 @@ test_that("a fit's prepared model is refused by name, with where the given one i
   expect_s3_class(ctstantestfit$ctstanmodelbase, "ctStanModel")
 })
 
+# 'auto' is the julia generator, which draws from the model ctFit() reads. The
+# matrix-list form has nothing for the engine to read and stays on R, and so
+# does any model the R generator can take where Julia is not set up.
+test_that("auto is the julia generator, and the R one with a warning without Julia", {
+  reached <- function(...) stop("reached the julia generator")
+  m <- .route_model()
+  listed <- suppressMessages(ctModel(type = "omx", Tpoints = 4, LAMBDA = matrix(1),
+    DRIFT = matrix(-0.5), DIFFUSION = matrix(1), CINT = matrix(0),
+    T0MEANS = matrix(0), T0VAR = matrix(1), MANIFESTVAR = matrix(0),
+    MANIFESTMEANS = matrix(0)))
+  testthat::local_mocked_bindings(.ctJuliaFitReady = function() TRUE,
+    .ctGenerateJulia = reached, .package = "ctsem")
+  expect_error(ctGenerate(m, n = 2), "reached the julia generator")
+  expect_no_warning(expect_equal(nrow(ctGenerate(listed, n = 2)), 8L))
+
+  testthat::local_mocked_bindings(.ctJuliaFitReady = function() FALSE,
+    .package = "ctsem")
+  set.seed(1)
+  expect_warning(d <- ctGenerate(m, n = 2), "Julia is not available")
+  set.seed(1)
+  expect_no_warning(expect_identical(ctGenerate(m, n = 2, backend = "r"), d))
+  expect_no_warning(ctGenerate(listed, n = 2))
+  # What only julia can do still goes there, to say what is missing.
+  expect_error(ctGenerate(m, datastruct = data.frame(id = 1, time = 0:2)),
+    "reached the julia generator")
+})
+
+test_that("the R generator says how its data differ from the model ctFit() reads", {
+  two <- function(...) suppressMessages(suppressWarnings(ctModel(type = "ct",
+    Tpoints = 4, LAMBDA = diag(2), DRIFT = diag(-1, 2), CINT = matrix(0, 2, 1),
+    T0MEANS = matrix(0, 2, 1), T0VAR = diag(1, 2), MANIFESTVAR = diag(0, 2), ...)))
+  zero <- matrix(0, 2, 1)
+  cells <- matrix(c(1, 0.5, 0, 1), 2, 2)
+  differs <- function(...) ctsem:::.ctGenerateRDiffers(two(...))
+  expect_identical(differs(MANIFESTMEANS = zero, DIFFUSION = diag(2)), "")
+  expect_match(differs(MANIFESTMEANS = zero, DIFFUSION = cells),
+    "^reads DIFFUSION as a Cholesky factor")
+  # A covariance given as one is the same covariance on both generators.
+  expect_identical(differs(MANIFESTMEANS = zero,
+    DIFFUSION = ctCov(matrix(c(1, 0.5, 0.5, 1), 2, 2))), "")
+  expect_match(differs(MANIFESTMEANS = matrix(c("mm", 0)), DIFFUSION = diag(2)),
+    "random effects on mm; sets free parameters to fixed defaults")
+})
+
+# The R generator integrated a type = 'dt' model's DRIFT as a continuous time
+# one, so an auto effect of 0.5 grew by exp(0.5) at every step.
+test_that("a discrete time model takes one step a row, whatever the interval", {
+  m <- suppressMessages(suppressWarnings(ctModel(type = "dt", Tpoints = 6,
+    manifestNames = "Y1", latentNames = "eta1", LAMBDA = matrix(1),
+    T0MEANS = matrix(4), CINT = matrix(1), DRIFT = matrix(0.5),
+    DIFFUSION = matrix(0), MANIFESTVAR = matrix(0), T0VAR = matrix(0),
+    MANIFESTMEANS = matrix(0))))
+  path <- Reduce(function(x, i) 0.5 * x + 1, 1:5, 4, accumulate = TRUE)
+  d <- ctGenerate(m, n = 2, dtmean = 0.4, logdtsd = 0.3, backend = "r")
+  expect_equal(unname(d[, "Y1"]), rep(path, 2), tolerance = 1e-12)
+  skip_without_julia()
+  dj <- suppressMessages(ctGenerate(m, n = 2, dtmean = 0.4, logdtsd = 0.3,
+    backend = "julia"))
+  expect_equal(unname(dj[, "Y1"]), rep(path, 2), tolerance = 1e-10)
+})
+
+# Both generators give a model's predictors the same columns, and the same
+# wide format. The R one stopped on any ctModel(type = 'ct') model with them.
+test_that("predictors and the wide format are the same from both generators", {
+  m <- .route_model(n.TIpred = 1, TIpredNames = "TI1", n.TDpred = 1,
+    TDpredNames = "TD1", TDPREDEFFECT = matrix(1))
+  long <- ctGenerate(m, n = 3, Tpoints = 4, backend = "r")
+  wide <- suppressMessages(ctGenerate(m, n = 3, Tpoints = 4, wide = TRUE,
+    backend = "r"))
+  expect_true(all(long[, "TD1"] == 0))
+  expect_true(all(tapply(long[, "TI1"], long[, "id"], stats::var) == 0))
+  expect_gt(stats::var(long[, "TI1"]), 0)
+  expect_true(all(c("Y1_T3", "dT3", "TI1") %in% colnames(wide)))
+  skip_without_julia()
+  expect_identical(colnames(suppressMessages(ctGenerate(m, n = 3, Tpoints = 4,
+    backend = "julia"))), colnames(long))
+  expect_identical(colnames(suppressMessages(ctGenerate(m, n = 3, Tpoints = 4,
+    wide = TRUE, backend = "julia"))), colnames(wide))
+})
+
 test_that("generated column names follow the model, backend r", {
   d <- ctGenerate(.route_model(id = "subject", time = "age"), n = 3,
     Tpoints = 4, backend = "r")
@@ -43,6 +123,15 @@ test_that("generated column names follow the model, backend julia", {
   expect_false(any(c("id", "time") %in% colnames(d)))
   expect_equal(nrow(d), 12L)
   expect_true(all(is.finite(d[, "Y1"])))
+})
+
+test_that("generating leaves no objective in the session", {
+  # A script that generates a subject or a data set at a time, with other
+  # values each time, kept one more for every call.
+  skip_without_julia()
+  before <- .ctJuliaCacheKeys()
+  suppressMessages(ctGenerate(.route_model(), n = 2, backend = "julia"))
+  expect_identical(.ctJuliaCacheKeys(), before)
 })
 
 # A default-named model is the case every existing caller has, and it keeps the
@@ -94,7 +183,7 @@ test_that("burnin and wide output honour a custom time name", {
 test_that("a stated population sd reaches the data, and is named", {
   skip_without_julia()
   expect_message(ctGenerate(.route_varying(sd = 2), n = 3,
-    Tpoints = 5, backend = "julia"), "population sd \\(raw\\): mm 2 \\[id\\]")
+    Tpoints = 5, backend = "julia"), "random effect sds: mm = 20")
   spread <- function(sd) {
     set.seed(9)
     d <- suppressMessages(ctGenerate(.route_varying(sd = sd), n = 40,
@@ -104,6 +193,36 @@ test_that("a stated population sd reaches the data, and is named", {
   # One seed gives the same standard normals, so the subject means scale with
   # the stated sd; the within-subject noise is small beside either.
   expect_equal(spread(4) / spread(0.5), 8, tolerance = 0.05)
+})
+
+test_that("the message prints the values used, as the argument that sets them", {
+  skip_without_julia()
+  # Two random effects, and all sds and correlations left to their defaults.
+  m <- suppressMessages(ctModel(type = "ct", LAMBDA = matrix(1), Tpoints = 4,
+    DRIFT = matrix(-1), DIFFUSION = matrix(1), MANIFESTVAR = matrix(.1),
+    silent = TRUE))
+  generate <- function(...) {
+    said <- character()
+    set.seed(5)
+    data <- withCallingHandlers(ctGenerate(m, n = 6, ...), message = function(w) {
+      said <<- c(said, conditionMessage(w))
+      invokeRestart("muffleMessage")
+    })
+    line <- grep("^  values = ", unlist(strsplit(said, "\n")), value = TRUE)
+    list(data = data, values = if (length(line)) eval(parse(text = line)))
+  }
+  first <- generate()
+  expect_named(first$values, c("popmeans", "popsd", "rawpopcorr"))
+  expect_equal(first$values$popsd, c(T0m_eta1 = 10, mm_Y1 = 10))
+  expect_equal(first$values$rawpopcorr, c(mm_Y1__T0m_eta1 = 0))
+  again <- generate(values = first$values)
+  expect_equal(again$data, first$data, tolerance = 1e-6)
+  # Nothing is left to a default, so there is nothing more to suggest.
+  expect_null(again$values)
+  # The names that would have been right.
+  expect_error(generate(values = list(popsd = c(mm = 1))),
+    "Varying there: T0m_eta1, mm_Y1")
+  expect_error(generate(values = c(popsd_mm_Y1 = 1)), "popsd = c(", fixed = TRUE)
 })
 
 test_that("a grouping level draws its own effects", {
@@ -116,7 +235,7 @@ test_that("a grouping level draws its own effects", {
   m$pars$indvarying <- ifelse(m$pars$param %in% "mm", "study", FALSE)
   set.seed(1)
   expect_message(d <- ctGenerate(m, n = c(40, 4), Tpoints = 5,
-    backend = "julia"), "mm 1 \\[study\\]")
+    backend = "julia"), "random effect sds: mm = 10 \\[study\\]")
   expect_true(all(c("subject", "study", "Y1") %in% colnames(d)))
   # Subjects within a study share its effect: the study means spread far more
   # than the subjects within one.

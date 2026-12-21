@@ -1325,6 +1325,103 @@ ctOptimSafeCov <- function(cov, ridge=1e-8){
   max(rtol, min(screen[["rtol"]], said / scale))
 }
 
+# The Hessian with its flattest directions' curvature measured at the maximum,
+# where at the point it was formed that curvature could be the gradient left
+# there.
+#
+# A direction the data do not determine is a curve in raw coordinates wherever
+# parameters trade off: a loading times a scale is a ridge the log likelihood
+# is constant along. Along such a curve x(t) the likelihood's second
+# derivative is zero, x' H x' + g x'' = 0, so the curvature the Hessian has
+# along it is the gradient times the curve's bend, x'' / |x'|^2. It vanishes at
+# the maximum and nowhere else. A fit stops with a gradient small enough for
+# its objective and no smaller, and a Hessian it kept from an earlier point has
+# that point's. On two processes with the first one's loading free (18
+# parameters), 8 of 32 fits had it between 1e-7 and 2e-5 of the largest: above
+# the 1e-7 at which a direction is walked or left out, so it was inverted, and
+# the loading and cross effects came with ordinary intervals. Two Newton steps
+# on it was below 1e-8 of the largest.
+#
+# So the directions asked about are those whose curvature is no larger than
+# the gradient where the Hessian was formed (`at`), which is what a bend of one
+# per raw unit could make of it. That bounds a scale's trade-off with loadings
+# and effects: those have a linear raw scale and the sds about half a raw unit
+# to the log, and in those fits the bend was 0.6. None of 26 other models had
+# one (scripts/unidentified-direction-missed-2026-12/). Nothing more is done
+# where every such curvature is already below the bar the covariance leaves a
+# direction out at.
+#
+# The maximum is approached from `est` by Newton steps in the other directions,
+# with the Hessian as it is, and the Hessian times each direction asked about
+# measured there by central differences of the gradient. Its products with the
+# others are kept with it, because the direction turns between the two points
+# and its curvature is what is left after them. That part is taken with the
+# others' curvature where the Hessian was formed, so where it is not small the
+# turned directions are measured once more. The estimate does not move.
+#
+# `gradbatch` gives the gradients at the rows of a matrix
+# (`.ctBackendLpgFunc()`). Returns NULL where there is nothing to ask or an
+# evaluation failed, and otherwise the Hessian, how many directions were
+# measured and the gradients it took.
+.ctOptimHessianAtMaximum <- function(hessian, at, est, gradbatch,
+  newton = 3L, passes = 3L, step = 1e-4, maxdirections = 20L) {
+  if (is.null(hessian) || !is.function(gradbatch) || !all(is.finite(hessian)))
+    return(NULL)
+  gradients <- 0L
+  gradient <- function(X) {
+    gradients <<- gradients + nrow(X)
+    t(as.matrix(gradbatch(X)$gradient))
+  }
+  size <- function(v) sqrt(sum(v^2))
+  flattest <- function(info) {
+    e <- eigen(info, symmetric = TRUE)
+    asked <- which(e$values <= left)
+    list(values = e$values, vectors = e$vectors,
+      asked = asked[order(e$values[asked])][seq_len(min(length(asked), maxdirections))],
+      rest = which(e$values > left))
+  }
+  info <- -(hessian + t(hessian)) / 2
+  left <- size(gradient(rbind(as.numeric(at))))
+  if (!is.finite(left)) return(NULL)
+  e <- flattest(info)
+  screen <- lapply(formals(.ctOptimFlatDirectionScreen)[c('rtol', 'bar', 'lengths')], eval)
+  bar <- .ctOptimNoCurvatureRtol(c(list(eig = e), screen)) * max(e$values)
+  if (!any(e$values[e$asked] > bar) || !length(e$rest)) return(NULL)
+  x <- as.numeric(est)
+  g <- gradient(rbind(x))
+  for (i in seq_len(newton)) {
+    V <- e$vectors[, e$rest, drop = FALSE]
+    trial <- x + as.numeric(V %*% (crossprod(V, g) / e$values[e$rest]))
+    moved <- gradient(rbind(trial))
+    if (!isTRUE(size(moved) < size(g) / 2)) break
+    x <- trial
+    g <- moved
+  }
+  for (pass in seq_len(passes)) {
+    C <- e$vectors[, e$asked, drop = FALSE]
+    h <- step / apply(abs(C) / pmax(1, abs(x)), 2, max)
+    k <- ncol(C)
+    G <- gradient(t(cbind(x + t(t(C) * h), x - t(t(C) * h))))
+    W <- t(t(G[, k + seq_len(k), drop = FALSE] - G[, seq_len(k), drop = FALSE]) / (2 * h))
+    if (!all(is.finite(W))) return(NULL)
+    # The curvature the directions share with the others, that is what they
+    # lose by turning.
+    V <- e$vectors[, e$rest, drop = FALSE]
+    across <- crossprod(V, W)
+    turned <- colSums(across^2 / e$values[e$rest])
+    own <- crossprod(C, W)
+    info <- info - C %*% (t(C) * e$values[e$asked]) + W %*% t(C) + C %*% t(W) -
+      C %*% ((own + t(own)) / 2) %*% t(C)
+    info <- (info + t(info)) / 2
+    if (max(turned) <= bar) break
+    e <- flattest(info)
+    if (!length(e$asked) || !length(e$rest)) break
+  }
+  out <- -info
+  dimnames(out) <- dimnames(hessian)
+  list(hessian = out, directions = k, gradients = gradients)
+}
+
 # A width, for sampling, along each direction a covariance gives none: the
 # routes that draw (`'checked'`, `'is'`) pass this to `ctOptimCovFromHessian()`
 # as `widen`, and the covariance they draw from is the projected one with these
@@ -3962,10 +4059,11 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' inverted, and so is a direction along which the likelihood is flat
 #' (changing by less than 1.92 over four raw units). On a julia fit a
 #' curvature is also negligible when it is less than 1e-7 of the largest and
-#' implies a change of less than 1.92 over four raw units. Parameters along such a
-#' direction get no standard error and are named in
-#' \code{fit$identifiability}, and \code{$uncertainty$cov} records which
-#' directions were left out.
+#' implies a change of less than 1.92 over four raw units, and a curvature small
+#' enough to come from the gradient left at the estimate is first measured again
+#' at the maximum. Parameters along such a direction get no standard error and
+#' are named in \code{fit$identifiability}, and \code{$uncertainty$cov}
+#' records which directions were left out.
 #'
 #' \emph{Whether the intervals are as wide as the curvature allows.} A julia
 #' fit carries \code{fit$uncertainty$intervalcheck}, which compares each raw

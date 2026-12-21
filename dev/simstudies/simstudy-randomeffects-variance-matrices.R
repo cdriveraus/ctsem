@@ -51,7 +51,7 @@ gendata <- function(matrixname, nsubjects, ntimes, seed = 1) {
     args[[matrixname]] <- effect[i]
     gm <- suppressMessages(do.call(ctModel, args))
     d <- suppressMessages(data.frame(ctGenerate(ctmodelobj = gm, n = 1,
-      burnin = 0, dtmean = .1, logdtsd = 0)))
+      burnin = 0, dtmean = .1, logdtsd = 0, backend = 'r')))
     d$id <- i
     if (i == 1) dat <- d else dat <- rbind(dat, d)
   }

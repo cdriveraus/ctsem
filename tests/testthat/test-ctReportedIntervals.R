@@ -60,10 +60,13 @@ test_that("the shared summary keeps a point value and drops a width", {
 test_that("no report gives an interval for what the data do not identify", {
   skip_without_julia()
   set.seed(1)
+  # Persons differ in mm1 (natural sd 0.8), as the fitted model has it: without
+  # that its population sd goes to zero, where the between person share of Y1 has
+  # no interval either.
   generating <- suppressMessages(ctModel(type = "ct", LAMBDA = diag(2),
     DRIFT = matrix(c(-.6, .3, .4, -.9), 2, 2), DIFFUSION = matrix(c(.8, .3, 0, .7), 2, 2),
     MANIFESTVAR = diag(.3, 2), CINT = matrix(0, 2, 1), T0VAR = diag(1, 2),
-    MANIFESTMEANS = matrix(0, 2, 1), T0MEANS = matrix(0, 2, 1)))
+    MANIFESTMEANS = matrix(c("mm1||TRUE|.08", 0)), T0MEANS = matrix(0, 2, 1)))
   data <- as.data.frame(suppressWarnings(suppressMessages(ctGenerate(generating,
     n = 60, Tpoints = 12, burnin = 5))))
   data$TI1 <- stats::rnorm(60)[data$id]
@@ -157,6 +160,24 @@ test_that("no report gives an interval for what the data do not identify", {
   without <- is.na(parts[["2.5%"]]) & is.finite(parts[["50%"]])
   expect_true(any(without))
   expect_setequal(unique(parts$variable[without]), "eta1")
+
+  # A fit that stops just below the maximum has curvature along the scale's
+  # curve that the data do not, and names the same parameters.
+  stopped <- fit
+  at <- match("lambda", names(fit$estimate$se))
+  stopped$estimate$raw[at] <- stopped$estimate$raw[at] - 5e-4
+  stopped$uncertainty <- NULL
+  again <- function() suppressWarnings(suppressMessages(
+    ctFitUncertainty(stopped, "hessian")))
+  measured <- again()
+  expect_setequal(measured$uncertainty$intervalcheck$unidentified, named)
+  expect_setequal(measured$identifiability$parameters, named)
+  apart <- setdiff(names(fit$estimate$se), named)
+  expect_equal(measured$estimate$se[apart], fit$estimate$se[apart], tolerance = .02)
+  # The fit keeps its own curvature, at its own estimate, which names nothing.
+  kept <- eigen(-measured$uncertainty$hessian, symmetric = TRUE)$values
+  expect_gt(min(kept) / max(kept), 1e-7)
+  expect_equal(measured$uncertainty$evaluated_at, as.numeric(stopped$estimate$raw))
 
   # The stored fit reports the same with no engine.
   local_mocked_bindings(.ctJuliaCall = function(...) stop("engine called"),

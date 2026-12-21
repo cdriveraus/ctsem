@@ -304,7 +304,7 @@ test_that("each population mean is printed under its own parameter", {
   set.seed(7)
   datalong <- as.data.frame(suppressMessages(ctGenerate(generating,
     n = 20, Tpoints = 10, burnin = 5, dtmean = 1, logdtsd = 0,
-    wide = FALSE)))
+    wide = FALSE, backend = 'r')))
   ids <- unique(datalong$id)
   set.seed(9)
   datalong$Z1 <- rnorm(length(ids))[match(datalong$id, ids)]

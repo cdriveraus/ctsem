@@ -339,6 +339,17 @@
     .ctBackendHessian(fit, est, verbose = verbose)
   } else NULL
   control$analyticHessian <- NULL
+  # The matrix the fit keeps, and the one its intervals and identifiability
+  # report are read from: the same, unless the curvature along a direction
+  # could be the gradient left where it was formed, when that direction is
+  # measured at the maximum (`.ctOptimHessianAtMaximum()`).
+  formed <- hessian
+  atmaximum <- if (!is.null(formed) && !.ctFitAtJointMode(fit))
+    .ctOptimHessianAtMaximum(formed,
+      at = if (identical(formed, stored$hessian) && length(stored$evaluated_at))
+        as.numeric(stored$evaluated_at) else est,
+      est = est, gradbatch = attr(lpg(fit), "gradbatch"))
+  if (!is.null(atmaximum)) hessian <- atmaximum$hessian
   # The density's own terms' curvature, which is separable: its diagonal. For
   # this call's check and sampling only: the fit keeps its objective's own
   # curvature (below), which its certification, the continuation, adequacy and
@@ -439,8 +450,16 @@
   # evaluated at: the optimiser's finish may have taken it at the hand-over,
   # within the fit's `hessianreuse` standard errors of `est`, and saying `est`
   # would claim more than was measured.
-  if (!is.null(uncertaintyfit$hessian) && !identical(objectivehessian, hessian))
-    uncertaintyfit$hessian <- objectivehessian
+  if (!is.null(uncertaintyfit$hessian) && !identical(formed, hessian))
+    uncertaintyfit$hessian <- formed
+  # The directions left out are of the matrix measured at the maximum, so the
+  # record of them carries it for the identifiability report.
+  if (!is.null(atmaximum)) {
+    uncertaintyfit$details$hessian$atmaximum <-
+      atmaximum[c("directions", "gradients")]
+    if (!is.null(uncertaintyfit$details$flatdirections))
+      uncertaintyfit$details$flatdirections$hessian <- objectivehessian
+  }
   reused <- !is.null(stored$hessian) && !is.null(uncertaintyfit$hessian) &&
     identical(uncertaintyfit$hessian, stored$hessian)
   if (!is.null(uncertaintyfit$hessian)) {
