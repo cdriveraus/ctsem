@@ -605,7 +605,7 @@ NULL
 # from the filter rather than derived, so it is the same quantity ctKalman
 # plots.
 .ctContextMeanState <- function(fit) {
-  smoothed <- suppressMessages(ctKalmanArray(fit, pointest = TRUE)$etasmooth)
+  smoothed <- .ctFitSmoothed(fit)$etasmooth
   # The array may carry the augmented states; take the processes off the front
   # of it rather than asking .ctContextDynamicState to accept both lengths.
   .ctContextDynamicState(fit,

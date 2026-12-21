@@ -104,7 +104,9 @@
 # Warns where a trajectory's predicted values have seen the row they predict,
 # through random effects estimated from the whole record: more than one level of
 # them (`.ctBackendSequentialApplies()`). Everywhere else predicted and updated
-# values are what `ctPredict()` says they are, and nothing is said.
+# values are what `ctPredict()` says they are, and nothing is said. Of a class of
+# its own, for the callers that read the smoothed values alone
+# (`.ctFitSmoothed()`).
 .ctBackendWholeRecordWarning <- function(spec, randomEffects) {
   if (is.null(spec$laplace)) return(invisible(NULL))
   if (is.null(randomEffects)) randomEffects <- .ctSpecRandomEffectLevels(spec)[[1L]]$name
@@ -115,12 +117,17 @@
   if (.ctBackendSequentialApplies(spec, from) || from > length(spec$laplace$levels)) {
     return(invisible(NULL))
   }
-  warning("With more than one level of random effects, predicted and updated ",
-    "values use random effects estimated from each subject's whole record, so ",
-    "they are closer to the observations than predictions from earlier ",
-    "observations alone.", call. = FALSE)
+  warning(warningCondition(paste("With more than one level of random effects,",
+    "predicted and updated values use random effects estimated from each",
+    "subject's whole record, so they are closer to the observations than",
+    "predictions from earlier observations alone."), class = "ctsemWholeRecord"))
   invisible(NULL)
 }
+
+# A fit's filter output for its smoothed values, which use the whole record on
+# every fit, so what is said of the others is not repeated.
+.ctFitSmoothed <- function(fit) suppressWarnings(suppressMessages(
+  ctKalmanArray(fit, pointest = TRUE)), classes = "ctsemWholeRecord")
 
 # Whether a trajectory's predicted and updated passes can take each subject's
 # random effects from its earlier data alone (`ctsem_laplace_sequential`):

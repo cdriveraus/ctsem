@@ -64,6 +64,11 @@
   }
   get(key, envir = .laplace_fit_cache, inherits = FALSE)
 }
+# A nested fit's predictions without the warning of what they are, for the tests
+# of something else about them.
+.nested_quiet <- function(expr) suppressWarnings(suppressMessages(expr),
+  classes = "ctsemWholeRecord")
+
 # Under a seed: the start and the finish samples come from the session's
 # generator, and "subject parameters are available at draws" reads the draws'
 # means against a bound they cross at some seeds (0.52 against 0.5 at seed 3,
@@ -704,7 +709,7 @@ test_that("a study level effect needs no subject level effect", {
   expect_equal(colMeans(studydraws[, , "mmean"]), studies[1, , "mmean"],
     tolerance = 0.1)
   expect_error(ctSubjectPars(fit, level = "house"), "one of this model's id levels")
-  expect_setequal(levels(suppressMessages(ctResiduals(fit))$Subject), ids)
+  expect_setequal(levels(.nested_quiet(ctResiduals(fit))$Subject), ids)
   # The summary says how many units each level's spread is estimated from.
   expect_equal(suppressMessages(summary(fit))$units, paste(length(ids),
     "subject within", length(unique(dat$study)), "study"))
@@ -836,7 +841,7 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   expect_false(is.null(fit$priorerrors))
   expect_match(attr(fit$priorerrors, "conditioning"), "all of their observations")
   expect_warning(suppressMessages(ctPredict(fit, subjects = 1:2)),
-    "With more than one level of random effects")
+    class = "ctsemWholeRecord")
   expect_no_warning(suppressMessages(ctPredict(fit, subjects = 1:2,
     randomEffects = "population")))
   # Said by the calls that return predictions, and not by the summary's pass.
@@ -979,8 +984,8 @@ test_that("a prediction does not depend on how it was asked for", {
   # rebuilds one. Asking the same question two ways has to give one answer, and
   # this is the cheapest assertion that covers every property re-preparation
   # could drop -- present and future, without naming them.
-  all <- suppressMessages(ctPredict(fit, subjects = 1:40, timestep = "asdata"))
-  some <- suppressMessages(ctPredict(fit, subjects = c(2, 9, 31), timestep = "asdata"))
+  all <- .nested_quiet(ctPredict(fit, subjects = 1:40, timestep = "asdata"))
+  some <- .nested_quiet(ctPredict(fit, subjects = c(2, 9, 31), timestep = "asdata"))
 
   keep <- all[all$Subject %in% c(2, 9, 31) & all$Element %in% "yprior", ]
   got <- some[some$Element %in% "yprior", ]
@@ -1004,7 +1009,7 @@ test_that("the random effects used are the fitted ones, whatever is filtered", {
   # subject into the average one, exactly when a per-subject prediction was
   # what was being asked for.
   firstrow <- function(...) {
-    k <- suppressMessages(ctPredict(fit, subjects = subs, ...))
+    k <- .nested_quiet(ctPredict(fit, subjects = subs, ...))
     v <- k[k$Element %in% "yprior", ]
     v <- v[order(v$Subject, v$Time), ]
     unlist(lapply(split(v, v$Subject), function(d) d$value[1L]))
@@ -1031,7 +1036,7 @@ test_that("randomEffects reaches the engine and selects a level", {
   # would have passed.
   subs <- c(1, 6, 11, 16)
   first <- function(lev) {
-    k <- suppressMessages(ctPredict(fit, subjects = subs, timestep = "asdata",
+    k <- .nested_quiet(ctPredict(fit, subjects = subs, timestep = "asdata",
       randomEffects = lev))
     v <- k[k$Element %in% "yprior", ]
     v <- v[order(v$Subject, v$Time), ]
@@ -1062,7 +1067,7 @@ test_that("a prediction data frame is numeric and its plot prints", {
   # happened with more than one subject, and `plot()` still *returned* a
   # ggplot -- only printing it failed -- so nothing noticed.
   for (subs in list(1L, c(1L, 2L, 3L))) {
-    k <- suppressMessages(ctPredict(fit, subjects = subs, timestep = "asdata"))
+    k <- .nested_quiet(ctPredict(fit, subjects = subs, timestep = "asdata"))
     expect_true(is.numeric(k$value),
       info = paste(length(subs), "subject(s)"))
     expect_false(is.list(k$value))
