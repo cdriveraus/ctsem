@@ -238,7 +238,9 @@ values, and of persons with chosen values of a time independent predictor, as
   `covariances = FALSE` for the standard deviations and correlation
   parameters instead.
 - `ctGenerate()` simulates data from any model, including random
-  effects and non-Gaussian indicators.
+  effects and non-Gaussian indicators. Set the random effects with
+  `values = list(popmeans = c(mm = 2), popsd = c(mm = 0.5, cint = 1),
+  rawpopcorr = c(mm__cint = 0.3))`.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
   Given a fit, `ctPower(fit)` runs it on the design of the fit's data, at the

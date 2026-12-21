@@ -183,7 +183,7 @@ test_that("burnin and wide output honour a custom time name", {
 test_that("a stated population sd reaches the data, and is named", {
   skip_without_julia()
   expect_message(ctGenerate(.route_varying(sd = 2), n = 3,
-    Tpoints = 5, backend = "julia"), "population sd \\(raw\\): mm 2 \\[id\\]")
+    Tpoints = 5, backend = "julia"), "random effect sds: mm = 20")
   spread <- function(sd) {
     set.seed(9)
     d <- suppressMessages(ctGenerate(.route_varying(sd = sd), n = 40,
@@ -193,6 +193,36 @@ test_that("a stated population sd reaches the data, and is named", {
   # One seed gives the same standard normals, so the subject means scale with
   # the stated sd; the within-subject noise is small beside either.
   expect_equal(spread(4) / spread(0.5), 8, tolerance = 0.05)
+})
+
+test_that("the message prints the values used, as the argument that sets them", {
+  skip_without_julia()
+  # Two random effects, and all sds and correlations left to their defaults.
+  m <- suppressMessages(ctModel(type = "ct", LAMBDA = matrix(1), Tpoints = 4,
+    DRIFT = matrix(-1), DIFFUSION = matrix(1), MANIFESTVAR = matrix(.1),
+    silent = TRUE))
+  generate <- function(...) {
+    said <- character()
+    set.seed(5)
+    data <- withCallingHandlers(ctGenerate(m, n = 6, ...), message = function(w) {
+      said <<- c(said, conditionMessage(w))
+      invokeRestart("muffleMessage")
+    })
+    line <- grep("^  values = ", unlist(strsplit(said, "\n")), value = TRUE)
+    list(data = data, values = if (length(line)) eval(parse(text = line)))
+  }
+  first <- generate()
+  expect_named(first$values, c("popmeans", "popsd", "rawpopcorr"))
+  expect_equal(first$values$popsd, c(T0m_eta1 = 10, mm_Y1 = 10))
+  expect_equal(first$values$rawpopcorr, c(mm_Y1__T0m_eta1 = 0))
+  again <- generate(values = first$values)
+  expect_equal(again$data, first$data, tolerance = 1e-6)
+  # Nothing is left to a default, so there is nothing more to suggest.
+  expect_null(again$values)
+  # The names that would have been right.
+  expect_error(generate(values = list(popsd = c(mm = 1))),
+    "Varying there: T0m_eta1, mm_Y1")
+  expect_error(generate(values = c(popsd_mm_Y1 = 1)), "popsd = c(", fixed = TRUE)
 })
 
 test_that("a grouping level draws its own effects", {
@@ -205,7 +235,7 @@ test_that("a grouping level draws its own effects", {
   m$pars$indvarying <- ifelse(m$pars$param %in% "mm", "study", FALSE)
   set.seed(1)
   expect_message(d <- ctGenerate(m, n = c(40, 4), Tpoints = 5,
-    backend = "julia"), "mm 1 \\[study\\]")
+    backend = "julia"), "random effect sds: mm = 10 \\[study\\]")
   expect_true(all(c("subject", "study", "Y1") %in% colnames(d)))
   # Subjects within a study share its effect: the study means spread far more
   # than the subjects within one.

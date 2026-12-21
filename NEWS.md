@@ -32,7 +32,7 @@ A major release. `ctFit()` now uses an estimation engine written in Julia, which
 - New summaries and plots: `ctNetwork()`, `ctPhasePortrait()`, `ctStateDependencePlot()`, `ctVarianceDecomposition()` and `ctPredictVarying()`.
 - `ctPostPredPlots()` has new panels for the mean trajectory and the lagged covariance, and it and `ctFitCheckCov()` can split by group.
 - `ctLOO(method='psis')` cross-validates without refitting.
-- `ctGenerate()` generates data with random effects, nonlinear dynamics and non-Gaussian indicators, at parameter values given with `values=`.
+- `ctGenerate()` generates data with random effects, nonlinear dynamics and non-Gaussian indicators, at parameter values given with `values=`. Random effect sds and correlations are set as in `values=list(popsd=c(mm=0.5, cint=1), rawpopcorr=c(mm__cint=0.3))`.
 - `anova()`, `coef()`, `vcov()`, `logLik()` and `residuals()` work on fits.
 
 #### Changed defaults
@@ -51,7 +51,7 @@ A major release. `ctFit()` now uses an estimation engine written in Julia, which
 - `ctDiscretePars()` linearises state dependent dynamics with the Jacobian of the drift, which can differ from the DRIFT matrix.
 - With one subject, free initial sds of latents measured without error are fixed to a hundredth of the variable's sd. They were fixed to 0.001, which made standard errors unreliable. Set `T0VAR` in the model to change this.
 - A parameter used in cells with different default transforms, such as a DRIFT diagonal and an off-diagonal, gives an error. Each cell transformed it differently before.
-- `ctGenerate()` generates from the model as `ctFit()` reads it, with random effects and covariate effects, and free parameters at the centre of their priors. Use `backend='r'` for the previous generator.
+- `ctGenerate()` uses a new generator, `backend='julia'`. It generates from the model as `ctFit()` reads it, with random effects and covariate effects, and free parameters at the centre of their priors. Use `backend='r'` for the previous generator.
 - ACF plots use a weighted spline. Use `method='quantile'` for the previous plot.
 - `ctModelLatex()` shows a fit's covariance matrices. Use `covariances=FALSE` for standard deviations and correlation parameters, as before.
 

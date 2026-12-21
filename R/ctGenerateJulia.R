@@ -196,8 +196,8 @@
   named <- function(v) !is.null(names(v)) && all(nzchar(names(v)))
   if (!is.list(values)) {
     if (!is.numeric(values) || !named(values)) stop("values must be a named ",
-      "numeric vector of population values, or a list of summary()'s ",
-      "sections.", call. = FALSE)
+      "numeric vector of population-level values, or a list of summary()'s ",
+      "sections.", .ctGenerateValuesForm(), call. = FALSE)
     return(list(means = values, sections = list()))
   }
   section <- grepl("^(popmeans|tipreds)$|^(popsd|rawpopcorr)(\\..+)?$",
@@ -206,8 +206,7 @@
     "summary()'s sections -- popmeans, popsd, rawpopcorr and tipreds, with ",
     ".<level> on popsd and rawpopcorr where there are levels",
     if (named(values)) paste0(" -- not ", paste(names(values)[!section],
-      collapse = ", ")), ". A named vector gives population values alone.",
-    call. = FALSE)
+      collapse = ", ")), ".", .ctGenerateValuesForm(), call. = FALSE)
   for (nm in names(values)) {
     v <- values[[nm]]
     if (!is.numeric(v) || !named(v)) stop("values$", nm, " must be a named ",
@@ -218,21 +217,39 @@
     sections = values[setdiff(names(values), "popmeans")])
 }
 
+# What `values` looks like, for the errors about its names.
+#' @keywords internal
+.ctGenerateValuesForm <- function() paste0(" A vector gives population-level ",
+  "values, as in values = c(mm = 2). A list also gives the sds and correlations ",
+  "of random effects, as in values = list(popmeans = c(mm = 2), ",
+  "popsd = c(mm = 0.5, cint = 1), rawpopcorr = c(mm__cint = 0.3)).")
+
+# Named numbers as R code, `c(mm = 2, cint = 1)`.
+#' @keywords internal
+.ctGenerateCode <- function(x) paste0("c(", paste(ifelse(
+  make.names(names(x)) == names(x), names(x), paste0("`", names(x), "`")), "=",
+  vapply(x, function(v) format(signif(v, 4)), ""), collapse = ", "), ")")
+
+# The sd of a parameter on its natural scale for a random effect of raw sd
+# `sd`, as summary() measures it: the Gauss-Hermite spread of the transform
+# about the raw mean (`.ctBackendRandomEffectLevel`).
+#' @keywords internal
+.ctGenerateNaturalSd <- function(transform, mean, sd,
+  rule = .ctBackendGaussHermite()) {
+  v <- .ctGenerateNatural(transform, mean + sd * rule$node)
+  sqrt(sum(rule$weight * (v - sum(rule$weight * v))^2))
+}
+
 # The raw sd at which a random effect spreads its parameter by `target` on the
-# natural scale, as summary() measures it: the Gauss-Hermite spread of the
-# transform about the raw mean (`.ctBackendRandomEffectLevel`). The spread is
-# zero at zero and grows with the raw sd for a monotone transform, so a
-# bracket holds the one root.
+# natural scale. The spread is zero at zero and grows with the raw sd for a
+# monotone transform, so a bracket holds the one root.
 #' @keywords internal
 .ctGenerateRawSd <- function(transform, mean, target, name) {
   if (!is.finite(target) || target <= 0) stop("values$popsd: ", name,
     " must be a positive number; a parameter with no spread does not vary.",
     call. = FALSE)
   rule <- .ctBackendGaussHermite()
-  spread <- function(s) {
-    v <- .ctGenerateNatural(transform, mean + s * rule$node)
-    sqrt(sum(rule$weight * (v - sum(rule$weight * v))^2))
-  }
+  spread <- function(s) .ctGenerateNaturalSd(transform, mean, s, rule)
   upper <- 1
   while (!(spread(upper) >= target)) {
     upper <- upper * 2
@@ -334,7 +351,8 @@
     if (length(unknown)) {
       stop("values names ", paste(unknown, collapse = ", "), ", which ",
         if (length(unknown) > 1L) "are not free parameters" else
-          "is not a free parameter", " of this model.", call. = FALSE)
+          "is not a free parameter", " of this model.",
+        .ctGenerateValuesForm(), call. = FALSE)
     }
     stated <- intersect(names(means), spec$anchors$param)
     if (length(stated)) {
@@ -352,8 +370,12 @@
 
   # Population spread, per level. What RAWPOPVAR (RAWPOPVAR_<level>) states is
   # already fixed in the specification, as fitting holds it; a free sd is the
-  # level's sdscale, a free correlation coordinate zero. All raw-scale.
-  spread <- character()
+  # level's sdscale, a free correlation coordinate zero. All raw-scale; the
+  # message has the sds on the natural scale, as `values` and summary() do.
+  # `form` collects the part of `values` that gives what is generated here.
+  spread <- correlated <- character()
+  form <- list()
+  several <- length(spec$laplace$levels) > 1L
   # A level's section of `values`: `<name>.<level>`, or the bare name for
   # the subject level.
   sectionFor <- function(name, level) {
@@ -369,6 +391,9 @@
   for (level in spec$laplace$levels) {
     sds <- sectionFor("popsd", level)
     cors <- sectionFor("rawpopcorr", level)
+    inner <- identical(level$name, model$subjectIDname) && !several
+    tag <- if (inner) "" else paste0(" [", level$name, "]")
+    key <- function(name) if (inner) name else paste0(name, ".", level$name)
     cannot <- c(if (length(sds) && !length(level$sd_index)) "spread popsd",
       if (length(cors)) "correlations rawpopcorr")
     if (length(cannot) && length(level$load_index)) {
@@ -379,25 +404,44 @@
     unknown <- setdiff(names(sds), level$param)
     if (length(unknown)) stop("values$popsd names ", paste(unknown,
       collapse = ", "), ", which ", if (length(unknown) > 1L) "do" else "does",
-      " not vary at level ", level$name, ".", call. = FALSE)
+      " not vary at level ", level$name, ". Varying there: ",
+      paste(level$param, collapse = ", "), ".", call. = FALSE)
     if (length(level$sd_index)) {
+      # An effect's raw mean, which may be stated in the model
+      # (R/ctFixedPopMeans.R), past the free parameters.
+      centre <- function(j) .ctBackendRawFull(spec, raw)[level$re_index[j]]
       for (j in seq_along(level$sd_index)) {
         free <- level$sd_index[j] > 0L
         name <- level$param[j]
         if (name %in% names(sds)) {
           if (!free) stop("values$popsd: ", name, "'s spread is stated in ",
             "the model's RAWPOPVAR.", call. = FALSE)
-          # The mean may be stated in the model (R/ctFixedPopMeans.R), past
-          # the free parameters.
-          target <- .ctGenerateRawSd(transformOf(name),
-            .ctBackendRawFull(spec, raw)[level$re_index[j]], sds[[name]], name)
+          target <- .ctGenerateRawSd(transformOf(name), centre(j), sds[[name]],
+            name)
+          shown <- sds[[name]]
         } else {
           target <- if (free) level$sd_scale[j] else
             log1p(exp(2 * level$sd_fixed[j] - 1)) * level$sd_scale[j]
+          shown <- .ctGenerateNaturalSd(transformOf(name), centre(j), target)
         }
-        if (free) raw[level$sd_index[j]] <- .ctJuliaRawPopSd(target, level$sd_scale[j])
-        spread <- c(spread, sprintf("%s %s [%s]", name,
-          format(signif(target, 4)), level$name))
+        if (free) {
+          raw[level$sd_index[j]] <- .ctJuliaRawPopSd(target, level$sd_scale[j])
+          form[[key("popsd")]][name] <- shown
+        }
+        spread <- c(spread, paste0(name, " = ", format(signif(shown, 4)), tag))
+      }
+      # `values` sets no correlation where RAWPOPVAR states one or loadings
+      # make them.
+      pairs <- which(lower.tri(diag(length(level$param))), arr.ind = TRUE)
+      if (nrow(pairs) && any(as.integer(level$cor_index) == 0L)) {
+        correlated <- c(correlated, paste0("from RAWPOPVAR", tag))
+      } else if (nrow(pairs) && !length(level$load_index)) {
+        pairs <- pairs[order(pairs[, 2L], pairs[, 1L]), , drop = FALSE]
+        form[[key("rawpopcorr")]] <- if (length(cors)) cors else stats::setNames(0,
+          paste0(level$param[pairs[1L, 1L]], "__", level$param[pairs[1L, 2L]]))
+        correlated <- c(correlated, paste0(if (length(cors)) paste0(paste(names(cors),
+          "=", format(cors), collapse = ", "), if (nrow(pairs) > length(cors))
+          ", others 0") else "0", tag))
       }
       if (length(cors)) {
         k <- length(level$param)
@@ -407,7 +451,8 @@
           if (length(pair) != 2L || anyNA(pair) || pair[1L] == pair[2L]) {
             stop("values$rawpopcorr: ", nm, " is not a pair of parameters ",
               "varying at level ", level$name, " (named a__b, as summary() ",
-              "names them).", call. = FALSE)
+              "names them). Varying there: ",
+              paste(level$param, collapse = ", "), ".", call. = FALSE)
           }
           R[pair[1L], pair[2L]] <- R[pair[2L], pair[1L]] <- cors[[nm]]
         }
@@ -432,16 +477,18 @@
       # correlations alone a multiple correlation of 0.76 with the dimensions.
       drawn <- .ctLoadingDraw(.ctLoadingBlocks(level), rep(1, as.integer(level$nrandom)))
       raw[drawn$index] <- drawn$value
-      spread <- c(spread, sprintf("rank %d loadings drawn at random [%s]",
-        level$rank, level$name))
+      spread <- c(spread, sprintf("rank %d loadings drawn at random%s",
+        level$rank, tag))
     }
     # Own variances (`popunique`) at one sdscale of spread, as a free
     # full-rank sd is; a rank-0 level has these and no loadings.
     own <- as.integer(level$unique_index)
     for (j in which(own > 0L)) {
       raw[own[j]] <- .ctJuliaRawPopSd(level$sd_scale[j], level$sd_scale[j])
-      spread <- c(spread, sprintf("%s own %s [%s]", level$param[j],
-        format(signif(level$sd_scale[j], 4)), level$name))
+      spread <- c(spread, paste0(level$param[j], " own = ", format(signif(
+        .ctGenerateNaturalSd(transformOf(level$param[j]),
+          .ctBackendRawFull(spec, raw)[level$re_index[j]], level$sd_scale[j]), 4)),
+        tag))
     }
   }
 
@@ -488,15 +535,32 @@
     listed <- function(x) paste0(paste(utils::head(x, 8), collapse = ", "),
       if (length(x) > 8L) ", ..." else "")
     parts <- c(
-      if (length(centred)) paste0("at prior centres (raw 0): ",
-        listed(paste0(centred, "=", vapply(natural,
+      if (length(centred)) paste0("at prior centres: ",
+        listed(paste0(centred, " = ", vapply(natural,
           function(x) format(signif(x, 4)), "")))),
       if (length(values)) paste0("from values: ",
         listed(names(values))),
-      if (length(spread)) paste0("population sd (raw): ", listed(spread)),
+      if (length(spread)) paste0("random effect sds: ", listed(spread)),
+      if (length(correlated)) paste0("random effect correlations: ",
+        listed(correlated)),
       if (length(zeroed)) paste0("TI effects at zero: ", listed(zeroed)))
-    if (length(parts)) message("Generating values -- ",
-      paste(parts, collapse = "; "), ".")
+    # The `values` that gives some of these, to copy and edit, unless the call
+    # has shown it knows the form.
+    first <- if (length(means)) means else {
+      varying <- unlist(lapply(spec$laplace$levels, `[[`, "param"))
+      natural[utils::head(unique(c(intersect(varying, centred), centred)), 2L)]
+    }
+    first <- utils::head(first, 3L)
+    form <- lapply(form, utils::head, 3L)
+    if (length(first)) form <- c(list(popmeans = first), form)
+    example <- if (identical(names(form), "popmeans")) .ctGenerateCode(first) else
+      paste0("list(", paste(names(form), "=", vapply(form, .ctGenerateCode, ""),
+        collapse = ", "), ")")
+    if (length(parts)) message("Generating values:\n  ",
+      paste(parts, collapse = "\n  "),
+      if (length(form) && (!length(values) || (!is.list(values) &&
+          !identical(names(form), "popmeans")))) paste0(
+        "\nTo change them, use for example\n  values = ", example))
   }
   list(handle = handle, raw = raw)
 }
