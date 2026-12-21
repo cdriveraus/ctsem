@@ -486,7 +486,7 @@ end
 
 """
     _sample_until_target(pool, extend!, nchains, ndraws, min_ess, mean_ess,
-        max_draws, rhat_target, verbose)
+        max_draws, rhat_target, line)
 
 Draw until the effective sample sizes and R-hat meet their targets or the draw
 budget runs out, for any sampler whose chains can be continued. Draws arrive in
@@ -495,7 +495,8 @@ far: they are properties of the whole run, and a batch's own would stop it on
 noise. `pool()` returns the population draws so far (`npar x (nchains *
 total)`, chain-major) and `extend!(wanted, attempt)` continues every chain by
 `wanted` draws with its tuning held fixed. Every sampler's chains stop here,
-so a run means the same thing whichever drew it.
+so a run means the same thing whichever drew it. Each check's worst effective
+size and R-hat go on the run's `line`.
 
 Returns the draws per chain at the end and a trace of every check: draws per
 chain, seconds since `t0`, the worst effective size (bulk or tail) and the
@@ -504,7 +505,7 @@ not R-hat then held it open.
 """
 function _sample_until_target(pool, extend!, nchains::Int, ndraws::Int,
     min_ess::Float64, mean_ess::Float64, max_draws::Int, rhat_target::Float64,
-    verbose::Bool; t0::Float64=time(), coordinate=nothing)
+    line::CTSEMSampleLine; t0::Float64=time(), coordinate=nothing)
     total = ndraws
     attempt = 0
     was_met = false
@@ -526,20 +527,19 @@ function _sample_until_target(pool, extend!, nchains::Int, ndraws::Int,
                 min_ess, mean_ess, max_draws, rhat_target, was_met)
             push!(trace.draws, total); push!(trace.secs, time() - t0)
             push!(trace.ess, v.worst); push!(trace.rhat, v.rhat)
-            if verbose
-                println(_console(), "  ", total, " draws per chain: min ESS (bulk and tail) ",
-                    round(v.worst; digits=1), ", mean ESS ", round(v.average; digits=1),
-                    ", worst R-hat ", round(v.rhat; digits=3),
-                    v.confirmed ? " -- targets met" :
-                    v.met ? " -- targets met, confirming" : "")
-                v.budget && println(_console(), "  draw budget of ", max_draws,
-                    " per chain reached before the targets were met")
-            end
+            line.status = _sample_status(v.worst, v.rhat)
+            _sample_detail(line, "  ", total, " draws per chain: min ESS (bulk and tail) ",
+                round(v.worst; digits=1), ", mean ESS ", round(v.average; digits=1),
+                ", worst R-hat ", round(v.rhat; digits=3),
+                v.confirmed ? " -- targets met" :
+                v.met ? " -- targets met, confirming" :
+                v.budget ? string(" -- draw budget of ", max_draws, " per chain reached") : "")
             was_met = v.met
             v.wanted
         end
         wanted <= 0 && break
         attempt += 1
+        line.draws = total
         extend!(wanted, attempt)
         total += wanted
     end
@@ -760,27 +760,25 @@ threads for them, one after another otherwise.
 starting or continuing, and was written out twice: the results vector, the
 per-chain RNG, the report and the spawn-or-serial dispatch.
 
-Every chain reports into one line, `reporter` its handle on it
-(`_ChainsReport`), which hands the caller's `progress_callback` the same
-fields, one chain at a time. The line is closed once every chain has ended.
-Closing it matters: nothing did, once, and the last in-place update was left
-open with no newline on it, so whatever R printed next landed inside it --
-"div 0Laplace fit: trajectories are conditional...".
+Every chain reports into the run's one line (`line`, `nothing` to print
+none), `reporter` its handle on it (`_ChainsReport`), which hands the caller's
+`progress_callback` the same fields, one chain at a time. The line stays open
+when the chains end: what the run does next writes over it.
 
 The RNG is constructed here rather than by the caller so that both routes seed
 the same way -- `Xoshiro(seed + c)`, per chain, from the same base -- which is
 the property a run has to keep to be reproducible from its seed.
 """
 function _run_chains(nchains::Int, parallel::Bool, seed::Integer,
-    nwarmup::Int, ndraws::Int, chain; progress::Bool=false,
-    overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing,
+    nwarmup::Int, ndraws::Int, chain;
+    line::Union{Nothing,CTSEMSampleLine}=nothing, progress_callback=nothing,
     chain_callback=nothing)
     results = Vector{_ChainResult}(undef, nchains)
     # `chain_callback(c)`, where given, is every chain's own callback, and
     # the caller's progress callback is not used: a caller that follows every
     # chain itself (the map's learning report, over several runs).
-    report = _ChainsReport(progress, nchains, nwarmup, ndraws; overwrite=overwrite,
-        sink=progress_sink, callback=chain_callback === nothing ? progress_callback : nothing)
+    report = _ChainsReport(line, nchains, nwarmup, ndraws;
+        callback=chain_callback === nothing ? progress_callback : nothing)
     runner = function (c)
         reporter = _chain_handle(report, c)
         watcher = CTSEMCallback(chain_callback !== nothing ? chain_callback(c) : nothing)
@@ -789,7 +787,7 @@ function _run_chains(nchains::Int, parallel::Bool, seed::Integer,
         _chain_end!(reporter)
         return nothing
     end
-    return _chains_reporting(report, _chains_closing(nchains, nwarmup, ndraws)) do
+    return _chains_reporting(report) do
         _run_chains_on(runner, nchains, parallel)
         return results
     end
@@ -830,15 +828,14 @@ new one tuned again.
 """
 function _continue_chains(nchains::Int, parallel::Bool, seed::Integer,
     ndraws::Int, maxdepth::Int, maxdelta::Float64, density_for,
-    previous::Vector{_ChainResult}; progress::Bool=false,
-    overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing)
+    previous::Vector{_ChainResult};
+    line::Union{Nothing,CTSEMSampleLine}=nothing, progress_callback=nothing)
     return _run_chains(nchains, parallel, seed, 0, ndraws,
         (c, rng, reporter, watcher) -> _run_chain(density_for(c),
             previous[c].x, previous[c].metric, rng,
             0, ndraws, maxdepth, 0.8, maxdelta, 0.0, false, nothing;
             resume=previous[c], progress=reporter, callback=watcher);
-        progress=progress, overwrite=overwrite,
-        progress_callback=progress_callback, progress_sink=progress_sink)
+        line=line, progress_callback=progress_callback)
 end
 
 """Glue two batches of the same chains into one."""
@@ -868,8 +865,8 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
     maxdepth::Int, target_accept::Float64, maxdelta::Float64,
     init_scale::Float64, adapt_metric::Bool, adapt::Union{Nothing,Vector{Bool}},
     density_for; init_eps::Float64=0.0,
-    progress::Bool=false, overwrite::Bool=true, progress_callback=nothing,
-    progress_sink=nothing, starts=nothing, chain_callback=nothing)
+    line::Union{Nothing,CTSEMSampleLine}=nothing, progress_callback=nothing,
+    starts=nothing, chain_callback=nothing)
     return _run_chains(nchains, parallel, seed, nwarmup, ndraws,
         # Given starts, chain `c` begins exactly at its own (cycling), rather
         # than at a draw around `centre`.
@@ -879,8 +876,6 @@ function _sample_chains(nchains::Int, parallel::Bool, seed::Integer,
             target_accept, maxdelta, starts === nothing ? init_scale : 0.0,
             adapt_metric, adapt;
             init_eps=init_eps, progress=reporter, callback=watcher);
-        progress=progress, overwrite=overwrite,
-        progress_callback=progress_callback, progress_sink=progress_sink,
-        chain_callback=chain_callback)
+        line=line, progress_callback=progress_callback, chain_callback=chain_callback)
 end
 

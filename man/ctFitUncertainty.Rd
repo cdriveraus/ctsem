@@ -164,7 +164,9 @@ zero still gives a proper posterior. The estimate does not change.
 If the Hessian covariance needs numerical repair, a warning is given, with
 details in \code{$uncertainty$details$covariance}.}
 
-\item{verbose}{Integer controlling progress detail.}
+\item{verbose}{Integer from 0 to 2. 1 reports progress on a line that is
+overwritten. 2 keeps every progress line, and when sampling also prints what
+each stage of the sampler found.}
 
 \item{...}{Not used. Anything passed here is an error, since method
 settings go in \code{control}.}

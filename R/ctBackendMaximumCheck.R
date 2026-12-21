@@ -143,7 +143,7 @@
 #' @keywords internal
 .ctBackendMaximumCheck <- function(fit, centre, cores = 1L, verbose = 0,
   progress = .ctVerboseOn(verbose), stop = FALSE, maxiter = NULL,
-  finish = isTRUE(stop)) {
+  finish = isTRUE(stop), sink = NULL) {
   flagged <- as.logical(centre[["flagged"]])
   flagged[is.na(flagged)] <- FALSE
   record <- list(bar = as.numeric(centre[["bar"]])[1L],
@@ -169,9 +169,10 @@
     estimate <- as.numeric(fit$estimate$raw)
     npar <- nrow(means)
   }
-  # Said to someone watching, since a climb on a large model takes a while;
-  # a climb that finds nothing is otherwise only on record.
-  if (isTRUE(progress)) message("The sampler's first draws are centred away ",
+  # Reported on the sampler's own line (`sink`), since a climb on a large model
+  # takes a while. A climb that finds nothing is otherwise only on record.
+  details <- isTRUE(progress) && isTRUE(verbose >= 2)
+  if (details) message("The sampler's first draws are centred away ",
     "from the estimate (squared distance ",
     paste(format(round(record$distance[flagged])), collapse = ", "),
     " where under ", format(round(record$bar)),
@@ -196,10 +197,13 @@
   # its two maxima differed by 2-3 per cent at the quartiles).
   arguments <- list(objective, .ctJuliaPut(means[, flagged, drop = FALSE]),
     .ctJuliaNumericVector(estimate), value = held, margin = .ctMaximumMargin,
-    maxiter = as.integer(maxiter)[1L], verbose = isTRUE(progress),
+    maxiter = as.integer(maxiter)[1L], verbose = details,
+    progress = isTRUE(progress),
     progress_overwrite = .ctProgressOverwrite(verbose),
-    progress_sink = if (isTRUE(progress)) .ctProgressSink(
-      .ctProgressOverwrite(verbose)) else NULL, finish = isTRUE(finish))
+    # The climb's end does not end the line: the sampler goes on writing it.
+    progress_sink = if (isTRUE(progress) && !is.null(sink))
+      function(text, kind) if (identical(kind, "update")) sink(text, kind),
+    finish = isTRUE(finish))
   inverse <- .ctBackendResumeInverse(list(hessian = fit$uncertainty$hessian))
   if (!is.null(inverse) && nrow(inverse) == npar) {
     storage.mode(inverse) <- "double"
@@ -230,7 +234,7 @@
   record$passed_secs <- as.numeric(climb[["passed_secs"]])
   record$metric <- isTRUE(climb[["metric"]])
   if (!record$higher) {
-    if (isTRUE(progress)) message("No higher maximum was found from there ",
+    if (details) message("No higher maximum was found from there ",
       "(the highest log posterior reached is ", format(round(-record$gain, 2)),
       " below the estimate's). Sampling goes on.")
     return(record)

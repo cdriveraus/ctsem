@@ -402,3 +402,80 @@ end
     @test occursin("disabled", printed)
     @test occursin("20 iter", printed)
 end
+
+# A sample of 60 hours wrote 80 lines: each stage closed one of its own, and
+# each check of the stopping rule printed another (2026-12-21).
+@testset "a sampling run writes one line" begin
+    P = ContinuousTimeSEM
+    seen = Tuple{String,String}[]
+    sink = (text, kind) -> (push!(seen, (String(text), String(kind))); nothing)
+    record = (nchains=4, ndraws=250, min_ess=80.0, worst_rhat=1.05, ndivergent=2)
+    line = P.CTSEMSampleLine(true; sink=sink, earlier=7200.0)
+    learning = P._sample_stage(line, "learning the map")
+    P._progress_line(learning, 115, 455)
+    P._progress_done(learning, "455 iterations")
+    @test P._sample_detail(line, "  what a window found") === nothing
+    refit = P._sample_stage(line, "refitting the map")
+    P._progress_line(refit, 10, 400)
+    line.status = P._sample_status(85.8, 1.0504)
+    chains = P._ChainsReport(line, 4, 0, 90)
+    line.draws = 160
+    for c in 1:4
+        h = P._chain_handle(chains, c)
+        P._chain_begin!(h, false)
+        P._chain_report!(h, false, 7, -278619.16; depth=5.0)
+        P._chain_end!(h)
+    end
+    P._chains_done!(chains)
+    P._sample_note!(line, "  a problem to hear of")
+    @test all(k -> k == "update", last.(seen))
+    P._sample_line_done!(line, record)
+    @test last.(seen)[(end - 2):end] == ["done", "break", "done"]
+    updates = first.(filter(s -> s[2] == "update", seen))
+    # Counted on from the draws before this batch, with the last check's
+    # reading and the run's time, the first window's (`earlier`) included.
+    @test occursin("sampling 167 draws a chain | div 0 | min ESS 86 | R-hat 1.050 | 2h 00m elapsed",
+        updates[end])
+    @test maximum(length, updates) <= P._SAMPLE_LINE_WIDTH
+    closing = seen[findlast(s -> occursin("done in", s[1]), seen)][1]
+    @test occursin("sampling done in 2h 00m | 4 chains of 250 draws | min ESS 86 | R-hat 1.050 | div 2",
+        closing)
+    @test seen[end][1] == "  a problem to hear of"
+
+    # A stage's own text that leaves no room for the last check's goes without.
+    empty!(seen)
+    line(rpad("  a long stage", 80), "update")
+    @test !occursin("min ESS", seen[1][1]) && occursin("elapsed", seen[1][1])
+
+    # `details` prints what a stage found, between updates.
+    empty!(seen)
+    P._sample_detail(P.CTSEMSampleLine(true; overwrite=false, sink=sink, details=true),
+        "  window ", 1)
+    @test seen == [("  window 1", "done")]
+
+    # In a log, where every line stays, updates come a twentieth of the run
+    # apart: two hours in, the second of these is six minutes early.
+    empty!(seen)
+    log = P.CTSEMSampleLine(true; overwrite=false, sink=sink, earlier=7200.0)
+    log("  one", "update"); log("  two", "update")
+    @test length(seen) == 1
+
+    # A run inside another's (tempered SMC's kept draws) writes on its line.
+    @test P._sample_line(true, true, line, false) === line
+end
+
+@testset "a slow count gives the time each takes" begin
+    text = _capture_progress() do
+        P = ContinuousTimeSEM
+        p = P.CTSEMProgress(true; label="learning the map", overwrite=false)
+        P._progress_line(p, 10, 20; elapsed=1000.0)
+        # Of the 10, 5 were done before the clock started.
+        P._progress_line(p, 10, 20; elapsed=1000.0, before=5)
+        # No time has passed, so there is no rate to give.
+        P._progress_line(p, 1, 20; elapsed=0.0)
+    end
+    @test occursin("1m 40s each", text)
+    @test occursin("3m 20s each", text)
+    @test !occursin("0.0/s", text)
+    @test !occursin("Inf", text)
+end

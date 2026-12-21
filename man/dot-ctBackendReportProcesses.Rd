@@ -30,7 +30,7 @@ on its own line.}
 
 \item{tick}{Called with which workers have finished on every poll: the
 parent's half of the stopping rule (`.ctBackendChainCoordinator()`). Text
-it returns is printed on its own line.}
+it returns, what the check read, goes on the line from then on.}
 }
 \value{
 `NULL`, invisibly. Called for its printing.
