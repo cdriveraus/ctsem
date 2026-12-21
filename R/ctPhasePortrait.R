@@ -72,7 +72,7 @@
     return(lapply(seq_along(latents), function(i)
       c(centre[i] - 2 * spread[i], centre[i] + 2 * spread[i])))
   }
-  smoothed <- suppressMessages(ctKalmanArray(fit, pointest = TRUE))$etasmooth
+  smoothed <- .ctFitSmoothed(fit)$etasmooth
   lapply(latents, function(k) {
     values <- as.numeric(smoothed[, , k])
     values <- values[is.finite(values)]
@@ -260,7 +260,7 @@ ctPhasePortrait <- function(fit, latents = 1:2, extent = "data", gridsize = 15,
   }
 
   if (trajectories > 0) {
-    kalman <- suppressMessages(ctKalmanArray(fit, pointest = TRUE))
+    kalman <- .ctFitSmoothed(fit)
     eta <- kalman$etasmooth
     subject <- if (!is.null(kalman$id)) as.integer(kalman$id) else
       rep(1L, dim(eta)[2L])

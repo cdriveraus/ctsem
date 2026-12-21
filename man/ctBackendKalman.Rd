@@ -70,7 +70,7 @@ latent states are not computed and are \code{NA}.}
   posterior given its whole record, the effects' uncertainty included in
   every pass. On a variational fit both take the mean and covariance of the
   fitted approximation instead. Otherwise every pass
-  takes the whole-record modes. A message says which once per call.
+  takes the whole-record modes, with a warning.
 
   The whole-record modes are the ones the fit arrived at, and they stay
   fixed however this call changes the rows being filtered. Selecting

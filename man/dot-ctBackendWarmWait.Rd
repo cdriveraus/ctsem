@@ -9,7 +9,7 @@
 \arguments{
 \item{handles}{From [.ctBackendWarmWorkers()].}
 
-\item{verbose}{Report how many are ready.}
+\item{verbose}{At 2 or more, report how many are ready.}
 }
 \value{
 Number of workers that warmed successfully.

@@ -545,11 +545,6 @@
     }
   }
 
-  if (!is.null(summ$residCovStdConditioning)) {
-    add("Residual covariance: ", summ$residCovStdConditioning)
-    add("")
-  }
-
   add("Read: a condition number above about 1e6, a non-positive eigenvalue, or")
   add("any weak direction means the data do not pin every parameter. Estimates")
   add("can then be moved along that direction without worsening the fit, so")

@@ -6063,7 +6063,7 @@ ctFitObjective <- function(object, pars = NULL, gradient = TRUE, contributions =
 #' @method summary ctJuliaFit
 #' @export
 summary.ctJuliaFit <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
-  priorcheck = TRUE, residualcov = TRUE, ...) {
+  priorcheck = TRUE, residualcov = 'auto', ...) {
   # `priorcheck` reports posterior means and sds against ctsem's normal(0,1) raw
   # priors, which needs the Stan model's own prior block. This backend does not
   # carry one, so there is nothing here to report.
@@ -9922,14 +9922,11 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # `stanfit$kalman`: summary()'s standardised residual covariance reads it, and
   # recomputing it per summary call would repeat a whole filter pass.
   #
-  # The Laplace route filters each subject at its own estimated random effects,
-  # which is the smoothed equivalent of what the augmented route's carrier
-  # states give -- see `.ctBackendKalmanRaw`, which says so at the point of use.
   # Only the prior prediction errors, not the whole filter pass. Every summary
   # that reads a cached filter reads exactly `errprior`; the other seventeen
   # arrays were transferred and stored so that one could be. See
   # `.ctBackendPriorErrors`.
-  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out),
+  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out, cores),
     "Computing the prediction errors")
 
   # What the fit can honestly say about its own credibility. Not a verdict on

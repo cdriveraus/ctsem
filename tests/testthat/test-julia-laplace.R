@@ -64,6 +64,11 @@
   }
   get(key, envir = .laplace_fit_cache, inherits = FALSE)
 }
+# A nested fit's predictions without the warning of what they are, for the tests
+# of something else about them.
+.nested_quiet <- function(expr) suppressWarnings(suppressMessages(expr),
+  classes = "ctsemWholeRecord")
+
 # Under a seed: the start and the finish samples come from the session's
 # generator, and "subject parameters are available at draws" reads the draws'
 # means against a bound they cross at some seeds (0.52 against 0.5 at seed 3,
@@ -185,6 +190,16 @@ test_that("Laplace and augmented agree where the integrand is exactly Gaussian",
 
   expect_true(laplace$laplace$inner_converged)
   expect_false(any(laplace$laplace$hessian_repaired))
+
+  # The summary's residuals: each row predicted from the subject's rows before
+  # it, its intercept estimated from those rows. The augmented filter learns the
+  # intercept row by row and is exact here. With the intercept taken from the
+  # whole record the first rows' errors were a small part of theirs.
+  first <- !duplicated(dat$id)
+  expect_equal(var(laplace$priorerrors[first, 1]), var(augmented$priorerrors[first, 1]),
+    tolerance = 0.02)
+  expect_equal(summary(laplace)$residCovStd, summary(augmented)$residCovStd,
+    tolerance = 0.02)
 })
 
 test_that("Laplace and augmented agree in discrete time too", {
@@ -331,41 +346,6 @@ test_that("verbose reports the optimiser trace and the inner solve", {
   expect_true(any(grepl("logpost", emitted, fixed = TRUE)))
 })
 
-test_that("the note about smoothed trajectories is said where a trajectory is", {
-  skip_without_julia()
-  model <- .laplace_test_model()
-  dat <- .laplace_test_data(nsubjects = 8, nobs = 5)
-
-  # Either note: a single-level fit's predicted and updated trajectories are
-  # sequential (laplace_sequential.jl) and say so in their own words.
-  note <- function(messages) sum(grepl("^Laplace fit: (trajectories|predicted)", messages))
-
-  # It used to be said by `.ctBackendKalmanRaw`, which is a filter pass rather
-  # than a trajectory: every julia fit runs one for its prior residuals,
-  # `ctLOO` runs one per fold and the summary runs one per posterior draw. So a
-  # note explaining how to read a picture was printed by every Laplace fit,
-  # whether or not anyone asked for a picture.
-  #
-  # `capture_messages` evaluates its argument in this frame, so the assignments
-  # below land here and the fit is reused.
-  expect_equal(note(capture_messages(fit <- suppressWarnings(ctFit(dat, model,
-    backend = "julia", intoverpop = "laplace",
-    optimcontrol = list(estonly = TRUE))))), 0L)
-  expect_equal(note(capture_messages(suppressWarnings(summary(fit)))), 0L)
-
-  # And said once -- not once per posterior draw -- by the two calls that do
-  # hand back trajectories.
-  expect_equal(note(capture_messages(ctPredict(fit, subjects = 1:2))), 1L)
-  expect_equal(note(capture_messages(ctKalmanArray(fit, subjects = 1:2))), 1L)
-
-  # Not at all for a fit whose random effects are carrier states, where the
-  # filtered output really is filtered.
-  augmented <- suppressMessages(suppressWarnings(ctFit(dat, model,
-    backend = "julia", intoverpop = "augmented",
-    optimcontrol = list(estonly = TRUE))))
-  expect_equal(note(capture_messages(ctPredict(augmented, subjects = 1:2))), 0L)
-})
-
 test_that("sequential trajectories take a row with nothing observed as no new information", {
   skip_without_julia()
   # A random drift is a coordinate of each subject's unit, so the posterior
@@ -407,6 +387,33 @@ test_that("sequential trajectories take a row with nothing observed as no new in
   expect_equal(as.numeric(rowsof(withempty$llrow, !observed)), rep(0, sum(!observed)))
   expect_equal(rowsof(withempty$etaupd, !observed),
     rowsof(withempty$etaprior, !observed), tolerance = 1e-10)
+
+  # The summary's residuals are these predictions' errors, worked out with the
+  # fit for records as short as these and only where asked for on longer ones.
+  expect_equal(as.numeric(fit$priorerrors), as.numeric(plain$errprior), tolerance = 1e-8)
+  long <- rbind(.laplace_test_data(nsubjects = 4, nobs = 30),
+    data.frame(id = 1:4, time = 40, Y1 = NA_real_))
+  long <- long[order(long$id, long$time), ]
+  longfit <- ctsem:::.ctFitReplaceData(fit, long)
+  expect_null(longfit$priorerrors)
+  s <- summary(longfit)
+  expect_match(s$residCovStd, "nonlinear random effects.*residualcov = TRUE")
+  expect_match(paste(capture.output(print(s)), collapse = " "),
+    "Standardised residual covariance: not computed")
+  asked <- summary(longfit, residualcov = TRUE)$residCovStd
+  e <- suppressMessages(ctKalmanArray(longfit))$errprior
+  expect_equal(asked[1, 1], stats::var(as.numeric(e), na.rm = TRUE) /
+    stats::var(long$Y1, na.rm = TRUE), tolerance = 1e-8)
+})
+
+test_that("a long record's residuals come with the fit where the filter has every effect", {
+  skip_without_julia()
+  # A random intercept is integrated by the filter, whose one pass gives them.
+  dat <- .laplace_test_data(nsubjects = 5, nobs = 30)
+  fit <- suppressMessages(suppressWarnings(ctFit(dat, .laplace_test_model(),
+    backend = "julia", intoverpop = "laplace", optimcontrol = list(estonly = TRUE))))
+  expect_equal(as.numeric(fit$priorerrors),
+    as.numeric(suppressMessages(ctKalmanArray(fit))$errprior), tolerance = 1e-8)
 })
 
 # --- subjects nested in studies ----------------------------------------------
@@ -728,7 +735,7 @@ test_that("a study level effect needs no subject level effect", {
   expect_equal(colMeans(studydraws[, , "mmean"]), studies[1, , "mmean"],
     tolerance = 0.1)
   expect_error(ctSubjectPars(fit, level = "house"), "one of this model's id levels")
-  expect_setequal(levels(suppressMessages(ctResiduals(fit))$Subject), ids)
+  expect_setequal(levels(.nested_quiet(ctResiduals(fit))$Subject), ids)
   # The summary says how many units each level's spread is estimated from.
   expect_equal(suppressMessages(summary(fit))$units, paste(length(ids),
     "subject within", length(unique(dat$study)), "study"))
@@ -854,12 +861,19 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   fit <- suppressMessages(suppressWarnings(ctFit(dat, model, backend = "julia",
     intoverpop = "laplace", optimcontrol = list(estonly = TRUE))))
 
-  # A Laplace fit can be filtered, so its prior residuals are available -- and
-  # they are conditioned on each subject's mode from their whole record, which
-  # is a different quantity from the augmented route's filtered residuals and
-  # is labelled as such.
-  expect_false(is.null(fit$priorerrors))
-  expect_match(attr(fit$priorerrors, "conditioning"), "whole record")
+  # With more than one level there are no residuals, and the summary says so.
+  expect_match(fit$priorerrors, "not available with more than one level")
+  expect_identical(summary(fit)$residCovStd, fit$priorerrors)
+  expect_identical(summary(fit, residualcov = TRUE)$residCovStd, fit$priorerrors)
+  expect_null(summary(fit, residualcov = FALSE)$residCovStd)
+  # The predicted values take each subject's effects from their whole record,
+  # with a warning. The population's trajectory has no effects in it.
+  expect_warning(suppressMessages(ctPredict(fit, subjects = 1:2)),
+    class = "ctsemWholeRecord")
+  expect_no_warning(suppressMessages(ctPredict(fit, subjects = 1:2,
+    randomEffects = "population")))
+  # Said by the calls that return predictions, and not by the summary's pass.
+  expect_false(any(grepl("whole record", capture_warnings(summary(fit)))))
 
   study <- dat$study[match(unique(dat$subject), dat$subject)]
   first_of <- function(k) { first <- !duplicated(k$id); k$yprior[1, first, 1] }
@@ -868,7 +882,7 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   # whatever the parameters, so it would look nearly identical at every level
   # and would not test anything.
   levels <- lapply(c("subject", "study", "population"), function(lv)
-    first_of(suppressMessages(ctKalmanArray(fit, pointest = TRUE,
+    first_of(suppressWarnings(ctKalmanArray(fit, pointest = TRUE,
       randomEffects = lv))))
   names(levels) <- c("subject", "study", "population")
 
@@ -998,8 +1012,8 @@ test_that("a prediction does not depend on how it was asked for", {
   # rebuilds one. Asking the same question two ways has to give one answer, and
   # this is the cheapest assertion that covers every property re-preparation
   # could drop -- present and future, without naming them.
-  all <- suppressMessages(ctPredict(fit, subjects = 1:40, timestep = "asdata"))
-  some <- suppressMessages(ctPredict(fit, subjects = c(2, 9, 31), timestep = "asdata"))
+  all <- .nested_quiet(ctPredict(fit, subjects = 1:40, timestep = "asdata"))
+  some <- .nested_quiet(ctPredict(fit, subjects = c(2, 9, 31), timestep = "asdata"))
 
   keep <- all[all$Subject %in% c(2, 9, 31) & all$Element %in% "yprior", ]
   got <- some[some$Element %in% "yprior", ]
@@ -1023,7 +1037,7 @@ test_that("the random effects used are the fitted ones, whatever is filtered", {
   # subject into the average one, exactly when a per-subject prediction was
   # what was being asked for.
   firstrow <- function(...) {
-    k <- suppressMessages(ctPredict(fit, subjects = subs, ...))
+    k <- .nested_quiet(ctPredict(fit, subjects = subs, ...))
     v <- k[k$Element %in% "yprior", ]
     v <- v[order(v$Subject, v$Time), ]
     unlist(lapply(split(v, v$Subject), function(d) d$value[1L]))
@@ -1050,7 +1064,7 @@ test_that("randomEffects reaches the engine and selects a level", {
   # would have passed.
   subs <- c(1, 6, 11, 16)
   first <- function(lev) {
-    k <- suppressMessages(ctPredict(fit, subjects = subs, timestep = "asdata",
+    k <- .nested_quiet(ctPredict(fit, subjects = subs, timestep = "asdata",
       randomEffects = lev))
     v <- k[k$Element %in% "yprior", ]
     v <- v[order(v$Subject, v$Time), ]
@@ -1081,7 +1095,7 @@ test_that("a prediction data frame is numeric and its plot prints", {
   # happened with more than one subject, and `plot()` still *returned* a
   # ggplot -- only printing it failed -- so nothing noticed.
   for (subs in list(1L, c(1L, 2L, 3L))) {
-    k <- suppressMessages(ctPredict(fit, subjects = subs, timestep = "asdata"))
+    k <- .nested_quiet(ctPredict(fit, subjects = subs, timestep = "asdata"))
     expect_true(is.numeric(k$value),
       info = paste(length(subs), "subject(s)"))
     expect_false(is.list(k$value))

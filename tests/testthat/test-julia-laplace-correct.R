@@ -85,7 +85,7 @@ test_that("a fit where Laplace is exact keeps its estimate, and records what was
   expect_identical(settings$draws, "imis")
   expect_identical(settings$control$likelihood, "quadrature")
   expect_identical(corrected$uncertainty$draws, "imis")
-  expect_match(suppressMessages(summary(corrected))$uncertaintyNote,
+  expect_match(suppressMessages(summary(corrected))$intervals,
     "method = 'is', intoverpop = 'quadrature'", fixed = TRUE)
 
   # And by 'checked', on the same density.

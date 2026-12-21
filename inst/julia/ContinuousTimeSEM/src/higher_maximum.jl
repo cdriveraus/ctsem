@@ -68,16 +68,17 @@ _ctsem_searched_value(objective::CTSEMOptimisable, x::Vector{Float64},
 # With `finish` it does not stop at the bar: it ends by its own gap rule, and
 # `passed`, `passed_secs` say when it went past.
 function _ctsem_climb(objective::CTSEMOptimisable, start::Vector{Float64}, bar::Float64,
-    maxiter::Int, gap_tol::Float64, verbose::Bool, progress_overwrite::Bool,
-    progress_sink, gradient_method::Symbol, inverse::Union{Nothing,Matrix{Float64}},
+    maxiter::Int, gap_tol::Float64, verbose::Bool, progress::Bool,
+    progress_overwrite::Bool, progress_sink, gradient_method::Symbol, inverse::Union{Nothing,Matrix{Float64}},
     finish::Bool)
     seen = Ref(-Inf)
     passed = Ref(0)
     passed_secs = Ref(NaN)
     t0 = time()
     t = @elapsed res = ctsem_optimize(objective, start; maxiter=maxiter,
-        gap_tol=gap_tol, verbose=verbose, progress_overwrite=progress_overwrite,
-        progress_sink=progress_sink, progress_label="climb",
+        gap_tol=gap_tol, verbose=verbose, progress=progress,
+        progress_overwrite=progress_overwrite, progress_sink=progress_sink,
+        progress_label="maximum check",
         gradient_method=gradient_method, overshoot_probe=:off,
         lbfgs_inverse=inverse,
         stop=st -> begin
@@ -122,6 +123,9 @@ judged on it, and the maxima that search ended on come back with the point
 own value can rest on maxima a search does not find: where its end is not past
 the bar searched, it goes on to its own end before it is judged.
 
+`progress` reports each climb on a progress line, and `verbose` prints what
+each found and the optimiser's own account as well.
+
 Returns `higher`, the reference's value and the bar, the highest end's
 `value`, `point` and modes (`mode_units` `[0]` where there are none), and per
 start, in the order of `starts`, its value, its end's value (`end_values`,
@@ -133,8 +137,8 @@ it did not).
 function ctsem_climb_above(objective::CTSEMOptimisable, starts::AbstractMatrix,
     reference::AbstractVector; value::Real=-Inf, margin::Real=1.92,
     maxiter::Integer=1000, gap_tol::Real=_CTSEM_RESOLUTION_CAP, verbose::Bool=false,
-    progress_overwrite::Bool=true, progress_sink=nothing, gradient_method=:adjoint,
-    inverse=nothing, finish::Bool=false)
+    progress::Bool=verbose, progress_overwrite::Bool=true, progress_sink=nothing,
+    gradient_method=:adjoint, inverse=nothing, finish::Bool=false)
     x0 = collect(Float64, reference)
     S = Matrix{Float64}(starts)
     size(S, 1) == length(x0) || throw(ArgumentError(string("starts has ", size(S, 1),
@@ -177,7 +181,7 @@ function ctsem_climb_above(objective::CTSEMOptimisable, starts::AbstractMatrix,
             "climb: from start %d of %d, %.2f below the reference; the bar is %.2f above it",
             j, n, ref - startvalues[j], Float64(margin))); flush(_console()))
         climb = _ctsem_climb(objective, S[:, j], bar, Int(maxiter), Float64(gap_tol),
-            verbose, progress_overwrite, progress_sink, method, metric, finish)
+            verbose, progress, progress_overwrite, progress_sink, method, metric, finish)
         endpoint = climb.point
         followed = climb.value
         iterations[j] = climb.iterations
@@ -187,7 +191,7 @@ function ctsem_climb_above(objective::CTSEMOptimisable, starts::AbstractMatrix,
         read = _ctsem_searched(objective, endpoint, method; modes=true)
         if !finish && followed > bar && !(read.value > bar)
             more = _ctsem_climb(objective, endpoint, bar, Int(maxiter), Float64(gap_tol),
-                verbose, progress_overwrite, progress_sink, method, metric, true)
+                verbose, progress, progress_overwrite, progress_sink, method, metric, true)
             endpoint = more.point
             followed = more.value
             iterations[j] += more.iterations

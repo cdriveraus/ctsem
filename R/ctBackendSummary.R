@@ -832,7 +832,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   cors <- c(T0VAR = "T0cor", DIFFUSION = "DIFFUSIONcor",
     MANIFESTVAR = "MANIFESTcor")
   cors <- cors[names(cors) %in% matrices]
-  paste0(" Off-diagonal covariance parameters (", paste(names, collapse = ", "),
+  paste0("Off-diagonal covariance parameters (", paste(names, collapse = ", "),
     ") are not correlations; ", paste(cors, collapse = ", "), " under System ",
     "Matrices, or ctSummaryMatrices(), ", if (length(cors) > 1L) "give" else
     "gives", " the correlations. With three or more variables an estimate ",
@@ -2040,10 +2040,10 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 
 # Standardised residual covariance -- Stan's `residCovStd`, from the same
 # quantity (the filter's prior errors at the estimate) reached through the
-# backend-neutral accessors.
-.ctBackendResidCovStd <- function(object) {
-  errors <- .ctFitPriorErrors(object)
-  if (is.null(errors)) return(NULL)
+# backend-neutral accessors. A sentence where the fit has no such errors.
+.ctBackendResidCovStd <- function(object, compute = FALSE) {
+  errors <- .ctFitPriorErrors(object, compute)
+  if (is.null(errors) || is.character(errors)) return(errors)
   observed <- .ctFitObservedY(object)
   obscov <- stats::cov(observed, use = "pairwise.complete.obs")
   standardise <- diag(1 / sqrt(diag(obscov)), ncol(obscov))
@@ -2055,8 +2055,6 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   out[unavailable] <- NA
   manifest <- .ctBackendModel(object)$manifestNames
   dimnames(out) <- list(manifest, manifest)
-  # Carried on the result so `print.summary` can say it without recomputing it.
-  attr(out, "conditioning") <- attr(errors, "conditioning")
   out
 }
 
@@ -2343,7 +2341,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 }
 
 .ctBackendSummary <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
-  residualcov = TRUE, ...) {
+  residualcov = "auto", ...) {
   has_posterior <- !is.null(object$estimate$rawposterior)
   out <- list()
 
@@ -2373,19 +2371,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     NULL
   }
 
-  if (isTRUE(residualcov)) {
-    residCovStd <- .ctBackendResidCovStd(object)
-    if (!is.null(residCovStd)) {
-      out$residCovStd <- residCovStd
-      # As a field rather than only an attribute on the matrix: attributes do
-      # not reliably survive the way a summary is assembled and printed, and
-      # this is not decoration. The augmented, Laplace and sampled routes
-      # condition the residuals on different things -- effects learned
-      # observation by observation, effects from a subject's whole record, and
-      # the posterior mean respectively -- so the same table means three
-      # different quantities and a reader comparing fits needs to know which.
-      out$residCovStdConditioning <- attr(residCovStd, "conditioning")
-    }
+  if (!isFALSE(residualcov)) {
+    out$residCovStd <- .ctBackendResidCovStd(object, compute = isTRUE(residualcov))
   }
 
   if (length(constrained$randomeffectlevels) > 1L) {
@@ -2550,12 +2537,13 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     .ctBackendPopCellsFromFlat(part$flat, fixed, layout), identity)
   offdiagonal <- fixed[fixed$matrix %in% .ctCovSystemMatrices &
     fixed$row != fixed$col, , drop = FALSE]
-  out$popNote <- paste0("Population-level parameters on the transformed scale. For a parameter that varies between subjects, this is the value of a subject whose random effects are zero.",
-    .ctCovParameterNote(.ctBackendParameterNames(offdiagonal), offdiagonal$matrix))
   anchors <- .ctBackendSpec(object)$anchors
-  if (length(anchors$index)) out$popNote <- paste0(out$popNote,
-    " Population-level values stated in the model, not estimated: ",
-    paste0(anchors$param, " = ", format(anchors$value), collapse = ", "), ".")
+  popnote <- c(
+    .ctCovParameterNote(.ctBackendParameterNames(offdiagonal), offdiagonal$matrix),
+    if (length(anchors$index)) paste0(
+      "Population-level values stated in the model, not estimated: ",
+      paste0(anchors$param, " = ", format(anchors$value), collapse = ", "), "."))
+  if (length(popnote)) out$popNote <- paste(popnote, collapse = " ")
 
   # Immediately after the parameters it re-expresses, because the `threshold_`
   # rows above are gaps and are not readable on their own -- which is the whole
@@ -2594,10 +2582,9 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   weighted <- .ctFitWeighted(object)
   if (!sampled && (!weighted || !isTRUE(all.equal(as.numeric(logposterior),
       as.numeric(object$estimate$loglik_weighted))))) out$logposterior <- logposterior
-  # Without priors these are the same number; the shared print method (not
-  # this builder) skips the duplicate row -- see
+  # Without priors these are the same number, and the shared print method (not
+  # this builder) prints the log likelihood alone -- see
   # summaryCtStanFitLoglikDuplicatesPosterior() in R/summary.ctStanFit.R.
-  # The likelihood is always returned, priors or not.
   if (!sampled) out$loglik <- object$estimate$loglik
   if (!sampled && identical(object$estimate$loglik_method, "checked")) {
     out$loglikNote <- paste0("The log likelihood is Laplace's (",
@@ -2644,67 +2631,44 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   # A weighted fit maximises a pseudo-likelihood, whose differences are not
   # chi-square, so it has no AIC.
   if (!weighted && !sampled) out$aic <- 2 * effective - 2 * object$estimate$loglik
-  # How far this estimate is from the optimum, when the curvature to say so was
-  # computed. Absent rather than zero when it was not -- `estonly = TRUE`
-  # computes no Hessian, and reporting a gap of zero for a fit nobody checked
-  # would be the most expensive kind of wrong answer here.
-  certification <- object$uncertainty$certification
-  if (!is.null(certification) && is.finite(certification$gap)) {
-    # As a sentence, with where the exact value is kept. A gap worth reporting
-    # spans 1e-8 to 1e2; when summaries rounded to three decimals, a converged
-    # fit's 1.9e-04 printed as `0`, a measurement turned into a claim of
-    # exactness.
-    out$optimgapNote <- paste0(
-      "Predicted objective still available at this estimate: ",
-      signif(certification$gap, 3), " (joint displacement ",
-      signif(certification$lambda, 3),
-      " in the information metric). Status: ",
-      .ctBackendCertificationStatus(certification),
-      ". Exact value: fit$uncertainty$certification$gap.")
-  }
+  # Whether the estimate is the optimum, where the curvature to say so was
+  # computed. Absent where it was not (`estonly = TRUE`): nobody checked that
+  # fit. The distance itself is in `fit$uncertainty$certification`. A sampled
+  # fit's convergence is its chains', in `sampleNote`.
+  if (!sampled) out$converged <- .ctBackendConvergedText(object$uncertainty$certification)
   # Named for what they are. "Number of samples" on an optimised fit meant the
   # uncertainty draws and read as MCMC samples -- a fit that never sampled
-  # reporting a sample count.
+  # reporting a sample count. Returned, and printed as part of `intervals`.
   if (has_posterior) {
     out[[if (.ctFitCallSampled(object)) "nsamples" else "ndraws"]] <-
       nrow(object$estimate$rawposterior)
   }
   likelihood <- object$uncertainty$settings$control$likelihood
   checknote <- .ctUncertaintyCheckNote(object)
-  out$uncertaintyNote <- if (!is.null(chains)) {
-    # A sampled fit ran no uncertainty pass, and saying it did was not a
-    # cosmetic slip: `uncertainty$settings$method` is NULL on this route, so the
-    # note read "intervals from ctOptimUncertainty(uncertainty='')" -- a normal
-    # approximation named on the one fit that does not use one.
-    paste0("Julia backend; intervals from posterior draws (",
-      if (identical(object$sample$sampler, "smc")) "tempered SMC" else "NUTS",
-      ") pushed through the transforms.")
+  # What the intervals come from: a sampled fit's chains, which ran no
+  # uncertainty pass (`uncertainty$settings$method` is NULL there), or
+  # ctFitUncertainty()'s draws.
+  ndraws <- nrow(object$estimate$rawposterior)
+  out$intervals <- if (!is.null(chains)) {
+    paste0(ndraws, " posterior draws (",
+      if (identical(object$sample$sampler, "smc")) "tempered SMC" else "NUTS", ").")
   } else if (has_posterior) {
-    # Draws taken on the quadrature hybrid say what that density is known to
-    # (`fit$laplace$correction$error`, piece B of the fitting consolidation).
-    error <- if (!is.null(object$uncertainty$details$laplace_correction$error))
-      object$laplace$correction$error else NULL
-    paste0("Julia backend; intervals from ctFitUncertainty(method = '",
+    paste0(ndraws, " draws from ctFitUncertainty(method = '",
       object$uncertainty$settings$method, "'", if (length(likelihood))
-        paste0(", ", .ctLikelihoodWords(likelihood)),
-      ") draws pushed through the transforms.",
-      if (!is.null(error) && isTRUE(is.finite(error$nats))) paste0(
-        " The density drawn from is the quadrature hybrid, known to within ",
-        signif(error$nats, 2), " nats (", signif(error$se, 2),
-        " standard errors)."),
+        paste0(", ", .ctLikelihoodWords(likelihood)), ").",
       if (!is.null(checknote)) paste0(" ", checknote))
   } else {
-    paste0("Julia backend; point estimates only. ",
+    paste0("none, point estimates only. ",
       "Run ctFitUncertainty() for standard errors and intervals.")
   }
-  # One sentence, in the note that is already about what the intervals are, and
+  # One sentence, in the line that is already about what the intervals are, and
   # only when there is something to say -- rather than a section that appears
   # on some fits and not others, which is a summary shape this codebase does
   # not vary. The NAs in the tables above are the marker; this says what they
   # are and where to read the detail.
   flat <- points$unidentified
   if (length(flat)) {
-    out$uncertaintyNote <- paste0(out$uncertaintyNote,
+    out$intervals <- paste0(out$intervals,
       " No curvature at the estimate along ",
       paste(utils::head(flat, 6), collapse = ", "),
       if (length(flat) > 6) ", ..." else "",
@@ -2738,84 +2702,89 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   out
 }
 
-# Prior prediction errors, and what they were conditioned on.
+# Prior prediction errors.
 #
 # `errprior = y - yprior` is the only part of a filter pass any summary reads --
 # `.ctBackendResidCovStd()` here and `summary.ctStanFit()` are the two callers,
 # and both want exactly this. Caching the whole filter output for it was 18
 # arrays where one was wanted, and on the julia backend that is a bridge
 # transfer rather than a memory cost: `etacov` alone is `nrows * nlatent^2`.
+#
+# Random effects that are coordinates (`.ctSpecEffectsAreCoordinates()`) are
+# taken from each subject's earlier rows, as those of an augmented fit's states
+# are. Taken from the whole record they had seen the row they predict: with a
+# random initial mean every subject's first row was fitted almost exactly, and
+# the errors' variance at ten rows a subject came out a fifth of its value. A
+# sampled fit is predicted at its estimate, the posterior median of the
+# parameters, in the same way. Where that is slow or cannot be done, a sentence
+# saying so in place of the errors (`.ctBackendPriorErrorsNote()`), unless
+# `compute` asks for the slow ones.
 #' @keywords internal
-.ctBackendPriorErrors <- function(fit) {
+.ctBackendPriorErrors <- function(fit, cores = NULL, compute = FALSE) {
   observed <- .ctFitObservedY(fit)
-  # `y` from the engine is the *prior prediction*; the observations are already
-  # on this side. So only that one array need cross, not the covariances.
-  raw <- try(.ctBackendKalmanRaw(fit, as.numeric(fit$estimate$raw),
-    subjectmatrices = FALSE, fields = "y"), silent = TRUE)
-  if (inherits(raw, "try-error") || is.null(raw$y)) return(NULL)
-  # The engine hands this back manifest-major, and sometimes with a leading
-  # sample dimension, so the shape is rebuilt from the length rather than
-  # trusted. `.ctBackendPriorErrors` is checked against a full filter pass in
-  # the test suite, which is what pins the ordering.
-  # The engine stacks three predictions -- prior, updated, smoothed -- as
-  # `3 x nrows x nmanifest`. The first is the one a prior residual is defined
-  # against.
-  predicted <- raw$y
-  if (length(dim(predicted)) == 3L) {
-    predicted <- predicted[1L, , , drop = TRUE]
+  raw <- as.numeric(fit$estimate$raw)
+  predicted <- try(.ctBackendWithMaxChunks(cores, {
+    note <- .ctBackendPriorErrorsNote(fit, compute)
+    # Only the prior prediction crosses: the observations are on this side.
+    if (!is.null(note)) note else if (.ctBackendSequentialApplies(fit$model_spec)) {
+      .ctBackendJuliaValue(.ctJuliaModule(fit$model_spec$project)$ctsem_laplace_sequential(
+        .ctJuliaObjective(fit), .ctJuliaNumericVector(raw), compact = TRUE))$y1
+    } else {
+      # The engine stacks three predictions -- prior, updated, smoothed -- as
+      # `3 x nrows x nmanifest`.
+      .ctBackendKalmanRaw(fit, raw, subjectmatrices = FALSE, fields = "y")$y[1L, , ]
+    }
+  }), silent = TRUE)
+  if (is.character(predicted) && !inherits(predicted, "try-error")) return(predicted)
+  if (inherits(predicted, "try-error") && compute) {
+    stop("The prediction errors could not be computed: ",
+      conditionMessage(attr(predicted, "condition")), call. = FALSE)
   }
+  if (inherits(predicted, "try-error") || is.null(predicted)) return(NULL)
+  # The shape is rebuilt from the length rather than trusted. The test suite
+  # checks these against a full filter pass, which pins the ordering.
   predicted <- matrix(as.numeric(predicted), nrow = nrow(observed))
   if (!identical(dim(predicted), dim(observed))) return(NULL)
-  errors <- observed - predicted
-  attr(errors, "conditioning") <- .ctFitResidualConditioning(fit)
-  errors
+  observed - predicted
 }
 
-# Whichever backend and route produced the fit, say what the residuals are
-# conditional on. The three answers are genuinely different quantities and a
-# reader comparing them across fits needs to know which they have. A model
-# with no random effects has nothing to say here: every residual is
-# conditional on the parameters alone, and the last answer, reached by
-# elimination, described effects such a model does not have (the ctsem
-# book's N = 1 model). A fit whose structure cannot be read keeps the note.
+# Why a fit has no prediction errors, as summary() prints it, or NULL where they
+# are computed. An effect the subject filter does not integrate is estimated
+# again at each row, on the rows so far, so a subject's cost grows with the
+# square of its record: 4 to 7 per cent of the fit's time at 20 rows a subject
+# with a random drift, 23 at 60 and 61 at 200. They are computed with the fit
+# where each row is filtered ten times or fewer on average.
 #' @keywords internal
-.ctFitResidualConditioning <- function(fit) {
-  if (!isTRUE(tryCatch(.ctFitHasRandomEffects(fit), error = function(e) TRUE))) {
-    return(NULL)
+.ctBackendPriorErrorsNote <- function(fit, compute = FALSE) {
+  spec <- fit$model_spec
+  if (!.ctSpecEffectsAreCoordinates(spec)) return(NULL)
+  if (!.ctBackendSequentialApplies(spec)) {
+    return("not available with more than one level of random effects.")
   }
-  sampled <- !is.null(fit$sample) ||
-    identical(fit$uncertainty$settings$method, "sampling")
-  laplace <- !is.null(fit$model_spec$laplace)
-  if (sampled && laplace) {
-    return(paste("at the posterior median of the population parameters, with each",
-      "subject's random effects re-estimated from their whole record"))
-  }
-  if (laplace) {
-    return(paste("on each subject's random effects estimated from their whole",
-      "record, so these are smoothed rather than filtered residuals"))
-  }
-  paste("on random effects carried as states and learned observation by",
-    "observation, so early residuals for a subject are larger than late ones")
+  if (compute) return(NULL)
+  rows <- tapply(rowSums(!is.na(.ctFitObservedY(fit))) > 0,
+    .ctFitRowSubject(fit), sum)
+  if (sum(rows^2) <= 20 * sum(rows)) return(NULL)
+  if (!isTRUE(spec$laplace$hybrid$fold) && identical(as.integer(
+      .ctJuliaModule(spec$project)$ctsem_laplace_coordinate_dimension(
+        .ctJuliaObjective(fit))), 0L)) return(NULL)
+  paste("not computed, as it can be slow for models with nonlinear random effects.",
+    "summary(fit, residualcov = TRUE) computes it.")
 }
 
-# The prior errors, from wherever this fit keeps them.
+# The prior errors, from wherever this fit keeps them, or a sentence saying why it
+# has none. `compute` works them out for a julia fit whatever it holds.
 #' @keywords internal
-.ctFitPriorErrors <- function(fit) {
-  # The note is read off the fit each time rather than trusted from when the
-  # errors were stored, so a fit kept from an earlier version says what this
-  # one would.
-  if (!is.null(fit$priorerrors)) {
-    errors <- fit$priorerrors
-    attr(errors, "conditioning") <- .ctFitResidualConditioning(fit)
-    return(errors)
+.ctFitPriorErrors <- function(fit, compute = FALSE) {
+  compute <- compute && .ctFitIsJulia(fit)
+  if (!compute) {
+    if (!is.null(fit$priorerrors)) return(fit$priorerrors)
+    # Older objects, and the Stan path, keep a whole filter pass.
+    cached <- if (!is.null(fit$kalman)) fit$kalman else fit$stanfit$kalman
+    if (!is.null(cached$errprior)) {
+      return(matrix(cached$errprior, ncol = ncol(.ctFitObservedY(fit))))
+    }
   }
-  # Older objects, and the Stan path, keep a whole filter pass.
-  cached <- if (!is.null(fit$kalman)) fit$kalman else fit$stanfit$kalman
-  if (!is.null(cached$errprior)) {
-    errors <- matrix(cached$errprior, ncol = ncol(.ctFitObservedY(fit)))
-    attr(errors, "conditioning") <- .ctFitResidualConditioning(fit)
-    return(errors)
-  }
-  if (inherits(fit, "ctJuliaFit")) return(.ctBackendPriorErrors(fit))
+  if (inherits(fit, "ctJuliaFit")) return(.ctBackendPriorErrors(fit, compute = compute))
   NULL
 }

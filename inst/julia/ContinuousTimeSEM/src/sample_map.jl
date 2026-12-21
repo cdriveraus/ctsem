@@ -3018,20 +3018,16 @@ each step's seconds.
 """
 function _jmap_relearn(m::CTSEMJointMap, Wl::AbstractMatrix, pooled::AbstractMatrix,
     rng, cfg, logp::Float64)
-    report(phase, label) = _JMapStageReport(phase, label, cfg.verbose, cfg.overwrite,
-        cfg.progress_sink, cfg.progress_callback, logp)
-    scoring = report("scoring", "refitting the map")
+    report(phase) = _JMapStageReport(phase, "refitting the map", cfg.line,
+        cfg.progress_callback, logp)
     at = time()
     m2, refit, lambda, rows = _jmap_refit(m, Wl, rng; maxrows=cfg.maxrows,
-        progress=scoring)
-    _progress_done(scoring.reporter, @sprintf("%d rows", rows))
+        progress=report("scoring"))
     refit_secs = time() - at
     map_secs = 0.0
     if cfg.theta_map
-        mapping = report("mapping", "learning theta's map")
         at = time()
-        m2 = _jmap_learn_tri(m2, pooled; parallel=true, progress=mapping)
-        _progress_done(mapping.reporter, @sprintf("%d coordinates", m.npar))
+        m2 = _jmap_learn_tri(m2, pooled; parallel=true, progress=report("mapping"))
         map_secs = time() - at
     end
     return (m=m2, refit=refit, lambda=lambda, rows=rows, refit_secs=refit_secs,
@@ -3415,7 +3411,7 @@ end
 
 """
     _sample_report_effects(laplace, report, sampler, results, nchains, ndraws, npar,
-        save_effects, seed, verbose, point; overwrite, sink)
+        save_effects, seed, line, point)
 
 A joint sampler's kept draws as theta and natural deviations, the one report
 of the joint target whichever sampler drew it. `point(c, t)` gives chain `c`'s
@@ -3430,13 +3426,12 @@ under `save_effects`), the effects' summary, and whether any were integrated.
 
 Drawing the integrated effects solves each member's mode at every kept draw:
 on fold models 11-20 joint gradients a draw (2026-11-25), so on a large model
-hours after the chains have ended. Under `verbose` it has a line of its own
-(`overwrite`, `sink` as the chains' line), printed only, not handed to a
+hours after the chains have ended. It reports on the run's `line`, not to a
 callback.
 """
 function _sample_report_effects(laplace::CTSEMLaplaceObjective, report, sampler,
     results, nchains::Int, ndraws::Int, npar::Int, save_effects::Bool, seed::Integer,
-    verbose::Bool, point; overwrite::Bool=true, sink=nothing)
+    line::CTSEMSampleLine, point)
     layout = report === nothing ? laplace : report
     match = _jmap_report_match(layout, laplace)
     devstarts, ndev = _laplace_deviation_offsets(layout)
@@ -3458,8 +3453,8 @@ function _sample_report_effects(laplace::CTSEMLaplaceObjective, report, sampler,
         length(laplace.units.members))
     dev = zeros(Float64, ndev)
     failed = 0
-    line = CTSEMProgress(verbose && hybrid && ndev > 0; label="integrated effects",
-        overwrite=overwrite, sink=sink)
+    stage = _sample_stage(line, "integrated effects")
+    stage.enabled &= hybrid && ndev > 0
     for c in 1:nchains, t in 1:ndraws
         column = (c - 1) * ndraws + t
         theta, x = point(c, t)
@@ -3482,10 +3477,9 @@ function _sample_report_effects(laplace::CTSEMLaplaceObjective, report, sampler,
             save_effects && (draws[npar + j, column] = dev[j])
         end
         _effect_cross_add!(effect_cross, dev, blocks)
-        _due(line) && _progress_line(line, column, total)
+        _due(stage) && _progress_line(stage, column, total)
     end
-    _progress_done(line, @sprintf("%d draws", total))
-    failed > 0 && verbose && println(_console(), "  ", failed,
+    failed > 0 && _sample_note!(line, "  ", failed,
         " draw(s) had a subject whose integrated effects could not be evaluated")
     return (pooled=pooled,
         effects=_effect_summary(effect_sum, effect_sq, effect_cross, total, blocks),
@@ -3560,14 +3554,14 @@ end
 ################################################################################
 
 """
-    _JMapLearnReport(reporter, callback, offset, nwarmup, total, logp)
+    _JMapLearnReport(reporter, callback, total, nchains; details)
 
 The learning windows' progress, reported as one phase counted over the whole
 schedule (`total` iterations a chain). It is the callback every chain of each
 window calls (`_run_chains`, rate-limited there), and maps that window's own
 counts -- warm-up from one, then draws from one -- onto the schedule:
 `offset` is the iterations a chain before this window, `nwarmup` this
-window's warm-up. It prints on `reporter` and hands the caller's callback the
+window's warm-up, both set as it starts. It prints on `reporter` and hands the caller's callback the
 same five fields under the phase `"learning"`, which is all a worker process
 reports through (`.ctBackendProgressFileWriter()`). Reported as they came,
 the counts would restart eight times; reported not at all, as until
@@ -3580,9 +3574,9 @@ ends when its last chain does, and chain 1 alone, as it reported until
 2026-11-22, fell silent whenever it finished first -- 15 minutes on a
 simulated analogue of the hc-wellbeing reanalysis while three chains finished
 window 2, and on the reanalysis itself hours that read as a silent refit.
-Beside it the line gives the log density of the chain furthest behind, the
-window's divergences over every chain, and each chain's iterations into the
-window where they differ.
+Beside it the line gives the window's divergences over every chain, and with
+`details` the log density of the chain furthest behind and each chain's
+iterations into the window where they differ.
 """
 mutable struct _JMapLearnReport
     reporter::CTSEMProgress
@@ -3594,12 +3588,14 @@ mutable struct _JMapLearnReport
     at::Vector{Int}
     lps::Vector{Float64}
     divs::Vector{Int}
+    details::Bool
     lock::ReentrantLock
 end
 
 _JMapLearnReport(reporter::CTSEMProgress, callback::CTSEMCallback, total::Int,
-    nchains::Int) = _JMapLearnReport(reporter, callback, 0, 0, total, NaN,
-        zeros(Int, nchains), fill(NaN, nchains), zeros(Int, nchains), ReentrantLock())
+    nchains::Int; details::Bool=false) = _JMapLearnReport(reporter, callback, 0, 0,
+        total, NaN, zeros(Int, nchains), fill(NaN, nchains), zeros(Int, nchains),
+        details, ReentrantLock())
 
 """A window's start: every chain at the schedule's `offset`, none diverged."""
 function _jmap_learn_window!(r::_JMapLearnReport, nwarmup::Int)
@@ -3621,8 +3617,8 @@ function (r::_JMapLearnReport)(c::Int, phase, iteration, total, logp, divergent)
         lag = maximum(r.at) > minimum(r.at)
         # Printed once the chain shown has finished a transition.
         !isnan(r.logp) && _due(r.reporter) && _progress_line(r.reporter, at, r.total,
-            @sprintf("logp %11.2f", r.logp), @sprintf("div %d", div),
-            lag ? "chains " * join(r.at .- r.offset, " ") : "")
+            r.details ? @sprintf("logp %11.2f", r.logp) : "", @sprintf("div %d", div),
+            r.details && lag ? "chains " * join(r.at .- r.offset, " ") : "")
         _invoke_callback(r.callback, "learning", at, r.total, r.logp, div)
     end
     return nothing
@@ -3638,11 +3634,11 @@ end
     w.report(w.chain, phase, iteration, total, logp, divergent)
 
 """
-    _JMapStageReport(phase, label, verbose, overwrite, sink, callback, logp)
+    _JMapStageReport(phase, label, line, callback, logp)
 
 A window-end refit stage's progress, `(done, total)` at a time: its rows
 (`"scoring"`, `_jmap_refit`) or theta's triangular fit (`"mapping"`,
-`_jmap_learn_tri`), printed as its own line and handed to the caller's
+`_jmap_learn_tri`), printed on the run's `line` and handed to the caller's
 callback under that phase with the learning line's last log density (the
 furthest-behind chain's), which is what the
 line and a worker process report until the chains run again. After window 2
@@ -3655,9 +3651,8 @@ mutable struct _JMapStageReport
     logp::Float64
 end
 
-_JMapStageReport(phase::String, label::String, verbose::Bool, overwrite::Bool, sink,
-    callback, logp::Float64) =
-    _JMapStageReport(CTSEMProgress(verbose; label=label, overwrite=overwrite, sink=sink),
+_JMapStageReport(phase::String, label::String, line::CTSEMSampleLine, callback,
+    logp::Float64) = _JMapStageReport(_sample_stage(line, label),
         CTSEMCallback(callback; every=1.0), phase, logp)
 
 function (r::_JMapStageReport)(done, total)
@@ -3736,8 +3731,8 @@ and what the functions and the scale learnt (`nothing` for one not learnt).
 function _jmap_learn_units(m::CTSEMJointMap, latest, stages, cfg; logp::Float64=NaN)
     none = (m=m, extra=0, functions=nothing, scale=nothing)
     m.placed && return none
-    report(phase, label) = _JMapStageReport(phase, label, cfg.verbose, cfg.overwrite,
-        cfg.progress_sink, cfg.progress_callback, logp)
+    report(phase, label="refitting the map") = _JMapStageReport(phase, label, cfg.line,
+        cfg.progress_callback, logp)
     extra = 0
     functions = nothing
     if cfg.unit_functions
@@ -3753,23 +3748,19 @@ function _jmap_learn_units(m::CTSEMJointMap, latest, stages, cfg; logp::Float64=
         while b <= nb
             cols = findall(==(b), bf)
             at = time()
-            solving = report("solving", b == 0 ? "refitting the units' functions" :
-                @sprintf("learning the units' functions (batch %d of %d)", b, nb))
+            solving = report("solving", b == 0 ? "refitting the map" :
+                @sprintf("refitting the map, batch %d of %d", b, nb))
             fnfit, fitinfo = _jmap_fit_unitfns(m, Thf[:, cols], heldf[cols];
                 progress=solving, cache=store)
             made = fitinfo === nothing ? 0 : fitinfo.solves
-            _progress_done(solving.reporter, @sprintf("%d solves",
-                fitinfo === nothing ? 0 : fitinfo.solved))
             extra += made * _jmap_solve_passes(m)
             solves += made
             batches += made > 0
             fitinfo === nothing || (functions = fitinfo)
             chose = nothing
             if fnfit !== nothing
-                choosing = report("choosing", "scoring the units' functions on draws")
-                mfn, chose = _jmap_choose_unitfns(m, fnfit, stages; progress=choosing)
-                _progress_done(choosing.reporter, @sprintf("%d draws",
-                    chose === nothing ? 0 : chose.draws))
+                mfn, chose = _jmap_choose_unitfns(m, fnfit, stages;
+                    progress=report("choosing"))
                 if chose !== nothing
                     functions = merge(fitinfo, chose)
                     # A map the choice leaves without functions, as it was, is
@@ -3788,7 +3779,7 @@ function _jmap_learn_units(m::CTSEMJointMap, latest, stages, cfg; logp::Float64=
             end
             ahead = count(==(b < nb ? b + 1 : max(b, 1)), bf)
             decided = _jmap_fn_pays!(store, chose, made, secs, ahead, time() - cfg.t0)
-            cfg.verbose && println(_console(), "  the units' functions after ",
+            _sample_detail(cfg.line, "  the units' functions after ",
                 length(store.theta), " solves: ", chose.taken, " of ", chose.units,
                 " units take them, log density a draw ", round(decided.gain; sigdigits=3),
                 " above the fixed summaries; the last batch saves ",
@@ -3810,11 +3801,11 @@ function _jmap_learn_units(m::CTSEMJointMap, latest, stages, cfg; logp::Float64=
     return (m=m, extra=extra, functions=functions, scale=scale)
 end
 
-"""The verbose lines on what `_jmap_learn_units` learnt (`units`)."""
-function _jmap_units_lines(units)
+"""What `_jmap_learn_units` learnt (`units`), in detail (`_sample_detail`)."""
+function _jmap_units_lines(line::CTSEMSampleLine, units)
     fn = units.functions
     if fn !== nothing && haskey(fn, :taken)
-        println(_console(), "  the units' functions: ", fn.taken, " of ", fn.units,
+        _sample_detail(line, "  the units' functions: ", fn.taken, " of ", fn.units,
             " units take them (", fn.combinations, " combinations of theta's features, ",
             "curvatures varying in ", round(fn.q_mean; digits=1),
             " directions on average; log density a draw ",
@@ -3822,7 +3813,7 @@ function _jmap_units_lines(units)
             " above the fixed summaries over ", fn.draws, " draws)")
     end
     sc = units.scale
-    sc === nothing || println(_console(), "  the units' scale: moves with sd ",
+    sc === nothing || _sample_detail(line, "  the units' scale: moves with sd ",
         round(sc.sd; sigdigits=2), " over ", sc.rows, " draws, ",
         round(sc.residual; sigdigits=2), " left")
     return nothing
@@ -3956,8 +3947,8 @@ function _jmap_kept_refit!(st::_JMapKept, chains::_JMapChains, rng,
         _jmap_kept_learn(m, st, stages, results, rng, cfg)
     catch err
         _ctsem_must_propagate(err) && rethrow()
-        cfg.verbose && println(_console(), "  refitting the map after ", st.done,
-            " kept draws a chain failed, so the map is kept as it was: ",
+        _sample_note!(cfg.line, "  refitting the map after ", st.done,
+            " kept draws a chain failed, so the map was kept as it was: ",
             sprint(showerror, err))
         (m=m, refit=0, rows=0, extra=0, taken=-1, scale_sd=NaN)
     end
@@ -3972,14 +3963,14 @@ function _jmap_kept_refit!(st::_JMapKept, chains::_JMapChains, rng,
     st.held = _sample_chains(length(results), cfg.parallel, seed, cfg.centre, cfg.metric,
         cfg.nsettle, 0, cfg.maxdepth, cfg.target_accept, cfg.maxdelta, 0.0,
         cfg.adapt_metric, cfg.adapt, _jmap_density_for(m2, chains); init_eps=eps,
-        starts=starts)
+        starts=starts, line=cfg.line)
     st.m = m2
     st.next = 2 * st.done
     secs = time() - at
     push!(st.log, (draws=st.done, secs=secs, refit=refit, rows=rows,
         units_spread=reading.spread, split=reading.split, dropped=drop,
         function_units=ntaken, scale_sd=scale_sd, stepsize=eps, onto...))
-    cfg.verbose && println(_console(), "  map refitted after ", st.done,
+    _sample_detail(cfg.line, "  map refitted after ", st.done,
         " kept draws a chain: ", refit, " summaries refitted",
         ntaken >= 0 ? string(", units' functions in ", ntaken, " units") : "",
         isfinite(scale_sd) ? string(", units' scale moving with sd ",
@@ -4005,11 +3996,11 @@ function _jmap_kept_grow!(st::_JMapKept, chains::_JMapChains, rng, wanted::Int,
         end
         k = min(left, st.next - have)
         piece += 1
+        cfg.line.draws = have
         st.held = _merge_chains(st.held,
             _continue_chains(length(st.held), cfg.parallel, seed + 17 * piece, k,
                 cfg.maxdepth, cfg.maxdelta, _jmap_density_for(st.m, chains), st.held;
-                progress=cfg.verbose, overwrite=cfg.overwrite,
-                progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink))
+                line=cfg.line, progress_callback=cfg.progress_callback))
         left -= k
     end
     return nothing
@@ -4040,8 +4031,7 @@ function _jmap_final(m::CTSEMJointMap, chains::_JMapChains,
     held = _sample_chains(nchains, cfg.parallel, seed, cfg.centre, cfg.metric, nwarmup,
         first, cfg.maxdepth, cfg.target_accept, cfg.maxdelta, init_scale, cfg.adapt_metric,
         cfg.adapt, _jmap_density_for(m, chains); init_eps=eps, starts=starts,
-        progress=cfg.verbose, overwrite=cfg.overwrite,
-        progress_callback=cfg.progress_callback, progress_sink=cfg.progress_sink)
+        line=cfg.line, progress_callback=cfg.progress_callback)
     st = _JMapKept(resign ? _jmap_sign_reference(m, held) : m, typeof(m)[],
         Vector{_ChainResult}[], Bool[],
         Vector{Matrix{Float64}}[], held, 0, next, pooled, 0, NamedTuple[])
@@ -4049,7 +4039,7 @@ function _jmap_final(m::CTSEMJointMap, chains::_JMapChains,
     run = _sample_until_target(() -> _jmap_kept_pool(st),
         (wanted, attempt) -> _jmap_kept_grow!(st, chains, rng, wanted,
             seed + 1000 * attempt, cfg),
-        nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, cfg.verbose; t0=t0,
+        nchains, ndraws, min_ess, mean_ess, max_draws, rhat_target, cfg.line; t0=t0,
         coordinate=coordinate)
     kept = [k for k in eachindex(st.segments) if !st.dropped[k]]
     parts = vcat(st.segments[kept], [st.held])
@@ -4210,7 +4200,11 @@ layer otherwise. The keywords every sampler takes are the chains (`nchains`,
 `nwarmup`, `ndraws`, `seed`, `init_scale`, `stepsize`), the trajectory
 (`maxdepth`, `target_accept`, `maxdelta`), `hessian`, the stopping rule
 (`min_ess`, `mean_ess`, `max_draws`, `rhat_target`, `_sample_until_target`),
-`coordinate` (another process deciding it) and the progress report. The map's: `windows`
+`coordinate` (another process deciding it) and the progress report: `verbose`
+prints one line for the whole run (`CTSEMSampleLine`), through `progress_sink`
+where one is given, and `progress_details` what each stage found as well. A
+call for the first window alone (`first_only`) leaves the line open for the
+call that goes on from it. The map's: `windows`
 (draws a chain in each learning window, after `nwarmup` warm-up iterations on
 the map from the fit), `nsettle` (the re-tuning warm-up after each refit and
 before the kept draws), `ncheck` (a check window under the final map),
@@ -4312,7 +4306,8 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     hessian::Union{Nothing,AbstractMatrix}=nothing, verbose::Bool=false,
     min_ess::Real=0.0, mean_ess::Real=0.0, max_draws::Integer=0,
     rhat_target::Real=1.01, progress_overwrite::Bool=true, progress_callback=nothing,
-    progress_sink=nothing, stepsize::Real=0.0, coordinate=nothing,
+    progress_sink=nothing, progress_details::Bool=false, stepsize::Real=0.0,
+    coordinate=nothing,
     windows::Union{Nothing,AbstractVector{<:Integer}}=nothing, nsettle::Integer=25,
     ncheck::Integer=25, maxrows::Integer=400, cross::Bool=true,
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, theta_map::Bool=true,
@@ -4394,8 +4389,12 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     adapt = [fromstart || b == 1 for b in eachindex(ranges)]
     parnames = length(parameter_names) == npar ? String.(parameter_names) :
         [string("theta", j) for j in 1:npar]
-    (verbose && resume === nothing && handover === nothing) &&
-        println(_console(), fromstart ? "Sampling from the starting values: " :
+    line = _sample_line(verbose, progress_overwrite, progress_sink, progress_details,
+        resume === nothing ? 0.0 : resume.secs)
+    # Draws have a total to count to only where no target ends the run.
+    line.total = (coordinate !== nothing || min_ess > 0 || mean_ess > 0) ? 0 : ndraws
+    (resume === nothing && handover === nothing) &&
+        _sample_detail(line, fromstart ? "Sampling from the starting values: " :
             fixed ? "Sampling through the map built from the fit: " :
             "Sampling through a learnt map: ",
         nchains, " chain(s), ",
@@ -4425,9 +4424,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         unitranges=unitranges, maxrows=Int(maxrows), theta_map=learn,
         unit_functions=unit_functions, unit_scale=unit_scale, unit_draws=Int(unit_draws),
         fncache=_jmap_solve_cache(), t0=t0 - (resume === nothing ? 0.0 : resume.secs),
-        verbose=verbose, overwrite=progress_overwrite,
-        progress_callback=progress_callback, progress_sink=progress_sink,
-        drop=coordinate === nothing)
+        line=line, progress_callback=progress_callback, drop=coordinate === nothing)
     checking = ncheck > 0 && !isempty(windows)
     # The windows and the check window, reported as one phase; handed to the
     # chains only where something reads it. A loop, not a generator, which
@@ -4436,9 +4433,11 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     for (w, nw) in enumerate(windows)
         nlearn += (w == 1 ? nwarmup : Int(nsettle)) + Int(nw)
     end
-    learning = _JMapLearnReport(CTSEMProgress(verbose; label="learning the map",
-            overwrite=progress_overwrite, sink=progress_sink),
-        CTSEMCallback(progress_callback; every=0.0), nlearn, nchains)
+    learning = _JMapLearnReport(_sample_stage(line, "learning the map"),
+        CTSEMCallback(progress_callback; every=0.0), nlearn, nchains;
+        details=line.details)
+    # Its count goes on from the first window's, so its clock does too.
+    learning.reporter.started = line.out.started
     watch = (verbose || progress_callback !== nothing) ?
         (c -> _JMapChainWatch(learning, c)) : nothing
     pooled = handover === nothing ? zeros(npar, 0) : Matrix{Float64}(handover.pooled)
@@ -4481,11 +4480,9 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         learning.offset += learning.nwarmup + Int(nw)
         moved = _jmap_moved(results, npar)
         if w == 1 && first_only
-            _progress_break(learning.reporter)
             return _jmap_start(m, extra, chains, results, moved, time() - t0,
                 Float64(centre_bar), hessian !== nothing)
         end
-        _progress_break(learning.reporter)
         # How well the map the window drew in fits; the last full window's
         # reading decides whether learning ends with a word about it.
         Th = _jmap_fit_theta(mw, results)
@@ -4506,7 +4503,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
             shrink=re.lambda, stepsize=eps, refit_secs=re.refit_secs,
             map_secs=re.map_secs, placed=mw.placed, spread...,
             _jmap_fit_columns(reading)..., onto...))
-        verbose && println(_console(), "  map window ", w, " of ", length(windows), ": ",
+        _sample_detail(line, "  map window ", w, " of ", length(windows), ": ",
             nw, " draws a chain, ", count(!, moved), " chain(s) restarted, ", re.refit,
             " summaries refitted, step ", round(eps; sigdigits=3), " (settled ",
             round(spread.step_min; sigdigits=3), " to ", round(spread.step_max; sigdigits=3),
@@ -4544,14 +4541,12 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         extra += units.extra
         fninfo = units.functions
         scaleinfo = units.scale
-        verbose && _jmap_units_lines(units)
+        _jmap_units_lines(line, units)
         if units.m !== m
             starts = _jmap_carry_all(m, units.m, starts)
             m = units.m
         end
     end
-    isempty(windows) ||
-        _progress_done(learning.reporter, @sprintf("%d iterations a chain", learning.total))
     # Where the last full window says the map fits poorly: the direction it
     # fits worst along, and a word to the caller (`notice`) before the kept
     # draws, which will be slow. Read off the last full window, since the
@@ -4603,8 +4598,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # objective's layout, in the loadings' signs at the estimate.
     point = _jmap_draw_point(final.maps, final.segment, results)
     reported = _sample_report_effects(laplace, report, sampler, results, nchains,
-        ndraws, npar, save_effects, seed, verbose, point;
-        overwrite=progress_overwrite, sink=progress_sink)
+        ndraws, npar, save_effects, seed, line, point)
     pooled = reported.pooled
     hybrid = reported.hybrid
     ndev = length(reported.effects.mean)
@@ -4613,13 +4607,15 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
         k -> point((k - 1) ÷ ndraws + 1, (k - 1) % ndraws + 1))
     # How well the final map fits, from the kept draws and theta as reported.
     kept = _jmap_fit_reading(results, view(pooled.draws, 1:npar, :), npar, unitranges)
-    return merge(_sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
+    record = _sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
             ndim=npar + ndev + nstates, maxdepth=Int(maxdepth),
             stepsize=[r.stepsize for r in results],
             target_accept=[r.target for r in results],
             warmup_divergent=[r.warmup_divergent for r in results], trace=final.trace,
-            saved_effects=save_effects, effects=reported.effects),
-        _surrogate_record(chains.surrogates),
+            saved_effects=save_effects, effects=reported.effects)
+    # Tempered SMC ends its own line.
+    line === progress_sink || _sample_line_done!(line, record)
+    return merge(record, _surrogate_record(chains.surrogates),
         (sampler="nuts", states_mean=trajectory.mean, states_sd=trajectory.sd,
          # Forward-mode subject gradients and explosive filter passes during
          # this call, which R reads to look for explosive draws.

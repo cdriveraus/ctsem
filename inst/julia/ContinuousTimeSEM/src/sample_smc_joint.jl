@@ -315,19 +315,17 @@ function _smc_finish(t::_SMCJoint, X::AbstractMatrix{Float64},
     owed::AbstractVector{Float64}, full, geo::CTSEMJointMap, step::Float64, nmoves::Int,
     kept::NamedTuple; coreset::Bool, seed::Integer, ndraws::Int, min_ess::Real,
     mean_ess::Real, max_draws::Int, rhat_target::Real, maxdepth::Int,
-    target_accept::Float64, maxdelta::Float64, verbose::Bool, progress_overwrite::Bool,
-    progress_callback, progress_sink)
+    target_accept::Float64, maxdelta::Float64, line::CTSEMSampleLine, progress_callback)
     handover = _smc_handover(t, X, owed, full, geo, step, nmoves, kept.nchains, coreset, seed)
-    verbose && println(_console(), "  NUTS through the map from ", length(handover.starts),
+    _sample_detail(line, "  NUTS through the map from ", length(handover.starts),
         " particles, learning on from their draws")
     return ctsem_sample_map(t.sampler.laplace, t.m0.theta0; npar=t.sampler.npar,
         nchains=length(handover.starts), nwarmup=kept.nsettle, nsettle=kept.nsettle,
         ndraws=ndraws, maxdepth=maxdepth, target_accept=target_accept, maxdelta=maxdelta,
-        seed=seed, save_effects=t.save_effects, verbose=verbose, min_ess=min_ess,
+        seed=seed, save_effects=t.save_effects, min_ess=min_ess,
         mean_ess=mean_ess, max_draws=max_draws, rhat_target=rhat_target,
-        progress_overwrite=progress_overwrite, progress_callback=progress_callback,
-        progress_sink=progress_sink, windows=Int[], ncheck=0, report=t.report,
-        handover=handover, unit_scale=kept.unit_scale, unit_functions=kept.unit_functions,
+        progress_callback=progress_callback, progress_sink=line, windows=Int[],
+        ncheck=0, report=t.report, handover=handover, unit_scale=kept.unit_scale, unit_functions=kept.unit_functions,
         keep_learning=kept.keep_learning, coreset=coreset)
 end
 
