@@ -24,10 +24,10 @@ they are skipped, and no test that runs on CRAN starts it.
 
 ## Test environments
 
-* Windows 11, R 4.6.0, with and without Julia.
+* Windows 11, R 4.6.0, with Julia.
 * Ubuntu 26.04, R 4.6.1, with and without Julia.
-* GitHub Actions: Windows (R release), macOS (R release), Ubuntu (R oldrel,
-  release and devel), with Julia.
+* GitHub Actions: Windows (R release), Ubuntu (R oldrel, release and devel),
+  without Julia.
 * R-universe: Linux, macOS and Windows, x86_64 and arm64, R oldrel to devel,
   without Julia.
 
@@ -37,12 +37,12 @@ they are skipped, and no test that runs on CRAN starts it.
 used: compiler flags set by Ubuntu's R build, and V8 not installed.
 
 Without Julia, as on CRAN, the examples take 40 seconds, the examples in
-`\donttest` 3 minutes more, and the tests 2.5 minutes (Ubuntu).
+`\donttest` 2.5 minutes more, and the tests 2.5 minutes (Ubuntu).
 
 ## Size
 
-The source package is 8.3 MB (3.11.1 was 1.9 MB). The increase is the Julia
-engine and its tests, and twelve vignettes as HTML pages. The vignettes are
+The source package is 7.4 MB (3.11.1 was 1.9 MB). The increase is the Julia
+engine and its tests, and four vignettes as HTML pages. The vignettes are
 rendered before the package is built, because most of them fit models with
 Julia.
 
