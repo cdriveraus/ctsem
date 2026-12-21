@@ -19,7 +19,8 @@
 # build without it.
 on:
   push:
-    branches: [main, master, rstantools]
+    # cran: the branch CRAN releases are built from (dev/cran-branch-check.R).
+    branches: [main, master, rstantools, cran]
   pull_request:
     branches: [main, master, rstantools, juliaFit]
   schedule:
@@ -62,6 +63,7 @@ jobs:
           (github.event_name == 'schedule'
            || github.event_name == 'workflow_dispatch'
            || github.ref_name == 'master'
+           || github.ref_name == 'cran'
            || github.ref_name == 'main')
           && '[{"os":"macos-latest","r":"release"},{"os":"windows-latest","r":"release"},{"os":"ubuntu-latest","r":"devel","http-user-agent":"release"},{"os":"ubuntu-latest","r":"release"},{"os":"ubuntu-latest","r":"oldrel-1"}]'
           || '[{"os":"ubuntu-latest","r":"release"}]' ) }}
