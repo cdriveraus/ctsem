@@ -19,35 +19,13 @@ the leading block rather than a fresh array. Names match the derivation in
 reads the same as the algebra it replaces.
 """
 struct CTSEMReverseScratch{T}
-    # --- measurement update, sized (n, m) --------------------------------
+    # The measurement update's (`_sequential_reverse!`).
+    update::CTSEMUpdateBars{T}
     Pr::Matrix{T}
-    PHt::Matrix{T}
-    S::Matrix{T}
-    Sinv::Matrix{T}
-    G::Matrix{T}
-    M::Matrix{T}
-    Sbar::Matrix{T}
-    Sbar0::Matrix{T}
-    Rbar::Matrix{T}
-    Mbar::Matrix{T}
-    Pnew::Matrix{T}
     Ps::Matrix{T}
-    Gbar::Matrix{T}
-    Hbar::Matrix{T}
-    Lbar::Matrix{T}
-    PHtbar::Matrix{T}
-    ytilde::Vector{T}
-    ybar::Vector{T}
-    alpha::Vector{T}
-    alphabar::Vector{T}
-    beta::Vector{T}
-    xnew::Vector{T}
-    # generic products, by shape
+    # generic products
     nn1::Matrix{T}
     nn2::Matrix{T}
-    nm1::Matrix{T}
-    mm1::Matrix{T}
-    mm2::Matrix{T}
     # --- prediction substep, sized (n, k) --------------------------------
     Abar::Matrix{T}
     Pbar_new::Matrix{T}
@@ -97,11 +75,7 @@ function CTSEMReverseScratch(::Type{T}, n::Int, m::Int, k::Int, naff::Int=k) whe
     z(r, c) = zeros(T, r, c)
     v(r) = zeros(T, r)
     return CTSEMReverseScratch{T}(
-        z(n, n), z(n, m), z(m, m), z(m, m), z(n, m), z(n, n),
-        z(m, m), z(m, m), z(m, m), z(n, n), z(n, n), z(n, n),
-        z(n, m), z(m, n), z(m, n), z(n, m),
-        v(m), v(m), v(m), v(m), v(m), v(n),
-        z(n, n), z(n, n), z(n, m), z(m, m), z(m, m),
+        CTSEMUpdateBars(T, n, m), z(n, n), z(n, n), z(n, n), z(n, n),
         z(n, n), z(n, n), v(n), z(k, k), z(k, k), z(k, k), z(n, n), z(n, n),
         z(n, n), z(k, k), z(k, k), z(k, k),
         z(k, k), z(k, k), z(k, k),

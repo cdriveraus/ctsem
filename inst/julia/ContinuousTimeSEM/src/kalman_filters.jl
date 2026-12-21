@@ -437,7 +437,7 @@ end
 
 """
     _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
-        generate, context, steps, learn)
+        generate, context, relinsteps, learn)
 
 One row's update over its observed items `observed`: categorical items in
 sequence, then the Gaussian ones together (iterated where the measurement is
@@ -445,7 +445,7 @@ nonlinear). `_ekf_update_observed!`'s body, and a mixture component's update
 (`_ekf_mixture_update!`).
 """
 function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
-    obs_col::Int, observed, log2π_const, trace, generate, context, steps::Int, learn)
+    obs_col::Int, observed, log2π_const, trace, generate, context, relinsteps::Int, learn)
     # Binary rows first, on the predicted covariance, then the Gaussian ones
     # from there. The two groups are conditionally independent given the state,
     # so the order is statistically irrelevant, and taking binary first means
@@ -471,7 +471,7 @@ function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatr
     ws.relinearise && _CTSEM_RELINEARISE[] && generate === nothing &&
         context !== nothing && !isempty(gaussian) && !(ws.hyb.active && ws.hyb.q > 0) &&
         return _ekf_iterated_rows!(ws, pars, data, obs_col, gaussian, binary_loglik,
-            log2π_const, trace, context, steps, learn)
+            log2π_const, trace, context, relinsteps, learn)
 
     # Recorded after the binary block and before the Gaussian one:
     # `_ekf_masked_update_step!` overwrites ws.state in place, and the reverse
@@ -486,12 +486,10 @@ function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatr
         return binary_loglik
     end
 
-    factor = _ekf_masked_update_step!(ws, pars, data, obs_col, gaussian, generate,
-        Val(false))
-    issuccess(factor) || return nothing
-    return binary_loglik + _kalman_loglikelihood_cholesky!(
-        view(ws.ll_buffer, 1:length(gaussian)),
-        factor, view(ws.ỹ, 1:length(gaussian)), log2π_const)
+    steps = _update_steps(trace, ws)
+    _ekf_masked_update_step!(ws, steps, pars, data, obs_col, gaussian, generate,
+        Val(false)) || return nothing
+    return binary_loglik + steps.ll - length(gaussian) * log2π_const / 2
 end
 
 """Whether manifest variable `i` is integrated rather than filtered linearly."""
@@ -770,162 +768,56 @@ function _generate_binary!(gen, ws::ContinuousEKFWorkspace, pars, λ, μ,
 end
 
 """
-    _ekf_masked_update_step!(ws, pars, data, obs_col, observed, generate, relin)
+    _ekf_masked_update_step!(ws, st, pars, data, obs_col, observed, generate, relin)
 
-Apply one EKF measurement update using only the manifest rows listed in
-`observed` (an arbitrary subset, or `1:manifest_dim` for full observation).
+One Gaussian measurement update of the manifests `observed` (any subset, or
+`1:manifest_dim`), an indicator at a time (`sequential_update.jl`): the state
+and `ws.P_update` become the posterior's, and `st`, the row's steps, keeps what
+the reverse reads and the row's log likelihood (`st.ll`, without its
+`log(2 pi)`s). `false` where an innovation variance is not positive.
 
-Every quantity that is conceptually manifest_dim-by-manifest_dim (or
-manifest_dim-long) is a `view` into a `ContinuousEKFWorkspace` buffer here,
-restricted to `observed`, so no new matrices are allocated regardless of how
-many rows call this or how many manifest variables are observed in them.
-
-Matches Stan's own distinction between the manifest function and its
-Jacobian: `pars.LAMBDA` (evaluated at the current state) predicts the
-manifest mean for the innovation, while `pars.Jy` (its Jacobian) propagates
-covariance -- these coincide for models with a fixed/linear LAMBDA but can
-differ for state-dependent measurement models.
-
-`Val(true)` is a measurement linearised away from the prior mean
-(`_ekf_iterated_rows!`): its loading is Jy and its intercept `ws.mm_eff`. A
-flag rather than the two passed in, which cost a linear model's filter 7-10
-per cent where the views were arguments instead of built here.
+As in Stan, LAMBDA, evaluated at the current state, predicts the manifests'
+means, and Jy, its Jacobian, carries the covariance; they are one matrix in a
+linear measurement. `Val(true)` is a measurement linearised away from the prior
+mean (`_ekf_iterated_rows!`): its loading is Jy and its intercept `ws.mm_eff`.
 """
-function _ekf_masked_update_step!(ws::ContinuousEKFWorkspace, pars,
+function _ekf_masked_update_step!(ws::ContinuousEKFWorkspace, st::CTSEMUpdateSteps, pars,
     data::AbstractMatrix, obs_col::Int, observed::AbstractVector{Int}, generate,
     ::Val{RELIN}) where {RELIN}
     m = length(observed)
     n = ws.state_dim
-
-    Lv = RELIN ? view(pars.Jy, observed, :) : view(pars.LAMBDA, observed, :)
-    μv = RELIN ? view(ws.mm_eff, 1:m) : view(pars.MANIFESTMEANS, observed)
-    predview = view(ws.bufferΘ.r, 1:m)
-    # Plain loops over the observed rows: `m` is a runtime quantity, and a
-    # `Val` built from it would be a dynamic dispatch and an allocation per row.
     state = ws.state
-    @inbounds for i in 1:m
-        acc = zero(eltype(predview))
-        for j in 1:n
-            acc += Lv[i, j] * state[j]
-        end
-        predview[i] = acc
-    end
-    yv = view(ws.ỹ, 1:m)
-    @inbounds for i in 1:m
-        yv[i] = data[observed[i], obs_col] - (predview[i] + μv[i])
-    end
-
-    # Stan's generated model never Cholesky-factorizes a covariance matrix
-    # directly: every use passes through `makesym()`, which unconditionally
-    # adds 1e-10 to the diagonal (see ctModelWriter.R, `out[coli,coli] =
-    # mat[coli,coli] + 1e-10`). Two separate makesym() calls feed into the
-    # innovation covariance: one ridges the predicted state covariance etacov
-    # itself before it is projected through Jy (`ycov[o,o] =
-    # quad_form_sym(makesym(etacov,verbose,1), Jy[o,]') + MANIFESTcov[o,o]`),
-    # and a second ridges ycov again right before the Cholesky/division used
-    # for the Kalman gain. Only replicating the second one (as a single ridge
-    # on the innovation covariance) understates Stan's regularisation whenever
-    # Jy isn't the identity, and for models with MANIFESTVAR fixed to exactly
-    # zero and LAMBDA the identity, the innovation covariance is numerically
-    # identical to the predicted state covariance P, which then sits exactly
-    # on the PD/non-PD boundary whenever a trial DIFFUSION or T0VAR estimate
-    # is small. Without both ridges, this Julia port hits that boundary far
-    # more readily than Stan does, which both corrupts L-BFGS's line search
-    # (trial points get rejected that Stan would have accepted) and forces
-    # the optimizer to search a narrower, more boundary-constrained trust
-    # region overall. The ridge on P_predict here is transient (mirroring
-    # makesym()'s non-mutating copy): it is removed again below before
-    # ws.P_predict is reused, unridged, for the Kalman gain and
-    # covariance-update terms that Stan's `etacov * Jy[od,]'` also computes
-    # from the unridged etacov.
-    _copy_lower_to_upper!(ws.P_predict.data, ws.state_dim)
-    _ridge_diagonal!(ws.P_predict.data, n, 1e-10)
-    Hv = view(pars.Jy, observed, :)
-    # PHt = P_{t|t-1} * Jy[observed,:]' (n x m); since P is symmetric,
-    # transpose(PHt) is simultaneously Jy[observed,:] * P_{t|t-1}, so this one
-    # buffer covers both orientations of that product.
-    PHt = view(ws.K, :, 1:m)
-    _ctsem_mulNT!(PHt, ws.P_predict.data, Hv)
-    Sv = view(ws.S.UL.data, 1:m, 1:m)
-    _ctsem_mul!(Sv, Hv, PHt)
-    Rv = view(ws.bufferΘ.out, observed, observed)
-    Sv .+= Rv
-    _ridge_diagonal!(ws.P_predict.data, n, -1e-10)
-    _symmetrize_and_ridge!(Sv, m)
-    # Hand-written rather than LAPACK: see `small_linalg.jl`. This runs once per
-    # observed row, and `potrf` on a matrix this size is almost entirely the
-    # process-global lock OpenBLAS takes to get its scratch buffer -- which is
-    # what stopped the subject loop from threading.
-    # One return type from both branches, and that is the whole point.
-    #
-    # The two used to be `CTSEMCholesky` and LAPACK's `Cholesky`, so the
-    # ternary's value was a `Union` of two non-isbits structs and every
-    # observed row boxed one. Line-level allocation tracking put 120 KB per 300
-    # subject evaluations here and the same again on the reverse's copy of this
-    # ternary -- together about a quarter of what a subject evaluation
-    # allocates, for a branch that is not even taken by default, since
-    # `_CTSEM_SMALL_CHOLESKY` is `typemax` unless someone sets it.
-    #
-    # Both routes factor `Sv` in place into its upper triangle, so wrapping
-    # LAPACK's result in the same struct is a relabelling rather than a
-    # conversion -- no copy, and the `ldiv!`/`rdiv!` methods below read `.U`
-    # either way.
-    factor = if m <= _CTSEM_SMALL_CHOLESKY[]
-        _ctsem_cholesky(Sv, m)
+    _load_steps!(st, pars.Jy, RELIN ? pars.Jy : pars.LAMBDA,
+        RELIN ? ws.mm_eff : pars.MANIFESTMEANS, state, ws.P_predict.data, ws.bufferΘ.out,
+        data, obs_col, observed, RELIN, n, ws.errors_independent) || return false
+    # A draw from the row's own prior predictive instead of its data, where one
+    # is asked for, and the update carries on as though it had been read.
+    if generate === nothing
+        _sequential_update!(st, n, m) || return false
     else
-        CTSEMCholesky(Sv, m, issuccess(cholesky!(Sv, check=false)))
+        _generate_row!(generate, ws, st, pars, observed, obs_col, n) || return false
     end
-    # No early `return nothing`. The factor already carries whether it
-    # succeeded, and returning `nothing` on one path made this function's
-    # return type `Union{Nothing,CTSEMCholesky}` -- so the struct was boxed on
-    # the way out of *every* observed row, successful or not. Line-level
-    # tracking put 120 KB per 300 subject evaluations on the `return factor`
-    # below, which is the tell: the cost was at the boundary, not inside.
-    #
-    # The caller checks `issuccess` instead, which is the same question asked
-    # of a value that is always the same type.
-    issuccess(factor) || return factor
-
-    # Data generation, if asked for: draw this row's observation from its own
-    # prior predictive and carry on as though it had been read. Taken here
-    # rather than earlier because S is the innovation covariance the update is
-    # about to use, already factorized -- so the drawn innovation is L z by
-    # construction and cannot drift from the covariance the filter then
-    # conditions on.
-    generate === nothing ||
-        _generate_row!(generate, ws, factor, yv, predview, μv, observed, obs_col)
-
-    # State update: x_{t|t} = x_{t|t-1} + PHt * (S^{-1} * ỹ)
-    row_sq = view(ws.bufferΘ.row_sq, 1:m)
-    ldiv!(row_sq, factor, yv)
-    _ctsem_mul!(ws.state, PHt, row_sq, one(eltype(ws.state)), one(eltype(ws.state)))
-
-    # Covariance update (Joseph form):
-    #   G_t = PHt * S^{-1}; A_t = I - G_t * Jy[observed,:]
-    #   P_{t|t} = A_t * P_{t|t-1} * A_t' + G_t * Theta[observed,observed] * G_t'
-    KRv = view(ws.KR, :, 1:m)
-    copyto!(KRv, PHt)
-    rdiv!(KRv, factor)
-    _ctsem_mul!(ws.bufferQ.intermediate, KRv, Hv)
-    oneT = one(eltype(ws.K))
-    zeroT = zero(oneT)
-    @inbounds for j in 1:n, i in 1:n
-        ws.bufferQ.intermediate[i, j] = (i == j ? oneT : zeroT) - ws.bufferQ.intermediate[i, j]
+    P = ws.P_update.data
+    @inbounds for j in 1:n
+        state[j] += st.delta[j, m + 1]
+        for i in j:n
+            P[i, j] = st.P[i, j]
+            P[j, i] = st.P[i, j]
+        end
     end
-    _ctsem_mul!(ws.bufferQ.out, ws.bufferQ.intermediate, ws.P_predict.data)
-    _ctsem_mulNT!(ws.P_update.data, ws.bufferQ.out, ws.bufferQ.intermediate)
-
-    GR = view(ws.K, :, 1:m)  # PHt is no longer needed; reuse the same scratch for G_t * Theta
-    _ctsem_mul!(GR, KRv, Rv)
-    _ctsem_mulNT!(ws.bufferQ.out, GR, KRv)
-    ws.P_update.data .+= ws.bufferQ.out
-    _copy_lower_to_upper!(ws.P_update.data, ws.state_dim)
     # The integrated deviations' share of this update (`CTSEMHybrid`).
     ws.hyb.active && ws.hyb.q > 0 &&
-        _ekf_gaussian_call(ws, _hybrid_update!, _ekf_hybrid_refused, ws.hyb, Lv, factor,
-            KRv, yv, observed, n)
-    return factor
+        _ekf_gaussian_call(ws, _hybrid_update!, _ekf_hybrid_refused, ws.hyb, st,
+            pars.LAMBDA, observed, n)
+    return true
 end
+
+"""Where a row's update keeps its steps: the tape's record of it, which the row
+has just opened (`_record_update!`), or the workspace's own on any other pass."""
+@inline _update_steps(trace, ws) = ws.steps
+
+"""As `_update_steps`, for the next step of an iterated update."""
+@inline _relin_steps(trace, ws) = ws.steps
 
 """
 Stopping rule of the iterated update (`_ekf_iterated_rows!`): the largest move
@@ -1604,7 +1496,8 @@ function _ekf_iterated_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMat
     if steps >= 0 && learn === nothing
         for _ in 1:steps
             _ekf_relin_offset!(ws, pars, gaussian, n)
-            _ekf_relin_mean!(ws, pars, data, obs_col, gaussian) || return nothing
+            _ekf_relin_mean!(ws, _relin_steps(trace, ws), pars, data, obs_col, gaussian) ||
+                return nothing
             _record_relin!(trace, ws, pars, data, obs_col, gaussian, first, 1.0)
             @inbounds for j in 1:n
                 state[j] = ws.xnext[j]
@@ -1622,7 +1515,8 @@ function _ekf_iterated_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMat
         learn === nothing || _ekf_relin_keep!(ws, 0, n)
         for _ in 1:_CTSEM_RELIN_MAXIT
             _ekf_relin_offset!(ws, pars, gaussian, n)
-            _ekf_relin_mean!(ws, pars, data, obs_col, gaussian) || return nothing
+            _ekf_relin_mean!(ws, _relin_steps(trace, ws), pars, data, obs_col, gaussian) ||
+                return nothing
             step = _ekf_relin_step(ws, n)
             if step <= _CTSEM_RELIN_TOL
                 settled = true
@@ -1650,11 +1544,10 @@ function _ekf_iterated_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMat
     @inbounds for j in 1:n
         state[j] = xp[j]
     end
-    factor = _ekf_masked_update_step!(ws, pars, data, obs_col, gaussian, nothing,
-        Val(true))
-    issuccess(factor) || return nothing
-    return binary_loglik + _kalman_loglikelihood_cholesky!(view(ws.ll_buffer, 1:m),
-        factor, view(ws.ỹ, 1:m), log2π_const)
+    st = _update_steps(trace, ws)
+    _ekf_masked_update_step!(ws, st, pars, data, obs_col, gaussian, nothing,
+        Val(true)) || return nothing
+    return binary_loglik + st.ll - m * log2π_const / 2
 end
 
 """The measurement's intercept linearised at the current state over the
@@ -1677,50 +1570,24 @@ observed rows, `MANIFESTMEANS + (LAMBDA - Jy) x`, into `ws.mm_eff`."""
 end
 
 """
-    _ekf_relin_mean!(ws, pars, data, obs_col, observed)
+    _ekf_relin_mean!(ws, st, pars, data, obs_col, observed)
 
 The mean of the update linearised at the current state, from the row's prior
-`ws.xprior` and `ws.P_predict`, into `ws.xnext`: the state half of
-`_ekf_masked_update_step!`, with its ridges, on `Jy` and `ws.mm_eff`. False
-where the innovation covariance does not factor or the mean is not finite.
+`ws.xprior` and `ws.P_predict`, into `ws.xnext`: the steps of
+`_ekf_masked_update_step!` on `Jy` and `ws.mm_eff`, whose mean alone is kept.
+False where an innovation variance is not positive or the mean is not finite.
 """
-function _ekf_relin_mean!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
-    obs_col::Int, observed)
+function _ekf_relin_mean!(ws::ContinuousEKFWorkspace, st::CTSEMUpdateSteps, pars,
+    data::AbstractMatrix, obs_col::Int, observed)
     m = length(observed)
     n = ws.state_dim
-    T = eltype(ws.state)
-    H = view(pars.Jy, observed, :)
-    xp = ws.xprior
-    yv = view(ws.ỹ, 1:m)
-    @inbounds for i in 1:m
-        acc = ws.mm_eff[i]
-        for j in 1:n
-            acc += H[i, j] * xp[j]
-        end
-        yv[i] = data[observed[i], obs_col] - acc
-    end
-    _copy_lower_to_upper!(ws.P_predict.data, n)
-    _ridge_diagonal!(ws.P_predict.data, n, 1e-10)
-    PHt = view(ws.K, :, 1:m)
-    _ctsem_mulNT!(PHt, ws.P_predict.data, H)
-    Sv = view(ws.S.UL.data, 1:m, 1:m)
-    _ctsem_mul!(Sv, H, PHt)
-    Sv .+= view(ws.bufferΘ.out, observed, observed)
-    _ridge_diagonal!(ws.P_predict.data, n, -1e-10)
-    _symmetrize_and_ridge!(Sv, m)
-    factor = if m <= _CTSEM_SMALL_CHOLESKY[]
-        _ctsem_cholesky(Sv, m)
-    else
-        CTSEMCholesky(Sv, m, issuccess(cholesky!(Sv, check=false)))
-    end
-    issuccess(factor) || return false
-    a = view(ws.bufferΘ.row_sq, 1:m)
-    ldiv!(a, factor, yv)
-    xn = ws.xnext
+    xp, xn = ws.xprior, ws.xnext
+    _load_steps!(st, pars.Jy, pars.Jy, ws.mm_eff, xp, ws.P_predict.data, ws.bufferΘ.out,
+        data, obs_col, observed, true, n, ws.errors_independent) || return false
+    _sequential_update!(st, n, m) || return false
     @inbounds for j in 1:n
-        xn[j] = xp[j]
+        xn[j] = xp[j] + st.delta[j, m + 1]
     end
-    _ctsem_mulvec!(xn, PHt, a, one(T), one(T))
     return all(isfinite, xn)
 end
 
@@ -1775,8 +1642,8 @@ that already know their data has no missingness and so have no need to
 compute an observed-row count first.
 """
 @inline function _ekf_update_step!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix, obs_col::Int)
-    return _ekf_masked_update_step!(ws, pars, data, obs_col, 1:ws.manifest_dim, nothing,
-        Val(false))
+    return _ekf_masked_update_step!(ws, ws.steps, pars, data, obs_col, 1:ws.manifest_dim,
+        nothing, Val(false))
 end
 
 @inline function _apply_td_impulse!(ws::ContinuousEKFWorkspace, pars, tdpreds)
