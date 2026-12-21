@@ -140,6 +140,27 @@ test_that("consent is declined under a Shiny reactive domain, not gated on inter
   expect_false(ctsem:::.ctJuliaAgreed(NULL, "prompt"))
 })
 
+test_that("each install question says what a yes installs", {
+  # RStudio and Rgui ask in a window that shows the question alone, so it has
+  # to make sense without the console, within Rgui's 255 characters.
+  withr::local_envvar(CTSEM_JULIA_AGREE = "", CTSEM_JULIA_VERSION = NA)
+  asked <- NULL
+  testthat::local_mocked_bindings(.ctProgressConsole = function(...) TRUE,
+    .ctJuliaConnectoRVersion = function(...) NULL)
+  testthat::local_mocked_bindings(
+    askYesNo = function(msg, ...) { asked <<- c(asked, msg); FALSE },
+    .package = "utils")
+  local_fake_archive()
+  suppressMessages({
+    expect_false(ctsem:::.ctJuliaInstallConnectoR())
+    expect_null(ctsem:::.ctJuliaInstallJulia())
+  })
+  expect_length(asked, 2L)
+  expect_match(asked[1], "Install the R package JuliaConnectoR")
+  expect_match(asked[2], "Download and install Julia [0-9.]+ \\(about .* MB\\)")
+  expect_true(all(nchar(asked) < 255L))
+})
+
 test_that("declining leaves an error that says how to proceed", {
   skip_if(interactive())
   skip_if_not_installed("JuliaConnectoR")

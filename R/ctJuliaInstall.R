@@ -225,7 +225,10 @@
     c("yes", "true", "1")
 }
 
-.ctJuliaAgreed <- function(agree, prompt) {
+# `prompt` is the detail, printed to the console. `question` is what is asked,
+# and says what a yes does: RStudio and Rgui ask it in a window of its own,
+# away from the console. Rgui's window cuts text off at 255 characters.
+.ctJuliaAgreed <- function(agree, prompt, question) {
   if (isTRUE(agree)) return(TRUE)
   if (isFALSE(agree)) return(FALSE)
   if (.ctJuliaAgreedInAdvance()) return(TRUE)
@@ -233,7 +236,7 @@
   if (configured %in% c("no", "false", "0")) return(FALSE)
   if (!.ctProgressConsole()) return(FALSE)
   message(prompt)
-  isTRUE(utils::askYesNo("Proceed?", default = TRUE))
+  isTRUE(utils::askYesNo(question, default = TRUE))
 }
 
 # A library we may install into. install.packages() would otherwise fail, or
@@ -259,7 +262,9 @@
     if (is.null(installed)) ", which is not installed.\n" else
       paste0(" ", .ct_juliaconnector_min, " or later; ", installed, " is installed.\n"),
     "  install: JuliaConnectoR, from CRAN (pure R, nothing to compile)\n",
-    "  into:    ", lib))
+    "  into:    ", lib),
+    question = paste0("Install the R package JuliaConnectoR from CRAN? ",
+      "ctsem needs it to fit models with Julia."))
   if (!agreed) return(FALSE)
   utils::install.packages("JuliaConnectoR", lib = lib, quiet = quiet)
   # An older copy already loaded stays the one in use until R restarts, and
@@ -297,7 +302,9 @@
     "  download: ", archive$url, "\n",
     "            (the official build from julialang.org, about ", archive$mb, " MB)\n",
     "  into:     ", target, "\n",
-    "  Nothing outside that directory is modified: no PATH, no shell profile."))
+    "  Nothing outside that directory is modified: no PATH, no shell profile."),
+    question = paste0("Download and install Julia ", version, " (about ",
+      archive$mb, " MB)? ctsem needs it to fit models with its default backend."))
   if (!agreed) return(NULL)
 
   dir.create(dirname(target), recursive = TRUE, showWarnings = FALSE)
