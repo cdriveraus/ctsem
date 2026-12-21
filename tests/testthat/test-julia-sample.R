@@ -407,6 +407,7 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
   # callback, showed nothing until its kept draws began: hours on a hard model.
   seen <- list()
   warned <- character()
+  withr::local_options(ctsem.progress.overwrite = TRUE)
   said <- testthat::capture_messages(out <- withCallingHandlers(ctFitUncertainty(fit,
     method = "sample", intoverpop = "none", cores = 1, verbose = 1,
     control = list(chains = 2, warmup = 2000L, draws = 20L, minESS = 0,
@@ -439,9 +440,16 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
     "depth_max") %in% names(out$sample$map$windows)))
   # Announced as what it does, and recorded so: the map takes no NUTS warmup
   # of 200, and its chains ran the whole schedule and a final warm-up first.
-  expect_true(any(grepl("learning the map first, then 20 draws each", said,
-    fixed = TRUE)))
+  expect_true(any(grepl("2 chains of 20 draws.", said, fixed = TRUE)))
   expect_false(any(grepl("200 warmup", said, fixed = TRUE)))
+  # On screen the run is the announcement and one line, which every stage and
+  # check writes over and the run's end leaves as its summary.
+  screen <- strsplit(paste(said, collapse = ""), "\n", fixed = TRUE)[[1L]]
+  expect_length(screen, 2L)
+  shown <- trimws(strsplit(screen[[2L]], "\r", fixed = TRUE)[[1L]])
+  expect_true(all(nchar(shown) <= 100L))
+  expect_match(shown[[length(shown)]],
+    "^sampling done in .* \\| 2 chains of 20 draws \\| min ESS [0-9]+ \\| R-hat [0-9.]+ \\| div [0-9]+")
   expect_gt(out$sample$warmup, max(at))
   # A warmup written is unused, and said to be: it would only lengthen the
   # first window's step-size tuning, which settles no chain further.
@@ -988,15 +996,16 @@ test_that("a learning window's chains share one step and split it where it is to
   # The kept draws' line follows every chain too (`_ChainsReport`): chain 1
   # alone reported, and `sampling done` printed when it ended while a second
   # chain of the affect pilot sampled for 14 more hours. The line is the chain
-  # the run waits on, the others' counts beside it, and it closes once, when
-  # every chain has ended.
+  # the run waits on, with `details` the others' counts beside it, and the
+  # chains' end does not end it: the run goes on writing over it.
   ctsem:::.ctJuliaEval(paste(
     "function __chains_report()",
     "  CT = ContinuousTimeSEM",
     "  lines = String[]; kinds = String[]; seen = []",
-    "  r = CT._ChainsReport(true, 2, 10, 20; overwrite=false,",
-    "    sink=(t, k) -> (push!(lines, t); push!(kinds, k)),",
-    "    callback=(a...) -> push!(seen, a))",
+    "  line = CT.CTSEMSampleLine(true; overwrite=true, details=true,",
+    "    sink=(t, k) -> (push!(lines, t); push!(kinds, k)))",
+    "  line.total = 100; line.draws = 40",
+    "  r = CT._ChainsReport(line, 2, 10, 20; callback=(a...) -> push!(seen, a))",
     "  r.reporter.every = 0.0; r.callback.every = 0.0",
     "  h1 = CT._chain_handle(r, 1); h2 = CT._chain_handle(r, 2)",
     "  CT._chain_begin!(h1, true); CT._chain_begin!(h2, true)",
@@ -1011,10 +1020,8 @@ test_that("a learning window's chains share one step and split it where it is to
     "  late = lines[end]; latecb = collect(seen[end])",
     "  for i in 5:20; CT._chain_report!(h2, false, i, -6.0; depth=8.0); end",
     "  CT._chain_end!(h2)",
-    "  before = count(==(\"done\"), kinds)",
-    "  CT._chains_done!(r, CT._chains_closing(2, 10, 20))",
-    "  return (mid=mid, midcb=midcb, late=late, latecb=latecb, done=lines[end],",
-    "    kind=kinds[end], ndone=count(==(\"done\"), kinds), before=before,",
+    "  CT._chains_done!(r)",
+    "  return (mid=mid, midcb=midcb, late=late, latecb=latecb, kinds=unique(kinds),",
     "    last=collect(seen[end]))",
     "end", sep = "\n"))
   cr <- ctsem:::.ctJuliaGet(ctsem:::.ctJuliaCall("Main.__chains_report"))
@@ -1026,16 +1033,14 @@ test_that("a learning window's chains share one step and split it where it is to
   expect_equal(cr$midcb[[1]], "warmup")
   expect_equal(cr$midcb[[2]], 5L)
   expect_equal(cr$midcb[[5]], 2L)
-  # In its draws, divergences are both chains' (chain 1's one, chain 2's none).
-  expect_match(cr$late, "sampling +4/20")
+  # In its draws, counted on from the run's 40, divergences are both chains'
+  # (chain 1's one, chain 2's none).
+  expect_match(cr$late, "sampling +44/100")
   expect_match(cr$late, "div 1 ")
   expect_match(cr$late, "chains 20 4", fixed = TRUE)
   expect_equal(cr$latecb[[1]], "sampling")
-  # Closed once, after both chains, with the run's size.
-  expect_equal(cr$before, 0L)
-  expect_equal(cr$ndone, 1L)
-  expect_identical(cr$kind, "done")
-  expect_match(cr$done, "sampling done in .* 2 chains of 10 warmup \\+ 20 draws")
+  # Every one of them wrote over the last.
+  expect_identical(as.character(cr$kinds), "update")
   expect_equal(cr$last[[1]], "sampling")
   expect_equal(cr$last[[2]], 20L)
 })
@@ -1980,7 +1985,7 @@ test_that("chains in worker processes stop together, by the run's rule", {
   # same number more -- 400 independent draws are well short of ESS 1000.
   saveRDS(batch(), file.path(co$dir, "w2_r1.rds"))
   said <- co$tick(c(FALSE, FALSE))
-  expect_match(said, paste(first, "draws per chain"), fixed = TRUE)
+  expect_match(said, "^min ESS [0-9]+ \\| R-hat [0-9.]+$")
   wanted <- readRDS(verdict(1L))
   expect_gt(wanted, 0L)
   # Shared by speed: the faster worker's chains are asked for twice as many,
@@ -2318,6 +2323,20 @@ test_that("the process-path poll stops waiting on a worker that has gone", {
   expect_null(ctsem:::.ctBackendReportProcesses(list(gone, gone),
     tempfile(c("chain1_", "chain2_")), chains = 2L, interval = 0.01,
     overwrite = FALSE))
+})
+
+test_that("a run in worker processes ends on the line one in this session does", {
+  done <- ctsem:::.ctBackendProcessesDone
+  run <- list(chains = 2L, draws = 120L, ess = c(a = 80, b = 71.4),
+    ess_tail = c(a = 90, b = 95), rhat = c(a = 1.004, b = 1.012), divergent = 3L)
+  expect_identical(done(run, 75), paste("  sampling done in 1m 15s",
+    "2 chains of 120 draws", "min ESS 71", "R-hat 1.012", "div 3", sep = " | "))
+  # Workers of different speeds leave chains of different lengths, and one
+  # chain has no R-hat.
+  run$chain_draws <- c(110L, 130L)
+  run$rhat[] <- NA
+  expect_identical(done(run, 75), paste("  sampling done in 1m 15s",
+    "2 chains of 110-130 draws", "min ESS 71", "div 3", sep = " | "))
 })
 
 test_that("an effective-size target turns the draw count into a budget", {

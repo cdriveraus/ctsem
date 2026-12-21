@@ -4,7 +4,13 @@
 \alias{.ctBackendProcessLine}
 \title{One line describing every chain}
 \usage{
-.ctBackendProcessLine(infos, chains, elapsed, width = getOption("width", 80L))
+.ctBackendProcessLine(
+  infos,
+  chains,
+  elapsed,
+  width = getOption("width", 80L),
+  status = NULL
+)
 }
 \arguments{
 \item{infos}{One entry per chain from [.ctBackendReadProgressFile()], with
@@ -18,6 +24,8 @@ rate the estimate extrapolates from.}
 
 \item{width}{Console width to truncate to. A line that wraps cannot be
 overwritten in place -- the earlier rows are left behind as debris.}
+
+\item{status}{What the last check of the stopping rule read, or `NULL`.}
 }
 \value{
 One string, or `NULL` when no chain has reported yet.

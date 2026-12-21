@@ -1520,25 +1520,17 @@
   report <- if (!isTRUE(target$marginal) && !isTRUE(target$state_explicit))
     .ctJuliaObjective(fit, layer = TRUE) else NULL
 
-  # Chains are the parallel axis, and in one session they can only be concurrent
-  # if it was started with threads for them. Said once, here, because the
-  # alternative is a user concluding the sampler is slow when it is running four
-  # chains on one thread. Not said in a worker, which runs a single chain.
-  if (chains > 1L) {
-    threads <- tryCatch(as.integer(.ctJuliaEval("Threads.nthreads()")),
-      error = function(e) NA_integer_)
-    if (!is.na(threads) && threads < chains) {
-      message("The Julia session has ", threads, " thread(s) and ", chains,
-        " chains were asked for, so they will run one after another. ",
-        "ctJuliaSetup(threads = ", chains, ", force = TRUE) before fitting ",
-        "runs them together.")
-    }
-  }
-
   # On a marginal target the map and tempered SMC's particles start at the
   # DAIS normal's centre where the call made one (`.ctBackendSmcStart()`),
   # with its covariance as the whitening (`target$metric`).
   start <- if (isTRUE(target$marginal)) target$smcstart else target$estimate
+  # One line for the whole run, written over from its first window to its last
+  # draw (`CTSEMSampleLine`, progress.jl), and ended here whichever way the run
+  # ends: an error's message would otherwise print inside it. `verbose = 2`
+  # also prints what each stage found.
+  sink <- if (isTRUE(progress)) .ctProgressSink(.ctProgressOverwrite(verbose))
+  if (!is.null(sink)) on.exit(sink("", "break"), add = TRUE)
+  details <- isTRUE(verbose >= 2)
   arguments <- list(objective, .ctJuliaNumericVector(start),
     nchains = as.integer(chains), nwarmup = as.integer(warmup),
     ndraws = as.integer(draws), seed = as.integer(seed)[1L],
@@ -1547,9 +1539,8 @@
     stepsize = settings$stepsize, npar = as.integer(target$npar),
     save_effects = isTRUE(saveEffects) && !isTRUE(target$marginal),
     verbose = isTRUE(progress),
-    progress_overwrite = .ctProgressOverwrite(verbose),
-    progress_sink = if (isTRUE(progress)) .ctProgressSink(
-      .ctProgressOverwrite(verbose)) else NULL)
+    progress_overwrite = .ctProgressOverwrite(verbose), progress_sink = sink,
+    progress_details = details)
   # The metric's adaptation belongs to NUTS with a warm-up of its own: the
   # learnt map's warm-ups are its windows', too short for it
   # (`.CT_SAMPLE_SETTING_READERS`). From the starting values it adapts unless
@@ -1600,10 +1591,14 @@
     arguments[[if (identical(kernel, "start")) "fromstart" else "fixed"]] <- TRUE
   # The map's window lines name theta's coordinates, and where its last
   # learning window says it fits poorly the sampler says so before the
-  # kept draws start (`.ctMapFitNotice()`).
-  parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
-  arguments$parameter_names <- .ctJuliaVector(parnames)
-  arguments$notice <- .ctMapFitNotice(parnames)
+  # kept draws start (`.ctMapFitNotice()`). Both at `verbose = 2` only: a
+  # sample that ended short of its targets says it in its warning
+  # (`.ctMapFitShortText()`).
+  if (details) {
+    parnames <- .ctBackendRawParameterNames(fit, as.integer(target$npar))
+    arguments$parameter_names <- .ctJuliaVector(parnames)
+    arguments$notice <- .ctMapFitNotice(parnames)
+  }
   if (isTRUE(settings$placed)) arguments$placed <- TRUE
   if (learns && !settings$unit_scale) arguments$unit_scale <- FALSE
   if (learns && !settings$unit_functions) arguments$unit_functions <- FALSE
@@ -1630,9 +1625,8 @@
       save_effects = isTRUE(saveEffects) && !isTRUE(target$marginal),
       widen = as.numeric(target$widen), coreset = isTRUE(settings$coreset),
       verbose = isTRUE(progress),
-      progress_overwrite = .ctProgressOverwrite(verbose),
-      progress_sink = if (isTRUE(progress)) .ctProgressSink(
-        .ctProgressOverwrite(verbose)) else NULL)
+      progress_overwrite = .ctProgressOverwrite(verbose), progress_sink = sink,
+      progress_details = details)
     for (name in c("min_ess", "mean_ess", "max_draws")) {
       if (!is.null(settings[[name]])) arguments[[name]] <- settings[[name]]
     }
@@ -1661,7 +1655,7 @@
     maximumcheck <- .ctBackendMaximumCheck(fit,
       .ctJuliaGet(module$ctsem_map_centre(first)), cores = cores,
       verbose = verbose, progress = progress,
-      stop = isTRUE(control$maximumstop))
+      stop = isTRUE(control$maximumstop), sink = sink)
     arguments$resume <- first
   }
   result <- .ctBackendWithMaxChunks(cores,
@@ -1739,42 +1733,25 @@
     settings <- .ctBackendSampleControl(control)
     target_ess <- max(.ctJuliaOr(settings$min_ess, 0),
       .ctJuliaOr(settings$mean_ess, 0))
-    # Which posterior this run draws from, said once here rather than left to
-    # be inferred from `$sample$target` after the fact.
     kernel <- .ctSampleKernel(settings$sampler, settings$map, target$fromstart)
-    learns <- identical(kernel, "nuts")
-    targetlabel <- if (isTRUE(target$state_explicit))
-        "the joint posterior over parameters and the latent states"
-      else if (isTRUE(target$marginal))
-        "the marginal posterior over population parameters"
-      else "the joint posterior over population parameters and random effects"
     budget <- .ctBackendSampleBudget(draws, chains, settings)
-    if (smc) message("Sampling ", targetlabel, " by tempered SMC: ",
-      settings$particles, " particles carried from the normal to the posterior, ",
-      "then ", chains, " chain", if (chains == 1L) "" else "s",
-      " of NUTS through the map from them, ",
+    message("Sampling the parameters",
+      # What is drawn with them, which says which posterior this is.
+      if (isTRUE(target$state_explicit)) " and latent states" else
+        if (!isTRUE(target$marginal)) " and random effects",
+      # The sampler, where it is not the default.
+      if (smc) paste0(" by tempered SMC, ", settings$particles, " particles") else
+        switch(kernel, start = " from the starting values",
+          fitmap = " with the fit's metric"),
+      ": ", chains, " chain", if (chains == 1L) "" else "s", " of ",
+      # NUTS through the learnt map takes no warmup, and nor do SMC's chains
+      # (`.ctBackendUncertaintySample()`).
+      if (!smc && !identical(kernel, "nuts")) paste0(warmup, " warmup and "),
       if (target_ess > 0) paste0("up to ", .ctJuliaOr(budget$max_draws, draws))
-        else draws,
-      " draws each",
-      if (target_ess > 0) paste0(", stopping once min ESS ",
+        else draws, " draws",
+      if (target_ess > 0) paste0(", stopping at min ESS ",
         .ctJuliaOr(settings$min_ess, target_ess), " and R-hat ",
-        .ctJuliaOr(settings$rhat_target, 1.01), " are reached") else "", ".") else
-    message("Sampling ", targetlabel,
-      switch(kernel, nuts = " by NUTS through a learnt map",
-        start = " by NUTS from the starting values",
-        " by NUTS with the fit's metric, no map learnt"),
-      ": ", chains, " chain",
-      if (chains == 1L) "" else "s",
-      # The map is learnt over windows of its own before any draw is kept,
-      # and takes no warmup (`.ctBackendUncertaintySample()`).
-      if (learns) ", learning the map first, then "
-      else paste0(", ", warmup, " warmup + "),
-      if (target_ess > 0) paste0("up to ", .ctJuliaOr(budget$max_draws, draws))
-        else draws,
-      " draws each",
-      if (target_ess > 0) paste0(", stopping once min ESS ",
-        .ctJuliaOr(settings$min_ess, target_ess), " and R-hat ",
-        .ctJuliaOr(settings$rhat_target, 1.01), " are reached") else "", ".")
+        .ctJuliaOr(settings$rhat_target, 1.01)), ".")
   }
 
   # Tempered SMC runs its particles in this session: they share one cloud at
@@ -2779,9 +2756,7 @@ print.ctSampleDiagnostics <- function(x, ...) {
   # which is not the default.
   announce <- .ctBackendReporting(verbose)
   if (announce) {
-    message("Sampling: placing the sampler first, through the same pipeline ",
-      "an optimised fit runs (warm-up, mesh, endgame), which is also where ",
-      "its metric comes from. Sampling follows.")
+    message("Optimising first, to start the sampler from.")
   }
 
   # The workers, started before the placement rather than after it. A worker

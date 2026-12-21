@@ -75,6 +75,11 @@
       values = target$estimate, threads = threads)
     if (is.null(handles)) return(NULL)
   }
+  # The run's one line, ended by its summary, or here where the run stops short.
+  overwrite <- .ctProgressOverwrite(verbose)
+  emit <- .ctProgressSink(overwrite)
+  on.exit(emit("", "break"), add = TRUE)
+  started <- Sys.time()
   # `resolved()` does not block, so this can say what the pause is for before
   # paying it. The pool is started before the optimisation so that the compile
   # overlaps it, and usually nothing is left to wait for -- but a fast
@@ -82,8 +87,8 @@
   # remainder of a 26-43 s compile with no indication of why.
   pending <- sum(!vapply(handles, .ctBackendChainOver, logical(1)))
   if (isTRUE(progress) && pending > 0L) {
-    message(pending, " of ", length(handles), " chain worker(s) still ",
-      "compiling for this model shape.")
+    emit(paste0("  waiting for ", pending, " of ", length(handles),
+      " worker processes to compile the model"), "update")
   }
   # Nothing warmed means no worker in the pool can build this model's
   # objective, so none of them can run a chain either. Returning here samples
@@ -92,6 +97,7 @@
   # chain's startup per chain and reported itself as "2 of 2 chains failed in
   # their worker process" rather than as a pool that was not there.
   if (.ctBackendWarmWait(handles, verbose = verbose) < 1L) {
+    emit("", "break")
     warning("No sampling worker process could prepare this model, so the ",
       "chains ran in this session. ctJuliaKill('workers') clears the pool if it ",
       "was left behind by an interrupted run.", call. = FALSE)
@@ -187,7 +193,7 @@
   })
   if (report || !is.null(coordinator)) {
     .ctBackendReportProcesses(results, if (report) progress_files else NULL,
-      chains = workers, overwrite = .ctProgressOverwrite(verbose),
+      chains = workers, overwrite = overwrite, emit = emit,
       interval = if (is.null(coordinator)) 1 else 0.25,
       tick = if (is.null(coordinator)) NULL else coordinator$tick)
   }
@@ -203,14 +209,32 @@
     logical(1))
   if (sum(ok) < workers) {
     failed <- sum(lengths(blocks)[!ok])
+    emit("", "break")
     warning(failed, " of ", chains, " chains failed in their worker ",
       "process, so sampling fell back to this session. The first error was: ",
       .ctBackendFirstError(drawn), call. = FALSE)
     return(NULL)
   }
-  .ctBackendPoolChains(fit, target, drawn, chains, warmup, draws, saveEffects,
+  out <- .ctBackendPoolChains(fit, target, drawn, chains, warmup, draws, saveEffects,
     ess_target = .ctBackendSampleTargetESS(control),
     rhat_target = .ctBackendSampleTargetRhat(control), cores = cores)
+  if (report && !is.null(out)) emit(.ctBackendProcessesDone(out$sample,
+    as.numeric(difftime(Sys.time(), started, units = "secs"))), "done")
+  out
+}
+
+# The line a run in worker processes ends on, as the engine ends one that ran
+# in this session (`_sample_line_done!`, progress.jl).
+#' @keywords internal
+.ctBackendProcessesDone <- function(sample, elapsed) {
+  draws <- unique(range(.ctSampleChainDraws(sample)))
+  ess <- .ctSampleFewest(sample)
+  rhat <- suppressWarnings(max(sample$rhat, na.rm = TRUE))
+  paste(c(paste0("  sampling done in ", .ctDuration(elapsed)),
+    paste0(sample$chains, " chains of ", paste(draws, collapse = "-"), " draws"),
+    if (is.finite(ess)) sprintf("min ESS %.0f", ess),
+    if (is.finite(rhat)) sprintf("R-hat %.3f", rhat),
+    paste("div", sample$divergent)), collapse = " | ")
 }
 
 # The parent's half of the stopping rule when chains are in worker processes.
@@ -278,14 +302,7 @@
       max_draws = max_draws, rhat_target = rhat_target,
       was_met = state$was_met))
     state$was_met <- isTRUE(verdict$met)
-    perchain <- if (length(unique(lengths)) > 1L) paste0(sum(lengths),
-      " draws (", min(lengths), "-", max(lengths), " per chain)") else
-      paste0(lengths[1L], " draws per chain")
-    said <- paste0("  ", perchain, ": min ESS (bulk and tail) ",
-      round(verdict$worst, 1), ", mean ESS ", round(verdict$average, 1),
-      ", worst R-hat ", round(verdict$rhat, 3),
-      if (isTRUE(verdict$confirmed)) " -- targets met" else
-        if (isTRUE(verdict$met)) " -- targets met, confirming" else "")
+    said <- sprintf("min ESS %.0f | R-hat %.3f", verdict$worst, verdict$rhat)
     unlink(files)
     answer(.ctBackendShareDraws(as.integer(verdict$wanted) * chains,
       rates = vapply(batches, function(b) as.numeric(b$rate), numeric(1)),
@@ -512,10 +529,11 @@
 #'   rate the estimate extrapolates from.
 #' @param width Console width to truncate to. A line that wraps cannot be
 #'   overwritten in place -- the earlier rows are left behind as debris.
+#' @param status What the last check of the stopping rule read, or `NULL`.
 #' @return One string, or `NULL` when no chain has reported yet.
 #' @keywords internal
 .ctBackendProcessLine <- function(infos, chains, elapsed,
-  width = getOption("width", 80L)) {
+  width = getOption("width", 80L), status = NULL) {
   have <- which(!vapply(infos, is.null, logical(1)))
   if (!length(have)) return(NULL)
   phase <- vapply(infos[have], function(i) i$phase, character(1))
@@ -545,7 +563,7 @@
   # those are the whole reason this line is per chain, so they are the last
   # thing to go and the phrase around the time estimate is the first.
   compose <- function(digits, phrase, showdiv) {
-    parts <- counts
+    parts <- c(counts, status)
     if (any(remaining > 0)) {
       parts <- c(parts, paste0(.ctDuration(max(remaining)),
         if (phrase) " at this rate" else ""))
@@ -607,30 +625,30 @@
 #' @param interval Seconds between polls.
 #' @param overwrite Update one line in place rather than printing each report
 #'   on its own line.
+#' @param emit The run's line (`.ctProgressSink()`), left open for the caller
+#'   to end.
 #' @param tick Called with which workers have finished on every poll: the
 #'   parent's half of the stopping rule (`.ctBackendChainCoordinator()`). Text
-#'   it returns is printed on its own line.
+#'   it returns, what the check read, goes on the line from then on.
 #' @return `NULL`, invisibly. Called for its printing.
 #' @keywords internal
 .ctBackendReportProcesses <- function(results, progress_files, chains,
-  interval = 1, overwrite = .ctProgressOverwrite(1), tick = NULL) {
+  interval = 1, overwrite = .ctProgressOverwrite(1), tick = NULL,
+  emit = .ctProgressSink(overwrite)) {
   now <- Sys.time()
   phase_started <- rep(now, chains)
   phase_seen <- rep(NA_character_, chains)
   # Last-known state per chain, so a finished chain stays on the line and a
   # poll that catches a file mid-write does not blank one.
   infos <- vector("list", chains)
-  emit <- .ctProgressSink(overwrite)
   shown <- NULL
+  status <- NULL
+  printed <- -Inf
   repeat {
     resolved <- vapply(results, .ctBackendChainOver, logical(1))
     if (!is.null(tick)) {
       said <- tick(resolved)
-      if (!is.null(said) && !is.null(progress_files)) {
-        emit("", "break")
-        message(said)
-        shown <- NULL
-      }
+      if (!is.null(said)) status <- said
     }
     if (is.null(progress_files)) {
       if (all(resolved)) break
@@ -647,24 +665,24 @@
       infos[[k]] <- info
     }
     elapsed <- as.numeric(difftime(Sys.time(), phase_started, units = "secs"))
-    line <- .ctBackendProcessLine(infos, chains, elapsed)
+    line <- .ctBackendProcessLine(infos, chains, elapsed, status = status)
     # An update that says exactly what is already on the line is not written.
     # Every chain has finished by the last poll, so the closing state would
     # otherwise be written twice -- invisible in a console, which overwrites
     # itself, and a duplicated line everywhere a carriage return is a character.
-    if (!is.null(line) && !identical(line, shown)) {
+    # Where lines are kept, a twentieth of the run's time apart, as the
+    # engine's are (`CTSEMSampleLine`).
+    so_far <- as.numeric(difftime(Sys.time(), now, units = "secs"))
+    if (!is.null(line) && !identical(line, shown) &&
+        (overwrite || all(resolved) || so_far - printed >= max(5, so_far / 20))) {
       emit(line, "update")
       utils::flush.console()
       shown <- line
+      printed <- so_far
     }
     if (all(resolved)) break
     Sys.sleep(interval)
   }
-  # End the line so whatever prints next -- the pooling, a diagnostic warning
-  # -- starts on its own rather than inside this one. A no-op when nothing was
-  # emitted, or when each update already ended its own line.
-  emit("", "break")
-  utils::flush.console()
   invisible(NULL)
 }
 
