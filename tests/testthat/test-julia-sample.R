@@ -398,6 +398,7 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
   # callback, showed nothing until its kept draws began: hours on a hard model.
   seen <- list()
   warned <- character()
+  withr::local_options(ctsem.progress.overwrite = TRUE)
   said <- testthat::capture_messages(out <- withCallingHandlers(ctFitUncertainty(fit,
     method = "sample", intoverpop = "none", cores = 1, verbose = 1,
     control = list(chains = 2, warmup = 2000L, draws = 20L, minESS = 0,
@@ -432,6 +433,14 @@ test_that("NUTS through the learnt map draws the joint posterior with the filter
   # of 200, and its chains ran the whole schedule and a final warm-up first.
   expect_true(any(grepl("2 chains of 20 draws.", said, fixed = TRUE)))
   expect_false(any(grepl("200 warmup", said, fixed = TRUE)))
+  # On screen the run is the announcement and one line, which every stage and
+  # check writes over and the run's end leaves as its summary.
+  screen <- strsplit(paste(said, collapse = ""), "\n", fixed = TRUE)[[1L]]
+  expect_length(screen, 2L)
+  shown <- trimws(strsplit(screen[[2L]], "\r", fixed = TRUE)[[1L]])
+  expect_true(all(nchar(shown) <= 100L))
+  expect_match(shown[[length(shown)]],
+    "^sampling done in .* \\| 2 chains of 20 draws \\| min ESS [0-9]+ \\| R-hat [0-9.]+ \\| div [0-9]+")
   expect_gt(out$sample$warmup, max(at))
   # A warmup written is unused, and said to be: it would only lengthen the
   # first window's step-size tuning, which settles no chain further.
