@@ -410,20 +410,20 @@ w_{it} &amp;= 0.5
 <span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="fu">data.frame</span>(<span class="at">estimate =</span> s2<span class="sc">$</span>popmeans[<span class="fu">names</span>(truth2<span class="sc">$</span>popmeans), <span class="st">&#39;50%&#39;</span>],</span>
 <span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">sd =</span> s2<span class="sc">$</span>popmeans[<span class="fu">names</span>(truth2<span class="sc">$</span>popmeans), <span class="st">&#39;sd&#39;</span>], <span class="at">generated =</span> truth2<span class="sc">$</span>popmeans)</span>
 <span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;                    estimate          sd generated</span></span>
-<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_auto      -0.28301094 0.124094456      -0.4</span></span>
-<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_diffusion  0.52129264 0.078107738       0.6</span></span>
-<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; rating_mean     -0.02290891 0.208793759       0.0</span></span>
-<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; rating_sd        0.36806735 0.047591969       0.3</span></span>
-<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_mean       1.28991602 0.183096030       1.2</span></span>
-<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_alert      0.80466911 0.081848065       0.8</span></span>
-<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; boundary         1.25300022 0.042580047       1.3</span></span>
-<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ndt              0.30657054 0.007739823       0.3</span></span>
-<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_start      1.06733440 0.270539212       1.0</span></span>
-<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_start_sd   0.57586198 0.252531143       0.5</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_auto      -0.28301089 0.124094538      -0.4</span></span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_diffusion  0.52129262 0.078107743       0.6</span></span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; rating_mean     -0.02290902 0.208793849       0.0</span></span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; rating_sd        0.36806736 0.047591968       0.3</span></span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_mean       1.28991592 0.183096104       1.2</span></span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_alert      0.80466912 0.081848065       0.8</span></span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; boundary         1.25300021 0.042580048       1.3</span></span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ndt              0.30657054 0.007739824       0.3</span></span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_start      1.06733448 0.270539246       1.0</span></span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; alert_start_sd   0.57586196 0.252531238       0.5</span></span>
 <span id="cb10-16"><a href="#cb10-16" aria-hidden="true" tabindex="-1"></a><span class="fu">data.frame</span>(<span class="at">estimate =</span> s2<span class="sc">$</span>popsd[<span class="fu">names</span>(truth2<span class="sc">$</span>popsd), <span class="st">&#39;50%&#39;</span>],</span>
 <span id="cb10-17"><a href="#cb10-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">generated =</span> truth2<span class="sc">$</span>popsd)</span>
 <span id="cb10-18"><a href="#cb10-18" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt;              estimate generated</span></span>
-<span id="cb10-19"><a href="#cb10-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; rating_mean 0.3654711      0.50</span></span>
+<span id="cb10-19"><a href="#cb10-19" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; rating_mean 0.3654710      0.50</span></span>
 <span id="cb10-20"><a href="#cb10-20" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; drift_mean  0.3435614      0.30</span></span>
 <span id="cb10-21"><a href="#cb10-21" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; boundary    0.1833270      0.20</span></span>
 <span id="cb10-22"><a href="#cb10-22" aria-hidden="true" tabindex="-1"></a><span class="co">#&gt; ndt         0.0337896      0.04</span></span></code></pre></div>
