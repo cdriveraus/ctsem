@@ -64,7 +64,7 @@ and then applies the observation model set by that variable's `manifesttype`:
 | `4` | censored | $N(\mu_j,\ \text{MANIFESTVAR})$, recorded at $c^-_j$ or $c^+_j$ when beyond them | free |
 
 Choice and response time pairs (`manifesttype = 5`) have an observation model
-of their own, described in the drift diffusion vignette.
+of their own, described in `?ctModelDDM`.
 
 Four things follow from that table.
 

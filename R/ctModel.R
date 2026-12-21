@@ -24,8 +24,7 @@
 #' and the diagonal of \code{MANIFESTVAR} are free, \code{CINT} is zero, and
 #' \code{T0MEANS} and \code{MANIFESTMEANS} vary over subjects. Printing the
 #' model shows every cell. \code{vignette('ctsem')} works through a first
-#' analysis, and \code{vignette('dynamics')} explains how to read the drift
-#' matrix.
+#' analysis.
 #'
 #' @param type character string. Use 'ct' (continuous time) or 'dt'
 #' (discrete time) for fitting with \code{\link{ctFit}}.
@@ -307,8 +306,7 @@
 #' Effects from 1:n.TDpred columns TDpredictors go to 1:n.latent rows of latent processes.
 #' A predictor acts as an impulse: at each row the processes shift by its
 #' value times its effects, and the dynamics carry the shift forward. Effects
-#' that last or build up are modelled with an extra latent process, see
-#' \code{vignette('interventions')}.
+#' that last or build up are modelled with an extra latent process.
 #' "auto" freely estimates all parameters.
 #' @param TDPREDMEANS Legacy argument for time-dependent predictor means, mainly to
 #' support data generation workflows. Expected dimensions are

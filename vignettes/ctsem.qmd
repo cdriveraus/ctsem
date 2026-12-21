@@ -73,7 +73,7 @@ The drift matrix describes how the processes change. With a negative auto
 effect, a process on its own returns towards its equilibrium after a shock. A
 cross effect is the effect of one process on the rate of change of another.
 Whether the processes together return to equilibrium depends on the whole
-drift matrix, which `vignette('dynamics')` explains. The diffusion describes
+drift matrix. The diffusion describes
 the random shocks that move the processes between observations, and so carry
 forward in time. Measurement error affects only the observation it belongs
 to. A time dependent predictor, such as an intervention, shifts the processes
@@ -198,7 +198,7 @@ DRIFT = matrix(c('drift_stress',      0,
 ```
 
 The same model can be written in lavaan, Mplus or formula syntax, which
-`vignette('model-syntax')` describes.
+`?ctModelSyntax` describes.
 
 # Fitting
 
@@ -210,7 +210,7 @@ By default `ctFit()` finds the maximum likelihood estimates, integrating over
 the latent states and over the differences between people. `cores` sets the
 number of CPU cores to use. `priors = TRUE` adds weakly informative priors,
 which helps with small data sets, and `sample = TRUE` samples the
-posterior instead of optimising. `vignette('uncertainty')` compares these.
+posterior instead of optimising.
 
 # Reading the results
 
@@ -288,8 +288,7 @@ ctDiscretePars(fit, times = seq(0, 10, by = 0.1), plot = TRUE)
 
 A unit of stress is followed by lower mood, most strongly two to three days
 later, when the effect is about -0.2. `summary()` of
-`ctDiscretePars(fit, times = ...)` gives the peaks and their times, and
-`vignette('dynamics')` explains these curves.
+`ctDiscretePars(fit, times = ...)` gives the peaks and their times.
 
 ## Individual trajectories
 
@@ -369,16 +368,10 @@ data, and `ctModelImprove()` searches for a better model step by step.
 
 # Where next
 
-- `vignette('dynamics')`: reading drift matrices, stability, time scales and
-  effects over time.
-- `vignette('interventions')`: time dependent predictors, with effects that
-  are immediate, lasting or gradual.
-- `vignette('model-syntax')`: models in lavaan, Mplus or formula syntax.
 - `vignette('measurement-models')`: several indicators, and binary, ordinal,
   count and censored variables.
 - `vignette('laplace-multilevel')`: random effects, and subjects nested in
   groups.
-- `vignette('uncertainty')`: standard errors, sampling and priors.
 - `vignette('score-tests')`: checking and improving a model.
 - The [website](https://cdriveraus.github.io/ctsem/articles/) has worked
   examples of a single long time series, growth curves, discrete time models,

@@ -164,8 +164,7 @@ Default names are TD1, TD2, etc.}
 Effects from 1:n.TDpred columns TDpredictors go to 1:n.latent rows of latent processes.
 A predictor acts as an impulse: at each row the processes shift by its
 value times its effects, and the dynamics carry the shift forward. Effects
-that last or build up are modelled with an extra latent process, see
-\code{vignette('interventions')}.
+that last or build up are modelled with an extra latent process.
 "auto" freely estimates all parameters.}
 
 \item{TDPREDMEANS}{Legacy argument for time-dependent predictor means, mainly to
@@ -402,8 +401,7 @@ Any matrix not given takes a default: \code{DRIFT}, \code{DIFFUSION},
 and the diagonal of \code{MANIFESTVAR} are free, \code{CINT} is zero, and
 \code{T0MEANS} and \code{MANIFESTMEANS} vary over subjects. Printing the
 model shows every cell. \code{vignette('ctsem')} works through a first
-analysis, and \code{vignette('dynamics')} explains how to read the drift
-matrix.
+analysis.
 
 A matrix cell can be one of four things:
 

@@ -166,9 +166,6 @@ ctDiscretePars(fit, times = seq(0, 150, by = 1), plot = TRUE)
 The same effects as regression coefficients, as they change with the
 time interval. A higher fat percentage is followed by a lower yield,
 most strongly after about six weeks, and yield has little effect on fat.
-The [dynamics
-vignette](https://cdriveraus.github.io/ctsem/articles/dynamics.html)
-explains how to read these.
 
 ``` r
 ctPredict(fit, subjects = unique(milk$cow)[1:2], plot = TRUE)
@@ -214,9 +211,7 @@ effects or `indvarying` for random effects; `ctPar()` writes these
 strings.
 
 The same models can be written in lavaan, Mplus or brms style syntax
-with `ctModel(syntax = )`, see the
-[model syntax
-vignette](https://cdriveraus.github.io/ctsem/articles/model-syntax.html).
+with `ctModel(syntax = )`, see `?ctModelSyntax`.
 
 ``` r
 round(summary(f)$popmeans[c('a11', 'cint'), ], 3)
@@ -258,25 +253,12 @@ Predicted growth for one chick on each diet, from the diet alone.
   materials](https://osf.io/xh6ue/).
 - Vignettes: [getting
   started](https://cdriveraus.github.io/ctsem/articles/ctsem.html),
-  [reading continuous time
-  dynamics](https://cdriveraus.github.io/ctsem/articles/dynamics.html),
-  [interventions and time dependent
-  predictors](https://cdriveraus.github.io/ctsem/articles/interventions.html),
-  [model
-  syntax](https://cdriveraus.github.io/ctsem/articles/model-syntax.html),
   [measurement
   models](https://cdriveraus.github.io/ctsem/articles/measurement-models.html),
   [multilevel random
   effects](https://cdriveraus.github.io/ctsem/articles/laplace-multilevel.html),
-  [uncertainty](https://cdriveraus.github.io/ctsem/articles/uncertainty.html),
   [score
-  tests](https://cdriveraus.github.io/ctsem/articles/score-tests.html),
-  [IRT
-  items](https://cdriveraus.github.io/ctsem/articles/irt-items.html),
-  [ordinal or
-  continuous](https://cdriveraus.github.io/ctsem/articles/ordinal-or-continuous.html),
-  [sampling
-  weights](https://cdriveraus.github.io/ctsem/articles/sampling-weights.html).
+  tests](https://cdriveraus.github.io/ctsem/articles/score-tests.html).
 - Examples on the website: [why continuous
   time](https://cdriveraus.github.io/ctsem/articles/continuous-time.html),
   [a single time

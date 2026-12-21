@@ -135,7 +135,7 @@ still a normal approximation at a mode, which understates the skew of a
 population standard deviation estimated from few groups.
 `ctFitUncertainty(fit, 'sample')` samples the parameters and every unit's
 random effects jointly, which avoids both approximations. A short run is often
-enough to improve on the normal approximation (`vignette('uncertainty')`).
+enough to improve on the normal approximation.
 
 ## Nesting
 

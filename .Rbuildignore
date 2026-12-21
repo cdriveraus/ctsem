@@ -46,3 +46,4 @@
 ^pkgdown$
 ^vignettes/articles$
 ^vignettes/latex-figure\.R$
+^vignettes/(ddm|dynamics|interventions|irt-items|model-syntax|ordinal-or-continuous|sampling-weights|uncertainty)\.html(\.asis)?$
