@@ -2776,15 +2776,15 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # has none. `compute` works them out for a julia fit whatever it holds.
 #' @keywords internal
 .ctFitPriorErrors <- function(fit, compute = FALSE) {
-  if (compute && inherits(fit, "ctJuliaFit")) {
-    return(.ctBackendPriorErrors(fit, compute = TRUE))
+  compute <- compute && .ctFitIsJulia(fit)
+  if (!compute) {
+    if (!is.null(fit$priorerrors)) return(fit$priorerrors)
+    # Older objects, and the Stan path, keep a whole filter pass.
+    cached <- if (!is.null(fit$kalman)) fit$kalman else fit$stanfit$kalman
+    if (!is.null(cached$errprior)) {
+      return(matrix(cached$errprior, ncol = ncol(.ctFitObservedY(fit))))
+    }
   }
-  if (!is.null(fit$priorerrors)) return(fit$priorerrors)
-  # Older objects, and the Stan path, keep a whole filter pass.
-  cached <- if (!is.null(fit$kalman)) fit$kalman else fit$stanfit$kalman
-  if (!is.null(cached$errprior)) {
-    return(matrix(cached$errprior, ncol = ncol(.ctFitObservedY(fit))))
-  }
-  if (inherits(fit, "ctJuliaFit")) return(.ctBackendPriorErrors(fit))
+  if (inherits(fit, "ctJuliaFit")) return(.ctBackendPriorErrors(fit, compute = compute))
   NULL
 }
