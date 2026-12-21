@@ -859,7 +859,7 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   # is a different quantity from the augmented route's filtered residuals and
   # is labelled as such.
   expect_false(is.null(fit$priorerrors))
-  expect_match(attr(fit$priorerrors, "conditioning"), "whole record")
+  expect_match(attr(fit$priorerrors, "conditioning"), "all of their observations")
 
   study <- dat$study[match(unique(dat$subject), dat$subject)]
   first_of <- function(k) { first <- !duplicated(k$id); k$yprior[1, first, 1] }
