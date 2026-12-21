@@ -1203,7 +1203,7 @@ test_that("the residuals' note names random effects only where the model has the
   # Free intercepts vary by default: carried as states, or each subject's
   # estimated from their whole record.
   expect_match(note(.t0cov_model(), "augmented"), "carried as states")
-  expect_match(note(.t0cov_model(), "laplace"), "whole record")
+  expect_match(note(.t0cov_model(), "laplace"), "all of their observations")
   # Nothing varies (the book's N = 1 wearable model printed the first note).
   fixed <- .t0cov_model(T0MEANS = c("t0a||FALSE", "t0b||FALSE"),
     MANIFESTMEANS = c("mm1||FALSE", "mm2||FALSE"))
