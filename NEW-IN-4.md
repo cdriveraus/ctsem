@@ -24,7 +24,8 @@ while the engine compiles.
   `ctSummaryMatrices()`, `ctDiscretePars()`, `ctExtract()`, `ctModelLatex()`
   and `ctNetwork()` work on it. `ctsemtestfit` is an example fit.
 - `backend = 'stan'` fits as ctsem 3 did. Where Julia is not available,
-  `ctFit()` fits with Stan and warns.
+  `ctFit()` fits with Stan and `ctGenerate()` uses the generator of ctsem 3,
+  each with a warning.
 
 ## Random effects
 
@@ -236,8 +237,10 @@ values, and of persons with chosen values of a time independent predictor, as
   diffusion, initial and measurement error covariance matrices. Use
   `covariances = FALSE` for the standard deviations and correlation
   parameters instead.
-- `ctGenerate(backend = 'julia')` simulates data from any model, including random
-  effects and non-Gaussian indicators.
+- `ctGenerate()` simulates data from any model, including random
+  effects and non-Gaussian indicators. Set the random effects with
+  `values = list(popmeans = c(mm = 2), popsd = c(mm = 0.5, cint = 1),
+  rawpopcorr = c(mm__cint = 0.3))`.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
   Given a fit, `ctPower(fit)` runs it on the design of the fit's data, at the
@@ -256,6 +259,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | time independent predictor effects | on every free parameter | on the parameters whose cells name them | `tipredDefault = TRUE` |
 | integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
 | measurement variance or thresholds that depend on the state | evaluated at the predicted state | averaged over the state | `nlcontrol = list(measurementnodes = 1)` |
+| `ctGenerate()` | every subject at the stated values | random and covariate effects included, from the model as `ctFit()` reads it | `backend = 'r'` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |

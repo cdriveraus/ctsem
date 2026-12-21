@@ -489,11 +489,12 @@
 # What to tell a user who was not asked, or who said no.
 .ctJuliaDeclined <- function() {
   if (interactive()) {
-    "  Run ctJuliaInstall() to set it up, or use backend='stan', which needs no external toolchain."
+    paste0("  Run ctJuliaInstall() to set it up. ctFit(backend='stan') and ",
+      "ctGenerate(backend='r') work without it.")
   } else {
     paste0("  Run ctJuliaInstall() in an interactive session, or ctJuliaInstall(agree = TRUE) ",
       "to consent from a script.\n",
-      "  backend='stan' needs no external toolchain.")
+      "  ctFit(backend='stan') and ctGenerate(backend='r') work without it.")
   }
 }
 

@@ -416,31 +416,34 @@ ctStanGenerate <- ctGenerateFromPriors
 #' @param Tpoints Optional number of time points to generate. If supplied, this overrides
 #' any \code{Tpoints} stored in \code{ctmodelobj}. If not supplied, \code{ctGenerate}
 #' uses \code{ctmodelobj$Tpoints} when available.
-#' @param wide Logical. Output in wide format?
-#' @param backend Which generator to use: \code{'r'}, \code{'julia'}, or
-#' \code{'auto'} (the default). \code{'julia'} generates from the model
-#' itself. Each subject's parameters are drawn from the population at every
-#' level, the latent trajectory is simulated from the process, and each
-#' observation is drawn from its measurement model. Nonlinear dynamics, random
-#' effects on any parameter, and binary, ordinal and count indicators are all
-#' supported. It needs a \code{ctModel(type='ct')} or \code{'dt'} model.
-#' \code{'r'} simulates a linear Gaussian system at the values the model
-#' states, with individual differences only through \code{TRAITVAR} and
-#' \code{MANIFESTTRAITVAR}, and fills free parameters with fixed defaults. It
+#' @param wide Logical. Output in wide format, with time intervals as from
+#' \code{\link{ctIntervalise}}?
+#' @param backend Which generator to use: \code{'julia'}, \code{'r'}, or
+#' \code{'auto'} (the default), which is \code{'julia'} for
+#' \code{ctModel(type='ct')} and \code{'dt'} models and \code{'r'} for
+#' \code{ctModel(type='omx')} models. If Julia is not available, \code{'auto'}
+#' uses \code{'r'} and gives a warning, or an error if the model or an argument
+#' needs \code{'julia'}.
+#'
+#' \code{'julia'} generates from the model as \code{\link{ctFit}} reads it.
+#' Each subject's parameters are drawn from the population at every level, the
+#' latent trajectory is simulated from the process, and each observation is
+#' drawn from its measurement model. Nonlinear dynamics, random effects on any
+#' parameter, and binary, ordinal and count indicators are all supported.
+#'
+#' \code{'r'} is the generator of ctsem 3. It simulates a linear Gaussian
+#' system at the values the model states, with individual differences only
+#' through \code{TRAITVAR} and \code{MANIFESTTRAITVAR}, fills free parameters
+#' with fixed defaults, and reads covariance matrices as Cholesky factors. It
 #' does not support nonlinear models or non-Gaussian indicators, and reports
 #' which random effects or TI predictor effects of the model it leaves out.
-#' \code{'auto'} uses \code{'r'} unless the model or the call needs
-#' \code{'julia'}: a nonlinear model, a non-Gaussian indicator, initial
-#' conditions set to \code{'stationary'}, stated population-level values
-#' (\code{ctPar(mean=)}), more than one count in \code{n}, \code{values}, or
-#' \code{datastruct}.
 #' @param values For \code{backend='julia'}, the population values to
 #' generate from, named and scaled as \code{summary()} reports them. A named
 #' numeric vector gives free parameters' values on their natural scale, e.g.
 #' \code{c(mm = 2, drift = -0.3)}. A list gives \code{summary()}'s sections:
 #' \code{popmeans} (as above), \code{popsd} (random effect sds on the natural
 #' scale, named by parameter), \code{rawpopcorr} (random effect correlations,
-#' named \code{'a__b'}) and \code{tipreds} (linearised TI predictor effects,
+#' named \code{'a__b'}; see Random effects) and \code{tipreds} (linearised TI predictor effects,
 #' named \code{'tip_<predictor>_<parameter>'}), as in
 #' \code{list(popmeans = c(mm = 2), popsd = c(mm = 0.5), tipreds =
 #' c(tip_TI1_mm = 1))}. With grouping levels, \code{popsd.<level>} and
@@ -474,17 +477,45 @@ ctStanGenerate <- ctGenerateFromPriors
 #' maximises. The two agree in distribution for linear dynamics with Gaussian
 #' indicators. \code{backend='r'} always simulates the states and ignores the
 #' argument.
+#' @section Random effects:
+#' With \code{backend='julia'}, each parameter that varies over subjects
+#' (\code{indvarying}) is drawn from its population. Its population-level
+#' value, its standard deviation and its correlations with the other random
+#' effects are set in \code{values}, by parameter name:
+#'
+#' \preformatted{
+#' ctGenerate(model, n = 100, values = list(
+#'   popmeans = c(cint1 = 1, cint2 = 0),
+#'   popsd = c(cint1 = 0.5, cint2 = 0.8),
+#'   rawpopcorr = c(cint1__cint2 = 0.3)))
+#' }
+#'
+#' \code{popsd} is on the parameter's natural scale, as \code{summary()} of a
+#' fit reports it. A correlation is named by its two parameters, in either
+#' order, joined by two underscores. It is the correlation before the
+#' parameters are transformed. For intercepts and initial states, whose default
+#' transforms are linear, this is also the correlation of the parameters
+#' themselves.
+#'
+#' A sd that is not given is the parameter's \code{sdscale} on the raw scale,
+#' which by default is a sd of 10 for an intercept or initial state. A
+#' correlation that is not given is zero. \code{ctGenerate} prints the values
+#' it used, with a \code{values} argument to copy and edit. The values drawn
+#' for each subject are in \code{attr(data, 'subjectpars')}.
+#'
+#' With more than one id, the elements are named by level, as in
+#' \code{popsd.study} and \code{rawpopcorr.study}. A model can also state these
+#' values itself, on the raw scale, in \code{RAWPOPVAR}
+#' (\code{RAWPOPVAR_<level>}), for which \code{\link{ctCov}} takes a covariance
+#' matrix.
 #' @section Generating values:
 #' With \code{backend='julia'}, each value the model leaves free is set as
 #' follows, and all of them are listed in a message:
 #' \itemize{
 #'   \item a free parameter is at its prior's centre, raw zero, unless
 #'   \code{values} names it;
-#'   \item the population sd of an individually varying parameter is its
-#'   \code{sdscale} on the raw scale, at every level it varies at, unless
-#'   \code{RAWPOPVAR} (\code{RAWPOPVAR_<level>}) gives a number. Random effects
-#'   are uncorrelated unless \code{RAWPOPVAR} gives its off-diagonal values,
-#'   which \code{\link{ctCov}} writes from a covariance matrix;
+#'   \item the sds and correlations of random effects are set as described
+#'   under Random effects;
 #'   \item a time independent predictor is drawn standard normal per subject.
 #'   An effect fixed in the model (\code{'mm||||TI1=0.5'}) shifts the raw
 #'   parameter by that much per unit of the predictor, and an effect left free
@@ -516,25 +547,29 @@ ctStanGenerate <- ctGenerateFromPriors
 #'  LAMBDA=diag(1,2),
 #'  DRIFT=matrix(c(-.2,-.05,-.1,-.1),nrow=2),
 #'  DIFFUSION=matrix(c(1,.2,0,4),2),
-#'  CINT=matrix(c('cint1, indvarying=TRUE, sdscale=0.05',
-#'    'cint2, indvarying=TRUE, sdscale=0.08'),nrow=2),
+#'  CINT=matrix(c('cint1, indvarying=TRUE','cint2, indvarying=TRUE'),nrow=2),
 #'  MANIFESTMEANS=matrix(0,ncol=1,nrow=2),
 #'  T0MEANS=matrix(0,ncol=1,nrow=2),
 #'  T0VAR=diag(1,2))
 #'
-#' #the R generator: every subject at the values the model states, with free
-#' #cells filled by fixed defaults and no individual differences
-#' data <- ctGenerate(generatingModel,n=15,burnin=10)
-#'
 #' \donttest{
-#' #the julia engine: each subject's CINT drawn from the population, with the
-#' #means stated on the natural scale and the sds given by sdscale on the raw
-#' #scale (CINT is 10 * raw, so 0.5 and 0.8)
+#' #each subject's CINT drawn from the population: its mean, the sds of the two
+#' #random effects, and their correlation
 #' if (isTRUE(ctJuliaStatus()$available)) {
-#'   data <- ctGenerate(generatingModel,n=15,burnin=10,
-#'     backend='julia',values=c(cint1=1,cint2=0))
+#'   data <- ctGenerate(generatingModel,n=200,burnin=10,values=list(
+#'     popmeans=c(cint1=1,cint2=0),
+#'     popsd=c(cint1=0.5,cint2=0.8),
+#'     rawpopcorr=c(cint1__cint2=0.3)))
+#'   #the values drawn for the subjects
+#'   subjects <- attr(data,'subjectpars')
+#'   cov2cor(cov(subjects[,c('cint1','cint2')]))
 #' }
 #' }
+#'
+#' #the generator of ctsem 3, which needs no Julia: every subject at the values
+#' #the model states, with free cells filled by fixed defaults and no individual
+#' #differences
+#' data <- ctGenerate(generatingModel,n=15,burnin=10,backend='r')
 #'
 #' #the prior predictive: what the model says data could look like before it
 #' #has seen any. No fit, and no data.
@@ -546,10 +581,10 @@ ctStanGenerate <- ctGenerateFromPriors
 #' # running between calls, holding what it has compiled; this ends it.
 #' if (isTRUE(ctJuliaStatus()$available)) ctJuliaKill("session")
 #' }
-#' @return From the R generator, a long format matrix with one row per subject
-#'   and time point, or wide format with \code{wide = TRUE}. From the julia
-#'   generator, the same long format, carrying the attributes described under
-#'   Generating values. With \code{fromPriors = TRUE}, a list: \code{Y}, an
+#' @return A long format matrix with one row per subject and time point, or
+#'   wide format with \code{wide = TRUE}. From the julia generator it carries
+#'   the attributes described under Generating values. With
+#'   \code{fromPriors = TRUE}, a list: \code{Y}, an
 #'   \code{nsamples} by data rows by manifest variables array of generated
 #'   data, and \code{llrow}, the matching array of row log likelihoods.
 #' @export
@@ -622,28 +657,33 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
     if(backend == 'r') stop("backend='r' cannot generate for a datastruct. ",
       "Use backend='julia'.", call.=FALSE)
   }
-  # `auto` is the R generator -- what ctGenerate has always been, so existing
-  # scripts keep their data -- except where only julia can do what was asked:
-  # a nonlinear model, a non-Gaussian indicator, grouping levels or stated
-  # population means. Julia generates from the model, random effects and
-  # measurement included; the R generator integrates a linear Gaussian system
-  # at fixed values and says so when the model asks for more.
+  # `auto` is the julia generator, as julia is ctFit()'s default backend: it
+  # draws from the model ctFit() fits, random effects and measurement
+  # included. The R generator integrates a linear Gaussian system at fixed
+  # values and reads covariance cells as a Cholesky factor, so its data can come
+  # from another covariance than the fit's. Where Julia is not set up, a model
+  # the R generator can take goes to it with a warning that says what differs,
+  # as ctFit() then fits on stan; what only julia can do -- a nonlinear model, a
+  # non-Gaussian indicator, grouping levels, stated population values -- goes to
+  # julia all the same, whose error says how to install it.
   nonlinear <- isTRUE(try(.ctModelIsContextDependent(ctmodelobj), silent=TRUE))
   # The R generator has no notion of a link, so it would produce continuous
   # values for a manifest the model declares binary, ordinal or count.
   categorical <- !is.null(ctmodelobj$manifesttype) &&
     any(ctmodelobj$manifesttype > 0)
   # The matrix-list model form carries no parameter specification for the
-  # engine to read, so `auto` keeps it on the R generator.
+  # engine to read, so `auto` gives it the R generator.
   specified <- inherits(ctmodelobj, 'ctStanModel')
   # Initial conditions named 'stationary' are placed by the engine.
   stationary <- specified && any(ctmodelobj$pars$param %in% 'stationary')
   # Stated population means (ctPar(mean=)) describe random effects, which only
   # julia draws.
   stated <- specified && length(ctmodelobj[['fixedpopmeans']]) > 0L
+  juliaonly <- nonlinear || categorical || stationary || stated ||
+    length(n) > 1L || !is.null(values) || design
+  fallback <- backend == 'auto' && specified && !juliaonly && !.ctJuliaFitReady()
   if(backend == 'auto') backend <-
-    if(nonlinear || categorical || stationary || stated || length(n) > 1L ||
-      !is.null(values) || design) 'julia' else 'r'
+    if(juliaonly || (specified && !fallback)) 'julia' else 'r'
   if(backend == 'r' && stated) stop("backend='r' does not generate random ",
     "effects, so it cannot use the model's stated population-level values ",
     "(fixedpopmeans). Use backend='julia'.", call.=FALSE)
@@ -682,19 +722,14 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
   # What the R generator does not draw, named, since the julia path draws it
   # and the two otherwise look alike from the call.
   if(backend == 'r' && specified) {
-    varying <- .ctVaryingParams(ctmodelobj)
-    tieffects <- unlist(lapply(ctmodelobj$TIpredNames, function(nm) {
-      column <- ctmodelobj$pars[[paste0(nm, '_effect')]]
-      if(!is.null(column) && any(.ctTipredEffectActive(column) &
-          !is.na(ctmodelobj$pars$param))) nm
-    }))
-    if(length(varying) || length(tieffects)) message("backend='r' generates ",
-      'every subject at the values the model states: ',
-      if(length(varying)) paste0('random effects on ',
-        paste(varying, collapse=', '), if(length(tieffects)) ' and ' else ''),
-      if(length(tieffects)) paste0('effects of ', paste(tieffects, collapse=', ')),
-      " are not drawn, and free parameters are filled with fixed defaults. ",
-      "backend='julia' draws them from the population the model states.")
+    differs <- .ctGenerateRDiffers(ctmodelobj)
+    if(fallback) warning("Julia is not available, so these data are ",
+      "generated with backend = 'r'",
+      if(nzchar(differs)) paste0('. It ', differs),
+      ". Run ctJuliaInstall() to set up the default generator, or set ",
+      "backend = 'r' to generate this way without this warning.", call.=FALSE)
+    else if(nzchar(differs)) message("backend='r' ", differs,
+      ". Use backend='julia' to generate from the model as ctFit() reads it.")
   }
   if(backend == 'julia'){
     if(!'ctStanModel' %in% class(ctmodelobj)) {
@@ -705,10 +740,7 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
     if(design){
       out <- .ctGenerateJulia(ctmodelobj, design = datastruct,
         values = values, intoverstates = intoverstates)
-      if(wide) out <- ctLongToWide(out, id=ctmodelobj$subjectIDname,
-        time=ctmodelobj$timeName, manifestNames=ctmodelobj$manifestNames,
-        TDpredNames=ctmodelobj$TDpredNames, TIpredNames=ctmodelobj$TIpredNames)
-      return(out)
+      return(if(wide) .ctGenerateWide(out, ctmodelobj) else out)
     }
     modelTpoints <- if(!is.null(Tpoints) && !is.na(Tpoints[1])) Tpoints[1] else
       if(!is.null(ctmodelobj$Tpoints) && !is.na(ctmodelobj$Tpoints[1]))
@@ -744,10 +776,7 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
           out[rows,ctmodelobj$timeName] - out[rows[1],ctmodelobj$timeName]
       }
     }
-    if(wide) out <- ctLongToWide(out, id=ctmodelobj$subjectIDname,
-      time=ctmodelobj$timeName,
-      manifestNames=ctmodelobj$manifestNames,
-      TDpredNames=ctmodelobj$TDpredNames, TIpredNames=ctmodelobj$TIpredNames)
+    if(wide) out <- .ctGenerateWide(out, ctmodelobj)
     attr(out, 'subjectpars') <- subjectpars
     if(!is.null(grouppars)) attr(out, 'grouppars') <- grouppars
     if(!is.null(states)) attr(out, 'states') <- states
@@ -778,6 +807,17 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
   modelTpoints <- as.integer(modelTpoints)
   m$Tpoints <- modelTpoints
   fullTpoints<-burnin+m$Tpoints
+  # A ctModel(type='ct') or 'dt' model carries no distribution for its
+  # predictors, so they are as the julia generator has them: TD predictors zero,
+  # TI predictors standard normal, whose effects this generator leaves out.
+  if(specified){
+    m$TDPREDMEANS <- matrix(0, m$Tpoints, m$n.TDpred)
+    m$TIPREDMEANS <- matrix(0, m$n.TIpred, 1)
+    m$TIPREDVAR <- diag(1, m$n.TIpred)
+    m$TIPREDEFFECT <- matrix(0, m$n.latent, m$n.TIpred)
+  }
+  # In discrete time each row is one step of the model, whatever the interval.
+  discrete <- isFALSE(m$continuoustime)
 
   for(si in 1:n){
     
@@ -831,12 +871,15 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
       # by nothing: a drift with an auto effect of 0 -- a trend, a trait, an
       # integrator -- has no inverse and no asymptotic covariance, and is
       # generated as it is written.
-      dt <- sdat$time[i]-sdat$time[i-1]
-      dtA <- expm::expm(sm$DRIFT * dt)
-      dtCINT <- as.matrix(expm::expm(rbind(cbind(sm$DRIFT, sm$CINT), 0) * dt))[
-        1:nl, nl + 1, drop = FALSE]
-      latents[i,] <- dtA %*% latents[i-1,] + dtCINT +
-        .ctGenerateRoot(.ctNetworkInnovation(sm$DRIFT, Q, dt)) %*% rnorm(nl)
+      if(discrete) latents[i,] <- sm$DRIFT %*% latents[i-1,] + sm$CINT +
+        sm$DIFFUSION %*% rnorm(nl) else {
+        dt <- sdat$time[i]-sdat$time[i-1]
+        dtA <- expm::expm(sm$DRIFT * dt)
+        dtCINT <- as.matrix(expm::expm(rbind(cbind(sm$DRIFT, sm$CINT), 0) * dt))[
+          1:nl, nl + 1, drop = FALSE]
+        latents[i,] <- dtA %*% latents[i-1,] + dtCINT +
+          .ctGenerateRoot(.ctNetworkInnovation(sm$DRIFT, Q, dt)) %*% rnorm(nl)
+      }
       if(m$n.TDpred > 0) latents[i,] <- latents[i,] + sm$TDPREDEFFECT %*%
         t(as.matrix(sdat[i,m$TDpredNames,drop=FALSE]))
     }
@@ -867,11 +910,49 @@ ctGenerate<-function(ctmodelobj,n=100,burnin=0,dtmean=1,logdtsd=0,dtmat=NA,
   colnames(datalong)[match(c('id','time'), colnames(datalong))] <-
     c(idname, timename)
 
-  if(wide==FALSE) return(datalong) else {
-    datawide <- ctLongToWide(datalong = datalong,id = idname,time = timename,
-      manifestNames = m$manifestNames, TDpredNames = m$TDpredNames,TIpredNames = m$TIpredNames)
-    datawide <- ctIntervalise(datawide = datawide,Tpoints = m$Tpoints,n.manifest = m$n.manifest,n.TDpred = m$n.TDpred,n.TIpred = m$n.TIpred,
-      manifestNames=m$manifestNames,TDpredNames=m$TDpredNames,TIpredNames=m$TIpredNames)
-    return(datawide)
-  }
+  if(wide==FALSE) return(datalong) else return(.ctGenerateWide(datalong, m))
+}
+
+# Generated long data in ctsem's wide format, with the time intervals between
+# occasions, from either generator. A matrix-list model names no id or time
+# column and its data have the defaults.
+.ctGenerateWide <- function(datalong, model){
+  idname <- if(!is.null(model$subjectIDname)) model$subjectIDname else 'id'
+  timename <- if(!is.null(model$timeName)) model$timeName else 'time'
+  manifests <- model$manifestNames
+  td <- .ctTDobservedNames(model)
+  ti <- model$TIpredNames
+  wide <- ctLongToWide(datalong=datalong, id=idname, time=timename,
+    manifestNames=manifests, TDpredNames=td, TIpredNames=ti)
+  ctIntervalise(datawide=wide, Tpoints=max(table(datalong[,idname])),
+    n.manifest=length(manifests), n.TDpred=length(td), n.TIpred=length(ti),
+    manifestNames=manifests, TDpredNames=td, TIpredNames=ti)
+}
+
+# How data from the R generator differ from what ctFit() reads in the model:
+# the predicate of a sentence, empty for a model it generates as it stands.
+.ctGenerateRDiffers <- function(model){
+  pars <- model$pars
+  listed <- function(x) paste0(paste(utils::head(x, 8), collapse=', '),
+    if(length(x) > 8) ', ...' else '')
+  varying <- .ctVaryingParams(model)
+  tieffects <- unlist(lapply(model$TIpredNames, function(nm) {
+    column <- pars[[paste0(nm, '_effect')]]
+    if(!is.null(column) && any(.ctTipredEffectActive(column) &
+        !is.na(pars$param))) nm
+  }))
+  # Covariances given with ctCov() are rewritten for the generator, and a
+  # diagonal one reads the same either way.
+  covariances <- if(!identical(model$covmattransform, 'cholesky')) setdiff(
+    unique(pars$matrix[pars$matrix %in% c('DIFFUSION', 'T0VAR', 'MANIFESTVAR') &
+      pars$row > pars$col & !is.na(pars$value) & pars$value != 0]),
+    names(.ctCovRefresh(model)$covinput))
+  says <- c(
+    if(length(varying)) paste('leaves out the random effects on', listed(varying)),
+    if(length(tieffects)) paste('leaves out the effects of', listed(tieffects)),
+    if(any(!is.na(pars$param) & is.na(pars$value)))
+      'sets free parameters to fixed defaults',
+    if(length(covariances)) paste('reads', paste(covariances, collapse=' and '),
+      'as a Cholesky factor, unlike ctFit()'))
+  paste(says, collapse='; ')
 }
