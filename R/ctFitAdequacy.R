@@ -362,8 +362,8 @@ ctFitAdequacy <- function(fit, covariates = NULL,
         if (length(degenerate) > 1L) "their" else "its",
         " posterior at the prior in every unit, so there is nothing to compare.")
       # Plug-in passes differ from the sequential ones only where the effects
-      # are re-solved row by row: the Laplace route.
-      laplace <- .ctFitIsJulia(fit) && identical(.ctBackendIntOverPop(fit$model_spec), 'laplace')
+      # are re-solved row by row: the Laplace route and a sampled fit.
+      laplace <- .ctAdequacyLaplace(fit)
       proj <- .ctAdequacyProject(fit, mom, function(x) colSums(momentsAt(x)$M),
         projection, tpass, cores, plugin = if (laplace)
           function(x) colSums(momentsAt(x, sequential = FALSE)$M))
@@ -483,7 +483,7 @@ ctFitAdequacy <- function(fit, covariates = NULL,
   categorical <- .ctFitIsJulia(fit) && any(types > 0L)
   # Non-Gaussian items' transforms need each row's predictive distribution, which
   # on the Laplace route only the exact predictive gives.
-  laplace <- .ctFitIsJulia(fit) && identical(.ctBackendIntOverPop(fit$model_spec), 'laplace')
+  laplace <- .ctAdequacyLaplace(fit)
   mixture <- isTRUE(sequential) && (.ctAdequacyApproximate(fit, mixture = FALSE) ||
     (laplace && categorical))
   if (.ctFitIsJulia(fit)) {
@@ -664,9 +664,11 @@ ctFitAdequacy <- function(fit, covariates = NULL,
 # per cent at .05. There the errors come from the exact predictive instead
 # (ctsem_laplace_sequential_mixture), which also gives non-Gaussian items'
 # transforms; `mixture = TRUE` asks whether what remains is still approximate.
+.ctAdequacyLaplace <- function(fit) .ctFitIsJulia(fit) &&
+  .ctBackendIntOverPop(fit$model_spec) %in% c('laplace', 'none')
+
 .ctAdequacyApproximate <- function(fit, mixture = TRUE) {
-  if (!.ctFitIsJulia(fit) || !identical(.ctBackendIntOverPop(fit$model_spec), 'laplace'))
-    return(FALSE)
+  if (!.ctAdequacyLaplace(fit)) return(FALSE)
   pars <- .ctFitModelObject(fit)$pars
   varying <- pars$matrix[as.logical(pars$indvarying) %in% TRUE & !is.na(pars$param)]
   nonlinear <- any(!varying %in% c('MANIFESTMEANS', 'CINT', 'T0MEANS', 'TDPREDEFFECT'))

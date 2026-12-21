@@ -278,7 +278,7 @@
 #' Wait for warmed workers
 #'
 #' @param handles From [.ctBackendWarmWorkers()].
-#' @param verbose Report how many are ready.
+#' @param verbose At 2 or more, report how many are ready.
 #' @return Number of workers that warmed successfully.
 #' @keywords internal
 .ctBackendWarmWait <- function(handles, verbose = FALSE) {
@@ -292,7 +292,7 @@
     isTRUE(r) || (is.list(r) && isTRUE(r$ok)), logical(1))
   ok <- sum(warmed)
   .ctBackendWarmCheckBuild(results[warmed])
-  if (isTRUE(verbose)) {
+  if (isTRUE(verbose >= 2)) {
     elapsed <- if (is.null(started)) NA_real_ else
       as.numeric(difftime(Sys.time(), started, units = "secs"))
     message(ok, " of ", length(handles), " worker(s) ready",

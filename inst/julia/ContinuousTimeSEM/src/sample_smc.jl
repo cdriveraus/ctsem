@@ -939,14 +939,14 @@ function _smc_tempered(t::_SMCMarginal, obj, cs, b)
 end
 
 """
-    _smc_pool(t, geo, chains, nchains, ndraws, seed, verbose, overwrite, sink)
+    _smc_pool(t, geo, chains, nchains, ndraws)
 
 The final chains' draws of theta pooled (`_sample_pool`), in the record's
 fields for the effects (`effects`, `saved`, `ndev`, `hybrid`), which a
 marginal target has none of.
 """
 function _smc_pool(t::_SMCMarginal, geo, chains::Vector{_ChainResult}, nchains::Int,
-    ndraws::Int, seed, verbose::Bool, overwrite::Bool, sink)
+    ndraws::Int)
     pooled = _sample_pool(_smc_theta_chains(geo, chains), nchains, ndraws, length(t.m0))
     return (pooled=pooled, effects=_NO_EFFECT_SUMMARY, saved=false, ndev=0, hybrid=false)
 end
@@ -995,6 +995,7 @@ function ctsem_sample_smc(objective, values::AbstractVector;
     pilot::Integer=30, gradient_method=:adjoint, coreset::Bool=true,
     transform::Bool=true, parallel::Bool=true, verbose::Bool=false,
     progress_overwrite::Bool=true, progress_callback=nothing, progress_sink=nothing,
+    progress_details::Bool=false,
     joint::Bool=false, npar::Integer=length(values),
     report::Union{Nothing,CTSEMLaplaceObjective}=nothing, save_effects::Bool=false,
     cross::Bool=true, cell_coupling::Bool=true, maxrows::Integer=0, nchains::Integer=4,
@@ -1021,9 +1022,9 @@ function ctsem_sample_smc(objective, values::AbstractVector;
         mean_ess=mean_ess, max_draws=Int(max_draws),
         rhat_target=rhat_target === nothing ? (joint ? 1.01 : Inf) : rhat_target,
         ess_frac=ess_frac, maxstages=Int(maxstages), pilot=Int(pilot), coreset=coreset,
-        transform=transform, parallel=parallel, verbose=verbose,
-        progress_overwrite=progress_overwrite, progress_callback=progress_callback,
-        progress_sink=progress_sink, kept=(nchains=Int(nchains), nsettle=Int(nsettle),
+        transform=transform, parallel=parallel,
+        line=_sample_line(verbose, progress_overwrite, progress_sink, progress_details),
+        progress_callback=progress_callback, kept=(nchains=Int(nchains), nsettle=Int(nsettle),
             unit_scale=unit_scale, unit_functions=unit_functions,
             keep_learning=keep_learning))
 end
@@ -1038,8 +1039,8 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     nparticles::Int, nmoves::Int, maxdepth::Int, target_accept::Float64,
     maxdelta::Float64, seed::Integer, ndraws::Int, min_ess::Real, mean_ess::Real,
     max_draws::Int, rhat_target::Real, ess_frac::Real, maxstages::Int, pilot::Int,
-    coreset::Bool, transform::Bool, parallel::Bool, verbose::Bool,
-    progress_overwrite::Bool, progress_callback, progress_sink, kept::NamedTuple)
+    coreset::Bool, transform::Bool, parallel::Bool, line::CTSEMSampleLine,
+    progress_callback, kept::NamedTuple)
 
     # Converted once into names of their own: a closure that captures a
     # variable assigned twice boxes it (CLAUDE.md, "No Core.Box").
@@ -1078,21 +1079,17 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     nuts_scratch = () -> (ws=_NUTSWorkspace(ndim, mdepth), g=zeros(ndim))
     fit_rng = Random.Xoshiro(hash((UInt64(seed), :coreset)))
 
-    # The stages report as every other long call does (progress.jl): through
-    # the caller's sink where it gave one (a front end, a knitr run), in place
-    # on the console otherwise. Printed straight to the console they reached
-    # neither.
-    reporter = CTSEMProgress(verbose; label="tempering", overwrite=progress_overwrite,
-        sink=progress_sink)
-    if _due(reporter, true)
-        _emit(reporter, string("  tempered SMC: ", np, " particles, ",
-            _smc_dimensions_text(tgt), ", ", nchains, " chains of ", nmv,
-            " NUTS moves a stage, each move's state kept, from ", _smc_start_text(tgt, widen),
-            transform ? ", moves through a map learnt from each stage's cloud" : "",
-            use_coreset ? ", moves on a coreset of the $nunits units where one is cheaper" : "",
-            mode == :serial ? "" : mode == :shared ? ", particles in parallel" :
-                ", particles in parallel on copies"))
-    end
+    # The stages report on the run's line (`CTSEMSampleLine`): through the
+    # caller's sink where it gave one (a front end, a knitr run), in place on
+    # the console otherwise.
+    reporter = _sample_stage(line, "tempering")
+    _sample_detail(line, "  tempered SMC: ", np, " particles, ",
+        _smc_dimensions_text(tgt), ", ", nchains, " chains of ", nmv,
+        " NUTS moves a stage, each move's state kept, from ", _smc_start_text(tgt, widen),
+        transform ? ", moves through a map learnt from each stage's cloud" : "",
+        use_coreset ? ", moves on a coreset of the $nunits units where one is cheaper" : "",
+        mode == :serial ? "" : mode == :shared ? ", particles in parallel" :
+            ", particles in parallel on copies")
 
     rng = Random.Xoshiro(UInt64(seed))
     X = _smc_draw_start(tgt, rng, ncloud)
@@ -1267,15 +1264,17 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
             correction_ess=corr_ess / ncl, corrected=corrected,
             pilot_secs=pilot_secs, secs=time() - t0))
         if _due(reporter, true)
-            _emit(reporter, join(filter(!isempty, [
-                @sprintf("  tempering stage %d", stage),
-                @sprintf("beta %.4g", beta), @sprintf("step %.3g", step),
-                @sprintf("accept %.2f", sum(acc) / nok), @sprintf("depth %.1f", sum(dep) / nok),
-                cs_stage !== nothing ? "coreset $(length(cs_stage.units)) of $nunits units" :
-                    use_coreset ? "no coreset cheaper" : "",
-                corrected ? "correction only" : "",
-                _duration(time() - t0)]), " | "))
+            _emit(reporter, @sprintf("  tempering stage %d | beta %.4g | div %d", stage,
+                beta, sum(ndiv)))
         end
+        _sample_detail(line, join(filter(!isempty, [
+            @sprintf("  tempering stage %d", stage),
+            @sprintf("beta %.4g", beta), @sprintf("step %.3g", step),
+            @sprintf("accept %.2f", sum(acc) / nok), @sprintf("depth %.1f", sum(dep) / nok),
+            cs_stage !== nothing ? "coreset $(length(cs_stage.units)) of $nunits units" :
+                use_coreset ? "no coreset cheaper" : "",
+            corrected ? "correction only" : "",
+            _duration(time() - t0)]), " | "))
         _invoke_callback(callback, "tempering", round(Int, 100 * beta), 100,
             _smc_mean(filter(isfinite, lp)), sum(ndiv); force=beta >= 1.0)
         # The next stage's step, and the final phase's after the last.
@@ -1288,7 +1287,6 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         # lin_re_aug's at a seed each, which ended short of the target.
         beta >= 1.0 && _importance_ess(owed) >= target && break
     end
-    _progress_done(reporter, "$(length(stages)) stages")
     beta >= 1.0 || @warn "tempered SMC did not reach the posterior in $(maxstages) stages; the draws are from beta = $(beta)"
     smc_secs = time() - t0
     # The final chains start in the loadings' signs at the estimate, as the
@@ -1303,8 +1301,8 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
             seed=seed, ndraws=nfirst,
             min_ess=min_ess, mean_ess=mean_ess, max_draws=max_draws,
             rhat_target=rhat_target, maxdepth=mdepth, target_accept=tacc, maxdelta=mdelta,
-            verbose=verbose, progress_overwrite=progress_overwrite,
-            progress_callback=progress_callback, progress_sink=progress_sink)
+            line=line, progress_callback=progress_callback)
+        _sample_line_done!(line, r)
         return merge(r, (forward_gradients=ctsem_forward_gradients() - forward0,
             explosive_passes=ctsem_explosive_passes() - explosive0,
             sampler="smc", nparticles=np, nmoves=nmv, widen=widen, transform=transform,
@@ -1361,15 +1359,14 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     # The final chains run in the last stage's coordinates; every reader of
     # their draws reads them in theta (`_smc_thetas`, `_smc_pool`).
     final_geo = geo
-    # Each batch of chains, started or extended, reports into one line
+    # Each batch of chains, started or extended, reports on the run's line
     # (`_ChainsReport`).
     start_chains! = function (ks)
         off = length(start)
         res = Vector{_ChainResult}(undef, length(ks))
         from = copy(ks)
-        line = _ChainsReport(verbose, length(ks), 0, nfirst;
-            overwrite=progress_overwrite, sink=progress_sink, callback=progress_callback)
-        _chains_reporting(line, _chains_closing(length(ks), 0, nfirst)) do
+        report = _ChainsReport(line, length(ks), 0, nfirst; callback=progress_callback)
+        _chains_reporting(report) do
             _each_point!(objective, length(ks), mode; coreset=cs_final,
                 scratch=nuts_scratch) do i, obj, s
                 from[i], res[i] = _smc_final_chain(
@@ -1377,7 +1374,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
                     final_geo, Xf, ks[i], size(Xf, 2), s,
                     Random.Xoshiro(hash((UInt64(seed), 0, off + i))),
                     final_step, final_metric, nfirst, mdepth, mdelta,
-                    _chain_handle(line, i), final_target)
+                    _chain_handle(report, i), final_target)
                 return nothing
             end
         end
@@ -1414,15 +1411,14 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     extend! = function (wanted, attempt)
         previous = held[]
         more = Vector{_ChainResult}(undef, length(previous))
-        moreline = _ChainsReport(verbose, length(previous), 0, wanted;
-            overwrite=progress_overwrite, sink=progress_sink, callback=progress_callback)
-        _chains_reporting(moreline, _chains_closing(length(previous), 0, wanted)) do
+        report = _ChainsReport(line, length(previous), 0, wanted; callback=progress_callback)
+        _chains_reporting(report) do
             _each_point!(objective, length(previous), mode; coreset=cs_final,
                 scratch=nuts_scratch) do i, obj, s
                 more[i] = _smc_final_more(
                     _smc_through(_smc_density(tgt, obj, cs_final), final_geo),
                     previous[i], Random.Xoshiro(UInt64(seed + 1000 * attempt) + UInt64(i)),
-                    wanted, mdepth, mdelta, _chain_handle(moreline, i))
+                    wanted, mdepth, mdelta, _chain_handle(report, i))
                 return nothing
             end
         end
@@ -1431,7 +1427,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     end
     run = _sample_until_target(() -> _smc_thetas(final_geo, _pool_draws(held[], ndim)),
         extend!, nch, nfirst,
-        fmin_ess, fmean_ess, max_final, Float64(rhat_target), verbose; t0=t0)
+        fmin_ess, fmean_ess, max_final, Float64(rhat_target), line; t0=t0)
     nper = run.total
     trace = run.trace
     reweigh = cs_final !== nothing || any(!iszero, owed_f)
@@ -1450,7 +1446,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         extra = _sample_until_target(() -> _smc_thetas(final_geo, _pool_draws(held[], ndim)),
             extend!, nch, nper,
             Float64(min_ess) / keep_share, Float64(mean_ess) / keep_share, max_final,
-            Float64(rhat_target), verbose; t0=t0)
+            Float64(rhat_target), line; t0=t0)
         if extra.total > nper
             nper = extra.total
             trace = (draws=vcat(trace.draws, extra.trace.draws),
@@ -1463,8 +1459,7 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
         end
     end
     # Theta at every draw (`_smc_pool`).
-    reported = _smc_pool(tgt, final_geo, held[], nch, nper, seed, verbose,
-        progress_overwrite, progress_sink)
+    reported = _smc_pool(tgt, final_geo, held[], nch, nper)
     pooled = reported.pooled
 
     draws = pooled.draws
@@ -1493,11 +1488,13 @@ function _smc_run(tgt, t0::Float64, forward0, explosive0; widen::Float64,
     corrected_pool = (draws=draws, accept=pooled.accept, divergent=pooled.divergent,
         bound=pooled.bound, depth=pooled.depth, energy=pooled.energy,
         halvings=pooled.halvings, halved=pooled.halved)
-    return merge(_sample_result(corrected_pool; nchains=nch, ndraws=nper, npar=npar,
+    record = _sample_result(corrected_pool; nchains=nch, ndraws=nper, npar=npar,
         ndim=npar + reported.ndev, maxdepth=mdepth, stepsize=fill(final_step, nch),
         target_accept=fill(final_target, nch),
         warmup_divergent=zeros(Int, nch), trace=trace, diagnostics=diagnostics,
-        saved_effects=reported.saved, effects=reported.effects), (
+        saved_effects=reported.saved, effects=reported.effects)
+    _sample_line_done!(line, record)
+    return merge(record, (
         forward_gradients=ctsem_forward_gradients() - forward0,
         explosive_passes=ctsem_explosive_passes() - explosive0,
         sampler="smc", nparticles=np, nmoves=nmv, widen=widen,

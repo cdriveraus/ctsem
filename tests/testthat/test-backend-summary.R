@@ -624,8 +624,10 @@ test_that("summary reports fixed effects and system matrices, with intervals onl
   expect_false(any(c("DIFFUSION", "T0VAR") %in% point$parmatrices$matrix))
   expect_true(all(c("DRIFT", "DIFFUSIONcov", "T0cov", "dtDRIFT") %in%
       point$parmatrices$matrix))
-  expect_true(grepl("point estimates only", point$uncertaintyNote))
+  expect_true(grepl("point estimates only", point$intervals))
   expect_null(point$nsamples)
+  # Nobody checked this fit, so the summary says nothing about convergence.
+  expect_null(point$converged)
 
   # A summary must not print a zero-width interval as if it were an interval.
   expect_false("2.5%" %in% colnames(point$parmatrices))
@@ -684,11 +686,34 @@ test_that("summary reports fixed effects and system matrices, with intervals onl
   expect_true(isTRUE(measured$walked))
   # And the reader is told, in the note that is always there rather than in a
   # section that comes and goes.
-  expect_match(interval$uncertaintyNote, "No curvature at the estimate along")
-  expect_match(interval$uncertaintyNote, flat, fixed = TRUE)
+  expect_match(interval$intervals, "No curvature at the estimate along")
+  expect_match(interval$intervals, flat, fixed = TRUE)
+
+  # What every summary prints after its tables, each on a line. Without priors
+  # there is a log likelihood and no posterior beside it.
+  printed <- capture.output(print(interval))
+  expect_true("Converged: yes" %in% printed)
+  expect_true(any(startsWith(printed,
+    "Intervals: 100 draws from ctFitUncertainty(method = 'hessian').")))
+  expect_true(any(startsWith(printed, "Log likelihood: ")))
+  expect_false(any(grepl("Log posterior|Uncertainty draws", printed)))
+  expect_true("Standardised residual covariance" %in% printed)
+  expect_output(print(interval, sections = "logposterior"), "Log posterior")
 
   expect_output(print(interval), "System Matrices")
   expect_output(print(interval), "Population-level parameters")
+})
+
+test_that("the summary says in a line whether the fit converged, and why not", {
+  text <- ctsem:::.ctBackendConvergedText
+  gap <- function(value) list(ok = TRUE, gap = value, nnegative = 0L, nflat = 1L)
+  expect_null(text(NULL))
+  expect_identical(text(ctsem:::.ctBackendCertify(gap(1e-7))), "yes")
+  expect_match(text(ctsem:::.ctBackendCertify(gap(1e-7), saturated = TRUE)),
+    "^yes, but the data do not determine every parameter")
+  expect_match(text(ctsem:::.ctBackendCertify(gap(2))),
+    "^no, the optimum is about 2 log likelihood above this estimate\\. See")
+  expect_match(text(ctsem:::.ctBackendCertify(NULL)), "^not known, ")
 })
 
 test_that("a default julia fit carries uncertainty, as an optimized Stan fit does", {
@@ -729,10 +754,6 @@ test_that("a default julia fit carries uncertainty, as an optimized Stan fit doe
   # only as a quietly wrong residual covariance.
   full <- suppressMessages(ctKalmanArray(fit, pointest = TRUE))
   expect_equal(as.numeric(fit$priorerrors), as.numeric(full$errprior))
-  # Every intercept is fixed, so nothing varies and there is no random effect
-  # for the residuals to be conditional on.
-  expect_null(attr(fit$priorerrors, "conditioning"))
-  expect_null(out$residCovStdConditioning)
 })
 
 # An actual OU process, so the variance parameters sit in the interior. Fitting
@@ -1161,29 +1182,6 @@ test_that("T0cov is unchanged without random T0MEANS, and on the augmented route
   same(.t0cov_model(T0MEANS = c("t0a||FALSE", "t0b||FALSE")), "laplace")
   # The augmented engine's T0cov holds the block already, above the floor.
   expect_true(all(diag(same(.t0cov_model(), "augmented")) > 1e-3))
-})
-
-test_that("the residuals' note names random effects only where the model has them", {
-  skip_without_julia()
-  set.seed(5)
-  data <- data.frame(id = rep(1:10, each = 4), time = rep(0:3, 10),
-    Y1 = stats::rnorm(40), Y2 = stats::rnorm(40))
-  note <- function(model, route) {
-    spec <- suppressMessages(ctFit(data, model, backend = "julia",
-      intoverpop = route, fit = FALSE))
-    fit <- .summary_pointfit(spec, model,
-      numeric(ctsem:::.ctBackendNpar(spec)), "julia")
-    ctsem:::.ctFitResidualConditioning(fit)
-  }
-  # Free intercepts vary by default: carried as states, or each subject's
-  # estimated from their whole record.
-  expect_match(note(.t0cov_model(), "augmented"), "carried as states")
-  expect_match(note(.t0cov_model(), "laplace"), "whole record")
-  # Nothing varies (the book's N = 1 wearable model printed the first note).
-  fixed <- .t0cov_model(T0MEANS = c("t0a||FALSE", "t0b||FALSE"),
-    MANIFESTMEANS = c("mm1||FALSE", "mm2||FALSE"))
-  expect_null(note(fixed, "augmented"))
-  expect_null(note(fixed, "auto"))
 })
 
 test_that("an RI-CLPM reports the same T0cov on the Laplace and augmented routes", {

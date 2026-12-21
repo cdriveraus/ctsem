@@ -2,7 +2,7 @@
 
 
 
-## 20/12/2026
+## 21/12/2026
 ### 4.0.0
 
 A major release. `ctFit()` now uses an estimation engine written in Julia, which most of the new features need. `ctJuliaInstall()` installs it. Use `backend='stan'` for the previous engine, which `ctFit()` also uses, with a warning, where Julia is not available. Most code written for version 3 still runs, and fits saved by 3.11 work with the functions of this version. For examples see [New in ctsem 4](https://github.com/cdriveraus/ctsem/blob/master/NEW-IN-4.md).
@@ -46,6 +46,7 @@ A major release. `ctFit()` now uses an estimation engine written in Julia, which
 - Sampling uses a normal(0,1) prior on every raw parameter. Use `priors=FALSE` for the previous behaviour.
 - Functions use `getOption('mc.cores', 2)` cores by default. Sampling used one core per chain before (`cores='maxneeded'`), and `ctOptimUncertainty()`, `ctFitCovCheck()` and `ctKalmanArray()` used one (`cores=1`).
 - `summary()` returns unrounded values and prints them to 4 significant digits. Use `round(summary(fit)$popmeans, 3)` for the previous values.
+- `summary()` leaves out the residual covariance where it is slow to compute. Use `summary(fit, residualcov=TRUE)` to include it.
 - `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()` and `ctKalmanArray()` select subjects by their ids in the data. Use `realid=FALSE` to select by position, as before.
 - `ctDiscretePars()` linearises state dependent dynamics with the Jacobian of the drift, which can differ from the DRIFT matrix.
 - With one subject, free initial sds of latents measured without error are fixed to a hundredth of the variable's sd. They were fixed to 0.001, which made standard errors unreliable. Set `T0VAR` in the model to change this.

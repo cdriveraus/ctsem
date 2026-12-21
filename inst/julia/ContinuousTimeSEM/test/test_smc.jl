@@ -232,7 +232,7 @@ end
         hessian=-Matrix(g.P), ess_frac=1.0)
 end
 
-@testset "tempered SMC reports its stages to the caller's sink" begin
+@testset "tempered SMC reports its stages to the caller's sink, on one line" begin
     # A front end or a knitr run listens on a sink (progress.jl's `_deliver!`);
     # the stage lines once went straight to the console and it heard nothing.
     g = _smc_gauss(4, 3)
@@ -242,9 +242,17 @@ end
     ContinuousTimeSEM.ctsem_sample_smc(target, g.m; hessian=-Matrix(g.P), widen=2.0,
         nparticles=20, nmoves=1, maxdepth=4, seed=1, ndraws=5, verbose=true,
         progress_sink=sink)
-    @test any(h -> occursin("tempered SMC: 20 particles", h[1]), heard)
     @test any(h -> occursin("tempering stage 1", h[1]) && h[2] == "update", heard)
-    @test any(h -> h[2] == "done" && occursin("stages", h[1]), heard)
+    # Every update writes over the last, and the line ends with the run.
+    @test all(h -> h[2] == "update", heard[1:(end - 1)])
+    @test heard[end][2] == "done"
+    @test occursin("sampling done in", heard[end][1])
+    # What each stage found is printed where it is asked for.
+    empty!(heard)
+    ContinuousTimeSEM.ctsem_sample_smc(target, g.m; hessian=-Matrix(g.P), widen=2.0,
+        nparticles=20, nmoves=1, maxdepth=4, seed=1, ndraws=5, verbose=true,
+        progress_sink=sink, progress_details=true)
+    @test any(h -> occursin("tempered SMC: 20 particles", h[1]) && h[2] == "done", heard)
     # And nothing without verbose.
     empty!(heard)
     ContinuousTimeSEM.ctsem_sample_smc(target, g.m; hessian=-Matrix(g.P), widen=2.0,

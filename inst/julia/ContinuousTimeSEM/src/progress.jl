@@ -36,8 +36,9 @@ The rule throughout is that a progress line should answer "is this going to
 finish, and is it going anywhere sensible" -- not "what is the engine doing".
 So the optimiser reports the objective and the gradient norm, because a log
 posterior that has stopped moving while the gradient is still large is a fit in
-trouble; and the sampler reports step size, tree depth and divergences, because
-those are what say whether the draws will be usable before the draws exist.
+trouble; and the sampler reports its draws so far, the worst effective size and
+R-hat at its last check, and divergences, on one line for the whole run
+(`CTSEMSampleLine`).
 
 Updates are on a *time* cadence rather than an iteration one. An iteration
 cadence prints thousands of lines on a fast model and nothing on a slow one,
@@ -333,17 +334,22 @@ this rate" at draw 188 and finished 0.2s later.
 An optimiser is the opposite case and uses `_progress_optimise` instead. The
 note there records what extrapolating against `maxiter` actually produced.
 
-`elapsed`, the seconds `done` took, is the reporter's age unless the caller
-times the work itself (`_ChainsReport`, one chain's phase).
+`elapsed` is the reporter's age unless the caller times the work itself
+(`_ChainsReport`, one chain's phase), and `before` how many of `done` were
+finished before that clock started.
 """
 function _progress_line(p::CTSEMProgress, done::Integer, total::Integer,
-    fields::AbstractString...; elapsed::Real=_elapsed(p))
-    rate = done <= 0 ? 0.0 : done / elapsed
+    fields::AbstractString...; elapsed::Real=_elapsed(p), before::Integer=0)
+    rate = done <= before ? 0.0 : (done - before) / elapsed
     remaining = (rate <= 0 || total <= done) ? 0.0 : (total - done) / rate
     p.lines += 1
-    parts = [@sprintf("%s %5d/%-5d", p.label, done, total),
-             @sprintf("%5.1f/s", rate),
-             @sprintf("%7s at this rate", _duration(remaining))]
+    parts = [@sprintf("%s %5d/%-5d", p.label, done, total)]
+    # No rate where the clock has not moved since the count started.
+    isfinite(rate) && push!(parts,
+        # Under one in ten seconds a rate rounds to nothing.
+        0 < rate < 0.1 ? string(_duration(1 / rate), " each") :
+            @sprintf("%5.1f/s", rate),
+        @sprintf("%7s at this rate", _duration(remaining)))
     # Empty fields are dropped rather than joined: a caller with a field that
     # only sometimes applies passes "" for it, and joining that leaves a
     # separator with nothing after it.
@@ -670,6 +676,114 @@ function _progress_done(p::CTSEMProgress, fields::AbstractString...)
 end
 
 # ---------------------------------------------------------------------------
+# A sampling run's one line
+
+"""The longest line a sampling run shows: a console cannot overwrite a line
+that has wrapped."""
+const _SAMPLE_LINE_WIDTH = 100
+
+"""
+    CTSEMSampleLine(enabled; overwrite, sink, details, earlier)
+
+A sampling run's one progress line. Every stage of the run (the learning
+windows, the refits, the chains, the effects' report) makes its reporter with
+this as its sink, so each writes over the last and none ends the line;
+`_sample_line_done!` ends it with the run. Until 2026-12-21 each stage closed
+a line of its own and every check of the stopping rule printed another, which
+was 80 lines over a sample of 60 hours.
+
+To a stage's text the line adds what the last check of the stopping rule read
+(`status`) and the run's time so far, counted from `earlier` seconds before it
+was made. `draws` is the draws a chain finished before the batch running, and
+`total` the draws a chain asked for, 0 where a target ends the run.
+
+Where a line cannot be overwritten (a log), updates come a twentieth of the
+run's time apart: every 5 seconds is 43,000 lines in 60 hours.
+
+`details` (`verbose = 2` in R) also prints what each stage found, each on a
+line of its own (`_sample_detail`). `notes` are what the user should hear of
+whatever the level, printed once the line has ended (`_sample_note!`).
+"""
+mutable struct CTSEMSampleLine
+    out::CTSEMProgress
+    details::Bool
+    status::String
+    draws::Int
+    total::Int
+    notes::Vector{String}
+end
+
+function CTSEMSampleLine(enabled::Bool; overwrite::Bool=true, sink=nothing,
+    details::Bool=false, earlier::Real=0.0)
+    out = CTSEMProgress(enabled; label="sampling", overwrite=overwrite, sink=sink)
+    out.started -= Float64(earlier)
+    return CTSEMSampleLine(out, details, "", 0, 0, String[])
+end
+
+"""The run's line: `sink` itself where the caller's run already has one
+(tempered SMC's, whose chains `ctsem_sample_map` draws), a new one otherwise."""
+_sample_line(enabled::Bool, overwrite::Bool, sink, details::Bool, earlier::Real=0.0) =
+    CTSEMSampleLine(enabled; overwrite=overwrite, sink=sink, details=details,
+        earlier=earlier)
+_sample_line(::Bool, ::Bool, sink::CTSEMSampleLine, ::Bool, ::Real=0.0) = sink
+
+# A stage's report, as `_deliver!` hands it over. Its closing line is dropped:
+# the next stage writes over the last update.
+function (l::CTSEMSampleLine)(text::AbstractString, kind::AbstractString)
+    kind == "break" && return _progress_break(l.out)
+    kind == "update" || return nothing
+    p = l.out
+    now = time()
+    p.overwrite || now - p.last >= max(p.every, _elapsed(p) / 20) || return nothing
+    p.last = now
+    p.lines += 1
+    took = string(" | ", _duration(_elapsed(p)), " elapsed")
+    line = string(text, isempty(l.status) ? "" : string(" | ", l.status), took)
+    _emit(p, length(line) <= _SAMPLE_LINE_WIDTH ? line : string(text, took))
+    return nothing
+end
+
+"""A stage's reporter on the run's line, `label` its name there."""
+_sample_stage(l::CTSEMSampleLine, label::String) = CTSEMProgress(l.out.enabled;
+    label=label, overwrite=l.out.overwrite, sink=l)
+
+"""One line of its own from a sampling run, which ends the progress line."""
+function _sample_say(l::CTSEMSampleLine, text::AbstractString)
+    _progress_break(l.out)
+    _deliver!(l.out, text, "done") && return nothing
+    println(_console(), text)
+    flush(_console())
+    return nothing
+end
+
+"""What a stage found, for `verbose = 2`; the record holds it at any level."""
+_sample_detail(l::CTSEMSampleLine, parts...) =
+    (l.out.enabled && l.details) ? _sample_say(l, string(parts...)) : nothing
+
+"""A problem to tell the user of once the line has ended."""
+function _sample_note!(l::CTSEMSampleLine, parts...)
+    l.out.enabled && push!(l.notes, string(parts...))
+    return nothing
+end
+
+"""What a check of the stopping rule read, on the line from here on."""
+_sample_status(ess::Real, rhat::Real) = join(filter(!isempty,
+    [isfinite(ess) ? @sprintf("min ESS %.0f", ess) : "",
+     isfinite(rhat) ? @sprintf("R-hat %.3f", rhat) : ""]), " | ")
+
+"""The run's end: the line closed with its time, its draws and what the last
+check read (`r`'s own diagnostics where the run made none), then its notes."""
+function _sample_line_done!(l::CTSEMSampleLine, r)
+    l.out.enabled || return nothing
+    status = isempty(l.status) ? _sample_status(r.min_ess, r.worst_rhat) : l.status
+    _progress_done(l.out, string(r.nchains, r.nchains == 1 ? " chain of " : " chains of ",
+        r.ndraws, " draws"), status, string("div ", r.ndivergent))
+    foreach(note -> _sample_say(l, note), l.notes)
+    empty!(l.notes)
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
 # The trace, and the callback out to R
 #
 # Two consumers, two costs, so two mechanisms rather than one.
@@ -801,24 +915,25 @@ function _invoke_callback(cb::CTSEMCallback, values...; force::Bool=false)
 end
 
 """
-    _ChainsReport(enabled, nchains, nwarmup, ndraws; overwrite, sink, callback,
-        logp_label)
+    _ChainsReport(line, nchains, nwarmup, ndraws; callback)
 
-Every chain of a sampling run on one line, and the caller's callback handed
-the same fields. A chain reports through its handle (`_ChainReport`,
+Every chain of a sampling run on the run's `line` (`CTSEMSampleLine`, or
+`nothing` to print none), and the caller's callback handed the same fields. A
+chain reports through its handle (`_ChainReport`,
 `_chain_begin!`, `_chain_report!`, `_chain_end!`), writing only its own slots,
 under `lock`; the line is printed and the callback called under the same lock,
-so R is called one chain at a time. `_chains_done!` closes the line once every
-chain has ended.
+so R is called one chain at a time.
 
 The line is the chain the run waits on: the one furthest behind of those
-running (started and not ended). Its phase, its count in that phase, its rate
-and the time left at it, its log density (`logp_label`: SAEM's is given the
-effects), step size in warm-up and mean tree depth. Divergences are every
-chain's in that phase. Where the chains stand at different points, `chains`
-gives each one's count: past the phase shown as `warmup+draws`, not yet started
-as `-`; past eight chains, how many have ended, are running and wait. The
-callback gets `(phase, count, total, logp, divergences)` of the same chain.
+running (started and not ended). Its phase and its count in that phase, with
+its rate and the time left at it where the count has a total: draws count on
+from the run's (`line.draws`), which have a total only where no target ends the
+run. Divergences are every chain's in that phase. With `line.details`, also its
+log density, step size in warm-up and mean tree depth, and where the chains
+stand at different points `chains` gives each one's count: past the phase shown
+as `warmup+draws`, not yet started as `-`; past eight chains, how many have
+ended, are running and wait. The callback gets `(phase, count, total, logp,
+divergences)` of the same chain, counted in this batch.
 
 Until 2026-11-25 chain 1 alone reported, and `sampling done` meant that chain
 1 had ended. On the affect pilot the second chain of fit L's probe sampled for
@@ -827,11 +942,11 @@ effect report and nearly stopped, which would have lost both chains' draws
 (review/PILOT-stalls-read-by-gdb-2026-11-25.md).
 """
 mutable struct _ChainsReport
+    line::Union{Nothing,CTSEMSampleLine}
     reporter::CTSEMProgress
     callback::CTSEMCallback
     nwarmup::Int
     ndraws::Int
-    logp_label::String
     # Per chain: phase (0 not started, 1 warm-up, 2 draws, 3 ended), count in
     # that phase, when the phase began, and what the line shows of it.
     phase::Vector{Int}
@@ -850,13 +965,12 @@ mutable struct _ChainsReport
     lock::ReentrantLock
 end
 
-function _ChainsReport(enabled::Bool, nchains::Integer, nwarmup::Integer,
-    ndraws::Integer; overwrite::Bool=true, sink=nothing, callback=nothing,
-    logp_label::String="logp")
+function _ChainsReport(line::Union{Nothing,CTSEMSampleLine}, nchains::Integer,
+    nwarmup::Integer, ndraws::Integer; callback=nothing)
     n = Int(nchains)
-    return _ChainsReport(CTSEMProgress(enabled; label="sampling", overwrite=overwrite,
-            sink=sink),
-        CTSEMCallback(callback), Int(nwarmup), Int(ndraws), logp_label,
+    return _ChainsReport(line,
+        line === nothing ? CTSEMProgress(false) : _sample_stage(line, "sampling"),
+        CTSEMCallback(callback), Int(nwarmup), Int(ndraws),
         zeros(Int, n), zeros(Int, n), zeros(n), fill(NaN, n), fill(NaN, n),
         fill(NaN, n), fill(NaN, n), zeros(Int, n), zeros(Int, n), 0, 0,
         ReentrantLock())
@@ -973,17 +1087,29 @@ function _chains_show!(r::_ChainsReport)
     done = r.at[k]
     total = warm ? r.nwarmup : r.ndraws
     div = warm ? sum(r.wdiv) : sum(r.sdiv)
-    if _due(r.reporter)
-        fields = [@sprintf("%s %11.2f", r.logp_label, r.logp[k])]
-        (warm && isfinite(r.eps[k])) && push!(fields, @sprintf("eps %8.2e", r.eps[k]))
-        isfinite(r.depth[k]) && push!(fields, @sprintf("depth %4.1f", r.depth[k]))
+    line = r.line
+    if line !== nothing && _due(r.reporter)
+        fields = String[]
+        if line.details
+            push!(fields, @sprintf("logp %11.2f", r.logp[k]))
+            (warm && isfinite(r.eps[k])) && push!(fields, @sprintf("eps %8.2e", r.eps[k]))
+            isfinite(r.depth[k]) && push!(fields, @sprintf("depth %4.1f", r.depth[k]))
+            (warm && isfinite(r.accept[k])) &&
+                push!(fields, @sprintf("accept %.2f", r.accept[k]))
+            push!(fields, _chains_field(r, warm))
+        end
         push!(fields, @sprintf("div %d", div))
-        (warm && isfinite(r.accept[k])) &&
-            push!(fields, @sprintf("accept %.2f", r.accept[k]))
-        push!(fields, _chains_field(r, warm))
+        elapsed = time() - r.since[k]
         r.reporter.label = warm ? "warmup" : "sampling"
-        _progress_line(r.reporter, done, total, fields...;
-            elapsed=time() - r.since[k])
+        if warm
+            _progress_line(r.reporter, done, total, fields...; elapsed=elapsed)
+        elseif line.total > 0
+            _progress_line(r.reporter, line.draws + done, line.total, fields...;
+                elapsed=elapsed, before=line.draws)
+        else
+            _emit(r.reporter, "  " * join(filter(!isempty, vcat(
+                string("sampling ", line.draws + done, " draws a chain"), fields)), " | "))
+        end
     end
     # Warm-up's end is told whatever the callback's clock says, as each chain
     # told it before.
@@ -994,45 +1120,34 @@ function _chains_show!(r::_ChainsReport)
     return nothing
 end
 
-"""
-    _chains_done!(r, closing)
-
-Once every chain has ended: the callback told the last state whatever its
-clock says, and the line closed with the run's time and `closing`.
-"""
-function _chains_done!(r::_ChainsReport, closing::AbstractString)
+"""Once every chain has ended: the callback told the last state whatever its
+clock says."""
+function _chains_done!(r::_ChainsReport)
     Base.@lock r.lock begin
         k = r.last
         k > 0 && _invoke_callback(r.callback, "sampling", r.at[k], r.ndraws, r.logp[k],
             sum(r.sdiv); force=true)
-        r.reporter.label = "sampling"
-        _progress_done(r.reporter, closing)
     end
     return nothing
 end
 
 """
-    _chains_reporting(f, r, closing)
+    _chains_reporting(f, r)
 
-`f()`, which runs the chains, and then `r` closed with `closing`
-(`_chains_done!`). Where `f` throws, the line is ended instead, so that what R
-prints next does not land inside it.
+`f()`, which runs the chains, and then `r` told they have ended
+(`_chains_done!`). Where `f` throws, the line is ended, so that what R prints
+next does not land inside it.
 """
-function _chains_reporting(f, r::_ChainsReport, closing::AbstractString)
+function _chains_reporting(f, r::_ChainsReport)
     out = try
         f()
     catch
         _progress_break(r.reporter)
         rethrow()
     end
-    _chains_done!(r, closing)
+    _chains_done!(r)
     return out
 end
-
-"""`4 chains of 500 warmup + 500 draws`, or `of 500 draws` without warm-up."""
-_chains_closing(nchains::Integer, nwarmup::Integer, ndraws::Integer) =
-    string(nchains, nchains == 1 ? " chain of " : " chains of ",
-        nwarmup > 0 ? string(nwarmup, " warmup + ") : "", ndraws, " draws")
 
 """
     _ctsem_call_hook(f, args...)

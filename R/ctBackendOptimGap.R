@@ -993,6 +993,18 @@
   if (identical(status, "unidentified")) "saturated" else status
 }
 
+# summary()'s line on convergence: yes, or why not. `NULL` for a fit that was
+# not certified. The numbers stay in `fit$uncertainty$certification`.
+.ctBackendConvergedText <- function(certification) {
+  status <- .ctBackendCertificationStatus(certification)
+  if (!length(status)) return(NULL)
+  if (identical(status, "certified")) return("yes")
+  if (identical(status, "saturated")) return(paste("yes, but the data do not",
+    "determine every parameter. See fit$identifiability."))
+  paste0(if (identical(status, "unknown")) "not known" else "no", ", ",
+    certification$reason, ". See fit$uncertainty$certification.")
+}
+
 # The one convergence statement a fit makes.
 #
 # Five cases, and they are genuinely different things to tell a user:

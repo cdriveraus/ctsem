@@ -280,6 +280,9 @@ test_that("new data replaces a julia fit's data and keeps its estimates", {
   expect_equal(unique(ctsem:::.ctFitLongData(updated)$id), kept)
   expect_equal(ctsem:::.ctFitIdMap(updated)$original, kept)
   expect_identical(updated$estimate, fit$estimate)
+  # The summary's residuals are the new data's.
+  expect_equal(as.numeric(ctsem:::.ctFitPriorErrors(updated)),
+    as.numeric(.quietly(ctKalmanArray(updated))$errprior), tolerance = 1e-6)
   # And the result is a fit the rest of the package can use, by the ids the
   # user knows its subjects by.
   predicted <- .quietly(ctKalman(updated, subjects = kept))
