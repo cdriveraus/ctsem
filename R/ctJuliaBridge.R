@@ -62,7 +62,7 @@
 }
 
 #' @keywords internal
-.ctJuliaCall <- function(name, ..., .defer = FALSE) {
+.ctJuliaCall <- function(name, ..., .defer = FALSE, .waiting = NULL) {
   wire <- .ctJuliaWire()
   if (is.null(wire)) return(.ctJuliaCallFallback(name, ...))
   .ctJuliaCheckSwallowed()
@@ -92,13 +92,14 @@
   # However the call ends, error and Escape included (`.ctJuliaForgetCallbacks()`).
   registered <- wire$pkgLocal$lastCallbackId
   on.exit(.ctJuliaForgetCallbacks(wire, registered), add = TRUE)
-  result <- .ctJuliaExchange(wire, name, args)
+  result <- .ctJuliaExchange(wire, name, args, .waiting)
   .ctJuliaReleaseRefs(wire)
   result
 }
 
 #' @keywords internal
-.ctJuliaEval <- function(expr) .ctJuliaCall("RConnector.mainevalcmd", expr)
+.ctJuliaEval <- function(expr, .waiting = NULL)
+  .ctJuliaCall("RConnector.mainevalcmd", expr, .waiting = .waiting)
 
 # `JuliaConnectoR::juliaPut()`, sent through `.ctJuliaCall()`.
 #' @keywords internal
@@ -148,7 +149,7 @@
 
 # Writing a request and reading a reply ---------------------------------------
 
-.ctJuliaExchange <- function(wire, name, args) {
+.ctJuliaExchange <- function(wire, name, args, waiting = NULL) {
   force(args)
   request <- .ctJuliaBuffered(wire, function(buffer) {
     writeBin(wire$CALL, buffer)
@@ -156,7 +157,7 @@
     wire$writeList(args)
   })
   .ctJuliaSend(wire, request, name)
-  .ctJuliaAwait(wire, name)
+  .ctJuliaAwait(wire, name, waiting = waiting)
 }
 
 # A whole message as bytes, written nowhere yet.
@@ -228,10 +229,12 @@
 
 # Read messages until the reply to `name` arrives. `discard` is the settling of
 # an interrupted call: its output is dropped, a callback it makes is refused,
-# and its result or failure is read and thrown away.
-.ctJuliaAwait <- function(wire, name, discard = FALSE, announce = NULL) {
+# and its result or failure is read and thrown away. `waiting` is called about
+# once a second while nothing arrives (`.ctJuliaWaitingLine()`).
+.ctJuliaAwait <- function(wire, name, discard = FALSE, announce = NULL,
+  waiting = NULL) {
   repeat {
-    type <- .ctJuliaNextMessage(wire, name, discard)
+    type <- .ctJuliaNextMessage(wire, name, discard, waiting)
     done <- suspendInterrupts(.ctJuliaTakeMessage(wire, type, discard, name))
     if (is.list(done)) {
       if (identical(done$kind, "result")) return(done$value)
@@ -253,10 +256,12 @@
 # end, which is how a Julia that has died is told apart from one that is busy.
 # JuliaConnectoR's own reader treats both as "nothing yet" and spins at full CPU
 # for the rest of the R session.
-.ctJuliaNextMessage <- function(wire, name, discard) {
+.ctJuliaNextMessage <- function(wire, name, discard, waiting = NULL) {
   con <- wire$pkgLocal$con
   byte <- withCallingHandlers({
     repeat {
+      if (!is.null(waiting)) while (!isTRUE(tryCatch(
+        socketSelect(list(con), timeout = 1), error = function(e) TRUE))) waiting()
       byte <- readBin(con, "raw", 1L)
       if (length(byte)) break
       if (isTRUE(tryCatch(socketSelect(list(con), timeout = 0), error = function(e) TRUE))) {
@@ -268,6 +273,7 @@
     }
     byte
   }, interrupt = function(cnd) {
+    if (!is.null(waiting)) waiting("break")
     if (discard) {
       .ctJuliaKill()
       message("Julia stopped; the next call starts a new session.")
@@ -764,12 +770,51 @@
 # project). So the build gets one arena, and the variable goes again once the
 # engine has loaded, so that processes the session starts later keep glibc's
 # default. A value set outside ctsem wins; other platforms ignore it.
+#
+# The build says nothing itself and holds the prompt for minutes, so the wait
+# does. A load of a built engine takes a few seconds and says nothing.
 .ctJuliaUseEngine <- function() {
-  .ctJuliaEval(paste0(
+  waiting <- .ctJuliaWaitingLine(paste0("Compiling ctsem's Julia engine. This ",
+    "usually takes 5 to 20 minutes, once for each version of ctsem."))
+  on.exit(waiting("break"), add = TRUE)
+  .ctJuliaEval(.waiting = waiting, expr = paste0(
     "let set = !haskey(ENV, \"MALLOC_ARENA_MAX\"); ",
     "set && (ENV[\"MALLOC_ARENA_MAX\"] = \"1\"); ",
     "try; Core.eval(Main, :(using ContinuousTimeSEM)); ",
     "finally; set && delete!(ENV, \"MALLOC_ARENA_MAX\"); end; nothing; end"))
+  waiting("done")
+}
+
+# What to show while Julia is on a step that is slow and cannot report for
+# itself, such as a build: a function to call about once a second
+# (`.ctJuliaCall(.waiting = )`). Nothing for the first `after` seconds, then
+# `text`, then the time taken so far, in one line that is rewritten. Where a
+# line cannot be rewritten, a log say, `text` alone. `"done"` closes the line
+# with the time taken, `"break"` only ends it.
+.ctJuliaWaitingLine <- function(text, after = 15,
+  overwrite = .ctProgressOverwrite(1)) {
+  started <- proc.time()[["elapsed"]]
+  said <- FALSE
+  open <- FALSE
+  sink <- .ctProgressSink(overwrite)
+  function(kind = "update") {
+    taken <- floor(proc.time()[["elapsed"]] - started)
+    if (identical(kind, "update")) {
+      if (taken < after) return(invisible(NULL))
+      if (!said) message(text)
+      said <<- TRUE
+      if (overwrite) sink(paste0("  ", .ctDuration(taken), " so far"))
+      open <<- overwrite
+    } else if (identical(kind, "done")) {
+      if (said) sink(paste0("  finished in ", .ctDuration(taken)), "done")
+      open <<- FALSE
+      said <<- FALSE
+    } else if (open) {
+      sink("", "break")
+      open <<- FALSE
+    }
+    invisible(NULL)
+  }
 }
 
 # "Starting Julia 1.12.5 with 2 threads ...", in place of JuliaConnectoR's

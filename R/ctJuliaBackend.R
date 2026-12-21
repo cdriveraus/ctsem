@@ -478,7 +478,7 @@
 #' \code{CTSEM_JULIA_AGREE=yes} is set.
 #'
 #' The first call downloads and precompiles the dependencies (roughly 120 MB)
-#' and compiles the engine, which takes several minutes. Later sessions reuse
+#' and compiles the engine, which takes 5 to 20 minutes. Later sessions reuse
 #' both, and the first fit of a new model in a session then takes only
 #' seconds longer than later fits. Models with a categorical indicator, or
 #' with more than four random effects per subject under the Laplace
@@ -660,6 +660,7 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
         if (is.null(loadfail)) "" else paste0("\nJulia reported:\n", loadfail),
         call. = FALSE)
     }
+    message("Downloading the Julia packages ...")
 
     # `Pkg.instantiate()` precompiles the environment, and then `using` precompiles
     # the engine again -- two full builds of the same package on every fresh

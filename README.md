@@ -55,7 +55,7 @@ library(ctsem)
 ctJuliaInstall()   # once, to set up Julia
 ```
 
-The first fit after installing takes a few minutes longer while the
+The first fit after installing takes 5 to 20 minutes longer while the
 engine compiles. Without Julia, `ctFit(..., backend = 'stan')` fits
 models as ctsem 3 did.
 

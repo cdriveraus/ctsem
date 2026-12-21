@@ -76,7 +76,9 @@
     if (building || (file.exists(failed) && isTRUE(age < 7))) return(NULL)
     unlink(dir, recursive = TRUE)
   }
-  if (!.ctJuliaServerBuildable(internals, bin)) return(NULL)
+  if (!.ctJuliaServerBuildable(internals, bin) &&
+      !(.ctJuliaTablesRestore(internals, bin) &&
+        .ctJuliaServerBuildable(internals, bin))) return(NULL)
   staging <- paste0(dir, "-partial-", Sys.getpid())
   unlink(staging, recursive = TRUE)
   laid <- tryCatch(.ctJuliaServerLayout(staging, internals), error = function(e) FALSE)
@@ -139,6 +141,45 @@
     stdout = TRUE, stderr = TRUE, timeout = 120, env = internals$env())),
     error = function(e) conditionMessage(e))
   any(grepl("CTSEM-RSERVER-BUILDABLE", out, fixed = TRUE))
+}
+
+# Fetch Tables where this Julia's environment lists it and its source is not in
+# the depot, as after copying `environments/` to a new computer or deleting
+# `packages/`. JuliaConnectoR cannot: its `Pkg.add("Tables")` does nothing for a
+# package already listed, so its import fails, in every session. Resolved in a
+# temporary environment holding Tables alone with the listed manifest, which
+# fetches Tables and what it needs at the listed versions, and neither changes
+# the user's environment nor downloads the rest of it. TRUE once Tables is
+# there; FALSE where it is not listed (JuliaConnectoR then installs it) or
+# could not be fetched.
+.ctJuliaTablesRestore <- function(internals, bin) {
+  script <- tempfile("tables-restore", fileext = ".jl")
+  on.exit(unlink(script), add = TRUE)
+  writeLines(c(
+    "import Pkg",
+    "ENV[\"JULIA_PKG_PRECOMPILE_AUTO\"] = \"0\"",
+    "id = Base.PkgId(Base.UUID(\"bd369af6-aec1-5ad0-b16a-f7cc5008161c\"), \"Tables\")",
+    "listed = get(Pkg.project().dependencies, \"Tables\", nothing) == id.uuid",
+    "if listed && Base.locate_package(id) === nothing",
+    "  manifest = Base.project_file_manifest_path(Base.active_project())",
+    "  mktempdir() do dir",
+    "    write(joinpath(dir, \"Project.toml\"), \"[deps]\\nTables = \\\"$(id.uuid)\\\"\\n\")",
+    "    cp(manifest, joinpath(dir, \"Manifest.toml\"))",
+    "    Pkg.activate(dir; io = devnull)",
+    "    Pkg.resolve(io = devnull)",
+    "    Pkg.instantiate(io = devnull)",
+    "    Pkg.activate(; io = devnull)",
+    "  end",
+    "  Base.locate_package(id) === nothing || print(\"CTSEM-TABLES-RESTORED\")",
+    "end"), script)
+  out <- tryCatch(suppressWarnings(system2(file.path(bin, .ctJuliaExeName()),
+    c("--startup-file=no", "--history-file=no", shQuote(script)),
+    stdout = TRUE, stderr = TRUE, timeout = 300, env = internals$env())),
+    error = function(e) conditionMessage(e))
+  restored <- any(grepl("CTSEM-TABLES-RESTORED", out, fixed = TRUE))
+  if (restored) message("Downloaded the Julia package Tables, which Julia listed ",
+    "as installed but did not have.")
+  restored
 }
 
 # What the server's source needs to be a package, each as `(file, from, to)`
