@@ -79,7 +79,7 @@ n_subjects <- 8
 tpoints <- 8
 
 gen_model <- ctModel(
-  type = "omx",
+  type = "ct",
   Tpoints = tpoints,
   n.latent = 1,
   n.manifest = 1,
