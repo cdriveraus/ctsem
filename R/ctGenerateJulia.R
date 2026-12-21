@@ -545,6 +545,10 @@
   prepared <- .ctGeneratePrepare(model, skeleton, values = values,
     project = project, quiet = quiet)
   handle <- prepared$handle
+  # Dropped with the call: scripts generate one subject or data set at a time
+  # in a loop, and each changed value or time would leave another objective in
+  # the session. Building it again for a repeated call takes about 0.02 s.
+  on.exit(.ctJuliaForgetObjective(handle), add = TRUE)
   # A zero-length vector deadlocks the JuliaConnectoR bridge, and a fully
   # fixed model has no free parameters, so one unread element is sent instead.
   raw <- if (length(prepared$raw)) prepared$raw else 0

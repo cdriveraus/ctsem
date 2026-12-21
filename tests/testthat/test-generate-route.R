@@ -125,6 +125,15 @@ test_that("generated column names follow the model, backend julia", {
   expect_true(all(is.finite(d[, "Y1"])))
 })
 
+test_that("generating leaves no objective in the session", {
+  # A script that generates a subject or a data set at a time, with other
+  # values each time, kept one more for every call.
+  skip_without_julia()
+  before <- .ctJuliaCacheKeys()
+  suppressMessages(ctGenerate(.route_model(), n = 2, backend = "julia"))
+  expect_identical(.ctJuliaCacheKeys(), before)
+})
+
 # A default-named model is the case every existing caller has, and it keeps the
 # names it always had -- the point of the fix is the lookup, not a rename.
 test_that("default names are unchanged on both routes", {
