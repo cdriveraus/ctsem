@@ -237,7 +237,7 @@ values, and of persons with chosen values of a time independent predictor, as
   diffusion, initial and measurement error covariance matrices. Use
   `covariances = FALSE` for the standard deviations and correlation
   parameters instead.
-- `ctGenerate(backend = 'julia')` simulates data from any model, including random
+- `ctGenerate()` simulates data from any model, including random
   effects and non-Gaussian indicators.
 - `ctPower()` compares study designs by simulation: bias, interval coverage
   and power for chosen parameters or quantities computed from them.
