@@ -89,3 +89,44 @@ test_that("a fresh session runs the precompiled server, with the real Tables", {
   # Recorded as ctsem's own session, not as one someone else started.
   expect_false(is.null(res$pid))
 })
+
+test_that("Tables listed as installed but missing from the depot is fetched", {
+  skip_on_cran()
+  skip_without_julia()
+  skip_if_offline()
+  internals <- ctsem:::.ctJuliaServerInternals()
+  skip_if(is.null(internals))
+  bin <- ctsem:::.ctJuliaBin()
+  # The state a Julia folder is in when its environments were copied to a new
+  # computer without its packages: added, then the source deleted.
+  # JuliaConnectoR's own `Pkg.add("Tables")` does nothing there.
+  depot <- tempfile("depot")
+  dir.create(depot)
+  on.exit(unlink(depot, recursive = TRUE, force = TRUE), add = TRUE)
+  # The trailing separator keeps Julia's own depots, for its standard library.
+  withr::local_envvar(JULIA_DEPOT_PATH = paste0(depot, .Platform$path.sep),
+    JULIA_PKG_PRECOMPILE_AUTO = "0")
+  # Not listed: JuliaConnectoR installs it, so there is nothing to restore.
+  expect_false(ctsem:::.ctJuliaTablesRestore(internals, bin))
+  script <- tempfile(fileext = ".jl")
+  writeLines("import Pkg; Pkg.add(\"Tables\"; io = devnull)", script)
+  suppressWarnings(system2(file.path(bin, ctsem:::.ctJuliaExeName()),
+    c("--startup-file=no", shQuote(script)), stdout = TRUE, stderr = TRUE,
+    env = internals$env()))
+  tables <- file.path(depot, "packages", "Tables")
+  skip_if_not(dir.exists(tables), "Tables could not be downloaded")
+  listed <- list.files(file.path(depot, "environments"), recursive = TRUE,
+    full.names = TRUE)
+  before <- tools::md5sum(listed)
+  # Forced: Julia writes package files read-only.
+  unlink(tables, recursive = TRUE, force = TRUE)
+  expect_false(dir.exists(tables))
+  expect_false(ctsem:::.ctJuliaServerBuildable(internals, bin))
+  expect_message(restored <- ctsem:::.ctJuliaTablesRestore(internals, bin),
+    "Downloaded the Julia package Tables")
+  expect_true(restored)
+  expect_true(dir.exists(tables))
+  expect_true(ctsem:::.ctJuliaServerBuildable(internals, bin))
+  # The user's own environment is as it was.
+  expect_identical(tools::md5sum(listed), before)
+})
