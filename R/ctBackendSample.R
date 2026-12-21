@@ -1808,7 +1808,7 @@
     as.integer(result$ndraws), target$hessian,
     target$estimate[seq_len(target$npar)], marginal = isTRUE(target$marginal),
     ess_target = .ctBackendSampleTargetESS(control),
-    rhat_target = .ctBackendSampleTargetRhat(control))
+    rhat_target = .ctBackendSampleTargetRhat(control), cores = cores)
   # The maximum check's record, or why the run made none.
   out$sample$maximumcheck <- result[["maximumcheck"]]
   out$sample$nomaximumcheck <- result[["nomaximumcheck"]]
@@ -1853,7 +1853,7 @@
 #' @keywords internal
 .ctBackendSampleAssemble <- function(fit, result, npar, saveEffects, chains,
   warmup, draws, hessian, startvalues, marginal = FALSE, ess_target = NA_real_,
-  rhat_target = 1.01) {
+  rhat_target = 1.01, cores = NULL) {
 
   # The row count is `ndim` when the effects were saved and `npar` when they
   # were not, so it is read off the result rather than assumed -- reshaping an
@@ -2034,7 +2034,7 @@
   # Neither report is worth the draws: where one fails the fit keeps them.
   out$transformedpars <- .ctBackendStoredReport(.ctBackendConstrainCache(out,
     fresh = TRUE), "Computing the transformed parameters")
-  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out),
+  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out, cores),
     "Computing the prediction errors")
   # Each group's posterior of its effects: from the draws when the effects were
   # sampled, and otherwise -- a marginal sample -- from the Laplace or

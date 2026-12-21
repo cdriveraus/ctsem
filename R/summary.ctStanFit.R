@@ -417,13 +417,13 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @param priorcheck Whether or not to use \code{priorchecking} to compare
 #'   posterior mean and sd to prior mean and sd. \code{backend='stan'} only.
 #'   \code{priorcheck = TRUE} is an error for a julia fit.
-#' @param residualcov If TRUE, also report the covariance of the one step ahead
+#' @param residualcov If TRUE, report the covariance of the one step ahead
 #'   prediction errors, divided by the standard deviations of the observed
-#'   variables, so a diagonal value is the proportion of a variable's variance
-#'   that is not predicted. When random effects are integrated with a Laplace
-#'   approximation, the default, each subject's effects are estimated from all
-#'   of their observations, and the values are smaller than for predicting new
-#'   observations.
+#'   variables. A diagonal value is the proportion of a variable's variance
+#'   that is not predicted from the subject's earlier observations. With
+#'   more than one level of random effects, each subject's effects are estimated
+#'   from all of their observations, and the values are smaller than the errors of
+#'   predicting new observations.
 #' @param ... Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.
 #' @return List containing summary items, with a \code{print} method for readable console and knitr output.
 #'   The values are not rounded.
@@ -475,7 +475,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @method summary ctStanFit
 #' @export
 
-summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = FALSE,...){
+summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = TRUE,...){
   
   if(!'ctStanFit' %in% class(object)) stop('Not a ctStanFit object!')
   
@@ -501,12 +501,10 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   if(residualcov){ #cov of residuals
     # Shared with the julia backend (.ctBackendResidCovStd in ctBackendSummary.R)
     # rather than recomputed here -- same algorithm, reached through the
-    # backend-neutral accessors, and it also carries the conditioning note the
-    # julia summary already reports.
+    # backend-neutral accessors.
     residCovStd <- .ctBackendResidCovStd(object)
     if(!is.null(residCovStd)){
       out$residCovStd <- residCovStd
-      out$residCovStdConditioning <- attr(residCovStd, 'conditioning')
     }
   }
   

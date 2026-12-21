@@ -61,11 +61,12 @@ subjects, 1 to N, with a message. If FALSE, they are read as that numbering.}
   none, giving the trajectory implied by the population parameters alone.
   Defaults to the innermost id. Ignored for other fits.
 
-  With a single level of random effects included, each subject's predicted
-  and updated values use the posterior of its random effects given its
-  observations up to each time, and its smoothed values use their mode
-  given its whole record. Otherwise all values use the modes given each
-  subject's whole record. These modes are those of the fit, and do not
+  With one level of random effects, in an optimised or a sampled fit, each
+  subject's predicted and updated values use its random effects as estimated
+  from its observations up to each time, and its smoothed values use them as
+  estimated from its whole record. With more than one level, all values use
+  the random effects estimated from each subject's whole record, and a
+  warning says so. The whole record's estimates are those of the fit, and do not
   change when this call changes which rows are filtered (selected subjects,
   a time grid, \code{removeObs}). So with every observation withheld, the
   smoothed values still use the subject's own random effects.}
@@ -81,7 +82,7 @@ kept for any number of subjects. A subject's predicted (prior) and updated
 values are conditional on its rows in \code{newdata} up to each time, and
 its smoothed values on all of its rows. For a fit with random effects this
 includes the subject's random effects (as estimated from those rows for a
-Laplace fit with one level of random effects, and otherwise as
+Laplace or sampled fit with one level of random effects, and otherwise as
 \code{randomEffects} describes), so a subject with no observations gets the
 population's prediction for its covariate values. A row with nothing
 observed gives a prediction at that time. A time dependent predictor left

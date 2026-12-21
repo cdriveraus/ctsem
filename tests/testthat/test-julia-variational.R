@@ -425,8 +425,9 @@ test_that("a variational fit's predictions from earlier rows are its approximati
   expect_gt(stats::median(abs(seq$effect[2, last, 1] - lseq$effect[2, last, 1]) / sd),
     0.05)
   expect_true(all(is.finite(seq$y[1, , 1])) && all(seq$ycov[1, , 1, 1] > 0))
-  said <- capture_messages(ctKalman(vf, subjects = 1:2))
-  expect_true(any(grepl("^Variational fit: predicted", said)))
+  # ctKalman() reports these rows.
+  expect_equal(as.numeric(ctKalmanArray(vf)$yprior), as.numeric(seq$y[1, , ]),
+    tolerance = 1e-6)
 })
 
 # A person-specific loading whose sign the data barely say: each person's

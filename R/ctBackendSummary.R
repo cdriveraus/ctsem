@@ -2343,7 +2343,7 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 }
 
 .ctBackendSummary <- function(object, timeinterval = 1, digits = NULL, parmatrices = TRUE,
-  residualcov = FALSE, ...) {
+  residualcov = TRUE, ...) {
   has_posterior <- !is.null(object$estimate$rawposterior)
   out <- list()
 
@@ -2377,13 +2377,8 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     residCovStd <- .ctBackendResidCovStd(object)
     if (!is.null(residCovStd)) {
       out$residCovStd <- residCovStd
-      # As a field rather than only an attribute on the matrix: attributes do
-      # not reliably survive the way a summary is assembled and printed, and
-      # this is not decoration. The augmented, Laplace and sampled routes
-      # condition the residuals on different things -- effects learned
-      # observation by observation, effects from a subject's whole record, and
-      # the posterior mean respectively -- so the same table means three
-      # different quantities and a reader comparing fits needs to know which.
+      # As a field rather than only an attribute on the matrix, which does not
+      # reliably survive the way a summary is assembled and printed.
       out$residCovStdConditioning <- attr(residCovStd, "conditioning")
     }
   }
@@ -2722,25 +2717,32 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
 # and both want exactly this. Caching the whole filter output for it was 18
 # arrays where one was wanted, and on the julia backend that is a bridge
 # transfer rather than a memory cost: `etacov` alone is `nrows * nlatent^2`.
+#
+# Random effects that are coordinates (`.ctSpecEffectsAreCoordinates()`) are
+# taken from each subject's earlier rows, as those of an augmented fit's states
+# are. Taken from the whole record they had seen the row they predict: with a
+# random initial mean every subject's first row was fitted almost exactly, and
+# the errors' variance at ten rows a subject came out a fifth of its value. The
+# engine solves the effects again as a record grows (`predicted = TRUE` of
+# `ctsem_laplace_sequential`). A sampled fit is predicted at its estimate, the
+# posterior median of the parameters, in the same way.
 #' @keywords internal
-.ctBackendPriorErrors <- function(fit) {
+.ctBackendPriorErrors <- function(fit, cores = NULL) {
   observed <- .ctFitObservedY(fit)
-  # `y` from the engine is the *prior prediction*; the observations are already
-  # on this side. So only that one array need cross, not the covariances.
-  raw <- try(.ctBackendKalmanRaw(fit, as.numeric(fit$estimate$raw),
-    subjectmatrices = FALSE, fields = "y"), silent = TRUE)
-  if (inherits(raw, "try-error") || is.null(raw$y)) return(NULL)
-  # The engine hands this back manifest-major, and sometimes with a leading
-  # sample dimension, so the shape is rebuilt from the length rather than
-  # trusted. `.ctBackendPriorErrors` is checked against a full filter pass in
-  # the test suite, which is what pins the ordering.
-  # The engine stacks three predictions -- prior, updated, smoothed -- as
-  # `3 x nrows x nmanifest`. The first is the one a prior residual is defined
-  # against.
-  predicted <- raw$y
-  if (length(dim(predicted)) == 3L) {
-    predicted <- predicted[1L, , , drop = TRUE]
-  }
+  raw <- as.numeric(fit$estimate$raw)
+  # Only the prior prediction crosses: the observations are on this side.
+  predicted <- try(.ctBackendWithMaxChunks(cores,
+    if (.ctBackendSequentialApplies(fit$model_spec)) {
+      .ctBackendJuliaValue(.ctJuliaModule(fit$model_spec$project)$ctsem_laplace_sequential(
+        .ctJuliaObjective(fit), .ctJuliaNumericVector(raw), predicted = TRUE))$y1
+    } else {
+      # The engine stacks three predictions -- prior, updated, smoothed -- as
+      # `3 x nrows x nmanifest`.
+      .ctBackendKalmanRaw(fit, raw, subjectmatrices = FALSE, fields = "y")$y[1L, , ]
+    }), silent = TRUE)
+  if (inherits(predicted, "try-error") || is.null(predicted)) return(NULL)
+  # The shape is rebuilt from the length rather than trusted. The test suite
+  # checks these against a full filter pass, which pins the ordering.
   predicted <- matrix(as.numeric(predicted), nrow = nrow(observed))
   if (!identical(dim(predicted), dim(observed))) return(NULL)
   errors <- observed - predicted
@@ -2748,31 +2750,16 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
   errors
 }
 
-# Whichever backend and route produced the fit, say what the residuals are
-# conditional on. The three answers are genuinely different quantities and a
-# reader comparing them across fits needs to know which they have. A model
-# with no random effects has nothing to say here: every residual is
-# conditional on the parameters alone, and the last answer, reached by
-# elimination, described effects such a model does not have (the ctsem
-# book's N = 1 model). A fit whose structure cannot be read keeps the note.
+# What summary() says of the residual covariance where it is not the errors of
+# predicting each row from the subject's earlier ones, as it is on every other
+# fit: more than one level of random effects (`.ctBackendSequentialApplies()`).
 #' @keywords internal
 .ctFitResidualConditioning <- function(fit) {
-  if (!isTRUE(tryCatch(.ctFitHasRandomEffects(fit), error = function(e) TRUE))) {
-    return(NULL)
-  }
-  sampled <- !is.null(fit$sample) ||
-    identical(fit$uncertainty$settings$method, "sampling")
-  laplace <- !is.null(fit$model_spec$laplace)
-  if (sampled && laplace) {
-    return(paste("at the posterior median of the population parameters, with each",
-      "subject's random effects re-estimated from their whole record"))
-  }
-  if (laplace) {
-    return(paste("each subject's random effects are estimated from all of their",
-      "observations, so these are smaller than the errors of predicting new ones"))
-  }
-  paste("on random effects carried as states and learned observation by",
-    "observation, so early residuals for a subject are larger than late ones")
+  spec <- fit$model_spec
+  if (is.null(spec) || !.ctSpecEffectsAreCoordinates(spec) ||
+      .ctBackendSequentialApplies(spec)) return(NULL)
+  paste("each subject's random effects are estimated from all of their",
+    "observations, so these are smaller than the errors of predicting new ones")
 }
 
 # The prior errors, from wherever this fit keeps them.

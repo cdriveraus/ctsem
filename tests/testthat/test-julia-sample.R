@@ -90,6 +90,15 @@ test_that("a sampled fit carries draws the summary machinery can read", {
   expect_equal(dim(sampled$transformedpars$samples),
     dim(sampled$estimate$rawposterior))
   expect_no_error(suppressWarnings(summary(sampled)))
+
+  # Its predictions use each subject's earlier rows alone, as an optimised
+  # fit's do: they are those of a fit whose estimate is the draws' median.
+  at <- fit
+  at$estimate$raw <- sampled$estimate$raw
+  k <- ctKalmanArray(sampled)
+  expect_equal(as.numeric(k$errprior),
+    as.numeric(suppressMessages(ctKalmanArray(at))$errprior), tolerance = 1e-8)
+  expect_equal(as.numeric(k$errprior), as.numeric(sampled$priorerrors), tolerance = 1e-8)
 })
 
 test_that("the diagnostics come back per parameter and per chain", {

@@ -185,6 +185,17 @@ test_that("Laplace and augmented agree where the integrand is exactly Gaussian",
 
   expect_true(laplace$laplace$inner_converged)
   expect_false(any(laplace$laplace$hessian_repaired))
+
+  # The summary's residuals: each row predicted from the subject's rows before
+  # it, its intercept estimated from those rows. The augmented filter learns the
+  # intercept row by row and is exact here. With the intercept taken from the
+  # whole record the first rows' errors were a small part of theirs.
+  first <- !duplicated(dat$id)
+  expect_equal(var(laplace$priorerrors[first, 1]), var(augmented$priorerrors[first, 1]),
+    tolerance = 0.02)
+  expect_equal(summary(laplace)$residCovStd, summary(augmented)$residCovStd,
+    tolerance = 0.02)
+  expect_null(summary(laplace)$residCovStdConditioning)
 })
 
 test_that("Laplace and augmented agree in discrete time too", {
@@ -329,41 +340,6 @@ test_that("verbose reports the optimiser trace and the inner solve", {
   # was never called.
   expect_true(any(grepl("optimise", emitted, fixed = TRUE)))
   expect_true(any(grepl("logpost", emitted, fixed = TRUE)))
-})
-
-test_that("the note about smoothed trajectories is said where a trajectory is", {
-  skip_without_julia()
-  model <- .laplace_test_model()
-  dat <- .laplace_test_data(nsubjects = 8, nobs = 5)
-
-  # Either note: a single-level fit's predicted and updated trajectories are
-  # sequential (laplace_sequential.jl) and say so in their own words.
-  note <- function(messages) sum(grepl("^Laplace fit: (trajectories|predicted)", messages))
-
-  # It used to be said by `.ctBackendKalmanRaw`, which is a filter pass rather
-  # than a trajectory: every julia fit runs one for its prior residuals,
-  # `ctLOO` runs one per fold and the summary runs one per posterior draw. So a
-  # note explaining how to read a picture was printed by every Laplace fit,
-  # whether or not anyone asked for a picture.
-  #
-  # `capture_messages` evaluates its argument in this frame, so the assignments
-  # below land here and the fit is reused.
-  expect_equal(note(capture_messages(fit <- suppressWarnings(ctFit(dat, model,
-    backend = "julia", intoverpop = "laplace",
-    optimcontrol = list(estonly = TRUE))))), 0L)
-  expect_equal(note(capture_messages(suppressWarnings(summary(fit)))), 0L)
-
-  # And said once -- not once per posterior draw -- by the two calls that do
-  # hand back trajectories.
-  expect_equal(note(capture_messages(ctPredict(fit, subjects = 1:2))), 1L)
-  expect_equal(note(capture_messages(ctKalmanArray(fit, subjects = 1:2))), 1L)
-
-  # Not at all for a fit whose random effects are carrier states, where the
-  # filtered output really is filtered.
-  augmented <- suppressMessages(suppressWarnings(ctFit(dat, model,
-    backend = "julia", intoverpop = "augmented",
-    optimcontrol = list(estonly = TRUE))))
-  expect_equal(note(capture_messages(ctPredict(augmented, subjects = 1:2))), 0L)
 })
 
 test_that("sequential trajectories take a row with nothing observed as no new information", {
@@ -854,12 +830,17 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   fit <- suppressMessages(suppressWarnings(ctFit(dat, model, backend = "julia",
     intoverpop = "laplace", optimcontrol = list(estonly = TRUE))))
 
-  # A Laplace fit can be filtered, so its prior residuals are available -- and
-  # they are conditioned on each subject's mode from their whole record, which
-  # is a different quantity from the augmented route's filtered residuals and
-  # is labelled as such.
+  # With more than one level the residuals and the predicted values take each
+  # subject's effects from their whole record, and both say so. The population's
+  # trajectory has no effects in it and says nothing.
   expect_false(is.null(fit$priorerrors))
   expect_match(attr(fit$priorerrors, "conditioning"), "all of their observations")
+  expect_warning(suppressMessages(ctPredict(fit, subjects = 1:2)),
+    "With more than one level of random effects")
+  expect_no_warning(suppressMessages(ctPredict(fit, subjects = 1:2,
+    randomEffects = "population")))
+  # Said by the calls that return predictions, and not by the summary's pass.
+  expect_false(any(grepl("whole record", capture_warnings(summary(fit)))))
 
   study <- dat$study[match(unique(dat$subject), dat$subject)]
   first_of <- function(k) { first <- !duplicated(k$id); k$yprior[1, first, 1] }
@@ -868,7 +849,7 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   # whatever the parameters, so it would look nearly identical at every level
   # and would not test anything.
   levels <- lapply(c("subject", "study", "population"), function(lv)
-    first_of(suppressMessages(ctKalmanArray(fit, pointest = TRUE,
+    first_of(suppressWarnings(ctKalmanArray(fit, pointest = TRUE,
       randomEffects = lv))))
   names(levels) <- c("subject", "study", "population")
 

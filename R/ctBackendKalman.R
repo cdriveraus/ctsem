@@ -101,43 +101,37 @@
   as.integer(position)
 }
 
-# What a Laplace fit's trajectories are conditional on, for the calls that
-# return trajectories. Silent for every other kind of fit.
-.ctBackendLaplaceTrajectoryNote <- function(spec, randomEffects) {
+# Warns where a trajectory's predicted values have seen the row they predict,
+# through random effects estimated from the whole record: more than one level of
+# them (`.ctBackendSequentialApplies()`). Everywhere else predicted and updated
+# values are what `ctPredict()` says they are, and nothing is said.
+.ctBackendWholeRecordWarning <- function(spec, randomEffects) {
   if (is.null(spec$laplace)) return(invisible(NULL))
   if (is.null(randomEffects)) randomEffects <- .ctSpecRandomEffectLevels(spec)[[1L]]$name
   # Validates the name here rather than leaving a bad one to error further in,
   # where the message would be about a level index.
   from <- .ctBackendLaplaceLevel(spec, randomEffects)
-  variational <- .ctBackendVariational(spec)
-  kind <- if (variational) "Variational fit: " else "Laplace fit: "
-  if (.ctBackendSequentialApplies(spec, from)) {
-    message(kind, "predicted and updated trajectories condition on each ",
-      "subject's earlier data only (random effects at their ",
-      if (variational) "approximation" else "posterior", " given ",
-      "it); smoothed ones on the whole record.")
+  # The population's trajectory has no random effects in it.
+  if (.ctBackendSequentialApplies(spec, from) || from > length(spec$laplace$levels)) {
     return(invisible(NULL))
   }
-  # A Laplace fit's effects are conditional modes; a 'none' fit samples them,
-  # and calling a draw a mode would be a different claim about the same number.
-  sampled <- identical(.ctBackendIntOverPop(spec), "none")
-  message(if (sampled) "Sampled random effects: " else kind,
-    "trajectories are conditional on random effects ",
-    if (sampled) "drawn for each subject" else
-      "estimated from each subject's whole record",
-    ", so they are the smoothed equivalent rather than filtered. ",
-    "randomEffects='", as.character(randomEffects), "'.")
+  warning("With more than one level of random effects, predicted and updated ",
+    "values use random effects estimated from each subject's whole record, so ",
+    "they are closer to the observations than predictions from earlier ",
+    "observations alone.", call. = FALSE)
   invisible(NULL)
 }
 
 # Whether a trajectory's predicted and updated passes can take each subject's
-# random effects from its earlier data alone (`ctsem_laplace_sequential`): a
-# Laplace fit, not a sampled one, a single level of random effects, and those
-# effects in the trajectory. A nested unit's group effects are shared, so one
-# member's truncated record would move them for the others.
+# random effects from its earlier data alone (`ctsem_laplace_sequential`):
+# effects that are coordinates, a single level of them, and those effects in the
+# trajectory. A nested unit's group effects are shared, so one member's
+# truncated record would move them for the others. A sampled fit is filtered at a
+# draw of its parameters or at their medians, its effects estimated there as a
+# Laplace fit's are, so it is predicted forward in the same way.
 .ctBackendSequentialApplies <- function(spec, from = 1L) {
-  !is.null(spec$laplace) && !identical(.ctBackendIntOverPop(spec), "none") &&
-    length(spec$laplace$levels) == 1L && identical(as.integer(from), 1L)
+  .ctSpecEffectsAreCoordinates(spec) && length(spec$laplace$levels) == 1L &&
+    identical(as.integer(from), 1L)
 }
 
 # `subjectvalues`, on the Laplace route: each subject's raw vector before
@@ -222,7 +216,9 @@
         particles = as.integer(getOption('ctsem.sequential.particles', 512L)),
         seed = as.integer(getOption('ctsem.sequential.seed', 20261011L)),
         compact = isTRUE(compact)) else
-      module$ctsem_laplace_sequential(arguments[[1L]], .ctJuliaNumericVector(raw),
+      # The objective that integrates in the filter what it can, a sampled
+      # fit's too: what it integrates costs one pass over a record.
+      module$ctsem_laplace_sequential(.ctJuliaObjective(fit), .ctJuliaNumericVector(raw),
         compact = isTRUE(compact), linear = linear))
     if (mixture) result$ess <- as.numeric(seq$ess)
     # The Gaussian items' distribution functions under the mixture, for errors
@@ -516,7 +512,7 @@
 #'   posterior given its whole record, the effects' uncertainty included in
 #'   every pass. On a variational fit both take the mean and covariance of the
 #'   fitted approximation instead. Otherwise every pass
-#'   takes the whole-record modes. A message says which once per call.
+#'   takes the whole-record modes, with a warning.
 #'
 #'   The whole-record modes are the ones the fit arrived at, and they stay
 #'   fixed however this call changes the rows being filtered. Selecting
@@ -543,21 +539,11 @@ ctBackendKalman <- function(fit, subjects = "all", timestep = "asdata",
 
   spec <- .ctBackendKalmanSpec(fit, subjects = subjects, timestep = timestep,
     maxtime = maxtime, removeObs = removeObs)
-  # Said here, at the one entry point that returns trajectories, because the
-  # difference is easy to miss and changes what the picture means. An
-  # augmented fit's random effects are carrier *states*, updated observation by
-  # observation, so its filtered output shows an effect being learned. A
-  # Laplace fit's predicted and updated passes do the same on one level of
-  # random effects (`.ctBackendSequentialApplies()`); elsewhere they take the
-  # mode from all of a subject's data at once, the smoothed equivalent.
-  #
-  # Not in `.ctBackendKalmanRaw`, where it used to be. Every julia fit runs a
-  # filter pass for its prior residuals, `ctLOO` runs one per fold and the
-  # summary runs one per posterior draw -- so a note about how to read a
-  # trajectory was printed by things that return no trajectory, and every
-  # Laplace fit said it whether or not anyone asked for a prediction.
-  # Not said for shifted subjects, whose every pass takes the values given.
-  if (is.null(subjectShift)) .ctBackendLaplaceTrajectoryNote(spec, randomEffects)
+  # At the one entry point that returns trajectories. `.ctBackendKalmanRaw()`
+  # also runs for residuals, for `ctLOO()`'s folds and for a summary's draws,
+  # which return none. Not for shifted subjects, whose every pass takes the
+  # values given.
+  if (is.null(subjectShift)) .ctBackendWholeRecordWarning(spec, randomEffects)
   model <- .ctFitModelObject(fit)
   samples <- .ctBackendKalmanSamples(fit, pointest, nsamples, collapsefunc, ...)
 

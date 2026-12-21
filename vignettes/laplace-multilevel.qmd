@@ -385,7 +385,7 @@ only, as a filter would, and smoothed trajectories use the whole record. With
 nested levels, as here, the random effects are estimated from each subject's
 whole record, so even `yprior` depends on the complete series. These are
 smoothed trajectories, and predictions from them are not out-of-sample
-forecasts. ctsem prints a message saying which applies.
+forecasts. ctsem warns when this applies.
 
 On this fit the random effects are not estimated again for a prediction. They
 are the ones the fit found, from the data the fit used, and stay fixed when a
