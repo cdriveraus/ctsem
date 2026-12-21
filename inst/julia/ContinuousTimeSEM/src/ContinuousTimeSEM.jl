@@ -89,7 +89,6 @@ include("cov_expm.jl")
 include("buffered_lyapunov.jl")
 include("series_discretization.jl")
 include("discrete_time_form.jl")
-include("log_likelihood.jl")
 # The mixture update's settings, buffers and record, before the workspace
 # and the tape hold them; its functions after the tape (mixture_update.jl).
 include("mixture_types.jl")

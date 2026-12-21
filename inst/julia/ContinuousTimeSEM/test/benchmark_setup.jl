@@ -58,9 +58,7 @@ function _cts_benchmark_substep_likelihood!(ws, values, objective)
         params.update_transforms, first_context)
     _ekf_update_step!(ws, pars, data, 1)
     log2π = log(2π)
-    likelihood = _kalman_loglikelihood_cholesky!(
-        ws.ll_buffer, ws.S, ws.ỹ, log2π, ws.manifest_dim,
-    )
+    likelihood = ws.steps.ll - ws.manifest_dim * log2π / 2
 
     previous_time = timesteps[1]
     @inbounds for observation in 2:length(timesteps)
@@ -82,9 +80,7 @@ function _cts_benchmark_substep_likelihood!(ws, values, objective)
             params.update_transforms, context)
         ContinuousTimeSEM.sdcovsqrt2cov!(ws.bufferΘ, pars.MANIFESTVAR, 0, ws.manifest_dim)
         _ekf_update_step!(ws, pars, data, observation)
-        likelihood += _kalman_loglikelihood_cholesky!(
-            ws.ll_buffer, ws.S, ws.ỹ, log2π, ws.manifest_dim,
-        )
+        likelihood += ws.steps.ll - ws.manifest_dim * log2π / 2
         previous_time = timesteps[observation]
     end
     return likelihood
