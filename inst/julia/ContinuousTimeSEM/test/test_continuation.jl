@@ -692,15 +692,20 @@ end
     worst = maximum(c.centre_error[U] for U in c.flagged if isfinite(c.centre_error[U]))
     @test worst > 0
     # A target the worst unit's cheap check exceeds: that unit is refined,
-    # the rest keep their rule and their cheap measure.
+    # the rest keep their rule and their cheap measure. A product rule is held
+    # to the flagged units' share of the target, since their errors add
+    # (`_continuation_refine_unit!`). This fixture's rules agree to rounding
+    # error, so the errors compared here are of order 1e-15.
     target = 0.5 * worst
     fine = ctsem_laplace_continuation(laplace, theta; tolerance=-1.0, draws_se=target)
     f = ctsem_laplace_continuation_info(fine)
     @test f.nflagged == c.nflagged
+    share = target / sqrt(length(fine.flagged))
     refined = 0
     for (k, U) in enumerate(fine.flagged)
         nodes = size(fine.rules[k].roots[1].points, 2)
-        if c.centre_error[U] <= target
+        @test fine.unit_rules[U].family === :product
+        if c.centre_error[U] <= share
             @test f.centre_error[U] == c.centre_error[U]
             @test nodes == 5 && !fine.importance[U]
         else

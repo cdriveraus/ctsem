@@ -7996,6 +7996,29 @@ function _laplace_count_below(M::CTSEMBlockMatrix{Float64},
     return F === nothing ? nothing : F.negative
 end
 
+"""Relative precision of the smallest eigenvalue the reports give
+(`_laplace_min_eigenvalue`), and how far above one a unit's curvature must
+stay for them to report every eigenvalue above one
+(`_laplace_report_min_eigenvalue`)."""
+const _LAPLACE_EIGEN_RTOL = 1e-4
+
+"""
+    _laplace_report_min_eigenvalue(M, blocks, d)
+
+The smallest eigenvalue of a unit's curvature as the reports give it: `Inf`
+where every eigenvalue exceeds `1 - _LAPLACE_EIGEN_RTOL`, which the block
+elimination of the shifted curvature tells without finding any, else
+`_laplace_min_eigenvalue`. A direction no data inform has an eigenvalue of
+exactly one (the prior's), and whether an elimination at a shift of exactly one
+calls it below is rounding: the dense route then reported it as 1 + 2e-16 and
+the bisection as 0.99996, below one, and the fit's print counted it.
+"""
+function _laplace_report_min_eigenvalue(M::CTSEMBlockMatrix{Float64},
+    blocks::Vector{CTSEMLaplaceBlock}, d::Integer)
+    _laplace_exceeds_identity(M, blocks, 1 - _LAPLACE_EIGEN_RTOL) && return Inf
+    return _laplace_min_eigenvalue(M, blocks, d)
+end
+
 """
     _laplace_min_eigenvalue(M, blocks, d; rtol)
 
@@ -8012,7 +8035,7 @@ coordinates reached an eigenvalue of 2.5e-4 while the print said nothing
 (`CT-SEM/review/LAPLACE-nested-spike-2026-10-02.md`).
 """
 function _laplace_min_eigenvalue(M::CTSEMBlockMatrix{Float64},
-    blocks::Vector{CTSEMLaplaceBlock}, d::Integer; rtol::Real=1e-4)
+    blocks::Vector{CTSEMLaplaceBlock}, d::Integer; rtol::Real=_LAPLACE_EIGEN_RTOL)
     d == 0 && return Inf
     d <= _LAPLACE_EIGEN_MAXDIM[] &&
         return _ctsem_symeig(_laplace_block_dense(M, blocks, d)).values[1]
@@ -13209,13 +13232,14 @@ the total prior floor does not engage while the other eigenvalues keep
 `CT-SEM/review/LAPLACE-eigenwise-floor-2026-09-23.md`.
 
 Report-time only, and it changes nothing: it rebuilds each unit's curvature
-once, tests `M - I` with the block factorization (no fill-in), and finds the
-smallest eigenvalue only of the units that fail that test, by
+once, tests `M - (1 - 1e-4) I` with the block factorization (no fill-in), and
+finds the smallest eigenvalue only of the units that fail that test, by
 `_laplace_min_eigenvalue` -- densely up to `_LAPLACE_EIGEN_MAXDIM`, by
-bisection on the inertia above it. Returns
+bisection on the inertia above it (`_laplace_report_min_eigenvalue`). Returns
 
   * `min_eigenvalue`, per unit: the smallest eigenvalue where the test
-    failed, `Inf` where it passed (every eigenvalue above one, not computed),
+    failed, `Inf` where it passed (every eigenvalue above one to within
+    1e-4, not computed),
     and `NaN` where the curvature is not finite;
   * `below_one`, units with an eigenvalue below one (non-finite ones
     included);
@@ -13238,11 +13262,8 @@ function ctsem_laplace_conditioning(laplace::CTSEMLaplaceObjective)
             isempty(u) && return true
             blocks = laplace.units.blocks[U]
             M = _laplace_unit_curvature(laplace, U, theta, Ls, u)
-            if !all(d -> all(isfinite, d), M.diag)
-                mins[U] = NaN
-            elseif !_laplace_exceeds_identity(M, blocks)
-                mins[U] = _laplace_min_eigenvalue(M, blocks, length(u))
-            end
+            mins[U] = all(d -> all(isfinite, d), M.diag) ?
+                _laplace_report_min_eigenvalue(M, blocks, length(u)) : NaN
             return true
         end
     end
