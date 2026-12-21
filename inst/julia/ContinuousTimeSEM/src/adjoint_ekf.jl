@@ -1231,8 +1231,14 @@ approximation, and it turns an O(rows) count of block exponentials into
 O(distinct `(JAx, dt)` pairs) -- one, for a linear model on an equally spaced
 panel.
 
+Where the queue holds several intervals of one drift, as irregular times leave
+it, they share more than that: `exp(JAx * dt)` is a weighted sum of the drift's
+powers and then squarings, so each interval's direction goes back through its
+squarings onto the powers, and the powers' chain is pulled back once for all of
+them (`_flush_frechet_powers!`).
+
 The key, in `_frechet_enqueue!`, is an exact comparison against the actual
-`JAx * dt` that produced each pending direction, so nothing here assumes
+drift and interval that produced each pending direction, so nothing here assumes
 linearity: a state-dependent model changes `JAx` per row, matches nothing and
 pays only the comparison, while a schedule with few distinct intervals
 batches to one evaluation per distinct interval however its rows are ordered.
@@ -1249,17 +1255,25 @@ function _flush_frechet!(aws)
     n = aws.n
     L = aws.frechet_L
     @inbounds for e in 1:count
-        # `L(A', Ā)` by the Al-Mohy-Higham recurrence, into the workspace's
-        # own buffers; the `_ctsem_exp_frechet_adjoint` wrapper does the same
-        # computation but allocates, which at one flush per substep is what
-        # the GC share of the reverse pass was made of.
-        _CTSEM_OPCOUNT.frechet[] += 1
-        my_exp_frechet!(aws.frechet_Y, L, transpose(aws.frechet_As[e]),
-            aws.frechet_accums[e], aws.frechet_buffer)
-        dt = aws.frechet_dts[e]
-        # Into the parameter layer the direction belongs to (`frechet_tags`):
-        # the walking subject's cotangent, or a group's deferred matrix.
+        # The parameter layer the direction belongs to (`frechet_tags`): the
+        # walking subject's cotangent, or a group's deferred matrix; -1 once an
+        # earlier entry's drift has taken it along.
         tag = aws.frechet_tags[e]
+        tag < 0 && continue
+        if _flush_frechet_powers!(L, aws, e, count)
+            dt = one(eltype(L))
+        else
+            # `L(A', Ā)` by the Al-Mohy-Higham recurrence, into the workspace's
+            # own buffers; the `_ctsem_exp_frechet_adjoint` wrapper does the same
+            # computation but allocates, which at one flush per substep is what
+            # the GC share of the reverse pass was made of.
+            _CTSEM_OPCOUNT.frechet[] += 1
+            dt = aws.frechet_dts[e]
+            scaled = aws.frechet_Js[e]
+            scaled .*= dt
+            my_exp_frechet!(aws.frechet_Y, L, transpose(scaled),
+                aws.frechet_accums[e], aws.frechet_buffer)
+        end
         if tag == 0
             _frechet_add!(CTSEMPars(aws.theta_bar, aws.sp.parameter_axis).JAx, L, dt, n)
         else
@@ -1267,6 +1281,47 @@ function _flush_frechet!(aws)
         end
     end
     return nothing
+end
+
+"""
+    _flush_frechet_powers!(L, aws, e, count)
+
+The directions of queue entry `e` and of every later one of its drift and
+parameter layer, pulled back together through the drift's powers
+(`_exp_chain_pullback!`) into `L`, the later entries marked as taken. `false`,
+with nothing done, where they are too few intervals to be worth the powers, or
+where the drift is not finite.
+"""
+function _flush_frechet_powers!(L::Matrix{T}, aws, e::Int, count::Int) where {T}
+    count - e + 1 >= _CTSEM_EXP_SHARED || return false
+    J, tag = aws.frechet_Js[e], aws.frechet_tags[e]
+    dts, tags, Js = aws.frechet_dts, aws.frechet_tags, aws.frechet_Js
+    n = aws.n
+    shared = 0
+    longest = 0.0
+    @inbounds for q in e:count
+        tags[q] == tag && (q == e || Js[q] == J) || continue
+        shared += 1
+        longest = max(longest, Float64(_primal(dts[q])))
+    end
+    nrm = _series_norm1(J, n)
+    shared >= _CTSEM_EXP_SHARED && isfinite(nrm * longest) || return false
+    table = aws.ekf_ws.discretization_cache.exp_table
+    tab, bar, Es = table.powers, table.bar, table.Es
+    _series_table_key!(tab, J, nothing, n)
+    bar.pending = false
+    @inbounds for q in e:count
+        tags[q] == tag && (q == e || Js[q] == J) || continue
+        _CTSEM_OPCOUNT.frechet[] += 1
+        h = Float64(_primal(dts[q]))
+        s, m, h0 = _exp_plan(nrm * h, h)
+        _exp_chain!(Es, tab, s, m, h0)
+        _exp_chain_pullback!(bar, Es, tab, s, m, h0, aws.frechet_accums[q], aws.frechet_Y)
+        tags[q] = -1
+    end
+    fill!(L, zero(T))
+    _series_table_pullback!(L, nothing, tab, bar)
+    return true
 end
 
 """`target .+= dt .* L` over the leading `n × n` block, without a temporary."""
@@ -1278,7 +1333,7 @@ end
 end
 
 """
-Queue the direction `Ā` for the exponential of `scaled = JAx * dt`.
+Queue the direction `Ā` for the exponential of `JAx * dt`.
 
 A direction whose key -- the interval, the matrix and the parameter layer it
 belongs to (`frechet_group`) -- is already in the table is added to that
@@ -1286,11 +1341,11 @@ entry; a new key takes the next free slot, and a full table is flushed first.
 `dt` is compared before the matrix, so a schedule of irregular intervals pays
 one scalar comparison per live entry and no matrix comparison at all.
 """
-function _frechet_enqueue!(aws, dt, scaled::AbstractMatrix, Ā::AbstractMatrix)
+function _frechet_enqueue!(aws, dt, JAx::AbstractMatrix, Ā::AbstractMatrix)
     group = aws.frechet_group
     @inbounds for e in 1:aws.frechet_count
         if aws.frechet_dts[e] == dt && aws.frechet_tags[e] == group &&
-                aws.frechet_As[e] == scaled
+                aws.frechet_Js[e] == JAx
             aws.frechet_accums[e] .+= Ā
             return nothing
         end
@@ -1299,7 +1354,7 @@ function _frechet_enqueue!(aws, dt, scaled::AbstractMatrix, Ā::AbstractMatrix)
     e = aws.frechet_count + 1
     aws.frechet_tags[e] = group
     aws.frechet_dts[e] = dt
-    copyto!(aws.frechet_As[e], scaled)
+    copyto!(aws.frechet_Js[e], JAx)
     copyto!(aws.frechet_accums[e], Ā)
     aws.frechet_count = e
     return nothing
@@ -1381,7 +1436,6 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     Ps         = _rs(sc.Ps, n, n)
     Ptilde     = _rs(sc.Pr, n, n)
     nn1        = _rs(sc.nn1, n, n)
-    scaled     = _rs(sc.nn4, n, n)
     x̄_new      = _rs(sc.xbar_new, n)
     dINT_bar   = _rs(sc.nv1, n)
     # The intercept solve and the affine offset run over the leading `naff`
@@ -1535,11 +1589,10 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # while `Base.exp` picks a lower degree adaptively from the matrix norm,
     # and `JAx * dt` is typically small-norm.
     if jaxfree
-        scaled .= record.dt .* JAx
         # `==` on two matrices is an elementwise comparison and allocates
         # nothing; a `Val(n)`-dispatched helper would, because `n` is a runtime
         # value here and constructing the `Val` costs a dynamic dispatch per row.
-        _frechet_enqueue!(aws, record.dt, scaled, Ā)
+        _frechet_enqueue!(aws, record.dt, JAx, Ā)
     end
 
     if record.mid

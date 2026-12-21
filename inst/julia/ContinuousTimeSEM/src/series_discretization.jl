@@ -207,12 +207,12 @@ Terms of the Taylor series for a scaled norm `z`.
 The smallest `m` for which the tail's third derivative, about
 `z^(m-2) / (m-2)!`, is below 1e-17: third because that is the deepest the
 engine differentiates the likelihood (the Laplace route's outer gradient,
-through its inner curvature).
+through its inner curvature). At most `most`.
 """
-function _series_terms(z::Float64)
+function _series_terms(z::Float64, most::Int=_CTSEM_SERIES_MAXTERMS)
     k = 2
     term = z^2 / 2
-    while term > 1e-17 && k < _CTSEM_SERIES_MAXTERMS - 2
+    while term > 1e-17 && k < most - 2
         k += 1
         term *= z / k
     end
@@ -944,6 +944,87 @@ function _series_table_pullback!(Jbar::AbstractMatrix, Qbar, tab::SeriesTable{T}
     bar.pending = false
     bar.count = 0
     return Jbar
+end
+
+# The exponential from the same powers. `my_exp!` takes six products and a solve
+# an interval, and its reverse, `my_exp_frechet!`, about twenty and two solves.
+# Where several intervals share a drift its powers are built once, and each
+# interval's exponential is their weighted sum at a step scaled to norm one,
+# then squarings; in reverse, two products a squaring and the weighted sums
+# transposed, the powers' own chain once for them all. The scaled step is longer
+# than the integrals' above: squaring an exponential loses no more digits here
+# than it does after a Pade approximant at norm 5.4.
+const _CTSEM_EXP_THETA = 1.0
+const _CTSEM_EXP_MAXTERMS = 24
+# Distinct intervals of one drift from which its powers are worth building.
+const _CTSEM_EXP_SHARED = 3
+
+"""Squarings, terms (a multiple of three, as `_exp_chain!` sums them) and the
+scaled step of `exp(J h)`, `nrm` the 1-norm of `J h`."""
+@inline function _exp_plan(nrm::Float64, h::Float64)
+    s = nrm > _CTSEM_EXP_THETA ?
+        min(ceil(Int, log2(nrm / _CTSEM_EXP_THETA)), _CTSEM_SERIES_MAXDOUBLINGS) : 0
+    scale = 2.0^s
+    return s, 3 * cld(_series_terms(nrm / scale, _CTSEM_EXP_MAXTERMS), 3), h / scale
+end
+
+"""
+    _exp_chain!(Es, tab, s, m, h0)
+
+`exp(J h)`, `h = 2^s h0`, for the `J` that `tab` holds over its whole storage:
+`Es[1] = I + sum_{i=1}^m h0^i / i! J^i`, each next the square of the one before,
+the last the exponential, returned. `_exp_chain_pullback!` reads `Es`.
+"""
+function _exp_chain!(Es::Vector{Matrix{T}}, tab::SeriesTable{T}, s::Int, m::Int,
+    h0::Float64) where {T}
+    p = tab.p
+    _series_grow!(Es, s + 1, p)
+    _series_table_extend!(tab, m)
+    E = Es[1]
+    fill!(E, zero(T))
+    _series_add_identity!(E, p)
+    c = 1.0
+    @inbounds for i in 1:3:m
+        c1 = c * h0 / i
+        c2 = c1 * h0 / (i + 1)
+        c = c3 = c2 * h0 / (i + 2)
+        J1, J2, J3 = tab.Jp[i], tab.Jp[i + 1], tab.Jp[i + 2]
+        @simd for q in eachindex(E, J1, J2, J3)
+            E[q] = muladd(c1, J1[q], muladd(c2, J2[q], muladd(c3, J3[q], E[q])))
+        end
+    end
+    for k in 1:s
+        _ctsem_mul!(Es[k + 1], Es[k], Es[k])
+    end
+    return Es[s + 1]
+end
+
+"""
+    _exp_chain_pullback!(bar, Es, tab, s, m, h0, Abar, tmp)
+
+Add to `bar` the cotangents, on `tab`'s powers, of the exponential
+`_exp_chain!` last computed in `Es`, for cotangent `Abar`; `Abar` and `tmp` are
+overwritten.
+"""
+function _exp_chain_pullback!(bar::SeriesTableBar{T}, Es::Vector{Matrix{T}},
+    tab::SeriesTable{T}, s::Int, m::Int, h0::Float64, Abar::Matrix{T},
+    tmp::Matrix{T}) where {T}
+    E2b, Eb = Abar, tmp
+    for k in s:-1:1
+        _ctsem_mulTN!(Eb, Es[k], E2b)
+        _ctsem_mulNT!(Eb, E2b, Es[k], one(T), one(T))
+        E2b, Eb = Eb, E2b
+    end
+    _series_bar_grow!(bar, tab, m)
+    c = 1.0
+    @inbounds for i in 1:m
+        c *= h0 / i
+        Jb = bar.Jp[i]
+        @simd for q in eachindex(Jb, E2b)
+            Jb[q] = muladd(c, E2b[q], Jb[q])
+        end
+    end
+    return bar
 end
 
 """The smallest diagonal magnitude of the leading `p x p` block, on primal values."""

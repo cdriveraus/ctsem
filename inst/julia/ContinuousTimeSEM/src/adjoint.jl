@@ -119,13 +119,13 @@ mutable struct CTSEMAdjointWorkspace{T,SP,LB,FB,WS,DC}
     # --- deferred matrix-exponential Frechet derivative (see `_flush_frechet!`)
     # `A = exp(JAx * dt)` is the most expensive step in the reverse pass, and
     # `L(A, E)` is linear in `E`, so directions belonging to the same
-    # `JAx * dt` are accumulated and pushed through one Fréchet evaluation
+    # `JAx` and `dt` are accumulated and pushed through one Fréchet evaluation
     # instead of one each. The table holds up to `_CTSEM_FRECHET_TABLE`
     # distinct keys at once, so a schedule with a handful of distinct intervals
     # batches however its rows are ordered; entries `1:frechet_count` are live.
     frechet_count::Int
     frechet_dts::Vector{T}
-    frechet_As::Vector{Matrix{T}}
+    frechet_Js::Vector{Matrix{T}}
     frechet_accums::Vector{Matrix{T}}
     # The parameter layer each queued direction's JAx cotangent belongs to:
     # 0, the subject walking now (`theta_bar`); g, the chunk's group g

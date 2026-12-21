@@ -13,8 +13,7 @@ Sized for the shared wave schedule: a panel measured at the same irregular
 times for every subject has as many distinct intervals as it has waves, and a
 diary design with a handful of gap lengths has fewer still. Fully irregular
 times overflow the table and replace entries round-robin, which costs a scan of
-this many scalars per substep on top of the exponential they would have paid
-anyway.
+this many scalars per substep on top of the exponential.
 """
 const _CTSEM_EXP_TABLE = 32
 
@@ -35,6 +34,11 @@ reverse pass installs its chunk's table into each subject workspace before
 filtering it (see `_ctsem_adjoint_chunk!`). One task runs a chunk, so that
 sharing is race-free; two chunks never touch the same table.
 
+From the third interval of one `JAx` on, a miss is computed from the drift's
+powers (`_exp_from_powers!`), which stay in `powers` for the intervals after it
+and for the reverse pass, whose cotangents on them `bar` gathers
+(`_flush_frechet!`); `Es` is their scratch.
+
 A change of `JAx` -- a new trial point, a state-dependent model, a subject
 whose drift carries a TI-predictor effect -- empties the table. Nothing here
 assumes linearity; the `JAx` comparison is exact, and under `ForwardDiff.Dual`
@@ -47,11 +51,15 @@ mutable struct ExpTable{T}
     outs::Vector{Matrix{T}}
     count::Int
     next::Int
+    powers::SeriesTable{T}
+    bar::SeriesTableBar{T}
+    Es::Vector{Matrix{T}}
 end
 
 function ExpTable(::Type{T}, n::Int, capacity::Int=_CTSEM_EXP_TABLE) where {T}
     return ExpTable{T}(zeros(T, n, n), false, zeros(T, capacity),
-        [zeros(T, n, n) for _ in 1:capacity], 0, 1)
+        [zeros(T, n, n) for _ in 1:capacity], 0, 1, SeriesTable(T, n, false),
+        SeriesTableBar(T), Matrix{T}[])
 end
 
 """
@@ -198,6 +206,26 @@ beyond the single `JAx` check.
     end
     _CTSEM_OPCOUNT.exp_cache_miss[] += 1
     return 0
+end
+
+"""
+`exp(JAx Δt)` into `out` from the drift's powers, where the table has met `JAx`
+at two other intervals; otherwise `false`, with nothing written, as where the
+cache is of another element type or the drift is not finite.
+"""
+_exp_from_powers!(out, cache, JAx, Δt, n::Int) = false
+function _exp_from_powers!(out::AbstractMatrix{T}, cache::DiscretizationCache{T}, JAx, Δt,
+    n::Int) where {T}
+    table = cache.exp_table
+    (table.valid && table.count >= _CTSEM_EXP_SHARED - 1 &&
+        _blocks_identical(table.JAx, JAx, n, n)) || return false
+    h = Float64(_primal(Δt))
+    nrm = _series_norm1(JAx, n) * h
+    isfinite(nrm) || return false
+    _CTSEM_OPCOUNT.exp_powers[] += 1
+    _series_table_key!(table.powers, JAx, nothing, n)
+    _copy_block!(out, _exp_chain!(table.Es, table.powers, _exp_plan(nrm, h)...), n, n)
+    return true
 end
 
 @inline function _exp_cache_store!(cache::DiscretizationCache, JAx, Δt, out, n::Int)
@@ -381,6 +409,8 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
     slot = _exp_cache_lookup(cache, pars.JAx, Δt, d)
     if slot != 0
         _copy_block!(discrete_ca.eJAx, cache.exp_table.outs[slot], d, d)
+    elseif _exp_from_powers!(discrete_ca.eJAx, cache, pars.JAx, Δt, d)
+        _exp_cache_store!(cache, pars.JAx, Δt, discrete_ca.eJAx, d)
     else
         copyto!(exp_buffer.As, pars.JAx)
         rmul!(exp_buffer.As, Δt)

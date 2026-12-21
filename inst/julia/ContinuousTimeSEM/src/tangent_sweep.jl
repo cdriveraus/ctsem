@@ -329,7 +329,9 @@ struct TanForward{W}
     upd::TanUpdScratch{W}
     seri::TanSeries{W}      # the intercept's series, and the noise's
     sern::TanSeries{W}
-    tabi::TanSeriesTable{W} # their tables, where the drift holds over the rows
+    # Their tables, where the drift holds over the rows; `tabi`, of the drift
+    # over every state, the exponential's too (`_tan_exp_cached!`).
+    tabi::TanSeriesTable{W}
     tabn::TanSeriesTable{W}
 end
 TanForward(n::Int, m::Int, nh::Int, W::Int, na::Int=n, k::Int=n) = TanForward{W}(n, m, nh,
@@ -448,14 +450,20 @@ function _tan_predict_cov!(P::TanMat{W}, A::TanMat{W}, fw::TanForward{W}, mod::T
     return P
 end
 
-"""exp(JAx dt) with tangents, from the ring or computed into it."""
+"""exp(JAx dt) with tangents, from the ring or computed into it: from the drift's
+powers, in the table over every state, from its third interval on
+(`_exp_from_powers!`)."""
 function _tan_exp_cached!(fw::TanForward{W}, mod::TanModel{W}, dt::Float64) where {W}
     @inbounds for e in 1:fw.count[]
         fw.dts[e] == dt && return fw.exps[e]
     end
-    _tan_copy!(fw.As, mod.JAx)
-    _tan_scale!(fw.As, dt)
-    E = _tan_exp!(fw.fr, fw.As)
+    E = if fw.count[] >= _CTSEM_EXP_SHARED - 1 && isfinite(_series_norm1(mod.JAx.v, fw.n) * dt)
+        _tan_exp_table!(fw.seri, _tan_table_for!(fw.tabi, mod.JAx, nothing), dt)
+    else
+        _tan_copy!(fw.As, mod.JAx)
+        _tan_scale!(fw.As, dt)
+        _tan_exp!(fw.fr, fw.As)
+    end
     slot = fw.next[]
     fw.dts[slot] = dt
     _tan_copy!(fw.exps[slot], E)
@@ -683,12 +691,21 @@ function _tan_enqueue!(acc::TanAcc{W}, dt::Float64, Abar::TanMat{W}, w::Float64)
     return acc
 end
 
-"""The queued directions into JAx's cotangent, `dt L(dt JAx', Abar)` each, and
+"""The queued directions into JAx's cotangent, `dt L(dt JAx', Abar)` each, or
+together through the drift's powers (`_flush_frechet_powers!`), and
 the pending cotangents of what the intervals share into JAx's and Qc's
 (`_tan_intervals_release!`)."""
 function _tan_flush_frechet!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanModel{W},
     sT::TanMat{W}) where {W}
+    powers = length(acc.queue) >= _CTSEM_EXP_SHARED &&
+        isfinite(_series_norm1(mod.JAx.v, fw.n) * maximum(keys(acc.queue)))
+    powers && _tan_table_for!(fw.tabi, mod.JAx, nothing)
     for (dt, k) in acc.queue
+        if powers
+            _tan_exp_table!(fw.seri, fw.tabi, dt)
+            _tan_exp_table_pullback!(fw.tabi, fw.seri, acc.Abars[k])
+            continue
+        end
         _tan_add!(sT, dt, mod.JAx, false, Val(:T))
         _tan_exp_frechet!(fw.fr, sT, acc.Abars[k])
         _tan_comb!(acc.JAx, ((dt, fw.fr.L),), true)
@@ -714,6 +731,7 @@ function _tan_intervals_release!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanMode
         _tan_add_stationary!(acc.JAx, 1.0, st.Jbar, mod)
         _tan_add_stationary!(acc.Qc, 1.0, st.Qbar, mod)
     end
+    _tan_table_release!(fw.tabi) && _tan_comb!(acc.JAx, ((1.0, fw.tabi.Jbar),), true)
     if mod.aug
         fa = fw.aug::TanAugFw{W}
         _tan_table_release!(fa.tabi) &&
@@ -724,7 +742,6 @@ function _tan_intervals_release!(acc::TanAcc{W}, fw::TanForward{W}, mod::TanMode
         end
         return acc
     end
-    _tan_table_release!(fw.tabi) && _tan_comb!(acc.JAx, ((1.0, fw.tabi.Jbar),), true)
     if _tan_table_release!(fw.tabn)
         _tan_comb!(acc.JAx, ((1.0, fw.tabn.Jbar),), true)
         _tan_comb!(acc.Qc, ((1.0, fw.tabn.Qbar),), true)

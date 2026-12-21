@@ -656,6 +656,64 @@ function _tan_series_exp!(sb::TanSeries{W}, tab::TanSeriesTable{W}) where {W}
     return A
 end
 
+"""`exp(J h)` for the `J` that `tab` holds, from its powers (`_exp_chain!`), its
+chain in `sb.Es` for `_tan_exp_table_pullback!`."""
+function _tan_exp_table!(sb::TanSeries{W}, tab::TanSeriesTable{W}, h::Float64) where {W}
+    n = tab.n
+    s, m, h0 = _exp_plan(_series_norm1(tab.J.v, n) * h, h)
+    sb.s, sb.m, sb.h0 = s, m, h0
+    _tan_table_extend!(tab, m)
+    _tan_series_grow!(sb.Es, s + 1, n)
+    listed = tab.lists.on
+    E = sb.Es[1]
+    _tan_zero!(E)
+    _tan_diag!(E, 1.0)
+    c = 1.0
+    for i in 1:3:m
+        c1 = c * h0 / i
+        c2 = c1 * h0 / (i + 1)
+        c = c2 * h0 / (i + 2)
+        if listed
+            _tan_axpy_list!(E, c1, tab.Jp[i], tab.lists.eE)
+            _tan_axpy_list!(E, c2, tab.Jp[i + 1], tab.lists.eE)
+            _tan_axpy_list!(E, c, tab.Jp[i + 2], tab.lists.eE)
+        else
+            _tan_comb!(E, ((c1, tab.Jp[i]), (c2, tab.Jp[i + 1]), (c, tab.Jp[i + 2])), true)
+        end
+    end
+    for k in 1:s
+        E = sb.Es[k]
+        listed ? _tan_mul_list!(sb.Es[k + 1], E, E, tab.lists.EE) :
+            _tan_mul!(sb.Es[k + 1], E, E)
+    end
+    return sb.Es[s + 1]
+end
+
+"""Add to `tab`'s cotangents those of the exponential `_tan_exp_table!` last
+computed in `sb`, for `Abar`, which is overwritten (`_exp_chain_pullback!`)."""
+function _tan_exp_table_pullback!(tab::TanSeriesTable{W}, sb::TanSeries{W},
+    Abar::TanMat{W}) where {W}
+    E2b, Eb = Abar, sb.Ebar
+    for k in sb.s:-1:1
+        E = sb.Es[k]
+        if tab.lists.on
+            _tan_mul_list!(Eb, E, E2b, tab.lists.EtD)
+            _tan_mul_list!(Eb, E2b, E, tab.lists.DEt, 1.0, 1.0)
+        else
+            _tan_mulTN!(Eb, E, E2b)
+            _tan_mulNT!(Eb, E2b, E, true, true)
+        end
+        E2b, Eb = Eb, E2b
+    end
+    _tan_table_bar_grow!(tab, sb.m)
+    c = 1.0
+    for i in 1:sb.m
+        c *= sb.h0 / i
+        _tan_comb!(tab.Jpbar[i], ((c, E2b),), true)
+    end
+    return tab
+end
+
 """Add to `tab`'s cotangents, times `w`, those of the interval
 `_tan_series_noise_table!` last computed in `sb`, for `Vbar`
 (`_series_noise_table_pullback!`)."""

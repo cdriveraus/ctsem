@@ -79,6 +79,7 @@ const _CTSEM_OPCOUNT = (
     exp = Ref(0),
     exp_cache_hit = Ref(0),
     exp_cache_miss = Ref(0),
+    exp_powers = Ref(0),
     lyap_schur = Ref(0),
     lyap_cache_hit = Ref(0),
     lyap_cache_miss = Ref(0),
