@@ -417,13 +417,15 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @param priorcheck Whether or not to use \code{priorchecking} to compare
 #'   posterior mean and sd to prior mean and sd. \code{backend='stan'} only.
 #'   \code{priorcheck = TRUE} is an error for a julia fit.
-#' @param residualcov If TRUE, report the covariance of the one step ahead
+#' @param residualcov Whether to report the covariance of the one step ahead
 #'   prediction errors, divided by the standard deviations of the observed
 #'   variables. A diagonal value is the proportion of a variable's variance
-#'   that is not predicted from the subject's earlier observations. With
-#'   more than one level of random effects, each subject's effects are estimated
-#'   from all of their observations, and the values are smaller than the errors of
-#'   predicting new observations.
+#'   that is not predicted from the subject's earlier observations. The default
+#'   \code{'auto'} reports it where the fit computed the errors, which it leaves
+#'   out where they take long: models with random effects on parameters other than
+#'   intercepts and initial states, and more than about 20 observations per
+#'   subject. \code{TRUE} computes them now, and \code{FALSE} leaves the
+#'   covariance out. Not available with more than one level of random effects.
 #' @param ... Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.
 #' @return List containing summary items, with a \code{print} method for readable console and knitr output.
 #'   The values are not rounded.
@@ -475,7 +477,7 @@ getparnames <- function(fit,reonly=FALSE, subjvariationonly=FALSE, popstatesonly
 #' @method summary ctStanFit
 #' @export
 
-summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = TRUE,...){
+summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,priorcheck=TRUE,residualcov = 'auto',...){
   
   if(!'ctStanFit' %in% class(object)) stop('Not a ctStanFit object!')
   
@@ -498,7 +500,7 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
   
   e <- ctExtract(object) 
   
-  if(residualcov){ #cov of residuals
+  if(!isFALSE(residualcov)){ #cov of residuals
     # Shared with the julia backend (.ctBackendResidCovStd in ctBackendSummary.R)
     # rather than recomputed here -- same algorithm, reached through the
     # backend-neutral accessors.
@@ -677,7 +679,6 @@ summary.ctStanFit<-function(object,timeinterval=1,digits=NULL,parmatrices=TRUE,p
 summaryCtStanFitLabel <- function(x){
   labels <- c(
     residCovStd = 'Standardised residual covariance',
-    residCovStdConditioning = 'Note',
     rawpopcorr = 'Random-effects correlations',
     rawpopcorrNote = 'Note',
     popsdNote = 'Note',

@@ -2530,8 +2530,7 @@ function ctsem_kalman(V::CTSEMVariational, values::AbstractVector; from_level::I
 end
 
 """
-    ctsem_laplace_sequential(V::CTSEMVariational, values; compact=false, linear=false,
-        predicted=false)
+    ctsem_laplace_sequential(V::CTSEMVariational, values; compact = false)
 
 The Laplace objective's predictions from each subject's earlier rows
 (laplace_sequential.jl), with the subject's effects at their approximation
@@ -2545,8 +2544,8 @@ to its bound in the objective. The smoothed rows take the approximation given
 the whole record.
 """
 ctsem_laplace_sequential(V::CTSEMVariational, values::AbstractVector;
-    compact::Bool=false, linear::Bool=false, predicted::Bool=false) =
-    _laplace_sequential_run(V, V.laplace, values, compact, linear, predicted)
+    compact::Bool=false, linear::Bool=false) =
+    _laplace_sequential_run(V, V.laplace, values, compact, linear)
 
 function _laplace_sequential_prep(V::CTSEMVariational, theta::Vector{Float64})
     spec = V.laplace.spec
@@ -2557,14 +2556,13 @@ end
 
 function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
-    ::Type{S}, ctx::_VCtx, predicted::Bool) where {S}
+    ::Type{S}, ctx::_VCtx) where {S}
     laplace = V.laplace
     # Folded initial means (`_hybrid_fold!`) as the Laplace path takes them; a
     # unit with no coordinate has nothing for the bound to approximate.
     fold = _hybrid_folds(laplace)
     if laplace.units.dims[U] == 0
-        return fold ? _laplace_sequential_unit!(out, laplace, U, theta, Ls, offset, S,
-                nothing, predicted) :
+        return fold ? _laplace_sequential_unit!(out, laplace, U, theta, Ls, offset, S) :
             _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
     end
     c = _laplace_sequential_shared(laplace, U, theta, S)
@@ -2577,17 +2575,15 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
     aws = _laplace_workspace!(laplace, Float64, length(theta))
     # The prior, N(0, I): where the approximation of the empty record is.
     lam = zeros(Float64, lay.p)
-    solve = _laplace_sequential_solved(full, predicted)
+    observed = _laplace_sequential_observed(full)
     prevterm = 0.0
     prevmodes = nothing
     try
         for t in 0:T
-            # Nothing is predicted from the whole record.
-            predicted && t == T && break
             # A row with nothing observed leaves the approximation as it was;
             # the pass from the last observed row records it, as on the
             # Laplace path.
-            if t >= 1 && !solve[t]
+            if t >= 1 && !observed[t]
                 out.llrow[offset + t] = 0.0
                 continue
             end
@@ -2626,7 +2622,7 @@ function _laplace_sequential_unit!(out, V::CTSEMVariational, U::Integer,
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
                 t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov,
-                next=_laplace_sequential_next(solve, t, predicted))
+                next=_laplace_sequential_next(observed, t))
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)

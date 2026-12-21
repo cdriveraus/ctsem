@@ -133,7 +133,7 @@ function _laplace_sequential_inverse(M::AbstractMatrix)
 end
 
 """
-    ctsem_laplace_sequential(laplace, values; compact=false, linear=false, predicted=false)
+    ctsem_laplace_sequential(laplace, values)
 
 For every data row, the state and observation predicted from the subject's
 rows before it (leading index 1) and updated with it (2), each with the
@@ -141,15 +141,12 @@ subject's random effects at their Laplace posterior given those rows alone, and
 smoothed (3), given the whole record, as the top of this file describes;
 `llrow` each row's log predictive density. `effect` and `effectcov` have the
 first two.
-`predicted=true` gives the predicted observations alone (`y1`), for a summary of
-the prediction errors: a subject's effects are solved again only as its record
-grows (`_laplace_sequential_solved`).
 Single-level fits only: in a nested unit a person's truncated record moves the
 effects shared with the other members.
 """
 function ctsem_laplace_sequential(laplace::CTSEMLaplaceObjective, values::AbstractVector;
-    compact::Bool=false, linear::Bool=false, predicted::Bool=false)
-    return _laplace_sequential_run(laplace, laplace, values, compact, linear, predicted)
+    compact::Bool=false, linear::Bool=false)
+    return _laplace_sequential_run(laplace, laplace, values, compact, linear)
 end
 
 """
@@ -159,7 +156,7 @@ The rows of `ctsem_laplace_sequential` for an objective `obj` built on
 what `_laplace_sequential_prep(obj, theta)` makes once for every unit.
 """
 function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
-    values::AbstractVector, compact::Bool, linear::Bool, predicted::Bool)
+    values::AbstractVector, compact::Bool, linear::Bool=false)
     theta = _laplace_extend(laplace, collect(Float64, values))
     units = laplace.units
     all(length(m) == 1 for m in units.members) || throw(ArgumentError(
@@ -200,10 +197,9 @@ function _laplace_sequential_run(obj, laplace::CTSEMLaplaceObjective,
     _laplace_ensure_pool!(laplace)
     _laplace_parallel(laplace, eachindex(units.members)) do U
         _laplace_sequential_unit!(out, obj, U, theta, Ls,
-            first_row[units.members[U][1]], S, prep, predicted)
+            first_row[units.members[U][1]], S, prep)
         return true
     end
-    predicted && return (y1=out.y[1, :, :],)
     compact && return _ctsem_kalman_compact(out)
     # The bridge does not carry an empty array.
     linear || return Base.structdiff(out, NamedTuple{(:ylin, :ylinvar, :yprob)})
@@ -231,7 +227,7 @@ end
 
 function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integer,
     theta::Vector{Float64}, Ls::Vector{Matrix{Float64}}, offset::Integer,
-    ::Type{S}, prep, predicted::Bool) where {S}
+    ::Type{S}, prep=nothing) where {S}
     fold = _hybrid_folds(laplace)
     laplace.units.dims[U] == 0 && !fold &&
         return _laplace_sequential_filtered!(out, laplace, U, theta, Ls, offset, S)
@@ -244,21 +240,19 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
     blocks = units.blocks[U]
     d = length(saved.mode)
     aws = _laplace_workspace!(laplace, Float64, length(theta))
-    solve = _laplace_sequential_solved(full, predicted)
+    observed = _laplace_sequential_observed(full)
     prevterm = 0.0
     prevmodes = nothing
     solved = false
     try
         for t in 0:T
-            # Nothing is predicted from the whole record.
-            predicted && t == T && break
             # A row with nothing observed leaves the effects' posterior as the
             # rows before it left it, and its log predictive density is zero:
             # the pass from the last observed row records it
             # (`_laplace_sequential_next`). Solved again at every row, a
             # monthly grid of 240 rows with three observations a person took
             # 240 mode solves and passes a person where 4 give the same rows.
-            if t >= 1 && !solve[t]
+            if t >= 1 && !observed[t]
                 out.llrow[offset + t] = 0.0
                 continue
             end
@@ -328,7 +322,7 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
             end
             _laplace_sequential_rows!(out, laplace, U, theta, Ls, offset, S, c, so, full,
                 t, T, u, items, dhat, Sigma; fold=fold, foldcov=foldcov,
-                next=_laplace_sequential_next(solve, t, predicted))
+                next=_laplace_sequential_next(observed, t))
         end
     finally
         _laplace_unit_restore!(laplace, U, so, saved)
@@ -336,44 +330,18 @@ function _laplace_sequential_unit!(out, laplace::CTSEMLaplaceObjective, U::Integ
     return nothing
 end
 
-"""
-Whether a subject's effects are solved again at each row of its record
-(`_laplace_record`): at each row that holds an observation.
+"""Whether each row of a record (`_laplace_record`) holds an observation."""
+_laplace_sequential_observed(full) = Bool[any(j -> _ctsem_observed(full.data[j, t]),
+    axes(full.data, 1)) for t in axes(full.data, 2)]
 
-With `predicted`, only where the observed rows have grown by a tenth since the
-last solve, which is every one of the first ten. The rows between are still
-predicted from earlier rows alone: their states from every one of them, the
-effects from nine tenths or more. Solved at every row, a subject costs O(T^2),
-which with a random drift and an intercept took 61 per cent of the fit's time at
-200 rows a subject and 22 at 60. Solved so it is O(T), 6 per cent at either, and
-the errors' variance came out 0.3 to 0.5 per cent larger.
-"""
-function _laplace_sequential_solved(full, predicted::Bool)
-    solve = Bool[any(j -> _ctsem_observed(full.data[j, t]), axes(full.data, 1))
-        for t in axes(full.data, 2)]
-    predicted || return solve
-    rows = 0
-    last = 0
-    for t in eachindex(solve)
-        solve[t] || continue
-        rows += 1
-        solve[t] = 10 * rows >= 11 * last
-        solve[t] && (last = rows)
-    end
-    return solve
-end
-
-"""The first row after `t` at which the effects are solved again, or one past
-the last row: every row until then takes the effects' posterior given rows
-`1:t`. With `predicted` the last row at most, whose prediction is all that is
-left to make."""
-function _laplace_sequential_next(solve::AbstractVector{Bool}, t::Integer,
-    predicted::Bool)
+"""The first row after `t` that holds an observation, or one past the last row:
+the effects' posterior given rows `1:t` is theirs given every row before it."""
+function _laplace_sequential_next(observed::AbstractVector{Bool}, t::Integer)
     next = t + 1
-    while next <= length(solve) && !solve[next]
+    while next <= length(observed) && !observed[next]
         next += 1
     end
-    return predicted ? min(next, length(solve)) : next
+    return next
 end
 
 """The folded deviations' posterior before any row: every item, at the

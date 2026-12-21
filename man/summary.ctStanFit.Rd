@@ -11,7 +11,7 @@
   digits = NULL,
   parmatrices = TRUE,
   priorcheck = TRUE,
-  residualcov = TRUE,
+  residualcov = "auto",
   ...
 )
 
@@ -21,7 +21,7 @@
   digits = NULL,
   parmatrices = TRUE,
   priorcheck = TRUE,
-  residualcov = TRUE,
+  residualcov = "auto",
   ...
 )
 }
@@ -43,13 +43,15 @@ for large models with many samples.}
 posterior mean and sd to prior mean and sd. \code{backend='stan'} only.
 \code{priorcheck = TRUE} is an error for a julia fit.}
 
-\item{residualcov}{If TRUE, report the covariance of the one step ahead
+\item{residualcov}{Whether to report the covariance of the one step ahead
 prediction errors, divided by the standard deviations of the observed
 variables. A diagonal value is the proportion of a variable's variance
-that is not predicted from the subject's earlier observations. With
-more than one level of random effects, each subject's effects are estimated
-from all of their observations, and the values are smaller than the errors of
-predicting new observations.}
+that is not predicted from the subject's earlier observations. The default
+\code{'auto'} reports it where the fit computed the errors, which it leaves
+out where they take long: models with random effects on parameters other than
+intercepts and initial states, and more than about 20 observations per
+subject. \code{TRUE} computes them now, and \code{FALSE} leaves the
+covariance out. Not available with more than one level of random effects.}
 
 \item{...}{Additional arguments to pass to \code{priorcheckreport}, such as \code{meanlim}, or \code{sdlim}.}
 }

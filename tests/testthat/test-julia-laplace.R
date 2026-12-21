@@ -200,7 +200,6 @@ test_that("Laplace and augmented agree where the integrand is exactly Gaussian",
     tolerance = 0.02)
   expect_equal(summary(laplace)$residCovStd, summary(augmented)$residCovStd,
     tolerance = 0.02)
-  expect_null(summary(laplace)$residCovStdConditioning)
 })
 
 test_that("Laplace and augmented agree in discrete time too", {
@@ -389,29 +388,32 @@ test_that("sequential trajectories take a row with nothing observed as no new in
   expect_equal(rowsof(withempty$etaupd, !observed),
     rowsof(withempty$etaprior, !observed), tolerance = 1e-10)
 
-  # The summary's residuals are these predictions' errors. From a subject's
-  # tenth observation on, its drift is estimated again only where the record has
-  # grown by a tenth: a prediction moves a little, and never on what comes
-  # after it.
+  # The summary's residuals are these predictions' errors, worked out with the
+  # fit for records as short as these and only where asked for on longer ones.
   expect_equal(as.numeric(fit$priorerrors), as.numeric(plain$errprior), tolerance = 1e-8)
   long <- rbind(.laplace_test_data(nsubjects = 4, nobs = 30),
     data.frame(id = 1:4, time = 40, Y1 = NA_real_))
   long <- long[order(long$id, long$time), ]
-  errors <- function(d) {
-    f <- ctsem:::.ctFitReplaceData(fit, d)
-    list(summary = as.numeric(ctsem:::.ctBackendPriorErrors(f)),
-      every = as.numeric(suppressMessages(ctKalmanArray(f))$errprior))
-  }
-  e <- errors(long)
-  early <- long$time < 10
-  expect_equal(e$summary[early], e$every[early], tolerance = 1e-8)
-  moved <- (e$summary - e$every)[!early & !is.na(long$Y1)]
-  expect_gt(max(abs(moved)), 1e-6)
-  expect_lt(sqrt(mean(moved^2)), 0.05 * stats::sd(long$Y1, na.rm = TRUE))
-  cut <- long
-  cut$Y1[cut$time > 20] <- NA
-  expect_equal(errors(cut)$summary[long$time <= 20], e$summary[long$time <= 20],
-    tolerance = 1e-8)
+  longfit <- ctsem:::.ctFitReplaceData(fit, long)
+  expect_null(longfit$priorerrors)
+  s <- summary(longfit)
+  expect_match(s$residCovStd, "residualcov = TRUE")
+  expect_match(paste(capture.output(print(s)), collapse = " "),
+    "Standardised residual covariance: not computed")
+  asked <- summary(longfit, residualcov = TRUE)$residCovStd
+  e <- suppressMessages(ctKalmanArray(longfit))$errprior
+  expect_equal(asked[1, 1], stats::var(as.numeric(e), na.rm = TRUE) /
+    stats::var(long$Y1, na.rm = TRUE), tolerance = 1e-8)
+})
+
+test_that("a long record's residuals come with the fit where the filter has every effect", {
+  skip_without_julia()
+  # A random intercept is integrated by the filter, whose one pass gives them.
+  dat <- .laplace_test_data(nsubjects = 5, nobs = 30)
+  fit <- suppressMessages(suppressWarnings(ctFit(dat, .laplace_test_model(),
+    backend = "julia", intoverpop = "laplace", optimcontrol = list(estonly = TRUE))))
+  expect_equal(as.numeric(fit$priorerrors),
+    as.numeric(suppressMessages(ctKalmanArray(fit))$errprior), tolerance = 1e-8)
 })
 
 # --- subjects nested in studies ----------------------------------------------
@@ -859,11 +861,13 @@ test_that("ctKalman on a Laplace fit selects which levels it conditions on", {
   fit <- suppressMessages(suppressWarnings(ctFit(dat, model, backend = "julia",
     intoverpop = "laplace", optimcontrol = list(estonly = TRUE))))
 
-  # With more than one level the residuals and the predicted values take each
-  # subject's effects from their whole record, and both say so. The population's
-  # trajectory has no effects in it and says nothing.
-  expect_false(is.null(fit$priorerrors))
-  expect_match(attr(fit$priorerrors, "conditioning"), "all of their observations")
+  # With more than one level there are no residuals, and the summary says so.
+  expect_match(fit$priorerrors, "not available with more than one level")
+  expect_identical(summary(fit)$residCovStd, fit$priorerrors)
+  expect_identical(summary(fit, residualcov = TRUE)$residCovStd, fit$priorerrors)
+  expect_null(summary(fit, residualcov = FALSE)$residCovStd)
+  # The predicted values take each subject's effects from their whole record,
+  # with a warning. The population's trajectory has no effects in it.
   expect_warning(suppressMessages(ctPredict(fit, subjects = 1:2)),
     class = "ctsemWholeRecord")
   expect_no_warning(suppressMessages(ctPredict(fit, subjects = 1:2,

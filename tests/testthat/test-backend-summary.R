@@ -754,8 +754,6 @@ test_that("a default julia fit carries uncertainty, as an optimized Stan fit doe
   # only as a quietly wrong residual covariance.
   full <- suppressMessages(ctKalmanArray(fit, pointest = TRUE))
   expect_equal(as.numeric(fit$priorerrors), as.numeric(full$errprior))
-  # Each row is predicted from the rows before it, and there is no note.
-  expect_null(out$residCovStdConditioning)
 })
 
 # An actual OU process, so the variance parameters sit in the interior. Fitting
