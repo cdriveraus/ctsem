@@ -2316,6 +2316,20 @@ test_that("the process-path poll stops waiting on a worker that has gone", {
     overwrite = FALSE))
 })
 
+test_that("a run in worker processes ends on the line one in this session does", {
+  done <- ctsem:::.ctBackendProcessesDone
+  run <- list(chains = 2L, draws = 120L, ess = c(a = 80, b = 71.4),
+    ess_tail = c(a = 90, b = 95), rhat = c(a = 1.004, b = 1.012), divergent = 3L)
+  expect_identical(done(run, 75), paste("  sampling done in 1m 15s",
+    "2 chains of 120 draws", "min ESS 71", "R-hat 1.012", "div 3", sep = " | "))
+  # Workers of different speeds leave chains of different lengths, and one
+  # chain has no R-hat.
+  run$chain_draws <- c(110L, 130L)
+  run$rhat[] <- NA
+  expect_identical(done(run, 75), paste("  sampling done in 1m 15s",
+    "2 chains of 110-130 draws", "min ESS 71", "div 3", sep = " | "))
+})
+
 test_that("an effective-size target turns the draw count into a budget", {
   skip_without_julia()
   fit <- .sample_fixture()

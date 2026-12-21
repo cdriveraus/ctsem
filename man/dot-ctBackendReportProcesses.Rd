@@ -10,7 +10,8 @@
   chains,
   interval = 1,
   overwrite = .ctProgressOverwrite(1),
-  tick = NULL
+  tick = NULL,
+  emit = .ctProgressSink(overwrite)
 )
 }
 \arguments{
@@ -31,6 +32,9 @@ on its own line.}
 \item{tick}{Called with which workers have finished on every poll: the
 parent's half of the stopping rule (`.ctBackendChainCoordinator()`). Text
 it returns, what the check read, goes on the line from then on.}
+
+\item{emit}{The run's line (`.ctProgressSink()`), left open for the caller
+to end.}
 }
 \value{
 `NULL`, invisibly. Called for its printing.
