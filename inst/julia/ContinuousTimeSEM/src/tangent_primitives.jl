@@ -969,6 +969,60 @@ right-hand side's, `X.d` the solution's tangents."""
     return X
 end
 
+"""
+X = X Q^-1 in place, with tangents, given Q's value factors: `_tan_solve!` from
+the right, `dX = (dX - X dQ) Q^-1`, `s(X) = (s(B) - X s(Q) - 2 sum_w dX_w dQ_w)
+Q^-1`, each by whole columns (`_lu_solve_right!`). A vector is one row: `X = Q'
+\\ X`.
+"""
+function _tan_solve_right!(X::Union{TanMat{W},TanVec{W}}, F::Matrix{Float64},
+    piv::Vector{Int}, Q::TanMat{W}) where {W}
+    n = size(Q.v, 1)
+    m = div(length(X.v), n)
+    _lu_solve_right!(F, piv, X.v, m, n)
+    fq = _tan_nz(Q)
+    _tan_jet_check(X, _tan_snz(Q))
+    if fq || _tan_nz(X)
+        d, Xv, dQ, V = X.d, X.v, Q.d, Val(W)
+        if fq
+            @inbounds for c in 1:n, q in 1:n
+                oq = W * ((q - 1) + n * (c - 1))
+                for i in 1:m
+                    o = W * ((i - 1) + m * (c - 1))
+                    _tan_st!(d, o, _tan_axpyo(_tan_ld(d, o, V), -Xv[i + m * (q - 1)], dQ, oq))
+                end
+            end
+        end
+        _lu_solve_right!(F, piv, d, W * m, n)
+        X.nz[] = true
+    end
+    X.jet && _tan_solve_right_s!(X, F, piv, Q)
+    return X
+end
+
+"""`_tan_solve_right!`'s second parts, after its tangents (`_tan_solve_s!`)."""
+@noinline function _tan_solve_right_s!(X::Union{TanMat{W},TanVec{W}}, F::Matrix{Float64},
+    piv::Vector{Int}, Q::TanMat{W}) where {W}
+    n = size(Q.v, 1)
+    m = div(length(X.v), n)
+    sb, sq, c = _tan_snz(X), _tan_snz(Q), _tan_nz(Q) && _tan_nz(X)
+    (sb || sq || c) || return _tan_setsnz!(X, false)
+    Xs, Xv, Qs, dQ, dX = X.s, X.v, Q.s, Q.d, X.d
+    sb || fill!(Xs, 0.0)
+    @inbounds for cc in 1:n, i in 1:m
+        acc = Xs[i + m * (cc - 1)]
+        for q in 1:n
+            sq && (acc -= Xv[i + m * (q - 1)] * Qs[q, cc])
+            c && (acc -= 2 * _tan_dot(dX, W * ((i - 1) + m * (q - 1)), dQ,
+                W * ((q - 1) + n * (cc - 1)), Val(W)))
+        end
+        Xs[i + m * (cc - 1)] = acc
+    end
+    _lu_solve_right!(F, piv, Xs, m, n)
+    X.snz[] = true
+    return X
+end
+
 """Copy C's lower triangle onto its upper, tangents too, as the filter does."""
 function _tan_lower_to_upper!(C::TanMat{W}) where {W}
     n = size(C.v, 1)

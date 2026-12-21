@@ -53,9 +53,10 @@ even power is carried alongside the power itself,
     M2 = A E + E A,   M4 = A2 M2 + M2 A2,   M6 = A4 M2 + M4 A2,
 
 the Padé numerator and denominator are differentiated term by term, and the
-quotient rule closes it: with `r = q⁻¹ p`, `L = q⁻¹ (Lp - Lq r)`. Squaring
+quotient rule closes it: with `r = p q⁻¹`, `L = (Lp - r Lq) q⁻¹`. Squaring
 then propagates both with `L ← R L + L R`, `R ← R²`. Everything is a product of
-`n × n` matrices -- about nineteen of them plus two solves before squaring,
+`n × n` matrices -- about nineteen of them plus two solves on one factorization
+before squaring,
 against six products of `2n × 2n` for the block identity `exp([A E; 0 A])`,
 which is roughly eight times the arithmetic per product. It is exact, not an
 approximation: both routes evaluate the same Padé approximant.
@@ -133,15 +134,16 @@ function my_exp_frechet!(Y::AbstractMatrix{TYPE}, L::AbstractMatrix{TYPE},
     _ctsem_mul!(LV, M6, Z1, one_t, one_t)
     @. LV += b[7] * M6 + b[5] * M4 + b[3] * M2            # L(V)
 
-    # R = (V - U)⁻¹ (V + U), and L = (V - U)⁻¹ (LU + LV + (LU - LV) R).
+    # R = (V + U) (V - U)⁻¹, and L = (LU + LV + R (LU - LV)) (V - U)⁻¹, on one
+    # factorization.
     @. T1 = V - U
     @. Y = V + U
-    copyto!(T2, T1)
-    _solve_square_system!(T2, Y, buf.piv, dim)
+    _lu_factor_generic!(T1, buf.piv, dim)
+    _lu_solve_right!(T1, buf.piv, Y, dim, dim)
     @. T2 = LU - LV
-    _ctsem_mul!(L, T2, Y)
+    _ctsem_mul!(L, Y, T2)
     @. L += LU + LV
-    _solve_square_system!(T1, L, buf.piv, dim)
+    _lu_solve_right!(T1, buf.piv, L, dim, dim)
 
     # Undo the scaling: L(A², E) = A L + L A at each doubling.
     for _ in 1:s

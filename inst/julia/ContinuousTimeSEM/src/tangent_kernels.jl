@@ -86,18 +86,18 @@ function _tan_exp_frechet!(f::TanFrechet{W}, A::TanMat{W}, E::TanMat{W}) where {
     _tan_mul!(Lv, M6, Z1, true, true)
     _tan_comb!(Lv, ((b[7], M6), (b[5], M4), (b[3], M2)), true)  # L(V)
 
-    # R = (V - U)^-1 (V + U), and L = (V - U)^-1 (LU + LV + (LU - LV) R): one
+    # R = (V + U) (V - U)^-1, and L = (LU + LV + R (LU - LV)) (V - U)^-1: one
     # factorization of the values of V - U serves both solves.
     _tan_comb!(T1, ((1.0, V), (-1.0, U)))
     _tan_comb!(Y, ((1.0, V), (1.0, U)))
     F, piv = f.F, f.piv
     copyto!(F, T1.v)
     _lu_factor_generic!(F, piv, n)
-    _tan_solve!(Y, F, piv, T1)
+    _tan_solve_right!(Y, F, piv, T1)
     _tan_comb!(T2, ((1.0, Lu), (-1.0, Lv)))
-    _tan_mul!(L, T2, Y)
+    _tan_mul!(L, Y, T2)
     _tan_comb!(L, ((1.0, Lu), (1.0, Lv)), true)
-    _tan_solve!(L, F, piv, T1)
+    _tan_solve_right!(L, F, piv, T1)
 
     # Undo the scaling: L(A^2, E) = A L + L A at each doubling.
     for _ in 1:s

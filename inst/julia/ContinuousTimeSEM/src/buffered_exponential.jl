@@ -145,7 +145,8 @@ function my_exp!(Y::AbstractMatrix{TYPE}, A::AbstractMatrix{TYPE}, W1::AbstractM
     @. buffer.As += b[7] * buffer.A6 + b[5] * buffer.A4 + b[3] * buffer.A2
     add_diag!(buffer.As, b[1], dim)
 
-    # Form P = V + U (in Y) and Q = V - U (in A2), then solve Q * Y = P.
+    # Form P = V + U (in Y) and Q = V - U (in A2), then solve Y Q = P: the two
+    # commute, being polynomials of one matrix, so it is Q^-1 P, by columns.
     @inbounds for j in 1:d, i in 1:d
         vij = buffer.As[i, j]
         uij = W1[i, j]
@@ -153,8 +154,8 @@ function my_exp!(Y::AbstractMatrix{TYPE}, A::AbstractMatrix{TYPE}, W1::AbstractM
         Y[i, j] = vij + uij
     end
 
-    # Solve Q * Y = P in-place using reusable pivot storage.
-    _solve_square_system!(buffer.A2, Y, buffer.piv, dim)
+    _lu_factor_generic!(buffer.A2, buffer.piv, dim)
+    _lu_solve_right!(buffer.A2, buffer.piv, Y, dim, dim)
 
     # Squaring phase
     for _ in 1:div(s, 2)

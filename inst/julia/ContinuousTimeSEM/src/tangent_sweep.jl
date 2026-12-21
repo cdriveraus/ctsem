@@ -45,7 +45,7 @@ function _tan_exp!(f::TanFrechet{W}, A::TanMat{W}) where {W}
     _tan_comb!(Y, ((1.0, V), (1.0, U)))
     copyto!(f.F, T1.v)
     _lu_factor_generic!(f.F, f.piv, n)
-    _tan_solve!(Y, f.F, f.piv, T1)
+    _tan_solve_right!(Y, f.F, f.piv, T1)
     for _ in 1:div(s, 2)
         _tan_mul!(W1, Y, Y)
         _tan_mul!(Y, W1, W1)
@@ -263,7 +263,6 @@ reverse, the two series at the blocks' sizes and their tables, and scratch.
 struct TanAugFw{W}
     lya::TanLyap{W}; Xd::TanMat{W}
     FJa::Matrix{Float64}; pivJa::Vector{Int}
-    JTa::TanMat{W}; FTa::Matrix{Float64}; pivTa::Vector{Int}
     seria::TanSeries{W}; serna::TanSeries{W}
     tabi::TanSeriesTable{W}; tabn::TanSeriesTable{W}
     Aa::TanMat{W}; Qb::TanMat{W}; JAdbar::TanMat{W}; Qdbar::TanMat{W}
@@ -271,7 +270,7 @@ struct TanAugFw{W}
     ra::TanVec{W}; dINTa::TanVec{W}; sbar::TanVec{W}; affa::TanVec{W}
 end
 TanAugFw(n::Int, na::Int, k::Int, W::Int) = TanAugFw{W}(TanLyap(k, W), TanMat{W}(k, k),
-    zeros(na, na), zeros(Int, na), TanMat{W}(na, na), zeros(na, na), zeros(Int, na),
+    zeros(na, na), zeros(Int, na),
     TanSeries(na, W), TanSeries(k, W), TanSeriesTable(na, W, false),
     TanSeriesTable(k, W, true), TanMat{W}(na, na),
     (TanMat{W}(k, k) for _ in 1:3)..., TanMat{W}(na, na), TanMat{W}(na, na),
@@ -767,9 +766,6 @@ struct TanPredRev{W}
     Abar::TanMat{W}; JAxbar::TanMat{W}; Pnew::TanMat{W}; Ps::TanMat{W}; Pt::TanMat{W}
     nn1::TanMat{W}; JAxdbar::TanMat{W}; Qcdbar::TanMat{W}
     xnew::TanVec{W}; sbar::TanVec{W}; affbar::TanVec{W}
-    JT::TanMat{W}
-    FT::Matrix{Float64}
-    pivT::Vector{Int}
     Phibar::TanMat{W}           # the intercept series' cotangent
     # A midpoint step's (`_tan_predict_handback!`): the midpoint mean's
     # cotangent, and the start's, set aside until the step's program entry.
@@ -778,8 +774,7 @@ struct TanPredRev{W}
     midP::TanMat{W}
 end
 TanPredRev(n::Int, W::Int) = TanPredRev{W}((TanMat{W}(n, n) for _ in 1:8)...,
-    (TanVec{W}(n) for _ in 1:3)..., TanMat{W}(n, n), zeros(n, n), zeros(Int, n),
-    TanMat{W}(n, n), TanVec{W}(n), TanVec{W}(n), TanMat{W}(n, n))
+    (TanVec{W}(n) for _ in 1:3)..., TanMat{W}(n, n), TanVec{W}(n), TanVec{W}(n), TanMat{W}(n, n))
 
 """
 Undo a prediction's covariance (`_tan_predict_cov!`), the cotangent `Pbar` in
@@ -865,10 +860,10 @@ function _tan_reverse_predict!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPredRec
     if _tan_hcols(mod)
         if sint
             _tan_hybrid_reverse_predict!(hs, mod.hyb, rec.Xh, rec.Xinc, A, Abar, JAxbar,
-                rv.JT, rv.FT, rv.pivT, rv.Phibar)
+                JAx, fw.FJ, fw.pivJ, rv.Phibar)
         else
             _tan_hybrid_reverse_predict!(hs, mod.hyb, rec.Xh, rec.Xinc, A, Abar, JAxbar,
-                rv.JT, rv.FT, rv.pivT, nothing)
+                JAx, fw.FJ, fw.pivJ, nothing)
         end
     end
     _tan_mulTvec!(rv.xnew, A, xbar)
@@ -889,7 +884,7 @@ function _tan_reverse_predict!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPredRec
     else
         # dINT = JAx \ s, s = A affine - affine: sbar = JAx' \ dINTbar.
         _tan_copy!(rv.sbar, xbar)
-        _tan_solve!(rv.sbar, rv.FT, rv.pivT, rv.JT)
+        _tan_solve_right!(rv.sbar, fw.FJ, fw.pivJ, JAx)
         _tan_ger!(JAxbar, -1.0, rv.sbar, rec.dINT, true)
         _tan_mulTvec!(rv.affbar, A, rv.sbar)
         _tan_lincomb!(rv.affbar, true, rv.affbar, -1.0, rv.sbar)
@@ -1170,23 +1165,11 @@ function _tan_reverse_errors!(Rbar::TanMat{W}, w::Float64, c::TanUpdScratch{W},
     return nothing
 end
 
-"""What a block's subjects share: `_tan_forward_begin!`, and JAx' and its
-factors; no cotangents pending."""
+"""What a block's subjects share (`_tan_forward_begin!`), no cotangents
+pending."""
 function _tan_sweep_begin!(sw::TanSweep{W}, mod::TanModel{W}) where {W}
     _tan_forward_begin!(sw.fw, mod)
     _tan_intervals_drop!(sw.fw)
-    mod.ct || return sw
-    if mod.aug
-        fa = sw.fw.aug::TanAugFw{W}
-        _tan_add!(fa.JTa, true, mod.JAa, false, Val(:T))
-        copyto!(fa.FTa, fa.JTa.v)
-        _lu_factor_generic!(fa.FTa, fa.pivTa, mod.na)
-        return sw
-    end
-    rv = sw.rv
-    _tan_add!(rv.JT, true, mod.JAx, false, Val(:T))
-    copyto!(rv.FT, rv.JT.v)
-    _lu_factor_generic!(rv.FT, rv.pivT, sw.n)
     return sw
 end
 
@@ -1276,10 +1259,10 @@ function _tan_reverse_predict_aug!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPre
     if _tan_hcols(mod)
         if sint
             _tan_hybrid_reverse_predict_aug!(hs, mod.hyb, rec.Xh, rec.Xinc, A, Abar, JAxbar,
-                fa.JTa, fa.FTa, fa.pivTa, fa.Phibar, na, fa.affa, fa.dINTa, fa.JAabar)
+                mod.JAa, fa.FJa, fa.pivJa, fa.Phibar, na, fa.affa, fa.dINTa, fa.JAabar)
         else
             _tan_hybrid_reverse_predict_aug!(hs, mod.hyb, rec.Xh, rec.Xinc, A, Abar, JAxbar,
-                fa.JTa, fa.FTa, fa.pivTa, nothing, na, fa.affa, fa.dINTa, fa.JAabar)
+                mod.JAa, fa.FJa, fa.pivJa, nothing, na, fa.affa, fa.dINTa, fa.JAabar)
         end
     end
     _tan_mulTvec!(rv.xnew, A, xbar)
@@ -1303,7 +1286,7 @@ function _tan_reverse_predict_aug!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanPre
         end
     else
         # dINT_a = JAa \ s, s = Aa affine_a - affine_a: sbar = JAa' \ dINTbar_a.
-        _tan_solve!(xa, fa.FTa, fa.pivTa, fa.JTa)
+        _tan_solve_right!(xa, fa.FJa, fa.pivJa, mod.JAa)
         _tan_gather!(fa.dINTa, rec.dINT, 1:na)
         _tan_ger!(fa.JAabar, -1.0, xa, fa.dINTa, false)
         _tan_scatter!(JAxbar, 1.0, fa.JAabar, 1:na, 1:na)

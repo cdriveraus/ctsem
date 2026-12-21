@@ -415,11 +415,11 @@ A prediction's reverse share (`_hybrid_reverse_predict!`): a continuous
 intercept's column first, `sbar = J^-T Xbar[:, c]`, `JAxbar -= sbar Xinc[:, c]'`,
 `Abar[:, l] += sbar` -- or, where the interval's intercept was a series,
 `Phibar[:, l] += Xbar[:, c]`, which the caller pulls back with its own; then
-`Abar += Xbar X'` and `Xbar = A' Xbar`. `JT`, `FT` are JAx' and its factors.
+`Abar += Xbar X'` and `Xbar = A' Xbar`. `FJ`, `pivJ` are JAx's factors.
 """
 function _tan_hybrid_reverse_predict!(hs::TanHybState{W}, h::CTSEMHybrid, Xh::TanMat{W},
-    Xinc::TanMat{W}, A::TanMat{W}, Abar::TanMat{W}, JAxbar::TanMat{W}, JT::TanMat{W},
-    FT::Matrix{Float64}, pivT::Vector{Int}, Phibar::Union{Nothing,TanMat{W}}) where {W}
+    Xinc::TanMat{W}, A::TanMat{W}, Abar::TanMat{W}, JAxbar::TanMat{W}, JAx::TanMat{W},
+    FJ::Matrix{Float64}, pivJ::Vector{Int}, Phibar::Union{Nothing,TanMat{W}}) where {W}
     Xbar = hs.Xbar
     @inbounds for k in eachindex(h.kind)
         h.kind[k] == 3 || continue
@@ -430,7 +430,7 @@ function _tan_hybrid_reverse_predict!(hs::TanHybState{W}, h::CTSEMHybrid, Xh::Ta
             _tan_addcol!(Phibar, l, 1.0, sv)
             continue
         end
-        _tan_solve!(sv, FT, pivT, JT)
+        _tan_solve_right!(sv, FJ, pivJ, JAx)
         _tan_getcol!(inc, Xinc, k)
         _tan_ger!(JAxbar, -1.0, sv, inc)
         _tan_addcol!(Abar, l, 1.0, sv)
@@ -446,12 +446,12 @@ end
 (`_tan_hybrid_predict_aug!`): `sa = Ja^-T Xbar[1:na, c]`, `JAxbar[1:na, 1:na]
 -= sa Xinc[1:na, c]'`, `Abar[1:na, l] += sa`, or `Phibar[:, l] +=
 Xbar[1:na, c]` on the series route; then `Abar += Xbar X'`, `Xbar = A' Xbar`.
-`JTa`, `FTa` are Ja' and its factors; `sa`, `ia` (the block's length) and `Ma`
-(its square) scratch.
+`FJa`, `pivJa` are Ja's factors; `sa`, `ia` (the block's length) and `Ma` (its
+square) scratch.
 """
 function _tan_hybrid_reverse_predict_aug!(hs::TanHybState{W}, h::CTSEMHybrid,
     Xh::TanMat{W}, Xinc::TanMat{W}, A::TanMat{W}, Abar::TanMat{W}, JAxbar::TanMat{W},
-    JTa::TanMat{W}, FTa::Matrix{Float64}, pivTa::Vector{Int},
+    JAa::TanMat{W}, FJa::Matrix{Float64}, pivJa::Vector{Int},
     Phibar::Union{Nothing,TanMat{W}}, na::Int, sa::TanVec{W}, ia::TanVec{W},
     Ma::TanMat{W}) where {W}
     Xbar = hs.Xbar
@@ -465,7 +465,7 @@ function _tan_hybrid_reverse_predict_aug!(hs::TanHybState{W}, h::CTSEMHybrid,
             _tan_addcol!(Phibar, l, 1.0, sa)
             continue
         end
-        _tan_solve!(sa, FTa, pivTa, JTa)
+        _tan_solve_right!(sa, FJa, pivJa, JAa)
         _tan_getcol!(hs.inc, Xinc, k)
         _tan_gather!(ia, hs.inc, blk)
         _tan_ger!(Ma, -1.0, sa, ia, false)

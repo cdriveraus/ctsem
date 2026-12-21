@@ -1361,7 +1361,7 @@ function _frechet_enqueue!(aws, dt, JAx::AbstractMatrix, Ā::AbstractMatrix)
 end
 
 """
-    _reverse_predict!(x̄, P̄, θ̄ca, record, dyn, n, lyap_buffer, aws)
+    _reverse_predict!(x̄, P̄, θ̄ca, record, dyn, n, aws)
 
 Undo one prediction substep.
 
@@ -1402,7 +1402,7 @@ likelihood entirely. `A` spans the whole augmented state throughout.
 """
 function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMPredictRecord{T}, dyn::AbstractVector{Int}, n::Int,
-    lyap_buffer, aws, hyb::Union{Nothing,CTSEMHybridTape{T}}=nothing) where {T}
+    aws, hyb::Union{Nothing,CTSEMHybridTape{T}}=nothing) where {T}
     A = record.A
     JAx = record.JAx
     x = record.state_in
@@ -1536,7 +1536,7 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         # with no gather, and its two outer products go straight into the full
         # cotangents rather than through a sub-block that then has to be scattered.
         @inbounds for i in 1:naff; s̄[i] = dINT_bar[i]; end
-        _lu_solve_transposed!(factors.LU, factors.piv, s̄, naff)
+        _lu_solve_right!(factors.LU, factors.piv, s̄, 1, naff)
         @inbounds for j in 1:naff, i in 1:naff
             JAx_bar[i, j] -= s̄[i] * record.dINT_dynamic[j]
         end
@@ -2628,7 +2628,7 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         # A run's drawn values acting on the states (drawn_update.jl).
         _reverse_drawn_shift!(x̄, P̄, θ̄ca, tape.dshifts[index], n)
     elseif kind === :predict
-        _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws.lyap_buffer, aws,
+        _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws,
             _ekf_hybrid_tape(aws.ekf_ws, tape))
     elseif kind === :moment
         # Between its substep's prediction and the group at the mean.

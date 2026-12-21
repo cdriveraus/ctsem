@@ -1372,7 +1372,7 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, factors, rec::CTSEMHybr
             for i in 1:naff
                 sbar[i] = Xbar[i, c]
             end
-            _lu_solve_transposed!(factors.LU, factors.piv, sbar, naff)
+            _lu_solve_right!(factors.LU, factors.piv, sbar, 1, naff)
             for j in 1:naff, i in 1:naff
                 JAx_bar[i, j] -= sbar[i] * Xinc[j, c]
             end
