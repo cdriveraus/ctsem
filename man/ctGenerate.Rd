@@ -50,25 +50,28 @@ If not NA, dtmean and logdtsd are ignored.}
 any \code{Tpoints} stored in \code{ctmodelobj}. If not supplied, \code{ctGenerate}
 uses \code{ctmodelobj$Tpoints} when available.}
 
-\item{wide}{Logical. Output in wide format?}
+\item{wide}{Logical. Output in wide format, with time intervals as from
+\code{\link{ctIntervalise}}?}
 
-\item{backend}{Which generator to use: \code{'r'}, \code{'julia'}, or
-\code{'auto'} (the default). \code{'julia'} generates from the model
-itself. Each subject's parameters are drawn from the population at every
-level, the latent trajectory is simulated from the process, and each
-observation is drawn from its measurement model. Nonlinear dynamics, random
-effects on any parameter, and binary, ordinal and count indicators are all
-supported. It needs a \code{ctModel(type='ct')} or \code{'dt'} model.
-\code{'r'} simulates a linear Gaussian system at the values the model
-states, with individual differences only through \code{TRAITVAR} and
-\code{MANIFESTTRAITVAR}, and fills free parameters with fixed defaults. It
+\item{backend}{Which generator to use: \code{'julia'}, \code{'r'}, or
+\code{'auto'} (the default), which is \code{'julia'} for
+\code{ctModel(type='ct')} and \code{'dt'} models and \code{'r'} for
+\code{ctModel(type='omx')} models. If Julia is not available, \code{'auto'}
+uses \code{'r'} and gives a warning, or an error if the model or an argument
+needs \code{'julia'}.
+
+\code{'julia'} generates from the model as \code{\link{ctFit}} reads it.
+Each subject's parameters are drawn from the population at every level, the
+latent trajectory is simulated from the process, and each observation is
+drawn from its measurement model. Nonlinear dynamics, random effects on any
+parameter, and binary, ordinal and count indicators are all supported.
+
+\code{'r'} is the generator of ctsem 3. It simulates a linear Gaussian
+system at the values the model states, with individual differences only
+through \code{TRAITVAR} and \code{MANIFESTTRAITVAR}, fills free parameters
+with fixed defaults, and reads covariance matrices as Cholesky factors. It
 does not support nonlinear models or non-Gaussian indicators, and reports
-which random effects or TI predictor effects of the model it leaves out.
-\code{'auto'} uses \code{'r'} unless the model or the call needs
-\code{'julia'}: a nonlinear model, a non-Gaussian indicator, initial
-conditions set to \code{'stationary'}, stated population-level values
-(\code{ctPar(mean=)}), more than one count in \code{n}, \code{values}, or
-\code{datastruct}.}
+which random effects or TI predictor effects of the model it leaves out.}
 
 \item{intoverstates}{For \code{backend='julia'}: \code{'auto'} (the
 default, meaning \code{FALSE}), \code{TRUE} or \code{FALSE}. Mainly for
@@ -119,10 +122,9 @@ cannot also be given here.}
 \item{n.subjects}{Deprecated; use \code{n}.}
 }
 \value{
-From the R generator, a long format matrix with one row per subject
-  and time point, or wide format with \code{wide = TRUE}. From the julia
-  generator, the same long format, carrying the attributes described under
-  Generating values. With \code{fromPriors = TRUE}, a list: \code{Y}, an
+A long format matrix with one row per subject and time point, or
+  wide format with \code{wide = TRUE}. From the julia generator it carries
+  the attributes described under Generating values. With \code{fromPriors = TRUE}, a list: \code{Y}, an
   \code{nsamples} by data rows by manifest variables array of generated
   data, and \code{llrow}, the matching array of row log likelihoods.
 }
@@ -182,19 +184,20 @@ generatingModel<-ctModel(Tpoints=8,n.latent=2,n.TDpred=0,n.TIpred=0,n.manifest=2
  T0MEANS=matrix(0,ncol=1,nrow=2),
  T0VAR=diag(1,2))
 
-#the R generator: every subject at the values the model states, with free
-#cells filled by fixed defaults and no individual differences
-data <- ctGenerate(generatingModel,n=15,burnin=10)
-
 \donttest{
-#the julia engine: each subject's CINT drawn from the population, with the
-#means stated on the natural scale and the sds given by sdscale on the raw
-#scale (CINT is 10 * raw, so 0.5 and 0.8)
+#each subject's CINT drawn from the population, with the means stated on the
+#natural scale and the sds given by sdscale on the raw scale (CINT is
+#10 * raw, so 0.5 and 0.8)
 if (isTRUE(ctJuliaStatus()$available)) {
   data <- ctGenerate(generatingModel,n=15,burnin=10,
-    backend='julia',values=c(cint1=1,cint2=0))
+    values=c(cint1=1,cint2=0))
 }
 }
+
+#the generator of ctsem 3, which needs no Julia: every subject at the values
+#the model states, with free cells filled by fixed defaults and no individual
+#differences
+data <- ctGenerate(generatingModel,n=15,burnin=10,backend='r')
 
 #the prior predictive: what the model says data could look like before it
 #has seen any. No fit, and no data.

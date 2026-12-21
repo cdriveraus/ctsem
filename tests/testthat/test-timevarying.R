@@ -45,12 +45,10 @@ skip_if(.Platform$OS.type == "windows" && R.version$major %in% 4 &&
     lambdafactor = .3
     dt=1
 
-      # MANIFESTVAR and MANIFESTMEANS are stated rather than left free. A free
-      # generating cell is filled from `.ctGenerateDefaults()`, so this test's
-      # data moves whenever those defaults do -- under a set.seed() that reads
-      # as though it pinned everything. Zero is what has always been generated
-      # here and what the test wants: the measurement error is added by hand
-      # below, so a non-zero generating MANIFESTVAR would double-count it.
+      # MANIFESTVAR and MANIFESTMEANS are stated rather than left free, where
+      # they would be generated at their priors' centre. Zero is what the test
+      # wants: the measurement error is added by hand below, so a non-zero
+      # generating MANIFESTVAR would double-count it.
       gm=suppressMessages(ctModel(LAMBDA=diag(2), Tpoints=Tpoints, DRIFT=diag(-.1,2),T0MEANS = matrix(c(3,2)),
         DIFFUSION=diag(.2,2),
         MANIFESTVAR=diag(0,2), MANIFESTMEANS=matrix(0,2,1),

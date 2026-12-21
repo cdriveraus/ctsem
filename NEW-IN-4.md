@@ -24,7 +24,8 @@ while the engine compiles.
   `ctSummaryMatrices()`, `ctDiscretePars()`, `ctExtract()`, `ctModelLatex()`
   and `ctNetwork()` work on it. `ctsemtestfit` is an example fit.
 - `backend = 'stan'` fits as ctsem 3 did. Where Julia is not available,
-  `ctFit()` fits with Stan and warns.
+  `ctFit()` fits with Stan and `ctGenerate()` uses the generator of ctsem 3,
+  each with a warning.
 
 ## Random effects
 
@@ -256,6 +257,7 @@ values, and of persons with chosen values of a time independent predictor, as
 | time independent predictor effects | on every free parameter | on the parameters whose cells name them | `tipredDefault = TRUE` |
 | integration steps for nonlinear dynamics | one per observation interval | chosen per interval | `nlcontrol = list(maxtimestep = Inf)` |
 | measurement variance or thresholds that depend on the state | evaluated at the predicted state | averaged over the state | `nlcontrol = list(measurementnodes = 1)` |
+| `ctGenerate()` | every subject at the stated values | random and covariate effects included, from the model as `ctFit()` reads it | `backend = 'r'` |
 | ACF plots | quantile regression | weighted spline | `method = 'quantile'` |
 | subjects in `ctDiscretePars()`, `ctPredictTIP()`, `ctExtract()`, `ctKalmanArray()` | by position | by id | `realid = FALSE` |
 | `summary()` values | rounded to 3 decimal places | unrounded, printed to 4 significant digits | `round(summary(fit)$popmeans, 3)` |
