@@ -368,15 +368,7 @@ function _hybrid_update!(hb::CTSEMHybridBuffers{T}, st::CTSEMUpdateSteps{T}, L, 
             end
             w0[c, i] = acc
         end
-        if st.correlated
-            for p in 1:(i - 1), c in 1:q
-                w0[c, i] -= st.L[i, p] * w0[c, p]
-            end
-            u = inv(st.L[i, i])
-            for c in 1:q
-                w0[c, i] *= u
-            end
-        end
+        st.correlated && _whiten_column!(w0, st.L, i, q)
         oh = (i - 1) * n
         for c in 1:q
             t = _blk_dot(h, oh, dX, (c - 1) * n, n, w0[c, i])

@@ -20,7 +20,7 @@
 #
 # Errors that covary are made independent first: with `L L'` the Cholesky
 # factor of the row's error covariance, `L^-1 h`, `L^-1 r` have unit variances
-# (`_whiten_steps!`). Whether they can covary is the model's structure
+# (`_whiten!`). Whether they can covary is the model's structure
 # (`errors_independent`), never a value: a covariance that happens to be zero
 # still has a derivative.
 #
@@ -248,23 +248,36 @@ function _load_steps!(st::CTSEMUpdateSteps{T}, H, L, mu, x, P::Matrix{T}, Theta,
     return true
 end
 
-"""
-Errors that covary, made independent: `L L' = Theta[observed, observed] +
-ridge`, then `L^-1` on the loadings' rows and on the innovations, and unit
-variances. `-logdet(L)` into the row's log likelihood.
-"""
 function _whiten_steps!(st::CTSEMUpdateSteps{T}, Theta, observed::AbstractVector{Int},
     n::Int) where {T}
     m = length(observed)
     size(st.L, 1) >= m || (st.L = zeros(T, length(st.d), length(st.d)))
-    L, h, r = st.L, st.h, st.r
+    ok, ll = _whiten!(st.L, st.h, st.r, Theta, observed, n)
+    ok || return false
+    st.ll = ll
+    @inbounds for i in 1:m
+        st.d[i] = one(T)
+    end
+    return true
+end
+
+"""
+Errors that covary, made independent: `L L' = Theta[observed, observed] +
+ridge`, then `L^-1` on the loadings' rows (`h`'s columns) and on the innovations
+`r`. Whether the covariance factored, and the log likelihood's share,
+`-logdet(L)`. For arrays of any number: the second order hands it its tangents'
+(`TanNums`).
+"""
+function _whiten!(L, h, r::AbstractVector{T}, Theta, observed::AbstractVector{Int},
+    n::Int) where {T}
+    m = length(observed)
     ll = zero(T)
     @inbounds for j in 1:m
         acc = Theta[observed[j], observed[j]] + T(_CTSEM_RIDGE)
         for p in 1:(j - 1)
             acc -= L[j, p] * L[j, p]
         end
-        acc > zero(T) || return false
+        acc > zero(T) || return false, ll
         u = sqrt(acc)
         L[j, j] = u
         ll -= log(u)
@@ -277,21 +290,29 @@ function _whiten_steps!(st::CTSEMUpdateSteps{T}, Theta, observed::AbstractVector
         end
     end
     @inbounds for i in 1:m
-        oi = (i - 1) * n
+        _whiten_column!(h, L, i, n)
+        t = r[i]
         for p in 1:(i - 1)
-            _blk_axpy!(h, oi, -L[i, p], h, (p - 1) * n, n)
-            r[i] -= L[i, p] * r[p]
+            t -= L[i, p] * r[p]
         end
-        u = inv(L[i, i])
-        for a in 1:n
-            h[a, i] *= u
-        end
-        r[i] *= u
-        st.d[i] = one(T)
+        r[i] = t / L[i, i]
     end
-    st.ll = ll
-    return true
+    return true, ll
 end
+
+"""Column `i` of `h`, `n` long, whitened, the columns before it already so."""
+@inline function _whiten_column!(h, L, i::Int, n::Int)
+    lh = size(h, 1)
+    for p in 1:(i - 1)
+        _blk_axpy!(h, (i - 1) * lh, -L[i, p], h, (p - 1) * lh, n)
+    end
+    u = inv(L[i, i])
+    @inbounds for a in 1:n
+        h[a, i] *= u
+    end
+    return nothing
+end
+
 """
     _sequential_update!(st, n, m, z)
 
@@ -444,47 +465,49 @@ function _sequential_reverse!(b::CTSEMUpdateBars{T}, st::CTSEMUpdateSteps{T},
 end
 
 """
-The whitening's reverse (`_whiten_steps!`): the cotangents in `b` taken back
-to the loadings, the innovations and the `q` integrated columns' innovations
-(`wbar`) as they were, `L^-T` on each, and the errors' covariance's into `b.R`
+The whitening's reverse (`_whiten!`): the cotangents of the loadings `hbar`, the
+innovations `rbar` and the `q` integrated columns' innovations `wbar` taken back
+to what they were, `L^-T` on each, and the errors' covariance's into `Rbar`
 through the factor: `Lbar = -tril(hbar h' + rbar r' + wbar'w0) - llbar
-diag(1 / L_ii)`.
+diag(1 / L_ii)`. `Lbar` and `W` are scratch.
 """
-function _unwhiten_steps!(b::CTSEMUpdateBars{T}, st::CTSEMUpdateSteps{T}, n::Int, m::Int,
-    llbar::T, wbar::Matrix{T}, q::Int) where {T}
-    L, hbar, rbar = st.L, b.h, b.r
+function _unwhiten!(Rbar, hbar, rbar::AbstractVector{T}, wbar, Lbar, W, L, h, r, w0, n::Int,
+    m::Int, q::Int, llbar) where {T}
+    _unwhiten_columns!(hbar, L, n, m)
+    q == 0 || _unwhiten_columns!(wbar, L, q, m)
     @inbounds for i in m:-1:1
+        t = rbar[i]
         for p in (i + 1):m
-            _blk_axpy!(hbar, (i - 1) * n, -L[p, i], hbar, (p - 1) * n, n)
-            rbar[i] -= L[p, i] * rbar[p]
+            t -= L[p, i] * rbar[p]
         end
-        u = inv(L[i, i])
-        for a in 1:n
-            hbar[a, i] *= u
-        end
-        rbar[i] *= u
+        rbar[i] = t / L[i, i]
     end
-    q == 0 || @inbounds for i in m:-1:1
-        for p in (i + 1):m, c in 1:q
-            wbar[c, i] -= L[p, i] * wbar[c, p]
-        end
-        u = inv(L[i, i])
-        for c in 1:q
-            wbar[c, i] *= u
-        end
-    end
-    Lbar = b.L
     @inbounds for j in 1:m, i in j:m
-        acc = _blk_dot(hbar, (i - 1) * n, st.h, (j - 1) * n, n, rbar[i] * st.r[j])
+        acc = _blk_dot(hbar, (i - 1) * size(hbar, 1), h, (j - 1) * size(h, 1), n, rbar[i] * r[j])
         for c in 1:q
-            acc = muladd(wbar[c, i], st.w0[c, j], acc)
+            acc = muladd(wbar[c, i], w0[c, j], acc)
         end
         Lbar[i, j] = -acc
     end
     @inbounds for i in 1:m
         Lbar[i, i] -= llbar / L[i, i]
     end
-    _ctsem_chol_pullback!(b.R, L, Lbar, m, b.W)
+    _ctsem_chol_pullback!(Rbar, L, Lbar, m, W)
+    return nothing
+end
+
+"""`L^-T` on the rows of `X'`: `X`'s `m` columns, `n` long, from the last."""
+@inline function _unwhiten_columns!(X, L, n::Int, m::Int)
+    lx = size(X, 1)
+    @inbounds for i in m:-1:1
+        for p in (i + 1):m
+            _blk_axpy!(X, (i - 1) * lx, -L[p, i], X, (p - 1) * lx, n)
+        end
+        u = inv(L[i, i])
+        for a in 1:n
+            X[a, i] *= u
+        end
+    end
     return nothing
 end
 

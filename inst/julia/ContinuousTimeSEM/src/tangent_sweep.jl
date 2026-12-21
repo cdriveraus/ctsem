@@ -94,45 +94,24 @@ end
 
 """
 What the reverse of an update reads (`CTSEMUpdateRecord`), with tangents: the
-manifests observed (`o`, none where the row updates nothing) and their values.
-An iterated update's (`relin` 1 at its first step, 2 after): the measurement
-linearised at `xl`, its loading Jy, its intercept `c = MANIFESTMEANS +
-(LAMBDA - Jy) xl` on the observed rows, and those rows of LAMBDA (`Lam`).
+manifests observed (`o`, none where the row updates nothing), the steps, the
+predicted state and the hybrid's columns going in. An iterated update's
+(`relin` 1 at its first step, 2 after): the point `xl` the measurement was
+linearised at, its intercept `c = MANIFESTMEANS + (LAMBDA - Jy) xl` on the
+observed rows, and those rows of `LAMBDA - Jy` as columns (`D`).
 """
 mutable struct TanUpdRec{W}
     o::Vector{Int}
-    P::TanMat{W}            # the predicted covariance, unridged
-    x::TanVec{W}            # the predicted state
-    y::TanVec{W}            # the observed values (no tangent)
-    Xh::TanMat{W}           # the hybrid's columns in
+    st::TanSteps{W}
+    x::TanVec{W}
+    Xh::TanMat{W}
     relin::Int
     c::TanVec{W}
     xl::TanVec{W}
-    Lam::TanMat{W}
+    D::TanMat{W}
 end
-TanUpdRec(n::Int, m::Int, nh::Int, W::Int) = TanUpdRec{W}(Int[], TanMat{W}(n, n),
-    TanVec{W}(n), TanVec{W}(m), TanMat{W}(n, nh), 0, TanVec{W}(0), TanVec{W}(n),
-    TanMat{W}(0, n))
-
-"""
-An update's scratch for a row observing `mo` manifests: the gathered loadings,
-means and measurement covariance, the forward's intermediates, and the
-reverse's workspace (`TanUpdate`).
-"""
-struct TanRowScratch{W}
-    H::TanMat{W}; L::TanMat{W}; MM::TanVec{W}; R::TanMat{W}
-    Pr::TanMat{W}; PHt::TanMat{W}; S::TanMat{W}; Ui::TanMat{W}; Xc::TanMat{W}; Tc::TanMat{W}; F::Matrix{Float64}
-    yt::TanVec{W}; e::TanVec{W}; a::TanVec{W}; Kb::TanMat{W}; K::TanMat{W}; Mm::TanMat{W}; nn1::TanMat{W}; nm1::TanMat{W}
-    u::TanUpdate{W}
-    hr::TanHybRow{W}
-end
-function TanRowScratch(n::Int, mo::Int, nh::Int, W::Int)
-    T, V = TanMat{W}, TanVec{W}
-    return TanRowScratch{W}(T(mo, n), T(mo, n), V(mo), T(mo, mo),
-        T(n, n), T(n, mo), T(mo, mo), T(mo, mo), T(mo, mo), T(mo, mo), zeros(mo, mo),
-        V(mo), V(mo), V(mo), T(n, mo), T(n, mo), T(n, n), T(n, n), T(n, mo),
-        TanUpdate(n, mo, W), TanHybRow(n, mo, nh, W))
-end
+TanUpdRec(n::Int, m::Int, nh::Int, W::Int) = TanUpdRec{W}(Int[], TanSteps(n, m, nh, W),
+    TanVec{W}(n), TanMat{W}(n, nh), 0, TanVec{W}(m), TanVec{W}(n), TanMat{W}(n, m))
 
 """
 The parameter matrices of a Gaussian model, with tangents, `ntd` TD
@@ -196,11 +175,12 @@ struct TanModel{W}
     J::TanMat{W}
     Fbar::TanMat{W}
     Jbar::TanMat{W}
+    indep::Bool                 # no two manifests' errors can covary
 end
 TanModel(n::Int, m::Int, W::Int; ct::Bool=true, rows::Bool=false, drows::Bool=rows,
     gmask::Vector{Bool}=Bool[], na::Int=n, dyn::Vector{Int}=collect(1:n), ntd::Int=0,
     hyb::CTSEMHybrid=CTSEMHybrid(), nh::Int=0, wlog::Float64=1.0, fixed::Bool=false,
-    cat::TanCatPlan=TanCatPlan(), tdeye::Bool=false) =
+    cat::TanCatPlan=TanCatPlan(), tdeye::Bool=false, indep::Bool=false) =
     TanModel{W}(n, m, ct, rows, drows, TanMat{W}(n, n), TanMat{W}(n, n), TanMat{W}(n, n),
     TanVec{W}(n), TanMat{W}(n, n), TanMat{W}(m, n), TanMat{W}(m, n), TanVec{W}(m),
     TanMat{W}(m, m), TanVec{W}(n), TanMat{W}(n, n), TanVec{W}(n), Ref(false), gmask,
@@ -209,7 +189,7 @@ TanModel(n::Int, m::Int, W::Int; ct::Bool=true, rows::Bool=false, drows::Bool=ro
     nh, hyb,
     TanMat{W}(nh, nh), wlog, fixed, _tan_setnz!(TanVec{W}(nh), false), TanVec{W}(cat.nxc),
     cat, nh > 0 && !isempty(gmask), TanMat{W}(nh, nh), TanMat{W}(nh, nh), TanMat{W}(nh, nh),
-    TanMat{W}(nh, nh))
+    TanMat{W}(nh, nh), indep)
 
 """Whether the sweep builds each subject's hybrid factor from its slopes
 (`TanModel`'s `J`)."""
@@ -332,7 +312,7 @@ struct TanForward{W}
     count::Base.RefValue{Int}
     next::Base.RefValue{Int}
     As::TanMat{W}; nn1::TanMat{W}; nn2::TanMat{W}; v1::TanVec{W}
-    rows::Vector{Union{Nothing,TanRowScratch{W}}}
+    upd::TanUpdScratch{W}
     seri::TanSeries{W}      # the intercept's series, and the noise's
     sern::TanSeries{W}
     tabi::TanSeriesTable{W} # their tables, where the drift holds over the rows
@@ -344,21 +324,8 @@ TanForward(n::Int, m::Int, nh::Int, W::Int, na::Int=n, k::Int=n) = TanForward{W}
     TanMat{W}(n, n), zeros(n, n), zeros(Int, n), Ref(0.0), Ref(0.0),
     zeros(_CTSEM_EXP_TABLE), [TanMat{W}(n, n) for _ in 1:_CTSEM_EXP_TABLE], Ref(0), Ref(1),
     TanMat{W}(n, n), TanMat{W}(n, n), TanMat{W}(n, n), TanVec{W}(n),
-    Union{Nothing,TanRowScratch{W}}[nothing for _ in 1:m], TanSeries(n, W), TanSeries(n, W),
+    TanUpdScratch(n, m, nh, W), TanSeries(n, W), TanSeries(n, W),
     TanSeriesTable(n, W, false), TanSeriesTable(n, W, true))
-
-"""
-The scratch for a row observing `mo` manifests, built at first use. Its type
-stated: built from `W` as a value, it is not inferred, and every row's update
-then read its fields dynamically, a quarter of a sweep.
-"""
-function _tan_row(fw::TanForward{W}, mo::Int)::TanRowScratch{W} where {W}
-    r = fw.rows[mo]
-    r === nothing || return r
-    r = TanRowScratch(fw.n, mo, fw.nh, W)
-    fw.rows[mo] = r
-    return r
-end
 
 """
 What every prediction of a block shares: X = lyap(JAx, Qc) and JAx's factors,
@@ -549,129 +516,41 @@ function _tan_predict_dt!(x::TanVec{W}, P::TanMat{W}, rec::TanPredRec{W},
 end
 
 """
-One measurement update on the manifests `y` observes (finite), recorded into
-`rec`; the row's log likelihood and its tangents into `ll` (a value and W
-tangents). A row observing nothing leaves the state as it is. `false` where S
-does not factor.
+A row's update with tangents (`_ekf_masked_update_step!`), on the manifests `y`
+observes (finite; a categorical row's took its own), its steps kept in `rec`;
+the row's log likelihood, its tangents and a jet's second part into `ll`. A row
+observing nothing leaves the state as it is. `false` where an innovation
+variance is not positive.
 """
 function _tan_update!(x::TanVec{W}, P::TanMat{W}, rec::TanUpdRec{W}, fw::TanForward{W},
     mod::TanModel{W}, y::AbstractVector{Float64}, ll::Vector{Float64},
     hs::TanHybState{W}) where {W}
-    n = fw.n
-    o = rec.o
-    empty!(o)
-    # The Gaussian manifests observed; a categorical row's took its own update.
+    o = empty!(rec.o)
     for i in eachindex(y)
         isfinite(y[i]) && (isempty(mod.gmask) || mod.gmask[i]) && push!(o, i)
     end
-    mo = length(o)
-    mo == 0 && return true
-    rs = _tan_row(fw, mo)
-    length(rec.y.v) == mo || (rec.y = TanVec{W}(mo))
-    @inbounds for k in 1:mo
-        rec.y.v[k] = y[o[k]]
-    end
-    _tan_setnz!(rec.y, false)
-    _tan_copy!(rec.P, P)
-    _tan_copy!(rec.x, x)
-    _tan_hcols(mod) && _tan_copy!(rec.Xh, hs.X)
-    allstates = 1:n
-    H, MM, R = rs.H, rs.MM, rs.R
+    m = length(o)
+    m == 0 && return true
+    st, c = rec.st, fw.upd
     # The gain's loading, Jy, which is LAMBDA in a linear model; the mean's,
     # LAMBDA, or Jy too where the update is iterated, its intercept then the
     # linearised one.
-    _tan_gather!(H, mod.rows ? mod.Jy : mod.LAMBDA, o, allstates)
-    L = H
-    if mod.rows && rec.relin == 0
-        L = rs.L
-        _tan_gather!(L, mod.LAMBDA, o, allstates)
+    rel = rec.relin > 0
+    H = mod.rows ? mod.Jy : mod.LAMBDA
+    _tan_rows_gather!(c.Lt, rel ? H : mod.LAMBDA, o)
+    _tan_copy!(rec.x, x)
+    _tan_load_steps!(st, H, c.Lt, rel ? rec.c : mod.MM, rel, x, P, mod.R, y, o, mod.indep,
+        ll) || return false
+    _tan_sequential_update!(st, c, m, ll) || return false
+    ll[1] -= m * log(2pi) / 2
+    _tan_join!(x, st.delta)
+    _tan_col_set!(x, 1, 1.0, st.delta, m + 1, 1.0)
+    _tan_copy!(P, st.P)
+    if _tan_hcols(mod)
+        _tan_copy!(rec.Xh, hs.X)
+        _tan_hybrid_update!(hs, st, c, mod.hyb, o)
     end
-    if rec.relin > 0
-        _tan_copy!(MM, rec.c)
-    else
-        _tan_gather!(MM, mod.MM, o)
-    end
-    _tan_gather!(R, mod.R, o, o)
-    # yt = y - (Lambda x + mu).
-    yt = rs.yt
-    _tan_copy!(yt, MM)
-    _tan_mulvec!(yt, L, x, true, true)
-    _tan_lincomb!(yt, true, rec.y, -1.0, yt)
-    # S = sym(H Pr H' + R) + ridge, Pr = P + ridge.
-    Pr = rs.Pr
-    _tan_copy!(Pr, P)
-    _tan_diag!(Pr, 1e-10)
-    _tan_mulNT!(rs.PHt, Pr, H)
-    _tan_mul!(rs.S, H, rs.PHt)
-    _tan_comb!(rs.S, ((1.0, R),), true)
-    _tan_sym!(rs.Xc, rs.S)
-    _tan_copy!(rs.S, rs.Xc)
-    _tan_diag!(rs.S, 1e-10)
-    _tan_cholinv!(rs.Ui, rs.S, rs.Xc, rs.Tc, rs.F) || return false
-    Ui, e, a = rs.Ui, rs.e, rs.a
-    # The log likelihood: -1/2 (mo log 2pi + logdet S + e'e), e = Ui' yt,
-    # logdet S = -2 sum log Ui_ii.
-    _tan_mulTvec!(e, Ui, yt, true, false, Val(:AupperT))
-    q = 0.0
-    ld = 0.0
-    @inbounds for i in 1:mo
-        q += e.v[i]^2
-        ld -= 2 * log(Ui.v[i, i])
-    end
-    ll[1] += -0.5 * (mo * log(2pi) + ld + q)
-    if _tan_nz(e) || _tan_nz(Ui)
-        @inbounds for w in 1:W
-            dq = 0.0
-            dld = 0.0
-            for i in 1:mo
-                dq += 2 * e.v[i] * e.d[w, i]
-                dld -= 2 * Ui.d[w, i, i] / Ui.v[i, i]
-            end
-            ll[1 + w] += -0.5 * (dld + dq)
-        end
-    end
-    e.jet && _tan_ll_s!(ll, e, Ui, mo)
-    # x <- x + PHt S^-1 yt, S^-1 yt = Ui e.
-    _tan_mulvec!(a, Ui, e, true, false, Val(:Aupper))
-    _tan_mulvec!(x, rs.PHt, a, true, true)
-    # P <- M P M' + K R K', K = PHt S^-1, M = I - K H, on the unridged P.
-    _tan_mul!(rs.Kb, rs.PHt, Ui, true, false, Val(:Bupper))
-    _tan_mulNT!(rs.K, rs.Kb, Ui, true, false, Val(:BupperT))
-    Mm = rs.Mm
-    _tan_mul!(Mm, rs.K, H, -1.0, false)
-    _tan_diag!(Mm, 1.0)
-    _tan_mul!(rs.nn1, Mm, P)
-    _tan_mulNT!(P, rs.nn1, Mm)
-    _tan_mul!(rs.nm1, rs.K, R)
-    _tan_mulNT!(P, rs.nm1, rs.K, true, true)
-    _tan_lower_to_upper!(P)
-    _tan_hcols(mod) && _tan_hybrid_update!(hs, rs.hr, mod.hyb, o, H, Ui, e, rs.K)
     return true
-end
-
-"""
-A row's log likelihood's second parts into `ll[2 + W]`, a jet's: of `-1/2
-(e'e - 2 sum_i log Ui_ii)`, `s(e'e) = 2 sum_i (e_i s(e_i) + sum_w de_iw^2)` and
-`s(log Ui_ii) = s(Ui_ii) / Ui_ii - sum_w (dUi_iiw / Ui_ii)^2`.
-"""
-@noinline function _tan_ll_s!(ll::Vector{Float64}, e::TanVec{W}, Ui::TanMat{W}, mo::Int) where {W}
-    se, su, de, du = _tan_snz(e), _tan_snz(Ui), _tan_nz(e), _tan_nz(Ui)
-    (se || su || de || du) || return nothing
-    sq = 0.0
-    sl = 0.0
-    @inbounds for i in 1:mo
-        se && (sq += 2 * e.v[i] * e.s[i])
-        de && (sq += 2 * _tan_dot(e.d, W * (i - 1), e.d, W * (i - 1), Val(W)))
-        u = Ui.v[i, i]
-        su && (sl += Ui.s[i, i] / u)
-        if du
-            o = _tan_off(Ui.d, Val(W), i, i)
-            sl -= _tan_dot(Ui.d, o, Ui.d, o, Val(W)) / (u * u)
-        end
-    end
-    # ll = -1/2 (logdet S + q), logdet S = -2 sum log Ui_ii.
-    ll[2 + W] += -0.5 * (-2 * sl + sq)
-    return nothing
 end
 
 """
@@ -1124,61 +1003,79 @@ function _tan_reverse_td!(xbar::TanVec{W}, Pbar::TanMat{W}, sw::TanSweep{W},
 end
 
 """
-Undo row `rec`'s update, if it observed anything: on the manifests it observed,
-its gathered loadings (the gain's `Jy` and the mean's `LAMBDA`), means and
-measurement covariance, and their cotangents scattered back into `acc` with
-the weight `w`. `false` where S does not factor.
+Undo row `rec`'s update, if it observed anything (`_reverse_update!`), its
+measurement's cotangents into `acc` with the weight `w`. An iterated update's
+share of the linearisation point is `_tan_relin_route!`'s, which reads `c.r`.
 """
 function _tan_reverse_row_update!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanUpdRec{W},
     fw::TanForward{W}, mod::TanModel{W}, acc::TanAcc{W}, w::Float64,
     hs::TanHybState{W}) where {W}
-    o = rec.o
-    isempty(o) && return true
-    allstates = 1:fw.n
-    rs = _tan_row(fw, length(o))
-    u = rs.u
+    o, st, c = rec.o, rec.st, fw.upd
+    m, n = length(o), fw.n
+    m == 0 && return nothing
     rel = rec.relin > 0
-    _tan_copy!(u.P_in, rec.P)
-    _tan_gather!(u.H, mod.rows ? mod.Jy : mod.LAMBDA, o, allstates)
-    if mod.rows && !rel
-        _tan_gather!(u.Lambda, mod.LAMBDA, o, allstates)
-    else
-        _tan_copy!(u.Lambda, u.H)
+    q = _tan_hcols(mod) ? mod.nh : 0
+    q == 0 || _tan_hybrid_reverse_steps!(hs, c, st, m)
+    _tan_sequential_reverse!(c, st, xbar, Pbar, m, 1.0, q > 0)
+    if st.correlated
+        st.P.jet ? _tan_unwhiten!(c, st, n, m, q, 1.0, Val(true)) :
+            _tan_unwhiten!(c, st, n, m, q, 1.0, Val(false))
     end
-    _tan_gather!(u.R, mod.R, o, o)
-    _tan_copy!(u.x, rec.x)
-    if rel
-        _tan_copy!(u.mu, rec.c)
-    else
-        _tan_gather!(u.mu, mod.MM, o)
+    _tan_reverse_errors!(acc.R, w, c, st, o)
+    # r = y - (L x + mu): mubar = -rbar, Lbar = -rbar x', and x's share.
+    H = mod.rows ? mod.Jy : mod.LAMBDA
+    _tan_rows_gather!(c.Lt, rel ? H : mod.LAMBDA, o)
+    Lx = c.Lx
+    _tan_live!(Lx, _tan_liveness(c.r, rec.x)...)
+    _tan_join!(xbar, c.r)
+    _tan_join!(xbar, c.Lt)
+    for i in 1:m
+        _tan_col_axpy!(Lx, i, -1.0, c.r, i, rec.x, 1, 0.0)
+        _tan_col_axpy!(xbar, 1, -1.0, c.r, i, c.Lt, i, 1.0)
     end
-    _tan_copy!(u.y, rec.y)
-    _tan_copy!(u.xbar, xbar)
-    _tan_copy!(u.Pbar, Pbar)
-    # The hook in a branch of its own: a hook that is a NamedTuple or `nothing`
-    # made the reverse a dynamic call each row, and its bytes a third of a
-    # hybrid member sweep's.
-    ok = _tan_hcols(mod) ? _tan_reverse_update!(u,
-        (hs=hs, hr=rs.hr, h=mod.hyb, o=o, Xh=rec.Xh)) : _tan_reverse_update!(u, nothing)
-    ok || return false
-    _tan_copy!(xbar, u.xbar)
-    _tan_copy!(Pbar, u.Pbar)
-    _tan_scatter!(acc.R, w, u.Rbar, o, o)
-    _tan_scatter!(acc.MM, -w, u.ybarbar, o)
+    q == 0 || _tan_hybrid_reverse_loading!(hs, c, rec.Xh, m)
+    _tan_rows_scatter!(acc.MM, -w, c.r, o)
+    _tan_rows_scatter!(mod.rows ? acc.Jy : acc.LAMBDA, w, c.h, o)
     if rel
         # Iterated: both loadings were Jy, and the intercept
-        # c = MANIFESTMEANS + (LAMBDA - Jy) xl, whose cotangent is -ybarbar.
-        _tan_scatter!(acc.Jy, w, u.Hbar, o, allstates)
-        _tan_scatter!(acc.Jy, w, u.Lbar, o, allstates)
-        G = rs.L
-        _tan_ger!(G, true, u.ybarbar, rec.xl, false)
-        _tan_scatter!(acc.LAMBDA, -w, G, o, allstates)
-        _tan_scatter!(acc.Jy, w, G, o, allstates)
+        # c = MANIFESTMEANS + (LAMBDA - Jy) xl, whose cotangent is -rbar.
+        _tan_rows_scatter!(acc.Jy, w, Lx, o)
+        _tan_live!(Lx, _tan_liveness(c.r, rec.xl)...)
+        for i in 1:m
+            _tan_col_axpy!(Lx, i, 1.0, c.r, i, rec.xl, 1, 0.0)
+        end
+        _tan_rows_scatter!(acc.LAMBDA, -w, Lx, o)
+        _tan_rows_scatter!(acc.Jy, w, Lx, o)
     else
-        _tan_scatter!(mod.rows ? acc.Jy : acc.LAMBDA, w, u.Hbar, o, allstates)
-        _tan_scatter!(acc.LAMBDA, w, u.Lbar, o, allstates)
+        _tan_rows_scatter!(acc.LAMBDA, w, Lx, o)
     end
-    return true
+    return nothing
+end
+
+"""The error variances' cotangents into `Rbar`'s diagonal, or their covariance's."""
+function _tan_reverse_errors!(Rbar::TanMat{W}, w::Float64, c::TanUpdScratch{W},
+    st::TanSteps{W}, o::Vector{Int}) where {W}
+    if st.correlated
+        m = length(o)
+        _tan_join!(Rbar, c.R)
+        on, son = _tan_nz(c.R), _tan_snz(c.R)
+        @inbounds for j in 1:m, i in 1:m
+            Rbar.v[o[i], o[j]] += w * c.R.v[i, j]
+            on && _tan_put!(Rbar, o[i], o[j], _tan_axpby(1.0, _tan_col(Rbar, o[i], o[j]), w,
+                _tan_col(c.R, i, j)))
+            son && (Rbar.s[o[i], o[j]] += w * c.R.s[i, j])
+        end
+    else
+        _tan_join!(Rbar, c.d)
+        on, son = _tan_nz(c.d), _tan_snz(c.d)
+        @inbounds for (i, k) in enumerate(o)
+            Rbar.v[k, k] += w * c.d.v[i]
+            on && _tan_put!(Rbar, k, k, _tan_axpby(1.0, _tan_col(Rbar, k, k), w,
+                _tan_col(c.d, i)))
+            son && (Rbar.s[k, k] += w * c.d.s[i])
+        end
+    end
+    return nothing
 end
 
 """What a block's subjects share: `_tan_forward_begin!`, and JAx' and its

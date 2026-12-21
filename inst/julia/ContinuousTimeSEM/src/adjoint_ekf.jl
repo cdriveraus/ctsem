@@ -2371,8 +2371,8 @@ function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄c
     q = hyb === nothing ? 0 : hyb.q
     q == 0 || _hybrid_reverse_steps!(hyb, b, st, n, m)
     _sequential_reverse!(b, st, x̄, P̄, n, m, llbar, q > 0)
-    st.correlated &&
-        _unwhiten_steps!(b, st, n, m, llbar, q == 0 ? b.W : hyb.wbar, q)
+    st.correlated && _unwhiten!(b.R, b.h, b.r, q == 0 ? b.W : hyb.wbar, b.L, b.W, st.L, st.h,
+        st.r, st.w0, n, m, q, llbar)
     _reverse_errors!(Θ̄, b, st, o, m)
 
     # r = y - (Λ x + μ), so μ̄ = -r̄ and Λ̄ = -r̄ x'.
@@ -2483,7 +2483,8 @@ function _reverse_relin!(x̄::Vector{T}, xp̄::Vector{T}, P̄::Matrix{T}, Θ̄::
     end
     fill!(P̄own, zero(T))
     _sequential_reverse!(b, st, x̄, P̄own, n, m, zero(T), false)
-    st.correlated && _unwhiten_steps!(b, st, n, m, zero(T), b.W, 0)
+    st.correlated && _unwhiten!(b.R, b.h, b.r, b.W, b.L, b.W, st.L, st.h, st.r, st.w0, n, m,
+        0, zero(T))
     @inbounds for j in 1:n, i in 1:n
         P̄[i, j] += P̄own[i, j]
     end

@@ -44,7 +44,8 @@ function _tan_row_scores!(out::Matrix{Float64}, objective::CTSEMObjective,
     gmask, cat = _tan_cat_masks(sp, m)
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rowsmode,
         drows=rowsmode && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, cat=cat,
-        tdeye=aws0.ekf_ws.td_identity)
+        tdeye=aws0.ekf_ws.td_identity,
+        indep=aws0.ekf_ws.errors_independent)
     awsW = CTSEMAdjointWorkspace(DW, sp, npar, ntd)
     layers = map(1:nworkers) do _
         awsWk = CTSEMAdjointWorkspace(DW, sp, npar, ntd)

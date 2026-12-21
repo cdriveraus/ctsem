@@ -100,7 +100,8 @@ function _tan_laplace_build(objective::CTSEMObjective, values::AbstractVector, m
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0, fixed=mode == _HYBRID_FIXED && nh > 0,
-        cat=cat, tdeye=aws0.ekf_ws.td_identity)
+        cat=cat, tdeye=aws0.ekf_ws.td_identity,
+        indep=aws0.ekf_ws.errors_independent)
     awsW = CTSEMAdjointWorkspace(DC, sp, nv, ntd)
     return TanLaplaceContext(awsW, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanRows(awsW, sp, n, m, ntd, Val(W), DC),
@@ -583,11 +584,12 @@ end
 function _tan_record!(rec::TanGNRecorder, kind::Int, t::Int, x::TanVec, P::TanMat,
     sw::TanSweep{W}) where {W}
     kind == 2 || return nothing
-    mo = length(sw.upds[t].o)
-    mo == 0 && return nothing
-    e = _tan_row(sw.fw, mo).e
-    @inbounds for i in 1:mo, a in 1:W
-        push!(rec.E, e.d[a, i])
+    st = sw.upds[t].st
+    @inbounds for i in eachindex(sw.upds[t].o)
+        u = inv(sqrt(st.s.v[i]))
+        for a in 1:W
+            push!(rec.E, u * st.v.d[a, i])
+        end
     end
     return nothing
 end
@@ -1288,7 +1290,8 @@ function _tan_jet_build(objective::CTSEMObjective, values::AbstractVector, ::Typ
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h, nh=nh,
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0,
-        fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat, tdeye=aws0.ekf_ws.td_identity)
+        fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat, tdeye=aws0.ekf_ws.td_identity,
+        indep=aws0.ekf_ws.errors_independent)
     awsJ = CTSEMAdjointWorkspace(J, sp, nv, ntd)
     return TanJetContext(awsJ, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanSweep(n, m, ntd, nh, W, na, length(dyn)), _tan_layer_buffers(J, awsJ, sp, nv, ntd),

@@ -46,15 +46,6 @@ function _tan_addcol!(A::TanMat{W}, c::Int, alpha::Float64, v::TanVec{W}) where 
     return A
 end
 
-"""A row's share of the hybrid's scratch, for a row observing `mo` manifests."""
-struct TanHybRow{W}
-    V::TanMat{W}; Wm::TanMat{W}; Z::TanMat{W}; W2::TanMat{W}; Vbar::TanMat{W}
-    Kbar::TanMat{W}; Rbar::TanMat{W}; Lbar::TanMat{W}; ybar::TanVec{W}
-end
-TanHybRow(n::Int, mo::Int, nh::Int, W::Int) = TanHybRow{W}(
-    (TanMat{W}(mo, nh) for _ in 1:5)..., TanMat{W}(n, mo), TanMat{W}(mo, mo),
-    TanMat{W}(mo, n), TanVec{W}(mo))
-
 """
 A subject's hybrid state and its closing's scratch: the columns `X` and the
 cotangent `Xbar` they carry back; `S`, `s`; and `Sbar`, `sbar`, `Gbar`, the
@@ -97,32 +88,41 @@ function _tan_hybrid_start!(hs::TanHybState{W}, h::CTSEMHybrid) where {W}
 end
 
 """
-An update's share (`_hybrid_update!`): `V = L X + E`, `W = Ui' V`, `S += W'W`,
-`s += W' e`, `X -= K V`; `L` the observed rows of LAMBDA, `Ui`, `e = Ui' y`
-and `K` the update's own.
+An update's share, after its steps (`_hybrid_update!`): each column's innovation
+at the row's start, `w0 = X' Lt + E` (`Lt` the observed rows of LAMBDA as
+columns, `E` a manifest intercept's own item), whitened as the loadings are; at
+each step `w = w0 + dX' h`, `dX -= k w'`, `S += w w' / s` and `s += w v / s`; and
+`X += dX`.
 """
-function _tan_hybrid_update!(hs::TanHybState{W}, hr::TanHybRow{W}, h::CTSEMHybrid,
-    o::AbstractVector{Int}, L::TanMat{W}, Ui::TanMat{W}, e::TanVec{W},
-    K::TanMat{W}) where {W}
-    V = hr.V
-    _tan_mul!(V, L, hs.X)
-    _tan_hybrid_selector!(V, h, o)
-    _tan_mulTN!(hr.Wm, Ui, V, true, false, Val(:AupperT))
-    _tan_mulTN!(hs.S, hr.Wm, hr.Wm, true, true, Val(:full), Val(true))
-    _tan_mulTvec!(hs.s, hr.Wm, e, true, true)
-    _tan_mul!(hs.X, K, V, -1.0, true)
-    return hs
-end
-
-"""`V += E`: a manifest intercept's column (`kind` 1) at its item's row."""
-function _tan_hybrid_selector!(V::TanMat, h::CTSEMHybrid, o::AbstractVector{Int})
-    @inbounds for k in eachindex(h.kind)
-        h.kind[k] == 1 || continue
-        for i in eachindex(o)
-            o[i] == h.target[k] && (V.v[i, k] += 1.0)
+function _tan_hybrid_update!(hs::TanHybState{W}, st::TanSteps{W}, c::TanUpdScratch{W},
+    h::CTSEMHybrid, o::AbstractVector{Int}) where {W}
+    nh = size(hs.X.v, 2)
+    w0, w, dX, Sw = st.w0, st.w, st.X, c.Sw
+    on, son = st.correlated ? _tan_liveness(hs.X, c.Lt, st.h, st.k, st.L) :
+        _tan_liveness(hs.X, c.Lt, st.h, st.k)
+    _tan_zero!(dX)
+    _tan_live!(on, son, w0, w, dX, Sw)
+    _tan_join!(hs.S, w)
+    _tan_join!(hs.s, w)
+    _tan_join!(hs.s, st.v)
+    for i in eachindex(o)
+        _tan_col_mul!(w0, i, hs.X, c.Lt, i)
+        @inbounds for k in eachindex(h.kind)
+            h.kind[k] == 1 && h.target[k] == o[i] && (w0.v[k, i] += 1.0)
         end
+        if st.correlated
+            dX.jet ? _whiten_column!(_tan_nums(w0, Val(true)), _tan_nums(st.L, Val(true)), i, nh) :
+                _whiten_column!(_tan_nums(w0, Val(false)), _tan_nums(st.L, Val(false)), i, nh)
+        end
+        _tan_col_mul!(w, i, dX, st.h, i)
+        _tan_col_set!(w, i, 1.0, w0, i, 1.0)
+        _tan_col_ger!(dX, -1.0, st.k, i, w, i, false, false)
+        _tan_col_axpy!(Sw, 1, 1.0, st.is, i, w, i, 0.0)
+        _tan_col_ger!(hs.S, 1.0, Sw, 1, w, i, true, false)
+        _tan_col_axpy!(hs.s, 1, 1.0, st.v, i, Sw, 1, 1.0)
     end
-    return V
+    _tan_comb!(hs.X, ((1.0, dX),), true)
+    return hs
 end
 
 """
@@ -342,38 +342,71 @@ function _tan_hybrid_fixed_s(M::TanMat{W}, b::TanVec{W}, d::TanVec{W}, nh::Int) 
 end
 
 """
-An update's reverse share (`_hybrid_reverse_update!`), before the base reverse
-uses its intermediates: from the carried `Xbar` and the closing's `Sbar`,
-`sbar`, the cotangents of the gain (`Kbar`), the innovation covariance
-(`Rbar`), the innovation (`ybar`) and the observed LAMBDA rows (`Lbar`), which
-the base reverse adds where it forms its own; and `Xbar` carried back to
-before the update. `Ui`, `K`, `a = S^-1 y` as the base reverse recomputed them.
+An update's reverse share, its steps from last to first, before the base
+reverse's (`_hybrid_reverse_steps!`): each step's `wbar = -Xbar'k + 2 Sbar w / s +
+sbar v / s` and `Xbar += h wbar'`, and what the base adds to its own at that step,
+`c.kx = -Xbar w`, `c.hx = dX wbar`, `c.vx = sbar'w / s` and `c.hhx = -(w'Sbar w +
+sbar'w v) / s^2`.
 """
-function _tan_hybrid_reverse_update!(hs::TanHybState{W}, hr::TanHybRow{W}, h::CTSEMHybrid,
-    o::AbstractVector{Int}, Xh::TanMat{W}, L::TanMat{W}, Ui::TanMat{W}, K::TanMat{W},
-    a::TanVec{W}) where {W}
-    V, Wm, Z, W2, Vbar = hr.V, hr.Wm, hr.Z, hr.W2, hr.Vbar
-    _tan_mul!(V, L, Xh)
-    _tan_hybrid_selector!(V, h, o)
-    _tan_mulTN!(Wm, Ui, V, true, false, Val(:AupperT))  # W = Ui' V
-    _tan_mul!(Z, Ui, Wm, true, false, Val(:Aupper))  # Z = Ui W = S^-1 V
-    Xbar = hs.Xbar
-    # X+ = X - K V: Kbar = -Xbar V', Vbar = -K' Xbar.
-    _tan_mulNT!(hr.Kbar, Xbar, V, -1.0, false)
-    _tan_mul!(W2, Z, hs.Sbar)
-    # S += V' S^-1 V: Vbar += 2 Z Sbar. s += V' S^-1 y: Vbar += a sbar'.
-    _tan_mulTN!(Vbar, K, Xbar, -1.0, false)
-    _tan_comb!(Vbar, ((2.0, W2),), true)
-    _tan_ger!(Vbar, true, a, hs.sbar)
-    # ybar = Z sbar; Rbar = -Z Sbar Z' - sym(Z sbar a').
-    _tan_mulvec!(hr.ybar, Z, hs.sbar)
-    _tan_mulNT!(hr.Rbar, W2, Z, -1.0, false)
-    _tan_ger!(hr.Rbar, -0.5, hr.ybar, a)
-    _tan_ger!(hr.Rbar, -0.5, a, hr.ybar)
-    # V = L X + E: Lbar = Vbar X', Xbar(before) = Xbar(after) + L' Vbar.
-    _tan_mulNT!(hr.Lbar, Vbar, Xh)
-    _tan_mulTN!(Xbar, L, Vbar, true, true)
-    return hr
+function _tan_hybrid_reverse_steps!(hs::TanHybState{W}, c::TanUpdScratch{W}, st::TanSteps{W},
+    m::Int) where {W}
+    h, k, w, z = st.h, st.k, st.w, c.z
+    dX, wbar, Sw, Xb = c.dX, c.wbar, c.Sw, hs.Xbar
+    on, son = _tan_liveness(Xb, hs.Sbar, hs.sbar, w, st.v, k, h)
+    _tan_copy!(dX, st.X)
+    _tan_copy!(c.Xb, Xb)
+    Xb = c.Xb
+    _tan_live!(on, son, Xb, dX, wbar, Sw, z, c.kx, c.hx, c.vx, c.hhx)
+    for i in m:-1:1
+        _tan_col_mul!(Sw, 1, hs.Sbar, w, i)
+        _tan_col_dot!(z, 1, w, i, Sw, 1)
+        _tan_col_dot!(z, 2, hs.sbar, 1, w, i)
+        z.jet ? _tan_hybrid_scalars!(c, st, i, Val(true)) :
+            _tan_hybrid_scalars!(c, st, i, Val(false))
+        _tan_col_mul!(wbar, i, Xb, k, i)
+        _tan_col_axpy!(wbar, i, 2.0, st.is, i, Sw, 1, -1.0)
+        _tan_col_axpy!(wbar, i, 1.0, st.e, i, hs.sbar, 1, 1.0)
+        _tan_col_comb!(c.kx, i, -1.0, Xb, w, i, false)
+        # The columns' move before the step.
+        _tan_col_ger!(dX, 1.0, k, i, w, i, false, false)
+        _tan_col_comb!(c.hx, i, 1.0, dX, wbar, i, false)
+        _tan_col_ger!(Xb, 1.0, h, i, wbar, i, false, false)
+    end
+    return hs
+end
+@inline function _tan_hybrid_scalars!(c::TanUpdScratch, st::TanSteps, i::Int, J::Val)
+    is, sw = _tan_num(st.is, i, J), _tan_num(c.z, 2, J)
+    _tan_num!(c.vx, i, sw * is)
+    _tan_num!(c.hhx, i, -((_tan_num(c.z, 1, J) * is + sw * _tan_num(st.e, i, J)) * is))
+    return nothing
+end
+
+"""`Y[:, jy] = alpha A X[:, jx]`, onto what is there where `add`: `A`'s columns
+one by one."""
+function _tan_col_comb!(Y::TanMat{W}, jy::Int, alpha::Float64, A::TanMat{W}, X::TanMat{W},
+    jx::Int, add::Bool) where {W}
+    k = size(A.v, 2)
+    for q in 1:k
+        _tan_col_axpy!(Y, jy, alpha, X, (jx - 1) * k + q, A, q, q == 1 && !add ? 0.0 : 1.0)
+    end
+    return Y
+end
+
+"""
+The end of an update's reverse share (`_hybrid_reverse_loading!`), `w0 = X' Lt +
+E`: `Xbar += Lt wbar'`, and LAMBDA's `Xh wbar` onto `c.Lx`.
+"""
+function _tan_hybrid_reverse_loading!(hs::TanHybState{W}, c::TanUpdScratch{W}, Xh::TanMat{W},
+    m::Int) where {W}
+    _tan_join!(hs.Xbar, c.wbar)
+    _tan_join!(hs.Xbar, c.Lt)
+    _tan_join!(c.Lx, c.wbar)
+    _tan_join!(c.Lx, Xh)
+    for i in 1:m
+        _tan_col_ger!(hs.Xbar, 1.0, c.Lt, i, c.wbar, i, false, false)
+        _tan_col_comb!(c.Lx, i, 1.0, Xh, c.wbar, i, true)
+    end
+    return hs
 end
 
 """

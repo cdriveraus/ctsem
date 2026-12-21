@@ -65,22 +65,21 @@ function _tan_snap_load!(mod::TanModel, s::TanSnap)
 end
 
 """
-One step of an iterated update (`_ekf_iterated_rows!`), with tangents: from
-the prior mean `xp` and covariance `P`, the measurement linearised at the
-iterate `xl` -- loading `H` (Jy's observed rows), intercept `c`, `R` the
-observed block of the covariance the prior evaluated -- and its update's mean.
+One step of an iterated update (`_ekf_iterated_rows!`), with tangents: from the
+prior mean `xp`, the measurement linearised at the iterate `xl` -- loading `H`
+(Jy's observed rows, as columns), intercept `c` and `D = LAMBDA - Jy` on those
+rows -- and the steps of its update, whose mean alone is kept.
 """
 mutable struct TanRelinRec{W}
     o::Vector{Int}
-    xp::TanVec{W}; P::TanMat{W}
-    H::TanMat{W}; Lam::TanMat{W}; c::TanVec{W}; xl::TanVec{W}; R::TanMat{W}
-    y::TanVec{W}
+    st::TanSteps{W}
+    xp::TanVec{W}
+    H::TanMat{W}; D::TanMat{W}; c::TanVec{W}; xl::TanVec{W}
     first::Bool
     alpha::Float64
 end
-TanRelinRec(n::Int, mo::Int, ::Val{W}) where {W} = TanRelinRec{W}(Int[], TanVec{W}(n),
-    TanMat{W}(n, n), TanMat{W}(mo, n), TanMat{W}(mo, n), TanVec{W}(mo), TanVec{W}(n),
-    TanMat{W}(mo, mo), TanVec{W}(mo), true, 1.0)
+TanRelinRec(n::Int, m::Int, ::Val{W}) where {W} = TanRelinRec{W}(Int[], TanSteps(n, m, 0, W),
+    TanVec{W}(n), TanMat{W}(n, m), TanMat{W}(n, m), TanVec{W}(m), TanVec{W}(n), true, 1.0)
 
 """
 A worker's state for the sweep's cells: its workspace at the Hessian's dual
@@ -901,18 +900,13 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             _tan_rows_add!(Pbar, R.PbarW, nl, R)
             continue
         elseif kind == 5
-            _tan_reverse_relin!(xbar, R.xpbar, Pbar, R.relins[idx], acc, fw) ||
-                return _TAN_INVALID
+            _tan_reverse_relin!(xbar, R.xpbar, Pbar, R.relins[idx], acc, fw)
         elseif kind == 4
             upd = sw.upds[idx]
-            _tan_reverse_row_update!(xbar, Pbar, upd, fw, mod, acc, kw, hs) ||
-                return _TAN_INVALID
+            _tan_reverse_row_update!(xbar, Pbar, upd, fw, mod, acc, kw, hs)
             # An iterated update's prior mean and linearisation point.
-            if upd.relin > 0
-                u = _tan_row(fw, length(upd.o)).u
-                _tan_relin_route!(xbar, R.xpbar, upd.Lam, u.H, u.ybarbar, upd.relin == 1,
-                    _tan_row(fw, length(upd.o)).H)
-            end
+            upd.relin > 0 && _tan_relin_route!(xbar, R.xpbar, upd.D, fw.upd.r,
+                length(upd.o), upd.relin == 1)
         elseif kind == 3
             _tan_reverse_td!(xbar, Pbar, sw, mod, acc, kw, view(TD, :, idx), idx)
         else
@@ -1124,53 +1118,41 @@ function _tan_rows_out!(Hb, g0, gS, vb::AbstractVector{CTSEMTraceJet{JW}}, w::Fl
 end
 
 """
-The measurement linearised at the state `x` on the observed rows `o`, into
-`rr`: Jy's and LAMBDA's rows, the intercept `MANIFESTMEANS + (LAMBDA - Jy) x`
-(`_ekf_relin_offset!`), the linearisation point, and `R`'s block.
+The measurement linearised at `x` on the observed rows `o`
+(`_ekf_linearise_measurement!`): the loading Jy's, `H`, as columns, `D = LAMBDA -
+Jy` and the intercept `c = MANIFESTMEANS + D' x`.
 """
-function _tan_relin_linearise!(rr::TanRelinRec{W}, mod::TanModel{W}, x::TanVec{W},
-    o::Vector{Int}) where {W}
-    n, mo = length(x.v), length(o)
-    if size(rr.H.v, 1) != mo
-        rr.H, rr.Lam, rr.c, rr.R, rr.y = TanMat{W}(mo, n), TanMat{W}(mo, n), TanVec{W}(mo),
-            TanMat{W}(mo, mo), TanVec{W}(mo)
+function _tan_relin_linearise!(H::TanMat{W}, D::TanMat{W}, c::TanVec{W}, xl::TanVec{W},
+    mod::TanModel{W}, x::TanVec{W}, o::Vector{Int}) where {W}
+    _tan_rows_gather!(H, mod.Jy, o)
+    _tan_rows_gather!(D, mod.LAMBDA, o)
+    _tan_join!(D, H)
+    _tan_live!(c, _tan_liveness(D, x, mod.MM)...)
+    for i in eachindex(o)
+        _tan_col_set!(D, i, -1.0, H, i, 1.0)
+        _tan_col_dot!(c, i, x, 1, D, i)
+        c.jet ? _tan_num!(c, i, _tan_num(c, i, Val(true)) + _tan_num(mod.MM, o[i], Val(true))) :
+            _tan_num!(c, i, _tan_num(c, i, Val(false)) + _tan_num(mod.MM, o[i], Val(false)))
     end
-    resize!(rr.o, mo)
-    copyto!(rr.o, o)
-    _tan_gather!(rr.H, mod.Jy, o, 1:n)
-    _tan_gather!(rr.Lam, mod.LAMBDA, o, 1:n)
-    _tan_gather!(rr.c, mod.MM, o)
-    _tan_mulvec!(rr.c, rr.Lam, x, true, true)
-    _tan_mulvec!(rr.c, rr.H, x, -1.0, true)
-    _tan_copy!(rr.xl, x)
-    _tan_gather!(rr.R, mod.R, o, o)
-    return rr
+    _tan_copy!(xl, x)
+    return nothing
 end
 
 """
-The mean of the update linearised as `rr` says, from its prior
-(`_ekf_relin_mean!`): `xp + Pr H' S^-1 (y - c - H xp)`, `Pr = P + eps I`,
-`S = sym(H Pr H' + R) + eps I`, into `xn`. `false` where S does not factor or
-the mean is not finite.
+The mean of the update linearised as `rr` says, from the row's prior mean `xp`
+and covariance `P` (`_ekf_relin_mean!`), into `xn`. `false` where an innovation
+variance is not positive or the mean is not finite.
 """
-function _tan_relin_mean!(xn::TanVec{W}, rr::TanRelinRec{W}, rs::TanRowScratch{W}) where {W}
-    yt = rs.yt
-    _tan_copy!(yt, rr.c)
-    _tan_mulvec!(yt, rr.H, rr.xp, true, true)
-    _tan_lincomb!(yt, true, rr.y, -1.0, yt)
-    _tan_copy!(rs.Pr, rr.P)
-    _tan_diag!(rs.Pr, 1e-10)
-    _tan_mulNT!(rs.PHt, rs.Pr, rr.H)
-    _tan_mul!(rs.S, rr.H, rs.PHt)
-    _tan_comb!(rs.S, ((1.0, rr.R),), true)
-    _tan_sym!(rs.Xc, rs.S)
-    _tan_copy!(rs.S, rs.Xc)
-    _tan_diag!(rs.S, 1e-10)
-    _tan_cholinv!(rs.Ui, rs.S, rs.Xc, rs.Tc, rs.F) || return false
-    _tan_mulTvec!(rs.e, rs.Ui, yt, true, false, Val(:AupperT))
-    _tan_mulvec!(rs.a, rs.Ui, rs.e, true, false, Val(:Aupper))
-    _tan_copy!(xn, rr.xp)
-    _tan_mulvec!(xn, rs.PHt, rs.a, true, true)
+function _tan_relin_mean!(xn::TanVec{W}, rr::TanRelinRec{W}, xp::TanVec{W}, P::TanMat{W},
+    mod::TanModel{W}, y::AbstractVector{Float64}, c::TanUpdScratch{W}) where {W}
+    st, m = rr.st, length(rr.o)
+    _tan_copy!(rr.xp, xp)
+    _tan_load_steps!(st, mod.Jy, rr.H, rr.c, true, xp, P, mod.R, y, rr.o, mod.indep, c.ll) ||
+        return false
+    _tan_sequential_update!(st, c, m, c.ll) || return false
+    _tan_copy!(xn, xp)
+    _tan_join!(xn, st.delta)
+    _tan_col_set!(xn, 1, 1.0, st.delta, m + 1, 1.0)
     return all(isfinite, xn.v)
 end
 
@@ -1190,8 +1172,7 @@ function _tan_relin_row!(x::TanVec{W}, P::TanMat{W}, upd::TanUpdRec{W},
     n = sw.n
     o = Int[k for k in eachindex(y) if isfinite(y[k]) &&
         (isempty(mod.gmask) || mod.gmask[k])]
-    mo = length(o)
-    rs = _tan_row(sw.fw, mo)
+    c = sw.fw.upd
     # The covariance the prior evaluated, and the prior mean.
     _tan_snap_save!(R.Rrow, mod, R.allW, sp)
     xp = R.xn
@@ -1202,17 +1183,12 @@ function _tan_relin_row!(x::TanVec{W}, P::TanMat{W}, upd::TanUpdRec{W},
     last = Inf
     for it in 1:(steps >= 0 ? steps : _CTSEM_RELIN_MAXIT)
         R.nrl += 1
-        R.nrl > length(R.relins) && push!(R.relins, TanRelinRec(n, mo, Val(W)))
+        R.nrl > length(R.relins) && push!(R.relins, TanRelinRec(n, sw.m, Val(W)))
         rr = R.relins[R.nrl]
-        _tan_relin_linearise!(rr, mod, x, o)
-        _tan_copy!(rr.xp, xp)
-        _tan_copy!(rr.P, P)
-        @inbounds for k in 1:mo
-            rr.y.v[k] = y[o[k]]
-        end
-        _tan_setnz!(rr.y, false)
-        xn = rs.u.xbar   # scratch: the reverse's, unused in the forward
-        _tan_relin_mean!(xn, rr, rs) || return -1
+        copyto!(resize!(rr.o, length(o)), o)
+        _tan_relin_linearise!(rr.H, rr.D, rr.c, rr.xl, mod, x, o)
+        xn = c.dx
+        _tan_relin_mean!(xn, rr, xp, P, mod, y, c) || return -1
         if steps < 0
             step = 0.0
             @inbounds for j in 1:n
@@ -1235,29 +1211,25 @@ function _tan_relin_row!(x::TanVec{W}, P::TanMat{W}, upd::TanUpdRec{W},
     end
     # The final update, linearised at the last iterate, from the prior.
     upd.relin = first ? 1 : 2
-    mo == size(upd.Lam.v, 1) || (upd.c = TanVec{W}(mo); upd.Lam = TanMat{W}(mo, n))
-    _tan_gather!(upd.Lam, mod.LAMBDA, o, 1:n)
-    _tan_gather!(upd.c, mod.MM, o)
-    _tan_mulvec!(upd.c, upd.Lam, x, true, true)
-    _tan_gather!(rs.H, mod.Jy, o, 1:n)
-    _tan_mulvec!(upd.c, rs.H, x, -1.0, true)
-    _tan_copy!(upd.xl, x)
+    _tan_relin_linearise!(c.Lt, upd.D, upd.c, upd.xl, mod, x, o)
     _tan_copy!(x, xp)
     return snap
 end
 
 """
 The end of an iterated update's reverse (`_relin_route!`): `xbar`, the prior
-mean's cotangent, joins `xpbar` and leaves as the linearisation point's,
-through the intercept `c = MANIFESTMEANS + (Lam - H) xl`, `-(Lam - H)' ybar`;
-at the first step the point is the prior mean, and `xpbar` is spent. `D` is
-scratch the shape of `H`.
+mean's cotangent, joins `xpbar` and leaves as the linearisation point's, through
+the intercept `c = MANIFESTMEANS + D' xl` whose cotangent is `-rbar`; at the first
+step the point is the prior mean, and `xpbar` is spent.
 """
-function _tan_relin_route!(xbar::TanVec{W}, xpbar::TanVec{W}, Lam::TanMat{W}, H::TanMat{W},
-    ybar::TanVec{W}, first::Bool, D::TanMat{W}) where {W}
+function _tan_relin_route!(xbar::TanVec{W}, xpbar::TanVec{W}, D::TanMat{W}, rbar::TanVec{W},
+    m::Int, first::Bool) where {W}
     _tan_lincomb!(xpbar, true, xpbar, true, xbar)
-    _tan_comb!(D, ((1.0, Lam), (-1.0, H)))
-    _tan_mulTvec!(xbar, D, ybar, -1.0, false)
+    _tan_zero!(xbar)
+    _tan_live!(xbar, _tan_liveness(D, rbar)...)
+    for i in 1:m
+        _tan_col_axpy!(xbar, 1, -1.0, rbar, i, D, i, 1.0)
+    end
     if first
         _tan_lincomb!(xbar, true, xbar, true, xpbar)
         _tan_zero!(xpbar)
@@ -1269,68 +1241,40 @@ end
 Undo one step of an iterated update (`_reverse_relin!`): `xbar` the step's
 cotangent, `alpha` of it the mean's; the prior mean's share into `xpbar`, the
 prior covariance's into `Pbar`, the measurement's and its covariance's into
-`acc`, and `xbar` left as the linearisation point's. `false` where S does not
-factor.
+`acc`, and `xbar` left as the linearisation point's.
 """
 function _tan_reverse_relin!(xbar::TanVec{W}, xpbar::TanVec{W}, Pbar::TanMat{W},
     rr::TanRelinRec{W}, acc::TanAcc{W}, fw::TanForward{W}) where {W}
-    o = rr.o
-    mo = length(o)
-    n = fw.n
-    rs = _tan_row(fw, mo)
-    u = rs.u
-    H, xp, xl = rr.H, rr.xp, rr.xl
-    # The forward's intermediates, with its ridges and its factorization.
-    Pr, PHt, S, Ui = rs.Pr, rs.PHt, rs.S, rs.Ui
-    _tan_copy!(Pr, rr.P)
-    _tan_diag!(Pr, 1e-10)
-    _tan_mulNT!(PHt, Pr, H)
-    _tan_mul!(S, H, PHt)
-    _tan_comb!(S, ((1.0, rr.R),), true)
-    _tan_sym!(rs.Xc, S)
-    _tan_copy!(S, rs.Xc)
-    _tan_diag!(S, 1e-10)
-    _tan_cholinv!(Ui, S, rs.Xc, rs.Tc, rs.F) || return false
-    yt, e, a = rs.yt, rs.e, rs.a
-    _tan_copy!(yt, rr.c)
-    _tan_mulvec!(yt, H, xp, true, true)
-    _tan_lincomb!(yt, true, rr.y, -1.0, yt)
-    _tan_mulTvec!(e, Ui, yt, true, false, Val(:AupperT))
-    _tan_mulvec!(a, Ui, e, true, false, Val(:Aupper))
+    o, st, c = rr.o, rr.st, fw.upd
+    m, n = length(o), fw.n
     # The step: alpha xbar reaches the mean, the rest the point it left.
-    keep = u.We
+    keep, own, dx, Lx = c.keep, c.Pown, c.dx, c.Lx
     _tan_lincomb!(keep, 1.0 - rr.alpha, xbar, false, xbar)
-    _tan_scale!(xbar, rr.alpha)
-    v = u.HKx
-    _tan_mulvec!(v, Pr, xbar)                              # Pr xbar
-    wv, ybar = u.Kx, u.yt
-    _tan_mulvec!(wv, H, v)                                 # abar = H Pr xbar
-    _tan_mulTvec!(u.a, Ui, wv, true, false, Val(:AupperT))
-    _tan_mulvec!(ybar, Ui, u.a, true, false, Val(:Aupper))   # ybar = S^-1 abar
-    Ha = u.Ky
-    _tan_mulTvec!(Ha, H, a)                                # H' a
-    Sbar = u.Y
-    _tan_ger!(Sbar, -0.5, ybar, a, false)                  # Sbar = -sym(ybar a')
-    _tan_ger!(Sbar, -0.5, a, ybar, true)
-    _tan_ger!(Pbar, 0.5, xbar, Ha, true)                   # Pbar += sym(xbar (H'a)')
-    _tan_ger!(Pbar, 0.5, Ha, xbar, true)
-    SH, Hbar = rs.L, u.Hbar
-    _tan_mul!(SH, Sbar, H)
-    _tan_mulTN!(Pbar, H, SH, true, true)                   # Pbar += H' Sbar H
-    _tan_mul!(Hbar, SH, Pr, 2.0, false)                    # Hbar = 2 Sbar H Pr
-    _tan_ger!(Hbar, true, a, v, true)                      # + a v'
-    dxv = u.Ppx
-    _tan_lincomb!(dxv, true, xl, -1.0, xp)
-    _tan_ger!(Hbar, true, ybar, dxv, true)                 # + ybar (xl - xp)'
-    allstates = 1:n
-    _tan_scatter!(acc.MM, -1.0, ybar, o)
-    G = rs.H
-    _tan_ger!(G, true, ybar, xl, false)
-    _tan_scatter!(acc.LAMBDA, -1.0, G, o, allstates)
-    _tan_scatter!(acc.Jy, 1.0, Hbar, o, allstates)
-    _tan_scatter!(acc.R, 1.0, Sbar, o, o)
-    _tan_mulTvec!(xbar, H, ybar, -1.0, true)               # xp's: xbar - H' ybar
-    _tan_relin_route!(xbar, xpbar, rr.Lam, H, ybar, rr.first, rs.H)
+    _tan_lincomb!(xbar, rr.alpha, xbar, false, xbar)
+    _tan_zero!(own)
+    _tan_sequential_reverse!(c, st, xbar, own, m, 0.0, false)
+    if st.correlated
+        own.jet ? _tan_unwhiten!(c, st, n, m, 0, 0.0, Val(true)) :
+            _tan_unwhiten!(c, st, n, m, 0, 0.0, Val(false))
+    end
+    _tan_comb!(Pbar, ((1.0, own),), true)
+    _tan_reverse_errors!(acc.R, 1.0, c, st, o)
+    _tan_rows_scatter!(acc.MM, -1.0, c.r, o)
+    # LAMBDA's -rbar xl', Jy's hbar + rbar (xl - xp)'.
+    _tan_lincomb!(dx, true, rr.xl, -1.0, rr.xp)
+    _tan_live!(Lx, _tan_liveness(c.r, rr.xl)...)
+    _tan_join!(c.h, dx)
+    _tan_join!(c.h, c.r)
+    _tan_join!(xbar, c.r)
+    _tan_join!(xbar, rr.H)
+    for i in 1:m
+        _tan_col_axpy!(Lx, i, 1.0, c.r, i, rr.xl, 1, 0.0)
+        _tan_col_axpy!(c.h, i, 1.0, c.r, i, dx, 1, 1.0)
+        _tan_col_axpy!(xbar, 1, -1.0, c.r, i, rr.H, i, 1.0)
+    end
+    _tan_rows_scatter!(acc.LAMBDA, -1.0, Lx, o)
+    _tan_rows_scatter!(acc.Jy, 1.0, c.h, o)
+    _tan_relin_route!(xbar, xpbar, rr.D, c.r, m, rr.first)
     _tan_lincomb!(xbar, true, xbar, true, keep)
-    return true
+    return nothing
 end
