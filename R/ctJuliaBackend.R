@@ -647,11 +647,13 @@ ctJuliaSetup <- function(project = NULL, julia_bin = NULL,
         "Julia reported:\n", loadfail, call. = FALSE)
     }
     agreed <- .ctJuliaAgreed(agree, paste0(
-      "The julia backend needs to install the vendored engine's Julia package ",
-      if (missing || is.null(loadfail)) "dependencies, which are not yet present.\n"
-      else "dependencies again, resolved for this Julia.\n",
-      "  environment: ", env_dir, "\n",
-      "  This downloads packages from the Julia package registry."))
+      "ctsem's Julia engine uses other Julia packages, ",
+      if (missing || is.null(loadfail)) "which are not installed yet.\n"
+      else "which need installing again for this version of Julia.\n",
+      "  download: from the Julia package registry\n",
+      "  environment: ", env_dir),
+      question = paste0("Download and install the Julia packages that ctsem ",
+        "needs to fit models with its default backend?"))
     if (!agreed) {
       stop("The julia backend needs its Julia package dependencies installed, ",
         "and consent was not given.\n", .ctJuliaDeclined(),
