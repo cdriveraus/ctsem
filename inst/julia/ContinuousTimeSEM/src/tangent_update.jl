@@ -615,8 +615,9 @@ function _tan_sequential_reverse!(c::TanUpdScratch{W}, st::TanSteps{W}, xbar::Ta
             _tan_col_axpy!(u, 1, 0.5, z, 1, h, i, -1.0, p, 1)   # c h / 2 - p
             _tan_col_ger!(Pbar, 1.0, u, 1, h, i, true, true)
             _tan_col_mul!(u, 1, Pbar, k, i)
-            _tan_col_set!(g, 1, 1.0, p, 1, 0.5)
-            _tan_col_set!(g, 1, -0.5, u, 1, 1.0)
+            # kb / 2s afresh: g + p cancels where p is the larger.
+            _tan_col_axpy!(g, 1, 0.5, st.e, i, dbar, 1, -0.5, u, 1)
+            extra && _tan_col_axpy!(g, 1, 0.5, is, i, c.kx, i, 1.0)
             _tan_col_axpy!(g, 1, 0.5, z, 5, p, 1, 1.0)
             _tan_col_axpy!(g, 1, 0.5, z, 6, h, i, 1.0)
         else
