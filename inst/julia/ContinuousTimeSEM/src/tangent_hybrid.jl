@@ -207,7 +207,8 @@ function _tan_hybrid_closing!(hs::TanHybState{W}, G::TanMat{W}, w::Float64,
     _tan_mulTvec!(b, G, hs.s)
     _tan_cholinv!(hs.UiM, M, hs.Xc, hs.Tc, hs.F) || return false
     UiM = hs.UiM
-    _tan_mulNT!(hs.Minv, UiM, UiM, true, false, Val(:full), Val(true))
+    _tan_mulNT!(hs.Minv, UiM, UiM)
+    _tan_mirror!(hs.Minv)
     _tan_mulvec!(beta, hs.Minv, b)
     dfix === nothing || return _tan_hybrid_fixed!(hs, G, ll, dfix)
     # ll += 1/2 b' beta - w/2 logdet M, logdet M = -2 sum log UiM_ii.

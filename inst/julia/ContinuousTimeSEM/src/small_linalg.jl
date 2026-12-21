@@ -326,9 +326,10 @@ end
 # falls back to a copy or the generic kernel. These touch nothing outside their
 # own arguments, so they thread.
 #
-# Two kernels. Below an inner dimension of `_CTSEM_COLUMN_KERNEL`, a dot product
-# per element, which is quickest when everything is a few registers. From there
-# up, each column of `C` built as a running sum of columns of `A`, four of them
+# Doubles are computed a register block at a time (`_ctsem_block!`). Any other
+# number type has two kernels: below an inner dimension of
+# `_CTSEM_COLUMN_KERNEL`, a dot product per element, which is quickest when
+# everything is a few registers, and from there up, each column of `C` built as a running sum of columns of `A`, four of them
 # a pass (`_ctsem_colmul!`): contiguous in the row index, so it vectorises, and
 # a quarter of the passes over `C`. At 12x12 that is 241 ns against 497 for the
 # dot form and 167 for an unlocked `gemm` (local), 430 against 883 and 465 on
@@ -347,7 +348,8 @@ Is this product to be done by the engine's kernels rather than by BLAS?
 @inline _ctsem_small_product(C, inner::Integer) =
     length(C) * inner <= _CTSEM_SMALL_PRODUCT[]
 
-"""Inner dimension from which the column kernel (`_ctsem_colmul!`) is used."""
+"""Inner dimension from which the column kernel (`_ctsem_colmul!`) is used, for
+number types other than doubles."""
 const _CTSEM_COLUMN_KERNEL = 8
 
 @inline _ctsem_bkj(B, k, j, ::Val{false}) = @inbounds B[k, j]
@@ -429,10 +431,163 @@ call per tiny product cost 13% of a small model's Laplace gradient.
     return C
 end
 
+# ---------------------------------------------------------------------------
+# Doubles, a register block at a time.
+#
+# An 8 x 4 block of `C` is held in registers while the inner index runs, so
+# each step is a few fused multiply-adds with nothing stored or read back in
+# between: 20 ns for an 8 x 8 product against 104 for the dot form, 60 against
+# 266 for the column kernel at 12 x 12 (Ryzen 9950X3D, one thread). The blocks
+# are tuples, which the compiler turns into vector instructions at heights 8, 4,
+# 2 and 1 and not at others: at 12 it left them scalar, ten times slower.
+#
+# One compiled function on pointers serves every product and every shape, so it
+# costs the image one instance; its callers check the shapes (`@boundscheck`,
+# which `--check-bounds=yes` keeps under any `@inbounds`).
+
+@inline _block_load(p::Ptr{Float64}, o::Int, ::Val{R}) where {R} =
+    ntuple(r -> unsafe_load(p, o + r), Val(R))
+@inline _block_fma(a::NTuple{R,Float64}, b::Float64, c::NTuple{R,Float64}) where {R} =
+    ntuple(r -> muladd(a[r], b, c[r]), Val(R))
+# One inner index: `acc[c] += a B[k, c]` for each of the block's columns. A
+# function of its own, since a closure over the loop's accumulator would box it.
+@inline _block_step(acc::NTuple{N,NTuple{R,Float64}}, a::NTuple{R,Float64}, B::Ptr{Float64},
+    o::Int, sj::Int) where {N,R} =
+    ntuple(c -> _block_fma(a, unsafe_load(B, o + (c - 1) * sj), acc[c]), Val(N))
+
+@inline function _block_tile!(C::Ptr{Float64}, lc::Int, A::Ptr{Float64}, la::Int,
+    B::Ptr{Float64}, sk::Int, sj::Int, i::Int, j::Int, K::Int, alpha::Float64,
+    beta::Float64, ::Val{R}, ::Val{N}) where {R,N}
+    acc = ntuple(_ -> ntuple(_ -> 0.0, Val(R)), Val(N))
+    oa = i
+    ob = sj * j + 1
+    for _ in 1:K
+        acc = _block_step(acc, _block_load(A, oa, Val(R)), B, ob, sj)
+        oa += la
+        ob += sk
+    end
+    for c in 1:N
+        o = i + lc * (j + c - 1)
+        t = acc[c]
+        if iszero(beta)
+            ntuple(r -> (unsafe_store!(C, alpha * t[r], o + r); nothing), Val(R))
+        else
+            old = _block_load(C, o, Val(R))
+            ntuple(r -> (unsafe_store!(C, muladd(alpha, t[r], beta * old[r]), o + r); nothing),
+                Val(R))
+        end
+    end
+    return nothing
+end
+
+@inline function _block_columns!(C, lc, A, la, B, sk, sj, j, m, K, alpha, beta, n::Val)
+    i = 0
+    while i + 8 <= m
+        _block_tile!(C, lc, A, la, B, sk, sj, i, j, K, alpha, beta, Val(8), n)
+        i += 8
+    end
+    if i + 4 <= m
+        _block_tile!(C, lc, A, la, B, sk, sj, i, j, K, alpha, beta, Val(4), n)
+        i += 4
+    end
+    if i + 2 <= m
+        _block_tile!(C, lc, A, la, B, sk, sj, i, j, K, alpha, beta, Val(2), n)
+        i += 2
+    end
+    i < m && _block_tile!(C, lc, A, la, B, sk, sj, i, j, K, alpha, beta, Val(1), n)
+    return nothing
+end
+
+"""
+    _ctsem_block!(C, lc, A, la, B, lb, m, K, n, tb, alpha, beta)
+
+`C = alpha A op(B) + beta C` on pointers to doubles, `C` being `m x n` and the
+inner dimension `K`, with column strides `lc`, `la` and `lb`; `op(B)` is `B'`
+where `tb`. `beta = 0` overwrites `C` without reading it.
+"""
+@noinline function _ctsem_block!(C::Ptr{Float64}, lc::Int, A::Ptr{Float64}, la::Int,
+    B::Ptr{Float64}, lb::Int, m::Int, K::Int, n::Int, tb::Bool, alpha::Float64,
+    beta::Float64)
+    sk, sj = tb ? (lb, 1) : (1, lb)
+    j = 0
+    while j + 4 <= n
+        _block_columns!(C, lc, A, la, B, sk, sj, j, m, K, alpha, beta, Val(4))
+        j += 4
+    end
+    if j + 2 <= n
+        _block_columns!(C, lc, A, la, B, sk, sj, j, m, K, alpha, beta, Val(2))
+        j += 2
+    end
+    j < n && _block_columns!(C, lc, A, la, B, sk, sj, j, m, K, alpha, beta, Val(1))
+    return nothing
+end
+
+"""
+    _ctsem_block_tn!(C, lc, A, la, B, lb, m, K, n, tb, alpha, beta)
+
+`_ctsem_block!` for `C = alpha A' op(B) + beta C`: eight columns of `A` by
+sixteen of its rows at a time are copied, transposed, into a block on the stack,
+where they are contiguous in `C`'s rows.
+"""
+@noinline function _ctsem_block_tn!(C::Ptr{Float64}, lc::Int, A::Ptr{Float64}, la::Int,
+    B::Ptr{Float64}, lb::Int, m::Int, K::Int, n::Int, tb::Bool, alpha::Float64,
+    beta::Float64)
+    block = Ref{NTuple{128,Float64}}()
+    GC.@preserve block begin
+        p = Ptr{Float64}(Base.unsafe_convert(Ptr{NTuple{128,Float64}}, block))
+        i = 0
+        while i < m
+            r = min(8, m - i)
+            k = 0
+            b = beta
+            while k < K
+                c = min(16, K - k)
+                for q in 1:r
+                    o = la * (i + q - 1) + k
+                    for t in 1:c
+                        unsafe_store!(p, unsafe_load(A, o + t), q + r * (t - 1))
+                    end
+                end
+                _ctsem_block!(C + 8i, lc, p, r, B + 8 * (tb ? lb * k : k), lb, r, c, n, tb,
+                    alpha, b)
+                b = 1.0
+                k += c
+            end
+            i += r
+        end
+    end
+    return nothing
+end
+
+"""Whether a product's operands are doubles laid out in columns, which
+`_ctsem_block!` reads by pointer; known when the call is compiled."""
+@inline _ctsem_doubles(C, A, B) = false
+@inline _ctsem_doubles(::StridedMatrix{Float64}, ::StridedMatrix{Float64},
+    ::StridedMatrix{Float64}) = true
+
+# `op(A)` is `m x K`; `C`'s leading `m x n` block is written, as by the other
+# kernels.
+@inline function _ctsem_block_product!(C, A, B, m::Int, K::Int, n::Int, ta::Bool, tb::Bool,
+    alpha, beta)
+    @boundscheck (size(C, 1) >= m && size(C, 2) >= n && size(B, tb ? 2 : 1) >= K) ||
+        throw(DimensionMismatch("matrix product"))
+    GC.@preserve C A B if ta
+        _ctsem_block_tn!(pointer(C), stride(C, 2), pointer(A), stride(A, 2), pointer(B),
+            stride(B, 2), m, K, n, tb, Float64(alpha), Float64(beta))
+    else
+        _ctsem_block!(pointer(C), stride(C, 2), pointer(A), stride(A, 2), pointer(B),
+            stride(B, 2), m, K, n, tb, Float64(alpha), Float64(beta))
+    end
+    return C
+end
+
 """`C = alpha * A * B + beta * C`."""
 @inline function _ctsem_mul!(C, A, B, alpha=true, beta=false)
     _ctsem_small_product(C, size(A, 2)) ||
         return (_ctsem_barrier(mul!, C, A, B, alpha, beta); C)
+    _ctsem_doubles(C, A, B) &&
+        return _ctsem_block_product!(C, A, B, size(A, 1), size(A, 2), size(B, 2), false,
+            false, alpha, beta)
     size(A, 2) >= _CTSEM_COLUMN_KERNEL &&
         return _ctsem_colmul!(C, A, B, alpha, beta, Val(false))
     @inbounds for j in axes(B, 2), i in axes(A, 1)
@@ -471,7 +626,10 @@ end
 
 """`C = alpha * A' * B + beta * C`.
 
-From the column kernel's size up, `A'` is formed explicitly and the product is
+Doubles go to `_ctsem_block_tn!` from an inner dimension of six; below it the
+copy it takes costs more than it saves (4 per cent of a one-state gradient), and
+the dot products the other number types need serve doubles too. Those others number types, from the column
+kernel's size up: `A'` is formed explicitly and the product is
 the column kernel's: the copy is O(nk) against the O(nkm) product, into a
 buffer the task keeps per element type and shape (`_ctsem_transpose_buffer`)
 -- a fresh matrix every call, from `permutedims`, made eight threads stop for
@@ -483,6 +641,9 @@ dev1.
 @inline function _ctsem_mulTN!(C, A, B, alpha=true, beta=false)
     _ctsem_small_product(C, size(A, 1)) || return (_ctsem_barrier(mul!, C,
         transpose!(_ctsem_transpose_buffer(A), A), B, alpha, beta); C)
+    _ctsem_doubles(C, A, B) && size(A, 1) >= 6 &&
+        return _ctsem_block_product!(C, A, B, size(A, 2), size(A, 1), size(B, 2), true,
+            false, alpha, beta)
     size(A, 1) >= _CTSEM_COLUMN_KERNEL && return _ctsem_colmul!(C,
         transpose!(_ctsem_transpose_buffer(A), A), B, alpha, beta, Val(false))
     @inbounds for j in axes(B, 2), i in axes(A, 2)
@@ -499,6 +660,9 @@ end
 @inline function _ctsem_mulNT!(C, A, B, alpha=true, beta=false)
     _ctsem_small_product(C, size(A, 2)) ||
         return (_ctsem_barrier(mul!, C, A, transpose(B), alpha, beta); C)
+    _ctsem_doubles(C, A, B) &&
+        return _ctsem_block_product!(C, A, B, size(A, 1), size(A, 2), size(B, 1), false,
+            true, alpha, beta)
     size(A, 2) >= _CTSEM_COLUMN_KERNEL &&
         return _ctsem_colmul!(C, A, B, alpha, beta, Val(true))
     @inbounds for j in axes(B, 1), i in axes(A, 1)

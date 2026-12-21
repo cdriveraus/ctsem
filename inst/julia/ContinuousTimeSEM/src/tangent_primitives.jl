@@ -19,9 +19,11 @@
 # slower), a tuple stored by a loop indexing it by `w` (spilled to the stack,
 # its vector reloads stalling: four to five times a primitive), and a column
 # addressed `d[w, i, j]` (the vectoriser left its first and last directions
-# scalar). Transposition, a triangular factor and a symmetric result are
-# run-time arguments of one product kernel: as type parameters they compiled a
-# 12-wide kernel per product signature, most of this code's image.
+# scalar). Transposition is a run-time argument of one product kernel: as a
+# type parameter it compiled a 12-wide kernel per product signature, most of
+# this code's image. Where only the left factor carries tangents and is not
+# transposed, `dA op(B)` is a product of plain matrices, `W r x k` by `k x c`,
+# and is computed as one (`_ctsem_block!`), three times as fast at eight states.
 #
 # A quantity built under `_TAN_JETS` (a jet: `jet`) also carries `s`, the sum
 # over the W directions of its second derivatives along them -- what a
@@ -169,6 +171,8 @@ end
     _tan_axpyo(acc, s, d, _tan_off(d, Val(W), i, j))
 @inline _tan_axpyv(acc::NTuple{W,Float64}, s, d, i) where {W} =
     _tan_axpyo(acc, s, d, _tan_off(d, Val(W), i))
+@inline _tan_plus(x::NTuple{W,Float64}, y::NTuple{W,Float64}) where {W} =
+    ntuple(w -> x[w] + y[w], Val(W))
 """`sum_w dA[oa + w] dB[ob + w]`: two tangent columns' product summed over the
 directions, a second part's cross term."""
 @inline _tan_dot(dA, oa, dB, ob, ::Val{W}) where {W} =
@@ -195,40 +199,16 @@ end
     ob) where {W} =
     ntuple(w -> @inbounds(muladd(a, dB[ob + w], acc[w])), Val(W))
 
-# A product's structure, as run-time arguments: whether a triangular factor
-# (an upper triangle, its tangent too: `Ui` and `dUi`) bounds the inner index,
-# and where (`tri`), and whether the result is symmetric (`sym`: its upper
-# triangle computed, then mirrored). As type parameters, with the
-# transpositions and the scalars' types, they compiled one 12-wide kernel per
-# product signature, and those were most of the hand-coded kernels' image.
-@inline _tan_tricode(::Val{:full}) = 0
-@inline _tan_tricode(::Val{:Bupper}) = 1     # A U: U[q, j], q <= j
-@inline _tan_tricode(::Val{:BupperT}) = 2    # A U': U[j, q], q >= j
-@inline _tan_tricode(::Val{:Aupper}) = 3     # U B: U[i, q], q >= i
-@inline _tan_tricode(::Val{:AupperT}) = 4    # U' B: U[q, i], q <= i
-@inline _tan_symflag(::Val{S}) where {S} = S::Bool
-@inline function _tan_qbounds(tri::Int, i::Int, j::Int, k::Int)
-    tri == 0 && return (1, k)
-    tri == 1 && return (1, min(j, k))
-    tri == 2 && return (j, k)
-    tri == 3 && return (i, k)
-    return (1, min(i, k))
-end
+"""Copy `C`'s upper triangle onto its lower, tangents and second parts too: a
+product that is symmetric but for rounding."""
 function _tan_mirror!(C::TanMat{W}) where {W}
     n = size(C.v, 1)
     @inbounds for j in 1:n, i in (j + 1):n
         C.v[i, j] = C.v[j, i]
         _tan_put!(C, i, j, _tan_col(C, j, i))
+        C.jet && (C.s[i, j] = C.s[j, i])
     end
-    return nothing
-end
-"""Copy `C`'s second parts' upper triangle onto its lower."""
-function _tan_mirror_s!(C::TanMat)
-    n = size(C.s, 1)
-    @inbounds for j in 1:n, i in (j + 1):n
-        C.s[i, j] = C.s[j, i]
-    end
-    return nothing
+    return C
 end
 
 # Whether the tangent column at offset `o` holds a nonzero.
@@ -240,14 +220,15 @@ end
 end
 
 """
-The product kernel: `C = alpha op(A) op(B) + beta C` with tangents. `ta`, `tb`
-say which factor is transposed, read through strides; with `tri` and `sym`
-they are run-time arguments, so one compiled kernel serves every product. Only
-whether each factor's tangents enter (`FA`, `FB`) is a type parameter, since it
-takes terms out of the inner loop.
+The product kernel: `C = alpha op(A) op(B) + beta C` with the tangents of `B`
+and, where `FA`, those of `A`. `ta`, `tb` say which factor is transposed, read
+through strides; they are run-time arguments, so one compiled kernel serves
+every product. Two rows of `C` at a time, and the terms of `dA` and of `dB` each
+in accumulators of their own: with one accumulator each step waits for the one
+before it.
 """
 function _tan_prod!(C::TanMat{W}, A::TanMat{W}, B::TanMat{W}, alpha::Float64, beta::Float64,
-    tri::Int, sym::Bool, ta::Bool, tb::Bool, fa::Val{FA}, fb::Val{FB}) where {W,FA,FB}
+    ta::Bool, tb::Bool, ::Val{FA}) where {W,FA}
     lda, ldb, ldc = size(A.v, 1), size(B.v, 1), size(C.v, 1)
     r = ta ? size(A.v, 2) : lda
     k = ta ? lda : size(A.v, 2)
@@ -258,25 +239,64 @@ function _tan_prod!(C::TanMat{W}, A::TanMat{W}, B::TanMat{W}, alpha::Float64, be
     sbq, sbj = tb ? (ldb, 1) : (1, ldb)
     Av, Bv, Cv, dA, dB, dC = A.v, B.v, C.v, A.d, B.d, C.d
     bz = iszero(beta)
-    @inbounds for j in 1:c, i in 1:(sym ? j : r)
-        q0, q1 = _tan_qbounds(tri, i, j, k)
-        acc = 0.0
-        dacc = _tan_zeros(Val(W))
-        for q in q0:q1
-            la = (i - 1) * sai + (q - 1) * saq
-            lb = (q - 1) * sbq + (j - 1) * sbj
-            a = Av[la + 1]
-            b = Bv[lb + 1]
-            acc = muladd(a, b, acc)
-            if FA || FB
-                dacc = _tan_fma(dacc, fa, fb, dA, W * la, b, a, dB, W * lb)
+    zeros = _tan_zeros(Val(W))
+    @inbounds for j in 1:c, i in 1:2:r
+        two = i < r
+        la = (i - 1) * sai
+        lb = (j - 1) * sbj
+        v1 = v2 = 0.0
+        x1 = x2 = y1 = y2 = zeros
+        if two
+            for _ in 1:k
+                a1 = Av[la + 1]
+                a2 = Av[la + sai + 1]
+                b = Bv[lb + 1]
+                v1 = muladd(a1, b, v1)
+                v2 = muladd(a2, b, v2)
+                if FA
+                    x1 = _tan_axpyo(x1, b, dA, W * la)
+                    x2 = _tan_axpyo(x2, b, dA, W * (la + sai))
+                end
+                y1 = _tan_axpyo(y1, a1, dB, W * lb)
+                y2 = _tan_axpyo(y2, a2, dB, W * lb)
+                la += saq
+                lb += sbq
+            end
+        else
+            for _ in 1:k
+                a1 = Av[la + 1]
+                b = Bv[lb + 1]
+                v1 = muladd(a1, b, v1)
+                FA && (x1 = _tan_axpyo(x1, b, dA, W * la))
+                y1 = _tan_axpyo(y1, a1, dB, W * lb)
+                la += saq
+                lb += sbq
             end
         end
         lc = (i - 1) + (j - 1) * ldc
-        Cv[lc + 1] = bz ? alpha * acc : muladd(alpha, acc, beta * Cv[lc + 1])
-        (FA || FB) && _tan_store!(dC, W * lc, dacc, alpha, beta)
+        Cv[lc + 1] = bz ? alpha * v1 : muladd(alpha, v1, beta * Cv[lc + 1])
+        _tan_store!(dC, W * lc, FA ? _tan_plus(x1, y1) : y1, alpha, beta)
+        if two
+            Cv[lc + 2] = bz ? alpha * v2 : muladd(alpha, v2, beta * Cv[lc + 2])
+            _tan_store!(dC, W * (lc + 1), FA ? _tan_plus(x2, y2) : y2, alpha, beta)
+        end
     end
-    sym && _tan_mirror!(C)
+    return C
+end
+
+"""The product's values, and `dA op(B)` where `live`: `A` not transposed."""
+function _tan_prod_left!(C::TanMat{W}, A::TanMat{W}, B::TanMat{W}, alpha::Float64,
+    beta::Float64, tb::Bool, live::Bool) where {W}
+    r, k = size(A.v)
+    ldb, ldc = size(B.v, 1), size(C.v, 1)
+    c = tb ? ldb : size(B.v, 2)
+    Av, Bv, Cv, dA, dC = A.v, B.v, C.v, A.d, C.d
+    GC.@preserve Av Bv Cv dA dC begin
+        b = pointer(Bv)
+        _ctsem_block!(pointer(Cv), ldc, pointer(Av), r, b, ldb, r, k, c, tb, alpha, beta)
+        live && _ctsem_block!(pointer(dC), W * ldc, pointer(dA), W * r, b, ldb, W * r, k, c,
+            tb, alpha, beta)
+    end
     return C
 end
 
@@ -284,11 +304,10 @@ end
 The product's second parts: `s(C) = alpha (op(sA) op(B) + op(A) op(sB) +
 2 sum_w op(dA_w) op(dB_w)) + beta s(C)`, each term where its operands carry it,
 from the operands as the product reads them -- so before the product where
-`C` is one of them. A triangular factor's second parts are triangular as its
-tangents are.
+`C` is one of them.
 """
 @noinline function _tan_prod_s!(C::TanMat{W}, A::TanMat{W}, B::TanMat{W}, alpha::Float64,
-    beta::Float64, tri::Int, sym::Bool, ta::Bool, tb::Bool) where {W}
+    beta::Float64, ta::Bool, tb::Bool) where {W}
     sa, sb, x = _tan_snz(A), _tan_snz(B), _tan_nz(A) && _tan_nz(B)
     keep = !iszero(beta) && _tan_snz(C)
     if !(sa || sb || x)
@@ -302,10 +321,9 @@ tangents are.
     sai, saq = ta ? (lda, 1) : (1, lda)
     sbq, sbj = tb ? (ldb, 1) : (1, ldb)
     Av, Bv, As, Bs, Cs, dA, dB = A.v, B.v, A.s, B.s, C.s, A.d, B.d
-    @inbounds for j in 1:c, i in 1:(sym ? j : r)
-        q0, q1 = _tan_qbounds(tri, i, j, k)
+    @inbounds for j in 1:c, i in 1:r
         acc = 0.0
-        for q in q0:q1
+        for q in 1:k
             la = (i - 1) * sai + (q - 1) * saq
             lb = (q - 1) * sbq + (j - 1) * sbj
             sa && (acc = muladd(As[la + 1], Bv[lb + 1], acc))
@@ -315,24 +333,26 @@ tangents are.
         lc = (i - 1) + (j - 1) * ldc
         Cs[lc + 1] = keep ? muladd(alpha, acc, beta * Cs[lc + 1]) : alpha * acc
     end
-    sym && _tan_mirror_s!(C)
     C.snz[] = true
     return C
 end
 
 function _tan_prod_flags!(C::TanMat{W}, A::TanMat{W}, B::TanMat{W}, alpha::Float64, beta::Float64,
-    tri::Int, sym::Bool, ta::Bool, tb::Bool) where {W}
+    ta::Bool, tb::Bool) where {W}
     fa, fb = _tan_nz(A), _tan_nz(B)
     _tan_jet_check(C, _tan_snz(A) || _tan_snz(B))
-    C.jet && _tan_prod_s!(C, A, B, alpha, beta, tri, sym, ta, tb)
-    if fa && fb
-        _tan_prod!(C, A, B, alpha, beta, tri, sym, ta, tb, Val(true), Val(true))
+    C.jet && _tan_prod_s!(C, A, B, alpha, beta, ta, tb)
+    if !fb && !ta
+        _tan_prod_left!(C, A, B, alpha, beta, tb, fa)
+    elseif !(fa || fb)
+        _ctsem_mulTN!(C.v, A.v, B.v, alpha, beta)
     elseif fa
-        _tan_prod!(C, A, B, alpha, beta, tri, sym, ta, tb, Val(true), Val(false))
-    elseif fb
-        _tan_prod!(C, A, B, alpha, beta, tri, sym, ta, tb, Val(false), Val(true))
+        # `B`'s tangents are zeros where they are said to be.
+        _tan_prod!(C, A, B, alpha, beta, ta, tb, Val(true))
     else
-        _tan_prod!(C, A, B, alpha, beta, tri, sym, ta, tb, Val(false), Val(false))
+        _tan_prod!(C, A, B, alpha, beta, ta, tb, Val(false))
+    end
+    if !(fa || fb)
         # No tangent entered: what is left is beta times C's own.
         if !iszero(beta) && _tan_nz(C)
             isone(beta) || (C.d .*= beta)
@@ -348,17 +368,14 @@ function _tan_prod_flags!(C::TanMat{W}, A::TanMat{W}, B::TanMat{W}, alpha::Float
 end
 
 """C = alpha A B + beta C, with tangents."""
-@inline _tan_mul!(C::TanMat, A::TanMat, B::TanMat, alpha=true, beta=false, tri=Val(:full), sym=Val(false)) =
-    _tan_prod_flags!(C, A, B, Float64(alpha), Float64(beta), _tan_tricode(tri), _tan_symflag(sym),
-        false, false)
+@inline _tan_mul!(C::TanMat, A::TanMat, B::TanMat, alpha=true, beta=false) =
+    _tan_prod_flags!(C, A, B, Float64(alpha), Float64(beta), false, false)
 """C = alpha A B' + beta C, with tangents."""
-@inline _tan_mulNT!(C::TanMat, A::TanMat, B::TanMat, alpha=true, beta=false, tri=Val(:full), sym=Val(false)) =
-    _tan_prod_flags!(C, A, B, Float64(alpha), Float64(beta), _tan_tricode(tri), _tan_symflag(sym),
-        false, true)
+@inline _tan_mulNT!(C::TanMat, A::TanMat, B::TanMat, alpha=true, beta=false) =
+    _tan_prod_flags!(C, A, B, Float64(alpha), Float64(beta), false, true)
 """C = alpha A' B + beta C, with tangents."""
-@inline _tan_mulTN!(C::TanMat, A::TanMat, B::TanMat, alpha=true, beta=false, tri=Val(:full), sym=Val(false)) =
-    _tan_prod_flags!(C, A, B, Float64(alpha), Float64(beta), _tan_tricode(tri), _tan_symflag(sym),
-        true, false)
+@inline _tan_mulTN!(C::TanMat, A::TanMat, B::TanMat, alpha=true, beta=false) =
+    _tan_prod_flags!(C, A, B, Float64(alpha), Float64(beta), true, false)
 
 # A product by the list of its terms.
 #
@@ -561,7 +578,7 @@ end
 
 """The matrix-vector kernel: `y = alpha op(A) x + beta y`, with tangents."""
 function _tan_prodvec!(y::TanVec{W}, A::TanMat{W}, x::TanVec{W}, alpha::Float64, beta::Float64,
-    tri::Int, ta::Bool, fa::Val{FA}, fx::Val{FX}) where {W,FA,FX}
+    ta::Bool, fa::Val{FA}, fx::Val{FX}) where {W,FA,FX}
     lda = size(A.v, 1)
     r = ta ? size(A.v, 2) : lda
     k = ta ? lda : size(A.v, 2)
@@ -569,10 +586,9 @@ function _tan_prodvec!(y::TanVec{W}, A::TanMat{W}, x::TanVec{W}, alpha::Float64,
     Av, xv, yv, dA, dx, dy = A.v, x.v, y.v, A.d, x.d, y.d
     bz = iszero(beta)
     @inbounds for i in 1:r
-        q0, q1 = _tan_qbounds(tri, i, 1, k)
         acc = 0.0
         dacc = _tan_zeros(Val(W))
-        for q in q0:q1
+        for q in 1:k
             la = (i - 1) * sai + (q - 1) * saq
             a = Av[la + 1]
             b = xv[q]
@@ -589,7 +605,7 @@ end
 
 """The matrix-vector product's second parts, as `_tan_prod_s!`'s."""
 @noinline function _tan_prodvec_s!(y::TanVec{W}, A::TanMat{W}, x::TanVec{W}, alpha::Float64,
-    beta::Float64, tri::Int, ta::Bool) where {W}
+    beta::Float64, ta::Bool) where {W}
     sa, sx, c = _tan_snz(A), _tan_snz(x), _tan_nz(A) && _tan_nz(x)
     keep = !iszero(beta) && _tan_snz(y)
     if !(sa || sx || c)
@@ -602,9 +618,8 @@ end
     sai, saq = ta ? (lda, 1) : (1, lda)
     Av, xv, As, xs, ys, dA, dx = A.v, x.v, A.s, x.s, y.s, A.d, x.d
     @inbounds for i in 1:r
-        q0, q1 = _tan_qbounds(tri, i, 1, k)
         acc = 0.0
-        for q in q0:q1
+        for q in 1:k
             la = (i - 1) * sai + (q - 1) * saq
             sa && (acc = muladd(As[la + 1], xv[q], acc))
             sx && (acc = muladd(Av[la + 1], xs[q], acc))
@@ -617,18 +632,18 @@ end
 end
 
 function _tan_prodvec_flags!(y::TanVec{W}, A::TanMat{W}, x::TanVec{W}, alpha::Float64, beta::Float64,
-    tri::Int, ta::Bool) where {W}
+    ta::Bool) where {W}
     fa, fx = _tan_nz(A), _tan_nz(x)
     _tan_jet_check(y, _tan_snz(A) || _tan_snz(x))
-    y.jet && _tan_prodvec_s!(y, A, x, alpha, beta, tri, ta)
+    y.jet && _tan_prodvec_s!(y, A, x, alpha, beta, ta)
     if fa && fx
-        _tan_prodvec!(y, A, x, alpha, beta, tri, ta, Val(true), Val(true))
+        _tan_prodvec!(y, A, x, alpha, beta, ta, Val(true), Val(true))
     elseif fa
-        _tan_prodvec!(y, A, x, alpha, beta, tri, ta, Val(true), Val(false))
+        _tan_prodvec!(y, A, x, alpha, beta, ta, Val(true), Val(false))
     elseif fx
-        _tan_prodvec!(y, A, x, alpha, beta, tri, ta, Val(false), Val(true))
+        _tan_prodvec!(y, A, x, alpha, beta, ta, Val(false), Val(true))
     else
-        _tan_prodvec!(y, A, x, alpha, beta, tri, ta, Val(false), Val(false))
+        _tan_prodvec!(y, A, x, alpha, beta, ta, Val(false), Val(false))
         if !iszero(beta) && _tan_nz(y)
             isone(beta) || (y.d .*= beta)
         else
@@ -641,11 +656,11 @@ function _tan_prodvec_flags!(y::TanVec{W}, A::TanMat{W}, x::TanVec{W}, alpha::Fl
 end
 
 """y = alpha A x + beta y, with tangents."""
-@inline _tan_mulvec!(y::TanVec, A::TanMat, x::TanVec, alpha=true, beta=false, tri=Val(:full)) =
-    _tan_prodvec_flags!(y, A, x, Float64(alpha), Float64(beta), _tan_tricode(tri), false)
+@inline _tan_mulvec!(y::TanVec, A::TanMat, x::TanVec, alpha=true, beta=false) =
+    _tan_prodvec_flags!(y, A, x, Float64(alpha), Float64(beta), false)
 """y = alpha A' x + beta y, with tangents."""
-@inline _tan_mulTvec!(y::TanVec, A::TanMat, x::TanVec, alpha=true, beta=false, tri=Val(:full)) =
-    _tan_prodvec_flags!(y, A, x, Float64(alpha), Float64(beta), _tan_tricode(tri), true)
+@inline _tan_mulTvec!(y::TanVec, A::TanMat, x::TanVec, alpha=true, beta=false) =
+    _tan_prodvec_flags!(y, A, x, Float64(alpha), Float64(beta), true)
 
 """S = (A + A') / 2, with tangents."""
 function _tan_sym!(S::TanMat{W}, A::TanMat{W}) where {W}
