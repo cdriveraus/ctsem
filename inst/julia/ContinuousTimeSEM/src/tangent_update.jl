@@ -234,15 +234,19 @@ end
     return nothing
 end
 
-"""`Y[:, jy] = alpha X[:, jx] + beta Y[:, jy]`, with tangents."""
+"""`Y[:, jy] = alpha X[:, jx] + beta Y[:, jy]`, with tangents. A zero `alpha` or
+`beta` reads nothing of its column: scratch a failed pass left at NaN stays out
+of what this writes, where `0 * NaN` would carry it into every later pass."""
 function _tan_col_set!(Y::Union{TanMat{W},TanVec{W}}, jy::Int, alpha::Float64,
     X::Union{TanMat{W},TanVec{W}}, jx::Int, beta::Float64) where {W}
     n = size(X.v, 1)
     oy, ox = _tan_co(Y, jy), _tan_co(X, jx)
-    bz = iszero(beta)
-    on, son, fx, sx = _tan_nz(Y), _tan_snz(Y), _tan_nz(X), _tan_snz(X)
+    az, bz = iszero(alpha), iszero(beta)
+    on, son = _tan_nz(Y), _tan_snz(Y)
+    fx, sx = !az && _tan_nz(X), !az && _tan_snz(X)
     @inbounds for q in 1:n
-        Y.v[oy + q] = bz ? alpha * X.v[ox + q] : muladd(alpha, X.v[ox + q], beta * Y.v[oy + q])
+        Y.v[oy + q] = az ? (bz ? 0.0 : beta * Y.v[oy + q]) :
+            bz ? alpha * X.v[ox + q] : muladd(alpha, X.v[ox + q], beta * Y.v[oy + q])
         if on
             o = W * (oy + q - 1)
             t = bz ? _tan_zeros(Val(W)) : _tan_times(beta, _tan_ld(Y.d, o, Val(W)))
