@@ -13,7 +13,7 @@ fit <- ctFit(data, model)
 ```
 
 `ctJuliaInstall()` sets up Julia and the engine, asking before each download.
-The first fit after installing or updating ctsem takes a few minutes longer
+The first fit after installing or updating ctsem takes 5 to 20 minutes longer
 while the engine compiles.
 
 - Fits are two to three times faster than with Stan, and use multiple cores

@@ -379,3 +379,49 @@ test_that("threads asked for by name are kept, whatever ctsem last provisioned",
   expect_identical(Sys.getenv("JULIA_NUM_THREADS"), "2")
   expect_equal(as.integer(ctsem:::.ctJuliaEval("Threads.nthreads()")), 2L)
 })
+
+test_that("a wait for a reply calls its hook until something arrives", {
+  skip_on_cran()
+  con <- framed_peer(3)
+  on.exit(close(con), add = TRUE)
+  wire <- list(pkgLocal = list(con = con))
+  # The length is there at once, so nothing is waited for.
+  calls <- 0L
+  waiting <- function(...) calls <<- calls + 1L
+  length <- c(ctsem:::.ctJuliaNextMessage(wire, "a call", FALSE, waiting),
+    ctsem:::.ctJuliaReadBytes(con, 3L, wait = 5))
+  expect_identical(readBin(length, "integer", size = 4L), 4L)
+  before <- calls
+  # The text comes three seconds later.
+  expect_identical(ctsem:::.ctJuliaNextMessage(wire, "a call", FALSE, waiting),
+    charToRaw("t"))
+  expect_gte(calls - before, 1L)
+})
+
+test_that("a slow step says what it is and how long it has taken; a quick one nothing", {
+  said <- function(expr) {
+    out <- character()
+    withCallingHandlers(expr, message = function(m) {
+      out <<- c(out, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    })
+    out
+  }
+  quick <- ctsem:::.ctJuliaWaitingLine("Building.", after = 60, overwrite = TRUE)
+  expect_length(said({ quick(); quick("done"); quick("break") }), 0L)
+  slow <- ctsem:::.ctJuliaWaitingLine("Building.", after = 0, overwrite = TRUE)
+  lines <- said({ slow(); slow(); slow("done"); slow("break") })
+  expect_identical(lines[1L], "Building.\n")
+  expect_match(lines[2L], "^\r  .* so far *$")
+  expect_match(lines[length(lines)], "finished in .*\n$")
+  expect_length(lines, 4L)
+  # Escape or an error part way ends the line, once.
+  stopped <- ctsem:::.ctJuliaWaitingLine("Building.", after = 0, overwrite = TRUE)
+  lines <- said({ stopped(); stopped("break"); stopped("break") })
+  expect_identical(lines[3L], "\n")
+  expect_length(lines, 3L)
+  # Where a line cannot be rewritten, no stream of updates.
+  log <- ctsem:::.ctJuliaWaitingLine("Building.", after = 0, overwrite = FALSE)
+  lines <- said({ log(); log(); log(); log("done") })
+  expect_length(lines, 2L)
+})
