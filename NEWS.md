@@ -23,8 +23,7 @@ A major release. `ctFit()` now uses an estimation engine written in Julia, which
 - `ctFit(stationary=TRUE)` works again.
 - `ctModel(syntax=)` creates a model from lavaan, Mplus or brms style syntax, and `ctModelSyntax()` translates between them.
 - Parameter options can be named, as in `'mm, indvarying=TRUE, sdscale=0.5'`. `ctPar()` writes these, and `ctCov()` writes covariance matrices.
-- `ctModelSlowComponent()`, `ctModelPeriodicComponent()`, `ctModelUniqueProcess()` and `ctModelLatentLevel()` extend a model with slow processes, cycles, processes specific to one indicator, and subject levels on the latent processes.
-- `ctReport()` saves the main summaries, plots and checks of a fit to a folder.
+- `ctModelSlowComponent()`, `ctModelPeriodicComponent()` and `ctModelUniqueProcess()` extend a model with slow processes, cycles and processes specific to one indicator.
 - `ctIdentify()` and `ctFitProfile()` check which parameters the data can inform.
 - `ctFitAdequacy()` tests a model's predictions, `ctScoreTest()` tests for missing random effects, covariate effects and nonlinearity without refitting, and `ctModelImprove()` searches for a better model.
 - `ctPower()` compares study designs by simulation.

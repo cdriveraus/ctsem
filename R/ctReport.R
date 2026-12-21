@@ -1142,7 +1142,7 @@
 #'   components = c('summary', 'identification', 'slice'), slicepoints = 5)
 #' list.files(f$folder)
 #' }
-#' @export
+#' @noRd
 ctReport <- function(fit, folder = "ctReport", components = "default",
   nsamples = 200, cores = getOption("mc.cores", 2L), quantiles = c(.025, .5, .975), times = "auto",
   timeinterval = 1, nsubjects = 6, lags = 0:3, folds = 10, slicepoints = 9,

@@ -44,7 +44,7 @@ produces.}
 an object of class `ctFitGap`.
 }
 \description{
-The common shape behind [ctParticleLik()] and the curvature certification
+The common shape behind \code{ctParticleLik()} and the curvature certification
 on `fit$uncertainty$certification`.
 }
 \keyword{internal}

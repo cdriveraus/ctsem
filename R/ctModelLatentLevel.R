@@ -35,7 +35,7 @@
 #' @return The model, with the latents whose level moved in attribute
 #'   \code{moved}.
 #' @seealso \code{\link{ctScoreTest}} for the tests of level dependence.
-#' @export
+#' @noRd
 #' @examples
 #' m <- ctModel(type = 'ct', manifestNames = c('Y1', 'Y2'),
 #'   latentNames = c('eta1', 'eta2'), LAMBDA = diag(2), CINT = matrix(0, 2),

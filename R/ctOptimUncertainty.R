@@ -3895,7 +3895,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #'
 #' With \code{filter = 'particle'}, on fits whose random effects are not
 #' integrated by Laplace, \code{'is'} replaces the Kalman filter's likelihood
-#' by a particle filter's, as computed by \code{\link{ctParticleLik}}. Its
+#' by a particle filter's. Its
 #' settings are entries of \code{control}: \code{particles} (1000),
 #' \code{substeps} (10), \code{transition} (\code{'exponential'} or
 #' \code{'euler'}) and \code{seed} (1, with draw \code{i} using
@@ -4109,8 +4109,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{method = 'sample'}, \code{'none'} samples the random effects
 #' together with the parameters (see Sampling).
 #' @param filter How the latent states are integrated: \code{'kalman'} (the
-#' default), the fit's Kalman filter, or \code{'particle'}, a particle filter
-#' (see \code{\link{ctParticleLik}}). \code{'particle'} works with
+#' default), the fit's Kalman filter, or \code{'particle'}, a particle filter.
+#' \code{'particle'} works with
 #' \code{method = 'is'}, on fits whose random effects are not integrated by
 #' Laplace (see Methods).
 #' @param checks Which checks to run, where the method does not replace them
@@ -4243,9 +4243,7 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' This is what \code{ctFit(sample = TRUE)} returns too.
 #' @seealso \code{\link{ctFitAddSamples}}, the deprecated stan only
 #' predecessor of \code{method = 'redraw'}. \code{\link{ctFit}} with
-#' \code{sample = TRUE} samples when fitting. \code{\link{ctParticleLik}}
-#' measures the approximation a julia fit's filter makes, which
-#' \code{filter = 'particle'} corrects.
+#' \code{sample = TRUE} samples when fitting.
 #' @examples
 #' # Redraw from the covariance already on the fit, evaluating no model:
 #' fit <- ctFitUncertainty(ctstantestfit, method = 'redraw',

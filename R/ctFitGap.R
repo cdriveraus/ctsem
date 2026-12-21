@@ -32,7 +32,7 @@
 
 #' A comparison between a fit's own answer and a more accurate one
 #'
-#' The common shape behind [ctParticleLik()] and the curvature certification
+#' The common shape behind \code{ctParticleLik()} and the curvature certification
 #' on `fit$uncertainty$certification`.
 #'
 #' @param reference short name for what the fit was compared against:

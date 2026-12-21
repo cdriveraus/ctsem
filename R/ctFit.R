@@ -736,7 +736,7 @@ T0VARredundancies <- function(ctm) {
 #' reports how much of each random effect each subject's data determine, and
 #' how many subjects' worth of information each population standard deviation
 #' rests on. An effect resting on fewer than two is named in a message, in
-#' \code{summary()} and in \code{\link{ctReport}}, with a suggestion to lower
+#' \code{summary()}, with a suggestion to lower
 #' \code{poprank} or set \code{indvarying = FALSE}.
 #'
 #' @aliases ctStanFit
@@ -1071,8 +1071,7 @@ T0VARredundancies <- function(ctm) {
 #' more nodes than the number.
 #' \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 #' Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
-#' free of the filter's approximations, and needs a small \code{maxtimestep}. See also
-#' \code{\link{ctParticleLik}}.
+#' free of the filter's approximations, and needs a small \code{maxtimestep}.
 #' @param verbose Integer from 0 to 2. 1 reports progress while the model
 #'   fits. 2 also prints more for debugging, and keeps every progress line
 #'   instead of overwriting the last one. Whether progress lines can be

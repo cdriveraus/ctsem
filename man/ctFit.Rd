@@ -413,8 +413,7 @@ state, as in earlier versions. An \code{ndtrange} is integrated with four
 more nodes than the number.
 \code{transition = 'euler'} (julia backend with \code{intoverstates = FALSE} only) uses
 Euler-Maruyama steps between substeps instead of the exponential step. This gives a reference
-free of the filter's approximations, and needs a small \code{maxtimestep}. See also
-\code{\link{ctParticleLik}}.}
+free of the filter's approximations, and needs a small \code{maxtimestep}.}
 
 \item{fit}{If FALSE, the model and data are prepared but not fitted. With
 \code{backend='stan'} the unfitted fit object is returned, and with
@@ -512,7 +511,7 @@ For a julia fit with random effects, \code{fit$identifiability$effects}
 reports how much of each random effect each subject's data determine, and
 how many subjects' worth of information each population standard deviation
 rests on. An effect resting on fewer than two is named in a message, in
-\code{summary()} and in \code{\link{ctReport}}, with a suggestion to lower
+\code{summary()}, with a suggestion to lower
 \code{poprank} or set \code{indvarying = FALSE}.
 }
 \examples{
