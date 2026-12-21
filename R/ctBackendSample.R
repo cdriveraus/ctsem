@@ -1520,21 +1520,6 @@
   report <- if (!isTRUE(target$marginal) && !isTRUE(target$state_explicit))
     .ctJuliaObjective(fit, layer = TRUE) else NULL
 
-  # Chains are the parallel axis, and in one session they can only be concurrent
-  # if it was started with threads for them. Said once, here, because the
-  # alternative is a user concluding the sampler is slow when it is running four
-  # chains on one thread. Not said in a worker, which runs a single chain.
-  if (chains > 1L) {
-    threads <- tryCatch(as.integer(.ctJuliaEval("Threads.nthreads()")),
-      error = function(e) NA_integer_)
-    if (!is.na(threads) && threads < chains) {
-      message("The Julia session has ", threads, " thread(s) and ", chains,
-        " chains were asked for, so they will run one after another. ",
-        "ctJuliaSetup(threads = ", chains, ", force = TRUE) before fitting ",
-        "runs them together.")
-    }
-  }
-
   # On a marginal target the map and tempered SMC's particles start at the
   # DAIS normal's centre where the call made one (`.ctBackendSmcStart()`),
   # with its covariance as the whitening (`target$metric`).
