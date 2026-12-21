@@ -277,7 +277,7 @@ test_that("ctGenerate draws subjects from the population at every level", {
   m$RAWPOPVAR_study["mm", "mm"] <- 0.5
   set.seed(3)
   expect_message(d <- ctGenerate(m, n = c(600, 30), Tpoints = 6,
-    backend = "julia"), "mm 1 \\[id\\], mm 0.5 \\[study\\]")
+    backend = "julia"), "mm = 10 [id], mm = 5 [study]", fixed = TRUE)
   means <- .gen_subject_means(d)
   study <- tapply(d[, "study"], d[, "id"], `[`, 1)
   # mm = 10 * param, so raw sds of 1 and 0.5 are 10 and 5 in the data. A study
@@ -294,7 +294,7 @@ test_that("values, RAWPOPVAR and fixed TI effects set what they state", {
   set.seed(4)
   expect_message(d <- ctGenerate(m, n = 400, Tpoints = 8,
     backend = "julia", values = c(mm = 3, drift = -0.5)),
-    "from values: mm, drift; population sd \\(raw\\): mm 0.2 \\[id\\]")
+    "from values: mm, drift\\s+random effect sds: mm = 2")
   means <- .gen_subject_means(d)
   ti <- tapply(d[, "TI1"], d[, "id"], `[`, 1)
   regression <- stats::lm(means ~ ti)
@@ -307,7 +307,7 @@ test_that("values, RAWPOPVAR and fixed TI effects set what they state", {
   free$pars$TI1_effect <- ifelse(free$pars$param %in% "mm", "TRUE", "FALSE")
   set.seed(4)
   expect_message(ctGenerate(free, n = 4, Tpoints = 3, backend = "julia"),
-    "at prior centres \\(raw 0\\): drift=-1.386, mm=0.*TI effects at zero: TI1 on mm")
+    "at prior centres: drift = -1.386, mm = 0.*TI effects at zero: TI1 on mm")
   expect_error(ctGenerate(free, n = 4, Tpoints = 3, backend = "julia",
     values = c(nothere = 1)), "not a free parameter")
 })

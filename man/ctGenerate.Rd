@@ -50,25 +50,28 @@ If not NA, dtmean and logdtsd are ignored.}
 any \code{Tpoints} stored in \code{ctmodelobj}. If not supplied, \code{ctGenerate}
 uses \code{ctmodelobj$Tpoints} when available.}
 
-\item{wide}{Logical. Output in wide format?}
+\item{wide}{Logical. Output in wide format, with time intervals as from
+\code{\link{ctIntervalise}}?}
 
-\item{backend}{Which generator to use: \code{'r'}, \code{'julia'}, or
-\code{'auto'} (the default). \code{'julia'} generates from the model
-itself. Each subject's parameters are drawn from the population at every
-level, the latent trajectory is simulated from the process, and each
-observation is drawn from its measurement model. Nonlinear dynamics, random
-effects on any parameter, and binary, ordinal and count indicators are all
-supported. It needs a \code{ctModel(type='ct')} or \code{'dt'} model.
-\code{'r'} simulates a linear Gaussian system at the values the model
-states, with individual differences only through \code{TRAITVAR} and
-\code{MANIFESTTRAITVAR}, and fills free parameters with fixed defaults. It
+\item{backend}{Which generator to use: \code{'julia'}, \code{'r'}, or
+\code{'auto'} (the default), which is \code{'julia'} for
+\code{ctModel(type='ct')} and \code{'dt'} models and \code{'r'} for
+\code{ctModel(type='omx')} models. If Julia is not available, \code{'auto'}
+uses \code{'r'} and gives a warning, or an error if the model or an argument
+needs \code{'julia'}.
+
+\code{'julia'} generates from the model as \code{\link{ctFit}} reads it.
+Each subject's parameters are drawn from the population at every level, the
+latent trajectory is simulated from the process, and each observation is
+drawn from its measurement model. Nonlinear dynamics, random effects on any
+parameter, and binary, ordinal and count indicators are all supported.
+
+\code{'r'} is the generator of ctsem 3. It simulates a linear Gaussian
+system at the values the model states, with individual differences only
+through \code{TRAITVAR} and \code{MANIFESTTRAITVAR}, fills free parameters
+with fixed defaults, and reads covariance matrices as Cholesky factors. It
 does not support nonlinear models or non-Gaussian indicators, and reports
-which random effects or TI predictor effects of the model it leaves out.
-\code{'auto'} uses \code{'r'} unless the model or the call needs
-\code{'julia'}: a nonlinear model, a non-Gaussian indicator, initial
-conditions set to \code{'stationary'}, stated population-level values
-(\code{ctPar(mean=)}), more than one count in \code{n}, \code{values}, or
-\code{datastruct}.}
+which random effects or TI predictor effects of the model it leaves out.}
 
 \item{intoverstates}{For \code{backend='julia'}: \code{'auto'} (the
 default, meaning \code{FALSE}), \code{TRUE} or \code{FALSE}. Mainly for
@@ -107,7 +110,7 @@ numeric vector gives free parameters' values on their natural scale, e.g.
 \code{c(mm = 2, drift = -0.3)}. A list gives \code{summary()}'s sections:
 \code{popmeans} (as above), \code{popsd} (random effect sds on the natural
 scale, named by parameter), \code{rawpopcorr} (random effect correlations,
-named \code{'a__b'}) and \code{tipreds} (linearised TI predictor effects,
+named \code{'a__b'}; see Random effects) and \code{tipreds} (linearised TI predictor effects,
 named \code{'tip_<predictor>_<parameter>'}), as in
 \code{list(popmeans = c(mm = 2), popsd = c(mm = 0.5), tipreds =
 c(tip_TI1_mm = 1))}. With grouping levels, \code{popsd.<level>} and
@@ -119,10 +122,10 @@ cannot also be given here.}
 \item{n.subjects}{Deprecated; use \code{n}.}
 }
 \value{
-From the R generator, a long format matrix with one row per subject
-  and time point, or wide format with \code{wide = TRUE}. From the julia
-  generator, the same long format, carrying the attributes described under
-  Generating values. With \code{fromPriors = TRUE}, a list: \code{Y}, an
+A long format matrix with one row per subject and time point, or
+  wide format with \code{wide = TRUE}. From the julia generator it carries
+  the attributes described under Generating values. With
+  \code{fromPriors = TRUE}, a list: \code{Y}, an
   \code{nsamples} by data rows by manifest variables array of generated
   data, and \code{llrow}, the matching array of row log likelihoods.
 }
@@ -138,6 +141,40 @@ TRAITTDPREDCOV and TIPREDCOV matrices are not accounted for, at present.
 The first 1:n.TDpred rows and columns of TDPREDVAR are used for generating
 tdpreds at each time point.
 }
+\section{Random effects}{
+
+With \code{backend='julia'}, each parameter that varies over subjects
+(\code{indvarying}) is drawn from its population. Its population-level
+value, its standard deviation and its correlations with the other random
+effects are set in \code{values}, by parameter name:
+
+\preformatted{
+ctGenerate(model, n = 100, values = list(
+  popmeans = c(cint1 = 1, cint2 = 0),
+  popsd = c(cint1 = 0.5, cint2 = 0.8),
+  rawpopcorr = c(cint1__cint2 = 0.3)))
+}
+
+\code{popsd} is on the parameter's natural scale, as \code{summary()} of a
+fit reports it. A correlation is named by its two parameters, in either
+order, joined by two underscores. It is the correlation before the
+parameters are transformed. For intercepts and initial states, whose default
+transforms are linear, this is also the correlation of the parameters
+themselves.
+
+A sd that is not given is the parameter's \code{sdscale} on the raw scale,
+which by default is a sd of 10 for an intercept or initial state. A
+correlation that is not given is zero. \code{ctGenerate} prints the values
+it used, with a \code{values} argument to copy and edit. The values drawn
+for each subject are in \code{attr(data, 'subjectpars')}.
+
+With more than one id, the elements are named by level, as in
+\code{popsd.study} and \code{rawpopcorr.study}. A model can also state these
+values itself, on the raw scale, in \code{RAWPOPVAR}
+(\code{RAWPOPVAR_<level>}), for which \code{\link{ctCov}} takes a covariance
+matrix.
+}
+
 \section{Generating values}{
 
 With \code{backend='julia'}, each value the model leaves free is set as
@@ -145,11 +182,8 @@ follows, and all of them are listed in a message:
 \itemize{
   \item a free parameter is at its prior's centre, raw zero, unless
   \code{values} names it;
-  \item the population sd of an individually varying parameter is its
-  \code{sdscale} on the raw scale, at every level it varies at, unless
-  \code{RAWPOPVAR} (\code{RAWPOPVAR_<level>}) gives a number. Random effects
-  are uncorrelated unless \code{RAWPOPVAR} gives its off-diagonal values,
-  which \code{\link{ctCov}} writes from a covariance matrix;
+  \item the sds and correlations of random effects are set as described
+  under Random effects;
   \item a time independent predictor is drawn standard normal per subject.
   An effect fixed in the model (\code{'mm||||TI1=0.5'}) shifts the raw
   parameter by that much per unit of the predictor, and an effect left free
@@ -176,25 +210,29 @@ generatingModel<-ctModel(Tpoints=8,n.latent=2,n.TDpred=0,n.TIpred=0,n.manifest=2
  LAMBDA=diag(1,2),
  DRIFT=matrix(c(-.2,-.05,-.1,-.1),nrow=2),
  DIFFUSION=matrix(c(1,.2,0,4),2),
- CINT=matrix(c('cint1, indvarying=TRUE, sdscale=0.05',
-   'cint2, indvarying=TRUE, sdscale=0.08'),nrow=2),
+ CINT=matrix(c('cint1, indvarying=TRUE','cint2, indvarying=TRUE'),nrow=2),
  MANIFESTMEANS=matrix(0,ncol=1,nrow=2),
  T0MEANS=matrix(0,ncol=1,nrow=2),
  T0VAR=diag(1,2))
 
-#the R generator: every subject at the values the model states, with free
-#cells filled by fixed defaults and no individual differences
-data <- ctGenerate(generatingModel,n=15,burnin=10)
-
 \donttest{
-#the julia engine: each subject's CINT drawn from the population, with the
-#means stated on the natural scale and the sds given by sdscale on the raw
-#scale (CINT is 10 * raw, so 0.5 and 0.8)
+#each subject's CINT drawn from the population: its mean, the sds of the two
+#random effects, and their correlation
 if (isTRUE(ctJuliaStatus()$available)) {
-  data <- ctGenerate(generatingModel,n=15,burnin=10,
-    backend='julia',values=c(cint1=1,cint2=0))
+  data <- ctGenerate(generatingModel,n=200,burnin=10,values=list(
+    popmeans=c(cint1=1,cint2=0),
+    popsd=c(cint1=0.5,cint2=0.8),
+    rawpopcorr=c(cint1__cint2=0.3)))
+  #the values drawn for the subjects
+  subjects <- attr(data,'subjectpars')
+  cov2cor(cov(subjects[,c('cint1','cint2')]))
 }
 }
+
+#the generator of ctsem 3, which needs no Julia: every subject at the values
+#the model states, with free cells filled by fixed defaults and no individual
+#differences
+data <- ctGenerate(generatingModel,n=15,burnin=10,backend='r')
 
 #the prior predictive: what the model says data could look like before it
 #has seen any. No fit, and no data.

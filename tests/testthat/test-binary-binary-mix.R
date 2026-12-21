@@ -44,8 +44,10 @@ skip_on_32bit()
       T0VAR = diag(1, 2),
       T0MEANS = matrix(0, 2, 1),
       n.latent = 2, n.manifest = 2, Tpoints = Tpoints)
+    # The R generator, which the stan half can use without Julia and whose data
+    # the recovery below was checked on.
     d <- ctGenerate(gm, n = n.subjects, logdtsd = .1, dtmean = .1,
-      burnin = 20)
+      burnin = 20, backend = 'r')
     d[, 'Y1'] <- rbinom(nrow(d), size = 1, prob = invlog(d[, 'Y1']))
     d <- data.frame(d)
     for(i in seq_len(nind)){
