@@ -775,7 +775,7 @@
 # does. A load of a built engine takes a few seconds and says nothing.
 .ctJuliaUseEngine <- function() {
   waiting <- .ctJuliaWaitingLine(paste0("Compiling ctsem's Julia engine. This ",
-    "usually takes 5 to 15 minutes, once for each version of ctsem."))
+    "usually takes 5 to 20 minutes, once for each version of ctsem."))
   on.exit(waiting("break"), add = TRUE)
   .ctJuliaEval(.waiting = waiting, expr = paste0(
     "let set = !haskey(ENV, \"MALLOC_ARENA_MAX\"); ",
