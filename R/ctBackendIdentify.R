@@ -78,6 +78,10 @@
   if (!is.null(carried)) empty$effects <- carried
   if (is.null(hessian)) return(empty)
   hessian <- as.matrix(hessian)
+  # The matrix the covariance left its directions out of, where that is not
+  # the fit's own (`.ctOptimHessianAtMaximum()`).
+  if (is.list(screen) && identical(dim(screen[["hessian"]]), dim(hessian)))
+    hessian <- screen[["hessian"]]
   if (!all(is.finite(hessian)) || nrow(hessian) != ncol(hessian)) return(empty)
   n <- nrow(hessian)
   if (is.null(parnames) || length(parnames) != n) parnames <- paste0("par", seq_len(n))

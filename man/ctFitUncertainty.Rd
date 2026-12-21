@@ -479,10 +479,11 @@ negligible compared with the largest is left out when the Hessian is
 inverted, and so is a direction along which the likelihood is flat
 (changing by less than 1.92 over four raw units). On a julia fit a
 curvature is also negligible when it is less than 1e-7 of the largest and
-implies a change of less than 1.92 over four raw units. Parameters along such a
-direction get no standard error and are named in
-\code{fit$identifiability}, and \code{$uncertainty$cov} records which
-directions were left out.
+implies a change of less than 1.92 over four raw units, and a curvature small
+enough to come from the gradient left at the estimate is first measured again
+at the maximum. Parameters along such a direction get no standard error and
+are named in \code{fit$identifiability}, and \code{$uncertainty$cov}
+records which directions were left out.
 
 \emph{Whether the intervals are as wide as the curvature allows.} A julia
 fit carries \code{fit$uncertainty$intervalcheck}, which compares each raw

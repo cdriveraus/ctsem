@@ -936,6 +936,79 @@ test_that("a curvature that says nothing is left out whatever its sign", {
   expect_equal(ctsem:::.ctOptimNoCurvatureRtol(NULL), ctsem:::.ctFlatDirectionRtol())
 })
 
+# A loading times a scale is a ridge that is flat and curved in raw coordinates.
+# The Hessian's curvature along it is zero at the maximum only: elsewhere it is
+# the gradient there times the ridge's bend, here enough to be inverted as
+# information about the loading.
+test_that("an unidentified direction's curvature is measured at the maximum", {
+  # The loading, a log scale, a mean and a barely determined parameter.
+  value <- function(x) {
+    p <- x[1] * exp(x[2])
+    -(2e4 * (p - 1.3)^2 + 50 * (x[3] - p)^2 + .01 * (x[4] - 1)^2)
+  }
+  gradient <- function(x) {
+    p <- x[1] * exp(x[2])
+    d <- -4e4 * (p - 1.3) + 100 * (x[3] - p)
+    c(d * exp(x[2]), d * p, -100 * (x[3] - p), -.02 * (x[4] - 1))
+  }
+  hessian <- function(x) {
+    H <- vapply(1:4, function(j) {
+      h <- replace(numeric(4), j, 1e-5)
+      (gradient(x + h) - gradient(x - h)) / 2e-5
+    }, numeric(4))
+    (H + t(H)) / 2
+  }
+  taken <- 0L
+  gradbatch <- function(X) {
+    taken <<- taken + nrow(X)
+    list(gradient = t(apply(X, 1, gradient)))
+  }
+  measure <- function(at, est) {
+    taken <<- 0L
+    ctsem:::.ctOptimHessianAtMaximum(hessian(at), at, est, gradbatch)
+  }
+  least <- function(H) {
+    e <- eigen(-H, symmetric = TRUE)
+    list(ratio = e$values[4] / e$values[1], vector = abs(e$vectors[, 4]))
+  }
+  maximum <- c(1.3 / exp(.2), .2, 1.3, 1)
+  ridge <- c(maximum[1], 1, 0, 0) / sqrt(maximum[1]^2 + 1)
+
+  # Stopped a little below the maximum, and with a Hessian kept from a point
+  # where the ridge ran in another direction.
+  near <- maximum - c(2e-6, 0, 0, 0)
+  for (at in list(near, maximum + c(.01, -.02, .006, .03))) {
+    expect_gt(least(hessian(at))$ratio, 1e-7)
+    out <- measure(at, near)
+    expect_lt(abs(least(out$hessian)$ratio), 1e-8)
+    expect_equal(least(out$hessian)$vector, ridge, tolerance = 1e-3)
+    # The parameter with a weak curvature of its own keeps it.
+    expect_equal(-out$hessian[4, 4], .02, tolerance = 1e-3)
+    cov <- function(H) suppressWarnings(suppressMessages(
+      ctsem:::ctOptimCovFromHessian(H, warn = FALSE, rtol = 1e-7)))
+    expect_equal(sqrt(diag(cov(out$hessian)))[4], sqrt(1 / .02), tolerance = 1e-3)
+    expect_equal(attr(cov(hessian(at)), "ctOptimCovFromHessian")$nullDirections, 0L)
+    expect_equal(attr(cov(out$hessian), "ctOptimCovFromHessian")$nullDirections, 1L)
+    expect_equal(out$gradients, taken)
+    expect_lt(taken, 30)
+  }
+
+  # A direction past the cap keeps the curvature it had: here the ridge, whose
+  # curvature below the maximum is above the weak parameter's.
+  smallest <- function(H) eigen(-H, symmetric = TRUE)$values[3:4]
+  capped <- ctsem:::.ctOptimHessianAtMaximum(hessian(near), near, near,
+    gradbatch, maxdirections = 1L)
+  expect_equal(capped$directions, 1L)
+  expect_equal(smallest(capped$hessian), smallest(hessian(near)), tolerance = 1e-3)
+
+  # At the maximum there is nothing to ask, for the one gradient that says so.
+  expect_null(measure(maximum, maximum))
+  expect_equal(taken, 1L)
+  # A gradient that cannot be taken leaves the Hessian as it is.
+  broken <- function(X) list(gradient = matrix(NaN, nrow(X), ncol(X)))
+  expect_null(ctsem:::.ctOptimHessianAtMaximum(hessian(near), near, near, broken))
+})
+
 # A ridge that is flat but curved in raw coordinates, which is what the
 # stan-julia parity fixture's ten correlations lie on. A straight slice leaves a
 # curved ridge, and how fast depends on where along it the optimiser stopped --
