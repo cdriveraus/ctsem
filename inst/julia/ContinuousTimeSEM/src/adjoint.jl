@@ -119,13 +119,13 @@ mutable struct CTSEMAdjointWorkspace{T,SP,LB,FB,WS,DC}
     # --- deferred matrix-exponential Frechet derivative (see `_flush_frechet!`)
     # `A = exp(JAx * dt)` is the most expensive step in the reverse pass, and
     # `L(A, E)` is linear in `E`, so directions belonging to the same
-    # `JAx * dt` are accumulated and pushed through one Fréchet evaluation
+    # `JAx` and `dt` are accumulated and pushed through one Fréchet evaluation
     # instead of one each. The table holds up to `_CTSEM_FRECHET_TABLE`
     # distinct keys at once, so a schedule with a handful of distinct intervals
     # batches however its rows are ordered; entries `1:frechet_count` are live.
     frechet_count::Int
     frechet_dts::Vector{T}
-    frechet_As::Vector{Matrix{T}}
+    frechet_Js::Vector{Matrix{T}}
     frechet_accums::Vector{Matrix{T}}
     # The parameter layer each queued direction's JAx cotangent belongs to:
     # 0, the subject walking now (`theta_bar`); g, the chunk's group g
@@ -211,8 +211,11 @@ mutable struct CTSEMAdjointWorkspace{T,SP,LB,FB,WS,DC}
     # the chunk runs; see `ExpTable`.
     exp_table::ExpTable{T}
     # The series route's powers and the cotangents waiting on them, released
-    # by `_flush_series!`; see `SeriesTable`.
+    # by `_flush_intervals!`; see `SeriesTable`.
     series_reverse::CTSEMSeriesReverse{T}
+    # The stationary covariance's cotangent, shared by the intervals under one
+    # drift and diffusion (`_defer_stationary!`).
+    stationary_bar::CTSEMStationaryBar{T}
     # Scratch for `_sdcovsqrt2cov_pullback!`, sized to the larger of the state
     # and manifest dimensions; one set serves DIFFUSION, T0VAR and MANIFESTVAR.
     covsqrt_scratch::CTSEMCovSqrtScratch{T}
@@ -353,6 +356,7 @@ function CTSEMAdjointWorkspace(::Type{T}, sp::EKFParameters, nvalues::Integer,
         jax_positions,
         frechet_buffer, zeros(T, n, n), zeros(T, n, n), ExpTable(T, n),
         CTSEMSeriesReverse(T, n, length(ws.diffusion_state_indices)),
+        CTSEMStationaryBar(T, n, length(ws.diffusion_state_indices)),
         CTSEMCovSqrtScratch(T, max(n, m)),
         CTSEMReverseScratch(T, n, m, length(ws.diffusion_state_indices),
             ws.affine_buffer.dim),

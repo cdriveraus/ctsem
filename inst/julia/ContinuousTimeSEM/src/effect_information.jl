@@ -131,12 +131,10 @@ function _effect_information_unit!(laplace::CTSEMLaplaceObjective, U::Int,
         mins[U] = NaN
         return nothing
     end
-    # The smallest eigenvalue exactly as `ctsem_laplace_conditioning` takes
-    # it, and before the factorization below, which shifts the diagonal of a
-    # curvature it has to repair.
-    if !_laplace_exceeds_identity(M, blocks)
-        mins[U] = _laplace_min_eigenvalue(M, blocks, d)
-    end
+    # The smallest eigenvalue as `ctsem_laplace_conditioning` takes it, and
+    # before the factorization below, which shifts the diagonal of a curvature
+    # it has to repair.
+    mins[U] = _laplace_report_min_eigenvalue(M, blocks, d)
     factored = _laplace_factor_repaired!(M, blocks)
     factored.ok || return nothing
     e = zeros(Float64, d)

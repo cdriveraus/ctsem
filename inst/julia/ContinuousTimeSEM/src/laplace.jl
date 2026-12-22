@@ -4756,6 +4756,16 @@ finite, so an unusable number can never certify a mode.
     isfinite(gain) ? abs(gain) : Inf
 end
 
+"""Whether `step` cannot move `u`: every entry under the resolution of a double at
+the coordinate's size, or at one, the effects' prior sd. A step that is not a
+number moves it, to somewhere the line search finds no value."""
+@inline function _laplace_step_stuck(u::AbstractVector{Float64}, step::AbstractVector{Float64})
+    @inbounds for i in eachindex(u, step)
+        abs(step[i]) <= eps(Float64) * max(abs(u[i]), 1.0) || return false
+    end
+    return true
+end
+
 """
     _laplace_floor_step(laplace, gradient, step, value)
 
@@ -5155,7 +5165,8 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         # factors, its step decides, as anywhere. Taken on the bound alone, a
         # solve stopped where it began to make sense: the bound is relative to
         # the value, and at a trial point where a study unit's members
-        # exploded (nested panel fixture, value -3e37 at the origin) one
+        # exploded (nested panel fixture, value -3e37 at the origin by the
+        # filter of 2026-11, rounding error; -1.8e4 exactly) one
         # repaired step from the origin landed 2.6e18 prior sds out, under a
         # bound of 2e27, and that was the unit's mode. The probes then started
         # from it, 149 Newton solves to the iteration cap.
@@ -5255,16 +5266,19 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         end
         longest = maximum(abs, step)
         longest > reach && (step .*= reach / longest)
-        # A step too short to move the point moves it at no scale, and the next
-        # iteration forms the same curvature and takes the same step: the
-        # solve is stuck, at a mode only where the bound says so. The line
-        # search accepts a trial that loses nothing, and so accepted this one
-        # as often as it was let: on the nested panel fixture at an explosive
-        # trial point a probe's Newton reached a point where the repaired
-        # curvature's step was 1e-65, and formed that curvature 144 times
-        # more, every probe of the unit's 149 the same, 114 s a value.
+        # A step too short to move the point, at its own size or at one prior
+        # sd, moves it at no scale that matters, and the next iteration forms
+        # the same curvature and takes the same step: the solve is stuck, at a
+        # mode only where the bound says so. The line search accepts a trial
+        # that loses nothing, and so accepted this one as often as it was let:
+        # on the nested panel fixture at an explosive trial point a probe's
+        # Newton reached a point where the repaired curvature's step was 1e-65,
+        # and formed that curvature 144 times more, every probe of the unit's
+        # 149 the same, 114 s a value. Near the origin a step of 1e-20 still
+        # changes the bits, and the same unit, its values exact to a few nats,
+        # took such a step 350 times (`_laplace_step_stuck`).
         utry .= u .+ step
-        if utry == u
+        if _laplace_step_stuck(u, step)
             if !exact
                 exact = true
                 continue
@@ -7996,6 +8010,29 @@ function _laplace_count_below(M::CTSEMBlockMatrix{Float64},
     return F === nothing ? nothing : F.negative
 end
 
+"""Relative precision of the smallest eigenvalue the reports give
+(`_laplace_min_eigenvalue`), and how far above one a unit's curvature must
+stay for them to report every eigenvalue above one
+(`_laplace_report_min_eigenvalue`)."""
+const _LAPLACE_EIGEN_RTOL = 1e-4
+
+"""
+    _laplace_report_min_eigenvalue(M, blocks, d)
+
+The smallest eigenvalue of a unit's curvature as the reports give it: `Inf`
+where every eigenvalue exceeds `1 - _LAPLACE_EIGEN_RTOL`, which the block
+elimination of the shifted curvature tells without finding any, else
+`_laplace_min_eigenvalue`. A direction no data inform has an eigenvalue of
+exactly one (the prior's), and whether an elimination at a shift of exactly one
+calls it below is rounding: the dense route then reported it as 1 + 2e-16 and
+the bisection as 0.99996, below one, and the fit's print counted it.
+"""
+function _laplace_report_min_eigenvalue(M::CTSEMBlockMatrix{Float64},
+    blocks::Vector{CTSEMLaplaceBlock}, d::Integer)
+    _laplace_exceeds_identity(M, blocks, 1 - _LAPLACE_EIGEN_RTOL) && return Inf
+    return _laplace_min_eigenvalue(M, blocks, d)
+end
+
 """
     _laplace_min_eigenvalue(M, blocks, d; rtol)
 
@@ -8012,7 +8049,7 @@ coordinates reached an eigenvalue of 2.5e-4 while the print said nothing
 (`CT-SEM/review/LAPLACE-nested-spike-2026-10-02.md`).
 """
 function _laplace_min_eigenvalue(M::CTSEMBlockMatrix{Float64},
-    blocks::Vector{CTSEMLaplaceBlock}, d::Integer; rtol::Real=1e-4)
+    blocks::Vector{CTSEMLaplaceBlock}, d::Integer; rtol::Real=_LAPLACE_EIGEN_RTOL)
     d == 0 && return Inf
     d <= _LAPLACE_EIGEN_MAXDIM[] &&
         return _ctsem_symeig(_laplace_block_dense(M, blocks, d)).values[1]
@@ -13209,13 +13246,14 @@ the total prior floor does not engage while the other eigenvalues keep
 `CT-SEM/review/LAPLACE-eigenwise-floor-2026-09-23.md`.
 
 Report-time only, and it changes nothing: it rebuilds each unit's curvature
-once, tests `M - I` with the block factorization (no fill-in), and finds the
-smallest eigenvalue only of the units that fail that test, by
+once, tests `M - (1 - 1e-4) I` with the block factorization (no fill-in), and
+finds the smallest eigenvalue only of the units that fail that test, by
 `_laplace_min_eigenvalue` -- densely up to `_LAPLACE_EIGEN_MAXDIM`, by
-bisection on the inertia above it. Returns
+bisection on the inertia above it (`_laplace_report_min_eigenvalue`). Returns
 
   * `min_eigenvalue`, per unit: the smallest eigenvalue where the test
-    failed, `Inf` where it passed (every eigenvalue above one, not computed),
+    failed, `Inf` where it passed (every eigenvalue above one to within
+    1e-4, not computed),
     and `NaN` where the curvature is not finite;
   * `below_one`, units with an eigenvalue below one (non-finite ones
     included);
@@ -13238,11 +13276,8 @@ function ctsem_laplace_conditioning(laplace::CTSEMLaplaceObjective)
             isempty(u) && return true
             blocks = laplace.units.blocks[U]
             M = _laplace_unit_curvature(laplace, U, theta, Ls, u)
-            if !all(d -> all(isfinite, d), M.diag)
-                mins[U] = NaN
-            elseif !_laplace_exceeds_identity(M, blocks)
-                mins[U] = _laplace_min_eigenvalue(M, blocks, length(u))
-            end
+            mins[U] = all(d -> all(isfinite, d), M.diag) ?
+                _laplace_report_min_eigenvalue(M, blocks, length(u)) : NaN
             return true
         end
     end

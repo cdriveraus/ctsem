@@ -375,6 +375,8 @@ its own here.
         _ctsem_add_process_noise!(ws.state, indices, qfactor, ws.bufferQ.out, z, at, k,
             sqrt(h), T)
     else
+        ws.continuous_time && _compute_interval_noise!(ws.discrete_ca, ws.diffusion_buffer,
+            ws.discretization_buffer.series, indices)
         _ctsem_add_process_noise!(ws.state, indices, qfactor, ws.discrete_ca.dDIFFUSION,
             z, at, k, one(T), T)
     end

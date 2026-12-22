@@ -1238,20 +1238,34 @@ function _ctsem_generate_rng(seed::Integer, i::Integer)
         UInt32(i)])
 end
 
-function _generate_row!(gen::CTSEMGenerateSpec, ws, factor, yv, predview, μv,
-    observed::AbstractVector{Int}, obs_col::Int)
+function _generate_row!(gen::CTSEMGenerateSpec, ws, st::CTSEMUpdateSteps, pars,
+    observed::AbstractVector{Int}, obs_col::Int, n::Int)
     r = gen.offset + obs_col
     m = length(observed)
     z = view(ws.bufferΘ.row_sq, 1:m)
     @inbounds for i in 1:m
         z[i] = gen.base[observed[i], r]
     end
-    # The innovation of a draw from N(mean, S) is exactly L z.
-    mul!(yv, factor.L, z)
+    # Each indicator's innovation is a draw from its variance given the ones
+    # before it, which is the joint draw `chol(S) z`.
+    _sequential_update!(st, n, m, z) || return false
     @inbounds for i in 1:m
-        gen.out[observed[i], r] = predview[i] + μv[i] + yv[i]
+        o = observed[i]
+        y = pars.MANIFESTMEANS[o]
+        for j in 1:n
+            y += pars.LAMBDA[o, j] * ws.state[j]
+        end
+        # The innovations at the prior mean, unwhitened where the errors covary.
+        if st.correlated
+            for p in 1:i
+                y += st.L[i, p] * st.r[p]
+            end
+        else
+            y += st.r[i]
+        end
+        gen.out[o, r] = y
     end
-    return nothing
+    return true
 end
 
 """

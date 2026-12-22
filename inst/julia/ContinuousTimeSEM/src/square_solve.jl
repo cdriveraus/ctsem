@@ -153,3 +153,49 @@ function _lu_solve_generic!(LU::AbstractMatrix{T}, piv::AbstractVector{Int},
     end
     return B
 end
+
+"""
+    _lu_solve_right!(LU, piv, X, m, n)
+
+Solve `X A = B` in place, `B` the first `m n` entries of `X` taken as an
+`m x n` matrix, given `A`'s factors as `_lu_factor_generic!` left them: `U` by
+the columns in turn, then each step of the elimination, last first, a block of
+rows at a time held in registers. At `m = 1` it is `A' x = b` for a vector.
+"""
+function _lu_solve_right!(LU::AbstractMatrix, piv::AbstractVector{Int}, X::AbstractArray{T},
+    m::Int, n::Int) where {T}
+    @boundscheck (length(X) >= m * n && size(LU, 1) >= n) || throw(DimensionMismatch(
+        "the right-hand side does not hold $m rows of $n"))
+    # Rows in register-wide blocks, each block's solve held in registers
+    # (`_each_block`): a loop over a handful of rows would run in its scalar
+    # remainder.
+    eights = T === Float64 ? 8 * div(m, 8) : 0
+    for a in 0:8:(eights - 1)
+        _lu_solve_right_rows!(LU, piv, X, a, m, n, Val(8))
+    end
+    _each_block(T, m - eights) do b, r
+        _lu_solve_right_rows!(LU, piv, X, eights + r, m, n, b)
+    end
+    return X
+end
+
+@inline function _lu_solve_right_rows!(LU, piv, X, a::Int, m::Int, n::Int, b::Val)
+    @inbounds for j in 1:n
+        x = _blk(X, m * (j - 1) + a, b)
+        for k in 1:(j - 1)
+            x = _blk_axpy(x, -LU[k, j], X, m * (k - 1) + a)
+        end
+        d = LU[j, j]
+        _blk_store!(X, m * (j - 1) + a, map(t -> t / d, x))
+    end
+    @inbounds for k in n:-1:1
+        x = _blk(X, m * (k - 1) + a, b)
+        for i in (k + 1):n
+            x = _blk_axpy(x, -LU[i, k], X, m * (i - 1) + a)
+        end
+        p = piv[k]
+        p == k || _blk_store!(X, m * (k - 1) + a, _blk(X, m * (p - 1) + a, b))
+        _blk_store!(X, m * (p - 1) + a, x)
+    end
+    return nothing
+end

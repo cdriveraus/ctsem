@@ -303,11 +303,6 @@ function _hybrid_start!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid, data,
         hb.Xt = zeros(T, n, nc)
         hb.Xinc = zeros(T, n, nc)
     end
-    if size(hb.V, 1) < m || size(hb.V, 2) < nc
-        hb.V = zeros(T, m, nc)
-        hb.W = zeros(T, m, nc)
-        hb.e = zeros(T, m)
-    end
     if size(hb.S, 1) < nc
         hb.S = zeros(T, nc, nc)
         hb.s = zeros(T, nc)
@@ -342,48 +337,56 @@ function _hybrid_start!(hb::CTSEMHybridBuffers{T}, h::CTSEMHybrid, data,
 end
 
 """
-One measurement update's share: `V`, the accumulation into `S` and `s`, and
-`X -= K V`. `L` is LAMBDA's observed rows (the mean path, as the innovation's),
-`factor` the innovation covariance's Cholesky, `K` the gain, `y` the
-innovation.
+One measurement update's share, after its steps (`_sequential_update!`): each
+column's innovation at the row's start, `w0 = L X + E` over the observed
+manifests (`E` selects each one's own column), whitened as the loadings are; at
+each step, as the mean's, `w = w0 + h' dX` and `dX -= k w'`, with the
+accumulation of `w w' / s` into `S` and `w v / s` into `s`; then `X += dX`. `L`
+is LAMBDA, the mean's loading.
 """
-function _hybrid_update!(hb::CTSEMHybridBuffers{T}, L, factor, K, y,
-    observed, n::Int) where {T}
+function _hybrid_update!(hb::CTSEMHybridBuffers{T}, st::CTSEMUpdateSteps{T}, L, observed,
+    n::Int) where {T}
     q = hb.q
     m = length(observed)
-    X, V, W, S, s, e = hb.X, hb.V, hb.W, hb.S, hb.s, hb.e
-    U = factor.U
-    @inbounds for c in 1:q, i in 1:m
-        acc = hb.col[observed[i]] == c ? one(T) : zero(T)
-        for k in 1:n
-            acc += L[i, k] * X[k, c]
-        end
-        V[i, c] = acc
+    cap = size(hb.X, 2)
+    if size(st.w, 1) != cap
+        st.w0 = zeros(T, cap, length(st.d))
+        st.w = zeros(T, cap, length(st.d))
+        st.X = zeros(T, n, cap)
     end
-    # W = U^-T V and e = U^-T y, by forward substitution on U'.
-    @inbounds for c in 1:q, i in 1:m
-        acc = V[i, c]
-        for k in 1:(i - 1)
-            acc -= U[k, i] * W[k, c]
-        end
-        W[i, c] = acc / U[i, i]
+    X, S, s = hb.X, hb.S, hb.s
+    w0, w, dX, h, k = st.w0, st.w, st.X, st.h, st.k
+    @inbounds for c in 1:q, r in 1:n
+        dX[r, c] = zero(T)
     end
     @inbounds for i in 1:m
-        acc = y[i]
-        for k in 1:(i - 1)
-            acc -= U[k, i] * e[k]
+        o = observed[i]
+        for c in 1:q
+            acc = hb.col[o] == c ? one(T) : zero(T)
+            for r in 1:n
+                acc = muladd(L[o, r], X[r, c], acc)
+            end
+            w0[c, i] = acc
         end
-        e[i] = acc / U[i, i]
-    end
-    _ctsem_mulTN!(_rs(S, q, q), _rs(W, m, q), _rs(W, m, q), true, true)
-    @inbounds for b in 1:q
-        acc = zero(T)
-        for i in 1:m
-            acc += W[i, b] * e[i]
+        st.correlated && _whiten_column!(w0, st.L, i, q)
+        oh = (i - 1) * n
+        for c in 1:q
+            t = _blk_dot(h, oh, dX, (c - 1) * n, n, w0[c, i])
+            w[c, i] = t
+            _blk_axpy!(dX, (c - 1) * n, -t, k, oh, n)
         end
-        s[b] += acc
+        is = inv(st.s[i])
+        for c in 1:q
+            t = w[c, i] * is
+            for e in 1:q
+                S[e, c] = muladd(w[e, i], t, S[e, c])
+            end
+            s[c] = muladd(t, st.v[i], s[c])
+        end
     end
-    _ctsem_mul!(_rs(X, n, q), K, _rs(V, m, q), -1, true)
+    @inbounds for c in 1:q, r in 1:n
+        X[r, c] += dX[r, c]
+    end
     return nothing
 end
 
@@ -391,13 +394,14 @@ end
 One prediction substep's share: `X = A X`, into the spare and swapped in, and
 for a continuous intercept's column (`ckind` 3) the discrete intercept's
 Jacobian in a unit of the cell's value, `J^-1 (A - I) e_l` over the affine
-block `naff` by the engine's own solve, or `Phi e_l` where the substep took the
+block `naff` by the drift's factors, which the intercept's own solve has just
+used, or `Phi e_l` where the substep took the
 series (`series.intercept`, set by `_compute_discrete_time_form!` just
 before, which left `Phi` in `series.out`: `series` is the intercept kernel's
 buffer); in a discrete-time model, whose intercept is added as it stands
 (`_compute_one_step_form!`), `e_l`. Kept in `Xinc` for the tape.
 """
-function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, JAx, series, naff::Int,
+function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, factors::DriftFactors, series, naff::Int,
     dt, n::Int, continuous_time::Bool) where {T}
     q = hb.q
     X, Xt = hb.X, hb.Xt
@@ -405,9 +409,6 @@ function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, JAx, series, naff::Int,
     hb.X, hb.Xt = Xt, X
     X, Xinc = hb.X, hb.Xinc
     phi = nothing
-    # Every continuous intercept's column solves against the same `JAx`: it is
-    # factored once, at the first.
-    factored = false
     @inbounds for c in 1:q
         hb.ckind[c] == 3 || continue
         l = hb.clat[c]
@@ -426,23 +427,12 @@ function _hybrid_predict!(hb::CTSEMHybridBuffers{T}, A, JAx, series, naff::Int,
                 Xinc[r, c] = phi[r, l]
             end
         else
-            if !factored
-                if size(hb.Jc, 1) < naff
-                    hb.Jc = zeros(T, naff, naff)
-                    hb.jv = zeros(T, naff)
-                    hb.piv = zeros(Int, naff)
-                end
-                for j in 1:naff, i in 1:naff
-                    hb.Jc[i, j] = JAx[i, j]
-                end
-                _lu_factor_generic!(hb.Jc, hb.piv, naff)
-                factored = true
-            end
+            length(hb.jv) < naff && (hb.jv = zeros(T, naff))
             jv = hb.jv
             for i in 1:naff
                 jv[i] = A[i, l] - (i == l ? one(T) : zero(T))
             end
-            _lu_solve_generic!(hb.Jc, hb.piv, jv, naff)
+            _lu_solve_generic!(factors.LU, factors.piv, jv, naff)
             for r in 1:naff
                 Xinc[r, c] = jv[r]
             end
@@ -1263,101 +1253,80 @@ function _hybrid_block_derivatives!(rec::CTSEMHybridTape{T}, h::CTSEMHybrid) whe
 end
 
 """
-One measurement update's reverse, before the base `_reverse_update!` uses its
-intermediates: from the carried `Xbar` (the cotangent of `X` after the update)
-and the closing term's `Sbar`, `sbar`, the cotangents of the gain (`Kbar`), of
-the innovation covariance (`Rbar`), of the innovation (`ybar`) and of the
-observed LAMBDA rows (`Lbar`), which the base reverse folds into its own
-(`_hybrid_accumulate!`, over the leading block); and `Xbar` carried back to
-before the update. `Ui` is `U^-1`, `K` the gain, `a` `S^-1 y`, all as the base
-reverse recomputed them.
+One measurement update's reverse, its steps from last to first, before the base
+reverse's (`_sequential_reverse!`), which nothing here waits for: from the
+carried `Xbar` (the cotangent of `X` after the update) and the closing term's
+`Sbar`, `sbar`, each step's `wbar = -Xbar'k + 2 Sbar w / s + sbar v / s` and
+`Xbar += h wbar'`, and what the base adds to its own at that step: `-Xbar w` for
+the gain (`b.kx`), `dX wbar` for the loading (`b.hx`), `sbar'w / s` for the
+innovation (`b.vx`) and `-(w'Sbar w + sbar'w v) / s^2` for its variance
+(`b.hhx`).
 """
-function _hybrid_reverse_update!(rec::CTSEMHybridTape{T}, record::CTSEMUpdateRecord{T},
-    Ui, K, a, n::Int) where {T}
+function _hybrid_reverse_steps!(rec::CTSEMHybridTape{T}, b::CTSEMUpdateBars{T},
+    st::CTSEMUpdateSteps{T}, n::Int, m::Int) where {T}
     q = rec.q
-    o = record.observed
-    m = length(o)
-    Xh = record.Xh
-    L = record.Lambda
-    nh = size(rec.Xbar, 2)
-    if size(rec.V, 1) < m || size(rec.V, 2) < nh
-        rows = max(m, size(rec.V, 1))
-        rec.V = zeros(T, rows, nh)
-        rec.W = zeros(T, rows, nh)
-        rec.Z = zeros(T, rows, nh)
-        rec.Vbar = zeros(T, rows, nh)
+    cap = size(rec.Xbar, 2)
+    size(rec.wbar) == (cap, length(st.d)) || (rec.wbar = zeros(T, cap, length(st.d)))
+    if size(rec.Xt) != size(rec.Xbar)
+        rec.Xt = zeros(T, n, cap)
+        rec.dX = zeros(T, n, cap)
     end
-    if size(rec.Kbar, 1) != n || size(rec.Kbar, 2) < m
-        cols = max(m, size(rec.Kbar, 2))
-        rec.Kbar = zeros(T, n, cols)
-        rec.Rbar = zeros(T, cols, cols)
-        rec.Lbar = zeros(T, cols, n)
-        rec.ybar = zeros(T, cols)
+    Xb, dX, wbar, Sw, Sbar, sbar = rec.Xt, rec.dX, rec.wbar, rec.wv, rec.Sbar, rec.sbar
+    h, k, w = st.h, st.k, st.w
+    @inbounds for c in 1:q, r in 1:n
+        Xb[r, c] = rec.Xbar[r, c]
+        dX[r, c] = st.X[r, c]
     end
-    size(rec.Xt) == size(rec.Xbar) || (rec.Xt = zeros(T, n, nh))
-    V, W, Z, Vbar = rec.V, rec.W, rec.Z, rec.Vbar
-    Kbar, Rbar, Lbar, ybar = rec.Kbar, rec.Rbar, rec.Lbar, rec.ybar
-    Xbar, Sbar, sbar, Xt = rec.Xbar, rec.Sbar, rec.sbar, rec.Xt
-    @inbounds for c in 1:q, i in 1:m
-        acc = rec.col[o[i]] == c ? one(T) : zero(T)
-        for k in 1:n
-            acc += L[i, k] * Xh[k, c]
+    @inbounds for i in m:-1:1
+        oh = (i - 1) * n
+        is = inv(st.s[i])
+        e = st.v[i] * is
+        sw = zero(T)
+        wSw = zero(T)
+        for c in 1:q
+            acc = zero(T)
+            for a in 1:q
+                acc = muladd((Sbar[a, c] + Sbar[c, a]) / 2, w[a, i], acc)
+            end
+            Sw[c] = acc
+            wSw = muladd(acc, w[c, i], wSw)
+            sw = muladd(sbar[c], w[c, i], sw)
         end
-        V[i, c] = acc
-    end
-    # W = Ui' V, Z = Ui W = S^-1 V; Ui is upper triangular.
-    @inbounds for c in 1:q, i in 1:m
-        acc = zero(T)
-        for k in 1:i
-            acc += Ui[k, i] * V[k, c]
-        end
-        W[i, c] = acc
-    end
-    @inbounds for c in 1:q, i in 1:m
-        acc = zero(T)
-        for k in i:m
-            acc += Ui[i, k] * W[k, c]
-        end
-        Z[i, c] = acc
-    end
-    # X+ = X - K V:  Kbar = -Xbar V',  Vbar = -K' Xbar.
-    _ctsem_mulNT!(_rs(Kbar, n, m), _rs(Xbar, n, q), _rs(V, m, q), -1)
-    # `W` is spent: it holds `Z Sbar` from here.
-    _ctsem_mul!(_rs(W, m, q), _rs(Z, m, q), _rs(Sbar, q, q))
-    @inbounds for c in 1:q, i in 1:m
-        acc = zero(T)
+        b.vx[i] = sw * is
+        b.hhx[i] = -(wSw * is + sw * e) * is
         for r in 1:n
-            acc -= K[r, i] * Xbar[r, c]
+            b.kx[r, i] = zero(T)
+            b.hx[r, i] = zero(T)
         end
-        # S += V' S^-1 V:  Vbar += 2 Z Sbar.  s += V' S^-1 y:  Vbar += a sbar'.
-        Vbar[i, c] = acc + 2 * W[i, c] + a[i] * sbar[c]
-    end
-    # Rbar (the innovation covariance) = -Z Sbar Z' - sym(Z sbar a');
-    # ybar = Z sbar.
-    @inbounds for i in 1:m
-        zs = zero(T)
         for c in 1:q
-            zs += Z[i, c] * sbar[c]
+            oc = (c - 1) * n
+            t = -_blk_dot(Xb, oc, k, oh, n, zero(T)) + 2 * Sw[c] * is + sbar[c] * e
+            wbar[c, i] = t
+            _blk_axpy!(b.kx, oh, -w[c, i], Xb, oc, n)
+            # The column's move before the step.
+            _blk_axpy!(dX, oc, w[c, i], k, oh, n)
+            _blk_axpy!(b.hx, oh, t, dX, oc, n)
+            _blk_axpy!(Xb, oc, t, h, oh, n)
         end
-        ybar[i] = zs
     end
-    @inbounds for j in 1:m, i in 1:m
-        acc = zero(T)
-        for c in 1:q
-            acc -= W[i, c] * Z[j, c]
+    return nothing
+end
+
+"""
+The end of a measurement update's reverse, `w0 = L X + E`: `X`'s cotangent
+before the row, `Xbar += L' wbar'`, and LAMBDA's, `wbar' X'`, added to
+`Lambdabar`, `n x m`.
+"""
+function _hybrid_reverse_loading!(rec::CTSEMHybridTape{T}, Lambdabar::Matrix{T},
+    record::CTSEMUpdateRecord{T}, n::Int, m::Int) where {T}
+    L, Xh, wbar, Xbar = record.Lambda, record.Xh, rec.wbar, rec.Xbar
+    @inbounds for c in 1:rec.q, i in 1:m
+        t = wbar[c, i]
+        for r in 1:n
+            Xbar[r, c] += L[i, r] * t
+            Lambdabar[r, i] += Xh[r, c] * t
         end
-        Rbar[i, j] = acc - (ybar[i] * a[j] + a[i] * ybar[j]) / 2
     end
-    # V = L X + E:  Lbar = Vbar X',  Xbar(before) = Xbar(after) + L' Vbar.
-    _ctsem_mulNT!(_rs(Lbar, m, n), _rs(Vbar, m, q), _rs(Xh, n, q))
-    @inbounds for c in 1:q, k in 1:n
-        acc = Xbar[k, c]
-        for i in 1:m
-            acc += L[i, k] * Vbar[i, c]
-        end
-        Xt[k, c] = acc
-    end
-    rec.Xbar, rec.Xt = Xt, Xbar
     return nothing
 end
 
@@ -1370,10 +1339,11 @@ intercept is in `_reverse_predict!`: `sbar = J^-T Xbar[1:naff, c]`,
 `JAx_bar -= sbar Xinc[1:naff, c]'`, `Abar[:, l] += sbar`; or on the
 series route the series pullback of `Xbar[1:naff, c] e_l'`, which reads
 no exponential. In a discrete-time model (`continuous_time` false) the
-increment is `e_l` and reads no parameter. Scratch from `sc` (`av1`, `aa1`,
-`piv`, `series`), used before the intercept's own reverse reuses them.
+increment is `e_l` and reads no parameter. `factors` are the drift's; scratch
+from `sc` (`av1`, `aa1`, `series`), used before the intercept's own reverse
+reuses them.
 """
-function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T},
+function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, factors, rec::CTSEMHybridTape{T},
     h::CTSEMHybrid, record::CTSEMPredictRecord{T}, n::Int, naff::Int, sc,
     dt; continuous_time::Bool=true) where {T}
     q = rec.q
@@ -1384,10 +1354,6 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T}
     series_done = false
     sbar = _rs(sc.av1, naff)
     aa1 = _rs(sc.aa1, naff, naff)
-    # `JAx'` is factored once, at the first column that solves against it; the
-    # series route, which uses `aa1` as scratch instead, holds for the whole
-    # record.
-    factored = false
     @inbounds for c in 1:q
         continuous_time || break
         k = rec.item[c]
@@ -1406,14 +1372,7 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T}
             for i in 1:naff
                 sbar[i] = Xbar[i, c]
             end
-            if !factored
-                for j in 1:naff, i in 1:naff
-                    aa1[i, j] = JAx[j, i]
-                end
-                _lu_factor_generic!(aa1, sc.piv, naff)
-                factored = true
-            end
-            _lu_solve_generic!(aa1, sc.piv, sbar, naff)
+            _lu_solve_right!(factors.LU, factors.piv, sbar, 1, naff)
             for j in 1:naff, i in 1:naff
                 JAx_bar[i, j] -= sbar[i] * Xinc[j, c]
             end
@@ -1428,20 +1387,6 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, rec::CTSEMHybridTape{T}
     _ctsem_mulTN!(_rs(Xt, n, q), view(A, 1:n, 1:n), _rs(Xbar, n, q))
     rec.Xbar, rec.Xt = Xt, Xbar
     return nothing
-end
-
-"""`dest += src` over `dest`'s extent: `src` is a capacity-sized buffer."""
-function _hybrid_accumulate!(dest::AbstractMatrix, src::AbstractMatrix)
-    @inbounds for j in axes(dest, 2), i in axes(dest, 1)
-        dest[i, j] += src[i, j]
-    end
-    return dest
-end
-function _hybrid_accumulate!(dest::AbstractVector, src::AbstractVector)
-    @inbounds for i in eachindex(dest)
-        dest[i] += src[i]
-    end
-    return dest
 end
 
 """`_hybrid_scatter!` after a pass of either kind: the columns' cotangents in an

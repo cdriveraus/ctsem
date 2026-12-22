@@ -563,7 +563,7 @@ _tan_model_like(mod::TanModel{W}) where {W} = TanModel{W}(mod.n, mod.m,
     mod.ntd, mod.tdeye, TanMat{W}(mod.n, mod.ntd), TanMat{W}(mod.n, mod.n),
     mod.nh, mod.hyb, _tan_hvarying(mod) ? TanMat{W}(mod.nh, mod.nh) : mod.G, mod.wlog,
     mod.fixed, mod.dfix, TanVec{W}(mod.cat.nxc), mod.cat, mod.fold, mod.F,
-    TanMat{W}(mod.nh, mod.nh), TanMat{W}(mod.nh, mod.nh), TanMat{W}(mod.nh, mod.nh))
+    TanMat{W}(mod.nh, mod.nh), TanMat{W}(mod.nh, mod.nh), TanMat{W}(mod.nh, mod.nh), mod.indep)
 
 """
 One block's subjects swept on the worker's state `L`. Where they share the
@@ -652,7 +652,8 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
     mod = TanModel(n, m, W; ct=sp.continuous_time, rows=rows,
         drows=rows && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, hyb=h,
         nh=nh, wlog=hybrid_mode == _HYBRID_FULL ? 1.0 : 0.0, cat=cat,
-        tdeye=aws0.ekf_ws.td_identity)
+        tdeye=aws0.ekf_ws.td_identity,
+        indep=aws0.ekf_ws.errors_independent)
     Lb = h.block && nh > 0 ? zeros(length(h.perm), length(h.perm)) : zeros(0, 0)
     if nh > 0 && h.block
         if !_hybrid_block_factor!(Lb, h, x)

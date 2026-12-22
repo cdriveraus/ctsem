@@ -121,7 +121,7 @@ the column of manifest `j`, 0 for none; `item[c]` the hybrid item of column
 slope and, for a predictor's effect, predictor); `X`, the state mean's
 dependence on them (`n x q`); `Xinc`, what the last prediction substep added to
 a continuous intercept's column, which the tape records; the accumulated `S = sum V' S_t^-1 V` and `s = sum V' S_t^-1 y_t`;
-row scratch; and `Jc`, `jv`, `piv` for the intercept Jacobian's solve. Mutable so
+row scratch; and `jv` for the intercept Jacobian's solve. Mutable so
 the arrays can grow when a model needs more than the empty default -- the
 workspace may be built before the Laplace objective fills `CTSEMHybrid`.
 
@@ -186,14 +186,9 @@ mutable struct CTSEMHybridBuffers{T}
     X::Matrix{T}
     Xt::Matrix{T}
     Xinc::Matrix{T}
-    V::Matrix{T}
-    W::Matrix{T}
     S::Matrix{T}
     s::Vector{T}
-    e::Vector{T}
-    Jc::Matrix{T}
     jv::Vector{T}
-    piv::Vector{Int}
     J::Matrix{T}
     svj::Vector{T}
     apj::Vector{T}
@@ -203,9 +198,8 @@ CTSEMHybridBuffers{T}() where {T} = CTSEMHybridBuffers{T}(false, false, _HYBRID_
     zero(T), T[], T[], T[], T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), 0, Int[], zeros(T, 0, 0), T[], false, -1, 0,
     Int[], Int[], Int[], Int[], Float64[], Int[],
-    zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
-    zeros(T, 0, 0), T[], T[], zeros(T, 0, 0), T[], Int[], zeros(T, 0, 0), T[], T[],
-    zeros(T, 0, 0))
+    zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), T[],
+    T[], zeros(T, 0, 0), T[], T[], zeros(T, 0, 0))
 
 """
     CTSEMMomentClass
@@ -315,14 +309,13 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     discretization_cache::DCACHE
     diffusion_state_indices::DSI
     continuous_time::Bool
-    ỹ::Vector{T}
-    S::Cholesky{T, Matrix{T}}
-    K::Matrix{T}
-    KR::Matrix{T}
+    # The Gaussian update's working storage (`sequential_update.jl`) on a pass
+    # that keeps no tape, and whether no two manifests' errors can covary.
+    steps::CTSEMUpdateSteps{T}
+    errors_independent::Bool
     state::ST
     P_update::Symmetric{T, Matrix{T}}
     P_predict::Symmetric{T, Matrix{T}}
-    ll_buffer::Vector{T}
     # Scratch for one categorical row's extras: an ordinal variable's cumulated
     # thresholds, a binary one's asymptotes, a censored one's limits and sd, a
     # count's dispersion. Long enough for the widest of them in the model.
@@ -678,18 +671,12 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
     discretization_cache = DiscretizationCache(T, n, length(diffusion_state_indices))
     affine_buffer = _make_square_buffer(T, affine_dim)
 
-    # EKF state for innovation, gain, and covariance updates.
-    ỹ = zeros(T, m)
-    S = cholesky(Symmetric(Matrix{T}(LinearAlgebra.I, m, m)))
-    K = zeros(T, n, m)
-    KR = zeros(T, n, m)
+    # The filter's state and covariances.
     state = similar(pars.T0MEANS)
     fill!(state, zero(T))
     P_update = Symmetric(zeros(T, n, n), :L)
     P_predict = Symmetric(zeros(T, n, n), :L)
 
-    # Scratch vector for log-likelihood solve.
-    ll_buffer = zeros(T, m)
     manifesttype = sp.manifesttype
     # At least three, because a censored row borrows this same scratch to carry
     # its lower limit, upper limit and standard deviation (five with a response
@@ -739,14 +726,11 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         discretization_cache,
         diffusion_state_indices,
         sp.continuous_time,
-        ỹ,
-        S,
-        K,
-        KR,
+        CTSEMUpdateSteps(T, n, m),
+        _ctsem_errors_independent(sp, m),
         state,
         P_update,
         P_predict,
-        ll_buffer,
         thresholds,
         zeros(T, isempty(manifesttype) ? 0 : n),
         population_buffer,

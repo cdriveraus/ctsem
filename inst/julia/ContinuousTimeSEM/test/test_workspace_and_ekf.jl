@@ -132,7 +132,7 @@ end
     ws = ContinuousTimeSEM._init_continuous_ekf_workspace(Float64, sp)
 
     @test length(ws.all_params) == length(sp.mutables)
-    @test size(ws.K) == (1, 1)
+    @test size(ws.steps.P) == (1, 1)
     @test size(ws.P_predict.data) == (1, 1)
 end
 

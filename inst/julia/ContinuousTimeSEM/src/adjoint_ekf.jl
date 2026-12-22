@@ -44,8 +44,6 @@ using ComponentArrays
 #     which downstream derivatives are evaluated -- which is why the reverse
 #     recomputes `Pr = P + 1e-10 I` rather than reusing the unridged `P`.
 
-const _CTSEM_RIDGE = 1e-10
-
 # Distinct `JAx * dt` keys the reverse pass holds Fréchet directions for at
 # once. A shared wave schedule with nineteen distinct intervals batched to one
 # Fréchet evaluation per substep under a last-value rule -- 3800 per gradient
@@ -182,52 +180,40 @@ mutable struct CTSEMTDRecord{T}
 end
 
 """
-One measurement update.
-
-Stores only inputs, not intermediates: the innovation, gain and Cholesky
-factor are cheap to recompute from these and doing so keeps the primal's
-`_ekf_masked_update_step!` free of tracing code (it reuses `ws.K` as scratch
-partway through, so its intermediates are not all live at the end anyway).
+One measurement update: the row's steps, which the forward writes here as it
+takes them (`_update_steps`), and what they were given that the reverse needs
+besides.
 """
 mutable struct CTSEMUpdateRecord{T}
     observed::Vector{Int}
     state_in::Vector{T}
-    P_in::Matrix{T}          # prior covariance, unridged
     Lambda::Matrix{T}        # LAMBDA[observed, :]
-    manifestmeans::Vector{T} # MANIFESTMEANS[observed]
-    H::Matrix{T}             # Jy[observed, :]
-    R::Matrix{T}             # Θ[observed, observed]
-    y::Vector{T}             # observed data for this row
+    steps::CTSEMUpdateSteps{T}
     # `X` entering the update (`CTSEMHybrid`), `n x q`; `0 x 0` without.
     Xh::Matrix{T}
     # A relinearised update (`_ekf_iterated_rows!`): 0 for the EKF's, 1 when
     # linearised at the prior mean `state_in` itself, 2 at a later iterate.
-    # `Lambda` and `manifestmeans` are then the loading and intercept it used,
-    # Jy and `MANIFESTMEANS + (LAMBDA - Jy) x_lin`, and `Lambda_lin` is LAMBDA
-    # at the linearisation point `x_lin`.
+    # `Lambda` is then the loading it used, Jy, and `Lambda_lin` is LAMBDA at
+    # the linearisation point `x_lin`.
     relin::Int
     x_lin::Vector{T}
     Lambda_lin::Matrix{T}
 end
 
 """
-One step of an iterated update (`_ekf_relin_mean!`): the mean of the update
-linearised at `x_lin`, from the row's prior `state_in` and `P_in` (unridged),
-over the observed rows -- `H` the Jacobian there, `offset` the intercept
-`MANIFESTMEANS + (LAMBDA - H) x_lin`, `Lambda` LAMBDA there -- and the step
-`x_lin + alpha (mean - x_lin)` taken towards it. `first` when `x_lin` is the
-prior mean itself.
+One step of an iterated update (`_ekf_relin_mean!`): the steps of the update
+linearised at `x_lin`, from the row's prior `state_in`, over the observed rows
+-- `H` the Jacobian there, `Lambda` LAMBDA there -- and the step
+`x_lin + alpha (mean - x_lin)` taken towards its mean. `first` when `x_lin` is
+the prior mean itself.
 """
 mutable struct CTSEMRelinRecord{T}
     observed::Vector{Int}
     state_in::Vector{T}
-    P_in::Matrix{T}
+    steps::CTSEMUpdateSteps{T}
     H::Matrix{T}
-    offset::Vector{T}
     Lambda::Matrix{T}
     x_lin::Vector{T}
-    R::Matrix{T}
-    y::Vector{T}
     first::Bool
     alpha::Float64
 end
@@ -285,14 +271,8 @@ mutable struct CTSEMHybridTape{T}
     sbar::Vector{T}
     Xbar::Matrix{T}
     psibar::Vector{T}
-    V::Matrix{T}
-    W::Matrix{T}
-    Z::Matrix{T}
-    Vbar::Matrix{T}
-    Kbar::Matrix{T}
-    Rbar::Matrix{T}
-    ybar::Vector{T}
-    Lbar::Matrix{T}
+    wbar::Matrix{T}
+    dX::Matrix{T}
     Xt::Matrix{T}
     Mw::Matrix{T}
     C::Matrix{T}
@@ -311,8 +291,7 @@ CTSEMHybridTape{T}() where {T} = CTSEMHybridTape{T}(false, false, 0, T[],
     zeros(T, 0, 0), 0,
     false, T[], zeros(T, 0, 0), T[], T[], zeros(T, 0, 0, 0), Bool[], -1, 0, Int[], Int[],
     zeros(T, 0, 0), T[], T[], T[], zeros(T, 0, 0), T[], zeros(T, 0, 0), T[],
-    zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
-    zeros(T, 0, 0), T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
+    zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
     zeros(T, 0, 0), T[], T[], T[])
 
@@ -1105,80 +1084,49 @@ end
 function _record_update!(tape::CTSEMAdjointTape{T}, ws, pars, data, obs_col::Int,
     observed::AbstractVector{Int}, state_in, P_in, n::Int, relin::Int=0) where {T}
     index = (tape.nupdates += 1)
-    # `T[...]` rather than `[float(...)]`: the observed data is a constant with
-    # respect to the parameters, so it is Float64 whatever the tape's element
-    # type is. Every other field is `T`, and `CTSEMUpdateRecord{T}` requires
-    # them all to agree -- which they did as long as `T` was `Float64` too.
-    # Differentiating this gradient (see `ctsem_hessian`) makes `T` a dual, and
-    # the record then has to carry the data as a dual with zero partials.
-    if index > length(tape.updates)
-        o = collect(observed)
-        push!(tape.updates, CTSEMUpdateRecord{T}(
-            o, collect(vec(state_in)), Matrix(P_in),
-            Matrix(pars.LAMBDA[o, 1:n]), collect(pars.MANIFESTMEANS[o]),
-            Matrix(pars.Jy[o, 1:n]), Matrix(ws.bufferΘ.out[o, o]),
-            T[data[i, obs_col] for i in o], zeros(T, 0, 0), 0, T[], zeros(T, 0, 0)))
-        _ekf_gaussian_call(ws, _hybrid_record_X!, _ctsem_noop, tape.updates[index], ws.hyb, n)
-        _record_update_relin!(tape.updates[index], ws, pars, relin, n)
-        _tape_push!(tape, :update, index)
-        return nothing
-    end
+    index > length(tape.updates) && push!(tape.updates, CTSEMUpdateRecord{T}(Int[], T[],
+        zeros(T, 0, 0), CTSEMUpdateSteps(T, n, ws.manifest_dim), zeros(T, 0, 0), 0, T[],
+        zeros(T, 0, 0)))
     record = tape.updates[index]
     o = _tape_fill!(record.observed, observed)
-    # Views rather than slices throughout: `pars.LAMBDA[o, 1:n]` materialises a
-    # matrix only to copy it and throw it away, and this runs once per row.
     _tape_fill!(record.state_in, state_in)
-    record.P_in = _tape_fill!(record.P_in, P_in)
-    record.Lambda = _tape_gather!(record.Lambda, pars.LAMBDA, o, n)
-    _tape_gather!(record.manifestmeans, pars.MANIFESTMEANS, o)
-    record.H = _tape_gather!(record.H, pars.Jy, o, n)
-    record.R = _tape_gather_square!(record.R, ws.bufferΘ.out, o)
-    resize!(record.y, length(o))
-    @inbounds for j in eachindex(o)
-        record.y[j] = T(data[o[j], obs_col])
+    # A view rather than a slice: `pars.LAMBDA[o, 1:n]` materialises a matrix
+    # only to copy it, and this runs once per row.
+    record.Lambda = _tape_gather!(record.Lambda, relin == 0 ? pars.LAMBDA : pars.Jy, o, n)
+    record.relin = relin
+    if relin > 0
+        # Loads on Jy with the intercept at its linearisation point, `ws.state`
+        # when it is recorded: LAMBDA there and the point, for the reverse.
+        record.Lambda_lin = _tape_gather!(record.Lambda_lin, pars.LAMBDA, o, n)
+        _tape_fill!(record.x_lin, vec(ws.state))
     end
     _ekf_gaussian_call(ws, _hybrid_record_X!, _ctsem_noop, record, ws.hyb, n)
-    _record_update_relin!(record, ws, pars, relin, n)
     _tape_push!(tape, :update, index)
     return nothing
 end
 
-# A relinearised update (`_ekf_iterated_rows!`) loads on Jy with the intercept
-# at its linearisation point, `ws.state` when it is recorded; the record keeps
-# LAMBDA there and the point, for the reverse.
-function _record_update_relin!(record::CTSEMUpdateRecord{T}, ws, pars, relin::Int,
-    n::Int) where {T}
-    record.relin = relin
-    relin == 0 && return nothing
-    o = record.observed
-    record.Lambda_lin = _tape_gather!(record.Lambda_lin, pars.LAMBDA, o, n)
-    record.Lambda = _tape_gather!(record.Lambda, pars.Jy, o, n)
-    _tape_fill!(record.manifestmeans, view(ws.mm_eff, 1:length(o)))
-    _tape_fill!(record.x_lin, vec(ws.state))
-    return nothing
+@inline _update_steps(tape::CTSEMAdjointTape, ws) = tape.updates[tape.nupdates].steps
+
+# The step's record is opened before it is known to be kept: the last, which
+# finds the mode, is not (`_record_relin!`).
+function _relin_steps(tape::CTSEMAdjointTape{T}, ws) where {T}
+    index = tape.nrelins + 1
+    index > length(tape.relins) && push!(tape.relins, CTSEMRelinRecord{T}(Int[], T[],
+        CTSEMUpdateSteps(T, ws.state_dim, ws.manifest_dim), zeros(T, 0, 0), zeros(T, 0, 0),
+        T[], false, 1.0))
+    return tape.relins[index].steps
 end
 
 function _record_relin!(tape::CTSEMAdjointTape{T}, ws, pars, data, obs_col::Int,
     observed::AbstractVector{Int}, first::Bool, alpha::Float64) where {T}
     n = ws.state_dim
-    m = length(observed)
     index = (tape.nrelins += 1)
-    index > length(tape.relins) && push!(tape.relins, CTSEMRelinRecord{T}(Int[], T[],
-        zeros(T, 0, 0), zeros(T, 0, 0), T[], zeros(T, 0, 0), T[], zeros(T, 0, 0), T[],
-        first, alpha))
     record = tape.relins[index]
     o = _tape_fill!(record.observed, observed)
     _tape_fill!(record.state_in, ws.xprior)
-    record.P_in = _tape_fill!(record.P_in, view(ws.P_predict.data, 1:n, 1:n))
     record.H = _tape_gather!(record.H, pars.Jy, o, n)
-    _tape_fill!(record.offset, view(ws.mm_eff, 1:m))
     record.Lambda = _tape_gather!(record.Lambda, pars.LAMBDA, o, n)
     _tape_fill!(record.x_lin, vec(ws.state))
-    record.R = _tape_gather_square!(record.R, ws.bufferΘ.out, o)
-    resize!(record.y, m)
-    @inbounds for j in 1:m
-        record.y[j] = T(data[o[j], obs_col])
-    end
     record.first = first
     record.alpha = alpha
     _tape_push!(tape, :relin, index)
@@ -1283,8 +1231,14 @@ approximation, and it turns an O(rows) count of block exponentials into
 O(distinct `(JAx, dt)` pairs) -- one, for a linear model on an equally spaced
 panel.
 
+Where the queue holds several intervals of one drift, as irregular times leave
+it, they share more than that: `exp(JAx * dt)` is a weighted sum of the drift's
+powers and then squarings, so each interval's direction goes back through its
+squarings onto the powers, and the powers' chain is pulled back once for all of
+them (`_flush_frechet_powers!`).
+
 The key, in `_frechet_enqueue!`, is an exact comparison against the actual
-`JAx * dt` that produced each pending direction, so nothing here assumes
+drift and interval that produced each pending direction, so nothing here assumes
 linearity: a state-dependent model changes `JAx` per row, matches nothing and
 pays only the comparison, while a schedule with few distinct intervals
 batches to one evaluation per distinct interval however its rows are ordered.
@@ -1301,17 +1255,25 @@ function _flush_frechet!(aws)
     n = aws.n
     L = aws.frechet_L
     @inbounds for e in 1:count
-        # `L(A', Ā)` by the Al-Mohy-Higham recurrence, into the workspace's
-        # own buffers; the `_ctsem_exp_frechet_adjoint` wrapper does the same
-        # computation but allocates, which at one flush per substep is what
-        # the GC share of the reverse pass was made of.
-        _CTSEM_OPCOUNT.frechet[] += 1
-        my_exp_frechet!(aws.frechet_Y, L, transpose(aws.frechet_As[e]),
-            aws.frechet_accums[e], aws.frechet_buffer)
-        dt = aws.frechet_dts[e]
-        # Into the parameter layer the direction belongs to (`frechet_tags`):
-        # the walking subject's cotangent, or a group's deferred matrix.
+        # The parameter layer the direction belongs to (`frechet_tags`): the
+        # walking subject's cotangent, or a group's deferred matrix; -1 once an
+        # earlier entry's drift has taken it along.
         tag = aws.frechet_tags[e]
+        tag < 0 && continue
+        if _flush_frechet_powers!(L, aws, e, count)
+            dt = one(eltype(L))
+        else
+            # `L(A', Ā)` by the Al-Mohy-Higham recurrence, into the workspace's
+            # own buffers; the `_ctsem_exp_frechet_adjoint` wrapper does the same
+            # computation but allocates, which at one flush per substep is what
+            # the GC share of the reverse pass was made of.
+            _CTSEM_OPCOUNT.frechet[] += 1
+            dt = aws.frechet_dts[e]
+            scaled = aws.frechet_Js[e]
+            scaled .*= dt
+            my_exp_frechet!(aws.frechet_Y, L, transpose(scaled),
+                aws.frechet_accums[e], aws.frechet_buffer)
+        end
         if tag == 0
             _frechet_add!(CTSEMPars(aws.theta_bar, aws.sp.parameter_axis).JAx, L, dt, n)
         else
@@ -1319,6 +1281,47 @@ function _flush_frechet!(aws)
         end
     end
     return nothing
+end
+
+"""
+    _flush_frechet_powers!(L, aws, e, count)
+
+The directions of queue entry `e` and of every later one of its drift and
+parameter layer, pulled back together through the drift's powers
+(`_exp_chain_pullback!`) into `L`, the later entries marked as taken. `false`,
+with nothing done, where they are too few intervals to be worth the powers, or
+where the drift is not finite.
+"""
+function _flush_frechet_powers!(L::Matrix{T}, aws, e::Int, count::Int) where {T}
+    count - e + 1 >= _CTSEM_EXP_SHARED || return false
+    J, tag = aws.frechet_Js[e], aws.frechet_tags[e]
+    dts, tags, Js = aws.frechet_dts, aws.frechet_tags, aws.frechet_Js
+    n = aws.n
+    shared = 0
+    longest = 0.0
+    @inbounds for q in e:count
+        tags[q] == tag && (q == e || Js[q] == J) || continue
+        shared += 1
+        longest = max(longest, Float64(_primal(dts[q])))
+    end
+    nrm = _series_norm1(J, n)
+    shared >= _CTSEM_EXP_SHARED && isfinite(nrm * longest) || return false
+    table = aws.ekf_ws.discretization_cache.exp_table
+    tab, bar, Es = table.powers, table.bar, table.Es
+    _series_table_key!(tab, J, nothing, n)
+    bar.pending = false
+    @inbounds for q in e:count
+        tags[q] == tag && (q == e || Js[q] == J) || continue
+        _CTSEM_OPCOUNT.frechet[] += 1
+        h = Float64(_primal(dts[q]))
+        s, m, h0 = _exp_plan(nrm * h, h)
+        _exp_chain!(Es, tab, s, m, h0)
+        _exp_chain_pullback!(bar, Es, tab, s, m, h0, aws.frechet_accums[q], aws.frechet_Y)
+        tags[q] = -1
+    end
+    fill!(L, zero(T))
+    _series_table_pullback!(L, nothing, tab, bar)
+    return true
 end
 
 """`target .+= dt .* L` over the leading `n × n` block, without a temporary."""
@@ -1330,7 +1333,7 @@ end
 end
 
 """
-Queue the direction `Ā` for the exponential of `scaled = JAx * dt`.
+Queue the direction `Ā` for the exponential of `JAx * dt`.
 
 A direction whose key -- the interval, the matrix and the parameter layer it
 belongs to (`frechet_group`) -- is already in the table is added to that
@@ -1338,11 +1341,11 @@ entry; a new key takes the next free slot, and a full table is flushed first.
 `dt` is compared before the matrix, so a schedule of irregular intervals pays
 one scalar comparison per live entry and no matrix comparison at all.
 """
-function _frechet_enqueue!(aws, dt, scaled::AbstractMatrix, Ā::AbstractMatrix)
+function _frechet_enqueue!(aws, dt, JAx::AbstractMatrix, Ā::AbstractMatrix)
     group = aws.frechet_group
     @inbounds for e in 1:aws.frechet_count
         if aws.frechet_dts[e] == dt && aws.frechet_tags[e] == group &&
-                aws.frechet_As[e] == scaled
+                aws.frechet_Js[e] == JAx
             aws.frechet_accums[e] .+= Ā
             return nothing
         end
@@ -1351,14 +1354,14 @@ function _frechet_enqueue!(aws, dt, scaled::AbstractMatrix, Ā::AbstractMatrix)
     e = aws.frechet_count + 1
     aws.frechet_tags[e] = group
     aws.frechet_dts[e] = dt
-    copyto!(aws.frechet_As[e], scaled)
+    copyto!(aws.frechet_Js[e], JAx)
     copyto!(aws.frechet_accums[e], Ā)
     aws.frechet_count = e
     return nothing
 end
 
 """
-    _reverse_predict!(x̄, P̄, θ̄ca, record, dyn, n, lyap_buffer, aws)
+    _reverse_predict!(x̄, P̄, θ̄ca, record, dyn, n, aws)
 
 Undo one prediction substep.
 
@@ -1368,21 +1371,24 @@ Forward, on the dynamic index subset `D = dyn` of size `k`:
     affine[i]    = CINT[i] + Σⱼ (DRIFT[i,j] - JAx[i,j]) x[j]      (i ≤ naff)
     s[i]         = -affine[i] + Σ_q A[i,q] affine[q]              (q ≤ naff)
     dINT[1:naff] = JAx[1:naff,1:naff] \\ s
-    X            = lyap(JAx[D,D], Qc[D,D])
-    dDIFF[D,D]   = X - A[D,D] X A[D,D]'
+    X            = lyap(JAx[D,D], Qc[D,D]), zero outside D
     x⁺           = A x + dINT
-    P⁺           = A (P + εI) A' + dDIFF
+    P⁺           = X + A (P + εI - X) A'
 
 Note `A` is the matrix exponential itself: this port sets `dDRIFT = eJAx`, so
 the discrete drift and the exponential are the same object and share one
 cotangent.
 
-Where a pivot was small against the interval the forward pass took either of
-two lines as the integral it is instead -- `dINT[1:naff] = Φ affine` with
-`Φ = ∫₀^dt e^{JAx s} ds`, and `dDIFF[D,D] = ∫₀^dt e^{JAx s} Qc e^{JAx' s} ds`
--- and the record says which (`series_intercept`, `series_noise`). Neither
-reads `A`, so on those lines nothing reaches `Ā`; see
+Where a pivot was small against the interval the forward pass took either the
+intercept or the noise as the integral it is instead -- `dINT[1:naff] = Φ affine`
+with `Φ = ∫₀^dt e^{JAx s} ds`, and `P⁺ = A (P + εI) A' + V` with
+`V[D,D] = ∫₀^dt e^{JAx s} Qc e^{JAx' s} ds` -- and the record says which
+(`series_intercept`, `series_noise`). Neither integral reads `A`; see
 `series_discretization.jl`.
+
+`X` is one matrix for every interval under a drift and a diffusion, so its
+cotangent waits for the others' (`_defer_stationary!`), as the exponential's
+direction does for those of its interval (`_frechet_enqueue!`).
 
 Two different sub-blocks appear, and conflating them was a bug. `D = dyn` is
 `diffusion_state_indices`, the states with their own diffusion; the Lyapunov
@@ -1396,7 +1402,7 @@ likelihood entirely. `A` spans the whole augmented state throughout.
 """
 function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMPredictRecord{T}, dyn::AbstractVector{Int}, n::Int,
-    lyap_buffer, aws, hyb::Union{Nothing,CTSEMHybridTape{T}}=nothing) where {T}
+    aws, hyb::Union{Nothing,CTSEMHybridTape{T}}=nothing) where {T}
     A = record.A
     JAx = record.JAx
     x = record.state_in
@@ -1430,15 +1436,6 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     Ps         = _rs(sc.Ps, n, n)
     Ptilde     = _rs(sc.Pr, n, n)
     nn1        = _rs(sc.nn1, n, n)
-    nn2        = _rs(sc.nn2, n, n)
-    scaled     = _rs(sc.nn4, n, n)
-    Qc_bar     = _rs(sc.nn5, n, n)
-    Ad         = _rs(sc.kk1, k, k)
-    JAxd       = _rs(sc.kk2, k, k)
-    Qb         = _rs(sc.kk3, k, k)
-    X̄          = _rs(sc.kk4, k, k)
-    Ād         = _rs(sc.kk5, k, k)
-    kk6        = _rs(sc.kk6, k, k)
     x̄_new      = _rs(sc.xbar_new, n)
     dINT_bar   = _rs(sc.nv1, n)
     # The intercept solve and the affine offset run over the leading `naff`
@@ -1448,11 +1445,11 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     s̄          = _rs(sc.av1, naff)
     affine_bar = _rs(sc.av2, naff)
     aa1        = _rs(sc.aa1, naff, naff)
+    # The drift's factors, which the forward pass left for its last interval's
+    # drift: a linear model's only one.
+    factors = aws.ekf_ws.discretization_cache.factors
+    record.series_intercept || _drift_factors!(factors, JAx, naff)
 
-    @inbounds for j in 1:k, i in 1:k
-        Ad[i, j] = A[dyn[i], dyn[j]]
-        JAxd[i, j] = JAx[dyn[i], dyn[j]]
-    end
     fill!(Ā, zero(T))
     fill!(JAx_bar, zero(T))
 
@@ -1461,40 +1458,34 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # and the integrated deviations' X⁺ = A X + Xinc (`CTSEMHybrid`), a
     # continuous intercept's increment reversed through `JAx_bar` and `Ā` as
     # the intercept's own is below.
-    hyb === nothing || _hybrid_reverse_predict!(Ā, JAx_bar, A, JAx, hyb,
+    hyb === nothing || _hybrid_reverse_predict!(Ā, JAx_bar, A, JAx, factors, hyb,
         aws.sp.hybrid, record, n, aws.affine_dim, sc, record.dt)
     copyto!(dINT_bar, x̄)
     _ctsem_mulTvec!(x̄_new, A, x̄)
 
-    # --- covariance: P⁺ = A (P + εI) A' + dDIFF
+    # --- covariance: P⁺ = X + A (P + εI - X) A', or A (P + εI) A' + V
     _symmetrize_into!(Ps, P̄)
+    _ctsem_mul!(nn1, Ps, A)
+    _ctsem_mulTN!(P̄_new, A, nn1)
     if jaxfree
         copyto!(Ptilde, record.P_in)
         _ridge_diagonal!(Ptilde, n, _CTSEM_RIDGE)
+        record.series_noise || _add_block!(Ptilde, -1, record.Xlyap, dyn)
         # d(A P̃ A')/dA contracted with P̄ is P̄ A P̃' + P̄' A P̃; both P̄
         # (symmetrised just above) and P̃ are symmetric, so that collapses to
         # twice one term.
-        _ctsem_mul!(nn1, Ps, A)
         _ctsem_mul!(Ā, nn1, Ptilde, T(2), one(T))
     end
-    _ctsem_mulTN!(nn2, A, Ps)
-    _ctsem_mul!(P̄_new, nn2, A)
-    # `dDIFF_bar` is `Ps`, so `Ps` has to survive until `Qb` is taken from it.
 
-    # --- dDIFF[D,D] = X - Ad X Ad'
-    @inbounds for j in 1:k, i in 1:k
-        Qb[i, j] = (Ps[dyn[i], dyn[j]] + Ps[dyn[j], dyn[i]]) / 2
-    end
-    JAxd_bar = sc.kk7
-    Qcd_bar = sc.kk8
     if record.series_noise
-        # --- dDIFF[D,D] = V(JAx[D,D], Qc[D,D], dt), the integral itself; see
-        # `series_discretization.jl`. It reads no exponential, so Ād is zero.
-        # Its cotangents wait on the table's powers until `_flush_series!`, so
-        # nothing reaches JAx or DIFFUSION from this row directly.
-        fill!(Ād, zero(T))
-        fill!(JAxd_bar, zero(T))
-        fill!(Qcd_bar, zero(T))
+        # --- V(JAx[D,D], Qc[D,D], dt), whose cotangent is Ps over D, waits on
+        # its table's powers until `_flush_intervals!`.
+        JAxd = _rs(sc.kk2, k, k)
+        Qb = _rs(sc.kk3, k, k)
+        @inbounds for j in 1:k, i in 1:k
+            JAxd[i, j] = JAx[dyn[i], dyn[j]]
+            Qb[i, j] = Ps[dyn[i], dyn[j]]
+        end
         sr = aws.series_reverse
         if !(_series_table_matches(sr.noise, JAxd, record.Qd, k) &&
                 _ctsem_same_matrix(sr.diffusion, record.DIFFUSION, n))
@@ -1508,29 +1499,14 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         _series_table_extend!(sr.noise, sc.series.m)
         _series_noise_table_pullback!(sr.noise_bar, sc.series, sr.noise, k, Qb)
     else
-        X = record.Xlyap
-        _ctsem_mulTN!(kk6, Ad, Qb)
-        _ctsem_mul!(X̄, kk6, Ad)
-        X̄ .= Qb .- X̄                                   # X̄ = Qb - Ad' Qb Ad
-        if jaxfree
-            _ctsem_mul!(kk6, Qb, Ad)
-            _ctsem_mulNT!(Ād, kk6, X)
-            _ctsem_mulTN!(kk6, Qb, Ad)
-            _ctsem_mul!(Ād, kk6, X, one(T), one(T))
-            Ād .= .-Ād                                 # Ād = -(Qb Ad X' + Qb' Ad X)
-        else
-            fill!(Ād, zero(T))
-        end
-
-        # --- X = lyap(JAx[D,D], Qc[D,D])
-        _ctsem_lyap_pullback!(JAxd_bar, Qcd_bar, sc.kk9, JAxd, X, X̄, lyap_buffer)
+        _defer_stationary!(aws, record, Ps, P̄_new, θ̄ca, dyn, n)
     end
 
     if record.series_intercept
         # --- dINT[1:naff] = Phi affine, Phi = int_0^dt e^{JAx s} ds over the
         # leading block, taken as a series; see `series_discretization.jl`.
         # Like the noise series it reads no exponential, so nothing reaches Ā,
-        # and its cotangent waits on the table's powers (`_flush_series!`).
+        # and its cotangent waits on the table's powers (`_flush_intervals!`).
         sr = aws.series_reverse
         if jaxfree && !_series_table_matches(sr.intercept, JAx, nothing, naff)
             _flush_series_intercept!(aws, θ̄ca)
@@ -1560,12 +1536,7 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         # with no gather, and its two outer products go straight into the full
         # cotangents rather than through a sub-block that then has to be scattered.
         @inbounds for i in 1:naff; s̄[i] = dINT_bar[i]; end
-        # `transpose(JAx) \ s̄` would be a LAPACK `getrf!`/`getrs!` pair, once per
-        # prediction substep, on a matrix of the dynamic-state size. At that size
-        # the call is mostly OpenBLAS's process-global buffer lock -- see
-        # `small_linalg.jl` -- so it goes through the engine's own LU instead.
-        @inbounds for j in 1:naff, i in 1:naff; aa1[i, j] = JAx[j, i]; end
-        _solve_square_system_generic!(aa1, s̄, sc.piv, naff)
+        _lu_solve_right!(factors.LU, factors.piv, s̄, 1, naff)
         @inbounds for j in 1:naff, i in 1:naff
             JAx_bar[i, j] -= s̄[i] * record.dINT_dynamic[j]
         end
@@ -1604,12 +1575,6 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # correction, whose cotangent is the offset's (`_reverse_moment!`).
     record.moment && _moment_cbar!(aws, affine_bar, naff)
 
-    # Scatter the dynamic-block contributions back into the full matrices.
-    @inbounds for j in 1:k, i in 1:k
-        Ā[dyn[i], dyn[j]] += Ād[i, j]
-        JAx_bar[dyn[i], dyn[j]] += JAxd_bar[i, j]
-    end
-
     @inbounds for j in 1:n, i in 1:n
         θ̄JAx[i, j] += JAx_bar[i, j]
     end
@@ -1624,19 +1589,11 @@ function _reverse_predict!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # while `Base.exp` picks a lower degree adaptively from the matrix norm,
     # and `JAx * dt` is typically small-norm.
     if jaxfree
-        scaled .= record.dt .* JAx
         # `==` on two matrices is an elementwise comparison and allocates
         # nothing; a `Val(n)`-dispatched helper would, because `n` is a runtime
         # value here and constructing the `Val` costs a dynamic dispatch per row.
-        _frechet_enqueue!(aws, record.dt, scaled, Ā)
+        _frechet_enqueue!(aws, record.dt, JAx, Ā)
     end
-
-    # --- Qc = sdcovsqrt2cov(DIFFUSION); only the dynamic block was consumed.
-    fill!(Qc_bar, zero(T))
-    @inbounds for j in 1:k, i in 1:k
-        Qc_bar[dyn[i], dyn[j]] = Qcd_bar[i, j]
-    end
-    _defer_diffusion!(aws, record.DIFFUSION, Qc_bar, θ̄ca, n)
 
     if record.mid
         # A midpoint step's second stage (`_ekf_midpoint_substep!`): what
@@ -2404,320 +2361,76 @@ function _reverse_td!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
 end
 
 """
-    _reverse_update!(x̄, P̄, Θ̄, θ̄ca, record, n, sc, hyb, xp̄)
+    _reverse_update!(x̄, P̄, Θ̄, θ̄ca, record, n, sc, hyb, xp̄, llbar)
 
-Undo one measurement update, including its log-likelihood contribution. A
-relinearised update (`record.relin > 0`, `_ekf_iterated_rows!`) scatters its
-loading and intercept back to the cells they were built from, and its prior
-mean's cotangent waits in `xp̄` (`_relin_route!`).
-
-Forward (on the observed subset, with `ε` the Stan-matching ridge):
-
-    Pr  = P + εI;   R̃ = R + εI
-    S   = sym(H Pr H' + R) + εI  = H Pr H' + R̃
-    ỹ   = y - (Λ x + μ)
-    K   = Pr H' S⁻¹;   M = I - K H
-    x⁺  = x + K ỹ
-    P⁺  = M P M' + K R K'                (Joseph form, on the unridged P and R)
-    ll  = -½ (m log 2π + logdet S + ỹ'S⁻¹ỹ)
-
-The seed for `ll` is 1: the reverse pass differentiates the summed
-log-likelihood, so every row contributes with unit weight.
-
-# Stable in an explosive direction
-
-After a long interval with a positive drift eigenvalue the prediction is huge
-in one direction (1e10 on the SNSF pilot), so `S` is badly conditioned there:
-an explicit `S⁻¹` is wrong there by about 1e-6 absolute, where the cotangent
-`H'S̄H` it feeds is about 1e-10, and the reverse prediction then multiplies that
-direction by up to 1e10. Derivatives of the Joseph form taken through `M P`
-with `P` huge cancel the same way. So nothing here forms `S⁻¹` or multiplies by
-`Pr`: with `S = U'U`, `e = U⁻ᵀỹ`, `a = S⁻¹ỹ`, `Kb = Pr H'U⁻¹`, `Wh = U⁻ᵀH`,
-
-    P̄  = -½(Wh'Wh - (Wh'e)(Wh'e)') + sym(x̄⁺ (Wh'e)') - sym(H'K'x̄⁺ (Wh'e)') + M'P̄⁺M
-    H̄  = -U⁻¹(I - ee')Kb' + a (P⁺x̄⁺)' - (K'x̄⁺)(Kỹ)' - 2K'P̄⁺P⁺
-    R̄  = -½U⁻¹(I - ee')U⁻ᵀ - sym((K'x̄⁺) a') + K'P̄⁺K
-    ỹ̄  = K'x̄⁺ - a
-
-using the Joseph form's stationarity in `K` at the optimal gain (so its `K`
-path contributes nothing) and `M Pr = P⁺` (so products with `Pr` become
-products with `P⁺`). Both are exact for the posterior on the ridged `Pr` and
-`R̃`, which is what is differentiated; the forward forms it on the unridged
-`P` and `R` (Stan's choice), 1e-10 away, so the gradient is that of a
-posterior 1e-10 from the one the forward carries. Putting the forward on the
-ridged pair instead was tried: it moved a unit sitting exactly at curvature one
-across the Laplace conditioning counts. Checked on the regression fixture's
-explosive row against BigFloat: the amplified `P̄` to 3e-6 relative where the
-previous derivation was 24% off, `H̄` to 2e-6 where it was 28% off.
+Undo one measurement update: the cotangents of the posterior mean and covariance
+become the prior's, and the measurement's are added to `θ̄ca` and `Θ̄`. The
+steps' own reverse is `_sequential_reverse!`; around it, the innovations at the
+prior mean `r = y - mu - Lambda x`, the whitening, and the integrated
+deviations' share. `llbar` is the cotangent of the log likelihood the row added:
+one, or a mixture component's share (`_reverse_mixture!`).
 """
 function _reverse_update!(x̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T}, θ̄ca,
     record::CTSEMUpdateRecord{T}, n::Int, sc::CTSEMReverseScratch{T},
     hyb::Union{Nothing,CTSEMHybridTape{T}}, xp̄::Vector{T}, llbar::T=one(T)) where {T}
     o = record.observed
     m = length(o)
-    H = record.H
-    Λ = record.Lambda
-    R = record.R
-    x = record.state_in
+    m == 0 && return nothing
+    st, b = record.steps, sc.update
+    q = hyb === nothing ? 0 : hyb.q
+    q == 0 || _hybrid_reverse_steps!(hyb, b, st, n, m)
+    _sequential_reverse!(b, st, x̄, P̄, n, m, llbar, q > 0)
+    st.correlated && _unwhiten!(b.R, b.h, b.r, q == 0 ? b.W : hyb.wbar, b.L, b.W, st.L, st.h,
+        st.r, st.w0, n, m, q, llbar)
+    _reverse_errors!(Θ̄, b, st, o, m)
 
-    # Every temporary is a view of a scratch buffer; see `CTSEMReverseScratch`.
-    # The names and the order are the derivation's, unchanged -- what changed is
-    # only where the memory comes from.
-    Pr     = _rs(sc.Pr, n, n)
-    PHt    = _rs(sc.PHt, n, m)
-    S      = _rs(sc.S, m, m)
-    Sinv   = _rs(sc.Sinv, m, m)
-    G      = _rs(sc.G, n, m)
-    M      = _rs(sc.M, n, n)
-    S̄      = _rs(sc.Sbar, m, m)
-    S̄0     = _rs(sc.Sbar0, m, m)
-    R̄      = _rs(sc.Rbar, m, m)
-    M̄      = _rs(sc.Mbar, n, n)
-    P̄_new  = _rs(sc.Pnew, n, n)
-    Ps     = _rs(sc.Ps, n, n)
-    Ḡ      = _rs(sc.Gbar, n, m)
-    H̄      = _rs(sc.Hbar, m, n)
-    Λ̄      = _rs(sc.Lbar, m, n)
-    PHt_bar = _rs(sc.PHtbar, n, m)
-    ỹ      = _rs(sc.ytilde, m)
-    ỹ̄      = _rs(sc.ybar, m)
-    α      = _rs(sc.alpha, m)
-    ᾱ      = _rs(sc.alphabar, m)
-    β      = _rs(sc.beta, m)
-    x̄_new  = _rs(sc.xnew, n)
-    nn1    = _rs(sc.nn1, n, n)
-    nn2    = _rs(sc.nn2, n, n)
-    nm1    = _rs(sc.nm1, n, m)
-    mm1    = _rs(sc.mm1, m, m)
-    mm2    = _rs(sc.mm2, m, m)
-
-    # Recompute the forward intermediates, in the same order and with the same
-    # ridges as `_ekf_masked_update_step!`, so the derivative is taken at the
-    # values the primal actually used.
-    copyto!(Pr, record.P_in)
-    _ridge_diagonal!(Pr, n, _CTSEM_RIDGE)
-    _ctsem_mulNT!(PHt, Pr, H)                       # PHt = Pr H'
-    _ctsem_mul!(mm1, H, PHt)                                 # mm1 = H PHt
-    mm1 .+= R
-    _symmetrize_into!(S, mm1)                         # S = sym(H PHt + R)
-    _ridge_diagonal!(S, m, _CTSEM_RIDGE)
-    # `S` is the innovation covariance: symmetric, positive definite, and the
-    # size of the manifest vector. `inv` on it is a LAPACK `getrf!`/`getri!`
-    # pair, which at this size is mostly OpenBLAS's process-global buffer lock
-    # -- it was 6.4% of the reverse pass's samples and it does not thread. The
-    # engine's own Cholesky plus `m` triangular solves is the same inverse
-    # without the lock. See `small_linalg.jl`.
-    copyto!(mm2, S)
-    # The same size ternary the forward uses (`kalman_filters.jl`): above
-    # `_CTSEM_SMALL_CHOLESKY` LAPACK's blocking earns its lock back, and using a
-    # different factorization from the forward's is itself a way for the reverse
-    # to decline an `S` the forward accepted.
-    # One return type from both branches -- see the forward's copy of this in
-    # `kalman_filters.jl` for why the `Union` cost what it did.
-    F = if m <= _CTSEM_SMALL_CHOLESKY[]
-        _ctsem_cholesky(mm2, m)
-    else
-        CTSEMCholesky(mm2, m, issuccess(cholesky!(mm2, check=false)))
+    # r = y - (Λ x + μ), so μ̄ = -r̄ and Λ̄ = -r̄ x'.
+    Λ, x, H̄, r̄, Λ̄ = record.Lambda, record.state_in, b.h, b.r, b.kx
+    @inbounds for i in 1:m, j in 1:n
+        Λ̄[j, i] = -r̄[i] * x[j]
+        x̄[j] -= Λ[i, j] * r̄[i]
     end
-    # `Sinv` holds `U⁻¹` here, not `S⁻¹`: see the docstring for why nothing
-    # below forms `S⁻¹`.
-    Ui = Sinv
-    if issuccess(F)
-        _ctsem_cholesky_uinv!(Ui, F)
-    else
-        # Not `inv(S)`. The reverse recomputes `S` with its own kernels rather
-        # than reusing the forward's factorization, so it can fail here on a
-        # marginally definite `S` the forward accepted -- and `inv` of a
-        # symmetric matrix that just failed to factorize returns something
-        # large but finite, so the whole reverse pass would run on to a finite,
-        # wrong gradient that `fg!` accepts and feeds to the L-BFGS curvature
-        # update. Poison instead, which is how the forward already treats this
-        # state: an invalid trial point.
-        #
-        # `θ̄ca` and not only `x̄`/`P̄`/`Θ̄`, because `_ctsem_regular_pullback!`
-        # drops cotangents at non-mutable positions -- a poison confined to the
-        # state cotangents could be filtered out of a model whose measurement
-        # matrices are all fixed.
-        fill!(x̄, _ctsem_nan(T))
-        fill!(P̄, _ctsem_nan(T))
-        fill!(Θ̄, _ctsem_nan(T))
-        fill!(θ̄ca, _ctsem_nan(T))
-        return nothing
-    end
-    copyto!(ỹ, record.manifestmeans)
-    _ctsem_mulvec!(ỹ, Λ, x, one(T), one(T))                     # ỹ = Λ x + μ
-    ỹ .= record.y .- ỹ
-
-    # Names for the buffers this derivation uses; see the docstring.
-    e   = α                                   # U⁻ᵀ ỹ
-    a   = β                                   # S⁻¹ ỹ
-    Kx  = ᾱ                                   # K' x̄⁺
-    Kb  = PHt_bar                             # Pr H' U⁻¹
-    K   = G                                   # Pr H' S⁻¹
-    Wh  = Λ̄                                   # U⁻ᵀ H, until Λ̄ is formed
-    Pp  = M̄                                   # P⁺
-    We  = view(_rs(sc.nn3, n, n), :, 1)       # Wh' e = H' a
-    HKx = view(_rs(sc.nn4, n, n), :, 1)       # H' K' x̄⁺
-    Ky  = view(_rs(sc.nn5, n, n), :, 1)       # K ỹ
-    Ppx = _rs(sc.nv1, n)                      # P⁺ x̄⁺
-    oneT = one(T)
-
-    _ctsem_mulTvec!(e, Ui, ỹ)
-    _ctsem_mulvec!(a, Ui, e)
-    _ctsem_mul!(Kb, PHt, Ui)
-    _ctsem_mulNT!(K, Kb, Ui)
-    # The integrated deviations' cotangents of the gain, the innovation
-    # covariance, the innovation and LAMBDA's rows, folded in below where the
-    # base reverse handles each (`_hybrid_reverse_update!`).
-    hyb === nothing || _hybrid_reverse_update!(hyb, record, Ui, K, a, n)
-    _ctsem_mul!(M, K, H)                                     # M = I - K H
-    M .= .-M
-    @inbounds for i in 1:n; M[i, i] += oneT; end
-    _ctsem_mulTN!(Wh, Ui, H)
-    _ctsem_mul!(nn1, M, Pr)                                  # P⁺ = M Pr M' + K R̃ K'
-    _ctsem_mulNT!(Pp, nn1, M)
-    _ctsem_mul!(nm1, K, R)
-    _ctsem_mulNT!(Pp, nm1, K, oneT, oneT)
-    _ctsem_mulNT!(Pp, K, K, T(_CTSEM_RIDGE), oneT)
-    _symmetrize_into!(Ps, P̄)
-    _ctsem_mulTvec!(Kx, K, x̄)
-    _ctsem_mulTvec!(We, Wh, e)
-    _ctsem_mulTvec!(HKx, H, Kx)
-    _ctsem_mulvec!(Ky, Kb, e)
-    _ctsem_mulvec!(Ppx, Pp, x̄)
-
-    # --- P̄ of the prediction
-    # `llbar` scales the log likelihood's terms: one, or a mixture
-    # component's share (`_reverse_mixture!`).
-    _ctsem_mulTN!(P̄_new, Wh, Wh, -T(0.5) * llbar, false)
-    @inbounds for j in 1:n, i in 1:n
-        P̄_new[i, j] += T(0.5) * (llbar * We[i] * We[j] + x̄[i] * We[j] + We[i] * x̄[j] -
-            HKx[i] * We[j] - We[i] * HKx[j])
-    end
-    _ctsem_mul!(nn1, Ps, M)
-    _ctsem_mulTN!(P̄_new, M, nn1, oneT, oneT)                # + M' P̄⁺ M
-
-    # The ridge. The forward's posterior is on the unridged P and R, which is
-    # P⁺ - ε(MM' + KK'), so the correction's own derivative is added here,
-    # exactly: its cotangents are ε-scaled, so their rounding cannot matter
-    # even in an explosive direction. Without it the gradient was that of a
-    # posterior 1e-10 away, which `test_continuation.jl`'s 1e-10 checks of
-    # the exact Hessian against forward mode saw.
-    ε = T(_CTSEM_RIDGE)
-    Kc = Ḡ                                                   # K̄ of the correction
-    Mc = nn2                                                 # M̄ of the correction
-    _ctsem_mul!(Kc, Ps, K, -2ε, false)                       # -2ε P̄⁺ K
-    _ctsem_mul!(Mc, Ps, M, -2ε, false)                       # -2ε P̄⁺ M
-    _ctsem_mulNT!(Kc, Mc, H, -oneT, oneT)                    # through M = I - K H
-    # The gain's cotangent from the integrated deviations rides the same
-    # K = Pr H' S^-1 path as the ridge correction's.
-    hyb === nothing || _hybrid_accumulate!(Kc, hyb.Kbar)
-    _ctsem_mul!(nm1, Kc, Ui)
-    _ctsem_mul!(nn1, nm1, Wh)                                # K̄ S⁻¹ H
-    @inbounds for j in 1:n, i in 1:n
-        P̄_new[i, j] += T(0.5) * (nn1[i, j] + nn1[j, i])
-    end
-
-    # --- H̄ (the covariance's loading, Jy)
-    Z = Λ̄                                                    # Wh is done with
-    @inbounds for j in 1:n, i in 1:m
-        Z[i, j] = Kb[j, i] - e[i] * Ky[j]                    # (I - ee') Kb'
-    end
-    _ctsem_mul!(H̄, Ui, Z, -llbar, false)
-    @inbounds for j in 1:n, i in 1:m
-        H̄[i, j] += a[i] * Ppx[j] - Kx[i] * Ky[j]
-    end
-    _ctsem_mul!(nn1, Ps, Pp)
-    _ctsem_mulTN!(H̄, K, nn1, -T(2), oneT)                   # - 2 K' P̄⁺ P⁺
-
-    # --- R̄
-    Y = S̄
-    @inbounds for j in 1:m, i in 1:m
-        Y[i, j] = Ui[j, i] - e[i] * a[j]                     # (I - ee') U⁻ᵀ
-    end
-    # -½ U⁻¹ Y with U⁻¹ upper triangular: only its k >= i entries, half the
-    # products of a dense multiply (which summed the structural zeros too).
-    @inbounds for j in 1:m, i in 1:m
-        acc = zero(T)
-        for k in i:m
-            acc += Ui[i, k] * Y[k, j]
-        end
-        R̄[i, j] = -T(0.5) * llbar * acc
-    end
-    @inbounds for j in 1:m, i in 1:m
-        R̄[i, j] -= T(0.5) * (Kx[i] * a[j] + a[i] * Kx[j])
-    end
-    _ctsem_mul!(nm1, Ps, K)
-    _ctsem_mulTN!(R̄, K, nm1, oneT, oneT)                    # + K' P̄⁺ K
-
-    # The ridge correction's H̄ and R̄, and its P̄ through S (see above).
-    # `K̄ U⁻¹ U⁻ᵀ` once, n by m, serves both of its terms: `Pr` on the left for
-    # H̄, `-K'` for S̄. Associated the other way -- `K'K̄` first, then the two
-    # triangular factors -- S̄ was two m-by-m-by-m products, the cost of the
-    # whole update on a row with many indicators, for a term scaled by ε.
-    _ctsem_mulTN!(H̄, K, Mc, -oneT, oneT)                    # M = I - K H
-    _ctsem_mul!(nm1, Kc, Ui)                                 # K = Pr H' S⁻¹:
-    _ctsem_mulNT!(PHt, nm1, Ui)                              #   K̄ S⁻¹
-    _ctsem_mul!(nm1, Pr, PHt)                                #   Pr K̄ S⁻¹
-    @inbounds for j in 1:n, i in 1:m
-        H̄[i, j] += nm1[j, i]
-    end
-    _ctsem_mulTN!(mm1, K, PHt, -oneT, false)                 # S̄ = -K'K̄ S⁻¹
-    _symmetrize_into!(S̄0, mm1)
-    hyb === nothing || _hybrid_accumulate!(S̄0, hyb.Rbar)
-    _ctsem_mul!(Λ̄, S̄0, H)                                   # S = H Pr H' + R̃
-    _ctsem_mulTN!(P̄_new, H, Λ̄, oneT, oneT)
-    _ctsem_mul!(H̄, Λ̄, Pr, T(2), oneT)
-    R̄ .+= S̄0
-
-    # --- ỹ = y - (Λ x + μ), through x⁺ = x + K ỹ and the log-likelihood
-    @inbounds for i in 1:m
-        ỹ̄[i] = Kx[i] - llbar * a[i]
-    end
-    hyb === nothing || _hybrid_accumulate!(ỹ̄, hyb.ybar)
-    copyto!(x̄_new, x̄)
-    _ctsem_outer!(Λ̄, ỹ̄, x)
-    Λ̄ .= .-Λ̄
-    hyb === nothing || _hybrid_accumulate!(Λ̄, hyb.Lbar)
-    _ctsem_mulTvec!(x̄_new, Λ, ỹ̄, -one(T), one(T))
-
-    # --- scatter back into the full-size parameter and Θ cotangents
-    θ̄MM = θ̄ca.MANIFESTMEANS
-    θ̄LAMBDA = θ̄ca.LAMBDA
-    θ̄Jy = θ̄ca.Jy
+    q == 0 || _hybrid_reverse_loading!(hyb, Λ̄, record, n, m)
+    θ̄MM, θ̄LAMBDA, θ̄Jy = θ̄ca.MANIFESTMEANS, θ̄ca.LAMBDA, θ̄ca.Jy
     if record.relin == 0
         @inbounds for i in 1:m
-            θ̄MM[o[i]] -= ỹ̄[i]
+            θ̄MM[o[i]] -= r̄[i]
             for j in 1:n
-                θ̄LAMBDA[o[i], j] += Λ̄[i, j]
-                θ̄Jy[o[i], j] += H̄[i, j]
-            end
-            for j in 1:m
-                Θ̄[o[i], o[j]] += R̄[i, j]
+                θ̄LAMBDA[o[i], j] += Λ̄[j, i]
+                θ̄Jy[o[i], j] += H̄[j, i]
             end
         end
     else
         # Relinearised (`_ekf_iterated_rows!`): the loading was Jy and the
         # intercept `c = MANIFESTMEANS + (LAMBDA - Jy) x_lin`, whose cotangent
-        # is `-ỹ̄`, all three at the linearisation point.
+        # is `-r̄`, all three at the linearisation point.
         xl = record.x_lin
         @inbounds for i in 1:m
-            c̄ = -ỹ̄[i]
+            c̄ = -r̄[i]
             θ̄MM[o[i]] += c̄
             for j in 1:n
                 θ̄LAMBDA[o[i], j] += c̄ * xl[j]
-                θ̄Jy[o[i], j] += Λ̄[i, j] + H̄[i, j] - c̄ * xl[j]
-            end
-            for j in 1:m
-                Θ̄[o[i], o[j]] += R̄[i, j]
+                θ̄Jy[o[i], j] += Λ̄[j, i] + H̄[j, i] - c̄ * xl[j]
             end
         end
+        _relin_route!(x̄, xp̄, record.Lambda_lin, Λ, r̄, n, m, record.relin == 1)
     end
+    return nothing
+end
 
-    copyto!(x̄, x̄_new)
-    copyto!(P̄, P̄_new)
-    record.relin > 0 && _relin_route!(x̄, xp̄, record.Lambda_lin, H, ỹ̄, n, m,
-        record.relin == 1)
+"""The error variances' cotangents, or the errors' covariance's where they may
+covary, into the full-size `Θ̄`."""
+@inline function _reverse_errors!(Θ̄::Matrix, b::CTSEMUpdateBars, st::CTSEMUpdateSteps, o,
+    m::Int)
+    if st.correlated
+        @inbounds for j in 1:m, i in 1:m
+            Θ̄[o[i], o[j]] += b.R[i, j]
+        end
+    else
+        @inbounds for i in 1:m
+            Θ̄[o[i], o[i]] += b.d[i]
+        end
+    end
     return nothing
 end
 
@@ -2752,109 +2465,53 @@ end
 """
     _reverse_relin!(x̄, xp̄, P̄, Θ̄, θ̄ca, record, n, sc)
 
-Undo one step of an iterated update (`_ekf_relin_mean!`),
+Undo one step of an iterated update (`_ekf_relin_mean!`): the mean `x⁺` of the
+update of the prior `x_p` with the loading `H` and the innovation
 
-    x⁺ = x_p + Pr H' a,   a = S⁻¹ ỹ,   S = sym(H Pr H' + R) + εI,
-    ỹ = y - H x_p - c,    c = MANIFESTMEANS + (LAMBDA - H) x_lin,
+    r = y - H x_p - c,    c = MANIFESTMEANS + (LAMBDA - H) x_lin,
 
-with `Pr = P + εI`, as the forward ridges, and the step `x_lin + α (x⁺ - x_lin)`
-taken towards it. `x̄` is the cotangent of that step: the
-prior mean's share goes to `xp̄`, the covariance's to `P̄` (the prior's, the
-covariance at this point of the row), the innovation covariance's to `Θ̄`, the
+and the step `x_lin + α (x⁺ - x_lin)` taken towards it. `x̄` is the cotangent of
+that step: the prior mean's share goes to `xp̄`, the covariance's to `P̄` (the
+prior's, the covariance at this point of the row), the errors' to `Θ̄`, the
 measurement's to `θ̄ca`, and `x̄` leaves as the linearisation point's
-(`_relin_route!`).
+(`_relin_route!`). The steps' posterior covariance and likelihood go nowhere, so
+their cotangents are zero.
 """
 function _reverse_relin!(x̄::Vector{T}, xp̄::Vector{T}, P̄::Matrix{T}, Θ̄::Matrix{T},
     θ̄ca, record::CTSEMRelinRecord{T}, n::Int, sc::CTSEMReverseScratch{T}) where {T}
     o = record.observed
     m = length(o)
-    H = record.H
-    xp = record.state_in
-    xl = record.x_lin
-    Pr  = _rs(sc.Pr, n, n)
-    PHt = _rs(sc.PHt, n, m)
-    mm1 = _rs(sc.mm1, m, m)
-    S   = _rs(sc.S, m, m)
-    mm2 = _rs(sc.mm2, m, m)
-    S̄   = _rs(sc.Sbar, m, m)
-    SH  = _rs(sc.Lbar, m, n)
-    H̄   = _rs(sc.Hbar, m, n)
-    ỹ   = _rs(sc.ytilde, m)
-    ỹ̄   = _rs(sc.ybar, m)
-    a   = _rs(sc.alpha, m)
-    w   = _rs(sc.alphabar, m)
-    v   = _rs(sc.xnew, n)
-    Ha  = _rs(sc.nv1, n)
-    keep = view(_rs(sc.nn3, n, n), :, 1)
-    oneT = one(T)
-
-    # The forward's intermediates, with its ridges and its factorization.
-    copyto!(Pr, record.P_in)
-    _ridge_diagonal!(Pr, n, _CTSEM_RIDGE)
-    _ctsem_mulNT!(PHt, Pr, H)
-    _ctsem_mul!(mm1, H, PHt)
-    mm1 .+= record.R
-    _symmetrize_into!(S, mm1)
-    _ridge_diagonal!(S, m, _CTSEM_RIDGE)
-    copyto!(mm2, S)
-    F = if m <= _CTSEM_SMALL_CHOLESKY[]
-        _ctsem_cholesky(mm2, m)
-    else
-        CTSEMCholesky(mm2, m, issuccess(cholesky!(mm2, check=false)))
-    end
-    if !issuccess(F)
-        # Poisoned as `_reverse_update!` poisons a declined `S`.
-        fill!(x̄, _ctsem_nan(T))
-        fill!(xp̄, _ctsem_nan(T))
-        fill!(P̄, _ctsem_nan(T))
-        fill!(Θ̄, _ctsem_nan(T))
-        fill!(θ̄ca, _ctsem_nan(T))
-        return nothing
-    end
-    copyto!(ỹ, record.offset)
-    _ctsem_mulvec!(ỹ, H, xp, oneT, oneT)
-    ỹ .= record.y .- ỹ
-    ldiv!(a, F, ỹ)
-
+    st, b = record.steps, sc.update
+    H, xp, xl = record.H, record.state_in, record.x_lin
     # The step: `α x̄` reaches the mean `x⁺`, the rest the point it left.
     α = T(record.alpha)
+    keep, P̄own = b.x, b.Pbar
     @inbounds for j in 1:n
-        keep[j] = (oneT - α) * x̄[j]
+        keep[j] = (one(T) - α) * x̄[j]
         x̄[j] *= α
     end
-    _ctsem_mulvec!(v, Pr, x̄)                         # Pr x̄
-    _ctsem_mulvec!(w, H, v)                          # ā = H Pr x̄
-    ldiv!(ỹ̄, F, w)                                   # ỹ̄ = S⁻¹ ā
-    _ctsem_mulTvec!(Ha, H, a)                        # H' a
-    @inbounds for j in 1:m, i in 1:m                 # S̄ = -sym(ỹ̄ a')
-        S̄[i, j] = -T(0.5) * (ỹ̄[i] * a[j] + a[i] * ỹ̄[j])
+    fill!(P̄own, zero(T))
+    _sequential_reverse!(b, st, x̄, P̄own, n, m, zero(T), false)
+    st.correlated && _unwhiten!(b.R, b.h, b.r, b.W, b.L, b.W, st.L, st.h, st.r, st.w0, n, m,
+        0, zero(T))
+    @inbounds for j in 1:n, i in 1:n
+        P̄[i, j] += P̄own[i, j]
     end
-    @inbounds for j in 1:n, i in 1:n                 # P̄ += sym(x̄ (H'a)')
-        P̄[i, j] += T(0.5) * (x̄[i] * Ha[j] + Ha[i] * x̄[j])
-    end
-    _ctsem_mul!(SH, S̄, H)
-    _ctsem_mulTN!(P̄, H, SH, oneT, oneT)              # P̄ += H' S̄ H
-    _ctsem_mul!(H̄, SH, Pr, T(2), false)             # H̄ = 2 S̄ H Pr
-    @inbounds for j in 1:n, i in 1:m                 # + a v' + ỹ̄ (x_lin - x_p)'
-        H̄[i, j] += a[i] * v[j] + ỹ̄[i] * (xl[j] - xp[j])
-    end
-
-    θ̄MM = θ̄ca.MANIFESTMEANS
-    θ̄LAMBDA = θ̄ca.LAMBDA
-    θ̄Jy = θ̄ca.Jy
+    _reverse_errors!(Θ̄, b, st, o, m)
+    H̄, r̄ = b.h, b.r
+    θ̄MM, θ̄LAMBDA, θ̄Jy = θ̄ca.MANIFESTMEANS, θ̄ca.LAMBDA, θ̄ca.Jy
     @inbounds for i in 1:m
-        θ̄MM[o[i]] -= ỹ̄[i]
+        θ̄MM[o[i]] -= r̄[i]
         for j in 1:n
-            θ̄LAMBDA[o[i], j] -= ỹ̄[i] * xl[j]
-            θ̄Jy[o[i], j] += H̄[i, j]
-        end
-        for j in 1:m
-            Θ̄[o[i], o[j]] += S̄[i, j]
+            θ̄LAMBDA[o[i], j] -= r̄[i] * xl[j]
+            θ̄Jy[o[i], j] += H̄[j, i] + r̄[i] * (xl[j] - xp[j])
+            x̄[j] -= H[i, j] * r̄[i]
         end
     end
-    _ctsem_mulTvec!(x̄, H, ỹ̄, -oneT, oneT)           # x_p's: x̄ - H' ỹ̄
-    _relin_route!(x̄, xp̄, record.Lambda, H, ỹ̄, n, m, record.first)
-    x̄ .+= keep
+    _relin_route!(x̄, xp̄, record.Lambda, H, r̄, n, m, record.first)
+    @inbounds for j in 1:n
+        x̄[j] += keep[j]
+    end
     return nothing
 end
 
@@ -2892,6 +2549,7 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
     (aws.chunk_active && aws.chunk_dvar) || (aws.dvar_pending = false)
     aws.series_reverse.noise_bar.pending = false
     aws.series_reverse.intercept_bar.pending = false
+    aws.stationary_bar.pending = false
     # Constructed here rather than read from the workspace on purpose: a
     # `ComponentVector` view is a free wrapper around `θ̄`, but a workspace
     # field holding one has to be `Any`-typed (its axis type is model
@@ -2923,9 +2581,9 @@ function _ctsem_reverse_tape!(tape::CTSEMAdjointTape{T},
         end
         entry_index -= 1
     end
-    # Before the diffusion's release, which the noise table's feeds. A batch
+    # Before the diffusion's release, which these feed. A batch
     # that spans the chunk's subjects stays pending; the chunk releases it.
-    _flush_series!(aws, θ̄ca, n)
+    _flush_intervals!(aws, θ̄ca, n)
     (aws.chunk_active && aws.chunk_mvar) || _flush_manifestvar!(aws, θ̄ca, m)
     (aws.chunk_active && aws.chunk_dvar) || _flush_diffusion!(aws, θ̄ca, n)
 
@@ -2970,7 +2628,7 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         # A run's drawn values acting on the states (drawn_update.jl).
         _reverse_drawn_shift!(x̄, P̄, θ̄ca, tape.dshifts[index], n)
     elseif kind === :predict
-        _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws.lyap_buffer, aws,
+        _reverse_predict!(x̄, P̄, θ̄ca, tape.predicts[index], dyn, n, aws,
             _ekf_hybrid_tape(aws.ekf_ws, tape))
     elseif kind === :moment
         # Between its substep's prediction and the group at the mean.
@@ -2985,7 +2643,7 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         # puts a group between every pair of prediction substeps in an
         # otherwise entirely linear model.
         (aws.groups_write_jax || aws.groups_write_diffusion) &&
-            _flush_series!(aws, θ̄ca, n)
+            _flush_intervals!(aws, θ̄ca, n)
         aws.groups_write_jax && _flush_frechet!(aws)
         aws.groups_write_manifestvar && _flush_manifestvar!(aws, θ̄ca, m)
         aws.groups_write_diffusion && _flush_diffusion!(aws, θ̄ca, n)
@@ -3119,18 +2777,91 @@ function _defer_diffusion!(aws, mat, cov_bar, θ̄ca, n::Int)
 end
 
 """
-    _flush_series!(aws, θ̄ca, n)
+The cotangent of the stationary covariance `X` that the intervals under one
+drift and diffusion share (`_reverse_predict!`), held until either changes:
+`X`'s pullback, a transposed Lyapunov solve and two products, is linear in it.
+`J` and `X` are the blocks over the `k` diffusing states, `DIFFUSION` the raw
+matrix the covariance was built from.
+"""
+mutable struct CTSEMStationaryBar{T}
+    pending::Bool
+    J::Matrix{T}
+    X::Matrix{T}
+    DIFFUSION::Matrix{T}
+    Xbar::Matrix{T}
+    Jbar::Matrix{T}
+    Qbar::Matrix{T}
+    rhs::Matrix{T}
+    Qfull::Matrix{T}
+end
+CTSEMStationaryBar(::Type{T}, n::Int, k::Int) where {T} = CTSEMStationaryBar{T}(false,
+    zeros(T, k, k), zeros(T, k, k), zeros(T, n, n), zeros(T, k, k), zeros(T, k, k),
+    zeros(T, k, k), zeros(T, k, k), zeros(T, n, n))
 
-Release the cotangents the series route's intervals left on their tables'
-powers (`SeriesTable`): pull them through the power chains once, into JAx's
+"""
+Add `X`'s cotangent from one interval, `Ps - A' Ps A` over the diffusing states
+`dyn`, to what is held, releasing that first where it belongs to another drift
+or diffusion. A model with no group writing either has one of each for the walk,
+and is not compared.
+"""
+function _defer_stationary!(aws, record, Ps, APA, θ̄ca, dyn, n::Int)
+    sb = aws.stationary_bar
+    k = length(dyn)
+    JAx = record.JAx
+    if sb.pending && (aws.groups_write_jax || aws.groups_write_diffusion)
+        same = _blocks_identical(sb.X, record.Xlyap, k, k) &&
+            _ctsem_same_matrix(sb.DIFFUSION, record.DIFFUSION, n)
+        @inbounds for j in 1:k, i in 1:k
+            same &= sb.J[i, j] == JAx[dyn[i], dyn[j]]
+        end
+        same || _flush_stationary!(aws, θ̄ca, n)
+    end
+    if !sb.pending
+        @inbounds for j in 1:k, i in 1:k
+            sb.J[i, j] = JAx[dyn[i], dyn[j]]
+        end
+        _copy_block!(sb.X, record.Xlyap, k, k)
+        _copy_block!(sb.DIFFUSION, record.DIFFUSION, n, n)
+        fill!(sb.Xbar, zero(eltype(sb.Xbar)))
+        sb.pending = true
+    end
+    @inbounds for j in 1:k, i in 1:k
+        sb.Xbar[i, j] += Ps[dyn[i], dyn[j]] - APA[dyn[i], dyn[j]]
+    end
+    return nothing
+end
+
+"""Push back whatever `_defer_stationary!` is holding, if anything: into JAx's
+diffusing block, and into the diffusion covariance's cotangent, which goes on
+to `_defer_diffusion!`."""
+function _flush_stationary!(aws, θ̄ca, n::Int)
+    sb = aws.stationary_bar
+    sb.pending || return nothing
+    sb.pending = false
+    dyn = aws.diffusion_state_indices
+    _ctsem_lyap_pullback!(sb.Jbar, sb.Qbar, sb.rhs, sb.J, sb.X, sb.Xbar, aws.lyap_buffer)
+    _add_block!(θ̄ca.JAx, 1, sb.Jbar, dyn)
+    fill!(sb.Qfull, zero(eltype(sb.Qfull)))
+    _add_block!(sb.Qfull, 1, sb.Qbar, dyn)
+    _defer_diffusion!(aws, sb.DIFFUSION, sb.Qfull, θ̄ca, n)
+    return nothing
+end
+
+"""
+    _flush_intervals!(aws, θ̄ca, n)
+
+Release the cotangents the intervals left on what they share: the stationary
+covariance (`_flush_stationary!`), and the series route's powers
+(`SeriesTable`), pulled through the power chains once, into JAx's
 diffusing and affine blocks and, for the noise, into the diffusion covariance,
 which goes on to `_defer_diffusion!` against the raw DIFFUSION the intervals
 read. Linear in what was accumulated, so releasing once for a run of intervals
-on one table is exact. The tape walk calls it when a table's drift changes,
-before a transform group that writes JAx or DIFFUSION cells (whose reverse
-zeroes those cotangents), and at the end of the subject.
+is exact. The tape walk calls it before a transform group that writes JAx or
+DIFFUSION cells (whose reverse zeroes those cotangents) and at the end of the
+subject; each is also released when an interval arrives with another drift.
 """
-function _flush_series!(aws, θ̄ca, n::Int)
+function _flush_intervals!(aws, θ̄ca, n::Int)
+    _flush_stationary!(aws, θ̄ca, n)
     _flush_series_noise!(aws, θ̄ca, n)
     _flush_series_intercept!(aws, θ̄ca)
     return nothing
@@ -3371,7 +3102,7 @@ function _reverse_moment!(x̄::Vector{T}, P̄::Matrix{T}, θ̄::Vector{T}, θ̄c
     record::CTSEMMomentRecord{T}, tape::CTSEMAdjointTape{T}, sp::EKFParameters, aws,
     n::Int, m::Int) where {T}
     # As before any group that writes these cells; see `_ctsem_reverse_tape!`.
-    (aws.groups_write_jax || aws.groups_write_diffusion) && _flush_series!(aws, θ̄ca, n)
+    (aws.groups_write_jax || aws.groups_write_diffusion) && _flush_intervals!(aws, θ̄ca, n)
     aws.groups_write_jax && _flush_frechet!(aws)
     aws.groups_write_manifestvar && _flush_manifestvar!(aws, θ̄ca, m)
     aws.groups_write_diffusion && _flush_diffusion!(aws, θ̄ca, n)
@@ -3654,7 +3385,7 @@ function _reverse_predict_discrete!(XBAR::Vector{T}, PBAR::Matrix{T}, THETA,
     # X_next = A X + Xinc (`CTSEMHybrid`), whose intercept increment reads no
     # parameter here.
     _ctsem_outer!(Abar, XBAR, x, one(T), one(T))
-    hyb === nothing || _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, hyb,
+    hyb === nothing || _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, nothing, hyb,
         aws.sp.hybrid, record, n, aws.affine_dim, sc, record.dt;
         continuous_time=false)
     copyto!(dINT_bar, XBAR)

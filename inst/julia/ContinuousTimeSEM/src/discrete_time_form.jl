@@ -13,8 +13,7 @@ Sized for the shared wave schedule: a panel measured at the same irregular
 times for every subject has as many distinct intervals as it has waves, and a
 diary design with a handful of gap lengths has fewer still. Fully irregular
 times overflow the table and replace entries round-robin, which costs a scan of
-this many scalars per substep on top of the exponential they would have paid
-anyway.
+this many scalars per substep on top of the exponential.
 """
 const _CTSEM_EXP_TABLE = 32
 
@@ -35,6 +34,11 @@ reverse pass installs its chunk's table into each subject workspace before
 filtering it (see `_ctsem_adjoint_chunk!`). One task runs a chunk, so that
 sharing is race-free; two chunks never touch the same table.
 
+From the third interval of one `JAx` on, a miss is computed from the drift's
+powers (`_exp_from_powers!`), which stay in `powers` for the intervals after it
+and for the reverse pass, whose cotangents on them `bar` gathers
+(`_flush_frechet!`); `Es` is their scratch.
+
 A change of `JAx` -- a new trial point, a state-dependent model, a subject
 whose drift carries a TI-predictor effect -- empties the table. Nothing here
 assumes linearity; the `JAx` comparison is exact, and under `ForwardDiff.Dual`
@@ -47,17 +51,50 @@ mutable struct ExpTable{T}
     outs::Vector{Matrix{T}}
     count::Int
     next::Int
+    powers::SeriesTable{T}
+    bar::SeriesTableBar{T}
+    Es::Vector{Matrix{T}}
 end
 
 function ExpTable(::Type{T}, n::Int, capacity::Int=_CTSEM_EXP_TABLE) where {T}
     return ExpTable{T}(zeros(T, n, n), false, zeros(T, capacity),
-        [zeros(T, n, n) for _ in 1:capacity], 0, 1)
+        [zeros(T, n, n) for _ in 1:capacity], 0, 1, SeriesTable(T, n, false),
+        SeriesTableBar(T), Matrix{T}[])
+end
+
+"""
+    DriftFactors{T}(n)
+
+The LU factors of a drift's leading `p x p` block, which the intercept's solve
+and its reverse divide by at every interval, kept while the drift is the same
+one (`_drift_factors!`), and the smallest pivot, which decides whether the
+intercept takes the series route.
+"""
+mutable struct DriftFactors{T}
+    p::Int                  # 0 where it holds none
+    J::Matrix{T}
+    LU::Matrix{T}
+    piv::Vector{Int}
+    minpivot::Float64
+end
+DriftFactors(::Type{T}, n::Int) where {T} =
+    DriftFactors{T}(0, zeros(T, n, n), zeros(T, n, n), zeros(Int, n), Inf)
+
+"""`f` holding the factors of `J`'s leading `p x p` block, factored if it does not."""
+function _drift_factors!(f::DriftFactors, J::AbstractMatrix, p::Int)
+    f.p == p && _blocks_identical(f.J, J, p, p) && return f
+    _copy_block!(f.J, J, p, p)
+    _copy_block!(f.LU, J, p, p)
+    _lu_factor_generic!(f.LU, f.piv, p)
+    f.minpivot = _series_min_pivot(f.LU, p)
+    f.p = p
+    return f
 end
 
 """
     DiscretizationCache{T}
 
-Cache for the two expensive, row-invariant pieces of
+Cache for the expensive, row-invariant pieces of
 `_compute_discrete_time_form!`.
 
   * **`exp`**: `eJAx = exp(JAx * Δt)`, in an `ExpTable` keyed by `Δt` for the
@@ -70,8 +107,10 @@ Cache for the two expensive, row-invariant pieces of
     every subject. This is the important one: `schur!` was 38% of the primal
     filter's runtime and 60 of its 68 MB of allocations on a 20-latent model.
     A last-value entry is enough for it.
+  * **`factors`**: the drift's, for the intercept (`DriftFactors`), which do
+    not depend on `Δt` either.
 
-A state-dependent model changes `JAx` per row, so both simply miss every time
+A state-dependent model changes `JAx` per row, so all three miss every time
 and pay only the comparison.
 """
 mutable struct DiscretizationCache{T}
@@ -84,6 +123,7 @@ mutable struct DiscretizationCache{T}
     # the noise takes the series route (see `series_discretization.jl`). Kept
     # with the solution because a hit skips the factorization it is read from.
     lyap_conditioning::Float64
+    factors::DriftFactors{T}
     # The series route's powers of the drift, for the noise over the diffusing
     # block and the intercept over the affine one, built once for a drift
     # (`SeriesTable`).
@@ -94,7 +134,7 @@ end
 function DiscretizationCache(::Type{T}, n::Int, k::Int) where {T}
     return DiscretizationCache{T}(ExpTable(T, n),
         zeros(T, k, k), zeros(T, k, k), zeros(T, k, k), false, 0.0,
-        SeriesTable(T, k, true), SeriesTable(T, n, false))
+        DriftFactors(T, n), SeriesTable(T, k, true), SeriesTable(T, n, false))
 end
 
 # The series kernels from the cache's tables where there is a cache of the
@@ -147,13 +187,6 @@ end
     return dest
 end
 
-# `nothing` disables caching, for the convenience constructor below and any
-# caller that has no workspace to hang a cache on.
-@inline _exp_cache_lookup(::Nothing, JAx, Δt, n::Int) = 0
-@inline _exp_cache_store!(::Nothing, JAx, Δt, out, n::Int) = nothing
-@inline _lyap_cache_hit(::Nothing, JAx, Q, k::Int) = false
-@inline _lyap_cache_store!(::Nothing, JAx, Q, out, k::Int, conditioning) = nothing
-
 """
 The table slot holding `exp(JAx * Δt)`, or 0 on a miss.
 
@@ -173,6 +206,26 @@ beyond the single `JAx` check.
     end
     _CTSEM_OPCOUNT.exp_cache_miss[] += 1
     return 0
+end
+
+"""
+`exp(JAx Δt)` into `out` from the drift's powers, where the table has met `JAx`
+at two other intervals; otherwise `false`, with nothing written, as where the
+cache is of another element type or the drift is not finite.
+"""
+_exp_from_powers!(out, cache, JAx, Δt, n::Int) = false
+function _exp_from_powers!(out::AbstractMatrix{T}, cache::DiscretizationCache{T}, JAx, Δt,
+    n::Int) where {T}
+    table = cache.exp_table
+    (table.valid && table.count >= _CTSEM_EXP_SHARED - 1 &&
+        _blocks_identical(table.JAx, JAx, n, n)) || return false
+    h = Float64(_primal(Δt))
+    nrm = _series_norm1(JAx, n) * h
+    isfinite(nrm) || return false
+    _CTSEM_OPCOUNT.exp_powers[] += 1
+    _series_table_key!(table.powers, JAx, nothing, n)
+    _copy_block!(out, _exp_chain!(table.Es, table.powers, _exp_plan(nrm, h)...), n, n)
+    return true
 end
 
 @inline function _exp_cache_store!(cache::DiscretizationCache, JAx, Δt, out, n::Int)
@@ -289,9 +342,17 @@ end
 
 Compute continuous-to-discrete dynamics for one EKF time interval.
 
-The function writes the discrete drift, intercept, and process covariance into
-`discrete_ca` using the supplied scratch buffers. `DIFFUSIONcov` is the
-continuous-time process covariance and `Δt` is the elapsed time.
+The function writes the discrete drift and intercept into `discrete_ca` using
+the supplied scratch buffers. `DIFFUSIONcov` is the continuous-time process
+covariance and `Δt` is the elapsed time.
+
+The process covariance over the interval it leaves in the form it is known in,
+over the diffusing states: `series.noise` says which. Where that is set, the
+integral itself is in `discrete_ca.dDIFFUSION`; otherwise it is `X - A X A'`,
+`diffusion_buffer.out` holds `X`, the stationary covariance, and `dDIFFUSION` is
+left alone. The filter carries its covariance as `X + A (P - X) A'`
+(`_ekf_predict_step!`), which needs no more; what wants the covariance itself
+calls `_compute_interval_noise!`, as this form without a state does.
 """
 function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, Δt, exp_buffer, lyap_buffer)
     n = size(DIFFUSIONcov, 1)
@@ -299,27 +360,48 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
     diffusion_buffer = _make_square_buffer(eltype(DIFFUSIONcov), n)
     affine_buffer = _make_square_buffer(eltype(DIFFUSIONcov), n)
     discretization_buffer = _make_discretization_buffer(eltype(DIFFUSIONcov), n)
-    return _compute_discrete_time_form!(
-        discrete_ca,
-        buffer,
-        DIFFUSIONcov,
-        pars,
-        Δt,
-        exp_buffer,
-        lyap_buffer,
-        zeros(eltype(DIFFUSIONcov), n),
-        diffusion_state_indices,
-        diffusion_buffer,
-        discretization_buffer,
-        exp_buffer.dim,
-        nothing,
-        affine_buffer,
-    )
+    _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, Δt, exp_buffer,
+        lyap_buffer, zeros(eltype(DIFFUSIONcov), n), diffusion_state_indices,
+        diffusion_buffer, discretization_buffer, exp_buffer.dim,
+        DiscretizationCache(eltype(DIFFUSIONcov), n, n), affine_buffer)
+    return _compute_interval_noise!(discrete_ca, diffusion_buffer,
+        discretization_buffer.series, diffusion_state_indices)
+end
+
+"""
+    _compute_interval_noise!(discrete_ca, diffusion_buffer, series, indices)
+
+The process covariance over the interval `_compute_discrete_time_form!` was last
+given, into `discrete_ca.dDIFFUSION`: over the diffusing states `indices`,
+`X - A X A'` where it was not taken as a series, and zero elsewhere.
+"""
+function _compute_interval_noise!(discrete_ca, diffusion_buffer, series, indices)
+    series.noise && return discrete_ca
+    Qd, A = discrete_ca.dDIFFUSION, discrete_ca.eJAx
+    X, AX = diffusion_buffer.out, diffusion_buffer.intermediate
+    k = length(indices)
+    fill!(Qd, zero(eltype(Qd)))
+    @inbounds for r in 1:k, i in 1:k
+        value = zero(eltype(AX))
+        for q in 1:k
+            value += A[indices[i], indices[q]] * X[q, r]
+        end
+        AX[i, r] = value
+    end
+    @inbounds for j in 1:k, i in 1:k
+        value = X[i, j]
+        for r in 1:k
+            value -= AX[i, r] * A[indices[j], indices[r]]
+        end
+        Qd[indices[i], indices[j]] = value
+    end
+    return discrete_ca
 end
 
 function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, Δt, exp_buffer,
     lyap_buffer, state, diffusion_state_indices, diffusion_buffer,
-    discretization_buffer, dim::Int, cache=nothing,
+    discretization_buffer, dim::Int,
+    cache=DiscretizationCache(eltype(DIFFUSIONcov), dim, length(diffusion_state_indices)),
     affine_buffer=diffusion_buffer, affine_extra=_CTSEM_NO_AFFINE_EXTRA)
     d = dim
     # Stan propagates the local affine EKF model, not the raw DRIFT matrix:
@@ -327,6 +409,8 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
     slot = _exp_cache_lookup(cache, pars.JAx, Δt, d)
     if slot != 0
         _copy_block!(discrete_ca.eJAx, cache.exp_table.outs[slot], d, d)
+    elseif _exp_from_powers!(discrete_ca.eJAx, cache, pars.JAx, Δt, d)
+        _exp_cache_store!(cache, pars.JAx, Δt, discrete_ca.eJAx, d)
     else
         copyto!(exp_buffer.As, pars.JAx)
         rmul!(exp_buffer.As, Δt)
@@ -335,10 +419,6 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
     end
     copyto!(discrete_ca.dDRIFT, discrete_ca.eJAx)
 
-    # The Lyapunov solve is restricted to the genuine diffusion block. Static
-    # augmented coordinates have no diffusion and are excluded, as in Stan's
-    # derrind subset; their covariance still propagates through full eJAx.
-    fill!(discrete_ca.dDIFFUSION, zero(eltype(discrete_ca.dDIFFUSION)))
     kdim = length(diffusion_state_indices)
     fill!(discrete_ca.dINT, zero(eltype(discrete_ca.dINT)))
 
@@ -380,9 +460,6 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
             affine_buffer.r[i] += affine_extra[i]
         end
     end
-    @inbounds for j in 1:naff, i in 1:naff
-        affine_buffer.intermediate[i, j] = JAx[i, j]
-    end
     @inbounds for i in 1:naff
         correction = -affine_buffer.r[i]
         for q in 1:naff
@@ -390,19 +467,13 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
         end
         affine_buffer.s[i] = correction
     end
-    # `affine_buffer.dim` is a `Val` fixed at construction; building one from a
-    # runtime length here was a dynamic dispatch and an allocation on every
-    # prediction substep (Profile.Allocs, dev1).
-    _solve_square_system!(affine_buffer.intermediate, affine_buffer.s,
-        affine_buffer.piv, affine_buffer.dim)
-    # The solve divides by J's pivots, which the factorization has just left on
-    # the diagonal. Where the smallest is small against the interval the result
-    # has lost its digits, and the integral is taken as a series instead; see
-    # `series_discretization.jl`.
+    # The solve divides by J's pivots. Where the smallest is small against the
+    # interval its result has lost its digits, and the integral is taken as a
+    # series instead; see `series_discretization.jl`.
+    factors = _drift_factors!(cache.factors, JAx, naff)
     series = discretization_buffer.series
     icpt = discretization_buffer.series_icpt
-    icpt.intercept = _series_needed(
-        _series_min_pivot(affine_buffer.intermediate, naff), Δt)
+    icpt.intercept = _series_needed(factors.minpivot, Δt)
     if icpt.intercept
         Phi = _series_intercept_cached!(icpt, cache, pars.JAx, Δt, naff)
         @inbounds for i in 1:naff
@@ -413,11 +484,15 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
             discrete_ca.dINT[i] = acc
         end
     else
+        _lu_solve_generic!(factors.LU, factors.piv, affine_buffer.s, naff)
         @inbounds for i in 1:naff
             discrete_ca.dINT[i] = affine_buffer.s[i]
         end
     end
 
+    # The Lyapunov solve is restricted to the genuine diffusion block. Static
+    # augmented coordinates have no diffusion and are excluded, as in Stan's
+    # derrind subset; their covariance still propagates through full eJAx.
     @inbounds for j in 1:kdim, i in 1:kdim
         ii = diffusion_state_indices[i]
         jj = diffusion_state_indices[j]
@@ -443,29 +518,18 @@ function _compute_discrete_time_form!(discrete_ca, buffer, DIFFUSIONcov, pars, �
     if series.noise
         V = _series_noise_cached!(series, cache, dynamic_jacobian,
             diffusion_buffer.intermediate, Δt, kdim)
-        @inbounds for j in 1:kdim, i in 1:kdim
-            discrete_ca.dDIFFUSION[diffusion_state_indices[i], diffusion_state_indices[j]] =
-                V[i, j]
-        end
-        return
+        fill!(discrete_ca.dDIFFUSION, zero(eltype(discrete_ca.dDIFFUSION)))
+        _add_block!(discrete_ca.dDIFFUSION, 1, V, diffusion_state_indices)
     end
-    @inbounds for r in 1:kdim, i in 1:kdim
-        value = zero(eltype(diffusion_buffer.intermediate))
-        for q in 1:kdim
-            value += discrete_ca.eJAx[diffusion_state_indices[i], diffusion_state_indices[q]] *
-                diffusion_buffer.out[q, r]
-        end
-        diffusion_buffer.intermediate[i, r] = value
+    return
+end
+
+"""`P[indices, indices] .+= c .* X`, `X` over the listed states alone."""
+@inline function _add_block!(P::AbstractMatrix, c, X::AbstractMatrix, indices)
+    @inbounds for j in eachindex(indices), i in eachindex(indices)
+        P[indices[i], indices[j]] += c * X[i, j]
     end
-    @inbounds for j in 1:kdim, i in 1:kdim
-        value = diffusion_buffer.out[i, j]
-        for r in 1:kdim
-            value -= diffusion_buffer.intermediate[i, r] *
-                discrete_ca.eJAx[diffusion_state_indices[j], diffusion_state_indices[r]]
-        end
-        discrete_ca.dDIFFUSION[diffusion_state_indices[i], diffusion_state_indices[j]] = value
-    end
-    return 
+    return P
 end
 
 """

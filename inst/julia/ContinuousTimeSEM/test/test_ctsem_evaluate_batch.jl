@@ -111,3 +111,24 @@ end
     reversed = ContinuousTimeSEM.ctsem_evaluate_batch(joint, X[:, end:-1:1])
     @test forward == reverse(reversed)
 end
+
+@testset "a point that does not evaluate leaves nothing behind" begin
+    # A pass stopped by a covariance that is not finite leaves its scratch at
+    # NaN; the next point overwrites it or never reads it. A column scaled by
+    # zero once read it, and every later point of the objective was NaN.
+    for (laplace, theta) in (_fresh_nonlinear(), _fresh_twolevel())
+        fresh = ContinuousTimeSEM.ctsem_evaluate(laplace, theta; gradient=true)
+        bad = copy(theta)
+        bad[3] = NaN
+        stopped = try
+            ContinuousTimeSEM.ctsem_evaluate(laplace, bad; gradient=true).value
+        catch
+            NaN
+        end
+        @test !isfinite(stopped)
+        after = ContinuousTimeSEM.ctsem_evaluate(laplace, theta; gradient=true)
+        @test isfinite(fresh.value)
+        @test after.value ≈ fresh.value rtol = 1e-8
+        @test after.gradient ≈ fresh.gradient rtol = 1e-6
+    end
+end
