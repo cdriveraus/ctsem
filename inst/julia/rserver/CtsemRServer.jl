@@ -30,16 +30,28 @@ include(joinpath("connector", "RConnector.jl"))
 # is built; each read where the server's own module reads it. A statement that
 # no longer applies -- a JuliaConnectoR or Julia whose methods differ -- is
 # skipped, and its method compiles at run time as before.
+#
+# ctsem's edits to the server (R/ctJuliaServer.R) reach two methods by
+# dispatch at run time that the trace saw only inside their callers: the
+# writer of each type a result is written as, and the evaluation of a list
+# among a call's arguments. Each is compiled here too.
 const _PRECOMPILE = joinpath(@__DIR__, "precompile_statements.jl")
 include_dependency(_PRECOMPILE)
 if ccall(:jl_generating_output, Cint, ()) == 1
     for line in eachline(_PRECOMPILE)
         startswith(line, "precompile(") || continue
-        try
-            Core.eval(RConnector, Meta.parse(line))
-        catch
+        written = "RConnector.write_message)"
+        for statement in (line, occursin(written, line) ?
+                replace(line, written => "RConnector.write_element)") : nothing)
+            statement === nothing && continue
+            try
+                Core.eval(RConnector, Meta.parse(statement))
+            catch
+            end
         end
     end
+    Core.eval(RConnector, :(precompile(Tuple{typeof(evaluate!), ElementList,
+        CommunicatoR{Sockets.TCPSocket}})))
 end
 
 end

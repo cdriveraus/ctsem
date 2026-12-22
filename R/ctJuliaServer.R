@@ -185,6 +185,9 @@
 # What the server's source needs to be a package, each as `(file, from, to)`
 # with `from` found exactly once, or the layout fails and the session starts the
 # old way: a JuliaConnectoR whose source has moved on is never edited blind.
+# An edit marked `optional` only saves compile time, and is left out where its
+# `from` is not found once; test-julia-rserver.R fails on a JuliaConnectoR
+# where any edit no longer applies.
 #
 # - Its Tables is the package's, not `Main`'s, which a package cannot import.
 # - `ElementList(unnamed::Vector{Any})` is defined twice in reading.jl, by two
@@ -192,12 +195,44 @@
 #   overwritten while it is built. Both give `names` empty, so the second's
 #   `named` loses its default and the first's stands, which is what the
 #   overwrite left anyway.
+# - A call's arguments are evaluated one by one. Evaluating them as a list also
+#   converted the list to a vector of their common type, then discarded it:
+#   a compile for each new argument type.
+# - A result is written by its type at run time. Writing it was compiled for
+#   each type the engine returns, even where only a reference to it is sent:
+#   about 1 s of each route's first fit in a session (dev1, 2026-12-22).
 .ctJuliaServerPatches <- list(
   list("RConnector.jl", "import Main.Tables: istable", "import ..Tables: istable"),
   list("reading.jl", paste0("function ElementList(unnamed::Vector{Any},\n",
     "      named::Dict{Symbol, Any} = Dict{Symbol, Any}(),"),
     paste0("function ElementList(unnamed::Vector{Any},\n",
-      "      named::Dict{Symbol, Any},")))
+      "      named::Dict{Symbol, Any},")),
+  list("evaluating.jl", "   # evaluate arguments\n   evaluate!(call.args, communicator)\n",
+    paste0("   # evaluate arguments, one by one\n",
+      "   args = call.args\n",
+      "   for i in eachindex(args.positionalelements)\n",
+      "      args.positionalelements[i] = evaluate!(args.positionalelements[i], communicator)\n",
+      "   end\n",
+      "   for name in args.names\n",
+      "      args.namedelements[name] = evaluate!(args.namedelements[name], communicator)\n",
+      "   end\n"), optional = TRUE),
+  list("writing.jl", "function write_message(communicator, result)\n",
+    "function write_message(communicator, @nospecialize(result))\n", optional = TRUE),
+  list("writing.jl", "function write_element(communicator, obj::NamedTuple)\n",
+    "function write_element(communicator, @nospecialize(obj::NamedTuple))\n",
+    optional = TRUE),
+  list("writing.jl", "function write_element(communicator, obj::T) where T\n\n   if isstructtype(T)\n",
+    "function write_element(communicator, @nospecialize(obj))\n   T = typeof(obj)\n   if isstructtype(T)\n",
+    optional = TRUE),
+  list("writing.jl", paste0("function write_struct_element(communicator, obj::T,\n",
+      "      attributes::Dict{String, Any} = Dict{String, Any}()) where T\n\n",
+      "   names = fieldnames(T)\n"),
+    paste0("function write_struct_element(communicator, @nospecialize(obj),\n",
+      "      attributes::Dict{String, Any} = Dict{String, Any}())\n",
+      "   T = typeof(obj)\n",
+      "   names = collect(Symbol, fieldnames(T))\n"), optional = TRUE),
+  list("writing.jl", "      fieldvalues = map(name -> getfield(obj, name), names)\n",
+    "      fieldvalues = Any[getfield(obj, name) for name in names]\n", optional = TRUE))
 
 # The package's files, laid out under `dir`: JuliaConnectoR's server source as
 # a package (`.ctJuliaServerPatches`) beside ctsem's template, and the
@@ -215,6 +250,7 @@
     text <- gsub("\r\n", "\n", paste(readLines(path, warn = FALSE), collapse = "\n"),
       fixed = TRUE)
     if (lengths(regmatches(text, gregexpr(patch[[2L]], text, fixed = TRUE))) != 1L) {
+      if (isTRUE(patch$optional)) next
       return(FALSE)
     }
     writeLines(sub(patch[[2L]], patch[[3L]], text, fixed = TRUE), path)
