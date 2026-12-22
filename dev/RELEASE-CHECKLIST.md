@@ -88,6 +88,14 @@ the routine Windows run of `check-standard.yaml`, showed it from the test of a
 busy worker pool, now skipped on CRAN. Run the tests with `TMPDIR` set to an
 empty directory and list it afterwards to find such a test.
 
+**Check the tarball as CRAN's incoming check does.** R checks links from
+README.md and NEWS.md to files only where
+`_R_CHECK_CRAN_INCOMING_CHECK_FILE_URIS_=true` and pandoc is on the PATH. CRAN
+sets both; `--as-cran` alone does not. README's relative link to NEW-IN-4.md,
+which `.Rbuildignore` leaves out, passed every check here and in CI and was
+reported at submission (2026-12-22). `dev/cran-branch-check.R --build` runs
+that check on the cran branch; for a full local check, set both.
+
 **Run the release tier.** Checks that cannot be made cheap -- a recovery that
 needs hundreds of subjects, a stan program compiled at test time -- skip
 unless `CTSEM_SLOW_TESTS=true` (`skip_unless_slow()`); `dev/test-areas.csv`
