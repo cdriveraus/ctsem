@@ -103,8 +103,8 @@ _covexpm_cotangent(k) = [0.03 * (1 + i) + 0.011 * j for i in 1:k, j in 1:k]
     end
 
     @testset "many pullbacks at one matrix, past the slot's map" begin
-        # A slot keeps its Frechet map as a matrix once its pullbacks have cost
-        # what building it does (`_expm_cov_frechet!`): k(k+1)/2 of them. Every
+        # A slot keeps its pullback as a matrix once its pullbacks have cost
+        # what building it does (`_expm_cov_pullback_map!`): k(k+1)/2 of them. Every
         # pullback here, before the map, at its building and after it, against
         # forward mode with its own cotangent.
         for k in (2, 3, 6)

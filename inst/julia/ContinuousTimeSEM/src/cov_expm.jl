@@ -100,11 +100,20 @@ struct ExpmCovScratch{T}
     oktab::Vector{Bool}
     zq::Vector{T}
     zl::Vector{T}
-    # Each slot's pullbacks since it was filled, and once they have cost as
-    # many Frechet derivatives as building it does, the slot's Frechet map as
-    # a matrix (`_expm_cov_frechet!`).
-    Lcount::Vector{Int}
-    Ltab::Vector{Matrix{T}}
+    # Pullbacks through a matrix carrying no derivative, kept as matrices
+    # (`_expm_cov_pullback_map!`) in a store of their own, which the forward
+    # passes' misses never evict: each entry's key (the matrix's values, its
+    # sds on the diagonal) and its pattern's id, what its pullbacks have cost
+    # since it was keyed (in
+    # Float64 pullbacks), whether its map is built, and the map. Used in the
+    # Float64 scratch alone.
+    Pkey::Vector{Matrix{Float64}}
+    Pz::Vector{UInt}
+    Pcount::Vector{Int}
+    Pbuilt::Vector{Bool}
+    Ptab::Vector{Matrix{Float64}}
+    Pn::Base.RefValue{Int}
+    Pnext::Base.RefValue{Int}
 end
 
 function ExpmCovScratch{T}(D::Int) where {T}
@@ -118,7 +127,10 @@ function ExpmCovScratch{T}(D::Int) where {T}
         [zeros(T, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
         [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
         fill(true, _EXPM_CACHE_SLOTS), T[], T[],
-        zeros(Int, _EXPM_CACHE_SLOTS), [zeros(T, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS])
+        [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
+        zeros(UInt, _EXPM_CACHE_SLOTS), zeros(Int, _EXPM_CACHE_SLOTS),
+        fill(false, _EXPM_CACHE_SLOTS),
+        [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS], Ref(0), Ref(1))
 end
 
 # Held in *task*-local storage, keyed by shape.
@@ -230,7 +242,6 @@ function _expm_cov_slot!(sc::ExpmCovScratch{T}, A, __d::Int,
         copyto!(sc.Atab[slot], A)
         sc.Ztab[slot] = cells.id
         sc.oktab[slot] = true
-        sc.Lcount[slot] = 0
         if cells.id == UInt(0)
             my_exp!(sc.Ytab[slot], A, sc.W1, sc.eb, d)
         else
@@ -326,7 +337,116 @@ function _sdcovexpm2cov_pullback!(mat_bar::AbstractMatrix, mat::AbstractMatrix,
         cov_bar::AbstractMatrix, d::Int, cells::CTSEMZeroCells=_CTSEM_NO_ZERO_CELLS)
     d == 0 && return mat_bar
     all(iszero, cov_bar) && return mat_bar
+    _expm_cov_pullback_map!(mat_bar, mat, cov_bar, d, cells) && return mat_bar
     return _sdcovexpm2cov_pullback_body!(mat_bar, mat, cov_bar, d, cells)
+end
+
+"""
+    _expm_cov_pullback_map!(mat_bar, mat, cov_bar, d, cells)
+
+The pullback as a matrix, where `mat` carries no derivative
+(`_constant_deep`): through a fixed matrix the pullback is linear in the
+cotangent, whatever number the cotangent is, so the Float64 scratch keeps it,
+for `mat`'s values, as a map from the cotangent's `d(d+1)/2` coordinates (a
+diagonal cell's, and each pair's sum) to `mat_bar`, built from as many Float64
+pullbacks once its pullbacks have cost that many, and each later pullback is a
+product with it, its Frechet derivatives and the solved cells' fold included.
+The maps have a store of their own: a Laplace unit's own matrices pass
+through the exponential's slots between two pullbacks of a population one, and
+a miss there solves the zero cells again. Its key is the whole matrix, the sds
+included, which the pullback scales by and the exponential's key leaves out. A Laplace unit's sweeps pull DIFFUSION and T0VAR back at duals
+and jets whose matrix no effect reaches; on the affect pilot's tied model
+those pullbacks' Frechet derivatives were a sixth of a Laplace value and
+gradient (dev1, 2026-12-22). Per-subject gradients at Float64 pull one
+covariance back once a subject. `false`, with nothing done, before the map is
+built, where `mat` carries derivatives or is not Float64 underneath, where it
+is diagonal (`_expm_cov_diagonal`) or where the map is not finite (no solution
+for the zero cells): the general route then.
+"""
+function _expm_cov_pullback_map!(mat_bar::AbstractMatrix, mat::AbstractMatrix,
+    cov_bar::AbstractMatrix, __d::Int, cells::CTSEMZeroCells)
+    d = __d
+    T = promote_type(eltype(mat), eltype(cov_bar))
+    _primal_type(T) === Float64 || return false
+    @inbounds for j in 1:d, i in j:d
+        _constant_deep(mat[i, j]) || return false
+    end
+    sc = _expm_cov_scratch(Float64, d)
+    A = sc.A
+    offdiagonal = false
+    @inbounds for j in 1:d, i in 1:d
+        a = Float64(_primal(i >= j ? mat[i, j] : mat[j, i]))
+        A[i, j] = a
+        offdiagonal |= i != j && !iszero(a)
+    end
+    # A diagonal covariance's pullback is the body's closed form.
+    offdiagonal || return false
+    e = 0
+    @inbounds for k in 1:sc.Pn[]
+        sc.Pz[k] == cells.id && _blocks_equal(sc.Pkey[k], A, d) && (e = k; break)
+    end
+    if e == 0
+        e = sc.Pnext[]
+        size(sc.Pkey[e]) == (d, d) || (sc.Pkey[e] = zeros(d, d))
+        copyto!(sc.Pkey[e], A)
+        sc.Pz[e] = cells.id
+        sc.Pcount[e] = 0
+        sc.Pbuilt[e] = false
+        sc.Pn[] = max(sc.Pn[], e)
+        sc.Pnext[] = e == _EXPM_CACHE_SLOTS ? 1 : e + 1
+    end
+    if !sc.Pbuilt[e]
+        (sc.Pcount[e] += max(1, sizeof(T) ÷ 8)) < div(d * (d + 1), 2) &&
+            return false
+        _expm_cov_build_map!(sc, e, mat, d, cells) || return false
+    end
+    P = sc.Ptab[e]
+    c = 0
+    @inbounds for j in 1:d, i in j:d
+        c += 1
+        w = i == j ? cov_bar[i, i] : cov_bar[i, j] + cov_bar[j, i]
+        k = 0
+        for s in 1:d, r in 1:d
+            k += 1
+            p = P[k, c]
+            iszero(p) || (mat_bar[r, s] += p * w)
+        end
+    end
+    return true
+end
+
+"""Entry `e`'s pullback map (`_expm_cov_pullback_map!`): the Float64
+pullback of each cotangent coordinate in turn, at `mat`'s values. `false`
+where it is not finite, the entry's count then starting again."""
+function _expm_cov_build_map!(sc::ExpmCovScratch{Float64}, e::Int,
+    mat::AbstractMatrix, __d::Int, cells::CTSEMZeroCells)
+    d = __d
+    ncol = div(d * (d + 1), 2)
+    P = sc.Ptab[e]
+    size(P) == (d * d, ncol) || (P = sc.Ptab[e] = zeros(d * d, ncol))
+    M = zeros(d, d)
+    @inbounds for j in 1:d, i in j:d
+        M[i, j] = Float64(_primal(mat[i, j]))
+    end
+    E = zeros(d, d)
+    B = zeros(d, d)
+    c = 0
+    for j in 1:d, i in j:d
+        c += 1
+        E[i, j] = 1.0
+        fill!(B, 0.0)
+        _sdcovexpm2cov_pullback_body!(B, M, E, d, cells)
+        E[i, j] = 0.0
+        @inbounds for k in 1:(d * d)
+            P[k, c] = B[k]
+        end
+    end
+    if all(isfinite, P)
+        sc.Pbuilt[e] = true
+    else
+        sc.Pcount[e] = 0
+    end
+    return sc.Pbuilt[e]
 end
 
 function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMatrix,
@@ -405,7 +525,7 @@ function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMat
     # Y = exp(A), and the adjoint of E -> L(A, E) is L(A', .) = L(A, .) for
     # symmetric A, so the same map serves the pullback.
     if !solved
-        _expm_cov_frechet!(sc, slot, A, Ybar, d)
+        my_exp_frechet!(sc.Ytmp, sc.Abar, A, Ybar, sc.fb)
         @inbounds for i in 1:d, j in 1:(i - 1)
             mat_bar[i, j] += sc.Abar[i, j] + sc.Abar[j, i]
         end
@@ -415,7 +535,7 @@ function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMat
     # cells' cotangent goes to the open ones (`_zcov_fold!`). `mask` has done
     # its work, so the fold takes its matrix as scratch.
     S = sc.Stab[slot]
-    _expm_cov_frechet!(sc, slot, S, Ybar, d)
+    my_exp_frechet!(sc.Ytmp, sc.Abar, S, Ybar, sc.fb)
     L = sc.M2
     z = length(cells.rows)
     length(sc.zq) == z || (resize!(sc.zq, z); resize!(sc.zl, z))
@@ -429,52 +549,4 @@ function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMat
         mat_bar[i, j] += sc.Abar[i, j] + sc.Abar[j, i] - (L[i, j] + L[j, i]) / 2
     end
     return mat_bar
-end
-
-"""
-    _expm_cov_frechet!(sc, slot, A, Ybar, d)
-
-`sc.Abar = L(A, Ybar)`, the Frechet derivative of the exponential at the
-slot's matrix `A` (its solved matrix where it has zero cells) in the lower
-triangular direction `Ybar`. The map is linear in `Ybar`, so once a slot's
-pullbacks have cost as many derivatives as the map has columns, the slot keeps
-the map as a matrix and later pullbacks are a product with it. Per-subject
-gradients pull the same covariance back once a subject, a thousand times an
-evaluation on a panel of a thousand. Not over derivative types: a slot is
-found by its values alone.
-"""
-function _expm_cov_frechet!(sc::ExpmCovScratch{T}, slot::Int, A::AbstractMatrix,
-    Ybar::AbstractMatrix, __d::Int) where {T}
-    d = __d
-    ncol = div(d * (d + 1), 2)
-    if _carries_derivatives(T) || (sc.Lcount[slot] += 1) < ncol
-        my_exp_frechet!(sc.Ytmp, sc.Abar, A, Ybar, sc.fb)
-        return sc.Abar
-    end
-    L = sc.Ltab[slot]
-    if sc.Lcount[slot] == ncol
-        size(L) == (d * d, ncol) || (L = sc.Ltab[slot] = zeros(T, d * d, ncol))
-        E = sc.M2
-        c = 0
-        @inbounds for j in 1:d, i in j:d
-            c += 1
-            fill!(E, zero(T))
-            E[i, j] = one(T)
-            my_exp_frechet!(sc.Ytmp, sc.Abar, A, E, sc.fb)
-            for k in 1:(d * d)
-                L[k, c] = sc.Abar[k]
-            end
-        end
-    end
-    fill!(sc.Abar, zero(T))
-    c = 0
-    @inbounds for j in 1:d, i in j:d
-        c += 1
-        y = Ybar[i, j]
-        iszero(y) && continue
-        for k in 1:(d * d)
-            sc.Abar[k] += L[k, c] * y
-        end
-    end
-    return sc.Abar
 end
