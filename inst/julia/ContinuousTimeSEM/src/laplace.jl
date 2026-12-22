@@ -11158,6 +11158,25 @@ function _laplace_level_chol_derivatives(values::AbstractVector{Float64},
 end
 
 """
+    _laplace_level_roots(laplace, theta)
+
+`_laplace_popchols` and `_laplace_level_chol_derivatives` at `theta`, kept in
+the slot's store while `theta` is unchanged: a unit's soft-quadrature setup
+(`_laplace_soft_quadrature_setup`) reads them at every unit and every maximum
+of an evaluation, and the derivatives are a Jacobian each time.
+"""
+function _laplace_level_roots(laplace::CTSEMLaplaceObjective, theta::Vector{Float64})
+    store = laplace.workspaces[_laplace_slot()]
+    held = get(store, :level_roots, nothing)
+    if held === nothing || held.theta != theta
+        held = (theta=copy(theta), Ls=_laplace_popchols(theta, laplace.spec),
+            dL=_laplace_level_chol_derivatives(theta, laplace.spec))
+        store[:level_roots] = held
+    end
+    return held.Ls::Vector{Matrix{Float64}}, held.dL::Vector{Vector{Matrix{Float64}}}
+end
+
+"""
     _laplace_level_chol_derivatives(values, spec, l)
 
 Level `l`'s entry of the above alone, for a caller that steps one level's
