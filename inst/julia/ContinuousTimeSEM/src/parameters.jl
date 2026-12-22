@@ -439,6 +439,11 @@ _ctsem_layout(ax::ComponentArrays.Axis) = CTSEMLayout(ax)
     return i === nothing ? 0 : i
 end
 
+"""Cell `(r, c)` of the layout's matrix `i`: its place in the flat parameter
+vector, column-major."""
+@inline _layout_position(l::CTSEMLayout, i::Integer, r::Integer, c::Integer=1) =
+    l.first[i] + (c - 1) * l.nrows[i] + (r - 1)
+
 """
     CTSEMPars(data, layout)
 
