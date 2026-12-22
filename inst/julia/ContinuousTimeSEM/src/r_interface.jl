@@ -314,12 +314,14 @@ end
 Where each matrix sits in the flat parameter vector: `(names, nrows, ncols,
 ranges)`, with `ranges[j]` the column-major slice belonging to `names[j]`.
 
-One function because two callers need the same answer and one of them cannot
-notice being wrong. `retrieve_axes` uses the ranges to build the
-ComponentArrays axis; `ekf_from_columns` uses them to find the population
-block. That block's range indexes a `view` into the parameter vector, so a
-range computed independently and disagreeing by one would not error -- it would
-read the wrong slice, build a covariance out of it, and return a number.
+One function because every caller needs the same answer and some cannot
+notice being wrong. `CTSEMLayout` takes the ranges, and through it every
+reader of the flat vector, `ekf_from_columns` placing the cells among them;
+`ekf_from_columns` also finds the population block from them, and
+`retrieve_axes` builds the engine tests' ComponentArrays axis. The population
+block's range indexes a `view` into the parameter vector, so a range computed
+independently and disagreeing by one would not error -- it would read the
+wrong slice, build a covariance out of it, and return a number.
 """
 function retrieve_layout(matrix, row, col)
     names, nrows, ncols = retrieve_names_and_dims(matrix, row, col)
@@ -455,8 +457,13 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
             throw(DimensionMismatch("column `$name` has $(length(column)) entries, expected $n"))
     end
 
-    axis = retrieve_axes(matrix, row, col)
-    values = ComponentVector(fill(NaN, n), axis)
+    # Each cell's place in the flat parameter vector. A ComponentArrays axis
+    # placed them once, but it spells the model's matrices into its type, so
+    # each model specification compiled the placement anew, about 0.2 s.
+    layout = CTSEMLayout(retrieve_layout(matrix, row, col)...)
+    place = [_layout_position(layout, _layout_index(layout, Symbol(matrix[i])),
+        Int(row[i]), Int(col[i])) for i in 1:n]
+    values = fill(NaN, n)
 
     # A regular transform that reads a TI predictor -- a T0MEANS or T0VAR cell
     # (`.ctJuliaResolveStaticRefs`) -- reads it from the tail of the subject's
@@ -469,80 +476,67 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
         transform, parnumber, ti_tail_offset, n_tipreds)
 
     # Which flattened position each free parameter occupies.
-    map_from = ComponentVector(zeros(Int, n), axis)
-    @inbounds for i in 1:n
+    map_from = zeros(Int, n)
+    for i in 1:n
         pn = regular_parnumber[i]
         pn == 0 && continue
-        @view(map_from[Symbol(matrix[i])])[Int(row[i]), Int(col[i])] = pn
+        map_from[place[i]] = pn
     end
-    par_pos = getdata(map_from) .|> !iszero
+    par_pos = map_from .|> !iszero
     map_from = map_from[par_pos]
 
     # Regular (population) transforms.
-    reg_tfs = ComponentVector(Vector{Any}(undef, n), axis)
-    @inbounds for i in 1:n
+    reg_tfs = Vector{Any}(undef, n)
+    for i in 1:n
         pn = regular_parnumber[i]
         pn == 0 && continue
         expression = isempty(regular_text[i]) ? "param[$(pn)]" : regular_text[i]
-        @view(reg_tfs[Symbol(matrix[i])])[Int(row[i]), Int(col[i])] =
-            _regular_transform_closure(expression; compile=compile_transforms)
+        reg_tfs[place[i]] = _regular_transform_closure(expression;
+            compile=compile_transforms)
     end
     tfs_pos = par_pos
-    reg_tfs = getdata(reg_tfs)[tfs_pos]
+    reg_tfs = reg_tfs[tfs_pos]
 
     # State-dependent transforms, split by the point in the row at which the
     # forward filter needs them to be current.
     # Each held as a `CTSEMExpr` when it is in that vocabulary, so the model's
     # type does not depend on its expressions (transform_expr.jl); otherwise,
     # or when asked, compiled into a closure.
-    layout = CTSEMLayout(retrieve_layout(matrix, row, col)...)
     complex_transform(source) = begin
         e = compile_transforms ? nothing : _ctsem_expr(source, layout)
         e === nothing || return e
         _transform_closure(_ctsem_flat_cells(generate_complex_transform_string(source), layout))
     end
-    predict_tfs = ComponentVector(Array{Any}(undef, n), axis)
-    update_tfs = ComponentVector(Array{Any}(undef, n), axis)
-    td_tfs = ComponentVector(Array{Any}(undef, n), axis)
-    @inbounds for i in 1:n
-        target_row = Int(row[i])
-        target_col = Int(col[i])
-        name = Symbol(matrix[i])
-        if !isempty(predicttransform[i])
-            @view(predict_tfs[name])[target_row, target_col] =
-                complex_transform(String(predicttransform[i]))
-        end
-        if !isempty(updatetransform[i])
-            @view(update_tfs[name])[target_row, target_col] =
-                complex_transform(String(updatetransform[i]))
-        end
-        if !isempty(tdtransform[i])
-            @view(td_tfs[name])[target_row, target_col] =
-                complex_transform(String(tdtransform[i]))
-        end
+    predict_tfs = Vector{Any}(undef, n)
+    update_tfs = Vector{Any}(undef, n)
+    td_tfs = Vector{Any}(undef, n)
+    for i in 1:n
+        isempty(predicttransform[i]) ||
+            (predict_tfs[place[i]] = complex_transform(String(predicttransform[i])))
+        isempty(updatetransform[i]) ||
+            (update_tfs[place[i]] = complex_transform(String(updatetransform[i])))
+        isempty(tdtransform[i]) ||
+            (td_tfs[place[i]] = complex_transform(String(tdtransform[i])))
     end
 
-    ptfs_raw = getdata(predict_tfs)
-    utfs_raw = getdata(update_tfs)
-    ttfs_raw = getdata(td_tfs)
-    ptf_pos = [isassigned(ptfs_raw, idx) for idx in eachindex(ptfs_raw)]
-    utf_pos = [isassigned(utfs_raw, idx) for idx in eachindex(utfs_raw)]
-    ttf_pos = [isassigned(ttfs_raw, idx) for idx in eachindex(ttfs_raw)]
+    ptf_pos = [isassigned(predict_tfs, idx) for idx in eachindex(predict_tfs)]
+    utf_pos = [isassigned(update_tfs, idx) for idx in eachindex(update_tfs)]
+    ttf_pos = [isassigned(td_tfs, idx) for idx in eachindex(td_tfs)]
     predict_tfs = predict_tfs[ptf_pos]
     update_tfs = update_tfs[utf_pos]
     td_tfs = td_tfs[ttf_pos]
 
     # Fixed values.
-    @inbounds for i in 1:n
+    for i in 1:n
         v = value[i]
         isnan(v) && continue
-        @view(values[Symbol(matrix[i])])[Int(row[i]), Int(col[i])] = v
+        values[place[i]] = v
     end
-    fixed_positions = getdata(values) .|> !isnan
+    fixed_positions = values .|> !isnan
     fixed_values = values[fixed_positions]
 
     # The population block's slice of the flat vector, read from the same
-    # layout the axis is built from rather than derived again. `RAWPOPVAR` is
+    # layout the cells were placed by rather than derived again. `RAWPOPVAR` is
     # present only when the R side emits it, which it does for a model whose
     # population covariance is its own matrix rather than part of T0VAR.
     population_range = let (bnames, _, _, branges) =
@@ -819,11 +813,11 @@ function _ctsem_flat_cells(text::AbstractString, layout::CTSEMLayout)
         r = parse(Int, m.captures[2])
         if m.captures[3] === nothing
             1 <= r <= nr * nc || return ref
-            return string("ctx.pars[", layout.first[i] + r - 1, "]")
+            return string("ctx.pars[", _layout_position(layout, i, r), "]")
         end
         c = parse(Int, m.captures[3])
         (1 <= r <= nr && 1 <= c <= nc) || return ref
-        return string("ctx.pars[", layout.first[i] + (c - 1) * nr + (r - 1), "]")
+        return string("ctx.pars[", _layout_position(layout, i, r, c), "]")
     end)
 end
 
