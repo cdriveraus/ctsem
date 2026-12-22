@@ -102,6 +102,24 @@ _covexpm_cotangent(k) = [0.03 * (1 + i) + 0.011 * j for i in 1:k, j in 1:k]
         end
     end
 
+    @testset "many pullbacks at one matrix, past the slot's map" begin
+        # A slot keeps its Frechet map as a matrix once its pullbacks have cost
+        # what building it does (`_expm_cov_frechet!`): k(k+1)/2 of them. Every
+        # pullback here, before the map, at its building and after it, against
+        # forward mode with its own cotangent.
+        for k in (2, 3, 6)
+            v = _covexpm_coords(k)
+            m = _covexpm_unpack(v, k, Float64)
+            for r in 1:(div(k * (k + 1), 2) + 3)
+                cb = _covexpm_cotangent(k) .* (1 + 0.3 * r) .+ 0.05 * sinpi(0.17 * r)
+                analytic = ForwardDiff.gradient(x -> sum(cb .* _covexpm_sigma(x, k, 2)), v)
+                mb = zeros(k, k)
+                ContinuousTimeSEM._sdcovexpm2cov_pullback!(mb, m, cb, k)
+                @test _covexpm_pack(mb, k) ≈ analytic rtol = 1e-9
+            end
+        end
+    end
+
     @testset "a diagonal input takes the closed form, the general route at A = 0" begin
         # Off-diagonals exactly zero -- the default MANIFESTVAR -- skip the
         # exponential and its Frechet derivative (`_expm_cov_diagonal`).

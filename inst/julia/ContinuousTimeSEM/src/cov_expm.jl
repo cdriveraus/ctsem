@@ -1,9 +1,8 @@
 ## An alternative covariance construction: Sigma = D * normalise(exp(A)) * D.
 ##
-## Selected by `choleskymats == 2` -- covmattransform='z' -- so both routes can
-## be compared
-## in one build with nothing else differing. The default is off, and with it off
-## `sdcovsqrt2cov!` reproduces `constraincorsqrt1` to 1e-16.
+## Selected by `choleskymats == 2` -- covmattransform='z', the default -- so
+## both routes can be compared in one build with nothing else differing. Under
+## the other transforms `sdcovsqrt2cov!` reproduces `constraincorsqrt1` to 1e-16.
 ##
 ## Why it exists: `constraincorsqrt1` is not onto the space of correlation
 ## matrices, and a gradient optimiser strands on it -- at k=12, 1 of 30 matched
@@ -101,6 +100,11 @@ struct ExpmCovScratch{T}
     oktab::Vector{Bool}
     zq::Vector{T}
     zl::Vector{T}
+    # Each slot's pullbacks since it was filled, and once they have cost as
+    # many Frechet derivatives as building it does, the slot's Frechet map as
+    # a matrix (`_expm_cov_frechet!`).
+    Lcount::Vector{Int}
+    Ltab::Vector{Matrix{T}}
 end
 
 function ExpmCovScratch{T}(D::Int) where {T}
@@ -113,7 +117,8 @@ function ExpmCovScratch{T}(D::Int) where {T}
         zeros(UInt, _EXPM_CACHE_SLOTS),
         [zeros(T, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
         [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
-        fill(true, _EXPM_CACHE_SLOTS), T[], T[])
+        fill(true, _EXPM_CACHE_SLOTS), T[], T[],
+        zeros(Int, _EXPM_CACHE_SLOTS), [zeros(T, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS])
 end
 
 # Held in *task*-local storage, keyed by shape.
@@ -225,6 +230,7 @@ function _expm_cov_slot!(sc::ExpmCovScratch{T}, A, __d::Int,
         copyto!(sc.Atab[slot], A)
         sc.Ztab[slot] = cells.id
         sc.oktab[slot] = true
+        sc.Lcount[slot] = 0
         if cells.id == UInt(0)
             my_exp!(sc.Ytab[slot], A, sc.W1, sc.eb, d)
         else
@@ -399,7 +405,7 @@ function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMat
     # Y = exp(A), and the adjoint of E -> L(A, E) is L(A', .) = L(A, .) for
     # symmetric A, so the same map serves the pullback.
     if !solved
-        my_exp_frechet!(sc.Ytmp, sc.Abar, A, Ybar, sc.fb)
+        _expm_cov_frechet!(sc, slot, A, Ybar, d)
         @inbounds for i in 1:d, j in 1:(i - 1)
             mat_bar[i, j] += sc.Abar[i, j] + sc.Abar[j, i]
         end
@@ -409,7 +415,7 @@ function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMat
     # cells' cotangent goes to the open ones (`_zcov_fold!`). `mask` has done
     # its work, so the fold takes its matrix as scratch.
     S = sc.Stab[slot]
-    my_exp_frechet!(sc.Ytmp, sc.Abar, S, Ybar, sc.fb)
+    _expm_cov_frechet!(sc, slot, S, Ybar, d)
     L = sc.M2
     z = length(cells.rows)
     length(sc.zq) == z || (resize!(sc.zq, z); resize!(sc.zl, z))
@@ -423,4 +429,52 @@ function _sdcovexpm2cov_pullback_body!(mat_bar::AbstractMatrix, mat::AbstractMat
         mat_bar[i, j] += sc.Abar[i, j] + sc.Abar[j, i] - (L[i, j] + L[j, i]) / 2
     end
     return mat_bar
+end
+
+"""
+    _expm_cov_frechet!(sc, slot, A, Ybar, d)
+
+`sc.Abar = L(A, Ybar)`, the Frechet derivative of the exponential at the
+slot's matrix `A` (its solved matrix where it has zero cells) in the lower
+triangular direction `Ybar`. The map is linear in `Ybar`, so once a slot's
+pullbacks have cost as many derivatives as the map has columns, the slot keeps
+the map as a matrix and later pullbacks are a product with it. Per-subject
+gradients pull the same covariance back once a subject, a thousand times an
+evaluation on a panel of a thousand. Not over derivative types: a slot is
+found by its values alone.
+"""
+function _expm_cov_frechet!(sc::ExpmCovScratch{T}, slot::Int, A::AbstractMatrix,
+    Ybar::AbstractMatrix, __d::Int) where {T}
+    d = __d
+    ncol = div(d * (d + 1), 2)
+    if _carries_derivatives(T) || (sc.Lcount[slot] += 1) < ncol
+        my_exp_frechet!(sc.Ytmp, sc.Abar, A, Ybar, sc.fb)
+        return sc.Abar
+    end
+    L = sc.Ltab[slot]
+    if sc.Lcount[slot] == ncol
+        size(L) == (d * d, ncol) || (L = sc.Ltab[slot] = zeros(T, d * d, ncol))
+        E = sc.M2
+        c = 0
+        @inbounds for j in 1:d, i in j:d
+            c += 1
+            fill!(E, zero(T))
+            E[i, j] = one(T)
+            my_exp_frechet!(sc.Ytmp, sc.Abar, A, E, sc.fb)
+            for k in 1:(d * d)
+                L[k, c] = sc.Abar[k]
+            end
+        end
+    end
+    fill!(sc.Abar, zero(T))
+    c = 0
+    @inbounds for j in 1:d, i in j:d
+        c += 1
+        y = Ybar[i, j]
+        iszero(y) && continue
+        for k in 1:(d * d)
+            sc.Abar[k] += L[k, c] * y
+        end
+    end
+    return sc.Abar
 end

@@ -188,6 +188,22 @@ end
     end
 end
 
+@testset "many reverse passes at one matrix, past the slot's map" begin
+    # The solved matrix's Frechet map is kept as a matrix after k(k+1)/2
+    # pullbacks at it (`_expm_cov_frechet!`), and the fold of the solved cells
+    # reads what it returns.
+    for (k, zs) in _COVZERO_PATTERNS[[1, 3, 4]]
+        cells = _covzero_cells(k, zs)
+        v = _covzero_point(k, cells)
+        for r in 1:(div(k * (k + 1), 2) + 3)
+            cb = [0.03 * (1 + i) * (1 + 0.3 * r) + 0.011 * j + 0.05 * sinpi(0.17 * r)
+                  for i in 1:k, j in 1:k]
+            forward = ForwardDiff.gradient(x -> sum(cb .* _covzero_sigma(x, k, cells)), v)
+            @test _covzero_pull(v, cb, k, cells) ≈ forward rtol = 1e-9
+        end
+    end
+end
+
 @testset "at a trace jet" begin
     # A jet's first parts and its summed second part, against forward mode
     # along the same directions.
