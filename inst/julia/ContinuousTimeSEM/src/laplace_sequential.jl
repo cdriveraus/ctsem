@@ -221,7 +221,7 @@ function _laplace_sequential_shared(laplace::CTSEMLaplaceObjective, U::Integer,
     ews = _laplace_workspace!(laplace, Float64, length(theta)).ekf_ws
     return (i=laplace.units.members[U][1], hyb=hyb, hybrid=hybrid, lv=lv,
         B=hybrid ? _hybrid_dev_map(hyb, lv, theta) : zeros(0, 0),
-        W=ForwardDiff.npartials(S), n=ews.state_dim, m=ews.manifest_dim,
+        W=ForwardDiff.npartials(S), n=ews.state_dim::Int, m=ews.manifest_dim::Int,
         nall=length(sp.mutables))
 end
 
@@ -497,9 +497,11 @@ function _laplace_sequential_filtered!(out, laplace::CTSEMLaplaceObjective, U::I
     D = _hybrid_on(hyb) ? _hybrid_neff(hyb) : 0
     B = D > 0 ? _hybrid_dev_map(hyb, lv, theta) : zeros(Float64, nrandomeffects(lv), 0)
     items = collect(1:D)
+    # A workspace comes out of an untyped store: typed here, the row loop below
+    # indexes the traces without a dynamic call at each element.
     ews = _laplace_workspace!(laplace, Float64, length(theta)).ekf_ws
-    n = ews.state_dim
-    m = ews.manifest_dim
+    n = ews.state_dim::Int
+    m = ews.manifest_dim::Int
     W = ForwardDiff.npartials(S)
     traces = CTSEMKalmanTrace{S}[]
     own = _laplace_record(so)
