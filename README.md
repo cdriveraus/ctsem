@@ -22,7 +22,7 @@ between subjects.
 
 [Website](https://cdriveraus.github.io/ctsem/) · [Getting
 started](https://cdriveraus.github.io/ctsem/articles/ctsem.html) · [New
-in version 4](NEW-IN-4.md) · [Tutorial
+in version 4](https://github.com/cdriveraus/ctsem/blob/master/NEW-IN-4.md) · [Tutorial
 paper](https://doi.org/10.31234/osf.io/4q9ex)
 
 ## Features
@@ -317,6 +317,6 @@ older code still runs.
 | `ctStanDiscreteParsPlot()` | `ctDiscreteParsPlot()`          |
 | `ctStanContinuousPars()`   | `ctSummaryMatrices()`           |
 
-Renames in version 4 are listed in [New in version 4](NEW-IN-4.md).
+Renames in version 4 are listed in [New in version 4](https://github.com/cdriveraus/ctsem/blob/master/NEW-IN-4.md).
 
 </details>

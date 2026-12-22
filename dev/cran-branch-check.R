@@ -120,6 +120,22 @@ if ("--build" %in% args) {
       problem("The tarball's vignettes are ", paste(sort(stubs), collapse = ", "),
         "; expected ", paste(sort(shipped_vignettes), collapse = ", "), ".")
     cat("Tarball vignettes:", paste(sort(stubs), collapse = ", "), "\n")
+    # Links from README.md and NEWS.md to files the tarball leaves out, such
+    # as NEW-IN-4.md, found as CRAN's incoming check finds them. R checks
+    # them only where this variable is set, and reads the markdown through
+    # pandoc.
+    if (!nzchar(Sys.which("pandoc"))) {
+      problem("pandoc is not on the PATH, so the links in README.md and NEWS.md were not checked.")
+    } else {
+      untar(tarball, exdir = out, tar = "internal")
+      Sys.setenv("_R_CHECK_CRAN_INCOMING_CHECK_FILE_URIS_" = "true")
+      incoming <- tools:::.check_package_CRAN_incoming(file.path(out, "ctsem"),
+        localOnly = TRUE)
+      bad <- incoming$bad_file_URIs
+      for (i in seq_len(NROW(bad))) problem(bad[i, 2], " links to ", bad[i, 1],
+        ", which is not in the tarball: link to it on GitHub.")
+      cat("File links checked in the tarball:", NROW(bad), "bad\n")
+    }
   }
 }
 
