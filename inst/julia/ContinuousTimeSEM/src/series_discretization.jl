@@ -79,6 +79,15 @@ end
 # `_series_terms`.
 const _CTSEM_SERIES_THETA = 0.25
 const _CTSEM_SERIES_MAXTERMS = 20
+# From a table of the drift's powers a Taylor term costs a sum, where a doubling
+# costs two or three products, so the table's series runs to a norm of 1, as
+# the exponential's does (`_CTSEM_EXP_THETA`): two doublings fewer a row, and
+# 27 terms for the noise's third derivatives. Horner's rule pays a product a
+# term and keeps 0.25. The table's powers then overflow at a drift norm of
+# about 1e11 rather than 1e16, and such a point's value is not finite: a point
+# no fit has any business evaluating, as below.
+const _CTSEM_SERIES_TABLE_THETA = 1.0
+const _CTSEM_SERIES_TABLE_MAXTERMS = 28
 # Doublings are capped so that an absurd trial point cannot grow the tapes
 # without bound. Past || J dt || = 0.25 * 2^64, about 5e18, the scaled step no
 # longer meets the Taylor bound and the result is inaccurate -- a point no fit
@@ -219,20 +228,22 @@ function _series_terms(z::Float64, most::Int=_CTSEM_SERIES_MAXTERMS)
     return k + 2
 end
 
-"""Doublings and scaled step for `h * J`, and the Taylor terms for `factor * z`."""
+"""Doublings and scaled step for `h * J`, and the Taylor terms for `factor * z`:
+scaled to `theta`, at most `most` terms (a table's, `_CTSEM_SERIES_TABLE_THETA`)."""
 function _series_plan!(buf::SeriesKernelBuffer, J::AbstractMatrix, h, p::Int,
-    factor::Float64)
+    factor::Float64, theta::Float64=_CTSEM_SERIES_THETA,
+    most::Int=_CTSEM_SERIES_MAXTERMS)
     hval = Float64(_primal(h))
     nrm = _series_norm1(J, p) * hval
     s = 0
-    if isfinite(nrm) && nrm > _CTSEM_SERIES_THETA
-        s = min(ceil(Int, log2(nrm / _CTSEM_SERIES_THETA)), _CTSEM_SERIES_MAXDOUBLINGS)
+    if isfinite(nrm) && nrm > theta
+        s = min(ceil(Int, log2(nrm / theta)), _CTSEM_SERIES_MAXDOUBLINGS)
     end
     scale = 2.0^s
     h0 = hval / scale
     z = isfinite(nrm) ? factor * nrm / scale : 0.0
     buf.s = s
-    buf.m = _series_terms(z)
+    buf.m = _series_terms(z, most)
     buf.h0 = h0
     n = buf.n
     _series_grow!(buf.horner, buf.m, n)
@@ -758,7 +769,8 @@ end
 function _series_noise_table!(buf::SeriesKernelBuffer{T}, tab::SeriesTable{T}, h,
     p::Int) where {T}
     _CTSEM_OPCOUNT.series_noise[] += 1
-    _series_plan!(buf, tab.J, h, p, 2.0)
+    _series_plan!(buf, tab.J, h, p, 2.0, _CTSEM_SERIES_TABLE_THETA,
+        _CTSEM_SERIES_TABLE_MAXTERMS)
     s, m, h0 = buf.s, buf.m, buf.h0
     _series_table_extend!(tab, m)
     out = _series_block(buf.out, p)
@@ -800,7 +812,8 @@ end
 function _series_intercept_table!(buf::SeriesKernelBuffer{T}, tab::SeriesTable{T}, h,
     p::Int) where {T}
     _CTSEM_OPCOUNT.series_intercept[] += 1
-    _series_plan!(buf, tab.J, h, p, 1.0)
+    _series_plan!(buf, tab.J, h, p, 1.0, _CTSEM_SERIES_TABLE_THETA,
+        _CTSEM_SERIES_TABLE_MAXTERMS)
     s, m, h0 = buf.s, buf.m, buf.h0
     _series_table_extend!(tab, s > 0 ? m + 1 : m)
     out = _series_block(buf.out, p)
