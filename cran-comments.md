@@ -32,7 +32,9 @@ and tests that need Julia are skipped.
 
 ## R CMD check results
 
-0 errors | 0 warnings | 0 notes, apart from Ubuntu's compiler flags.
+0 errors | 0 warnings | 0 notes, apart from Ubuntu's compiler flags and, on
+Windows, CRLF line endings in the Stan C++ files that rstantools generates at
+install, as for 3.11.1.
 
 The source package is 7.4 MB, mostly the Julia engine and four vignettes
 included as HTML, since they fit models with Julia. The installed size is large
