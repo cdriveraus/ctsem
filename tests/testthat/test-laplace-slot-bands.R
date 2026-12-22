@@ -588,11 +588,12 @@ test_that("a nested unit whose curvature does not factor floors its pivots", {
   expect_equal(as.numeric(r$g), as.numeric(r$fd), tolerance = 1e-5)
   expect_gt(r$zfloored, 0)
   expect_equal(as.numeric(r$tz), as.numeric(r$fz), tolerance = 1e-5)
-  # Further out the members explode: the unit's value at the origin is about
-  # -3e37. A mode is called found only where it was measured, and a solve
-  # that cannot move stops, so no probe starts from a point that is no mode
-  # and no solve runs to its cap (a value took 114 s and every probe ran to
-  # the cap before). A solve that fails is tried again with each limit on its
+  # Further out the members explode, and the unit's curvature is so large
+  # that a step from the origin is about 1e-20 prior sds. A mode is called
+  # found only where it was measured, and a solve that cannot move at the
+  # effects' scale stops, so no probe starts from a point that is no mode and
+  # no solve runs to its cap (a value took 114 s and every probe ran to the
+  # cap before). A solve that fails is tried again with each limit on its
   # steps, a few iterations each.
   worse <- bad
   worse[diagp] <- 2
