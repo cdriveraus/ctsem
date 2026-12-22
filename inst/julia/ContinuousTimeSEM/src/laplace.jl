@@ -4757,10 +4757,11 @@ finite, so an unusable number can never certify a mode.
 end
 
 """Whether `step` cannot move `u`: every entry under the resolution of a double at
-the coordinate's size, or at one, the effects' prior sd."""
+the coordinate's size, or at one, the effects' prior sd. A step that is not a
+number moves it, to somewhere the line search finds no value."""
 @inline function _laplace_step_stuck(u::AbstractVector{Float64}, step::AbstractVector{Float64})
     @inbounds for i in eachindex(u, step)
-        abs(step[i]) > eps(Float64) * max(abs(u[i]), 1.0) && return false
+        abs(step[i]) <= eps(Float64) * max(abs(u[i]), 1.0) || return false
     end
     return true
 end
