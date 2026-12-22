@@ -331,7 +331,7 @@ test_that("a fresh session's first follow-ups of a fit compile almost nothing", 
       cores = 1L))
   extra <- list(
     augmented = list(
-      particle = function(fit) ctParticleLik(fit, particles = 20, cores = 1L)),
+      particle = function(fit) ctsem:::ctParticleLik(fit, particles = 20, cores = 1L)),
     laplace = list(sampled = function(fit) ctFit(.data(), .model(),
       backend = "julia", sample = TRUE, priors = TRUE, cores = 1L, verbose = 0,
       sampleControl = list(chains = 1L, draws = 5L, maxdepth = 3L,

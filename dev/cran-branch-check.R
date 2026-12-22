@@ -15,6 +15,10 @@
 # - a vignette: take its name out of the .Rbuildignore line that lists the
 #   left-out vignettes, and restore the references to it in the shipped pages.
 #
+# A test that runs code in a fresh R session sees only the exports, so it
+# calls a held back function as `ctsem:::name`; tests run in the package's
+# namespace and need nothing.
+#
 # Bringing juliaFit in: `git merge juliaFit` on this branch, then
 # `Rscript dev/document.R` and this script. A merge can bring back a link to a
 # left-out function or a reference to a left-out vignette; this script names
@@ -47,6 +51,17 @@ for (rd in list.files("man", "[.]Rd$", full.names = TRUE)) {
   for (f in held_back_functions) {
     hit <- grep(paste0("\\\\link(\\[[^]]*\\])?\\{", f, "\\}"), text)
     if (length(hit)) problem(rd, ":", hit[1], " links to ", f, ".")
+  }
+}
+
+# Tests that start a fresh R session, where only the exports are visible.
+for (test in list.files("tests/testthat", "[.]R$", full.names = TRUE)) {
+  text <- read(test)
+  if (!any(grepl("R[.]home\\(\"bin\"\\)|callr::", text))) next
+  for (f in held_back_functions) {
+    hit <- grep(paste0("(?<![:\\w.])", f, "\\("), text, perl = TRUE)
+    if (length(hit)) problem(test, ":", hit[1], " calls ", f,
+      " by name in a file that starts fresh R sessions: use ctsem:::", f, ".")
   }
 }
 
