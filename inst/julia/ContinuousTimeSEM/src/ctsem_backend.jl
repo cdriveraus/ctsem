@@ -883,25 +883,37 @@ function _ctsem_keep_rows(sub::ContinuousEKFObjective, keep::Vector{Int})
         relin_steps=isempty(sub.relin) ? Int[] : sub.relin[keep])
 end
 
+"""
+    _ctsem_row_loglikelihood(objective, values)
+
+Each data row's log likelihood, every row of `full_subjects` in order: one
+filter pass a subject, as `objective(values)` runs it, its row terms read off a
+trace (`CTSEMKalmanTrace.llrow`). A row with nothing observed adds zero. A
+subject whose filter integrates random effects (`CTSEMHybrid`) gets NaN rows:
+their closing term belongs to the whole trajectory, as on the Laplace route.
+Each row was once the difference of the likelihoods of the subject's rows up to
+it, a pass for every row, which cost a fit's last evaluation more than the
+rest of its optimisation on a long series.
+"""
 function _ctsem_row_loglikelihood(objective::CTSEMObjective, values::AbstractVector)
-    contributions = Vector{eltype(values)}()
-    for subject_objective in objective.full_subjects
-        previous = zero(eltype(values))
-        nrows = size(subject_objective.data, 2)
-        for row in 1:nrows
-            prefix = ContinuousEKFObjective(objective.params,
-                Matrix(subject_objective.data[:, 1:row]),
-                collect(subject_objective.timesteps[1:row]);
-                tdpreds=Matrix(subject_objective.tdpreds[:, 1:row]),
-                tipreds=subject_objective.tipreds, subject=subject_objective.subject,
-                max_timestep=_ctsem_subject_substeps(subject_objective.max_timestep, 1:row),
-                relin_steps=_ctsem_subject_relin(subject_objective.relin, 1:row))
-            current = prefix(values)
-            push!(contributions, current - previous)
-            previous = current
-        end
+    subjects = objective.full_subjects
+    p = Vector{Float64}(values)
+    lengths = [size(sub.data, 2) for sub in subjects]
+    out = fill(NaN, sum(lengths))
+    trace = nothing
+    at = 0
+    for (sub, nobs) in zip(subjects, lengths)
+        ws = _get_or_init_objective_workspace!(sub, Float64)
+        trace === nothing && (trace = CTSEMKalmanTrace(Float64, ws.state_dim,
+            ws.manifest_dim, maximum(lengths), 1, length(objective.params.mutables)))
+        trace.offset = 0
+        trace.current_subject = 1
+        fill!(view(trace.llrow, 1:nobs), NaN)
+        _ekf_run(ws, sub, p, _ctsem_tipred_vector(sub.tipreds, p, ws.tipred_row), trace)
+        ws.hyb.active || copyto!(out, at + 1, trace.llrow, 1, nobs)
+        at += nobs
     end
-    contributions
+    return out
 end
 
 function _ctsem_subject_ranges(subject_starts::AbstractVector, timesteps::AbstractVector,
