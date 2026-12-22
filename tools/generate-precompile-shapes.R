@@ -146,16 +146,26 @@ correction_refined <- function(fit, dat, model) {
     ns$.ctLaplaceContinueDefaults, list(check = FALSE, tolerance = -1)))
 }
 
+# The optimiser's coreset stages, which `optimcontrol$coreset = 'auto'` runs
+# only on large data (`.ctJuliaCoresetOn()`), by name on these few subjects:
+# the L-BFGS stage is compiled for the plan it carries, so a session's first
+# fit on large data compiled the optimiser again, about 0.8 s on each route
+# (dev1, 2026-12-22). A refit after the shape's own, which with its follow-ups
+# keeps the default, the plan small data take.
+coreset_refit <- function(route) list(coreset = function(fit, dat, model)
+  ctFit(dat, model, backend = "julia", intoverpop = route, cores = 1L,
+    optimcontrol = list(coreset = TRUE)))
+
 shapes <- list(
   # One latent, two Gaussian indicators, a random intercept, on each route:
   # `image_model()` in tests/testthat/helper-julia.R, which tests fit so that a
   # fit costs seconds.
   gaussian_augmented = list(route = "augmented", model = function() cint_model(c("y1", "y2")),
     data = function() indicators(sim_latent(8, 6), c("y1", "y2")),
-    followups = followups),
+    followups = c(followups, coreset_refit("augmented"))),
   gaussian_laplace = list(route = "laplace", model = function() cint_model(c("y1", "y2")),
     data = function() indicators(sim_latent(8, 6), c("y1", "y2")),
-    followups = c(followups, sampled_fit)),
+    followups = c(followups, sampled_fit, coreset_refit("laplace"))),
   # The same without the random effect: the plain filter, whose Hessians (the
   # Newton finish's and the certification's) take the hand-coded second order
   # (`tangent_hessian.jl`), which the shapes with random effects do not reach.
