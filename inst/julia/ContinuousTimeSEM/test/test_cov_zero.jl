@@ -189,9 +189,8 @@ end
 end
 
 @testset "many reverse passes at one matrix, past the slot's map" begin
-    # The solved matrix's Frechet map is kept as a matrix after k(k+1)/2
-    # pullbacks at it (`_expm_cov_frechet!`), and the fold of the solved cells
-    # reads what it returns.
+    # The pullback, the solved cells' fold included, is kept as a matrix after
+    # k(k+1)/2 pullbacks at it (`_expm_cov_pullback_map!`).
     for (k, zs) in _COVZERO_PATTERNS[[1, 3, 4]]
         cells = _covzero_cells(k, zs)
         v = _covzero_point(k, cells)
@@ -200,6 +199,49 @@ end
                   for i in 1:k, j in 1:k]
             forward = ForwardDiff.gradient(x -> sum(cb .* _covzero_sigma(x, k, cells)), v)
             @test _covzero_pull(v, cb, k, cells) ≈ forward rtol = 1e-9
+        end
+    end
+end
+
+@testset "many reverse passes at one matrix, cotangents carrying derivatives" begin
+    # A Laplace unit's sweeps pull a covariance no effect reaches back at duals
+    # and jets: the matrix carries no derivative, the cotangent does. Before
+    # the map is built, at its building and after it, each component of the
+    # result against forward mode with that component's cotangent. Between two
+    # pullbacks the forward pass builds more other matrices than the
+    # exponential keeps, as a Laplace unit's own matrices do, and two matrices
+    # alike but for their sds are pulled back in turn.
+    for (k, zs) in _COVZERO_PATTERNS[[1, 3]], code in (:solved, :plain)
+        cells = code == :solved ? _covzero_cells(k, zs) : CT._CTSEM_NO_ZERO_CELLS
+        v1 = _covzero_point(k, cells)
+        v2 = copy(v1)
+        v2[1:k] .*= 1.3
+        pack(out) = vcat([out[i, i] for i in 1:k], [out[i, j] for (i, j) in _covzero_open(k, cells)])
+        D = ForwardDiff.Dual{Nothing,Float64,2}
+        J = CT.CTSEMTraceJet{2}
+        for r in 1:(2 * div(k * (k + 1), 2) + 3)
+            v = isodd(r) ? v1 : v2
+            M = _covzero_unpack(v, k, cells)
+            ref(cb) = ForwardDiff.gradient(x -> sum(cb .* _covzero_sigma(x, k, cells)), v)
+            c0, c1, c2 = ([0.03 * (1 + i) * (1 + 0.3 * r + e) + 0.011 * j + 0.05 * sinpi(0.17 * r + e)
+                for i in 1:k, j in 1:k] for e in (0.0, 0.4, 0.9))
+            for o in 1:(CT._EXPM_CACHE_SLOTS + 1)
+                _covzero_sigma(v .* (1 + 0.01 * o), k, cells)
+            end
+            cd = [D(c0[i, j], ForwardDiff.Partials((c1[i, j], c2[i, j]))) for i in 1:k, j in 1:k]
+            out = zeros(D, k, k)
+            CT._sdcovexpm2cov_pullback!(out, D.(M), cd, k, cells)
+            g = pack(out)
+            @test ForwardDiff.value.(g) ≈ ref(c0) rtol = 1e-9
+            @test [ForwardDiff.partials(x)[1] for x in g] ≈ ref(c1) rtol = 1e-9
+            @test [ForwardDiff.partials(x)[2] for x in g] ≈ ref(c2) rtol = 1e-9
+            cj = [J(c0[i, j], (c1[i, j], c2[i, j]), c2[i, j] - c1[i, j]) for i in 1:k, j in 1:k]
+            outj = zeros(J, k, k)
+            CT._sdcovexpm2cov_pullback!(outj, J.(M), cj, k, cells)
+            gj = pack(outj)
+            @test [x.v for x in gj] ≈ ref(c0) rtol = 1e-9
+            @test [x.d[2] for x in gj] ≈ ref(c2) rtol = 1e-9
+            @test [x.s for x in gj] ≈ ref(c2 .- c1) rtol = 1e-9 atol = 1e-12
         end
     end
 end

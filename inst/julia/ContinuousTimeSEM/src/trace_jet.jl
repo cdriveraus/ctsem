@@ -259,6 +259,7 @@ at most `W`; the rest of the width carries zeros.
 # dual's partials are, and the value where a dual's primal is.
 _finite_deep(x::CTSEMTraceJet) = isfinite(x.v) && isfinite(x.s) && all(isfinite, x.d)
 _zero_deep(x::CTSEMTraceJet) = iszero(x)
+_constant_deep(x::CTSEMTraceJet) = _jet_constant(x)
 @inline _custom_abs(x::CTSEMTraceJet) = abs(x.v)
 _ctsem_nan(::Type{CTSEMTraceJet{W}}) where {W} =
     CTSEMTraceJet{W}(NaN, ntuple(_ -> NaN, Val(W)), NaN)

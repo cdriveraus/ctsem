@@ -34,20 +34,21 @@ TanSeries(n::Int, W::Int) = TanSeries{W}(n, (TanMat{W}(n, n) for _ in 1:3)...,
 end
 
 """Doublings and scaled step for `h J`, Taylor terms for `factor` times its
-norm, and `X = J h0` (`_series_plan!`)."""
+norm, and `X = J h0` (`_series_plan!`, and its `theta` and `most`)."""
 function _tan_series_plan!(sb::TanSeries{W}, J::TanMat{W}, h::Float64,
-    factor::Float64) where {W}
+    factor::Float64, theta::Float64=_CTSEM_SERIES_THETA,
+    most::Int=_CTSEM_SERIES_MAXTERMS) where {W}
     n = sb.n
     nrm = _series_norm1(J.v, n) * h
     s = 0
-    if isfinite(nrm) && nrm > _CTSEM_SERIES_THETA
-        s = min(ceil(Int, log2(nrm / _CTSEM_SERIES_THETA)), _CTSEM_SERIES_MAXDOUBLINGS)
+    if isfinite(nrm) && nrm > theta
+        s = min(ceil(Int, log2(nrm / theta)), _CTSEM_SERIES_MAXDOUBLINGS)
     end
     scale = 2.0^s
     h0 = h / scale
     z = isfinite(nrm) ? factor * nrm / scale : 0.0
     sb.s = s
-    sb.m = _series_terms(z)
+    sb.m = _series_terms(z, most)
     sb.h0 = h0
     _tan_series_grow!(sb.horner, sb.m, n)
     _tan_series_grow!(sb.Es, s, n)
@@ -520,7 +521,8 @@ end
 sum_{i=0}^{m+1} h0^i / i! J^i`, then the doublings, on Horner's plan."""
 function _tan_series_intercept_table!(sb::TanSeries{W}, tab::TanSeriesTable{W},
     h::Float64) where {W}
-    _tan_series_plan!(sb, tab.J, h, 1.0)
+    _tan_series_plan!(sb, tab.J, h, 1.0, _CTSEM_SERIES_TABLE_THETA,
+        _CTSEM_SERIES_TABLE_MAXTERMS)
     s, m, h0 = sb.s, sb.m, sb.h0
     _tan_table_extend!(tab, s > 0 ? m + 1 : m)
     out = sb.out
@@ -552,7 +554,8 @@ end
 sum_{j=0}^m h0^j / j! J^j`, then the doublings; made exactly symmetric."""
 function _tan_series_noise_table!(sb::TanSeries{W}, tab::TanSeriesTable{W},
     h::Float64) where {W}
-    _tan_series_plan!(sb, tab.J, h, 2.0)
+    _tan_series_plan!(sb, tab.J, h, 2.0, _CTSEM_SERIES_TABLE_THETA,
+        _CTSEM_SERIES_TABLE_MAXTERMS)
     s, m, h0 = sb.s, sb.m, sb.h0
     _tan_table_extend!(tab, m)
     out = sb.out

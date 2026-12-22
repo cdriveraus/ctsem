@@ -56,6 +56,16 @@ _zero_deep(x::ForwardDiff.Dual) = _zero_deep(ForwardDiff.value(x)) &&
     all(_zero_deep, ForwardDiff.partials(x))
 
 """
+    _constant_deep(x)
+
+Whether `x` carries no derivative at any order, whatever its value: every
+partial at every nesting level zero (`_zero_deep`).
+"""
+_constant_deep(x::Real) = true
+_constant_deep(x::ForwardDiff.Dual) = _constant_deep(ForwardDiff.value(x)) &&
+    all(_zero_deep, ForwardDiff.partials(x))
+
+"""
     _custom_abs(x::ForwardDiff.Dual)
 
 Return the absolute value of the primal part of a dual number.
