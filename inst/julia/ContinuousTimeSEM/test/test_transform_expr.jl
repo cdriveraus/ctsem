@@ -161,6 +161,40 @@ end
     @test _TX._ctsem_regular_expr("2.5") === nothing
 end
 
+@testset "A group of regular expressions pulls back in one pass" begin
+    # Against one seeded evaluation per value read (the generic method), at
+    # Float64 and at a dual value type, for a short expression (tuples) and
+    # longer ones (the task's buffers).
+    texts = ["exp(param[1]) * 0.5",
+        "param[2] + 0.25 * param[3]",
+        "log1p_exp(param[1] - 2 * param[2]) * (1 + param[3]^2) / (2 + tanh(param[1]))"]
+    group = [_TX._regular_transform_closure(t) for t in texts]
+    @test group isa Vector{_TX.CTSEMExpr}
+    @test length(group[3].op) > 4
+    cells = [3, 1, 2]
+    tfs = [1, 2, 3]
+    supports = [[1], [2, 3], [1, 2, 3]]
+    generic = Tuple{AbstractVector,AbstractVector,AbstractVector,Vector,Vector{Int},
+        Vector{Int},AbstractVector{Vector{Int}},AbstractVector}
+    D2 = ForwardDiff.Dual{Nothing,Float64,2}
+    d2(x, p, q) = D2(x, ForwardDiff.Partials((p, q)))
+    flat(x::Float64) = [x]
+    flat(x::ForwardDiff.Dual) = [ForwardDiff.value(x); collect(ForwardDiff.partials(x))]
+    for (vals, bar) in (([0.3, -0.7, 1.1], [1.5, -0.4, 2.0]),
+        ([d2(0.3, 1.0, 0.5), d2(-0.7, -0.2, 1.0), d2(1.1, 0.3, -0.6)],
+            [d2(1.5, 0.1, 0.0), d2(-0.4, 0.0, 0.7), d2(2.0, -0.3, 0.2)]))
+        V = eltype(vals)
+        scratch = fill(ForwardDiff.Dual{Nothing,V,1}(zero(V), ForwardDiff.Partials((zero(V),))), 3)
+        onepass = zeros(V, 3)
+        seeded = zeros(V, 3)
+        _TX._regular_pullback_group!(onepass, bar, vals, group, cells, tfs, supports, scratch)
+        invoke(_TX._regular_pullback_group!, generic, seeded, bar, vals, group, cells, tfs,
+            supports, scratch)
+        @test reduce(vcat, flat.(onepass)) ≈ reduce(vcat, flat.(seeded)) rtol = 1e-13
+        V === Float64 || @test all(x -> any(!iszero, ForwardDiff.partials(x)), onepass)
+    end
+end
+
 @testset "Models differing only in their expressions are one type" begin
     base = (matrix = [:A, :A, :PARS], row = [1, 2, 1], col = [1, 1, 1],
         parnumber = Union{Missing,Int}[1, missing, 2],
