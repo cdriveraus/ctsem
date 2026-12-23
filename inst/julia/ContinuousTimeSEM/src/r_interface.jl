@@ -507,24 +507,24 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
         e === nothing || return e
         _transform_closure(_ctsem_flat_cells(generate_complex_transform_string(source), layout))
     end
-    predict_tfs = Vector{Any}(undef, n)
-    update_tfs = Vector{Any}(undef, n)
-    td_tfs = Vector{Any}(undef, n)
+    predict_all = Vector{Any}(undef, n)
+    update_all = Vector{Any}(undef, n)
+    td_all = Vector{Any}(undef, n)
     for i in 1:n
         isempty(predicttransform[i]) ||
-            (predict_tfs[place[i]] = complex_transform(String(predicttransform[i])))
+            (predict_all[place[i]] = complex_transform(String(predicttransform[i])))
         isempty(updatetransform[i]) ||
-            (update_tfs[place[i]] = complex_transform(String(updatetransform[i])))
+            (update_all[place[i]] = complex_transform(String(updatetransform[i])))
         isempty(tdtransform[i]) ||
-            (td_tfs[place[i]] = complex_transform(String(tdtransform[i])))
+            (td_all[place[i]] = complex_transform(String(tdtransform[i])))
     end
 
-    ptf_pos = [isassigned(predict_tfs, idx) for idx in eachindex(predict_tfs)]
-    utf_pos = [isassigned(update_tfs, idx) for idx in eachindex(update_tfs)]
-    ttf_pos = [isassigned(td_tfs, idx) for idx in eachindex(td_tfs)]
-    predict_tfs = predict_tfs[ptf_pos]
-    update_tfs = update_tfs[utf_pos]
-    td_tfs = td_tfs[ttf_pos]
+    ptf_pos = [isassigned(predict_all, idx) for idx in eachindex(predict_all)]
+    utf_pos = [isassigned(update_all, idx) for idx in eachindex(update_all)]
+    ttf_pos = [isassigned(td_all, idx) for idx in eachindex(td_all)]
+    predict_tfs = predict_all[ptf_pos]
+    update_tfs = update_all[utf_pos]
+    td_tfs = td_all[ttf_pos]
 
     # Fixed values.
     for i in 1:n

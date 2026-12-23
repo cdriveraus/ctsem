@@ -6366,10 +6366,10 @@ function _laplace_follow_modes(laplace::CTSEMLaplaceObjective, U::Integer,
     d = laplace.units.dims[U]
     for a in alts
         length(a) == d || continue
-        r = _laplace_follow_one(laplace, U, values, Ls, aws, a, nothing, from)
-        r === nothing && continue
-        any(m -> _laplace_maxabsdiff(m.u, r.u) < 1e-4, kept) && continue
-        push!(kept, r)
+        ra = _laplace_follow_one(laplace, U, values, Ls, aws, a, nothing, from)
+        ra === nothing && continue
+        any(m -> _laplace_maxabsdiff(m.u, ra.u) < 1e-4, kept) && continue
+        push!(kept, ra)
     end
     return kept
 end
@@ -7470,9 +7470,9 @@ ctsem_laplace_release_modes!(::Any) = 0
 function ctsem_laplace_release_modes!(laplace::CTSEMLaplaceObjective)
     left, under = lock(_LAPLACE_HOLDS_LOCK) do
         stack = get(_LAPLACE_HOLDS, laplace, Any[])
-        under = isempty(stack) ? nothing : pop!(stack)
+        popped = isempty(stack) ? nothing : pop!(stack)
         isempty(stack) && delete!(_LAPLACE_HOLDS, laplace)
-        (length(stack), under)
+        (length(stack), popped)
     end
     if under === nothing
         ctsem_laplace_clear_anchors!(laplace)
@@ -7614,10 +7614,10 @@ function _laplace_probe_span_blocks(laplace::CTSEMLaplaceObjective, U::Integer,
     end
     cols = Vector{Matrix{Float64}}(undef, length(blocks))
     n = 0
+    cut = 1e-12 * biggest
     for t in eachindex(blocks)
         v = vals[t]
-        keep = biggest > 0 ?
-            Int[j for j in length(v):-1:1 if v[j] > 1e-12 * biggest] : Int[]
+        keep = biggest > 0 ? Int[j for j in length(v):-1:1 if v[j] > cut] : Int[]
         cols[t] = vecs[t][:, keep]
         n += length(keep)
     end
@@ -10920,13 +10920,15 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 dirsT, nt)
             pass.ok || return false
             all(isfinite, pass.d1c) || return false
-            tisweeps[b] = [begin
+            tsw = Vector{Matrix{Float64}}(undef, nt)
+            for t in 1:nt
                 swept = zeros(Float64, npar, nmem)
                 @inbounds for tt in 1:npar
                     swept[tt, m] = pass.d1c[tt, t]
                 end
-                swept
-            end for t in 1:nt]
+                tsw[t] = swept
+            end
+            tisweeps[b] = tsw
         end
     end
 

@@ -628,9 +628,10 @@ function _laplace_soft_quadrature_reverse(laplace::CTSEMLaplaceObjective, z0::Ve
             C = node.C
             # -sum log f(mu) / 2 is a spectral function of B: its gradient is
             # Q diag(-f'(mu) / (2 f(mu))) Q', f the node floor.
+            Cmu, Cf = C.mu, C.f
             Bbar = _dense_spectral(C.Q, [(-hbar / 2) *
-                _laplace_soft_node_curvature_floor_slope(C.mu[i]) / C.f[i]
-                for i in eachindex(C.mu)])
+                _laplace_soft_node_curvature_floor_slope(Cmu[i]) / Cf[i]
+                for i in eachindex(Cmu)])
             Mbar0 .+= _dense_mul(Vh, _dense_mul(Bbar, _dense_t(Vh)))
             Vhbar .+= 2 .* _dense_mul(M0, _dense_mul(Vh, Bbar))
         elseif node.kind === :node1

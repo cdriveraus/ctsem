@@ -477,8 +477,9 @@ function _laplace_block_settle!(blockset, laplace::CTSEMLaplaceObjective, U::Int
             end
             pick == 0 && continue
             own = base[st.idx]
+            dropped = pick
             blockset[b] = vcat(Vector{Float64}[y for (k, y) in enumerate(blockset[b])
-                if k != pick], [own])
+                if k != dropped], [own])
             base[st.idx] .= picked
             changed = true
         end

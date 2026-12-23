@@ -3165,8 +3165,10 @@ function _jmap_fit_reading(results::Vector{_ChainResult}, Th::AbstractMatrix{Flo
     split_at = Int[]
     split_shift = Float64[]
     if n1 >= 5 && n0 >= 5
-        shift = [(from_split[j] / n1 - from_other[j] / n0) / max(sd[j], 1e-300)
-                 for j in 1:npar]
+        shift = Vector{Float64}(undef, npar)
+        for j in 1:npar
+            shift[j] = (from_split[j] / n1 - from_other[j] / n0) / max(sd[j], 1e-300)
+        end
         picked = _jmap_top(shift, top)
         split_at = picked.at
         split_shift = picked.value
@@ -4590,7 +4592,7 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     extra += final.extra
     mf = final.final
     results = final.results
-    ndraws = final.ndraws
+    nkept = final.ndraws
     kept_gradients = counter[] - kept_before
     kept_secs = time() - t0 + resumed_secs - learned
 
@@ -4598,16 +4600,16 @@ function ctsem_sample_map(laplace::CTSEMLaplaceObjective, values::AbstractVector
     # objective's layout, in the loadings' signs at the estimate.
     point = _jmap_draw_point(final.maps, final.segment, results)
     reported = _sample_report_effects(laplace, report, sampler, results, nchains,
-        ndraws, npar, save_effects, seed, line, point)
+        nkept, npar, save_effects, seed, line, point)
     pooled = reported.pooled
     hybrid = reported.hybrid
     ndev = length(reported.effects.mean)
-    total = nchains * ndraws
+    total = nchains * nkept
     trajectory = _sample_report_states(sampler, total,
-        k -> point((k - 1) ÷ ndraws + 1, (k - 1) % ndraws + 1))
+        k -> point((k - 1) ÷ nkept + 1, (k - 1) % nkept + 1))
     # How well the final map fits, from the kept draws and theta as reported.
     kept = _jmap_fit_reading(results, view(pooled.draws, 1:npar, :), npar, unitranges)
-    record = _sample_result(pooled; nchains=nchains, ndraws=ndraws, npar=npar,
+    record = _sample_result(pooled; nchains=nchains, ndraws=nkept, npar=npar,
             ndim=npar + ndev + nstates, maxdepth=Int(maxdepth),
             stepsize=[r.stepsize for r in results],
             target_accept=[r.target for r in results],

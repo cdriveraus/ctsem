@@ -1294,9 +1294,9 @@ function _vf_tree_root(blocks::Vector{CTSEMLaplaceBlock}, M::CTSEMBlockMatrix{Fl
     for b in order
         anc = blocks[b].ancestors
         E = _ctsem_symeig(D[b])
-        X = E.vectors * Diagonal(1 ./ max.(E.values, _LAPLACE_SOFT_NODE_CURVATURE_FLOOR)) *
+        X0 = E.vectors * Diagonal(1 ./ max.(E.values, _LAPLACE_SOFT_NODE_CURVATURE_FLOOR)) *
             transpose(E.vectors)
-        X = (X .+ transpose(X)) ./ 2
+        X = (X0 .+ transpose(X0)) ./ 2
         F = copy(X)
         _ctsem_cholesky!(F, size(F, 1)) ||
             throw(ArgumentError("a conditional covariance did not factor"))
@@ -1991,9 +1991,9 @@ end
 function ctsem_laplace_release_modes!(V::CTSEMVariational)
     left, under = lock(_VF_HOLDS_LOCK) do
         stack = get(_VF_HOLDS, V, Any[])
-        under = isempty(stack) ? nothing : pop!(stack)
+        popped = isempty(stack) ? nothing : pop!(stack)
         isempty(stack) && delete!(_VF_HOLDS, V)
-        (length(stack), under)
+        (length(stack), popped)
     end
     if under !== nothing && under[2]
         lbfgs = V.lbfgs
