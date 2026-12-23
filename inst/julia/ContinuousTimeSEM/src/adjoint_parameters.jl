@@ -258,6 +258,42 @@ function _regular_pullback_group!(subject_values_bar::AbstractVector,
     return nothing
 end
 
+# A group of expressions -- a transform a user wrote, a T0MEANS cell composed
+# from several parameters -- has each cell's partials against every raw value
+# it reads from one pass forward over its nodes and one back
+# (`_ctsem_expr_pullback!`), rather than one seeded evaluation per value read:
+# a composed cell can read dozens. In the seeded evaluation's type, the
+# scratch's value type; agrees with it to rounding.
+function _regular_pullback_group!(subject_values_bar::AbstractVector,
+    all_params_bar::AbstractVector, subject_values::AbstractVector,
+    group::Vector{CTSEMExpr}, cells::Vector{Int}, tfs::Vector{Int},
+    supports::AbstractVector{Vector{Int}}, scratch::AbstractVector)
+    V = ForwardDiff.valtype(eltype(scratch))
+    ctx = (pars=subject_values, state=_CTSEM_EXPR_NOSTATE, tdpreds=_CTSEM_EXPR_NOSTATE,
+        tipreds=_CTSEM_EXPR_NOSTATE)
+    sc = _ctsem_expr_any_long(group) ? _ctsem_expr_scratch(V) : nothing
+    @inbounds for k in eachindex(group)
+        cotangent = all_params_bar[cells[k]]
+        iszero(cotangent) && continue
+        e = group[k]
+        n = length(e.op)
+        # A regular expression reads parameters and constants alone, so the
+        # sweep's state and predictor cotangents are never reached.
+        if n <= 4
+            _ctsem_expr_pullback!(subject_values_bar, nothing, e, ctx, nothing, cotangent,
+                V, ntuple(_ -> zero(V), Val(4)),
+                Base.setindex(ntuple(_ -> zero(V), Val(4)), one(V), e.root))
+        else
+            g = _ctsem_expr_buffer(sc.b, n)
+            fill!(view(g, 1:n), zero(V))
+            g[e.root] = one(V)
+            _ctsem_expr_pullback!(subject_values_bar, nothing, e, ctx, nothing, cotangent,
+                V, _ctsem_expr_buffer(sc.a, n), g)
+        end
+    end
+    return nothing
+end
+
 @inline _seed_dual(::D, value, seed::Bool) where {D<:ForwardDiff.Dual} =
     D(value, ForwardDiff.Partials((seed ? one(value) : zero(value),)))
 
@@ -583,7 +619,9 @@ end
 
 Every partial of expression `e` at the values `dctx` holds, by one pass forward
 over its nodes and one back, in the record's scalar type `V`, each added times
-`cotangent` to the parameter, state and sampled TI predictor it belongs to.
+`cotangent` to the parameter, state and sampled TI predictor it belongs to. A
+per-subject group's pullback (`_regular_pullback_group!`) calls it on the raw
+values, with no state or predictor to reach.
 What the seeded duals (`_dual_param_derivative` and its siblings) compute, at
 one evaluation per input each; the two agree to rounding, not bit for bit,
 since a chain of products is multiplied in the other order. `x` holds the
@@ -598,13 +636,13 @@ function _ctsem_expr_pullback!(all_params_bar, state_bar, e::CTSEMExpr, dctx, ti
         v = if op === _XC
             convert(V, e.val[i])
         elseif op === _XP
-            convert(V, ForwardDiff.value(dctx.pars[e.a[i]]))
+            _ctsem_expr_primal(dctx.pars[e.a[i]], V)
         elseif op === _XS
-            convert(V, ForwardDiff.value(dctx.state[e.a[i]]))
+            _ctsem_expr_primal(dctx.state[e.a[i]], V)
         elseif op === _XTD
-            convert(V, ForwardDiff.value(dctx.tdpreds[e.a[i]]))
+            _ctsem_expr_primal(dctx.tdpreds[e.a[i]], V)
         elseif op === _XTI
-            convert(V, ForwardDiff.value(dctx.tipreds[e.a[i]]))
+            _ctsem_expr_primal(dctx.tipreds[e.a[i]], V)
         elseif op >= _XADD
             convert(V, _ctsem_expr_binary(op, x[e.a[i]], x[e.b[i]]))
         elseif op === _XPOWI
@@ -643,6 +681,12 @@ function _ctsem_expr_pullback!(all_params_bar, state_bar, e::CTSEMExpr, dctx, ti
     end
     return nothing
 end
+
+# A leaf's value in the sweep's type `V`: a seeded dual context's entry holds
+# it as its value; a subject's raw values (`_regular_pullback_group!`) are in
+# `V` already, and where `V` is a dual its partials are part of the value.
+@inline _ctsem_expr_primal(x::V, ::Type{V}) where {V} = x
+@inline _ctsem_expr_primal(x, ::Type{V}) where {V} = convert(V, ForwardDiff.value(x))
 
 # Partials of a binary node with operands `a`, `b` and value `y`.
 @inline function _ctsem_expr_binary_partials(op::UInt8, a, b, y)

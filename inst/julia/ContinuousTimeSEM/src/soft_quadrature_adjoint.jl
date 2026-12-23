@@ -1206,8 +1206,7 @@ function _laplace_soft_quadrature_setup(laplace::CTSEMLaplaceObjective, U::Integ
     npar = length(theta)
     isempty(uhat) && return nothing
     members = laplace.units.members[U]
-    Ls = _laplace_popchols(theta, spec)
-    dL = _laplace_level_chol_derivatives(theta, spec)
+    Ls, dL = _laplace_level_roots(laplace, theta)
     positions = [_laplace_level_positions(spec, l) for l in eachindex(spec.levels)]
     aws = _laplace_workspace!(laplace, Float64, npar)
     if _laplace_joint_hybrid(laplace)
