@@ -100,18 +100,18 @@ struct ExpmCovScratch{T}
     oktab::Vector{Bool}
     zq::Vector{T}
     zl::Vector{T}
-    # Pullbacks through a matrix carrying no derivative, kept as matrices
+    # Pullbacks through correlations carrying no derivative, kept as matrices
     # (`_expm_cov_pullback_map!`) in a store of their own, which the forward
-    # passes' misses never evict: each entry's key (the matrix's values, its
-    # sds on the diagonal) and its pattern's id, what its pullbacks have cost
-    # since it was keyed (in
-    # Float64 pullbacks), whether its map is built, and the map. Used in the
-    # Float64 scratch alone.
+    # passes' misses never evict: each entry's key (the hollow matrix of the
+    # off-diagonal values) and its pattern's id, what its pullbacks have cost
+    # since it was keyed (in Float64 pullbacks), whether its map is built, the
+    # map, and the correlations. Used in the Float64 scratch alone.
     Pkey::Vector{Matrix{Float64}}
     Pz::Vector{UInt}
     Pcount::Vector{Int}
     Pbuilt::Vector{Bool}
     Ptab::Vector{Matrix{Float64}}
+    Rtab::Vector{Matrix{Float64}}
     Pn::Base.RefValue{Int}
     Pnext::Base.RefValue{Int}
 end
@@ -130,6 +130,7 @@ function ExpmCovScratch{T}(D::Int) where {T}
         [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
         zeros(UInt, _EXPM_CACHE_SLOTS), zeros(Int, _EXPM_CACHE_SLOTS),
         fill(false, _EXPM_CACHE_SLOTS),
+        [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS],
         [zeros(Float64, 0, 0) for _ in 1:_EXPM_CACHE_SLOTS], Ref(0), Ref(1))
 end
 
@@ -344,40 +345,46 @@ end
 """
     _expm_cov_pullback_map!(mat_bar, mat, cov_bar, d, cells)
 
-The pullback as a matrix, where `mat` carries no derivative
-(`_constant_deep`): through a fixed matrix the pullback is linear in the
-cotangent, whatever number the cotangent is, so the Float64 scratch keeps it,
-for `mat`'s values, as a map from the cotangent's `d(d+1)/2` coordinates (a
-diagonal cell's, and each pair's sum) to `mat_bar`, built from as many Float64
-pullbacks once its pullbacks have cost that many, and each later pullback is a
-product with it, its Frechet derivatives and the solved cells' fold included.
-The maps have a store of their own: a Laplace unit's own matrices pass
-through the exponential's slots between two pullbacks of a population one, and
-a miss there solves the zero cells again. Its key is the whole matrix, the sds
-included, which the pullback scales by and the exponential's key leaves out. A Laplace unit's sweeps pull DIFFUSION and T0VAR back at duals
-and jets whose matrix no effect reaches; on the affect pilot's tied model
-those pullbacks' Frechet derivatives were a sixth of a Laplace value and
-gradient (dev1, 2026-12-22). Per-subject gradients at Float64 pull one
-covariance back once a subject. `false`, with nothing done, before the map is
-built, where `mat` carries derivatives or is not Float64 underneath, where it
-is diagonal (`_expm_cov_diagonal`) or where the map is not finite (no solution
-for the zero cells): the general route then.
+The pullback as a matrix, where `mat`'s off-diagonal cells carry no
+derivative (`_constant_deep`). The covariance is `S R S`, `S` the sds on
+`mat`'s diagonal and `R` the correlations, which the off-diagonal cells alone
+set. Through fixed correlations, `R`'s pullback is linear in its cotangent,
+whatever number that is, so the Float64 scratch keeps it, for the
+off-diagonal values, as a map from the `d(d-1)/2` pairs' cotangents (each
+pair's sum) to `mat_bar`'s off-diagonal cells, built from as many Float64
+pullbacks at unit sds once its pullbacks have cost that many; its Frechet
+derivatives and the solved cells' fold are in it. A pullback is then a product
+with the map, of the cotangent scaled by the sds (`R`'s cotangent), and the
+sds' own cotangent in closed form, `2 cbar_ii s_i` plus each pair's
+`(cbar_ij + cbar_ji) s_j R_ij`: the sds may carry derivatives. The maps have a
+store of their own: a Laplace unit's own matrices pass through the
+exponential's slots between two pullbacks of a population one, and a miss
+there solves the zero cells again. A Laplace unit's sweeps pull DIFFUSION and
+T0VAR back at duals and jets whose correlations no effect reaches, the sds
+often reached; on the affect pilot's tied model, whose effects reach the
+noise sds, the general route took about three quarters of the parameter
+layer's reverse at duals (2026-12-23). Per-subject gradients at Float64 pull
+one covariance back once a subject, at the subject's sds. `false`, with
+nothing done, before the map is built, where an off-diagonal cell carries a
+derivative or `mat` is not Float64 underneath, where the matrix is diagonal
+(`_expm_cov_diagonal`) or where the map is not finite (no solution for the
+zero cells): the general route then.
 """
 function _expm_cov_pullback_map!(mat_bar::AbstractMatrix, mat::AbstractMatrix,
     cov_bar::AbstractMatrix, __d::Int, cells::CTSEMZeroCells)
     d = __d
     T = promote_type(eltype(mat), eltype(cov_bar))
     _primal_type(T) === Float64 || return false
-    @inbounds for j in 1:d, i in j:d
+    @inbounds for j in 1:d, i in (j + 1):d
         _constant_deep(mat[i, j]) || return false
     end
     sc = _expm_cov_scratch(Float64, d)
     A = sc.A
     offdiagonal = false
     @inbounds for j in 1:d, i in 1:d
-        a = Float64(_primal(i >= j ? mat[i, j] : mat[j, i]))
+        a = i == j ? 0.0 : Float64(_primal(i > j ? mat[i, j] : mat[j, i]))
         A[i, j] = a
-        offdiagonal |= i != j && !iszero(a)
+        offdiagonal |= !iszero(a)
     end
     # A diagonal covariance's pullback is the body's closed form.
     offdiagonal || return false
@@ -396,42 +403,57 @@ function _expm_cov_pullback_map!(mat_bar::AbstractMatrix, mat::AbstractMatrix,
         sc.Pnext[] = e == _EXPM_CACHE_SLOTS ? 1 : e + 1
     end
     if !sc.Pbuilt[e]
-        (sc.Pcount[e] += max(1, sizeof(T) ÷ 8)) < div(d * (d + 1), 2) &&
+        (sc.Pcount[e] += max(1, sizeof(T) ÷ 8)) < div(d * (d - 1), 2) &&
             return false
-        _expm_cov_build_map!(sc, e, mat, d, cells) || return false
+        _expm_cov_build_map!(sc, e, d, cells) || return false
     end
     P = sc.Ptab[e]
+    R = sc.Rtab[e]
+    # The off-diagonal cells': R's cotangent, each pair's scaled by its sds,
+    # through the map. Its diagonal rows are the sds' at unit sds, left out.
     c = 0
-    @inbounds for j in 1:d, i in j:d
+    @inbounds for j in 1:d, i in (j + 1):d
         c += 1
-        w = i == j ? cov_bar[i, i] : cov_bar[i, j] + cov_bar[j, i]
+        w = (cov_bar[i, j] + cov_bar[j, i]) * mat[i, i] * mat[j, j]
         k = 0
         for s in 1:d, r in 1:d
             k += 1
             p = P[k, c]
-            iszero(p) || (mat_bar[r, s] += p * w)
+            (r == s || iszero(p)) || (mat_bar[r, s] += p * w)
         end
+    end
+    # The sds'.
+    @inbounds for i in 1:d
+        g = 2 * cov_bar[i, i] * mat[i, i]
+        for j in 1:d
+            j == i || iszero(R[i, j]) || (g += (cov_bar[i, j] + cov_bar[j, i]) * mat[j, j] * R[i, j])
+        end
+        mat_bar[i, i] += g
     end
     return true
 end
 
 """Entry `e`'s pullback map (`_expm_cov_pullback_map!`): the Float64
-pullback of each cotangent coordinate in turn, at `mat`'s values. `false`
-where it is not finite, the entry's count then starting again."""
-function _expm_cov_build_map!(sc::ExpmCovScratch{Float64}, e::Int,
-    mat::AbstractMatrix, __d::Int, cells::CTSEMZeroCells)
+pullback of each pair's cotangent in turn, at the key's off-diagonal values
+and unit sds, and the correlations there. `false` where they are not finite,
+the entry's count then starting again."""
+function _expm_cov_build_map!(sc::ExpmCovScratch{Float64}, e::Int, __d::Int,
+    cells::CTSEMZeroCells)
     d = __d
-    ncol = div(d * (d + 1), 2)
+    ncol = div(d * (d - 1), 2)
     P = sc.Ptab[e]
     size(P) == (d * d, ncol) || (P = sc.Ptab[e] = zeros(d * d, ncol))
+    R = sc.Rtab[e]
+    size(R) == (d, d) || (R = sc.Rtab[e] = zeros(d, d))
+    key = sc.Pkey[e]
     M = zeros(d, d)
     @inbounds for j in 1:d, i in j:d
-        M[i, j] = Float64(_primal(mat[i, j]))
+        M[i, j] = i == j ? 1.0 : key[i, j]
     end
     E = zeros(d, d)
     B = zeros(d, d)
     c = 0
-    for j in 1:d, i in j:d
+    for j in 1:d, i in (j + 1):d
         c += 1
         E[i, j] = 1.0
         fill!(B, 0.0)
@@ -441,7 +463,8 @@ function _expm_cov_build_map!(sc::ExpmCovScratch{Float64}, e::Int,
             P[k, c] = B[k]
         end
     end
-    if all(isfinite, P)
+    sdcovexpm2cov!((out=R,), M, d, cells)
+    if all(isfinite, P) && all(isfinite, R)
         sc.Pbuilt[e] = true
     else
         sc.Pcount[e] = 0

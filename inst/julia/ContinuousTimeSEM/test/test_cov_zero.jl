@@ -246,6 +246,62 @@ end
     end
 end
 
+@testset "many reverse passes with the sds carrying derivatives" begin
+    # A Laplace unit whose effects reach the noise sds and not the
+    # correlations: the sds carry derivatives, the off-diagonal cells none,
+    # and the sds change from pass to pass. Before the map is built, at its
+    # building and after it (`_expm_cov_pullback_map!`), the pullback's value
+    # and its derivative along each direction against forward mode over the
+    # reference pullback, at duals and at trace jets (their summed second part
+    # too).
+    for (k, zs) in _COVZERO_PATTERNS[[1, 3]], code in (:solved, :plain)
+        cells = code == :solved ? _covzero_cells(k, zs) : CT._CTSEM_NO_ZERO_CELLS
+        v0 = _covzero_point(k, cells)
+        pack(out) = vcat([out[i, i] for i in 1:k], [out[i, j] for (i, j) in _covzero_open(k, cells)])
+        gref(x, cb) = ForwardDiff.gradient(y -> sum(cb .* _covzero_sigma(y, k, cells)), x)
+        D = ForwardDiff.Dual{Nothing,Float64,2}
+        J = CT.CTSEMTraceJet{2}
+        dirs = [[i <= k ? 0.3 * sinpi(0.4 * i + 0.3 * l) : 0.0 for i in eachindex(v0)] for l in 1:2]
+        local M
+        for r in 1:(2 * div(k * (k - 1), 2) + 3)
+            v = copy(v0)
+            v[1:k] .*= 1 + 0.05 * r
+            M = _covzero_unpack(v, k, cells)
+            c0, c1, c2 = ([0.03 * (1 + i) * (1 + 0.3 * r + e) + 0.011 * j + 0.05 * sinpi(0.17 * r + e)
+                for i in 1:k, j in 1:k] for e in (0.0, 0.4, 0.9))
+            cs = (c1, c2)
+            along(l) = t -> gref(v .+ t .* dirs[l], c0 .+ t .* cs[l])
+            first_ = [ForwardDiff.derivative(along(l), 0.0) for l in 1:2]
+            Md = [i == j ? D(M[i, i], ForwardDiff.Partials((dirs[1][i], dirs[2][i]))) : D(M[i, j])
+                for i in 1:k, j in 1:k]
+            cd = [D(c0[i, j], ForwardDiff.Partials((c1[i, j], c2[i, j]))) for i in 1:k, j in 1:k]
+            out = zeros(D, k, k)
+            CT._sdcovexpm2cov_pullback!(out, Md, cd, k, cells)
+            g = pack(out)
+            @test ForwardDiff.value.(g) ≈ gref(v, c0) rtol = 1e-9
+            @test [ForwardDiff.partials(x)[1] for x in g] ≈ first_[1] rtol = 1e-8
+            @test [ForwardDiff.partials(x)[2] for x in g] ≈ first_[2] rtol = 1e-8
+            if r % 4 == 1
+                Mj = [i == j ? J(M[i, i], (dirs[1][i], dirs[2][i]), 0.0) : J(M[i, j], (0.0, 0.0), 0.0)
+                    for i in 1:k, j in 1:k]
+                cj = [J(c0[i, j], (c1[i, j], c2[i, j]), 0.0) for i in 1:k, j in 1:k]
+                outj = zeros(J, k, k)
+                CT._sdcovexpm2cov_pullback!(outj, Mj, cj, k, cells)
+                gj = pack(outj)
+                second = sum(ForwardDiff.derivative(t -> ForwardDiff.derivative(along(l), t), 0.0)
+                    for l in 1:2)
+                @test [x.v for x in gj] ≈ gref(v, c0) rtol = 1e-9
+                @test [x.d[1] for x in gj] ≈ first_[1] rtol = 1e-8
+                @test [x.s for x in gj] ≈ second rtol = 1e-7 atol = 1e-10
+            end
+        end
+        # The map was built for these correlations, whatever the sds.
+        sc = CT._expm_cov_scratch(Float64, k)
+        A = [i == j ? 0.0 : M[max(i, j), min(i, j)] for i in 1:k, j in 1:k]
+        @test any(e -> sc.Pbuilt[e] && sc.Pz[e] == cells.id && sc.Pkey[e] == A, 1:sc.Pn[])
+    end
+end
+
 @testset "at a trace jet" begin
     # A jet's first parts and its summed second part, against forward mode
     # along the same directions.
