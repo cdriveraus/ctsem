@@ -2320,8 +2320,17 @@ function _laplace_partition(f, laplace::CTSEMLaplaceObjective, n::Int)
     # Slots are held for the whole region here, unlike there, because each
     # worker gets a fixed stride and works to completion. It is the *choice* of
     # how many workers that has become dynamic, not the division among them.
+    #
+    # No more than this task's share of the pool where it runs an item of a
+    # region beside others (`_laplace_region_share`): chains are such items,
+    # and each chain's density a partition. Taking all that was idle, the
+    # first chain into a density took the pool and the others filtered every
+    # subject on one thread, so the slowest set the pace: four densities of
+    # the 1,324-person synthetic pilot at once took 2.8 s at twelve threads,
+    # against 1.2 s with each taking its share (local, 2026-12-23).
+    want = min(n, _laplace_region_share())
     slots = Int[]
-    while length(slots) < n - 1
+    while length(slots) < want - 1
         slot = _laplace_slot_try_acquire()
         slot === nothing && break
         push!(slots, slot)
@@ -2438,6 +2447,21 @@ struct _LaplaceRegion{F,I}
     failed::Threads.Atomic{Bool}
     helpers::Vector{Task}
     lock::Threads.SpinLock
+    # Its workers taking items now: a partition inside an item takes its share
+    # of the pool by them (`_laplace_region_share`).
+    active::Threads.Atomic{Int}
+end
+
+"""
+The slots a partition run by this task may hold (`_laplace_partition`): the
+pool over the workers of the region whose item this task runs, rounded up,
+where it runs one; else the pool. The workers are counted as the partition
+starts, so a region's last items, run beside fewer, take more.
+"""
+function _laplace_region_share()
+    r = get(task_local_storage(), :ctsem_region, nothing)
+    r === nothing && return typemax(Int)
+    return cld(_laplace_pool_size(), max(1, (r::_LaplaceRegion).active[]))
 end
 
 """
@@ -2449,7 +2473,7 @@ that comes free later (`_laplace_pull!`), the region's own task working too.
 """
 function _laplace_parallel_from(f, items, n::Int, done::Int, slot::Int)
     r = _LaplaceRegion(f, items, n, Threads.Atomic{Int}(done),
-        Threads.Atomic{Bool}(false), Task[], Threads.SpinLock())
+        Threads.Atomic{Bool}(false), Task[], Threads.SpinLock(), Threads.Atomic{Int}(0))
     # Whatever is idle right now, and never wait for it.
     #
     # This is the whole change from a computed band. Nothing here predicts how
@@ -2561,17 +2585,28 @@ on a helper first wherever a slot is free and two items are left, so slots
 other regions hand back reach this one while it runs.
 """
 function _laplace_pull!(r::_LaplaceRegion)
-    while !r.failed[]
-        if !isempty(_LAPLACE_FREE) && r.n - r.next[] >= 2
-            slot = _laplace_slot_try_acquire()
-            slot === nothing || _laplace_recruit!(r, slot)
+    # Counted among the region's workers while it takes items, and the region
+    # named to what its items run (`_laplace_region_share`); the task's own
+    # region, if it is a worker of one further out, put back after.
+    outer = get(task_local_storage(), :ctsem_region, nothing)
+    task_local_storage(:ctsem_region, r)
+    Threads.atomic_add!(r.active, 1)
+    try
+        while !r.failed[]
+            if !isempty(_LAPLACE_FREE) && r.n - r.next[] >= 2
+                slot = _laplace_slot_try_acquire()
+                slot === nothing || _laplace_recruit!(r, slot)
+            end
+            i = Threads.atomic_add!(r.next, 1) + 1
+            i > r.n && break
+            if r.f(@inbounds r.items[i]) === false
+                r.failed[] = true
+                break
+            end
         end
-        i = Threads.atomic_add!(r.next, 1) + 1
-        i > r.n && break
-        if r.f(@inbounds r.items[i]) === false
-            r.failed[] = true
-            break
-        end
+    finally
+        Threads.atomic_sub!(r.active, 1)
+        task_local_storage(:ctsem_region, outer)
     end
     return nothing
 end

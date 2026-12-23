@@ -125,6 +125,58 @@ end
     end
 end
 
+@testset "chains running at once share the pool" begin
+    # Chains are the items of a pool region, and each chain's density divides
+    # its subjects again (`_laplace_partition`). Taking all that was idle, the
+    # first chain into a density held the pool and the others ran on one
+    # thread each. Each takes its share now, the pool over the chains running
+    # (`_laplace_region_share`), and its density is the one it has alone.
+    P = ContinuousTimeSEM
+    original = P.ctsem_max_chunks().max_chunks
+    pool = min(8, Threads.nthreads())
+    if pool < 4
+        @info "chains running at once share the pool: needs four threads, skipped"
+    else
+        try
+            P.ctsem_set_max_chunks!(pool)
+            laplace, values = _fresh_linear()
+            sampler = P.ctsem_sampler(laplace, length(values))
+            x = P.ctsem_sample_start(sampler, values)
+            for a in (sampler.npar + 1):sampler.ndim
+                x[a] = 0.35 * sin(1.7a)
+            end
+            alone = P.ctsem_sample_density(sampler, x)
+            started = Threads.Atomic{Int}(0)
+            widths = zeros(Int, 4)
+            dens = Vector{Any}(undef, 4)
+            ok = P._laplace_parallel(laplace, 1:4) do c
+                # Every chain running before any divides its density, so that
+                # each sees the others; given up after a minute.
+                Threads.atomic_add!(started, 1)
+                t = time()
+                while started[] < 4 && time() - t < 60
+                    yield()
+                end
+                P._laplace_partition(laplace, 1000) do mine, _w
+                    _w == 1 && (widths[c] = step(mine))
+                    true
+                end
+                dens[c] = P.ctsem_sample_density(sampler, x)
+                true
+            end
+            @test ok
+            @test started[] == 4
+            @test all(w -> 1 <= w <= cld(pool, 4), widths)
+            for d in dens
+                @test d.value ≈ alone.value rtol = 1e-12
+                @test d.gradient ≈ alone.gradient rtol = 1e-10
+            end
+        finally
+            P.ctsem_set_max_chunks!(original)
+        end
+    end
+end
+
 
 # `CTSEMLaplaceObjective`'s inner modes are retained state, warm-started
 # across calls (laplace.jl's own docstring on the struct). A sampler's chain
