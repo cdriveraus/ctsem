@@ -626,6 +626,7 @@
     error = function(e) NULL)
   .ct_julia_cache$pid <- if (length(identity) == 2L) identity[[1L]] else NULL
   .ct_julia_cache$pid_session <- .ctJuliaSessionStamp()
+  if (!external) .ctJuliaNoPowerThrottling(wire)
   if (!is.null(.ct_julia_cache$interrupt_file)) unlink(.ct_julia_cache$interrupt_file)
   .ct_julia_cache$interrupt_file <- gsub("\\", "/",
     tempfile("ctsem-julia-interrupt-"), fixed = TRUE)
@@ -635,6 +636,38 @@
   if (length(identity) == 2L) .ctJuliaRegister(identity[[1L]], identity[[2L]])
   if (!external) .ctJuliaWarnOrphans()
   invisible(TRUE)
+}
+
+# Full speed for a session on Windows -------------------------------------------
+#
+# Windows slows a process it takes to be in the background ("power throttling"):
+# its threads share fewer cores, at a lower clock. A Julia session has no window
+# and is taken so, both while someone works at the machine in another program
+# and once nobody has touched it for some minutes, which is when a long fit
+# runs. On Windows 11 build 26300 with 16 cores a Laplace step at 12 threads
+# took 12.6 to 13.0 s so and 9.1 s with throttling off, and compiling was a
+# quarter slower (review/WINDOWS-power-throttling-2026-12-24.md in the CT-SEM
+# project).
+#
+# So the session turns its own throttling off as soon as it has started, in the
+# way Windows documents for a process that wants full speed
+# (SetProcessInformation with ProcessPowerThrottling: execution speed in the
+# control mask and out of the state mask). It holds for the session's threads.
+# A process the session starts does not inherit it, so the engine's build,
+# which Julia runs in a process of its own, is still throttled. A session ctsem
+# did not start is left as it was. `options(ctsem.julia.powerthrottling = TRUE)`
+# leaves ctsem's own to Windows: the control for measuring this. TRUE where
+# Windows took the setting, FALSE where it refused, NA where nothing was asked.
+.ctJuliaNoPowerThrottling <- function(wire) {
+  if (.Platform$OS.type != "windows" ||
+      isTRUE(getOption("ctsem.julia.powerthrottling", FALSE))) return(invisible(NA))
+  ok <- tryCatch(.ctJuliaExchange(wire, "RConnector.mainevalcmd", list(paste0(
+    "ccall((:SetProcessInformation, \"kernel32\"), stdcall, Int32, ",
+    "(Ptr{Cvoid}, Int32, Ref{NTuple{3,UInt32}}, UInt32), ",
+    "ccall((:GetCurrentProcess, \"kernel32\"), stdcall, Ptr{Cvoid}, ()), ",
+    "4, Ref((UInt32(1), UInt32(1), UInt32(0))), 12) != 0"))),
+    error = function(e) FALSE)
+  invisible(isTRUE(as.logical(ok)[1L]))
 }
 
 # How many threads a session starts with ---------------------------------------

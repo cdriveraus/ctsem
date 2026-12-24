@@ -168,6 +168,31 @@ test_that("the bridge socket is tuned when the session starts", {
   })
 })
 
+test_that("a session on Windows turns its power throttling off", {
+  skip_without_julia()
+  skip_on_os(c("linux", "mac", "solaris"))
+  # Windows slows a process that has no window, while someone works in another
+  # program and once nobody has touched the machine for some minutes, and a
+  # session asks for full speed as it starts (.ctJuliaNoPowerThrottling()).
+  # Read back from Windows: the control mask says the process chose for itself,
+  # the state mask that it chose no throttling.
+  suppressMessages(ctJuliaSetup())
+  state <- as.integer(ctsem:::.ctJuliaEval(paste0(
+    "let st = Ref((UInt32(1), UInt32(0), UInt32(0))); ",
+    "ok = ccall((:GetProcessInformation, \"kernel32\"), stdcall, Int32, ",
+    "(Ptr{Cvoid}, Int32, Ref{NTuple{3,UInt32}}, UInt32), ",
+    "ccall((:GetCurrentProcess, \"kernel32\"), stdcall, Ptr{Cvoid}, ()), 4, st, 12); ",
+    "Int[ok != 0, st[][2], st[][3]]; end")))
+  skip_if(state[1L] == 0L, "this Windows does not report a process's power throttling")
+  expect_equal(state[2:3], c(1L, 0L))
+
+  # The option leaves a session to Windows: nothing is sent, so no connection
+  # is needed.
+  withr::with_options(list(ctsem.julia.powerthrottling = TRUE), {
+    expect_true(is.na(ctsem:::.ctJuliaNoPowerThrottling(NULL)))
+  })
+})
+
 # The warmed sampling worker pool (R/ctBackendWarmWorkers.R) had no test
 # coverage at all before this: .ctBackendWarmStop() was defined and never
 # called from anywhere in R/ or tests/, so nothing here proved the pool a
