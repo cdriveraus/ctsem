@@ -5294,6 +5294,7 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
                 break
             end
             if !(_LAPLACE_FLOOR_BELOW[] && _LAPLACE_FLOOR_UPDATED[] &&
+                    !_laplace_step_stuck(u, step) &&
                     _laplace_floor_step(laplace, current.gradient, step, current.value))
                 exact = true
                 continue
