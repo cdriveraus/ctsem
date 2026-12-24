@@ -618,8 +618,9 @@ NULL
 # Newton, using the engine's own JAx as the Jacobian rather than finite
 # differences -- JAx is exactly d(drift)/d(state), so one engine call per
 # iteration does the whole step. For a linear model this lands on asymCINT in a
-# single iteration, which is the invariant the test checks. At the estimate,
-# from the population T0MEANS.
+# single iteration, which is the invariant the test checks. Where that fails on
+# a nonlinear model the system is followed instead, see `.ctFixedPoints()`. At
+# the estimate, from the population T0MEANS.
 .ctContextAsymptoticState <- function(fit, tolerance = 1e-8, maxiter = 50L,
   tipreds = NULL) {
   x <- .ctContextAsymptoticStates(fit, matrix(as.numeric(fit$estimate$raw), nrow = 1L),
@@ -630,51 +631,124 @@ NULL
       "Use state='mean' or supply a state.", call. = FALSE)
   }
   if (attr(x, "unresolved") > 0) {
-    stop("No asymptotic state found in ", maxiter, " iterations -- the system may ",
-      "have no stable fixed point. Use state='mean' or supply a state.", call. = FALSE)
+    stop("No asymptotic state found -- the system may have no stable fixed point. ",
+      "Use state='mean' or supply a state.", call. = FALSE)
   }
   as.numeric(x[1L, ])
 }
 
-# Each draw's own fixed point, by Newton from `start` (the estimate's), every
-# draw's matrices in one engine call an iteration: draws x nlatent, NaN for a
-# draw with none near the start, which attribute 'unresolved' counts
-# ('singular' those whose Jacobian could not be solved).
+# Each draw's own fixed point, from `start` (the estimate's), every draw's
+# matrices in one engine call an iteration: draws x nlatent, NaN for a draw with
+# none found, which attribute 'unresolved' counts ('singular' those whose
+# Jacobian could not be solved).
 .ctContextAsymptoticStates <- function(fit, samples, start, tipreds = NULL,
   time = 0, dt = 0, tolerance = 1e-8, maxiter = 50L) {
   samples <- if (is.matrix(samples)) samples else matrix(as.numeric(samples), nrow = 1L)
   nlatent <- .ctFitNlatent(fit)
   index <- seq_len(nlatent)
-  discrete <- !isTRUE(.ctFitModelObject(fit)$continuoustime)
-  x <- matrix(as.numeric(start)[index], nrow(samples), nlatent, byrow = TRUE)
-  open <- rep(TRUE, nrow(samples))
-  singular <- rep(FALSE, nrow(samples))
-  for (iteration in seq_len(maxiter)) {
-    active <- which(open)
-    if (!length(active)) break
-    mats <- .ctBackendPopArrays(fit, samples = samples[active, , drop = FALSE],
-      tipreds = tipreds, state = t(x[active, , drop = FALSE]), time = time, dt = dt)
+  cells <- function(draws, x) {
+    mats <- .ctBackendPopArrays(fit, samples = samples[draws, , drop = FALSE],
+      tipreds = tipreds, state = t(x), time = time, dt = dt)
     jacobians <- if (is.null(mats$pop_JAx)) mats$pop_DRIFT else mats$pop_JAx
+    lapply(seq_along(draws), function(j) {
+      drift <- matrix(mats$pop_DRIFT[j, index, index], nlatent, nlatent)
+      jacobian <- matrix(jacobians[j, index, index], nlatent, nlatent)
+      if (all(!is.finite(jacobian)) || all(jacobian == 0)) jacobian <- drift
+      list(drift = drift, cint = as.numeric(mats$pop_CINT[j, index, 1L]),
+        jacobian = jacobian)
+    })
+  }
+  .ctFixedPoints(cells,
+    start = matrix(as.numeric(start)[index], nrow(samples), nlatent, byrow = TRUE),
+    discrete = !isTRUE(.ctFitModelObject(fit)$continuoustime),
+    nonlinear = nrow(.ctFitConditionalCells(fit)) > 0L,
+    tolerance = tolerance, maxiter = maxiter)
+}
+
+# The fixed points of systems, one a row of `start`. `cells(rows, x)` returns
+# each row's drift, cint and jacobian at its state x. Newton first, which a
+# linear system finishes in one step. On a nonlinear one Newton can cycle where
+# the drift comes close to zero without reaching it, as it does just past the
+# loss of one of two stable levels, or stop at an unstable point the processes
+# leave. Those rows are searched again by following the system from its start.
+.ctFixedPoints <- function(cells, start, discrete = FALSE, nonlinear = TRUE,
+  tolerance = 1e-8, maxiter = 50L) {
+  out <- .ctFixedPointSearch(cells, start, seq_len(nrow(start)), discrete,
+    tolerance, maxiter)
+  again <- if (nonlinear) which(out$status != "stable")
+  if (length(again)) {
+    followed <- .ctFixedPointSearch(cells, start, again, discrete, tolerance,
+      4L * maxiter, follow = TRUE)
+    settled <- followed$status == "stable"
+    out$x[again[settled], ] <- followed$x[settled, ]
+    out$status[again[settled]] <- "stable"
+  }
+  unresolved <- out$status %in% c("open", "singular")
+  x <- out$x
+  x[unresolved, ] <- NaN
+  attr(x, "unresolved") <- sum(unresolved)
+  attr(x, "singular") <- sum(out$status == "singular")
+  x
+}
+
+# One search over the rows `rows` of `start`, by Newton or, with `follow`, by
+# implicit steps along the system's own movement (pseudo-transient
+# continuation): a step covers the time `pace`, which grows as the rate of
+# change falls, so the last steps are Newton's. Where deviations grow it covers
+# at most half the time they grow by a factor e in, past which an implicit step
+# no longer moves the way the system does. `status` says how each row ended:
+# 'stable' or 'unstable' at a fixed point, 'singular', or 'open'.
+.ctFixedPointSearch <- function(cells, start, rows, discrete, tolerance, maxiter,
+  follow = FALSE) {
+  x <- start[rows, , drop = FALSE]
+  status <- rep("open", length(rows))
+  pace <- rep(Inf, length(rows))
+  distance <- rep(NA_real_, length(rows))
+  for (iteration in seq_len(maxiter)) {
+    active <- which(status == "open")
+    if (!length(active)) break
+    here <- cells(rows[active], x[active, , drop = FALSE])
     for (j in seq_along(active)) {
       d <- active[j]
-      step <- .ctFixedPointStep(
-        drift = matrix(mats$pop_DRIFT[j, index, index], nlatent, nlatent),
-        cint = as.numeric(mats$pop_CINT[j, index, 1L]),
-        jacobian = matrix(jacobians[j, index, index], nlatent, nlatent),
-        x = x[d, ], discrete = discrete, tolerance = tolerance)
-      if (is.null(step)) {
-        open[d] <- FALSE
-        singular[d] <- TRUE
-      } else if (!length(step)) {
-        open[d] <- FALSE
+      at <- here[[j]]
+      if (follow) {
+        rate <- max(abs(.ctFixedPointRate(at$drift, at$cint, x[d, ], discrete)))
+        if (is.na(distance[d])) distance[d] <- rate / max(abs(at$jacobian))
+        growth <- .ctFixedPointGrowth(at$jacobian, discrete)
+        pace[d] <- min(distance[d] / rate, if (growth > 0) .5 / growth)
+      }
+      step <- .ctFixedPointStep(at$drift, at$cint, at$jacobian, x[d, ],
+        discrete = discrete, tolerance = tolerance, pace = pace[d])
+      if (is.null(step)) status[d] <- "singular" else if (!length(step)) {
+        status[d] <- if (.ctFixedPointStable(at$jacobian, discrete)) "stable" else
+          "unstable"
       } else x[d, ] <- x[d, ] - step
     }
   }
-  unresolved <- open | singular
-  x[unresolved, ] <- NaN
-  attr(x, "unresolved") <- sum(unresolved)
-  attr(x, "singular") <- sum(singular)
-  x
+  list(x = x, status = status)
+}
+
+# The rate of change at x, or in discrete time the change over one step.
+.ctFixedPointRate <- function(drift, cint, x, discrete) {
+  as.numeric(drift %*% x) + cint - if (discrete) x else 0
+}
+
+# The rate at which the fastest growing deviation from x grows, negative where
+# every one of them shrinks.
+.ctFixedPointGrowth <- function(jacobian, discrete) {
+  if (discrete) jacobian <- jacobian - diag(nrow(jacobian))
+  if (!all(is.finite(jacobian))) return(0)
+  max(Re(eigen(jacobian, only.values = TRUE)$values))
+}
+
+# Whether the system returns to a fixed point it is moved from. A process held
+# constant (see the step below) stays where it is put, and is left out.
+.ctFixedPointStable <- function(jacobian, discrete) {
+  moving <- rowSums(abs(if (discrete) jacobian - diag(nrow(jacobian)) else
+    jacobian)) > 0
+  if (!any(moving)) return(TRUE)
+  values <- eigen(jacobian[moving, moving, drop = FALSE], only.values = TRUE)$values
+  if (discrete) max(Mod(values)) < 1 else max(Re(values)) < 0
 }
 
 # One Newton step towards DRIFT(x) x + CINT(x) = 0 on the drift's Jacobian:
@@ -683,21 +757,19 @@ NULL
 # Jacobian and of the residual, as a latent predictor held constant has --
 # has every value as a fixed point, so it is held where it is and the rest are
 # solved given it: the ctsem book's latent TI predictor made every such model
-# singular here.
-.ctFixedPointStep <- function(drift, cint, jacobian, x, discrete, tolerance) {
+# singular here. With a finite `pace` the step is an implicit one over that much
+# time instead.
+.ctFixedPointStep <- function(drift, cint, jacobian, x, discrete, tolerance,
+  pace = Inf) {
   n <- length(x)
-  if (all(!is.finite(jacobian)) || all(jacobian == 0)) jacobian <- drift
   # Discrete time asks where x = A x + c, i.e. (A - I) x + c = 0.
-  if (discrete) {
-    drift <- drift - diag(n)
-    jacobian <- jacobian - diag(n)
-  }
-  residual <- as.numeric(drift %*% x) + cint
+  if (discrete) jacobian <- jacobian - diag(n)
+  residual <- .ctFixedPointRate(drift, cint, x, discrete)
   if (!all(is.finite(residual)) || !all(is.finite(jacobian))) return(NULL)
   if (max(abs(residual)) < tolerance) return(numeric(0))
   free <- rowSums(abs(jacobian)) > 0 | abs(residual) >= tolerance
-  solved <- try(solve(jacobian[free, free, drop = FALSE], residual[free]),
-    silent = TRUE)
+  solved <- try(solve((jacobian - diag(n) / pace)[free, free, drop = FALSE],
+    residual[free]), silent = TRUE)
   if (inherits(solved, "try-error") || !all(is.finite(solved))) return(NULL)
   step <- numeric(n)
   step[free] <- solved

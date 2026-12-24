@@ -533,3 +533,64 @@ test_that('the fixed point step holds a constant process and solves the rest', {
     tolerance = 1e-10)
   expect_equal(c(0, 1) - step, c((.1 + .2) / .5, 1))
 })
+
+# Two processes whose coupling rises with the other's level, so that there are
+# one or two stable levels. The answer is checked against the system run
+# forward, which uses none of the search's code.
+test_that('the fixed point search finds where a nonlinear system settles', {
+  logistic <- function(x) 1 / (1 + exp(-x))
+  coupling <- function(x) .02 + .2 * logistic(x - 8)
+  slope <- function(x) coupling(x) + x * .2 * logistic(x - 8) * (1 - logistic(x - 8))
+  system <- function(intercept) function(rows, x) lapply(seq_along(rows), function(j) {
+    list(drift = matrix(c(-.4, coupling(x[j, 1]), coupling(x[j, 2]), -.4), 2, 2),
+      cint = rep(intercept, 2),
+      jacobian = matrix(c(-.4, slope(x[j, 1]), slope(x[j, 2]), -.4), 2, 2))
+  })
+  forward <- function(cells, x) {
+    for (i in 1:40000) {
+      at <- cells(1L, matrix(x, 1L))[[1L]]
+      x <- x + .01 * (as.numeric(at$drift %*% x) + at$cint)
+    }
+    x
+  }
+
+  # Just past the loss of the lower level, where Newton alone cycles.
+  cells <- system(2.4)
+  start <- matrix(c(5, 5), 1L)
+  expect_identical(ctsem:::.ctFixedPointSearch(cells, start, 1L, FALSE, 1e-8,
+    50L)$status, 'open')
+  found <- ctsem:::.ctFixedPoints(cells, start)
+  expect_identical(attr(found, 'unresolved'), 0L)
+  expect_equal(as.numeric(found), forward(cells, c(5, 5)), tolerance = 1e-6)
+
+  # With two stable levels, a start beside the unstable point between them ends
+  # at the level the system moves to.
+  cells <- system(2.2)
+  beside <- rbind(c(7.6, 7.6), c(8.2, 8.2))
+  newton <- ctsem:::.ctFixedPointSearch(cells, beside, 1:2, FALSE, 1e-8, 50L)
+  expect_true('unstable' %in% newton$status)
+  found <- ctsem:::.ctFixedPoints(cells, beside)
+  for (i in 1:2) {
+    expect_equal(found[i, ], forward(cells, beside[i, ]), tolerance = 1e-6)
+  }
+
+  # A linear system takes one step, and an unstable one keeps its fixed point.
+  calls <- 0L
+  linear <- function(auto) function(rows, x) {
+    calls <<- calls + 1L
+    rep(list(list(drift = matrix(auto), cint = 1, jacobian = matrix(auto))),
+      length(rows))
+  }
+  expect_equal(as.numeric(ctsem:::.ctFixedPoints(linear(-.5), matrix(0),
+    nonlinear = FALSE)), 2)
+  expect_equal(as.numeric(ctsem:::.ctFixedPoints(linear(.5), matrix(0),
+    nonlinear = FALSE)), -2)
+  expect_identical(calls, 4L)
+
+  # A system that never settles has none.
+  runaway <- function(rows, x) lapply(seq_along(rows), function(j)
+    list(drift = matrix(x[j, 1]), cint = 1, jacobian = matrix(2 * x[j, 1])))
+  found <- ctsem:::.ctFixedPoints(runaway, matrix(.5))
+  expect_identical(attr(found, 'unresolved'), 1L)
+  expect_true(is.nan(found[1, 1]))
+})
