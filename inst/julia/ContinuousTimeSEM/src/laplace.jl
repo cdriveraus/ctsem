@@ -3855,10 +3855,6 @@ const _LAPLACE_MODE_PROBES = Ref(true)
 # (`_laplace_newton_unit_mode`); off, every Newton step forms it exactly. For
 # the tests, which compare the two.
 const _LAPLACE_INNER_SR1 = Ref(true)
-# For the measurement of the floor steps on an updated curvature; to go.
-const _LAPLACE_FLOOR_UPDATED = Ref(true)
-const _LAPLACE_FLOOR_SECANT = Ref(true)
-const _LAPLACE_FLOOR_BELOW = Ref(false)
 
 """
 Precision below which a direction of a mode's curvature is probed: the
@@ -4810,12 +4806,13 @@ end
 
 Whether a Newton step's predicted gain (`_laplace_stationary_gain`) is below
 what the value resolves (`_laplace_inner_tolerance`), so that no line search
-can rank its trials. There a step on an exact, unrepaired curvature is taken
-where it at least halves the gradient (`_laplace_floor_step_taken`, SR1's test
-of whether its matrix still describes the unit), and otherwise the solve is at
-its floor. The unit mode solve, a placed rule's leaf and Laplace's expansion
-read it alike; the categorical mode solve's `_newton_gain` against
-`_mode_tolerance` is the same test.
+can rank its trials. There a step on an unrepaired curvature is taken where it
+at least halves the gradient (`_laplace_floor_step_taken`, SR1's test of
+whether its matrix still describes the unit). Otherwise the solve is at its
+floor where the curvature is exact, and forms the exact one where it is an
+update (the unit mode solve's). The unit mode solve, a placed rule's leaf and
+Laplace's expansion read it alike; the categorical mode solve's `_newton_gain`
+against `_mode_tolerance` is the same test.
 
 Measured on the adequacy tutorial's second-order candidate (Fisher data, 40
 units, one thread, dev3) as its inertia time went from 1 h to 1e-6 h: the
@@ -5147,9 +5144,10 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
     # gradient 1e-4 in the loadings, against Newton; neither was the mode. So
     # the solve ends only when the Newton step on the exact curvature at the
     # point is under `inner_tol`, and that curvature is the term's too
-    # (`final`). An SR1 solve reaches it by its own steps: when the updated
-    # curvature's step is under `inner_tol`, the exact one is formed at the
-    # same point to verify it. Neither the step bound nor a failed line search
+    # (`final`). An SR1 solve reaches it by its own steps: where they no
+    # longer halve the gradient (the floor steps, below), the exact one is
+    # formed at the same point to verify it. Neither the step bound nor a
+    # failed line search
     # is read from an updated matrix: like a repaired one, it does not measure
     # the distance to the mode.
     sr1 = _LAPLACE_INNER_SR1[] && d > 0 && _laplace_dense_unit(laplace, U)
@@ -5243,7 +5241,7 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         # Under the bound the distance to the mode is measured on the exact
         # curvature at this point, which is then the term's curvature too, so
         # the measurement costs nothing more. An SR1 solve first walks on, a
-        # gradient a step, until its own step is under `inner_tol` (below).
+        # gradient a step, until its own steps find nothing more (below).
         small && !(sr1 || psr1) && (exact = true)
         # The band, not just the slot. Each Newton step builds the curvature
         # over every block, and that is the bulk of the primal -- passing only
@@ -5293,9 +5291,17 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
                 final = _laplace_copy_blockmatrix(M)
                 break
             end
-            if !(_LAPLACE_FLOOR_BELOW[] && _LAPLACE_FLOOR_UPDATED[] &&
-                    !_laplace_step_stuck(u, step) &&
-                    _laplace_floor_step(laplace, current.gradient, step, current.value))
+            # An updated curvature's step this short is a floor step (below)
+            # while it moves the point: the updated steps go on to the
+            # gradient's roundoff, a gradient each, and the exact curvature is
+            # formed where they end. Formed here, at a point up to `inner_tol`
+            # from the mode, the term's log-determinant carried that distance
+            # at first order, 1e-9 to 1e-8 nats an evaluation on the pilot
+            # below. A step that moves nothing is a gradient of zero, which
+            # `_laplace_floor_step_taken` reads as halved, to the iteration
+            # cap.
+            if _laplace_step_stuck(u, step) ||
+                    !_laplace_floor_step(laplace, current.gradient, step, current.value)
                 exact = true
                 continue
             end
@@ -5314,22 +5320,22 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         # On an updated curvature a step that does not halve the gradient says
         # only that the matrix no longer describes the unit, as after any
         # other step, and the exact one is formed. One that does is taken and
-        # the matrix updated from its secant, as after any other. The solve
-        # still ends only on the exact curvature (above). Formed here first,
-        # as it was, the exact curvature
-        # took one step of the size the updated one's had and was formed again
-        # at the point that reached: on the affect pilot's synthetic data (48
-        # effects a person, a point 1e-5 from the anchors') both steps 1.9e-7
-        # at the median, 1,319 of 1,324 solves that way, and the two
-        # curvatures 40% of an evaluation with its gradient (local, one
-        # thread; CT-SEM scripts/gpu-laplace-units-assessment-2026-12/
-        # inner_solve_trace.jl).
+        # the matrix updated from its secant, as after any other, and such
+        # steps go on under `inner_tol` (above) until one fails. The exact
+        # curvature is then formed once, at a point its own step does not
+        # improve, and is the term's: the solve still ends only on it. Formed
+        # here first, as it was until 2026-12, it took one step of the size
+        # the updated one's had and was formed again at the point that
+        # reached: on the affect pilot's synthetic data (1,324 persons of 48
+        # effects, a point 1e-5 from the anchors') both steps 1.9e-7 at the
+        # median, 1,319 of the solves that way, and the two curvatures 40% of
+        # an evaluation with its gradient. Taken on the updated one an
+        # evaluation was 7.2 s against 8.6, and 8.2 against 9.6 a point 1e-3
+        # away, the Newton step left at the modes 2e-15 at the median against
+        # 4e-15 and 2e-13 (local, 12 threads; CT-SEM
+        # scripts/inner-solve-exact-curvatures-2026-12).
         if !fac.repaired && _laplace_floor_step(laplace, current.gradient, step,
                 current.value)
-            if !exact && !_LAPLACE_FLOOR_UPDATED[]
-                exact = true
-                continue
-            end
             utry .= u .+ step
             trial = _laplace_unit_objective_gradient(laplace, U, values, Ls,
                 utry, aws, gtry; chains=psr1 ? ptry : nothing,
@@ -5341,7 +5347,7 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
                     pcur, ptry = ptry, pcur
                     current = trial
                     stepped_exact = used_exact
-                    if !used_exact && _LAPLACE_FLOOR_SECANT[]
+                    if !used_exact
                         sr1 && _laplace_sr1_update!(B, sstep, rvec, u, utry, gcur, gtry)
                         psr1 && _laplace_psr1_update!(P, u, utry, pcur, ptry)
                     end

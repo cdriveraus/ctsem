@@ -1696,13 +1696,24 @@ end
     # same modes, value and gradient at parameters moved from the anchors'
     # point, and the same value there whatever was evaluated before it:
     # effects in the means, on the dynamics and noise, and a drift evaluated
-    # by row, whose unit is not Gaussian in its effect.
+    # by row, whose unit is not Gaussian in its effect, for persons and for
+    # persons in studies, whose curvature is updated member by member.
+    #
+    # The anchored solve forms the exact curvature once, where its steps on
+    # the updated one end. It formed two until 2026-12: one to take a step at
+    # the floor that the updated matrix already gave, and one at the point
+    # that reached.
     C = ContinuousTimeSEM
     cases = [
         ("means", () -> _fresh_linear()),
         ("dynamics and noise", () -> (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE,
             [3, 4], [6, 7], [8], [1.0, 1.0]), copy(_LAPLACE_LINEAR_VALUES))),
         ("drift by row", () -> _fresh_nonlinear()),
+        ("drift by row, persons in studies", () -> (ctsem_laplace_objective(
+            _LAPLACE_NONLINEAR_OBJECTIVE; re_index=[1, 2, 4], sd_index=[5, 6, 8],
+            cor_index=[7], sd_scale=[1.0, 1.0, 1.0], level_nre=[2, 1],
+            group=vcat(1:5, [1, 1, 2, 2, 2]), level_ngroups=[5, 2]),
+            [0.1, 0.4, -0.2, 0.05, -0.25, -0.6, 0.1, -0.3])),
     ]
     for (name, make) in cases
         @testset "$name" begin
@@ -1723,9 +1734,17 @@ end
                 ctsem_laplace_evaluate(laplace, values .- 0.03 .* cos.(1:length(values));
                     gradient=false)
                 again = ctsem_laplace_evaluate(laplace, moved; gradient=true)
+                againmodes = deepcopy(laplace.modes)
+                # A point a fit's step from the anchors', and the exact
+                # curvatures its solves form.
+                C.ctsem_reset_opcounts!()
+                ctsem_laplace_evaluate(laplace, values .+ 1e-3 .* sin.(1:length(values));
+                    gradient=false)
+                curvatures = C.ctsem_opcounts().inner_curvatures
                 return (anchored=!isempty(laplace.anchors), at=at, moved=r, again=again,
-                    againmodes=deepcopy(laplace.modes), stored=stored, modes=modes,
-                    units=length(laplace.units.members))
+                    againmodes=againmodes, stored=stored, modes=modes,
+                    units=length(laplace.units.members), curvatures=curvatures,
+                    converged=count(laplace.inner_converged))
             end
             try
                 exact = run(false)
@@ -1733,6 +1752,8 @@ end
                 @test exact.anchored && warm.anchored
                 @test exact.stored == 0
                 @test warm.stored == warm.units
+                @test warm.converged == warm.units
+                @test warm.curvatures <= warm.units < exact.curvatures
                 # One function of the parameters given the anchors: each unit's
                 # mode to the last bit whatever was evaluated between (the sums
                 # over units are divided among threads as they come free, so
