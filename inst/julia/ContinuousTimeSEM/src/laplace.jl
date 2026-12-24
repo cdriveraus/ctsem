@@ -3855,6 +3855,10 @@ const _LAPLACE_MODE_PROBES = Ref(true)
 # (`_laplace_newton_unit_mode`); off, every Newton step forms it exactly. For
 # the tests, which compare the two.
 const _LAPLACE_INNER_SR1 = Ref(true)
+# For the measurement of the floor steps on an updated curvature; to go.
+const _LAPLACE_FLOOR_UPDATED = Ref(true)
+const _LAPLACE_FLOOR_SECANT = Ref(true)
+const _LAPLACE_FLOOR_BELOW = Ref(false)
 
 """
 Precision below which a direction of a mode's curvature is probed: the
@@ -5048,6 +5052,35 @@ function _laplace_psr1_update!(P::_LaplacePSR1, u::Vector{Float64},
 end
 
 """
+The dense SR1 update of `B` from the accepted step `u - uold` and the change
+in the gradient: the curvature is minus the gradient's Jacobian, so its secant
+is the old gradient less the new. Skipped where the denominator is too small
+to trust. `sstep` and `rvec` are scratch.
+"""
+function _laplace_sr1_update!(B::Matrix{Float64}, sstep::Vector{Float64},
+    rvec::Vector{Float64}, u::Vector{Float64}, uold::Vector{Float64},
+    gnew::Vector{Float64}, gold::Vector{Float64})
+    d = length(u)
+    @inbounds for i in 1:d
+        sstep[i] = u[i] - uold[i]
+    end
+    @inbounds for i in 1:d
+        acc = 0.0
+        for j in 1:d
+            acc += B[i, j] * sstep[j]
+        end
+        rvec[i] = (gold[i] - gnew[i]) - acc
+    end
+    den = dot(rvec, sstep)
+    if abs(den) > 1e-8 * norm(rvec) * norm(sstep)
+        @inbounds for j in 1:d, i in 1:d
+            B[i, j] += rvec[i] * rvec[j] / den
+        end
+    end
+    return B
+end
+
+"""
     _laplace_newton_unit_mode(laplace, U, values, Ls, aws, start)
 
 Newton on `g_U` from one given starting point, reporting what happened rather
@@ -5260,23 +5293,39 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
                 final = _laplace_copy_blockmatrix(M)
                 break
             end
-            exact = true
-            continue
+            if !(_LAPLACE_FLOOR_BELOW[] && _LAPLACE_FLOOR_UPDATED[] &&
+                    _laplace_floor_step(laplace, current.gradient, step, current.value))
+                exact = true
+                continue
+            end
         end
         # Where the step's predicted gain is below what the value resolves, no
-        # line search can rank its trials (`_laplace_floor_step`). An updated
-        # curvature's prediction is no guide there, so the exact one is formed
-        # first. On it the step is reliable whatever the value can see, and
-        # the gradient ranks it: taken where it halves the gradient, and
-        # otherwise this is the mode in floating point. On the affect pilot,
-        # well-conditioned units (curvature 1.3 to 134) sat here one step
-        # short -- |g| 25-100 times the bound, the step 1e3-1e4 times
-        # `inner_tol`, 1e-13 left to gain against a value of -1000 -- and
-        # stopping them there made the objective differ by 1.1e-6 between
-        # Intel and AMD nodes, through the log-determinant at those modes.
+        # line search can rank its trials (`_laplace_floor_step`), and the
+        # gradient ranks the step: taken where it halves the gradient. On the
+        # exact curvature a step that does not is the mode in floating point.
+        # On the affect pilot, well-conditioned units (curvature 1.3 to 134)
+        # sat here one step short -- |g| 25-100 times the bound, the step
+        # 1e3-1e4 times `inner_tol`, 1e-13 left to gain against a value of
+        # -1000 -- and stopping them there made the objective differ by 1.1e-6
+        # between Intel and AMD nodes, through the log-determinant at those
+        # modes.
+        #
+        # On an updated curvature a step that does not halve the gradient says
+        # only that the matrix no longer describes the unit, as after any
+        # other step, and the exact one is formed. One that does is taken and
+        # the matrix updated from its secant, as after any other. The solve
+        # still ends only on the exact curvature (above). Formed here first,
+        # as it was, the exact curvature
+        # took one step of the size the updated one's had and was formed again
+        # at the point that reached: on the affect pilot's synthetic data (48
+        # effects a person, a point 1e-5 from the anchors') both steps 1.9e-7
+        # at the median, 1,319 of 1,324 solves that way, and the two
+        # curvatures 40% of an evaluation with its gradient (local, one
+        # thread; CT-SEM scripts/gpu-laplace-units-assessment-2026-12/
+        # inner_solve_trace.jl).
         if !fac.repaired && _laplace_floor_step(laplace, current.gradient, step,
                 current.value)
-            if !exact
+            if !exact && !_LAPLACE_FLOOR_UPDATED[]
                 exact = true
                 continue
             end
@@ -5290,12 +5339,24 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
                     gcur, gtry = gtry, gcur
                     pcur, ptry = ptry, pcur
                     current = trial
-                    stepped_exact = true
+                    stepped_exact = used_exact
+                    if !used_exact && _LAPLACE_FLOOR_SECANT[]
+                        sr1 && _laplace_sr1_update!(B, sstep, rvec, u, utry, gcur, gtry)
+                        psr1 && _laplace_psr1_update!(P, u, utry, pcur, ptry)
+                    end
                     continue
                 end
-                converged = true
-                final = _laplace_copy_blockmatrix(M)
-                break
+                if exact
+                    converged = true
+                    final = _laplace_copy_blockmatrix(M)
+                    break
+                end
+            end
+            # An updated curvature's step that found nothing, or had no value:
+            # the exact one before any verdict.
+            if !exact
+                exact = true
+                continue
             end
             # Not evaluable at its full length: the line search halves it.
         end
@@ -5353,24 +5414,8 @@ function _laplace_newton_unit_mode(laplace::CTSEMLaplaceObjective, U::Integer,
         accepted && (stepped_exact = used_exact)
         if accepted && sr1
             # `u` is the accepted point and `utry` the one it left; `gcur` and
-            # `gtry` their gradients. The curvature is minus the gradient's
-            # Jacobian, so its secant is the old gradient less the new.
-            @inbounds for i in 1:d
-                sstep[i] = u[i] - utry[i]
-            end
-            @inbounds for i in 1:d
-                acc = 0.0
-                for j in 1:d
-                    acc += B[i, j] * sstep[j]
-                end
-                rvec[i] = (gtry[i] - gcur[i]) - acc
-            end
-            den = dot(rvec, sstep)
-            if abs(den) > 1e-8 * norm(rvec) * norm(sstep)
-                @inbounds for j in 1:d, i in 1:d
-                    B[i, j] += rvec[i] * rvec[j] / den
-                end
-            end
+            # `gtry` their gradients.
+            _laplace_sr1_update!(B, sstep, rvec, u, utry, gcur, gtry)
             exact = scale < 1 ||
                 maximum(abs, gcur) > maximum(abs, gtry) / 2
         end
