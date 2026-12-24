@@ -641,13 +641,13 @@
 # Full speed for a session on Windows -------------------------------------------
 #
 # Windows slows a process it takes to be in the background ("power throttling"):
-# its threads share fewer cores, at a lower clock. A Julia session has no window
-# and is taken so, both while someone works at the machine in another program
-# and once nobody has touched it for some minutes, which is when a long fit
-# runs. On Windows 11 build 26300 with 16 cores a Laplace step at 12 threads
-# took 12.6 to 13.0 s so and 9.1 s with throttling off, and compiling was a
-# quarter slower (review/WINDOWS-power-throttling-2026-12-24.md in the CT-SEM
-# project).
+# its threads share fewer cores while others are idle. A Julia session has no
+# window and is taken so, both while someone works at the machine in another
+# program and once nobody has touched it for some minutes, which is when a long
+# fit runs. On Windows 11 build 26300 with 16 cores a Laplace step at 12
+# threads took 12.6 to 13.0 s so and 9.1 s with throttling off, compiling was
+# a quarter slower, and a fit of 1,500 persons from R took 61 s against 44
+# (CT-SEM/review/WINDOWS-power-throttling-2026-12-24.md).
 #
 # So the session turns its own throttling off as soon as it has started, in the
 # way Windows documents for a process that wants full speed
