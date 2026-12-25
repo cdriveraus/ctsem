@@ -1155,14 +1155,29 @@ function _laplace_kept_columns(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
+The rows the explicit trace terms' sweeps are kept at
+(`_laplace_seeded_unit_gradient!`): `rowof[t]` for parameter `t`, the effects'
+positions of every level in turn, and 0 for a parameter no level's effect is
+at, whose row no trace reads. Returns the number of rows.
+"""
+function _laplace_sweep_rows!(rowof::Vector{Int}, spec::CTSEMLaplaceSpec)
+    fill!(rowof, 0)
+    n = 0
+    for level in spec.levels, t in level.re_index
+        @inbounds rowof[t] == 0 && (rowof[t] = (n += 1))
+    end
+    return n
+end
+
+"""
 Level `l`'s dimensions `q0 + 1:q0 + nd` of the explicit trace terms' sweeps
-(`levelsweeps[l]`, each `npar x nmem`) from the kept columns: the rows at the
-effects' positions, which are the rows read. `false`, and nothing written,
-unless every member of `seeing` has each of the dimensions it sees.
+(`levelsweeps[l]`, each `nrow x nmem`, parameter `t` at row `rowof[t]`) from
+the kept columns, whose rows are the effects' positions. `false`, and nothing
+written, unless every member of `seeing` has each of the dimensions it sees.
 """
 function _laplace_kept_levelsweeps!(out::Vector{Matrix{Float64}}, k::CTSEMUnitColumns,
     laplace::CTSEMLaplaceObjective, U::Integer, l::Int, q0::Int, nd::Int,
-    seeing::Vector{Int}, isactive::Vector{Bool}, npar::Int, nmem::Int)
+    seeing::Vector{Int}, isactive::Vector{Bool}, rowof::Vector{Int}, nrow::Int, nmem::Int)
     offsets = laplace.units.offsets[U]
     c0 = k.coff[l]
     @inbounds for m in seeing, j in 1:nd
@@ -1171,11 +1186,11 @@ function _laplace_kept_levelsweeps!(out::Vector{Matrix{Float64}}, k::CTSEMUnitCo
     end
     pos = k.pos
     for j in 1:nd
-        swept = zeros(Float64, npar, nmem)
+        swept = zeros(Float64, nrow, nmem)
         @inbounds for m in seeing
             isactive[offsets[m][l] + q0 + j] || continue
             for r in eachindex(pos)
-                swept[pos[r], m] = k.H[r, c0 + q0 + j, m]
+                swept[rowof[pos[r]], m] = k.H[r, c0 + q0 + j, m]
             end
         end
         out[q0 + j] = swept
@@ -3044,18 +3059,19 @@ end
 """
 Take the block form of a dense symmetric matrix.
 
-The small-unit route in `_laplace_unit_curvature` returns through here, so this
-is not test-only however much it reads like it.
+The pruned route's small unit of several blocks returns through here
+(`_laplace_unit_curvature_pruned`), so this is not test-only however much it
+reads like it.
 """
 function _laplace_block_of(dense::AbstractMatrix{T},
     blocks::Vector{CTSEMLaplaceBlock}) where {T}
     M = CTSEMBlockMatrix(T, blocks)
     for (b, block) in enumerate(blocks)
         rows = (block.offset + 1):(block.offset + block.size)
-        M.diag[b] .= dense[rows, rows]
+        copyto!(M.diag[b], view(dense, rows, rows))
         for (t, a) in enumerate(block.ancestors)
             cols = (blocks[a].offset + 1):(blocks[a].offset + blocks[a].size)
-            M.coupling[b][t] .= dense[rows, cols]
+            copyto!(M.coupling[b][t], view(dense, rows, cols))
         end
     end
     return M
@@ -3963,8 +3979,9 @@ function _laplace_unit_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
     hook=nothing, mode::Int=_laplace_hmode(laplace),
     into::Union{Nothing,CTSEMBlockMatrix{T}}=nothing) where {T}
     # `into`: where a caller that uses the curvature once (a Newton step) wants
-    # it, rather than a block matrix of its own. Only the small-unit route below
-    # reads it; the blocked route fills the slot's per-unit matrix anyway.
+    # it, rather than a block matrix of its own. The small-unit route below
+    # reads it, and the pruned route for a unit of one block; the blocked
+    # routes fill the slot's per-unit matrix anyway.
     # `hook` is handed every member's pass (`_laplace_unit_loglik_gradient`):
     # a `CTSEMHybridCross` reads the cross curvature with the deviations the
     # filter integrates off the same sweeps. `mode` is what those passes return
@@ -3977,7 +3994,7 @@ function _laplace_unit_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
     act = _laplace_active_columns(laplace, U)
     act === nothing ||
         return _laplace_unit_curvature_pruned(laplace, U, values, Ls, base, act;
-            hook=hook, mode=mode)
+            hook=hook, mode=mode, into=into)
     if length(blocks) <= 1 || length(u) < _LAPLACE_BLOCK_THRESHOLD[]
         # One Jacobian over every column and member, through the routine the
         # blocked routes use (`_LaplaceColumnsGradient`), into the slot's
@@ -4047,6 +4064,29 @@ function _laplace_unit_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
+`_laplace_unit_curvature_pruned`'s dense matrix into `dense`: the identity, less
+the Jacobian over the active coordinates `act`, symmetrised. The Jacobian
+first, as `dense` may be a matrix the caller's solve holds.
+"""
+function _laplace_pruned_dense!(dense::Matrix{T}, laplace::CTSEMLaplaceObjective,
+    U::Integer, values::AbstractVector{T}, Ls::Vector{<:AbstractMatrix},
+    base::AbstractVector{T}, act::Vector{Int}, mode::Int, hook) where {T}
+    Jw = isempty(act) ? nothing :
+        _laplace_columns_jacobian(laplace, U, values, Ls, base, act,
+            _laplace_index_scratch!(laplace, length(laplace.units.members[U]),
+                :curv_members), mode, hook)
+    fill!(dense, zero(T))
+    @inbounds for t in axes(dense, 1)
+        dense[t, t] = one(T)
+    end
+    Jw === nothing && return dense
+    @inbounds for (j, cj) in enumerate(act), (i, ci) in enumerate(act)
+        dense[ci, cj] -= (Jw[ci, j] + Jw[cj, i]) / 2
+    end
+    return dense
+end
+
+"""
     _laplace_unit_curvature_pruned(laplace, U, values, Ls, base, act)
 
 `_laplace_unit_curvature` for a unit with inactive coordinates
@@ -4060,19 +4100,30 @@ without inactive coordinates runs, and compiles, exactly what it did.
 """
 function _laplace_unit_curvature_pruned(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{T}, Ls::Vector{<:AbstractMatrix}, base::AbstractVector{T},
-    act::Vector{Int}; hook=nothing, mode::Int=_laplace_hmode(laplace)) where {T}
+    act::Vector{Int}; hook=nothing, mode::Int=_laplace_hmode(laplace),
+    into::Union{Nothing,CTSEMBlockMatrix{T}}=nothing) where {T}
     blocks = laplace.units.blocks[U]
     d = length(base)
     if length(blocks) <= 1 || d < _LAPLACE_BLOCK_THRESHOLD[]
-        dense = Matrix{T}(LinearAlgebra.I, d, d)
-        if !isempty(act)
-            Jw = _laplace_columns_jacobian(laplace, U, values, Ls, base, act,
-                _laplace_index_scratch!(laplace, length(laplace.units.members[U]),
-                    :curv_members), mode, hook)
-            @inbounds for (j, cj) in enumerate(act), (i, ci) in enumerate(act)
-                dense[ci, cj] -= (Jw[ci, j] + Jw[cj, i]) / 2
-            end
+        # A unit of one block: the dense matrix is that block, so it is filled
+        # where it goes, the caller's matrix (`_laplace_unit_curvature`'s
+        # `into`) or a block matrix of its own. Through a dense matrix and its
+        # block form, an exact curvature in a mode solve made three matrices
+        # of the unit's size. From 46 effects a unit each is over 16 kB, a
+        # block the Windows heap is slow to free (up to 0.2 ms each, against
+        # 2 microseconds under 16 kB), with every thread stopped: filled in
+        # place, a climb on the affect pilot's synthetic data (48 effects a
+        # unit, 12 threads) took 204 s where it took 213 s.
+        if length(blocks) == 1 && isempty(blocks[1].ancestors) && blocks[1].size == d
+            Mone = into === nothing ? CTSEMBlockMatrix(T, blocks) : into
+            _laplace_pruned_dense!(Mone.diag[1], laplace, U, values, Ls, base, act, mode,
+                hook)
+            hook === nothing ||
+                _laplace_pruned_hook_passes!(laplace, U, values, Ls, base, act, mode, hook)
+            return Mone
         end
+        dense = Matrix{T}(undef, d, d)
+        _laplace_pruned_dense!(dense, laplace, U, values, Ls, base, act, mode, hook)
         hook === nothing ||
             _laplace_pruned_hook_passes!(laplace, U, values, Ls, base, act, mode, hook)
         return _laplace_block_of(dense, blocks)
@@ -10923,8 +10974,17 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
     #
     # `H_{b,x}` runs over the members depending on both blocks, which under
     # strict nesting is the members of whichever is inner.
+    #
+    # A sweep is read at the effects' positions alone (`HLmatrix`), so it is
+    # kept at those rows (`_laplace_sweep_rows!`). Kept at every parameter's,
+    # the sweeps were a third of what an evaluation of the affect pilot's
+    # synthetic data allocated (48 effects among 819 parameters, 58
+    # dimensions a unit: 1.9 GB an evaluation against 1.3 GB).
     nlev = length(spec.levels)
     needV = !_laplace_square_roots(spec)
+    rowof = needV ? _laplace_scratch_vector!(laplace, Int, npar, :sg_rowof) :
+        _LAPLACE_NO_CHAIN_START
+    nrow = needV ? _laplace_sweep_rows!(rowof, spec) : 0
     levelsweeps = needV ? Vector{Vector{Matrix{Float64}}}(undef, nlev) :
         _LAPLACE_NO_LEVELSWEEPS
     if needV
@@ -10959,12 +11019,12 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 end
                 if isempty(seeing)
                     for j in 1:nd
-                        levelsweeps[l][q0 + j] = zeros(Float64, npar, nmem)
+                        levelsweeps[l][q0 + j] = zeros(Float64, nrow, nmem)
                     end
                     continue
                 end
                 kept !== nothing && _laplace_kept_levelsweeps!(levelsweeps[l], kept,
-                    laplace, U, l, q0, nd, seeing, isactive, npar, nmem) && continue
+                    laplace, U, l, q0, nd, seeing, isactive, rowof, nrow, nmem) && continue
                 pass = _laplace_unit_seeded_gradient(laplace, U, values, Ls, uhat,
                     seeing, dirsV, nd)
                 pass.ok || return false
@@ -10973,11 +11033,13 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 # Copies, because the sweep's output buffer is reused by the
                 # next sweep and these are read after the loop.
                 for j in 1:nd
-                    swept = zeros(Float64, npar, nmem)
+                    swept = zeros(Float64, nrow, nmem)
                     @inbounds for (c, m) in enumerate(seeing)
                         isactive[units.offsets[U][m][l] + q0 + j] || continue
                         for t in 1:npar
-                            swept[t, m] = pass.d1c[t, (j - 1) * ns + c]
+                            r = rowof[t]
+                            r == 0 && continue
+                            swept[r, m] = pass.d1c[t, (j - 1) * ns + c]
                         end
                     end
                     levelsweeps[l][q0 + j] = swept
@@ -11009,9 +11071,11 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
             all(isfinite, pass.d1c) || return false
             tsw = Vector{Matrix{Float64}}(undef, nt)
             for t in 1:nt
-                swept = zeros(Float64, npar, nmem)
+                swept = zeros(Float64, nrow, nmem)
                 @inbounds for tt in 1:npar
-                    swept[tt, m] = pass.d1c[tt, t]
+                    r = rowof[tt]
+                    r == 0 && continue
+                    swept[r, m] = pass.d1c[tt, t]
                 end
                 tsw[t] = swept
             end
@@ -11030,12 +11094,12 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
         for q in 1:rp
             D = levelsweeps[partnerlevel][q]
             @inbounds for m in memberset, pp in eachindex(rho)
-                acc[pp, q] += D[rho[pp], m]
+                acc[pp, q] += D[rowof[rho[pp]], m]
             end
         end
         for (t, D) in enumerate(tisweeps[pb])
             @inbounds for m in memberset, pp in eachindex(rho)
-                acc[pp, rp + t] += D[rho[pp], m]
+                acc[pp, rp + t] += D[rowof[rho[pp]], m]
             end
         end
         return acc
