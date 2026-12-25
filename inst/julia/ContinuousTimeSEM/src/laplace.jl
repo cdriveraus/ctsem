@@ -1155,14 +1155,29 @@ function _laplace_kept_columns(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
+The rows the explicit trace terms' sweeps are kept at
+(`_laplace_seeded_unit_gradient!`): `rowof[t]` for parameter `t`, the effects'
+positions of every level in turn, and 0 for a parameter no level's effect is
+at, whose row no trace reads. Returns the number of rows.
+"""
+function _laplace_sweep_rows!(rowof::Vector{Int}, spec::CTSEMLaplaceSpec)
+    fill!(rowof, 0)
+    n = 0
+    for level in spec.levels, t in level.re_index
+        @inbounds rowof[t] == 0 && (rowof[t] = (n += 1))
+    end
+    return n
+end
+
+"""
 Level `l`'s dimensions `q0 + 1:q0 + nd` of the explicit trace terms' sweeps
-(`levelsweeps[l]`, each `npar x nmem`) from the kept columns: the rows at the
-effects' positions, which are the rows read. `false`, and nothing written,
-unless every member of `seeing` has each of the dimensions it sees.
+(`levelsweeps[l]`, each `nrow x nmem`, parameter `t` at row `rowof[t]`) from
+the kept columns, whose rows are the effects' positions. `false`, and nothing
+written, unless every member of `seeing` has each of the dimensions it sees.
 """
 function _laplace_kept_levelsweeps!(out::Vector{Matrix{Float64}}, k::CTSEMUnitColumns,
     laplace::CTSEMLaplaceObjective, U::Integer, l::Int, q0::Int, nd::Int,
-    seeing::Vector{Int}, isactive::Vector{Bool}, npar::Int, nmem::Int)
+    seeing::Vector{Int}, isactive::Vector{Bool}, rowof::Vector{Int}, nrow::Int, nmem::Int)
     offsets = laplace.units.offsets[U]
     c0 = k.coff[l]
     @inbounds for m in seeing, j in 1:nd
@@ -1171,11 +1186,11 @@ function _laplace_kept_levelsweeps!(out::Vector{Matrix{Float64}}, k::CTSEMUnitCo
     end
     pos = k.pos
     for j in 1:nd
-        swept = zeros(Float64, npar, nmem)
+        swept = zeros(Float64, nrow, nmem)
         @inbounds for m in seeing
             isactive[offsets[m][l] + q0 + j] || continue
             for r in eachindex(pos)
-                swept[pos[r], m] = k.H[r, c0 + q0 + j, m]
+                swept[rowof[pos[r]], m] = k.H[r, c0 + q0 + j, m]
             end
         end
         out[q0 + j] = swept
@@ -10871,8 +10886,17 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
     #
     # `H_{b,x}` runs over the members depending on both blocks, which under
     # strict nesting is the members of whichever is inner.
+    #
+    # A sweep is read at the effects' positions alone (`HLmatrix`), so it is
+    # kept at those rows (`_laplace_sweep_rows!`). Kept at every parameter's,
+    # the sweeps were a third of what an evaluation of the affect pilot's
+    # synthetic data allocated (48 effects among 819 parameters, 58
+    # dimensions a unit: 1.9 GB an evaluation against 1.3 GB).
     nlev = length(spec.levels)
     needV = !_laplace_square_roots(spec)
+    rowof = needV ? _laplace_scratch_vector!(laplace, Int, npar, :sg_rowof) :
+        _LAPLACE_NO_CHAIN_START
+    nrow = needV ? _laplace_sweep_rows!(rowof, spec) : 0
     levelsweeps = needV ? Vector{Vector{Matrix{Float64}}}(undef, nlev) :
         _LAPLACE_NO_LEVELSWEEPS
     if needV
@@ -10907,12 +10931,12 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 end
                 if isempty(seeing)
                     for j in 1:nd
-                        levelsweeps[l][q0 + j] = zeros(Float64, npar, nmem)
+                        levelsweeps[l][q0 + j] = zeros(Float64, nrow, nmem)
                     end
                     continue
                 end
                 kept !== nothing && _laplace_kept_levelsweeps!(levelsweeps[l], kept,
-                    laplace, U, l, q0, nd, seeing, isactive, npar, nmem) && continue
+                    laplace, U, l, q0, nd, seeing, isactive, rowof, nrow, nmem) && continue
                 pass = _laplace_unit_seeded_gradient(laplace, U, values, Ls, uhat,
                     seeing, dirsV, nd)
                 pass.ok || return false
@@ -10921,11 +10945,13 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
                 # Copies, because the sweep's output buffer is reused by the
                 # next sweep and these are read after the loop.
                 for j in 1:nd
-                    swept = zeros(Float64, npar, nmem)
+                    swept = zeros(Float64, nrow, nmem)
                     @inbounds for (c, m) in enumerate(seeing)
                         isactive[units.offsets[U][m][l] + q0 + j] || continue
                         for t in 1:npar
-                            swept[t, m] = pass.d1c[t, (j - 1) * ns + c]
+                            r = rowof[t]
+                            r == 0 && continue
+                            swept[r, m] = pass.d1c[t, (j - 1) * ns + c]
                         end
                     end
                     levelsweeps[l][q0 + j] = swept
@@ -10957,9 +10983,11 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
             all(isfinite, pass.d1c) || return false
             tsw = Vector{Matrix{Float64}}(undef, nt)
             for t in 1:nt
-                swept = zeros(Float64, npar, nmem)
+                swept = zeros(Float64, nrow, nmem)
                 @inbounds for tt in 1:npar
-                    swept[tt, m] = pass.d1c[tt, t]
+                    r = rowof[tt]
+                    r == 0 && continue
+                    swept[r, m] = pass.d1c[tt, t]
                 end
                 tsw[t] = swept
             end
@@ -10978,12 +11006,12 @@ function _laplace_seeded_unit_gradient!(out::Vector{Float64},
         for q in 1:rp
             D = levelsweeps[partnerlevel][q]
             @inbounds for m in memberset, pp in eachindex(rho)
-                acc[pp, q] += D[rho[pp], m]
+                acc[pp, q] += D[rowof[rho[pp]], m]
             end
         end
         for (t, D) in enumerate(tisweeps[pb])
             @inbounds for m in memberset, pp in eachindex(rho)
-                acc[pp, rp + t] += D[rho[pp], m]
+                acc[pp, rp + t] += D[rowof[rho[pp]], m]
             end
         end
         return acc
