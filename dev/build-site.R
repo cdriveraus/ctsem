@@ -21,7 +21,8 @@
 # vignettes/articles.
 #
 # The copy also gets NEWS.md with pkgdown's heading layout ("# ctsem 4.0.0"
-# where the file has "## date" then "### 4.0.0"); the file itself is unchanged.
+# where the file has "## date" then "### 4.0.0", and "## New features" where
+# it has "#### New features"); the file itself is unchanged.
 #
 # Publishing pushes one commit, with every file of docs/, to origin's gh-pages
 # branch, replacing what was there: the branch holds only the built site, and
@@ -75,16 +76,21 @@ if (dir.exists(file.path(root, "pkgdown")))
   stopifnot(file.copy(file.path(root, "pkgdown"), stage, recursive = TRUE))
 
 # NEWS.md: "## <date>" then "### <version>" becomes "# ctsem <version>" with
-# the date beneath it, which is the layout pkgdown reads versions from.
+# the date beneath it, which is the layout pkgdown reads versions from. A
+# "#### <group>" heading inside a version (4.0.0's "New features" and the
+# rest) becomes "## <group>", pkgdown's heading for a section of a version.
+# Any other heading stops the build, before the groups are renamed, so a date
+# or version line the patterns above missed is still caught.
 news <- paste(readLines(file.path(root, "NEWS.md"), encoding = "UTF-8"), collapse = "\n")
 news <- sub("^# ctsem News\\s*\n", "", news)
-nversions <- lengths(regmatches(news, gregexpr("(?m)^###", news, perl = TRUE)))
+nversions <- lengths(regmatches(news, gregexpr("(?m)^###(?!#)", news, perl = TRUE)))
 news <- gsub("(?m)^## +(\\S+)\\s*\n(?:\\s*\n)*### *(?:ctsem +)?(\\S+)[ \t]*$",
   "# ctsem \\2\n\n*\\1*", news, perl = TRUE)
 news <- gsub("(?m)^### *ctsem +(\\S+)[ \t]*$", "# ctsem \\1", news, perl = TRUE)
 if (lengths(regmatches(news, gregexpr("(?m)^# ctsem ", news, perl = TRUE))) != nversions ||
-    grepl("(?m)^##", news, perl = TRUE))
+    grepl("(?m)^(#{2,3}|#{5,})(?!#)", news, perl = TRUE))
   stop("NEWS.md has a heading this script does not expect; see its NEWS section.")
+news <- gsub("(?m)^#### +", "## ", news, perl = TRUE)
 writeLines(enc2utf8(news), file.path(stage, "NEWS.md"), useBytes = TRUE)
 
 # Pandoc writes a bracket in text as \[, which rmarkdown reads back as display
