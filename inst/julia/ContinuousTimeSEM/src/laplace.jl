@@ -3059,18 +3059,19 @@ end
 """
 Take the block form of a dense symmetric matrix.
 
-The small-unit route in `_laplace_unit_curvature` returns through here, so this
-is not test-only however much it reads like it.
+The pruned route's small unit of several blocks returns through here
+(`_laplace_unit_curvature_pruned`), so this is not test-only however much it
+reads like it.
 """
 function _laplace_block_of(dense::AbstractMatrix{T},
     blocks::Vector{CTSEMLaplaceBlock}) where {T}
     M = CTSEMBlockMatrix(T, blocks)
     for (b, block) in enumerate(blocks)
         rows = (block.offset + 1):(block.offset + block.size)
-        M.diag[b] .= dense[rows, rows]
+        copyto!(M.diag[b], view(dense, rows, rows))
         for (t, a) in enumerate(block.ancestors)
             cols = (blocks[a].offset + 1):(blocks[a].offset + blocks[a].size)
-            M.coupling[b][t] .= dense[rows, cols]
+            copyto!(M.coupling[b][t], view(dense, rows, cols))
         end
     end
     return M
@@ -3978,8 +3979,9 @@ function _laplace_unit_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
     hook=nothing, mode::Int=_laplace_hmode(laplace),
     into::Union{Nothing,CTSEMBlockMatrix{T}}=nothing) where {T}
     # `into`: where a caller that uses the curvature once (a Newton step) wants
-    # it, rather than a block matrix of its own. Only the small-unit route below
-    # reads it; the blocked route fills the slot's per-unit matrix anyway.
+    # it, rather than a block matrix of its own. The small-unit route below
+    # reads it, and the pruned route for a unit of one block; the blocked
+    # routes fill the slot's per-unit matrix anyway.
     # `hook` is handed every member's pass (`_laplace_unit_loglik_gradient`):
     # a `CTSEMHybridCross` reads the cross curvature with the deviations the
     # filter integrates off the same sweeps. `mode` is what those passes return
@@ -3992,7 +3994,7 @@ function _laplace_unit_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
     act = _laplace_active_columns(laplace, U)
     act === nothing ||
         return _laplace_unit_curvature_pruned(laplace, U, values, Ls, base, act;
-            hook=hook, mode=mode)
+            hook=hook, mode=mode, into=into)
     if length(blocks) <= 1 || length(u) < _LAPLACE_BLOCK_THRESHOLD[]
         # One Jacobian over every column and member, through the routine the
         # blocked routes use (`_LaplaceColumnsGradient`), into the slot's
@@ -4062,6 +4064,29 @@ function _laplace_unit_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
+`_laplace_unit_curvature_pruned`'s dense matrix into `dense`: the identity, less
+the Jacobian over the active coordinates `act`, symmetrised. The Jacobian
+first, as `dense` may be a matrix the caller's solve holds.
+"""
+function _laplace_pruned_dense!(dense::Matrix{T}, laplace::CTSEMLaplaceObjective,
+    U::Integer, values::AbstractVector{T}, Ls::Vector{<:AbstractMatrix},
+    base::AbstractVector{T}, act::Vector{Int}, mode::Int, hook) where {T}
+    Jw = isempty(act) ? nothing :
+        _laplace_columns_jacobian(laplace, U, values, Ls, base, act,
+            _laplace_index_scratch!(laplace, length(laplace.units.members[U]),
+                :curv_members), mode, hook)
+    fill!(dense, zero(T))
+    @inbounds for t in axes(dense, 1)
+        dense[t, t] = one(T)
+    end
+    Jw === nothing && return dense
+    @inbounds for (j, cj) in enumerate(act), (i, ci) in enumerate(act)
+        dense[ci, cj] -= (Jw[ci, j] + Jw[cj, i]) / 2
+    end
+    return dense
+end
+
+"""
     _laplace_unit_curvature_pruned(laplace, U, values, Ls, base, act)
 
 `_laplace_unit_curvature` for a unit with inactive coordinates
@@ -4075,19 +4100,30 @@ without inactive coordinates runs, and compiles, exactly what it did.
 """
 function _laplace_unit_curvature_pruned(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{T}, Ls::Vector{<:AbstractMatrix}, base::AbstractVector{T},
-    act::Vector{Int}; hook=nothing, mode::Int=_laplace_hmode(laplace)) where {T}
+    act::Vector{Int}; hook=nothing, mode::Int=_laplace_hmode(laplace),
+    into::Union{Nothing,CTSEMBlockMatrix{T}}=nothing) where {T}
     blocks = laplace.units.blocks[U]
     d = length(base)
     if length(blocks) <= 1 || d < _LAPLACE_BLOCK_THRESHOLD[]
-        dense = Matrix{T}(LinearAlgebra.I, d, d)
-        if !isempty(act)
-            Jw = _laplace_columns_jacobian(laplace, U, values, Ls, base, act,
-                _laplace_index_scratch!(laplace, length(laplace.units.members[U]),
-                    :curv_members), mode, hook)
-            @inbounds for (j, cj) in enumerate(act), (i, ci) in enumerate(act)
-                dense[ci, cj] -= (Jw[ci, j] + Jw[cj, i]) / 2
-            end
+        # A unit of one block: the dense matrix is that block, so it is filled
+        # where it goes, the caller's matrix (`_laplace_unit_curvature`'s
+        # `into`) or a block matrix of its own. Through a dense matrix and its
+        # block form, an exact curvature in a mode solve made three matrices
+        # of the unit's size. From 46 effects a unit each is over 16 kB, a
+        # block the Windows heap is slow to free (up to 0.2 ms each, against
+        # 2 microseconds under 16 kB), with every thread stopped: filled in
+        # place, a climb on the affect pilot's synthetic data (48 effects a
+        # unit, 12 threads) took 204 s where it took 213 s.
+        if length(blocks) == 1 && isempty(blocks[1].ancestors) && blocks[1].size == d
+            Mone = into === nothing ? CTSEMBlockMatrix(T, blocks) : into
+            _laplace_pruned_dense!(Mone.diag[1], laplace, U, values, Ls, base, act, mode,
+                hook)
+            hook === nothing ||
+                _laplace_pruned_hook_passes!(laplace, U, values, Ls, base, act, mode, hook)
+            return Mone
         end
+        dense = Matrix{T}(undef, d, d)
+        _laplace_pruned_dense!(dense, laplace, U, values, Ls, base, act, mode, hook)
         hook === nothing ||
             _laplace_pruned_hook_passes!(laplace, U, values, Ls, base, act, mode, hook)
         return _laplace_block_of(dense, blocks)
