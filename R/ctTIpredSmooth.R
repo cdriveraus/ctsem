@@ -419,6 +419,18 @@
 # 16,000, 3e-5 of it on the curve's coefficients, took a quarter of a degree
 # of freedom from the curve.
 #
+# The readings were compared on the log likelihood of 200 held-out persons,
+# a monotone curve of a cubic drift fitted to 40 data sets of 30 persons and
+# 40 of 60 (CT-SEM scripts/smooth-refit-settles-2026-12/
+# smooth_heldout_likelihood.R, dev4, 2026-12-26): the data's own information,
+# as none, at its size, and as none for the coefficients given the other
+# parameters with the others' at its size. None differs from another by more
+# than its standard error allows (at its size less the data's own, -0.5 with
+# a standard error of 0.4 at 30 persons, 10 curves ending straight lines for
+# 5, and -0.1 with 0.2 at 60). At its size the passes settled in 37 and 40 of
+# the 40 fits where they settled in 30 and 33 on the data's own, in 3.9
+# passes a fit for 5.6 to 5.7, and it is the least code.
+#
 # An update is still taken back toward the last one, half way in logs, while
 # the quadratic model at it has no maximum, on the data's own information:
 # where the data's curvature is negative along a term's coefficients, the
