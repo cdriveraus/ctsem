@@ -294,9 +294,14 @@ function _tan_col_ger_impl!(A::TanMat{W}, alpha::Float64, X::TanMat{W}, ox::Int,
     r, c = size(A.v)
     Av, Xv, Yv, dA, dX, dY = A.v, X.v, Y.v, A.d, X.d, Y.d
     @inbounds for j in 1:c
-        xj, yj = alpha * Xv[ox + j], alpha * Yv[oy + j]
+        # `x` has an entry a row of `A` and `y` one a column. `x[j]` and
+        # `y[i]` are the transposed term's, read only where `both`, whose sum
+        # is square: on another shape they lie outside their columns.
+        yj = alpha * Yv[oy + j]
+        xj = both ? alpha * Xv[ox + j] : 0.0
         for i in 1:(sym ? j : r)
-            xi, yi = Xv[ox + i], Yv[oy + i]
+            xi = Xv[ox + i]
+            yi = both ? Yv[oy + i] : 0.0
             o = W * ((i - 1) + r * (j - 1))
             t = _tan_ld(dA, o, Val(W))
             v = muladd(xi, yj, Av[i, j])
