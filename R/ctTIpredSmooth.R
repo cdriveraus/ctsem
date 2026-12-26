@@ -420,12 +420,13 @@
   upper <- .ctTIsmoothLambdaMax(data)
   lambda <- penalty$lambda
   edf <- edf0 <- rep(NA_real_, length(lambda))
-  # The directions the quadratic model rises without bound along, at `lambda`.
+  # The directions the quadratic model rises without bound along, at `lambda`:
+  # a count, so the eigenvalues alone.
   rising <- function(lambda) {
     information <- data
     information[cbind(at, at)] <- information[cbind(at, at)] +
       rep(lambda, lengths(index))
-    split <- .ctBackendInformationSplit(-information)
+    split <- .ctBackendInformationSplit(-information, vectors = FALSE)
     if (is.null(split)) 0L else sum(split$negative)
   }
   most <- NULL
@@ -452,12 +453,31 @@
     if (any(updated < lambda)) {
       if (is.null(most)) most <- rising(lambda)
       if (rising(updated) > most) {
-        # Each term that comes down on its own, the rest where they were.
+        # Each term that comes down on its own, the rest where they were: to
+        # the first of its halvings back toward where it was, in logs, at
+        # which the model rises along no more directions than it did, or to
+        # within `tol` of where it was. More precision takes directions away
+        # and never adds one, so the halvings rise up to one of them and not
+        # from it on, and that one is searched for (`.ctFirstFalse()`), on
+        # the eigenvalues alone (`rising()`). Tried in turn from the update,
+        # each try a decomposition of the whole information with its vectors,
+        # a step of the affect pilot's tied fit (819 parameters, six terms)
+        # took 22 minutes in R, 200 iterations of the fixed point at 13.7
+        # decompositions each, before each of that fit's later passes; so
+        # searched, 7.5 minutes with the same result to the last bit, and on
+        # small problems where the model holds a term where it was, a third
+        # of the decompositions (dev1, R's reference LAPACK, 2026-12-26;
+        # CT-SEM scripts/gpu-laplace-units-assessment-2026-12/
+        # smoothing_step_old_and_new.R).
         taken <- pmax(updated, lambda)
         for (g in which(updated < lambda)) {
-          taken[g] <- updated[g]
-          while (log(lambda[g]) - log(taken[g]) >= tol && rising(taken) > most)
-            taken[g] <- sqrt(taken[g] * lambda[g])
+          tries <- updated[g]
+          while (log(lambda[g]) - log(tries[length(tries)]) >= tol)
+            tries <- c(tries, sqrt(tries[length(tries)] * lambda[g]))
+          taken[g] <- tries[.ctFirstFalse(length(tries) - 1L, function(k) {
+            taken[g] <- tries[k]
+            rising(taken) > most
+          })]
         }
         updated <- taken
       }
@@ -484,6 +504,21 @@
   list(lambda = lambda, edf = edf, edf0 = edf0, point = point,
     hessian = -information, iterations = iter,
     gain = .ctTIsmoothGain(penalty, lambda, data, datagradient, theta))
+}
+
+# The first of 1 to `n` at which `test` is FALSE, or `n + 1` where it is TRUE
+# at all of them, for a `test` that is TRUE up to one of them and FALSE from
+# there on. The last is asked first: one call where nothing passes, and
+# otherwise about log2(n) more.
+.ctFirstFalse <- function(n, test) {
+  if (n < 1L || test(n)) return(n + 1L)
+  low <- 1L
+  high <- n
+  while (low < high) {
+    mid <- (low + high) %/% 2L
+    if (test(mid)) low <- mid + 1L else high <- mid
+  }
+  low
 }
 
 # What a smoothing step gains, on the quadratic model: the log posterior at its

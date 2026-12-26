@@ -105,15 +105,20 @@
 # `rtol` is `.ctBackendNullMass()`'s, deliberately: two rules for "this
 # direction has no curvature" that can disagree is how a fit comes to be
 # described one way by its intervals and another by its convergence.
+#
+# `vectors = FALSE` is for a caller that reads the marks alone (how many
+# directions are negative, or trusted): the eigenvalues without their vectors
+# take a third of the time, and `vectors` comes back NULL.
 #' @keywords internal
 .ctBackendInformationSplit <- function(hessian, rtol = .ctFlatDirectionRtol(),
-  negative = 1e-8) {
+  negative = 1e-8, vectors = TRUE) {
   if (is.null(hessian)) return(NULL)
   hessian <- as.matrix(hessian)
   if (nrow(hessian) != ncol(hessian) || !nrow(hessian)) return(NULL)
   if (!all(is.finite(hessian))) return(NULL)
   information <- -(hessian + t(hessian)) / 2
-  decomposition <- try(eigen(information, symmetric = TRUE), silent = TRUE)
+  decomposition <- try(eigen(information, symmetric = TRUE,
+    only.values = !vectors), silent = TRUE)
   if (inherits(decomposition, "try-error")) return(NULL)
   values <- decomposition$values
   scale <- max(values)
