@@ -8229,6 +8229,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "Free a parameter, or use fit = FALSE to prepare the model without ",
       "fitting it.", call. = FALSE)
   }
+  # What the caches hold as the fit begins, and the fit it starts from where
+  # it starts from one, for `settle()` below.
+  cachebefore <- .ctJuliaCacheKeys()
+  startfit <- if (inherits(inits, "ctFit")) inits
   .ctJuliaVariationalReset(model_spec)
   # A checkpoint from an earlier run of this fit is its start, and its modes
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
@@ -8540,10 +8544,30 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # (`.ctJuliaOptimise()`'s `laplace_known`) belong to the objective from then
   # on: every stage and evaluation below, and the fit, build it from
   # `model_spec`.
-  keepknown <- function(r) {
+  #
+  # An objective is cached under everything it is built from, those modes
+  # among it. So each specification the fit replaces leaves its objective in
+  # the cache for the rest of the session, with the workspaces it grew for
+  # every subject: the warm-up's, the one before the measurement update's
+  # plan, each mesh level tried, the loadings before they were anchored again,
+  # and the objective a run started on whenever it kept another maximum of a
+  # unit, which on a large Laplace model is every run. `settle()` drops what
+  # the fit has gained but the objectives of the specification in force (and
+  # of a fit it started from): between stages, where nothing else is read
+  # again. A mesh level's stage (`runstage()`) is compared with the level
+  # below it and keeps both. On the affect pilot's tied fit (1,321 units, 80
+  # random effects, 12 threads) Julia held 3 GB more after each of three
+  # runs, and 8 GB more with the units' passes on a GPU (workstation,
+  # 2026-12-26; CT-SEM review/REVIEW-gpu-laplace-units-report-2026-12-24.md,
+  # section 9).
+  settle <- function() invisible(.ctJuliaCacheTrim(cachebefore,
+    list(model_spec, startfit)))
+  keepknown <- function(r, settled = TRUE) {
     if (!is.null(r$laplace_known)) model_spec$laplace$known <<- r$laplace_known
+    if (settled) settle()
     invisible(r)
   }
+  settle()
   # Where smoothing parameters are to be estimated, the first stage ends on its
   # walk too, as the smoothing passes do (below), where that walk is on the
   # Krylov model (`walked = 'dear'`): its exact Hessian would be formed for
@@ -8665,7 +8689,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         coldstart = coldstart, resume = if (first) resume else modes,
         fallback = first && ownstart,
         inverse = if (first) handed,
-        progress_label = if (targeted) "choosing substeps"))
+        progress_label = if (targeted) "choosing substeps"), settled = FALSE)
       rough <<- if (is.null(rough)) stage else .ctJuliaAddRunCounts(stage, rough)
       lastmodes <<- .ctJuliaResultModes(stage)
       forgetcheckpoint()
@@ -8837,6 +8861,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       pointmodes <- NULL
       .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     }
+    # The stages' objectives are done with: the levels tried, and the
+    # specification before its loadings were anchored again.
+    settle()
     result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec, point,
       optimcontrol = utils::modifyList(optimcontrol,
         list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
@@ -9206,18 +9233,14 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
               before$penalty$lambda, lengths(model_spec$penalty$index)))),
             isTRUE(-sum(step * (gfs$hessian %*% step)) <= 1))
           # The last pass's objective is done with once its curvature has
-          # gone to this pass's. An objective's cache key takes the smoothing
-          # parameters, so the cache would keep it, with the workspaces it
-          # grew for every subject, for the rest of the session. On the
-          # affect pilot's tied fit (1,321 units, 80 random effects) each
-          # holds 0.7 GB after one value and gradient at three threads, and
-          # that fit's Julia held 27 GB five passes in (dev1, 2026-12-26,
-          # CT-SEM scripts/gpu-laplace-units-assessment-2026-12/
+          # gone to this pass's (`settle()`): an objective's cache key takes
+          # the smoothing parameters. On the affect pilot's tied fit (1,321
+          # units, 80 random effects) each holds 0.7 GB after one value and
+          # gradient at three threads, and that fit's Julia held 27 GB five
+          # passes in (dev1, 2026-12-26, CT-SEM
+          # scripts/gpu-laplace-units-assessment-2026-12/
           # objective_memory_per_smoothing_pass.R).
-          if (!identical(before$penalty$lambda, model_spec$penalty$lambda)) {
-            .ctJuliaForgetObjective(before)
-            .ctJuliaFree()
-          }
+          settle()
           smoothpasses <- smoothpasses + 1L
           # The exact Hessian the settled parameters were checked on moved
           # them a little further. The penalty is quadratic, so that Hessian
@@ -9300,6 +9323,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       shift <- if (is.null(finer)) NA_real_ else 2 * abs(value(finer$spec) - here)
       if (mesh == "time") substeps$llshift <- shift else substeps$nodellshift <- shift
     }
+    settle()
   }
   # The widest group of states on the lattice, which the message names.
   if (isTRUE(substeps$points > 0L))
