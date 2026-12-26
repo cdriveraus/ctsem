@@ -133,16 +133,20 @@ test_that("stallretries is the cap on the julia escape loop", {
     eta <- as.numeric(stats::filter(stats::rnorm(6), 0.6, method = 'recursive'))
     data.frame(id = i, time = 0:5, Y1 = eta + stats::rnorm(6, 0, .5))
   }))
-  escapes <- function(n) {
+  escapes <- function(n, ...) {
     offered <<- 0L
     fit <- suppressWarnings(suppressMessages(ctFit(dat, .cs_model(),
       backend = 'julia', cores = 1, verbose = 0,
-      optimcontrol = list(stallretries = n, estonly = TRUE, carefulfit = FALSE))))
+      optimcontrol = list(stallretries = n, estonly = TRUE, carefulfit = FALSE,
+        ...))))
     c(offered = offered, recorded = fit$optim$stall_escapes)
   }
   expect_equal(escapes(1L), c(offered = 1L, recorded = 1L))
   # Above the default of 2, so it is the value that stops the loop.
   expect_equal(escapes(3L), c(offered = 3L, recorded = 3L))
+  # A fit asked for no iterations is asked for its start: it is not resumed,
+  # whatever is on offer.
+  expect_equal(escapes(3L, maxiter = 0L), c(offered = 0L, recorded = 0L))
 })
 
 test_that("the prior warm-up runs by default to its own convergence, and the fit says what ran", {

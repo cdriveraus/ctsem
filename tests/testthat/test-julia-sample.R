@@ -1182,9 +1182,12 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   # eigen() gives a direction up to its sign, and the sign follows the
   # machine's linear algebra: two of three julia-tests runs on 2026-12-26 had
   # it turned, and moved the estimate to the maximum's other side. The largest
-  # entry is made negative, as dev1, dev3 and Windows give it.
+  # entry is made positive, the side those two runs were on (dev1, dev3 and
+  # Windows give it negative): from there the check's point has a raw
+  # parameter that gains 9.84 pulled back, which the run of no iterations
+  # below is not to go on from.
   widest <- e$vectors[, 1]
-  widest <- -sign(widest[which.max(abs(widest))]) * widest
+  widest <- sign(widest[which.max(abs(widest))]) * widest
   step <- sqrt(4 * bar * e$values[1]) * widest
   moved$estimate$raw <- fit$estimate$raw + step
   muffled <- function(expr) {
@@ -1263,16 +1266,16 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   expect_equal(ncol(mc$modes$values), length(mc$modes$units))
   expect_true(all(is.finite(mc$modes$values[1L, ])))
   # A run from the point with those modes among its first search's starts
-  # begins at the value the check read there. With no retry of a stalled
-  # stage (`stallretries`): a run of no iterations is reported stalled, and
-  # where pulling a raw parameter back gains, the retry goes on from the
-  # pulled-back point. From the maximum's other side that was 9.84 above the
-  # check's value, at another point.
+  # begins at the value the check read there. A run of no iterations stays
+  # there: it is not resumed from the better point its end-of-run probe
+  # measures (`.ctJuliaOptimise()`), as it once was, to another point and a
+  # value 9.84 above the check's.
   begun <- suppressWarnings(suppressMessages(ctsem:::.ctJuliaOptimise(
-    moved$model_spec, mc$raw, optimcontrol = list(estonly = TRUE, stallretries = 0L),
+    moved$model_spec, mc$raw, optimcontrol = list(estonly = TRUE),
     cores = 1, maxiter = 0L, resume = mc$modes)))
   expect_equal(as.numeric(begun$minimizer), mc$raw)
   expect_equal(as.numeric(begun$maximum_loglik), mc$value, tolerance = 1e-6)
+  expect_identical(as.integer(begun$stall_escapes), 0L)
   # Asked to finish, it climbs every start to its own end and keeps each end:
   # what a sampled fit's check does before the fit is made again from the
   # highest.

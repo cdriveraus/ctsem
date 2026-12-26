@@ -179,7 +179,7 @@ test_that("a saturated optimum is not reported as converged", {
   fit <- suppressWarnings(suppressMessages(
     ctFit(d, m, backend = "julia", cores = 1, inits = rep(24, npar),
       optimcontrol = list(estonly = TRUE, maxiter = 0))))
-  expect_gt(max(abs(fit$estimate$raw)), 20)
+  expect_equal(as.numeric(fit$estimate$raw), rep(24, npar))
   expect_false(isTRUE(fit$optim$converged))
 })
 

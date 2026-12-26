@@ -7851,6 +7851,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # Not for a run that ended on a jump: its point is on no continuous
   # objective, so a certification there has nothing to judge, and a resume
   # from it meets the same jump.
+  # Nor is a stage asked for no iterations resumed from anywhere (no
+  # `optimise`): it is asked for its start, laid out and judged as a fit's
+  # point is (`.ctPowerTruthFit()`'s fit of the generating values). Its probe
+  # can still measure a better point, and a resume from there, of no iterations
+  # too, was kept wherever that point was higher: another point and its value,
+  # returned as the start's. Where the call certifies, the start is certified.
   # The coordinates a run-off escape has moved, each once a fit.
   ranoff <- integer()
   if (is.null(result[["jumprecord"]])) {
@@ -7858,7 +7864,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       npar = length(as.numeric(start)),
       tolerance = .ctBackendConvergeTol(optimcontrol),
       maxtries = .ctJuliaOr(optimcontrol$stallretries, 2L), gradient = gradient,
-      optimise = stage,
+      optimise = if (identical(common$maxiter, 0L)) NULL else stage,
       escape = function(r, runoffonly = FALSE) {
         point <- .ctBackendStallEscape(r, optimcontrol, model_spec, verbose,
           escapes = !state_explicit, tried = ranoff, runoffonly = runoffonly,

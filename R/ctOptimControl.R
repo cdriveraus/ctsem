@@ -45,7 +45,7 @@
 #'  values when the gradient exceeds \code{stalltol} per data point. Julia
 #'  resumes from a better point found by its end-of-fit checks, or from where
 #'  it stopped, and keeps the resumed run only if it improves the objective. 0
-#'  turns it off.}
+#'  turns it off. A julia fit with \code{maxiter = 0} is not resumed.}
 #' }
 #'
 #' @section Starting values:
