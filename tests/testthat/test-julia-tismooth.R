@@ -313,6 +313,25 @@ test_that("a fit with a curve in a covariate is refitted from what it kept", {
   expect_equal(again$estimate$loglik, fit$estimate$loglik, tolerance = 1e-5)
 })
 
+test_that("a fit's smoothing passes do not stay in the objective cache", {
+  skip_without_julia()
+  # An objective's cache key takes the smoothing parameters, so each pass
+  # builds an objective, and a pass drops the one it took over from. Until
+  # 2026-12-26 the cache kept them all: the fixture's seven passes left eight
+  # objectives that were not the fit's own. Other people than the cached
+  # fixture's, so that every objective this fit builds is new to the cache.
+  cache <- ctsem:::.ct_julia_cache$objectives
+  d <- .tismooth_data()$data
+  before <- ls(cache, all.names = TRUE)
+  fit <- suppressWarnings(suppressMessages(ctFit(d[d$id <= 90, ],
+    .tismooth_model(), backend = "julia", cores = 1)))
+  gained <- setdiff(ls(cache, all.names = TRUE), before)
+  passes <- fit$model_spec$penalty$passes
+  expect_gt(passes, 2L)
+  others <- gained[!ctsem:::.ctJuliaKeyIn(gained, ctsem:::.ctJuliaObjectiveKeys(fit))]
+  expect_lt(length(others), passes)
+})
+
 test_that("a fit whose smoothing parameters meet the pass limit says so", {
   skip_without_julia()
   fit <- .tismooth_fit()
@@ -624,6 +643,33 @@ test_that("a smoothing step stops where the quadratic model has a maximum", {
   # To within the curvature that is read as none, 1e-8 of the sharpest.
   expect_gt(min(eigen(-gfs$hessian, symmetric = TRUE, only.values = TRUE)$values), -1e-4)
   expect_gt(gfs$edf[2], 0)
+  # The first of the term's halvings back at which the model stops rising,
+  # as trying them in turn from the update gave it (juliaFit 1a149f3b).
+  expect_equal(gfs$lambda, c(0.571428697291571, 0.199994962915286), tolerance = 1e-9)
+})
+
+test_that("the first halving that holds is found in few tries", {
+  # No fit. A term that comes down is taken back to the first of its halvings
+  # at which the model rises no more. The search asks the last of them first,
+  # one eigendecomposition where the model holds the term where it was, and
+  # then halves the range. Its answer is the one trying them in turn gives,
+  # wherever among them the answer is.
+  cases <- do.call(rbind, lapply(0:40, function(n) data.frame(n = n, first = seq_len(n + 1L))))
+  found <- asked <- integer(nrow(cases))
+  lastfirst <- logical(nrow(cases))
+  for (i in seq_len(nrow(cases))) {
+    tries <- integer(0)
+    found[i] <- ctsem:::.ctFirstFalse(cases$n[i], function(k) {
+      tries <<- c(tries, k)
+      k < cases$first[i]
+    })
+    asked[i] <- length(tries)
+    lastfirst[i] <- !length(tries) || tries[1] == cases$n[i]
+  }
+  expect_identical(found, cases$first)
+  expect_true(all(lastfirst))
+  expect_true(all(asked <= 1L + ceiling(log2(pmax(cases$n, 1L)))))
+  expect_true(all(asked[cases$first == cases$n + 1L & cases$n > 0L] == 1L))
 })
 
 test_that("a curvature model takes the smooths' own columns exactly", {
