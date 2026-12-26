@@ -341,8 +341,17 @@ test_that("a fit led by an effect that barely varies is written again where it i
   fitto <- function() suppressWarnings(ctFit(data, m, backend = "julia",
     intoverpop = "laplace", cores = 2, priors = TRUE, poprank = 2,
     optimcontrol = list(checkpoint = path)))
+  cache <- ctsem:::.ct_julia_cache$objectives
+  cachedbefore <- ls(cache, all.names = TRUE)
   fit <- suppressMessages(fitto())
   expect_true(isTRUE(fit$optim$reanchored))
+  # The objective on the triangle the fit left does not stay in the cache
+  # (`settle()` in `.ctJuliaOptimiseFit()`): what the cache gained is the
+  # fit's own.
+  gained <- setdiff(ls(cache, all.names = TRUE), cachedbefore)
+  expect_gt(length(gained), 0L)
+  expect_length(gained[!ctsem:::.ctJuliaKeyIn(gained,
+    ctsem:::.ctJuliaObjectiveKeys(fit))], 0L)
   # The choice comes before any Hessian: every one is formed on the triangle
   # the fit reports.
   chosen <- vapply(stages, function(s) !is.null(s$leaders), logical(1))

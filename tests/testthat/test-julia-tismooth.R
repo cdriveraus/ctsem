@@ -313,23 +313,28 @@ test_that("a fit with a curve in a covariate is refitted from what it kept", {
   expect_equal(again$estimate$loglik, fit$estimate$loglik, tolerance = 1e-5)
 })
 
-test_that("a fit's smoothing passes do not stay in the objective cache", {
+test_that("a fit leaves no objective in the cache but its own", {
   skip_without_julia()
-  # An objective's cache key takes the smoothing parameters, so each pass
-  # builds an objective, and a pass drops the one it took over from. Until
-  # 2026-12-26 the cache kept them all: the fixture's seven passes left eight
-  # objectives that were not the fit's own. Other people than the cached
-  # fixture's, so that every objective this fit builds is new to the cache.
+  # An objective's cache key takes everything it is built from, the smoothing
+  # parameters among it, so each pass builds an objective, and so does every
+  # other specification a fit replaces (the measurement update's plan, a mesh
+  # level, loadings anchored again, a unit's other maxima kept). The fit drops
+  # what it has gained but its own between stages (`settle()` in
+  # `.ctJuliaOptimiseFit()`). Until 2026-12-26 the cache kept them all: the
+  # fixture's seven passes left eight objectives that were not the fit's own,
+  # and with the passes' alone dropped, the one before the plan. Other people
+  # than the cached fixture's, so that every objective this fit builds is new
+  # to the cache.
   cache <- ctsem:::.ct_julia_cache$objectives
   d <- .tismooth_data()$data
   before <- ls(cache, all.names = TRUE)
   fit <- suppressWarnings(suppressMessages(ctFit(d[d$id <= 90, ],
     .tismooth_model(), backend = "julia", cores = 1)))
   gained <- setdiff(ls(cache, all.names = TRUE), before)
-  passes <- fit$model_spec$penalty$passes
-  expect_gt(passes, 2L)
+  expect_gt(fit$model_spec$penalty$passes, 2L)
+  expect_gt(length(gained), 0L)
   others <- gained[!ctsem:::.ctJuliaKeyIn(gained, ctsem:::.ctJuliaObjectiveKeys(fit))]
-  expect_lt(length(others), passes)
+  expect_length(others, 0L)
 })
 
 test_that("a fit whose smoothing parameters meet the pass limit says so", {
