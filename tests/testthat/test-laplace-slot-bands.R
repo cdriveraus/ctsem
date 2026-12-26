@@ -212,6 +212,9 @@ test_that("a nested unit's leaves integrate their own soft directions", {
     "  try",
     "    theta = C._laplace_extend(o, collect(Float64, x))",
     "    g = C.ctsem_laplace_evaluate(o, x; gradient = true)",
+    "    its = copy(o.inner_iterations); closing = copy(o.inner_gradient)",
+    "    ended = count(o.inner_converged)",
+    "    kept = sum(length, o.alt_modes; init = 0) + sum(length, o.block_modes; init = 0)",
     "    Ls = C._laplace_popchols(theta, o.spec)",
     "    soft = 0; w = Float64[]",
     "    for U in eachindex(o.units.members)",
@@ -228,11 +231,13 @@ test_that("a nested unit's leaves integrate their own soft directions", {
     "        o.soft_blend_lo, o.soft_blend_hi))",
     "    end",
     "    nested = C.ctsem_laplace_evaluate(o, x; gradient = true, nested_gradient = true)",
+    "    again = C.ctsem_laplace_evaluate(o, x; gradient = true)",
     "    was = C.ctsem_set_block_soft!(false)",
     "    whole = try C.ctsem_laplace_evaluate(o, x; gradient = false).value finally",
     "      C.ctsem_set_block_soft!(was) end",
     "    (g = g.gradient, value = g.value, nested = nested.gradient, soft = soft, w = w,",
-    "     whole = whole)",
+    "     whole = whole, again = again.gradient, its = its, closing = closing, kept = kept,",
+    "     ended = ended)",
     "  finally",
     "    o.soft_blend_hi = top",
     "  end",
@@ -240,7 +245,23 @@ test_that("a nested unit's leaves integrate their own soft directions", {
   # Exercised: soft persons, and the study's blend between its ends.
   expect_gt(r$soft, 0)
   expect_true(any(r$w > 0 & r$w < 1))
-  expect_equal(as.numeric(r$g), as.numeric(r$nested), tolerance = 1e-7)
+  # On GitHub the hand-coded gradient was once 7e-5 from forward mode
+  # (juliaFit 1a149f3b, every entry), and on no machine since: not on two dev
+  # boxes in fresh sessions or late in a shard's, at 8,000 points beside this
+  # one, with the session's free memory filled with NaN, or on 300 fresh
+  # objectives at four threads on four cores (CT-SEM
+  # scripts/gpu-laplace-units-assessment-2026-12, slot_bands_*). So a failure
+  # says what the next reader needs: whether a second evaluation agrees with
+  # the first, and how the units' mode searches ended.
+  expect_equal(as.numeric(r$g), as.numeric(r$nested), tolerance = 1e-7,
+    info = sprintf(paste("a second hand-coded gradient is %.3g from the first and",
+      "%.3g from forward mode; the units' searches took %s iterations, %d of them",
+      "ending at a maximum, and closed at gradients of %s, keeping %d other maxima;",
+      "weights %s"),
+      max(abs(r$again - r$g)), max(abs(r$again - r$nested)),
+      paste(r$its, collapse = "/"), as.integer(r$ended),
+      paste(signif(r$closing, 2), collapse = "/"), as.integer(r$kept),
+      paste(signif(r$w, 3), collapse = "/")))
   # The whole unit's rule is the oracle switch's, and another integral.
   expect_gt(abs(r$value - r$whole), 1e-3)
 })
