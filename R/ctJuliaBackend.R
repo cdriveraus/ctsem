@@ -9205,6 +9205,19 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
             .ctJuliaVector(as.numeric(rep(model_spec$penalty$lambda -
               before$penalty$lambda, lengths(model_spec$penalty$index)))),
             isTRUE(-sum(step * (gfs$hessian %*% step)) <= 1))
+          # The last pass's objective is done with once its curvature has
+          # gone to this pass's. An objective's cache key takes the smoothing
+          # parameters, so the cache would keep it, with the workspaces it
+          # grew for every subject, for the rest of the session. On the
+          # affect pilot's tied fit (1,321 units, 80 random effects) each
+          # holds 0.7 GB after one value and gradient at three threads, and
+          # that fit's Julia held 27 GB five passes in (dev1, 2026-12-26,
+          # CT-SEM scripts/gpu-laplace-units-assessment-2026-12/
+          # objective_memory_per_smoothing_pass.R).
+          if (!identical(before$penalty$lambda, model_spec$penalty$lambda)) {
+            .ctJuliaForgetObjective(before)
+            .ctJuliaFree()
+          }
           smoothpasses <- smoothpasses + 1L
           # The exact Hessian the settled parameters were checked on moved
           # them a little further. The penalty is quadratic, so that Hessian
