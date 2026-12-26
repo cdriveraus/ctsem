@@ -377,20 +377,47 @@
 # posterior's at `theta`, with the penalties at `penalty$lambda`, and
 # `gradient` its gradient there. Returns the new lambdas, each term's
 # effective degrees of freedom at them (`edf`) and at the lambdas it came
-# with (`edf0`), where the quadratic model puts the optimum at them, and what
-# going there gains (`gain`, `.ctTIsmoothGain()`). A
+# with (`edf0`), where the quadratic model puts the optimum at them, what
+# going there gains (`gain`, `.ctTIsmoothGain()`), and the terms the model's
+# maximum stopped (`held`, below). A
 # parameter stays between 1e-8 and the data's sharpest curvature
 # (`.ctTIsmoothLambdaMax()`).
 #
-# An update is taken back toward the last one, half way in logs, while the
-# quadratic model at it has no maximum: where the data's curvature is negative
-# along a term's coefficients, the penalty alone holds the model up, and below
-# the parameter that does, the model says nothing. Unchecked, the fixed point of
-# a monotone curve in a drift went from 0.1 to the floor of 1e-8, and the next
-# passes started from there. On the recorded optima of five models
-# (CT-SEM scripts/smooth-refit-settles-2026-12/smoothing_rules.R) the passes so
-# settled within 5 from every start between 1e-3 and 1e5; unchecked they cycled
-# on one model from 13 starts of 17.
+# The fixed point is taken on the data's information with its negative
+# directions taken out (`.ctTIsmoothProper()`): the degrees of freedom, where
+# the model puts the optimum and the gain are that model's. The update climbs
+# the smoothing parameters' marginal likelihood where the information it
+# reads is positive definite, and for an observed Hessian that is not, Wood
+# and Fasiolo (2017, section 3) substitute a nearest matrix that is. Along a
+# direction of negative curvature the penalty alone holds the quadratic model
+# up: the model's posterior for a term's coefficients there is wider than
+# their prior, the term's degrees of freedom are negative, and the criterion
+# grows without bound toward the smoothing parameter at which the model stops
+# having a maximum, where its covariance does too, in every term the
+# direction reaches. On the affect pilot's tied fit (819 parameters, six
+# terms; the exact Hessian's data information has one negative direction, of
+# -8.3 against a largest eigenvalue of 3.7e6) the fixed point on the data's
+# own information went round from its fifth iteration, every seven: one term
+# at that edge, between 14 and 44, and three others from their upper bound
+# down to a few thousand and back. A step returned wherever its 200th
+# iteration was, and the fit's passes had not settled after ten (dev1,
+# 2026-12-26, CT-SEM review/REVIEW-gpu-laplace-units-report-2026-12-24.md,
+# section 9). With the direction taken out, those terms' scores are small
+# beside their curvature and all six go to their upper bound, straight lines.
+#
+# An update is still taken back toward the last one, half way in logs, while
+# the quadratic model at it has no maximum, on the data's own information:
+# where the data's curvature is negative along a term's coefficients, the
+# penalty alone holds the model up, and below the parameter that does, the
+# model says nothing. A term so stopped is `held`: the model has almost no
+# curvature left along it, so a Hessian kept at these parameters measures no
+# distance along it (`runpass()` in `.ctJuliaOptimiseFit()`). Unchecked, the
+# fixed point of a monotone curve in a drift went from 0.1 to the floor of
+# 1e-8, and the next passes started from there. On the recorded optima of five
+# models, each with one term and the fixed point on the data's own information
+# (CT-SEM scripts/smooth-refit-settles-2026-12/smoothing_rules.R), the passes
+# so settled within 5 from every start between 1e-3 and 1e5; unchecked they
+# cycled on one model from 13 starts of 17.
 #
 # `loosen = FALSE` is for a `hessian` that is a model of the curvature, not
 # the curvature (the finish's Krylov model with the smooths' own columns
@@ -418,10 +445,13 @@
   datagradient <- gradient
   datagradient[at] <- datagradient[at] + old * theta[at]
   upper <- .ctTIsmoothLambdaMax(data)
+  # What the fixed point reads.
+  proper <- .ctTIsmoothProper(data)
   lambda <- penalty$lambda
   edf <- edf0 <- rep(NA_real_, length(lambda))
-  # The directions the quadratic model rises without bound along, at `lambda`:
-  # a count, so the eigenvalues alone.
+  held <- rep(FALSE, length(lambda))
+  # The directions the quadratic model rises without bound along, at `lambda`,
+  # on the data's own information: a count, so the eigenvalues alone.
   rising <- function(lambda) {
     information <- data
     information[cbind(at, at)] <- information[cbind(at, at)] +
@@ -432,7 +462,7 @@
   most <- NULL
   for (iter in seq_len(maxiter)) {
     precision <- rep(lambda, lengths(index))
-    information <- data
+    information <- proper
     information[cbind(at, at)] <- information[cbind(at, at)] + precision
     pengradient <- datagradient
     pengradient[at] <- pengradient[at] - precision * theta[at]
@@ -450,6 +480,7 @@
     if (iter == 1L) edf0 <- edf
     if (!loosen) updated <- pmax(updated, penalty$lambda)
     updated <- pmin(pmax(updated, 1e-8), upper)
+    held[] <- FALSE
     if (any(updated < lambda)) {
       if (is.null(most)) most <- rising(lambda)
       if (rising(updated) > most) {
@@ -479,6 +510,7 @@
             rising(taken) > most
           })]
         }
+        held <- taken > updated & updated < lambda
         updated <- taken
       }
     }
@@ -487,7 +519,7 @@
     if (change < tol) break
   }
   precision <- rep(lambda, lengths(index))
-  information <- data
+  information <- proper
   information[cbind(at, at)] <- information[cbind(at, at)] + precision
   pengradient <- datagradient
   pengradient[at] <- pengradient[at] - precision * theta[at]
@@ -497,13 +529,32 @@
   if (is.null(V)) return(list(lambda = penalty$lambda,
     edf = rep(NA_real_, length(penalty$lambda)),
     edf0 = rep(NA_real_, length(penalty$lambda)), point = theta,
-    hessian = -information, iterations = 0L, gain = 0))
+    hessian = (hessian + t(hessian)) / 2, iterations = 0L, gain = 0,
+    held = rep(FALSE, length(penalty$lambda))))
   point <- theta + as.numeric(V %*% pengradient)
   edf <- vapply(seq_along(lambda), function(g)
     length(index[[g]]) - lambda[g] * sum(diag(V)[index[[g]]]), numeric(1))
+  # The objective's own Hessian at the new precisions: the penalty is
+  # quadratic, so this one is exact where `hessian` was.
+  own <- data
+  own[cbind(at, at)] <- own[cbind(at, at)] + precision
   list(lambda = lambda, edf = edf, edf0 = edf0, point = point,
-    hessian = -information, iterations = iter,
-    gain = .ctTIsmoothGain(penalty, lambda, data, datagradient, theta))
+    hessian = -own, iterations = iter,
+    gain = .ctTIsmoothGain(penalty, lambda, proper, datagradient, theta),
+    held = held)
+}
+
+# The data's information with its negative directions taken out, the nearest
+# matrix to it without any: what a smoothing step's fixed point reads
+# (`.ctTIsmoothLambda()`). Negative by the rule every other reader of a
+# curvature has (`.ctBackendInformationSplit()`), and `data` itself where it
+# has none, which is the usual case.
+.ctTIsmoothProper <- function(data) {
+  split <- .ctBackendInformationSplit(-data)
+  if (is.null(split) || !any(split$negative)) return(data)
+  down <- split$vectors[, split$negative, drop = FALSE]
+  proper <- data - down %*% (t(down) * split$values[split$negative])
+  (proper + t(proper)) / 2
 }
 
 # The first of 1 to `n` at which `test` is FALSE, or `n + 1` where it is TRUE

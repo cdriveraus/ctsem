@@ -648,9 +648,46 @@ test_that("a smoothing step stops where the quadratic model has a maximum", {
   # To within the curvature that is read as none, 1e-8 of the sharpest.
   expect_gt(min(eigen(-gfs$hessian, symmetric = TRUE, only.values = TRUE)$values), -1e-4)
   expect_gt(gfs$edf[2], 0)
-  # The first of the term's halvings back at which the model stops rising,
-  # as trying them in turn from the update gave it (juliaFit 1a149f3b).
-  expect_equal(gfs$lambda, c(0.571428697291571, 0.199994962915286), tolerance = 1e-9)
+  # It is the term the model's maximum stopped, a tolerance above 0.2. The
+  # first term's fixed point is 4/7: its coefficients go to 3 / (2 + lambda)
+  # each, and its degrees of freedom are 6 / (2 + lambda).
+  expect_identical(gfs$held, c(FALSE, TRUE))
+  expect_lt(gfs$lambda[2], 0.2 + 1e-4)
+  expect_equal(gfs$lambda[1], 4 / 7, tolerance = 1e-6)
+})
+
+test_that("a smoothing step's fixed point leaves out the data's negative curvature", {
+  # No fit. The data's curvature is negative along the first term's first
+  # coefficient, which the second term's first shares, and every coefficient
+  # is small: nothing in the data asks for a curve. On the data's own
+  # information the first term's degrees of freedom are negative at any
+  # smoothing parameter (its curvatures sum to less than nothing), so its
+  # update was zero, and the step took it down to the last parameter its
+  # model has a maximum at, where the model's covariance is unbounded along a
+  # direction the second term shares. With that direction's curvature read as
+  # none, both terms' scores are small beside their curvature, and they go to
+  # their upper bound, the data's sharpest curvature.
+  penalty <- data.frame(lambda = c(100, 100))
+  penalty$index <- list(1:2, 3:4)
+  data <- diag(c(-8, 2, 5, 3, 500))
+  data[1, 3] <- data[3, 1] <- 3
+  theta <- c(1e-3, 1e-3, 1e-3, 1e-3, 0.3)
+  information <- data + diag(c(rep(penalty$lambda, each = 2), 0))
+  gfs <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta)
+  top <- max(eigen(data, symmetric = TRUE, only.values = TRUE)$values)
+  expect_equal(gfs$lambda, c(top, top))
+  expect_false(any(gfs$held))
+  expect_lt(gfs$iterations, 20)
+  expect_true(all(gfs$edf >= 0))
+  # The Hessian handed back is the objective's own at the new parameters,
+  # with the negative curvature in it.
+  expect_equal(-gfs$hessian, data + diag(c(rep(gfs$lambda, each = 2), 0)))
+  # What is read is the nearest matrix without a negative direction, and the
+  # matrix itself where it has none.
+  proper <- ctsem:::.ctTIsmoothProper(data)
+  values <- eigen(data, symmetric = TRUE)
+  expect_equal(proper, values$vectors %*% (t(values$vectors) * pmax(values$values, 0)))
+  expect_identical(ctsem:::.ctTIsmoothProper(proper + diag(5)), proper + diag(5))
 })
 
 test_that("the first halving that holds is found in few tries", {
