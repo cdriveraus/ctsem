@@ -8290,6 +8290,17 @@ Eigenvalues and eigenvectors of a symmetric matrix, exact to first order in
 the dual parts of `A`: the decomposition of the primal part, then
 `dlambda_i = v_i' dA v_i` and `dv_i = sum_{k != i} v_k (v_k' dA v_i) /
 (lambda_i - lambda_k)`. For a `Float64` matrix this is `_ctsem_symeig`.
+
+Two equal eigenvalues have no term in each other's sum. In their plane the
+primal decomposition is any basis, so only what every basis gives alike has a
+derivative there, and that needs none of the term: a softest pair at a tie is
+handed to the floored Laplace term (`_laplace_soft_pair_weight`), and in a
+plane only the prior informs, eigenvalue 1, the integrand is the prior's along
+every direction. Divided, a tangent of value zero over a gap of zero made the
+eigenvector's value NaN, and the term's with it: forward mode over a nested
+unit whose study and persons share an effect, which has such a plane
+(`_laplace_nested_gradient`, the tests' oracle), was NaN in every entry
+wherever the two eigenvalues came out equal to the last bit.
 """
 function _laplace_eig_first_order(A::AbstractMatrix{T}) where {T}
     n = size(A, 1)
@@ -8305,7 +8316,9 @@ function _laplace_eig_first_order(A::AbstractMatrix{T}) where {T}
         col = convert(Vector{T}, V[:, i])
         for k in 1:n
             k == i && continue
-            col = col .+ V[:, k] .* (Dt[k, i] / (E.values[i] - E.values[k]))
+            gap = E.values[i] - E.values[k]
+            iszero(gap) && continue
+            col = col .+ V[:, k] .* (Dt[k, i] / gap)
         end
         vectors[:, i] = col
     end
