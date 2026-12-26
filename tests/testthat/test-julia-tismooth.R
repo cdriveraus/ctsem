@@ -617,24 +617,32 @@ test_that("smoothing parameters are settled when a step gains nothing", {
 })
 
 test_that("a smoothing step on a model of the curvature only tightens", {
-  # No fit. A model whose account of the other parameters is short leaves a
-  # term's coefficients with no curvature of their own, here negative once
-  # the penalty is taken off: the step from an exact Hessian reads that as
-  # the term having no penalty to pay and moves it far, which is the reading
-  # that sent terms at their linear limit to 1e-8 on a Krylov model. Told the
-  # matrix is a model, it leaves the term where it was, and still tightens a
-  # term whose coefficients sit at zero.
+  # No fit. A model whose account of the other parameters is short can leave
+  # a term's coefficients with the wrong curvature of their own, here negative
+  # once the penalty is taken off. The step from an exact Hessian takes the
+  # term, whose coefficients are large beside what a precision of 100 allows,
+  # down to where the quadratic model's maximum stops, a precision of 5. Told
+  # the matrix is a model, it leaves the term where it was, and still
+  # tightens a term whose coefficients sit at zero.
   penalty <- data.frame(lambda = c(100, 1))
   penalty$index <- list(1:3, 4:6)
   data <- diag(c(-5, -5, -5, 2, 2, 2, 5e5))
-  theta <- c(0.01, -0.02, 0.01, 0, 0, 0, 0.3)
+  theta <- c(0.3, -0.6, 0.3, 0, 0, 0, 0.3)
   information <- data + diag(c(rep(penalty$lambda, each = 3), 0))
   free <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta)
   held <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta, loosen = FALSE)
-  expect_gt(abs(log(free$lambda[1] / penalty$lambda[1])), 2)
+  expect_equal(free$lambda[1], 5, tolerance = 0.01)
+  expect_true(free$held[1])
   expect_equal(held$lambda[1], penalty$lambda[1])
   expect_equal(held$lambda[2], 5e5)
   expect_equal(free$lambda[2], 5e5)
+  # Coefficients small beside what the precision allows are at the term's
+  # linear limit whatever the sign of the curvature, and either step tightens
+  # them to the bound.
+  small <- c(0.01, -0.02, 0.01, 0, 0, 0, 0.3)
+  expect_equal(ctsem:::.ctTIsmoothLambda(penalty, -information, small)$lambda, c(5e5, 5e5))
+  expect_equal(ctsem:::.ctTIsmoothLambda(penalty, -information, small,
+    loosen = FALSE)$lambda, c(5e5, 5e5))
 })
 
 test_that("a smoothing step stops where the quadratic model has a maximum", {
