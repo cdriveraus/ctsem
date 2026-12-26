@@ -845,6 +845,21 @@ end
     @test ForwardDiff.derivative(t -> sgn(vec1(t)), 0.0) ≈
         (sgn(vec1(h)) - sgn(vec1(-h))) ./ (2h) rtol = 1e-5
     @test ForwardDiff.derivative(floored, 0.0) ≈ (floored(h) - floored(-h)) ./ (2h) rtol = 1e-5
+    # Two equal eigenvalues, as a plane only the prior informs has: neither
+    # has a term in the other's sum, where a tangent of value zero over a gap
+    # of zero made the vectors' values NaN. What does not depend on the basis
+    # taken in their plane keeps its derivative: the third eigenvalue's,
+    # `v3' dA v3`, and the third vector's, the plane's part of `dA v3` over
+    # the gap.
+    T0 = [1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 2.5]
+    dT = [0.0 0.0 0.3; 0.0 0.0 -0.2; 0.3 -0.2 0.4]
+    tied(t) = C._laplace_eig_first_order(T0 .+ t .* dT)
+    E = tied(ForwardDiff.Dual(0.0, 1.0))
+    @test all(v -> isfinite(ForwardDiff.value(v)) && all(isfinite, ForwardDiff.partials(v)),
+        E.vectors)
+    @test ForwardDiff.derivative(t -> tied(t).values[3], 0.0) ≈ 0.4
+    third(t) = (v = tied(t).vectors[:, 3]; v .* sign(v[3]))
+    @test ForwardDiff.derivative(third, 0.0) ≈ [0.3, -0.2, 0.0] ./ 1.5
 end
 
 @testset "the inner mode is a mode" begin
