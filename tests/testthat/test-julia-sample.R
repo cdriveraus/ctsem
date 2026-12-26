@@ -1180,9 +1180,9 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   moved <- fit
   e <- eigen(as.matrix(fit$estimate$cov), symmetric = TRUE)
   # eigen() gives a direction up to its sign, and the sign follows the
-  # machine's linear algebra: on GitHub's runners it turned on 2026-12-26, and
-  # the estimate was then moved to the maximum's other side. The largest entry
-  # is made negative, as it was on every machine until then.
+  # machine's linear algebra: two of three julia-tests runs on 2026-12-26 had
+  # it turned, and moved the estimate to the maximum's other side. The largest
+  # entry is made negative, as dev1, dev3 and Windows give it.
   widest <- e$vectors[, 1]
   widest <- -sign(widest[which.max(abs(widest))]) * widest
   step <- sqrt(4 * bar * e$values[1]) * widest
