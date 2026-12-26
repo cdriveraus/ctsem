@@ -486,8 +486,8 @@
       if (rising(updated) > most) {
         # Each term that comes down on its own, the rest where they were: to
         # the first of its halvings back toward where it was, in logs, at
-        # which the model rises along no more directions than it did, or to
-        # within `tol` of where it was. More precision takes directions away
+        # which the model rises along no more directions than it did, and
+        # where it was if at none of them. More precision takes directions away
         # and never adds one, so the halvings rise up to one of them and not
         # from it on, and that one is searched for (`.ctFirstFalse()`), on
         # the eigenvalues alone (`rising()`). Tried in turn from the update,
@@ -505,10 +505,15 @@
           tries <- updated[g]
           while (log(lambda[g]) - log(tries[length(tries)]) >= tol)
             tries <- c(tries, sqrt(tries[length(tries)] * lambda[g]))
-          taken[g] <- tries[.ctFirstFalse(length(tries) - 1L, function(k) {
+          first <- .ctFirstFalse(length(tries), function(k) {
             taken[g] <- tries[k]
             rising(taken) > most
-          })]
+          })
+          # The last of them is within `tol` of where the term was. Taken
+          # there untried, two terms held along one direction went on down
+          # together by less than `tol` an iteration each, and a third term
+          # followed them through all 200 iterations.
+          if (first <= length(tries)) taken[g] <- tries[first]
         }
         held <- taken > updated & updated < lambda
         updated <- taken
