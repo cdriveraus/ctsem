@@ -120,6 +120,11 @@ test_that("a smoothing pass starts no lower than the last one ended", {
   expect_equal(ctsem:::.ctTIsmoothStart(0, 6, wall), 1.5)
   # And where no shorter step is as good, the pass starts where it was.
   expect_equal(ctsem:::.ctTIsmoothStart(1, 8, wall), 1)
+  # A point the objective stops at has no value either; where the pass ended
+  # an error is the fit's.
+  stops <- function(x) if (x > 2) stop("outside the support") else -(x - 1)^2
+  expect_equal(ctsem:::.ctTIsmoothStart(0, 8, stops), 2)
+  expect_error(ctsem:::.ctTIsmoothStart(3, 8, stops), "outside the support")
 })
 
 test_that("smooths are refused where they cannot be estimated", {
@@ -656,7 +661,7 @@ test_that("a smoothing step stops where the quadratic model has a maximum", {
   expect_equal(gfs$lambda[1], 4 / 7, tolerance = 1e-6)
 })
 
-test_that("a smoothing step's fixed point leaves out the data's negative curvature", {
+test_that("a smoothing step's fixed point reads the data's negative curvature at its size", {
   # No fit. The data's curvature is negative along the first term's first
   # coefficient, which the second term's first shares, and every coefficient
   # is small: nothing in the data asks for a curve. On the data's own
@@ -664,9 +669,9 @@ test_that("a smoothing step's fixed point leaves out the data's negative curvatu
   # smoothing parameter (its curvatures sum to less than nothing), so its
   # update was zero, and the step took it down to the last parameter its
   # model has a maximum at, where the model's covariance is unbounded along a
-  # direction the second term shares. With that direction's curvature read as
-  # none, both terms' scores are small beside their curvature, and they go to
-  # their upper bound, the data's sharpest curvature.
+  # direction the second term shares. With that direction's curvature read at
+  # its size, both terms' scores are small beside their curvature, and they
+  # go to their upper bound, the data's sharpest curvature.
   penalty <- data.frame(lambda = c(100, 100))
   penalty$index <- list(1:2, 3:4)
   data <- diag(c(-8, 2, 5, 3, 500))
@@ -682,12 +687,41 @@ test_that("a smoothing step's fixed point leaves out the data's negative curvatu
   # The Hessian handed back is the objective's own at the new parameters,
   # with the negative curvature in it.
   expect_equal(-gfs$hessian, data + diag(c(rep(gfs$lambda, each = 2), 0)))
-  # What is read is the nearest matrix without a negative direction, and the
-  # matrix itself where it has none.
+  # What is read is the matrix with each negative curvature's sign turned,
+  # and the matrix itself where it has none.
   proper <- ctsem:::.ctTIsmoothProper(data)
   values <- eigen(data, symmetric = TRUE)
-  expect_equal(proper, values$vectors %*% (t(values$vectors) * pmax(values$values, 0)))
+  expect_equal(proper, values$vectors %*% (t(values$vectors) * abs(values$values)))
   expect_identical(ctsem:::.ctTIsmoothProper(proper + diag(5)), proper + diag(5))
+})
+
+test_that("a smoothing step where the fit is not at a maximum stays near it", {
+  # No fit. A pass can end short of a maximum: here the log posterior rises
+  # along a direction almost wholly outside the term's coefficients, with a
+  # gradient along it. The step is the one on the information with that
+  # curvature positive: the term's parameter, its degrees of freedom and the
+  # gain are those, and the model's optimum is the gradient over the
+  # curvature's size away along the direction. With the curvature read as
+  # none the penalty's share of the direction alone held it, and this term's
+  # parameter went to its floor of 1e-8.
+  penalty <- data.frame(lambda = 2)
+  penalty$index <- list(1:2)
+  data <- diag(c(4, 3, 50, -5, 80))
+  data[1, 4] <- data[4, 1] <- 0.3
+  theta <- c(0.5, 0.2, 1, -1, 0.4)
+  gradient <- c(0.01, -0.02, 0.1, 2, 0)
+  precision <- diag(c(2, 2, 0, 0, 0))
+  gfs <- ctsem:::.ctTIsmoothLambda(penalty, -(data + precision), theta, gradient = gradient)
+  proper <- ctsem:::.ctTIsmoothProper(data)
+  expect_gt(min(eigen(proper, symmetric = TRUE, only.values = TRUE)$values), 0)
+  positive <- ctsem:::.ctTIsmoothLambda(penalty, -(proper + precision), theta, gradient = gradient)
+  expect_equal(gfs[c("lambda", "edf", "edf0", "point", "gain")],
+    positive[c("lambda", "edf", "edf0", "point", "gain")])
+  expect_false(any(gfs$held))
+  expect_lt(max(abs(gfs$point - theta)), 1)
+  expect_equal(gfs$point[4] - theta[4], 2 / 5, tolerance = 0.05)
+  # The Hessian handed back is still the objective's own.
+  expect_equal(-gfs$hessian, data + diag(c(rep(gfs$lambda, 2), 0, 0, 0)))
 })
 
 test_that("the first halving that holds is found in few tries", {

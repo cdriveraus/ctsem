@@ -383,16 +383,17 @@
 # parameter stays between 1e-8 and the data's sharpest curvature
 # (`.ctTIsmoothLambdaMax()`).
 #
-# The fixed point is taken on the data's information with its negative
-# directions taken out (`.ctTIsmoothProper()`): the degrees of freedom, where
-# the model puts the optimum and the gain are that model's. The update climbs
-# the smoothing parameters' marginal likelihood where the information it
-# reads is positive definite, and for an observed Hessian that is not, Wood
-# and Fasiolo (2017, section 3) substitute a nearest matrix that is. Along a
-# direction of negative curvature the penalty alone holds the quadratic model
-# up: the model's posterior for a term's coefficients there is wider than
-# their prior, the term's degrees of freedom are negative, and the criterion
-# grows without bound toward the smoothing parameter at which the model stops
+# The fixed point is taken on the data's information with each negative
+# curvature read at its size (`.ctTIsmoothProper()`): the degrees of freedom,
+# where the model puts the optimum and the gain are that model's. The update
+# climbs the smoothing parameters' marginal likelihood where the information
+# it reads is positive definite, which makes the quadratic model a proper
+# density, and for an observed Hessian that is not, Wood and Fasiolo (2017,
+# section 3) substitute a positive definite matrix near it. Along a direction
+# of negative curvature the penalty alone holds the quadratic model up: the
+# model's posterior for a term's coefficients there is wider than their
+# prior, the term's degrees of freedom are negative, and the criterion grows
+# without bound toward the smoothing parameter at which the model stops
 # having a maximum, where its covariance does too, in every term the
 # direction reaches. On the affect pilot's tied fit (819 parameters, six
 # terms; the exact Hessian's data information has one negative direction, of
@@ -402,8 +403,21 @@
 # down to a few thousand and back. A step returned wherever its 200th
 # iteration was, and the fit's passes had not settled after ten (dev1,
 # 2026-12-26, CT-SEM review/REVIEW-gpu-laplace-units-report-2026-12-24.md,
-# section 9). With the direction taken out, those terms' scores are small
-# beside their curvature and all six go to their upper bound, straight lines.
+# section 9). Read as 8.3, that curvature is nothing beside the penalty's,
+# those terms' scores are small and all six go to their upper bound, straight
+# lines.
+#
+# At its size and not as none, which is the nearest such matrix: a direction
+# with no curvature in the data is held by the penalty's share of it alone,
+# however small that share. On a monotone curve in a 57-parameter model with
+# a random drift (CT-SEM scripts/smooth-refit-settles-2026-12/, case
+# widestate, dev3, 2026-12-26), a pass ended short of a maximum, with a
+# gradient of 7 and a direction of curvature -4.9 almost wholly outside the
+# curve's coefficients: read as none, the model's optimum was 1,230 from the
+# estimate, outside the population covariance's support, and the fit
+# stopped. On the same model a direction of -0.002 against a largest of
+# 16,000, 3e-5 of it on the curve's coefficients, took a quarter of a degree
+# of freedom from the curve.
 #
 # An update is still taken back toward the last one, half way in logs, while
 # the quadratic model at it has no maximum, on the data's own information:
@@ -549,8 +563,8 @@
     held = held)
 }
 
-# The data's information with its negative directions taken out, the nearest
-# matrix to it without any: what a smoothing step's fixed point reads
+# The data's information with each negative curvature at its size, the
+# eigenvalue's sign turned: what a smoothing step's fixed point reads
 # (`.ctTIsmoothLambda()`). Negative by the rule every other reader of a
 # curvature has (`.ctBackendInformationSplit()`), and `data` itself where it
 # has none, which is the usual case.
@@ -558,7 +572,7 @@
   split <- .ctBackendInformationSplit(-data)
   if (is.null(split) || !any(split$negative)) return(data)
   down <- split$vectors[, split$negative, drop = FALSE]
-  proper <- data - down %*% (t(down) * split$values[split$negative])
+  proper <- data - 2 * down %*% (t(down) * split$values[split$negative])
   (proper + t(proper)) / 2
 }
 
@@ -613,12 +627,16 @@
 # far behind: on a cubic drift fitted as one monotone curve the first pass's
 # point gave explosive dynamics, a log posterior of -44149 against -1419 at
 # `theta` from one random start and none at all from another, which stopped the
-# fit.
+# fit. A point the objective stops at is one without a value: the Laplace
+# objective raises an error where a population covariance does not factor
+# (`_laplace_popchols`), which is outside its support. At `theta` an error is
+# the fit's, and is not caught.
 .ctTIsmoothStart <- function(theta, point, value, halvings = 10L) {
   least <- value(theta)
   for (h in 0:halvings) {
     start <- theta + (point - theta) / 2^h
-    if (isTRUE(value(start) >= least)) return(start)
+    if (isTRUE(tryCatch(value(start), error = function(e) NA_real_) >= least))
+      return(start)
   }
   theta
 }
