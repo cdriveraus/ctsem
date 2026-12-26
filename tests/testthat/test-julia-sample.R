@@ -1179,7 +1179,13 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   bar <- ctsem:::.ctMaximumBar(npar)
   moved <- fit
   e <- eigen(as.matrix(fit$estimate$cov), symmetric = TRUE)
-  step <- sqrt(4 * bar * e$values[1]) * e$vectors[, 1]
+  # eigen() gives a direction up to its sign, and the sign follows the
+  # machine's linear algebra: on GitHub's runners it turned on 2026-12-26, and
+  # the estimate was then moved to the maximum's other side. The largest entry
+  # is made negative, as it was on every machine until then.
+  widest <- e$vectors[, 1]
+  widest <- -sign(widest[which.max(abs(widest))]) * widest
+  step <- sqrt(4 * bar * e$values[1]) * widest
   moved$estimate$raw <- fit$estimate$raw + step
   muffled <- function(expr) {
     warned <- character()
@@ -1257,10 +1263,15 @@ test_that("the maximum check climbs from where the chains are centred, and says 
   expect_equal(ncol(mc$modes$values), length(mc$modes$units))
   expect_true(all(is.finite(mc$modes$values[1L, ])))
   # A run from the point with those modes among its first search's starts
-  # begins at the value the check read there.
+  # begins at the value the check read there. With no retry of a stalled
+  # stage (`stallretries`): a run of no iterations is reported stalled, and
+  # where pulling a raw parameter back gains, the retry goes on from the
+  # pulled-back point. From the maximum's other side that was 9.84 above the
+  # check's value, at another point.
   begun <- suppressWarnings(suppressMessages(ctsem:::.ctJuliaOptimise(
-    moved$model_spec, mc$raw, optimcontrol = list(estonly = TRUE), cores = 1,
-    maxiter = 0L, resume = mc$modes)))
+    moved$model_spec, mc$raw, optimcontrol = list(estonly = TRUE, stallretries = 0L),
+    cores = 1, maxiter = 0L, resume = mc$modes)))
+  expect_equal(as.numeric(begun$minimizer), mc$raw)
   expect_equal(as.numeric(begun$maximum_loglik), mc$value, tolerance = 1e-6)
   # Asked to finish, it climbs every start to its own end and keeps each end:
   # what a sampled fit's check does before the fit is made again from the
