@@ -313,6 +313,25 @@ test_that("a fit with a curve in a covariate is refitted from what it kept", {
   expect_equal(again$estimate$loglik, fit$estimate$loglik, tolerance = 1e-5)
 })
 
+test_that("a fit's smoothing passes do not stay in the objective cache", {
+  skip_without_julia()
+  # An objective's cache key takes the smoothing parameters, so each pass
+  # builds an objective, and a pass drops the one it took over from. Until
+  # 2026-12-26 the cache kept them all: the fixture's seven passes left eight
+  # objectives that were not the fit's own. Other people than the cached
+  # fixture's, so that every objective this fit builds is new to the cache.
+  cache <- ctsem:::.ct_julia_cache$objectives
+  d <- .tismooth_data()$data
+  before <- ls(cache, all.names = TRUE)
+  fit <- suppressWarnings(suppressMessages(ctFit(d[d$id <= 90, ],
+    .tismooth_model(), backend = "julia", cores = 1)))
+  gained <- setdiff(ls(cache, all.names = TRUE), before)
+  passes <- fit$model_spec$penalty$passes
+  expect_gt(passes, 2L)
+  others <- gained[!ctsem:::.ctJuliaKeyIn(gained, ctsem:::.ctJuliaObjectiveKeys(fit))]
+  expect_lt(length(others), passes)
+})
+
 test_that("a fit whose smoothing parameters meet the pass limit says so", {
   skip_without_julia()
   fit <- .tismooth_fit()
