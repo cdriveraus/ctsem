@@ -1766,12 +1766,13 @@ end
     @test all(isfinite, H)
     # With a blend that no unit is near, the columns in which no unit bends
     # are the plain central differences. The correlation's column is not one
-    # of them: the correlation's transform (`constraincorsqrt1`, the stan
-    # model's) takes the absolute value of a row's coordinates' sum plus
-    # 1e-5, a kink at a raw correlation of -2e-5 here, which is inside the
-    # step from 0. Every unit's sides are apart there, and the column is the
-    # gradient's difference at a step inside the kink, which the plain
-    # difference is 0.2% of the column's largest entry from.
+    # of them: the fixture's covariance code is 0, `covmattransform =
+    # 'rawcorr'`, whose transform (`constraincorsqrt1`) takes the absolute
+    # value of a row's coordinates' sum plus 1e-5, a kink at a raw
+    # correlation of -2e-5 here, which is inside the step from 0 (a fit's
+    # default, 'z', has none). Every unit's sides are apart there, and the
+    # column is the gradient's difference at a step inside the kink, which
+    # the plain difference is 0.2% of the column's largest entry from.
     ctsem_set_soft_directions!(laplace, :quadrature; lo=0.2, hi=0.7)
     H = L._laplace_hessian_columns(laplace, values, 1:k)
     plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
