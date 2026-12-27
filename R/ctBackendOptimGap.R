@@ -1150,6 +1150,22 @@
   if (identical(gradient, "forward")) "ctsem_hessian_forward" else "ctsem_hessian"
 }
 
+# How the engine forms a fit's Hessian, in the engine's words
+# (`ctsem_hessian_source`), where it is not the marginal objective's forward
+# mode over the reverse-mode gradient: a Laplace objective's is central
+# differences of its exact gradient. NULL for the marginal objective, which
+# is not asked, and where the engine's environment predates the function.
+.ctBackendHessianSource <- function(fit) {
+  spec <- .ctBackendSpec(fit)
+  if (is.null(spec$laplace)) return(NULL)
+  module <- .ctJuliaModule(spec$project)
+  if (!isTRUE(tryCatch(is.function(module$ctsem_hessian_source),
+      error = function(e) FALSE))) return(NULL)
+  out <- tryCatch(.ctBackendJuliaValue(module$ctsem_hessian_source(.ctJuliaObjective(fit))),
+    error = function(e) NULL)
+  if (is.character(out) && length(out) == 1L && nzchar(out)) out else NULL
+}
+
 # The curvature's `columns` at one point (`ctsem_hessian_columns`), for
 # coordinates added to a Hessian already in hand: `length(est)` rows. An error
 # is the engine's and propagates; columns whose inner solves failed come back

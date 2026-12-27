@@ -14666,23 +14666,29 @@ end
 
 Says how many units' shares of how many Hessian columns were differenced at a
 smaller step because the unit's term bends within a column's step
-(`_laplace_bent_redone`), which units, and which of them had their two sides
-apart at the smallest step too: units that sit on a jump of their term's
-second derivative, where the Hessian holds the mean of its two sides.
+(`_laplace_bent_redone`), and which units: for whoever asks
+(`JULIA_DEBUG=ContinuousTimeSEM`), since a unit with a third derivative of
+some size is ordinary. Said to everyone where a unit's two sides were apart
+at the smallest step too: it sits on a jump of its term's second derivative,
+and the Hessian holds the mean of the two sides there.
 """
 function _laplace_bent_report(redone::Dict)
     isempty(redone) && return nothing
     columns = sort!(collect(keys(redone)))
     units = sort!(unique(reduce(vcat, (redone[j].units for j in columns); init=Int[])))
     still = sort!(unique(reduce(vcat, (redone[j].still for j in columns); init=Int[])))
-    @info string("Laplace Hessian: ", _laplace_count_words(length(units), "unit's share",
+    said = string("Laplace Hessian: ", _laplace_count_words(length(units), "unit's share",
             "units' shares"), " of ", _laplace_count_words(length(columns), "column",
             "columns"), " differenced at a smaller step, where the unit's term bends ",
         "within a column's step (unit", length(units) == 1 ? " " : "s ",
-        _laplace_listed(units), ")",
-        isempty(still) ? "." : string("; ", _laplace_count_words(length(still),
-            "unit's", "units'"), " two sides apart at the smallest step too (",
-            _laplace_listed(still), ")."))
+        _laplace_listed(units), ")")
+    if isempty(still)
+        @debug string(said, ".")
+    else
+        @info string(said, "; ", _laplace_count_words(length(still), "unit's", "units'"),
+            " two sides apart at the smallest step too (", _laplace_listed(still),
+            "), where the Hessian holds the mean of the two.")
+    end
     return nothing
 end
 
@@ -15229,6 +15235,21 @@ ctsem_hessian(laplace::CTSEMLaplaceObjective, values::AbstractVector;
 ctsem_hessian_columns(laplace::CTSEMLaplaceObjective, values::AbstractVector,
     columns; progress=nothing) =
     _laplace_hessian_columns(laplace, values, columns; progress=progress)
+
+"""
+    ctsem_hessian_source(objective)
+
+How `ctsem_hessian` forms this objective's Hessian, in the words a fit
+records with it, or `nothing` where it is the marginal objective's, forward
+mode over the reverse-mode gradient, which R words itself. A Laplace
+objective's is differenced (`_laplace_hessian_columns`) unless no unit holds
+a coordinate (`_laplace_filter_hessian`).
+"""
+ctsem_hessian_source(objective) = nothing
+ctsem_hessian_source(laplace::CTSEMLaplaceObjective) =
+    _laplace_filter_only(laplace) ? nothing :
+    "central differences of the exact gradient, a unit's share at a smaller step where its term bends within the step"
+export ctsem_hessian_source
 
 """The gradient of the approximated log marginal likelihood."""
 function ctsem_adjoint_gradient(laplace::CTSEMLaplaceObjective, values::AbstractVector)

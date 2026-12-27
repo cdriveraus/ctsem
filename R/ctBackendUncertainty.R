@@ -452,6 +452,13 @@
   # would claim more than was measured.
   if (!is.null(uncertaintyfit$hessian) && !identical(formed, hessian))
     uncertaintyfit$hessian <- formed
+  # How the engine formed it, where that is not the marginal objective's way,
+  # which `ctOptimComputeUncertainty()` words: a Laplace objective's Hessian
+  # is differenced.
+  if (!is.null(uncertaintyfit$details$hessian)) {
+    formedby <- .ctBackendHessianSource(fit)
+    if (!is.null(formedby)) uncertaintyfit$details$hessian$source <- formedby
+  }
   # The directions left out are of the matrix measured at the maximum, so the
   # record of them carries it for the identifiability report.
   if (!is.null(atmaximum)) {

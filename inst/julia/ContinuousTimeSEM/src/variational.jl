@@ -2245,6 +2245,8 @@ end
 _ctsem_optimise_label(::CTSEMVariational) = "variational"
 _ctsem_finish_curvature(::CTSEMVariational) = :chord
 _ctsem_hessian_cost(::CTSEMVariational, npar::Integer) = 2 * Int(npar)
+ctsem_hessian_source(::CTSEMVariational) =
+    "central differences of the gradient with each unit's approximation held, and each unit's exact curvature"
 _ctsem_gradient_values(V::CTSEMVariational) = _ctsem_gradient_values(V.laplace)
 _ctsem_lbfgs_held(V::CTSEMVariational) = V.lbfgs
 _ctsem_lbfgs_hold!(V::CTSEMVariational, memory::CTSEMLBFGSMemory) =
