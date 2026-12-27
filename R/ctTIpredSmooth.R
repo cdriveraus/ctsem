@@ -365,9 +365,11 @@
 # rule reads what it was written to read; the terms at the limit there keep
 # 0.005 to 0.08 of a degree of freedom between them. 1e10 where the
 # information has no positive eigenvalue to measure against.
-.ctTIsmoothLambdaMax <- function(data) {
-  top <- suppressWarnings(try(max(eigen((data + t(data)) / 2, symmetric = TRUE,
-    only.values = TRUE)$values), silent = TRUE))
+.ctTIsmoothLambdaMax <- function(data, values = NULL) {
+  # `values`: the information's eigenvalues, where the caller has them.
+  top <- if (!is.null(values)) max(values) else
+    suppressWarnings(try(max(eigen((data + t(data)) / 2, symmetric = TRUE,
+      only.values = TRUE)$values), silent = TRUE))
   if (inherits(top, "try-error") || !is.finite(top) || top <= 0) return(1e10)
   top
 }
@@ -504,8 +506,7 @@
     held = rep(FALSE, length(penalty$lambda)))
   whole <- .ctBackendInformationSplit(-data)
   if (is.null(whole)) return(stay)
-  top <- max(whole$values)
-  upper <- if (is.finite(top) && top > 0) top else 1e10
+  upper <- .ctTIsmoothLambdaMax(data, whole$values)
   # What the fixed point reads.
   proper <- .ctTIsmoothProper(data, whole)
   # The coefficients' information given every other parameter, and their
