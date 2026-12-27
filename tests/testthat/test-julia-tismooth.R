@@ -732,6 +732,84 @@ test_that("a smoothing step where the fit is not at a maximum stays near it", {
   expect_equal(-gfs$hessian, data + diag(c(rep(gfs$lambda, 2), 0, 0, 0)))
 })
 
+test_that("a smoothing step's fixed point is the whole information's, taken on the coefficients", {
+  # No fit. The step decomposes the information once and iterates on the
+  # smooths' coefficients given the other parameters. What it returns is what
+  # the whole information gives at its smoothing parameters: each term's
+  # degrees of freedom from the whole inverse, the model's optimum for every
+  # parameter, and the fixed point itself, a parameter equal to its degrees
+  # of freedom over its coefficients' squared size.
+  set.seed(4)
+  n <- 10L
+  penalty <- data.frame(lambda = c(3, 0.5))
+  penalty$index <- list(c(2L, 5L, 7L), c(1L, 9L))
+  at <- unlist(penalty$index)
+  A <- matrix(rnorm(n * n), n)
+  data <- crossprod(A) / 2 + diag(c(1, 1, 30, 60, 1, 90, 1, 200, 1, 400))
+  theta <- c(1.2, 0.8, 0.3, -0.2, -0.9, 0.1, 0.7, 0.4, -1.1, 0.2)
+  gradient <- c(0.2, -0.1, 0.5, 0.3, 0.1, -0.4, 0.2, 0.6, -0.3, 0.1)
+  old <- rep(penalty$lambda, lengths(penalty$index))
+  information <- data
+  information[cbind(at, at)] <- information[cbind(at, at)] + old
+  gfs <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta, gradient = gradient)
+  expect_lt(gfs$iterations, 200)
+  expect_false(any(gfs$held))
+  precision <- rep(gfs$lambda, lengths(penalty$index))
+  whole <- data
+  whole[cbind(at, at)] <- whole[cbind(at, at)] + precision
+  V <- solve(whole)
+  datagradient <- gradient
+  datagradient[at] <- datagradient[at] + old * theta[at]
+  score <- datagradient
+  score[at] <- score[at] - precision * theta[at]
+  point <- theta + as.numeric(V %*% score)
+  edf <- vapply(seq_along(gfs$lambda), function(g)
+    length(penalty$index[[g]]) - gfs$lambda[g] * sum(diag(V)[penalty$index[[g]]]), numeric(1))
+  expect_equal(gfs$point, point, tolerance = 1e-8)
+  expect_equal(gfs$edf, edf, tolerance = 1e-8)
+  size <- vapply(penalty$index, function(j) sum(point[j]^2), numeric(1))
+  expect_equal(gfs$lambda, edf / size, tolerance = 1e-4)
+  expect_equal(-gfs$hessian, whole)
+  # Where the data's curvature along a term's coefficient is negative given
+  # another parameter (-0.5 - 2^2 / 50), the term is held at the least
+  # parameter the model has a maximum at, counted on the coefficients too:
+  # the objective's own Hessian has no direction that rises there, and has
+  # one a little below.
+  penalty <- data.frame(lambda = c(5, 1))
+  penalty$index <- list(1:2, 3:4)
+  data <- diag(c(-0.5, 1, 2, 2, 50, 400))
+  data[1, 5] <- data[5, 1] <- 2
+  data[3, 6] <- data[6, 3] <- 5
+  theta <- c(2, 1.5, 0.4, -0.3, 0.2, 0.1)
+  gfs <- ctsem:::.ctTIsmoothLambda(penalty,
+    -(data + diag(c(rep(penalty$lambda, each = 2), 0, 0))), theta)
+  expect_identical(gfs$held, c(TRUE, FALSE))
+  expect_equal(gfs$lambda[1], 0.5 + 4 / 50, tolerance = 1e-3)
+  expect_false(any(ctsem:::.ctBackendInformationSplit(gfs$hessian)$negative))
+  below <- data + diag(c(rep(gfs$lambda * c(0.99, 1), each = 2), 0, 0))
+  expect_equal(sum(ctsem:::.ctBackendInformationSplit(-below)$negative), 1L)
+})
+
+test_that("a smoothing step runs a slow fixed point to its end", {
+  # No fit. One coefficient whose estimate without the penalty is just under
+  # its standard error (0.494 at a curvature of 4): its fixed point is the
+  # linear limit, and each iteration raises the smoothing parameter by 2.5%,
+  # the reciprocal of the squared ratio. From 1 to the upper bound of 5e5 that
+  # is 329 iterations. Within the 200 a step had, the parameter was left at
+  # 21,400, for the next pass to take further.
+  penalty <- data.frame(lambda = 1)
+  penalty$index <- list(1L)
+  estimate <- sqrt(0.976 / 4)
+  theta <- c(4 * estimate / (4 + 1), 0.3)
+  information <- diag(c(4 + 1, 5e5))
+  gfs <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta)
+  expect_equal(gfs$lambda, 5e5)
+  expect_gt(gfs$iterations, 300)
+  expect_lt(gfs$iterations, 400)
+  short <- ctsem:::.ctTIsmoothLambda(penalty, -information, theta, maxiter = 200L)
+  expect_equal(short$lambda, 21435, tolerance = 0.01)
+})
+
 test_that("the first halving that holds is found in few tries", {
   # No fit. A term that comes down is taken back to the first of its halvings
   # at which the model rises no more. The search asks the last of them first,

@@ -445,6 +445,27 @@
 # so settled within 5 from every start between 1e-3 and 1e5; unchecked they
 # cycled on one model from 13 starts of 17.
 #
+# The smoothing parameters enter the quadratic model on the smooths'
+# coefficients alone, so the information is decomposed once a step and an
+# iteration is algebra of the coefficients' size. With the information in
+# blocks, the others' `A`, the coefficients' `D` and `B` between them, the
+# coefficients' covariance at smoothing parameters `L` is the inverse of
+# `D - B' A^-1 B + L`, the Schur complement with the penalties added, and
+# where the model puts them solves the same matrix against their gradient
+# with the others at their own optimum; the others follow from the
+# coefficients once, at the end. `A`'s inverse is over the directions it has
+# curvature in (`.ctTIsmoothInverse()`), as the whole information's was. The
+# count of directions the model rises along is the number of the data's own
+# eigenvalues below the rule's threshold `t`, plus the positive eigenvalues
+# of `1 / L + E' (data - t)^-1 E` over the coefficients `E`, less their
+# number (the inertia of the matrix bordered by the coefficients, taken both
+# ways). Decomposed afresh each iteration, the whole information took 0.6 s
+# an iteration on the affect pilot's tied fit (819 parameters, 36
+# coefficients): a term going to its linear limit by 2.5% an iteration ran
+# all of the 200 iterations a step then had in 116 s and was left at 5,370,
+# for the passes after it to take further (dev1, 2026-12-27, CT-SEM
+# review/SMOOTH-step-negative-curvature-at-its-size-2026-12-26.md).
+#
 # `loosen = FALSE` is for a `hessian` that is a model of the curvature, not
 # the curvature (the finish's Krylov model with the smooths' own columns
 # exact, `.ctTIsmoothExactColumns()`): the step then raises a term's parameter
@@ -458,51 +479,95 @@
 # follows, and the passes before it had gone 20, 25390, 1e-8, 158. A term
 # held too smooth costs the exact step a small move back.
 .ctTIsmoothLambda <- function(penalty, hessian, theta, gradient = NULL,
-  maxiter = 200L, tol = 1e-6, loosen = TRUE) {
+  maxiter = 10000L, tol = 1e-6, loosen = TRUE) {
   npar <- length(theta)
   if (is.null(gradient)) gradient <- numeric(npar)
   index <- penalty$index
   old <- rep(penalty$lambda, lengths(index))
   at <- unlist(index)
+  rest <- setdiff(seq_len(npar), at)
+  # Each term's coefficients among all the terms' (`at`).
+  ends <- cumsum(lengths(index))
+  own <- Map(function(e, m) seq.int(e - m + 1L, length.out = m), ends, lengths(index))
   # The information without the penalties: what the data and any other prior
   # say. The penalties' own gradient comes out of `gradient` the same way.
   data <- -(hessian + t(hessian)) / 2
   data[cbind(at, at)] <- data[cbind(at, at)] - old
   datagradient <- gradient
   datagradient[at] <- datagradient[at] + old * theta[at]
-  upper <- .ctTIsmoothLambdaMax(data)
+  # No direction with curvature at all: the smoothing parameters stay, and so
+  # does the point.
+  stay <- list(lambda = penalty$lambda,
+    edf = rep(NA_real_, length(penalty$lambda)),
+    edf0 = rep(NA_real_, length(penalty$lambda)), point = theta,
+    hessian = (hessian + t(hessian)) / 2, iterations = 0L, gain = 0,
+    held = rep(FALSE, length(penalty$lambda)))
+  whole <- .ctBackendInformationSplit(-data)
+  if (is.null(whole)) return(stay)
+  top <- max(whole$values)
+  upper <- if (is.finite(top) && top > 0) top else 1e10
   # What the fixed point reads.
-  proper <- .ctTIsmoothProper(data)
+  proper <- .ctTIsmoothProper(data, whole)
+  # The coefficients' information given every other parameter, and their
+  # gradient with the others at the model's optimum for them (above).
+  across <- given <- NULL
+  if (length(rest)) {
+    across <- proper[rest, at, drop = FALSE]
+    given <- .ctTIsmoothInverse(proper[rest, rest, drop = FALSE])
+  }
+  if (is.null(given)) {
+    conditional <- proper[at, at, drop = FALSE]
+    reduced <- datagradient[at]
+  } else {
+    solved <- given %*% across
+    conditional <- proper[at, at, drop = FALSE] - crossprod(across, solved)
+    conditional <- (conditional + t(conditional)) / 2
+    reduced <- datagradient[at] - as.numeric(crossprod(solved, datagradient[rest]))
+  }
+  # The quadratic model at `lambda`: the coefficients' covariance and where it
+  # puts them.
+  model <- function(lambda) {
+    precision <- rep(lambda, lengths(index))
+    V <- .ctTIsmoothInverse(conditional + diag(precision, length(at)))
+    if (is.null(V)) return(NULL)
+    list(V = V, coefficients = theta[at] +
+      as.numeric(V %*% (reduced - precision * theta[at])))
+  }
+  degrees <- function(m, lambda) vapply(seq_along(lambda), function(g)
+    length(own[[g]]) - lambda[g] * sum(diag(m$V)[own[[g]]]), numeric(1))
+  # The directions the quadratic model rises without bound along, at `lambda`,
+  # on the data's own information: how many of its eigenvalues with the
+  # penalties are below `.ctBackendInformationSplit()`'s bar for a negative
+  # one, counted from the coefficients' side (above). The bar is 1e-8 of the
+  # data's own largest eigenvalue at every `lambda` of the step, where the
+  # rule's own is of the penalised information's, between that and twice it:
+  # on small random problems a held term then ended within 2e-4 of where it
+  # did, in logs, in 9 of 1,022 (CT-SEM scripts/smooth-refit-settles-2026-12/
+  # smoothing_step_on_coefficients_against_whole.R). An eigenvalue of the
+  # data's at the bar itself is read as just above it.
+  threshold <- -1e-8 * whole$scale
+  gap <- whole$values - threshold
+  gap[abs(gap) < 1e-6 * abs(threshold)] <- 1e-6 * abs(threshold)
+  response <- whole$vectors[at, , drop = FALSE]
+  response <- response %*% (t(response) / gap)
+  response <- (response + t(response)) / 2
+  below <- sum(gap < 0)
+  rising <- function(lambda) {
+    precision <- rep(lambda, lengths(index))
+    values <- eigen(response + diag(1 / precision, length(at)), symmetric = TRUE,
+      only.values = TRUE)$values
+    below + sum(values > 0) - length(at)
+  }
   lambda <- penalty$lambda
   edf <- edf0 <- rep(NA_real_, length(lambda))
   held <- rep(FALSE, length(lambda))
-  # The directions the quadratic model rises without bound along, at `lambda`,
-  # on the data's own information: a count, so the eigenvalues alone.
-  rising <- function(lambda) {
-    information <- data
-    information[cbind(at, at)] <- information[cbind(at, at)] +
-      rep(lambda, lengths(index))
-    split <- .ctBackendInformationSplit(-information, vectors = FALSE)
-    if (is.null(split)) 0L else sum(split$negative)
-  }
   most <- NULL
   for (iter in seq_len(maxiter)) {
-    precision <- rep(lambda, lengths(index))
-    information <- proper
-    information[cbind(at, at)] <- information[cbind(at, at)] + precision
-    pengradient <- datagradient
-    pengradient[at] <- pengradient[at] - precision * theta[at]
-    V <- .ctTIsmoothInverse(information)
-    if (is.null(V)) break
-    step <- as.numeric(V %*% pengradient)
-    point <- theta + step
-    updated <- lambda
-    for (g in seq_along(lambda)) {
-      j <- index[[g]]
-      edf[g] <- length(j) - lambda[g] * sum(diag(V)[j])
-      size <- sum(point[j]^2)
-      updated[g] <- if (size > 0) max(edf[g], 0) / size else Inf
-    }
+    m <- model(lambda)
+    if (is.null(m)) break
+    edf <- degrees(m, lambda)
+    size <- vapply(own, function(j) sum(m$coefficients[j]^2), numeric(1))
+    updated <- ifelse(size > 0, pmax(edf, 0) / size, Inf)
     if (iter == 1L) edf0 <- edf
     if (!loosen) updated <- pmax(updated, penalty$lambda)
     updated <- pmin(pmax(updated, 1e-8), upper)
@@ -515,17 +580,7 @@
         # which the model rises along no more directions than it did, and
         # where it was if at none of them. More precision takes directions away
         # and never adds one, so the halvings rise up to one of them and not
-        # from it on, and that one is searched for (`.ctFirstFalse()`), on
-        # the eigenvalues alone (`rising()`). Tried in turn from the update,
-        # each try a decomposition of the whole information with its vectors,
-        # a step of the affect pilot's tied fit (819 parameters, six terms)
-        # took 22 minutes in R, 200 iterations of the fixed point at 13.7
-        # decompositions each, before each of that fit's later passes; so
-        # searched, 7.5 minutes with the same result to the last bit, and on
-        # small problems where the model holds a term where it was, a third
-        # of the decompositions (dev1, R's reference LAPACK, 2026-12-26;
-        # CT-SEM scripts/gpu-laplace-units-assessment-2026-12/
-        # smoothing_step_old_and_new.R).
+        # from it on, and that one is searched for (`.ctFirstFalse()`).
         taken <- pmax(updated, lambda)
         for (g in which(updated < lambda)) {
           tries <- updated[g]
@@ -538,7 +593,7 @@
           # The last of them is within `tol` of where the term was. Taken
           # there untried, two terms held along one direction went on down
           # together by less than `tol` an iteration each, and a third term
-          # followed them through all 200 iterations.
+          # followed them through every iteration.
           if (first <= length(tries)) taken[g] <- tries[first]
         }
         held <- taken > updated & updated < lambda
@@ -549,28 +604,19 @@
     lambda <- updated
     if (change < tol) break
   }
-  precision <- rep(lambda, lengths(index))
-  information <- proper
-  information[cbind(at, at)] <- information[cbind(at, at)] + precision
-  pengradient <- datagradient
-  pengradient[at] <- pengradient[at] - precision * theta[at]
-  V <- .ctTIsmoothInverse(information)
-  # No direction with curvature at all: the smoothing parameters stay, and so
-  # does the point.
-  if (is.null(V)) return(list(lambda = penalty$lambda,
-    edf = rep(NA_real_, length(penalty$lambda)),
-    edf0 = rep(NA_real_, length(penalty$lambda)), point = theta,
-    hessian = (hessian + t(hessian)) / 2, iterations = 0L, gain = 0,
-    held = rep(FALSE, length(penalty$lambda))))
-  point <- theta + as.numeric(V %*% pengradient)
-  edf <- vapply(seq_along(lambda), function(g)
-    length(index[[g]]) - lambda[g] * sum(diag(V)[index[[g]]]), numeric(1))
+  m <- model(lambda)
+  if (is.null(m)) return(stay)
+  point <- theta
+  point[at] <- m$coefficients
+  if (!is.null(given)) point[rest] <- theta[rest] + as.numeric(given %*%
+    (datagradient[rest] - across %*% (m$coefficients - theta[at])))
   # The objective's own Hessian at the new precisions: the penalty is
   # quadratic, so this one is exact where `hessian` was.
-  own <- data
-  own[cbind(at, at)] <- own[cbind(at, at)] + precision
-  list(lambda = lambda, edf = edf, edf0 = edf0, point = point,
-    hessian = -own, iterations = iter,
+  precision <- rep(lambda, lengths(index))
+  kept <- data
+  kept[cbind(at, at)] <- kept[cbind(at, at)] + precision
+  list(lambda = lambda, edf = degrees(m, lambda), edf0 = edf0, point = point,
+    hessian = -kept, iterations = iter,
     gain = .ctTIsmoothGain(penalty, lambda, proper, datagradient, theta),
     held = held)
 }
@@ -580,8 +626,7 @@
 # (`.ctTIsmoothLambda()`). Negative by the rule every other reader of a
 # curvature has (`.ctBackendInformationSplit()`), and `data` itself where it
 # has none, which is the usual case.
-.ctTIsmoothProper <- function(data) {
-  split <- .ctBackendInformationSplit(-data)
+.ctTIsmoothProper <- function(data, split = .ctBackendInformationSplit(-data)) {
   if (is.null(split) || !any(split$negative)) return(data)
   down <- split$vectors[, split$negative, drop = FALSE]
   proper <- data - 2 * down %*% (t(down) * split$values[split$negative])
