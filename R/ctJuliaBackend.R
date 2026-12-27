@@ -9268,10 +9268,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           pass <- runpass(from, result, gfs$hessian,
             if (is.null(formedat)) theta else formedat,
             # A step stopped at the last parameters its model has a maximum at
-            # leaves a model with almost no curvature along a term, which reads
-            # as negative degrees of freedom: every pass is near by its standard
-            # errors, and the next steps on it went nowhere.
-            keep = all(gfs$edf > -0.01))
+            # (`held`) leaves a Hessian with almost no curvature along a term:
+            # every pass is near by its standard errors, and the next steps on
+            # it went nowhere.
+            keep = !any(gfs$held))
           result <- pass$result
           if (!is.null(pass$curvature)) {
             curvature <- pass$curvature
