@@ -461,9 +461,10 @@ update (`_ekf_mixture_update!`).
 The order matters because each categorical update is projected to a Gaussian.
 Gaussian items first are conditioned on exactly, so a row with one categorical
 item is exact; categorical first, the Gaussian items update a state already
-projected. Rows of one latent with two Gaussian items and one binary item erred
-by 0.04 nats at a predictor sd of 2 and 0.10 at 4 with categorical first, by
-1e-15 with Gaussian first; four binary items, 0.17 against 0.003 at 4
+projected. On rows of one latent with two Gaussian items and one binary item
+whose predictor sd was 2 or 4, the mean error a row was 0.04 and 0.10 nats
+with categorical first and under 1e-9 with Gaussian first; with four binary
+items at sd 4, 0.17 against 0.003
 (`review/CATEGORICAL-row-update-item-order-against-exact-2026-12-28.md`).
 
 A categorical item's intercept is linearised where the update group was last
