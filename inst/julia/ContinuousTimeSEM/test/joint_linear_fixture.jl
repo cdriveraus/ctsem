@@ -20,6 +20,18 @@ function _joint_linear(nsubjects::Int; seed::Int=3)
         copy(_LAPLACE_LINEAR_VALUES)
 end
 
+# `_fresh_twolevel`'s six subjects in three studies with the same prior, on its
+# nine raw parameters: a nested model whose posterior is proper, for a sampler.
+function _joint_twolevel()
+    starts, times, data = _laplace_test_data(6, 1)
+    prior = ctsem_objective(_LAPLACE_LINEAR_OBJECTIVE.params, starts, times, data;
+        prior_index=collect(1:9), prior_scale=ones(9))
+    return ctsem_laplace_objective(prior; re_index=[1, 2, 5], sd_index=[6, 7, 9],
+        cor_index=[8], sd_scale=[1.0, 1.0, 1.0], level_nre=[2, 1],
+        group=vcat(1:6, _TWOLEVEL_GROUP), level_ngroups=[6, 3]),
+        [0.2, -0.1, 0.3, -0.2, 0.05, -0.3, -0.15, 0.4, -0.25]
+end
+
 # The gradient and negative Hessian in `u` of unit `U`'s log integrand
 # `ll_U(theta, u) - |u|^2 / 2`, by differences, which are exact for a quadratic
 # at any step.

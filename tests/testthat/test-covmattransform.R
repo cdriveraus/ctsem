@@ -63,7 +63,14 @@ if (requireNamespace('testthat', quietly = TRUE)) {
       p <- suppressWarnings(suppressMessages(ctFit(datalong = covmat_data(),
         model = covmat_model(tf), backend = 'julia', fit = FALSE, cores = 1L)))
       expect_equal(p$covmatcode, codes[[tf]], info = tf)
+      # The engine builds 'z' where a call names no construction, so the call
+      # names it for every model, 'rawcorr' (0) among them.
+      expect_identical(ctsem:::.ctJuliaObjectiveInputs(p)$ekf$covmatcode,
+        codes[[tf]], info = tf)
     }
+    # A specification from before the setting existed is a 'rawcorr' model.
+    p$covmatcode <- NULL
+    expect_identical(ctsem:::.ctJuliaObjectiveInputs(p)$ekf$covmatcode, 0L)
   })
 
   # The one that would have caught the bug this test file was written for: the
