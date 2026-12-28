@@ -1561,6 +1561,24 @@ test_that("near-singular random-effect curvature is reported, and changes nothin
   expect_false(any(grepl("near-singular", capture.output(print(fit)))))
 })
 
+test_that("a Laplace objective says how its Hessian is formed", {
+  skip_without_julia()
+  # Central differences of the exact gradient where a unit holds a coordinate
+  # (a random drift), which the fit then records in place of the marginal
+  # objective's words (`.ctBackendHessianSource()`), and nothing to say for
+  # an objective without a Laplace route.
+  model <- suppressMessages(ctModel(silent = TRUE, type = "ct", CINT = "cint",
+    MANIFESTMEANS = 0, LAMBDA = matrix(1),
+    DRIFT = "drift|-log1p_exp(-param)|TRUE"))
+  spec <- suppressWarnings(suppressMessages(ctFit(.laplace_weak_data(), model,
+    backend = "julia", intoverpop = "laplace", fit = FALSE)))
+  expect_match(.ctBackendHessianSource(spec),
+    "central differences of the exact gradient")
+  plain <- spec
+  plain$laplace <- NULL
+  expect_null(.ctBackendHessianSource(plain))
+})
+
 test_that("laplace_soft_directions is validated, refused by name where it cannot apply", {
   # No julia needed: control vocabulary and validation.
   expect_error(.ctFitCheckControls(list(laplace_soft_directions = "quadrature"), "julia"), NA)
