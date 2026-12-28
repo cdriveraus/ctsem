@@ -636,8 +636,8 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
     nworkers = _ctsem_nchunks(nsub)
     nblocks = _ctsem_nblocks(nsub, nworkers)
     ranges = _ctsem_chunk_ranges(nsub, nblocks)
-    aws0 = CTSEMAdjointWorkspace(Float64, sp, npar, 0)
-    awsW = CTSEMAdjointWorkspace(DW, sp, npar, 0)
+    aws0 = CTSEMAdjointWorkspace(Float64, sp, npar)
+    awsW = CTSEMAdjointWorkspace(DW, sp, npar)
     m0 = _tan_layer_mats(aws0, sp, x, subjects[first(ranges[1])].tipreds)
     n, m, ntd = size(m0.JAx, 1), size(m0.LAM, 1), size(m0.TDE, 2)
     # The leading block of genuine dynamics and the diffusing states.
@@ -671,7 +671,7 @@ function _tan_hessian_columns!(H::Matrix{Float64}, objective::CTSEMObjective,
     # subject's its matrices, the cotangents of one subject, and each block's
     # columns.
     layers = map(1:nworkers) do _
-        awsWk = CTSEMAdjointWorkspace(DW, sp, npar, ntd)
+        awsWk = CTSEMAdjointWorkspace(DW, sp, npar)
         (awsW=awsWk, mod=shared ? mod : _tan_model_like(mod),
             acc=TanAcc(n, m, ntd, nh, W, cat.nxc), rows=TanRows(awsWk, sp, n, m, ntd, Val(W), DW),
             buf=_tan_layer_buffers(DW, awsWk, sp, npar, ntd))

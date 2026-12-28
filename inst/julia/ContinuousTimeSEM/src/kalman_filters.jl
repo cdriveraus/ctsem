@@ -1154,7 +1154,7 @@ function _ctsem_moment_classes(sp::EKFParameters, predict_indices::AbstractVecto
     end
     position = Dict(p => g for (g, p) in enumerate(predict_indices))
     supports, _ = _ctsem_complex_transform_supports(sp.predict_transforms, predict_indices,
-        sp, n, ntd)
+        sp, n)
     interpreted = sp.predict_transforms isa Vector{CTSEMExpr}
     drift = _ctsem_component_positions(sp, :DRIFT)
     nr = size(parsp.DRIFT, 1)

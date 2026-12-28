@@ -89,7 +89,7 @@ function _tan_laplace_build(objective::CTSEMObjective, values::AbstractVector, m
     sp = objective.params
     nv = length(values)
     subjects = objective.subject_objectives
-    aws0 = CTSEMAdjointWorkspace(Float64, sp, nv, 0)
+    aws0 = CTSEMAdjointWorkspace(Float64, sp, nv)
     m0 = _tan_layer_mats(aws0, sp, collect(Float64, values), subjects[1].tipreds)
     n, m, ntd = size(m0.JAx, 1), size(m0.LAM, 1), size(m0.TDE, 2)
     na, dyn = aws0.affine_dim, collect(aws0.diffusion_state_indices)
@@ -102,7 +102,7 @@ function _tan_laplace_build(objective::CTSEMObjective, values::AbstractVector, m
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0, fixed=mode == _HYBRID_FIXED && nh > 0,
         cat=cat, tdeye=aws0.ekf_ws.td_identity,
         indep=aws0.ekf_ws.errors_independent)
-    awsW = CTSEMAdjointWorkspace(DC, sp, nv, ntd)
+    awsW = CTSEMAdjointWorkspace(DC, sp, nv)
     return TanLaplaceContext(awsW, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanRows(awsW, sp, n, m, ntd, Val(W), DC),
         TanSweep(n, m, ntd, nh, W, na, length(dyn)), zeros(nv, W), zeros(DC, nv),
@@ -1276,7 +1276,7 @@ function _tan_jet_build(objective::CTSEMObjective, values::AbstractVector, ::Typ
     mode::Int, ::Val{W}) where {J,W}
     sp = objective.params
     nv = length(values)
-    aws0 = CTSEMAdjointWorkspace(Float64, sp, nv, 0)
+    aws0 = CTSEMAdjointWorkspace(Float64, sp, nv)
     m0 = _tan_layer_mats(aws0, sp, collect(Float64, values),
         objective.subject_objectives[1].tipreds)
     n, m, ntd = size(m0.JAx, 1), size(m0.LAM, 1), size(m0.TDE, 2)
@@ -1292,7 +1292,7 @@ function _tan_jet_build(objective::CTSEMObjective, values::AbstractVector, ::Typ
         wlog=mode == _HYBRID_FULL ? 1.0 : 0.0,
         fixed=mode == _HYBRID_FIXED && nh > 0, cat=cat, tdeye=aws0.ekf_ws.td_identity,
         indep=aws0.ekf_ws.errors_independent)
-    awsJ = CTSEMAdjointWorkspace(J, sp, nv, ntd)
+    awsJ = CTSEMAdjointWorkspace(J, sp, nv)
     return TanJetContext(awsJ, mod, TanAcc(n, m, ntd, nh, W, cat.nxc),
         TanSweep(n, m, ntd, nh, W, na, length(dyn)), _tan_layer_buffers(J, awsJ, sp, nv, ntd),
         zeros(J, nv), TanRows(awsJ, sp, n, m, ntd, Val(W), J), zeros(J, nv),

@@ -245,8 +245,7 @@ mutable struct CTSEMAdjointWorkspace{T,SP,LB,FB,WS,DC}
     ekf_ws::WS
 end
 
-function CTSEMAdjointWorkspace(::Type{T}, sp::EKFParameters, nvalues::Integer,
-    ntdpred::Integer) where {T}
+function CTSEMAdjointWorkspace(::Type{T}, sp::EKFParameters, nvalues::Integer) where {T}
     ws = _init_continuous_ekf_workspace(T, sp)
     n = ws.state_dim
     m = ws.manifest_dim
@@ -270,11 +269,11 @@ function CTSEMAdjointWorkspace(::Type{T}, sp::EKFParameters, nvalues::Integer,
     lyap_buffer = LyapBuffer(T, length(ws.diffusion_state_indices))
 
     predict_supports, predict_tipred_supports = _ctsem_complex_transform_supports(
-        sp.predict_transforms, predict_indices, sp, n, Int(ntdpred))
+        sp.predict_transforms, predict_indices, sp, n)
     update_supports, update_tipred_supports = _ctsem_complex_transform_supports(
-        sp.update_transforms, update_indices, sp, n, Int(ntdpred))
+        sp.update_transforms, update_indices, sp, n)
     td_supports, td_tipred_supports = _ctsem_complex_transform_supports(
-        sp.td_transforms, td_indices, sp, n, Int(ntdpred))
+        sp.td_transforms, td_indices, sp, n)
     group_relevant = [
         _ctsem_group_relevant(predict_supports, predict_indices),
         _ctsem_group_relevant(td_supports, td_indices),
@@ -969,12 +968,10 @@ function _get_or_init_adjoint_workspaces!(objective::CTSEMObjective, ::Type{T},
             view(cached, 1:nchunks))
         return cached
     end
-    ntdpred = isempty(objective.subject_objectives) ? 0 :
-        size(first(objective.subject_objectives).tdpreds, 1)
     # One workspace per chunk, owned by that chunk's task. Not indexed by
     # `threadid()`: a task can migrate between threads at any yield point, so
     # thread-indexed mutable scratch is a race rather than an optimisation.
-    built = Any[CTSEMAdjointWorkspace(T, objective.params, nvalues, ntdpred)
+    built = Any[CTSEMAdjointWorkspace(T, objective.params, nvalues)
                 for _ in 1:nchunks]
     objective.adjoint_ws = built
     return built

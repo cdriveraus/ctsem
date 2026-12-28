@@ -37,7 +37,7 @@ function _tan_row_scores!(out::Matrix{Float64}, objective::CTSEMObjective,
     nworkers = _ctsem_nchunks(nsub)
     nblocks = _ctsem_nblocks(nsub, nworkers)
     ranges = _ctsem_chunk_ranges(nsub, nblocks)
-    aws0 = CTSEMAdjointWorkspace(Float64, sp, npar, 0)
+    aws0 = CTSEMAdjointWorkspace(Float64, sp, npar)
     m0 = _tan_layer_mats(aws0, sp, theta, subjects[1].tipreds)
     n, m, ntd = size(m0.JAx, 1), size(m0.LAM, 1), size(m0.TDE, 2)
     na, dyn = aws0.affine_dim, collect(aws0.diffusion_state_indices)
@@ -46,9 +46,9 @@ function _tan_row_scores!(out::Matrix{Float64}, objective::CTSEMObjective,
         drows=rowsmode && _tan_drift_by_row(sp), gmask=gmask, na=na, dyn=dyn, ntd=ntd, cat=cat,
         tdeye=aws0.ekf_ws.td_identity,
         indep=aws0.ekf_ws.errors_independent)
-    awsW = CTSEMAdjointWorkspace(DW, sp, npar, ntd)
+    awsW = CTSEMAdjointWorkspace(DW, sp, npar)
     layers = map(1:nworkers) do _
-        awsWk = CTSEMAdjointWorkspace(DW, sp, npar, ntd)
+        awsWk = CTSEMAdjointWorkspace(DW, sp, npar)
         (awsW=awsWk, mod=shared ? mod : _tan_model_like(mod),
             acc=TanAcc(n, m, ntd, 0, W, cat.nxc), rows=TanRows(awsWk, sp, n, m, ntd, Val(W), DW),
             buf=_tan_layer_buffers(DW, awsWk, sp, npar, ntd))

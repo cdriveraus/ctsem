@@ -2683,9 +2683,7 @@ function _laplace_workspace!(laplace::CTSEMLaplaceObjective, ::Type{T},
     cached = get(store, key, nothing)
     cached === nothing || return cached
     objective = laplace.objective
-    ntdpred = isempty(objective.subject_objectives) ? 0 :
-        size(first(objective.subject_objectives).tdpreds, 1)
-    built = CTSEMAdjointWorkspace(T, objective.params, Int(nvalues), ntdpred)
+    built = CTSEMAdjointWorkspace(T, objective.params, Int(nvalues))
     store[key] = built
     return built
 end
