@@ -1388,9 +1388,17 @@ end
     end
 end
 
-@testset "the population covariance follows the Stan parameterisation" begin
-    laplace, values = _fresh_linear()
+@testset "the population covariance follows the level's parameterisation" begin
+    # A level takes covmattransform 'z', code 2, where none is named
+    # (`_CTSEM_COVMATCODE`), as a fit from R does by default. Code 0 is
+    # 'rawcorr', the 3.x construction and stan's.
+    @test _fresh_linear()[1].spec.levels[1].covmatcode == 2
+    for code in (2, 0)
+    laplace = ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE, [1, 2], [6, 7], [8],
+        [1.0, 1.0]; level_covmatcode=[code])
+    values = copy(_LAPLACE_LINEAR_VALUES)
     spec = laplace.spec
+    @test spec.levels[1].covmatcode == code
     L = ContinuousTimeSEM._laplace_popchol(collect(Float64, values), spec)
     @test size(L) == (2, 2)
     @test istril(L)
@@ -1400,23 +1408,32 @@ end
     # quietly different population distribution.
     scales = [ContinuousTimeSEM.log1p_exp(2 * values[spec.levels[1].sd_index[j]] - 1) *
               spec.levels[1].sd_scale[j] + 1e-10 for j in 1:2]
-    base = zeros(2, 2)
-    base[1, 1] = scales[1]; base[2, 2] = scales[2]
-    # Raw: constraincorsqrt1 applies the (-1, 1) squash itself now, on this
-    # path and on stan's, so applying it here too would compare against a
-    # double squash.
-    base[2, 1] = values[spec.levels[1].cor_index[1]]
-    corsqrt = ContinuousTimeSEM.constraincorsqrt1(base)
-    correlation = corsqrt * corsqrt'
+    raw = values[spec.levels[1].cor_index[1]]
+    correlation = if code == 2
+        # 'z': the matrix exponential of the hollow symmetric matrix of raw
+        # values, scaled to a unit diagonal. For two effects that is
+        # [cosh sinh; sinh cosh], so the correlation is tanh of the raw value.
+        [1.0 tanh(raw); tanh(raw) 1.0]
+    else
+        base = zeros(2, 2)
+        base[1, 1] = scales[1]; base[2, 2] = scales[2]
+        # Raw: constraincorsqrt1 applies the (-1, 1) squash itself now, on this
+        # path and on stan's, so applying it here too would compare against a
+        # double squash.
+        base[2, 1] = raw
+        corsqrt = ContinuousTimeSEM.constraincorsqrt1(base)
+        corsqrt * corsqrt'
+    end
     # No second floor: `scales` already carries the 1e-10 its own transform
     # applies, and `_laplace_popchol` no longer adds 1e-8 on top of it. One
     # floor, in the diagonal element's transform, matching the stan path.
     expected = (scales .* correlation) .* scales'
-    @test isapprox(L * L', expected; rtol=1e-12)
+    @test (code, isapprox(L * L', expected; rtol=1e-12)) == (code, true)
 
     covariance = ctsem_laplace_popcov(laplace, values)
     @test isapprox(covariance, L * L'; rtol=1e-12)
     @test isposdef(Symmetric(covariance))
+    end
 end
 
 @testset "per-subject modes and conditional standard errors" begin
