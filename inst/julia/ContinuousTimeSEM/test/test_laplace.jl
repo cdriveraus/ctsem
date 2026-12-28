@@ -1965,6 +1965,75 @@ end
     end
 end
 
+@testset "a Hessian's points step first on the curvatures kept at its centre's modes" begin
+    # Every point of a Hessian's columns, and of its products with vectors,
+    # starts each unit's solve from the unit's mode at the centre, at
+    # parameters a differencing step away. The solve steps first on the exact
+    # curvature kept at that mode (`_laplace_mode_curvatures`) and forms one
+    # where its steps end, as an anchored solve does, where it formed one at
+    # its start as well (`ctsem_set_warm_curvature!(false)`). The same columns
+    # and products at fewer exact curvatures, for persons, for persons in
+    # studies, whose curvature is kept member by member, and for three
+    # levels; and the objective's own kept curvatures and modes left as the
+    # centre's evaluation left them.
+    C = ContinuousTimeSEM
+    cases = [
+        ("dynamics and noise", () -> (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE,
+            [3, 4], [6, 7], [8], [1.0, 1.0]), copy(_LAPLACE_LINEAR_VALUES))),
+        ("drift by row", () -> _fresh_nonlinear()),
+        ("drift by row, persons in studies", () -> (ctsem_laplace_objective(
+            _LAPLACE_NONLINEAR_OBJECTIVE; re_index=[1, 2, 4], sd_index=[5, 6, 8],
+            cor_index=[7], sd_scale=[1.0, 1.0, 1.0], level_nre=[2, 1],
+            group=vcat(1:5, [1, 1, 2, 2, 2]), level_ngroups=[5, 2]),
+            [0.1, 0.4, -0.2, 0.05, -0.25, -0.6, 0.1, -0.3])),
+        ("three levels", () -> _fresh_threelevel()),
+    ]
+    for (name, make) in cases
+        @testset "$name" begin
+            function run(warm::Bool)
+                C.ctsem_set_warm_curvature!(warm)
+                laplace, values = make()
+                C.ctsem_reset_opcounts!()
+                H = ctsem_laplace_hessian(laplace, values)
+                curvatures = C.ctsem_opcounts().inner_curvatures
+                modes = deepcopy(laplace.modes)
+                lastat = [copy(c.last_at) for c in laplace.curvatures]
+                anchors = count(c -> !isempty(c.anchor_at), laplace.curvatures)
+                hvp = C._ctsem_hvp_setup(laplace, values)
+                C.ctsem_reset_opcounts!()
+                Hv = C._ctsem_hvp!(hvp.context, sin.(1:length(values)))
+                return (H=H, curvatures=curvatures, modes=modes, lastat=lastat,
+                    anchors=anchors, Hv=Hv, product=C.ctsem_opcounts().inner_curvatures,
+                    units=length(laplace.units.members),
+                    kept=count(c -> !isempty(c.anchor_at), hvp.context.curvatures),
+                    productanchors=count(c -> !isempty(c.anchor_at), laplace.curvatures))
+            end
+            try
+                exact = run(false)
+                warm = run(true)
+                @test exact.kept == 0
+                @test warm.kept == warm.units
+                # One exact curvature a unit at a product's point, where the
+                # exact start forms two.
+                @test warm.product <= warm.units < exact.product
+                # And over the columns about half: one a unit at each point,
+                # with the centre's two.
+                @test warm.curvatures < 0.7 * exact.curvatures
+                scale = max(1.0, maximum(abs, exact.H))
+                @test maximum(abs, warm.H .- exact.H) <= 1e-6 * scale
+                @test maximum(abs, warm.Hv .- exact.Hv) <=
+                    1e-6 * max(1.0, maximum(abs, exact.Hv))
+                # The objective's own: no anchor's curvature outside a run,
+                # and each unit's last at the mode the Hessian put back.
+                @test warm.anchors == 0 && warm.productanchors == 0
+                @test all(U -> warm.lastat[U] == warm.modes[U], 1:warm.units)
+            finally
+                C.ctsem_set_warm_curvature!(true)
+            end
+        end
+    end
+end
+
 @testset "a batch stage's anchors follow its steps, and the full objective takes them" begin
     # While a batch smaller than the data takes the steps, the full objective
     # is not evaluated, so moved from its own modes its anchors stood at the
