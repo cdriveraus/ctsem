@@ -295,6 +295,10 @@ the state, covariance and moments the forward pass kept for each
 function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMBinaryRecord{T}, n::Int, llbar::T=one(T)) where {T}
     k = length(record.rows)
+    # Zeroed first: the tape's `:catprior` entry adds it whatever the row held.
+    priorbar = record.priorbar
+    length(priorbar) == n || resize!(priorbar, n)
+    fill!(priorbar, zero(T))
     k == 0 && return nothing
     # A reverse pass exists only for a forward pass that applied the whole row:
     # one that stopped on an observation it could not score was invalid.
@@ -302,9 +306,6 @@ function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
         record.applied, " of ", k, " observations")
     cbar = record.cbar
     length(cbar) == n || resize!(cbar, n)
-    priorbar = record.priorbar
-    length(priorbar) == n || resize!(priorbar, n)
-    fill!(priorbar, zero(T))
     prior = record.prior
 
     for j in k:-1:1
