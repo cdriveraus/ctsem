@@ -3133,6 +3133,8 @@ _ctsem_lbfgs_hold!(P::CTSEMLaplacePlaced, memory::CTSEMLBFGSMemory) =
     (P.lbfgs = memory; nothing)
 ctsem_hessian(P::CTSEMLaplacePlaced, values::AbstractVector; chunk::Integer=0,
     progress=nothing) = ctsem_laplace_placed_curvature(P, values; progress=progress)
+ctsem_hessian_source(::CTSEMLaplacePlaced) =
+    "the Laplace objective's Hessian, central differences of its exact gradient, corrected by products of the refined objective's"
 _ctsem_params(P::CTSEMLaplacePlaced) = _ctsem_params(P.cont.laplace)
 _ctsem_saturated_for(P::CTSEMLaplacePlaced, minimizer) =
     _laplace_saturated_parameters(P.cont.laplace, minimizer)

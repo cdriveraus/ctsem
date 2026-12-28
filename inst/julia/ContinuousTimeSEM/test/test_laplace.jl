@@ -1705,6 +1705,197 @@ end
     @test all(isnan, Hf[[7, 9], [7, 9]])
 end
 
+@testset "a unit whose term bends within a Hessian column's step is differenced at a smaller one" begin
+    L = ContinuousTimeSEM
+    # Which units are taken again, on scores written by hand: a column's step
+    # moved unit 1's score by the same amount either side, unit 2's by twice
+    # as much above as below, unit 3's hardly at all and unevenly, unit 4's
+    # by a twentieth more above than below, and unit 5's by a thousandth more.
+    laplace, values = _fresh_nonlinear_two()
+    n = length(L._laplace_extend(laplace, collect(Float64, values)))
+    NU = length(laplace.units.members)
+    @test NU == 5
+    S0 = zeros(NU, n)
+    up = zeros(NU, n)
+    down = zeros(NU, n)
+    up[1, 1], down[1, 1] = 1e-3, -1e-3
+    up[2, 2], down[2, 2] = 2e-3, -1e-3
+    up[3, 1], down[3, 1] = 2e-9, -1e-9
+    up[4, 3], down[4, 3] = 1.05e-3, -1e-3
+    up[5, 3], down[5, 3] = 1.001e-3, -1e-3
+    ok = (out=(value=0.0,), fail=(ok=true, short=Int[], bad=Int[]), scores=S0)
+    @test L._laplace_bent_units(laplace, ok, up, down, 1:NU) == [2, 4]
+    # A unit a smaller step has served in another column is taken wherever
+    # its sides differ by more than the solves do.
+    @test L._laplace_bent_units(laplace, ok, up, down, 1:NU,
+        [false, false, true, false, true]) == [2, 4, 5]
+    # A unit that failed at the centre has no score there to compare with,
+    # and without the centre's scores no unit has.
+    sick = merge(ok, (fail=(ok=false, short=[2], bad=Int[]),))
+    @test L._laplace_bent_units(laplace, sick, up, down, 1:NU) == [4]
+    @test isempty(L._laplace_bent_units(laplace, merge(ok, (scores=nothing,)), up, down,
+        1:NU))
+    @test isempty(L._laplace_bent_units(laplace, nothing, up, down, 1:NU))
+    # What a smaller step showed, for a unit whose sides were 2e-3 apart over
+    # a step of 1e-4, half of which is 10 in the central difference: a move
+    # of 10 is a jump the smaller step left outside, and a move of 0.1 a
+    # smooth term. A move under a hundredth of the unit's larger side is no
+    # jump, whatever share of its sides' difference it is.
+    @test L._laplace_bent_jump(2e-3, 2e-3, 1e-4, 10.0)
+    @test !L._laplace_bent_jump(2e-3, 2e-3, 1e-4, 0.1)
+    @test !L._laplace_bent_jump(1e-5, 2e-3, 1e-4, 0.05)
+
+    # The soft-direction rule's weight is a smoothstep, whose second
+    # derivative jumps at the two ends of its blend. A blend whose low end is
+    # 3e-6 under the smallest curvature eigenvalue of the unit with the
+    # softest direction puts that jump about 1e-6 from the point in the
+    # parameters that move the eigenvalue most, so every column's two points,
+    # 2e-4 apart or more, have the jump between them.
+    ctsem_set_soft_directions!(laplace, :quadrature)
+    ctsem_laplace_evaluate(laplace, values; gradient=false)
+    theta = L._laplace_extend(laplace, collect(Float64, values))
+    lowest = map(eachindex(laplace.modes)) do U
+        st = L._laplace_soft_quadrature_setup(laplace, U, theta, laplace.modes[U])
+        st === nothing ? Inf : eigvals(Symmetric(Matrix(st.curvf(st.z0))))[1]
+    end
+    soft = argmin(lowest)
+    lo = lowest[soft] - 3e-6
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=lo, hi=lo + 0.01)
+    function gradient_at(y)
+        previous = L.ctsem_set_warm_start!(false)
+        try
+            return copy(ctsem_laplace_evaluate(laplace, y; gradient=true).gradient)
+        finally
+            L.ctsem_set_warm_start!(previous)
+        end
+    end
+    # The reference: central differences at a step that keeps both points on
+    # the estimate's side of the jump.
+    k = length(values)
+    reference = zeros(k, k)
+    for j in 1:k
+        e = zeros(k)
+        e[j] = 1e-7
+        reference[:, j] = (gradient_at(values .+ e) .- gradient_at(values .- e)) ./ 2e-7
+    end
+    scale = maximum(abs, reference)
+    # Differenced across the jump, the columns are far out.
+    plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
+    @test maximum(abs, plain .- reference) > 0.1 * scale
+    H = @test_logs min_level=Base.CoreLogging.Debug (:debug, r"Laplace Hessian: .* differenced at a smaller step, where the unit's term bends within a column's step") match_mode=:any L._laplace_hessian_columns(laplace, values, 1:k)
+    @test maximum(abs, H .- reference) < 1e-4 * scale
+    # A smaller step's two points are evaluated at once where there are
+    # threads, each on a copy of its units' state
+    # (`_laplace_column_points_atonce`), and each is the evaluation it is one
+    # after the other.
+    L.ctsem_set_coreset_draw_parallel!(false)
+    H1 = try
+        L._laplace_hessian_columns(laplace, values, 1:k)
+    finally
+        L.ctsem_set_coreset_draw_parallel!(true)
+    end
+    @test all(isapprox.(H, H1; rtol=1e-8, atol=1e-8 * scale))
+    # Said to whoever asks, with the units whose second derivative jumps
+    # within a step: the unit beside the blend's end alone.
+    logs, _ = Test.collect_test_logs(min_level=Base.CoreLogging.Debug) do
+        L._laplace_hessian_columns(laplace, values, 1:k)
+    end
+    said = [string(l.message) for l in logs if l.level == Base.CoreLogging.Debug &&
+            occursin("differenced at a smaller step", string(l.message))]
+    @test length(said) == 1
+    @test occursin(Regex("its second derivative jumping there in 1 unit \\($soft\\)"),
+        only(said))
+    # With the unit's eigenvalue on the end itself no step is inside the jump:
+    # the unit keeps its smallest step's difference and is named.
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=lowest[soft], hi=lowest[soft] + 0.01)
+    H = @test_logs (:info, r"Laplace Hessian: .* two sides apart at the smallest step too") match_mode=:any L._laplace_hessian_columns(laplace, values, 1:k)
+    @test all(isfinite, H)
+    # With a blend that no unit is near, no unit bends in any column: no
+    # smaller step is taken, and the columns are the plain central
+    # differences.
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=0.2, hi=0.7)
+    logs, H = Test.collect_test_logs(min_level=Base.CoreLogging.Debug) do
+        L._laplace_hessian_columns(laplace, values, 1:k)
+    end
+    @test !any(occursin("differenced at a smaller step", string(l.message)) for l in logs)
+    plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
+    @test H ≈ plain rtol = 1e-9
+    # The 3.x covariance transform, `covmattransform = 'rawcorr'` (code 0),
+    # is not smooth beside a raw correlation of zero: `constraincorsqrt1`
+    # takes the absolute value of a row's coordinates' sum plus 1e-5, a kink
+    # at a raw correlation of -2e-5 here, which is inside the step from 0.
+    # Every unit's sides are apart in the correlation's column, and the column
+    # is the gradient's difference at a step inside the kink, which the plain
+    # difference is 0.2% of the column's largest entry from. The other
+    # columns are the plain ones.
+    laplace = ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIVE, [1, 2], [5, 6], [7],
+        [1.0, 1.0]; level_covmatcode=[0])
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=0.2, hi=0.7)
+    H = L._laplace_hessian_columns(laplace, values, 1:k)
+    plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
+    @test H[:, 1:6] ≈ plain[:, 1:6] rtol = 1e-9
+    e = zeros(k)
+    e[7] = 1e-6
+    inside = (gradient_at(values .+ e) .- gradient_at(values .- e)) ./ 2e-6
+    @test maximum(abs, H[:, 7] .- inside) < 1e-6 * maximum(abs, inside)
+    @test maximum(abs, plain[:, 7] .- inside) > 1e-3 * maximum(abs, inside)
+
+    # A column differenced over the units that read it takes the same route.
+    # A second indicator the odd subjects never observe: its intercept (5)
+    # and error (6) are read by the even subjects' units alone, their columns
+    # share their points, and the softest of those units is put 3e-6 past a
+    # blend's end.
+    expr = "PARS[1,1] * (1 + 0.15 * state[1])"
+    df = _laplace_test_dataframe(
+        drift=[0.0;;], jax=[0.0;;], cint=[0.0;;], diffusion=[0.2;;],
+        lambda=[1.0; 0.8;;], jy=[1.0; 0.8;;], manifestmeans=[0.0; 0.0;;],
+        manifestvar=[0.3 0.0; 0.0 0.3], t0var=[0.4;;], t0means=[0.0;;], pars=[0.0;;],
+        free=Dict(
+            (:T0MEANS, 1, 1) => (1, "param[1]"),
+            (:PARS, 1, 1) => (2, "-log1p_exp(param[2])"),
+            (:DIFFUSION, 1, 1) => (3, "log1p_exp(param[3])"),
+            (:MANIFESTMEANS, 1, 1) => (4, "param[4]"),
+            (:MANIFESTMEANS, 2, 1) => (5, "param[5]"),
+            (:MANIFESTVAR, 2, 2) => (6, "log1p_exp(param[6])"),
+        ),
+        predict=Dict((:DRIFT, 1, 1) => expr, (:JAx, 1, 1) => expr),
+    )
+    starts, times, data = _laplace_test_data(6, 2; seed=5)
+    stops = vcat(starts[2:end] .- 1, size(data, 2))
+    for s in 1:2:6
+        data[2, starts[s]:stops[s]] .= NaN
+    end
+    laplace = ctsem_laplace_objective(ctsem_objective(ekf_from_data_frame(df), starts,
+        times, data), [1, 2], [7, 8], [9], [1.0, 1.0])
+    values = [0.1, -2.0, -0.2, 0.05, 0.0, 0.1, -0.25, 2.0, 0.0]
+    k = length(values)
+    ctsem_set_soft_directions!(laplace, :quadrature)
+    scores = L.ctsem_subject_gradients(laplace, values; prior=false).scores
+    @test findall(iszero, scores[:, 5]) == [1, 3, 5]
+    @test findall(iszero, scores[:, 6]) == [1, 3, 5]
+    theta = L._laplace_extend(laplace, collect(Float64, values))
+    lowest = map(eachindex(laplace.modes)) do U
+        st = L._laplace_soft_quadrature_setup(laplace, U, theta, laplace.modes[U])
+        st === nothing ? Inf : eigvals(Symmetric(Matrix(st.curvf(st.z0))))[1]
+    end
+    soft = [2, 4, 6][argmin(lowest[[2, 4, 6]])]
+    lo = lowest[soft] - 3e-6
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=lo, hi=lo + 0.01)
+    reference = zeros(k, k)
+    for j in 1:k
+        e = zeros(k)
+        e[j] = 1e-7
+        reference[:, j] = (gradient_at(values .+ e) .- gradient_at(values .- e)) ./ 2e-7
+    end
+    scale = maximum(abs, reference)
+    plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
+    @test maximum(abs, plain[:, 5:6] .- reference[:, 5:6]) > 0.01 * scale
+    @test maximum(abs, L._laplace_hessian_columns(laplace, values, 1:k) .- reference) <
+        1e-5 * scale
+    @test maximum(abs, L._laplace_hessian_columns(laplace, values, [5, 6]) .-
+        reference[:, 5:6]) < 1e-5 * scale
+end
+
 @testset "an unusable inner curvature is reported, not hidden" begin
     laplace, values = _fresh_linear()
     # A population scale driven to essentially zero makes the random effects

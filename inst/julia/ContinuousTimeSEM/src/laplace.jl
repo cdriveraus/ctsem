@@ -14030,6 +14030,10 @@ its readers' score differences plus the prior's column, differenced alone
 (`_laplace_prior_column`), since no unit of one parameter reads another of its
 colour. A colour whose points do not both solve is differenced again one
 column at a time, so a unit that fails costs only its own parameters' columns.
+
+A unit whose term bends within a column's step has its share of the column
+differenced again at smaller steps (`_laplace_bent_redone`), where the
+centre's scores are kept (`localised`).
 """
 function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
     values::AbstractVector, columns; step::Real=1e-4, retries::Integer=2,
@@ -14104,6 +14108,13 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
     # What happened to each column that the central difference did not give:
     # parameter => (how, ...) from `_laplace_column_rescue`.
     rescued = Dict{Int,Any}()
+    # The columns in which a unit's share was differenced again at a smaller
+    # step, parameter => (units, still) from `_laplace_bent_redone`, and the
+    # units a column has shown to have a jump of their term's second
+    # derivative within its step, which every later column looks at again.
+    redone = Dict{Int,Any}()
+    bent = fill(false, NU)
+    bentseconds = 0.0
     # Progress, in gradients' worth of unit evaluations: two a column
     # differenced over every unit, and two a colour over its units' share of
     # them. Counted as two a column whatever it was differenced over, the
@@ -14158,6 +14169,19 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
             if p.solved
                 j in targets && (targetscores[j] = (splus .- sminus) ./ (2h))
                 c <= k && (H[:, c] = (p.plus.out.gradient .- p.minus.out.gradient) ./ (2h))
+                fix = _laplace_bent_redone(laplace, x, [j], [h], [1:NU], budget,
+                    retries, base, splus, sminus, centre, bent)
+                fix === nothing && continue
+                done += fix.cost / NU
+                total += fix.cost / NU
+                bentseconds += fix.seconds
+                (isempty(fix.units[1]) && isempty(fix.still[1])) ||
+                    (redone[j] = (units=fix.units[1], still=fix.still[1]))
+                for U in fix.units[1]
+                    d = fix.change[U]
+                    c <= k && (view(H, :, c) .+= d)
+                    j in targets && (view(targetscores[j], U, :) .+= d)
+                end
                 continue
             end
             # The same predicate `fg!` applies to a trial point, applied to the
@@ -14233,6 +14257,22 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
                 end
                 H[:, c] .= column
             end
+            fix = _laplace_bent_redone(laplace, x, js, hs, view(reads, group), budget,
+                retries, base, splus, sminus, centre, bent)
+            fix === nothing && continue
+            done += fix.cost / NU
+            total += fix.cost / NU
+            bentseconds += fix.seconds
+            for i in eachindex(group)
+                c, j = cs[i], js[i]
+                (isempty(fix.units[i]) && isempty(fix.still[i])) ||
+                    (redone[j] = (units=fix.units[i], still=fix.still[i]))
+                for U in fix.units[i]
+                    d = fix.change[U]
+                    c <= k && (view(H, :, c) .+= d)
+                    j in targets && (view(targetscores[j], U, :) .+= d)
+                end
+            end
         end
         isempty(derived) || _laplace_ti_derived_columns!(H, laplace, x, cols,
             derived, targetscores)
@@ -14253,6 +14293,7 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
     isempty(escalated) || @info string("Laplace inner budget raised above ",
         budget, " for ", length(escalated), " of ", k, " Hessian columns.")
     _laplace_hessian_report(laplace, rescued, centre, budget * 4^retries, base)
+    _laplace_bent_report(redone, bent, bentseconds)
     return n == nin ? H : H[1:nin, :]
 end
 
@@ -14319,11 +14360,15 @@ matrices, units by parameters, the evaluated units' scores at the two points
 are written to their rows. `solved` where both points solved (`fail.ok`,
 `_laplace_point_failure`): every evaluated unit at its mode, and the value, the
 gradient and those units' terms and scores finite.
+
+With `atonce`, for a coreset of a few units, the two points are evaluated at
+once (`_laplace_column_points_atonce`).
 """
 function _laplace_column_points(laplace::CTSEMLaplaceObjective, x::Vector{Float64},
     js::AbstractVector{Int}, hs::AbstractVector{Float64}, budget::Integer,
     retries::Integer, base, coreset::Union{Nothing,CTSEMCoreset},
-    splus::Union{Nothing,Matrix{Float64}}, sminus::Union{Nothing,Matrix{Float64}})
+    splus::Union{Nothing,Matrix{Float64}}, sminus::Union{Nothing,Matrix{Float64}};
+    atonce::Bool=false)
     plus = copy(x)
     minus = copy(x)
     for i in eachindex(js)
@@ -14332,10 +14377,45 @@ function _laplace_column_points(laplace::CTSEMLaplaceObjective, x::Vector{Float6
     end
     splus === nothing || fill!(splus, 0.0)
     sminus === nothing || fill!(sminus, 0.0)
+    mode = (atonce && coreset !== nothing) ? _ctsem_batch_mode(laplace, 2) : :serial
+    mode === :serial || return _laplace_column_points_atonce(laplace, plus, minus, budget,
+        retries, base, coreset, splus, sminus, mode)
     pp = _laplace_hessian_point(laplace, plus, budget, retries; from=base,
         scores=splus, coreset=coreset)
     pm = _laplace_hessian_point(laplace, minus, budget, retries; from=base,
         scores=sminus, coreset=coreset)
+    return (plus=pp, minus=pm, solved=pp.fail.ok && pm.fail.ok)
+end
+
+"""
+    _laplace_column_points_atonce(laplace, plus, minus, budget, retries, base,
+        coreset, splus, sminus, mode)
+
+`_laplace_column_points`' two points evaluated at once over `coreset`'s units,
+each on a worker's copy of those units' state (`_each_point!`,
+`_laplace_draw_copy`), as a coreset batch's draws are. A copy starts from
+`base` as the objective does (`_laplace_hessian_point`) and holds the
+curvatures the objective holds while a Hessian's points run
+(`_laplace_mode_curvatures`, kept as an anchor's are, which a copy shares), so
+each point is the evaluation it is one after the other. The objective's own
+modes and flags are left as they were.
+
+Why. The units a smaller step takes again (`_laplace_bent_redone`) are a few,
+and the slow ones among them: on the affect pilot (1,321 persons of 46
+effects, dev1, 10 threads) one point over one such person took 1 to 7 s on one
+thread while nine waited, and the next point began when it ended.
+"""
+function _laplace_column_points_atonce(laplace::CTSEMLaplaceObjective,
+    plus::Vector{Float64}, minus::Vector{Float64}, budget::Integer, retries::Integer,
+    base, coreset::CTSEMCoreset, splus::Union{Nothing,Matrix{Float64}},
+    sminus::Union{Nothing,Matrix{Float64}}, mode::Symbol)
+    points = Vector{Any}(nothing, 2)
+    _each_point!(laplace, 2, mode; coreset=coreset) do i, L, _
+        points[i] = _laplace_hessian_point(L, i == 1 ? plus : minus, budget, retries;
+            from=base, scores=(i == 1 ? splus : sminus), coreset=coreset)
+    end
+    pp = points[1]
+    pm = points[2]
     return (plus=pp, minus=pm, solved=pp.fail.ok && pm.fail.ok)
 end
 
@@ -14531,6 +14611,263 @@ function _laplace_units_one_sided!(acc::Vector{Float64}, D, left, q,
         push!(taken, U)
     end
     return still
+end
+
+"""
+How far apart a unit's forward and backward score differences in a Hessian
+column may be, as a share of the larger of the two, before its share of the
+column is differenced at a smaller step (`_laplace_bent_units`). A smooth
+term's central difference is then within about a sixth of the share's square
+of the unit's own difference, and one whose second derivative jumps inside
+the step within half the share.
+"""
+const _LAPLACE_BENT_SHARE = 0.01
+
+"""
+What the second difference of a unit's score over a Hessian column's two
+points must exceed before it is read at all (`_laplace_bent_units`): a
+thousand of the inner solve's tolerances, which the solves' own differences
+stay far under.
+"""
+_laplace_bent_floor(laplace::CTSEMLaplaceObjective) = 1e3 * laplace.inner_tol
+
+"""How many times `_laplace_bent_redone` takes an eighth of the step."""
+const _LAPLACE_BENT_DEPTH = 3
+
+"""
+    _laplace_sides_apart(S0, splus, sminus, U)
+
+Unit `U`'s forward score difference over a Hessian column's step, from the
+centre's score `S0` to the point above (`splus`), against its backward one
+(`sminus`): the largest entry of their difference, which is the second
+difference of the score, and the largest entry of either.
+"""
+function _laplace_sides_apart(S0::Matrix{Float64}, splus::Matrix{Float64},
+    sminus::Matrix{Float64}, U::Integer)
+    apart = 0.0
+    larger = 0.0
+    @inbounds for m in axes(S0, 2)
+        f = splus[U, m] - S0[U, m]
+        b = S0[U, m] - sminus[U, m]
+        apart = max(apart, abs(f - b))
+        larger = max(larger, abs(f), abs(b))
+    end
+    return apart, larger
+end
+
+"""
+    _laplace_bent_units(laplace, centre, splus, sminus, rows, known=nothing)
+
+The units of `rows` whose term bends within a Hessian column's step: the
+forward and backward differences of the unit's score (`_laplace_sides_apart`)
+are more than `_LAPLACE_BENT_SHARE` of the larger apart, and their difference
+is over the floor (`_laplace_bent_floor`). A central difference is right for
+a unit whose score is close to a parabola over the step, and its two sides
+are then alike. Where the unit's second derivative jumps between the points,
+or changes by much over the step, they are not: half their difference is the
+most the central difference can be from the derivative on either side.
+
+On the affect pilot (2026-12-27) a person's second maximum had its smallest
+curvature eigenvalue at 0.2021, and the soft-direction rule's weight, a
+smoothstep whose second derivative jumps at 0.2, gave the person's term a
+curvature of -124,000 along one direction on the estimate's side and little
+on the other, 4e-5 away. The columns of the parameters that moved the
+eigenvalue most were differenced across the jump and the rest inside it, the
+person's largest entry coming out at half its size; the symmetrised matrix
+had -61,360 in the information along a direction the objective curves down
+along, and the fit formed a second Hessian, walked 24 directions and withheld
+147 parameters' standard errors
+(CT-SEM/review/LAPLACE-hessian-differenced-across-soft-blend-end-2026-12-27.md).
+An estimate sits beside such a place whenever the term falls steeply past it.
+Six of that fit's 1,321 units had sides over a tenth apart in some column,
+and 32 over a hundredth.
+
+A unit in `known`, whose second derivative another column has shown to jump
+within its step (`_laplace_bent_jump`), is taken wherever its difference is
+over the floor: a jump in its term reaches every column in proportion to the
+parameter's part in it, and in a column where the rest of the unit's share is
+large that is a small share and still a large error (2,700 in the Hessian's
+units under a hundredth apart, there). A smooth unit is not: its central
+difference is right wherever its sides are under the share apart. Taken in
+every later column once a smaller step had served them in one, 177 of that
+fit's units were differenced again in 575 of its 819 columns and the Hessian
+took 4 h 14 m where it had taken 2 h 42 m.
+Units that failed at the centre are left out, as are all where the centre
+kept no scores. `rows` are units both points evaluated.
+"""
+function _laplace_bent_units(laplace::CTSEMLaplaceObjective, centre,
+    splus::Matrix{Float64}, sminus::Matrix{Float64}, rows, known=nothing)
+    bent = Int[]
+    (centre === nothing || centre.scores === nothing) && return bent
+    S0 = centre.scores
+    sick = _laplace_failed_mask(centre, size(S0, 1), Int[])
+    floor = _laplace_bent_floor(laplace)
+    for U in rows
+        sick[U] && continue
+        apart, larger = _laplace_sides_apart(S0, splus, sminus, U)
+        apart > floor || continue
+        ((known !== nothing && known[U]) || apart > _LAPLACE_BENT_SHARE * larger) &&
+            push!(bent, U)
+    end
+    return bent
+end
+
+"""
+    _laplace_bent_jump(second, larger, before, moved)
+
+Whether a smaller step showed a jump of a unit's second derivative within the
+step before it, `before`. Half of what the unit's two sides were apart by
+over that step (`second`, of the scores) is the most its central difference
+there can be from the derivative on either side. A jump the smaller step has
+left outside moves the central difference by that half, and one still inside
+it, 1/29 of the step from the point or further, by a quarter of the half or
+more. A smooth term moves it by its fourth derivative's part, a small share
+of the half, which is its third's: on the pilot's fit 0.2% to 2.4% of it in
+units 1% to 20% apart, against 68% to 122% in the unit beside the blend's
+end. So a jump is a move (`moved`, the largest entry's) of over a quarter of
+the half, and of over `_LAPLACE_BENT_SHARE` of the unit's larger side
+(`larger`), under which no unit is taken again in the first place. A jump
+nearer the point is found at the next smaller step, or is among the units
+still apart at the smallest (`_laplace_bent_redone`).
+"""
+_laplace_bent_jump(second::Real, larger::Real, before::Real, moved::Real) =
+    moved > second / (8 * before) && moved > _LAPLACE_BENT_SHARE * larger / before
+
+"""
+    _laplace_bent_redone(laplace, x, js, hs, reads, budget, retries, base,
+        splus, sminus, centre, known)
+
+The shares of a colour's Hessian columns (parameters `js` at steps `hs`, read
+by the units `reads[i]`) that belong to units whose terms bend within the step
+(`_laplace_bent_units`), differenced again: those units alone, as a coreset,
+at an eighth of the step, and at an eighth of that while their two sides are
+still apart, `_LAPLACE_BENT_DEPTH` times at most.
+
+A unit keeps the smallest step its score was still smooth enough to be
+differenced at. The second difference of a score falls by the step's factor
+squared, 64, where the term is smooth, and by the factor, 8, while a jump of
+its second derivative is inside the step. One that falls by less than half
+the factor has reached the roughness of the unit's own score, which a smaller
+step divides by less: the unit keeps the step before and is taken no further
+(on the pilot's fit some units' scores were rough at 3e-4, where a central
+difference at a 64th of the step moved by 20 to 100 for nothing, and others
+at 1e-12).
+
+`splus` and `sminus` hold the colour's points on entry and are the smaller
+steps' scratch afterwards. Returns `nothing` where no unit bends, and
+otherwise `change`, for each unit that keeps a smaller step its central
+difference there less the one the column holds, `units`, per column those
+units, `still`, per column the units whose sides were apart at the smallest
+step taken too, `cost`, the unit evaluations spent, and `seconds`, the time
+they took. The units a smaller step showed a jump in (`_laplace_bent_jump`),
+and those still apart at the smallest, are marked in `known`.
+"""
+function _laplace_bent_redone(laplace::CTSEMLaplaceObjective, x::Vector{Float64},
+    js::AbstractVector{Int}, hs::AbstractVector{Float64}, reads, budget::Integer,
+    retries::Integer, base, splus::Matrix{Float64}, sminus::Matrix{Float64}, centre,
+    known::Vector{Bool})
+    left = Vector{Int}[_laplace_bent_units(laplace, centre, splus, sminus, reads[i], known)
+                       for i in eachindex(js)]
+    all(isempty, left) && return nothing
+    started = time_ns()
+    S0 = centre.scores
+    NU, n = size(splus)
+    floor = _laplace_bent_floor(laplace)
+    # Each unit's central difference as the column holds it, and the second
+    # difference of its score at the step it has.
+    held = Dict{Int,Vector{Float64}}()
+    second = Dict{Int,Float64}()
+    span = Dict{Int,Float64}()
+    for i in eachindex(js), U in left[i]
+        held[U] = Float64[(splus[U, m] - sminus[U, m]) / (2 * hs[i]) for m in 1:n]
+        second[U], span[U] = _laplace_sides_apart(S0, splus, sminus, U)
+    end
+    kept = Dict{Int,Vector{Float64}}()
+    units = Vector{Int}[Int[] for _ in eachindex(js)]
+    cost = 0
+    share = 1.0
+    for _ in 1:_LAPLACE_BENT_DEPTH
+        all(isempty, left) && break
+        share /= 8
+        members = sort!(reduce(vcat, left; init=Int[]))
+        core = _laplace_coreset(laplace, members,
+            [_laplace_unit_weight(laplace, U) for U in members])
+        steps = hs .* share
+        q = _laplace_column_points(laplace, x, js, steps, budget, retries, base, core,
+            splus, sminus; atonce=true)
+        cost += 2 * length(members)
+        fp = _laplace_failed_mask(q.plus, NU, members)
+        fm = _laplace_failed_mask(q.minus, NU, members)
+        for i in eachindex(js)
+            on = Int[]
+            for U in left[i]
+                (fp[U] || fm[U]) && continue
+                a, larger = _laplace_sides_apart(S0, splus, sminus, U)
+                a <= second[U] / 4 || continue
+                was = haskey(kept, U) ? kept[U] : held[U]
+                now = Float64[(splus[U, m] - sminus[U, m]) / (2 * steps[i]) for m in 1:n]
+                moved = 0.0
+                @inbounds for m in 1:n
+                    moved = max(moved, abs(now[m] - was[m]))
+                end
+                _laplace_bent_jump(second[U], span[U], 8 * steps[i], moved) &&
+                    (known[U] = true)
+                second[U] = a
+                span[U] = larger
+                haskey(kept, U) || push!(units[i], U)
+                kept[U] = now
+                (a > floor && a > _LAPLACE_BENT_SHARE * larger) && push!(on, U)
+            end
+            left[i] = on
+        end
+    end
+    # Still apart at the smallest step: on a jump, or within 1/512 of the
+    # column's step of one.
+    for i in eachindex(js), U in left[i]
+        known[U] = true
+    end
+    change = Dict{Int,Vector{Float64}}(U => kept[U] .- held[U] for U in keys(kept))
+    return (change=change, units=units, still=left, cost=cost,
+        seconds=(time_ns() - started) / 1e9)
+end
+
+"""
+    _laplace_bent_report(redone, known, seconds)
+
+Says how many units' shares of how many Hessian columns were differenced at a
+smaller step because the unit's term bends within a column's step
+(`_laplace_bent_redone`), which units, which of them a smaller step showed a
+jump of the second derivative in (`known`), and the time it all took
+(`seconds`): for whoever asks
+(`JULIA_DEBUG=ContinuousTimeSEM`), since a unit with a third derivative of
+some size is ordinary. Said to everyone where a unit's two sides were apart
+at the smallest step too: it sits on a jump of its term's second derivative,
+and the Hessian holds the mean of the two sides there.
+"""
+function _laplace_bent_report(redone::Dict, known::Vector{Bool}=Bool[],
+    seconds::Real=NaN)
+    isempty(redone) && return nothing
+    columns = sort!(collect(keys(redone)))
+    units = sort!(unique(reduce(vcat, (redone[j].units for j in columns); init=Int[])))
+    still = sort!(unique(reduce(vcat, (redone[j].still for j in columns); init=Int[])))
+    said = string("Laplace Hessian: ", _laplace_count_words(length(units), "unit's share",
+            "units' shares"), " of ", _laplace_count_words(length(columns), "column",
+            "columns"), " differenced at a smaller step, where the unit's term bends ",
+        "within a column's step (unit", length(units) == 1 ? " " : "s ",
+        _laplace_listed(units), ")")
+    jumps = findall(known)
+    isempty(jumps) || (said = string(said, ", its second derivative jumping there in ",
+        _laplace_count_words(length(jumps), "unit", "units"), " (",
+        _laplace_listed(jumps), ")"))
+    isfinite(seconds) && (said = string(said, ", in ", round(seconds; sigdigits=3), " s"))
+    if isempty(still)
+        @debug string(said, ".")
+    else
+        @info string(said, "; ", _laplace_count_words(length(still), "unit's", "units'"),
+            " two sides apart at the smallest step too (", _laplace_listed(still),
+            "), where the Hessian holds the mean of the two.")
+    end
+    return nothing
 end
 
 """
@@ -15082,6 +15419,21 @@ ctsem_hessian(laplace::CTSEMLaplaceObjective, values::AbstractVector;
 ctsem_hessian_columns(laplace::CTSEMLaplaceObjective, values::AbstractVector,
     columns; progress=nothing) =
     _laplace_hessian_columns(laplace, values, columns; progress=progress)
+
+"""
+    ctsem_hessian_source(objective)
+
+How `ctsem_hessian` forms this objective's Hessian, in the words a fit
+records with it, or `nothing` where it is the marginal objective's, forward
+mode over the reverse-mode gradient, which R words itself. A Laplace
+objective's is differenced (`_laplace_hessian_columns`) unless no unit holds
+a coordinate (`_laplace_filter_hessian`).
+"""
+ctsem_hessian_source(objective) = nothing
+ctsem_hessian_source(laplace::CTSEMLaplaceObjective) =
+    _laplace_filter_only(laplace) ? nothing :
+    "central differences of the exact gradient, a unit's share at a smaller step where its term bends within the step"
+export ctsem_hessian_source
 
 """The gradient of the approximated log marginal likelihood."""
 function ctsem_adjoint_gradient(laplace::CTSEMLaplaceObjective, values::AbstractVector)
