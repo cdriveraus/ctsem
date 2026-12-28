@@ -247,15 +247,13 @@ function _jmap_layer_reads(sp::EKFParameters, nvalues::Int)
     end
     idr = findfirst(==(:DRIFT), lay.names)
     nst = idr === nothing ? 0 : lay.nrows[idr]
-    itd = findfirst(==(:TDPREDEFFECT), lay.names)
-    ntd = itd === nothing ? 0 : lay.ncols[itd]
     written = Int[]
     for (tfs, ind) in ((sp.predict_transforms, sp.predict_transforms_indices),
                        (sp.update_transforms, sp.update_transforms_indices),
                        (sp.td_transforms, sp.td_transforms_indices))
         idx = findall(ind)
         isempty(idx) && continue
-        sup, _ = _ctsem_complex_transform_supports(tfs, idx, sp, nst, ntd)
+        sup, _ = _ctsem_complex_transform_supports(tfs, idx, sp, nst)
         for v in sup, k in v
             reads[k] = true
         end

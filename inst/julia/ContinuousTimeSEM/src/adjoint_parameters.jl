@@ -133,19 +133,28 @@ of which it read. A predictor is data to the cell unless the subject's value
 of it is sampled (`TIMissingRecipe`), and then the reverse pass needs the
 cell's derivative with respect to it (`_group_reverse_walk!`). It had an empty
 vector, and a cell reading a predictor failed there.
+
+The support probe hands one to a cell for its time dependent predictors
+(`ctx.tdpreds[j]`) too, with other values (`_ctsem_probe_tdpreds`): sized by a
+count, that vector was empty wherever a caller passed none, as the
+second-order code's workspaces did, and a cell reading a drawn value or a
+condition read past it.
 """
 struct _CTSEMProbePredictors <: AbstractVector{Float64}
     read::Vector{Int}
+    start::Float64
+    step::Float64
 end
-_CTSEMProbePredictors() = _CTSEMProbePredictors(Int[])
+_CTSEMProbePredictors() = _CTSEMProbePredictors(Int[], 0.17, 0.003)
+_ctsem_probe_tdpreds() = _CTSEMProbePredictors(Int[], 0.183, 0.007)
 Base.size(::_CTSEMProbePredictors) = (0,)
 function Base.getindex(p::_CTSEMProbePredictors, i::Int)
     i in p.read || push!(p.read, i)
-    return 0.17 + 0.003 * i
+    return p.start + p.step * i
 end
 
 """
-    _ctsem_complex_transform_supports(transforms, indices, sp, state_dim, ntdpred)
+    _ctsem_complex_transform_supports(transforms, indices, sp, state_dim)
 
 For each state-dependent transform, the `all_params` indices it reads and the
 TI predictor indices it reads, as two `Vector{Vector{Int}}`.
@@ -155,7 +164,7 @@ differentiated with respect to the whole state vector, which is short), so
 only the parameter-cell and predictor reads need discovering here.
 """
 function _ctsem_complex_transform_supports(transforms, indices::AbstractVector{Int},
-    sp::EKFParameters, state_dim::Int, ntdpred::Int)
+    sp::EKFParameters, state_dim::Int)
     isempty(indices) && return Vector{Int}[], Vector{Int}[]
     nall = length(sp.mutables)
     # Probe values are distinct and non-degenerate so that an expression like
@@ -164,13 +173,14 @@ function _ctsem_complex_transform_supports(transforms, indices::AbstractVector{I
     probe = RecordingVector(collect(range(0.31, step=0.013, length=nall)))
     pars = CTSEMPars(probe, sp.parameter_axis)
     state = reshape(collect(range(0.23, step=0.011, length=state_dim)), state_dim, 1)
-    tdpreds = collect(range(0.19, step=0.007, length=ntdpred))
+    tdpreds = _ctsem_probe_tdpreds()
     predictors = _CTSEMProbePredictors()
     ctx = CTSEMRowContext(state, pars, tdpreds, predictors, 0.5, 0.25, 1, 2)
     supports = Vector{Vector{Int}}(undef, length(indices))
     tipred_supports = Vector{Vector{Int}}(undef, length(indices))
     for k in eachindex(indices)
         _reset_recording!(probe)
+        empty!(tdpreds.read)
         empty!(predictors.read)
         transforms[k](ctx)
         supports[k] = _recorded_indices(probe)

@@ -219,9 +219,7 @@ function _ctsem_mixture_cells!(mix::CTSEMMixture, sp::EKFParameters,
     (K == 0 || isempty(mix.S)) && return mix
     exprs = sp.update_transforms
     exprs isa Vector{CTSEMExpr} || return mix
-    pars = CTSEMPars(zeros(length(sp.mutables)), sp.parameter_axis)
-    ntd = hasproperty(pars, :TDPREDEFFECT) ? size(pars.TDPREDEFFECT, 2) : 0
-    supports, tipred = _ctsem_complex_transform_supports(exprs, update_indices, sp, n, ntd)
+    supports, tipred = _ctsem_complex_transform_supports(exprs, update_indices, sp, n)
     node = [!isempty(exprs[k].states) || exprs[k].form === _XFORM_SCALED_STATE
         for k in 1:K]
     grow = true
