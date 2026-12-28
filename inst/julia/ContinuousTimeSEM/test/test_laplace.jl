@@ -1796,11 +1796,9 @@ end
     end
     @test all(isapprox.(H, H1; rtol=1e-8, atol=1e-8 * scale))
     # Said to whoever asks, with the units whose second derivative jumps
-    # within a step: the unit beside the blend's end alone, the correlation's
-    # column left out, whose transform has a jump of its own within the step
-    # for every unit (below).
+    # within a step: the unit beside the blend's end alone.
     logs, _ = Test.collect_test_logs(min_level=Base.CoreLogging.Debug) do
-        L._laplace_hessian_columns(laplace, values, 1:6)
+        L._laplace_hessian_columns(laplace, values, 1:k)
     end
     said = [string(l.message) for l in logs if l.level == Base.CoreLogging.Debug &&
             occursin("differenced at a smaller step", string(l.message))]
@@ -1812,15 +1810,26 @@ end
     ctsem_set_soft_directions!(laplace, :quadrature; lo=lowest[soft], hi=lowest[soft] + 0.01)
     H = @test_logs (:info, r"Laplace Hessian: .* two sides apart at the smallest step too") match_mode=:any L._laplace_hessian_columns(laplace, values, 1:k)
     @test all(isfinite, H)
-    # With a blend that no unit is near, the columns in which no unit bends
-    # are the plain central differences. The correlation's column is not one
-    # of them: the fixture's covariance code is 0, `covmattransform =
-    # 'rawcorr'`, whose transform (`constraincorsqrt1`) takes the absolute
-    # value of a row's coordinates' sum plus 1e-5, a kink at a raw
-    # correlation of -2e-5 here, which is inside the step from 0 (a fit's
-    # default, 'z', has none). Every unit's sides are apart there, and the
-    # column is the gradient's difference at a step inside the kink, which
-    # the plain difference is 0.2% of the column's largest entry from.
+    # With a blend that no unit is near, no unit bends in any column: no
+    # smaller step is taken, and the columns are the plain central
+    # differences.
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=0.2, hi=0.7)
+    logs, H = Test.collect_test_logs(min_level=Base.CoreLogging.Debug) do
+        L._laplace_hessian_columns(laplace, values, 1:k)
+    end
+    @test !any(occursin("differenced at a smaller step", string(l.message)) for l in logs)
+    plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
+    @test H ≈ plain rtol = 1e-9
+    # The 3.x covariance transform, `covmattransform = 'rawcorr'` (code 0),
+    # is not smooth beside a raw correlation of zero: `constraincorsqrt1`
+    # takes the absolute value of a row's coordinates' sum plus 1e-5, a kink
+    # at a raw correlation of -2e-5 here, which is inside the step from 0.
+    # Every unit's sides are apart in the correlation's column, and the column
+    # is the gradient's difference at a step inside the kink, which the plain
+    # difference is 0.2% of the column's largest entry from. The other
+    # columns are the plain ones.
+    laplace = ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIVE, [1, 2], [5, 6], [7],
+        [1.0, 1.0]; level_covmatcode=[0])
     ctsem_set_soft_directions!(laplace, :quadrature; lo=0.2, hi=0.7)
     H = L._laplace_hessian_columns(laplace, values, 1:k)
     plain = L._laplace_hessian_columns(laplace, values, 1:k; localised=false)
