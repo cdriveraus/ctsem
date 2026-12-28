@@ -159,8 +159,10 @@ test_that("the check works when subjects are nested in studies", {
   scales <- grep("^popsd_", check$parameters$parameter, value = TRUE)
   expect_length(scales, 2L)
   expect_true(any(grepl("study", scales)))
-  # Nothing to correct where Laplace is exact.
-  expect_lt(max(abs(check$parameters$delta_se)), 0.05)
+  # Nothing to correct where Laplace is exact. `na.rm`: the study's sd is held
+  # at the floor of its transform, and its standard error is rounding, 1e-14
+  # in one run and exactly 0 in the next, where `delta_se` is NA as documented.
+  expect_lt(max(abs(check$parameters$delta_se), na.rm = TRUE), 0.05)
 })
 
 test_that("the fit records how hard the optimizer worked", {
@@ -195,7 +197,8 @@ test_that("a correction is not invented along directions the data cannot identif
   first <- .ctLaplaceQuadratureGap(fit, nodes = 3)
   second <- .ctLaplaceQuadratureGap(fit, nodes = 3)
   for (check in list(first, second)) {
-    expect_lt(max(abs(check$parameters$delta_se)), 0.05)
+    # `na.rm` as above: NA where the held direction's standard error is 0.
+    expect_lt(max(abs(check$parameters$delta_se), na.rm = TRUE), 0.05)
     expect_true(all(is.finite(check$parameters$delta)))
   }
   # Same fit, same estimate: the corrections must agree, not merely both be small.

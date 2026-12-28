@@ -496,7 +496,8 @@ blocks with other maxima and the unit's Newton."""
 const _LAPLACE_SETTLE_ROUNDS = 5
 
 """
-    _laplace_block_partners!(blockset, laplace, U, values, Ls, aws, base)
+    _laplace_block_partners!(blockset, laplace, U, values, Ls, aws, base;
+        curvature=nothing)
 
 `_laplace_partner_modes!` for a nested unit's blocks: past each block's
 configuration (at `base`, and those in `blockset[b]`) whose subtree curvature
@@ -504,16 +505,20 @@ has an eigenvalue under `_LAPLACE_MODE_FADE`, the configuration the subtree's
 Newton reaches 0.25 to 2 prior units either way along that eigenvector, given
 the rest at `base`, joined to `blockset[b]` where a valley parts it from the
 block's others. Past the fold the inner solve falls into one of them, and the
-block's combination hands over to it only if it holds it.
+block's combination hands over to it only if it holds it. `curvature` is the
+unit's exact curvature at `base` where the solve that reached it kept one
+(`final`), read and not formed again (`_laplace_mode_curvature`).
 """
 function _laplace_block_partners!(blockset, laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}}, aws,
-    base::Vector{Float64})
+    base::Vector{Float64}; curvature=nothing)
     blocks = laplace.units.blocks[U]
-    # The base's curvature once, a pass over the unit, its blocks each block's
-    # own configuration's.
-    Mb = _laplace_copy_blockmatrix(_laplace_unit_curvature(laplace, U, values, Ls,
-        copy(base)))
+    # The base's curvature once, a pass over the unit where the solve kept
+    # none, its blocks each block's own configuration's. Read only: the
+    # subtrees copy their blocks out (`_laplace_subtree_matrix`).
+    Mb = curvature isa CTSEMBlockMatrix{Float64} ? curvature :
+        _laplace_copy_blockmatrix(_laplace_unit_curvature(laplace, U, values, Ls,
+            copy(base)))
     for (b, blk) in enumerate(blocks)
         isempty(blk.ancestors) && continue
         st = _laplace_subtree(blocks, b)
