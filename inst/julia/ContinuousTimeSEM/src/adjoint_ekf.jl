@@ -808,6 +808,8 @@ end
 @inline _record_group!(::Nothing, args...) = nothing
 @inline _record_td!(::Nothing, args...) = nothing
 @inline _record_update!(::Nothing, args...) = nothing
+# Only the adjoint tape keeps where a row's categorical items are linearised.
+@inline _record_catprior!(trace, ws) = nothing
 # Every trace but the adjoint's ignores an iterated update's steps: what they
 # record of a row is its final update.
 @inline _record_relin!(trace, args...) = nothing
@@ -1102,6 +1104,21 @@ function _record_update!(tape::CTSEMAdjointTape{T}, ws, pars, data, obs_col::Int
     end
     _ekf_gaussian_call(ws, _hybrid_record_X!, _ctsem_noop, record, ws.hyb, n)
     _tape_push!(tape, :update, index)
+    return nothing
+end
+
+"""
+    _record_catprior!(tape, ws)
+
+Where a row's categorical items linearise their intercepts (`ws.catprior`),
+taped just before the row's Gaussian update: its entry names the binary record
+the row makes next, after that update, and its reverse adds the record's
+`priorbar` to the state's cotangent once the update is undone, where that is
+the cotangent of the point the update group was evaluated at.
+"""
+function _record_catprior!(tape::CTSEMAdjointTape, ws)
+    _ekf_has_categorical(ws) || return nothing
+    _tape_push!(tape, :catprior, tape.nbinaries + 1)
     return nothing
 end
 
@@ -2614,13 +2631,20 @@ function _reverse_entry!(kind::Symbol, index::Int, x̄::Vector{T}, P̄::Matrix{T
         _ekf_gaussian_call(aws.ekf_ws, _reverse_hybrid_marginal!, _ekf_hybrid_refused,
             tape.hyb, n, _hybrid_cap(sp.hybrid), sp.hybrid)
     elseif kind === :binary
-        # After the Gaussian block of the same row, because the forward
-        # applied binary observations before it. By the workspace's type,
+        # Before the Gaussian block of the same row, because the forward
+        # applied the categorical items after it. By the workspace's type,
         # so a model with no categorical indicator, whose tape never holds
         # one, does not compile the categorical reverse; see
         # `_ekf_categorical_call`.
         _ekf_categorical_call(aws.ekf_ws, _reverse_binary!, x̄, P̄, θ̄ca,
             tape.binaries[index], n, llbar)
+    elseif kind === :catprior
+        # The row's categorical intercepts, once its Gaussian update is undone
+        # (`_record_catprior!`).
+        priorbar = tape.binaries[index].priorbar
+        @inbounds for i in 1:n
+            x̄[i] += priorbar[i]
+        end
     elseif kind === :td
         _reverse_td!(x̄, P̄, θ̄ca, tape.tds[index], n, aws.reverse_scratch,
             aws.ekf_ws.td_identity)

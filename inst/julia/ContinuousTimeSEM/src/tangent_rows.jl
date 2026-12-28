@@ -717,9 +717,6 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
         t > length(sw.upds) && push!(sw.upds, TanUpdRec(n, sw.m, sw.nh, W))
         upd = sw.upds[t]
         upd.relin = 0
-        # A row's categorical observations first, each an exact scalar
-        # conditioning (`tangent_categorical.jl`), then its Gaussian ones from
-        # there.
         rec === nothing || _tan_record!(rec, 1, t, x, P, sw)
         if (mixture && _tan_mixture_row(awsW.ekf_ws, Y, t)) ||
                 (drawn && _tan_drawn_row(awsW.ekf_ws, Y, TD, t,
@@ -731,19 +728,25 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             rec === nothing || _tan_record!(rec, 2, t, x, P, sw)
             continue
         end
-        if cat
-            st = _tan_cat_row!(x, P, sw, mod, view(Y, :, t), t)
-            st == _TAN_OK || return st
-            push!(R.prog, (7, t, snap))
-        end
         if relin && any(k -> isfinite(Y[k, t]) && (isempty(mod.gmask) || mod.gmask[k]),
             axes(Y, 1))
             snap = _tan_relin_row!(x, P, upd, R, mod, sw, sp, so, i, t, times[t], dt, snap,
                 nl, view(Y, :, t))
             snap < 0 && return _TAN_INVALID
         end
+        # A row's Gaussian observations first, then its categorical ones from
+        # there (`_ekf_update_kinds!`), each an exact scalar conditioning
+        # (`tangent_categorical.jl`) whose intercept is linearised where the
+        # update group was evaluated: the row's prior, or the iterated update's
+        # last iterate, which `_tan_relin_row!` left in `upd.xl`.
+        cat && upd.relin == 0 && _tan_copy!(upd.xl, x)
         _tan_update!(x, P, upd, fw, mod, view(Y, :, t), sw.ll, hs) || return _TAN_INVALID
         push!(R.prog, (4, t, snap))
+        if cat
+            st = _tan_cat_row!(x, P, upd.xl, sw, mod, view(Y, :, t), t)
+            st == _TAN_OK || return st
+            push!(R.prog, (7, t, snap))
+        end
         forward && _tan_llrow!(sw, t)
         rec === nothing || _tan_record!(rec, 2, t, x, P, sw)
     end
@@ -908,6 +911,11 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
             # An iterated update's prior mean and linearisation point.
             upd.relin > 0 && _tan_relin_route!(xbar, R.xpbar, upd.D, fw.upd.r,
                 length(upd.o), upd.relin == 1)
+            # The row's categorical intercepts read that point
+            # (`_tan_reverse_cat_row!`, walked back just before).
+            if cat && sw.cats[idx].nobs > 0
+                _tan_lincomb!(xbar, true, xbar, true, sw.cats[idx].priorbar)
+            end
         elseif kind == 3
             _tan_reverse_td!(xbar, Pbar, sw, mod, acc, kw, view(TD, :, idx), idx)
         else

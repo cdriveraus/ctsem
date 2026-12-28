@@ -782,12 +782,13 @@ end
 
 """
 Row `t`'s categorical observations, in the order the filter applies them,
-from the state `x` and covariance `P` (`sw.x`, `sw.P`), recorded in
-`sw.cats[t]`; their log likelihood's share into `sw.ll`. A status code
+from the state `x` and covariance `P` (`sw.x`, `sw.P`) its Gaussian ones left,
+their intercepts linearised at `prior` (`_ekf_categorical_offset`), recorded
+in `sw.cats[t]`; their log likelihood's share into `sw.ll`. A status code
 (`_tan_cat_moments!`'s).
 """
-function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, sw, mod, y::AbstractVector{Float64},
-    t::Int) where {W}
+function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, prior::TanVec{W}, sw, mod,
+    y::AbstractVector{Float64}, t::Int) where {W}
     plan = mod.cat::TanCatPlan
     t > length(sw.cats) && push!(sw.cats, TanCatRec(length(x.v), Val(W)))
     rec = sw.cats[t]::TanCatRec{W}
@@ -795,7 +796,7 @@ function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, sw, mod, y::AbstractVector{Fl
     kind = plan.kind
     any(k -> isfinite(y[k]) && kind[k] > 0, eachindex(y)) || return _TAN_OK
     cs = _tan_cat_scratch!(sw.cat::TanCatScratch{W}, plan.emax)
-    _tan_copy!(rec.prior, x)
+    _tan_copy!(rec.prior, prior)
     for k in plan.order
         (isfinite(y[k]) && kind[k] > 0) || continue
         st = _tan_cat_obs!(x, P, rec, cs, mod, k, y[k], sw.ll)
@@ -889,8 +890,9 @@ end
 """
 Undo row `t`'s categorical observations (`_reverse_binary!`), last first:
 `xbar`, `Pbar` carried back, the measurement's and the extras' cotangents
-into `acc` times `w`; the intercepts' share of the prior's cotangent joins
-`xbar` once the row is walked back.
+into `acc` times `w`; the intercepts' share of their linearisation point's
+cotangent kept in `rec.priorbar`, which the row's Gaussian update's reverse
+adds once it is undone.
 """
 function _tan_reverse_cat_row!(xbar::TanVec{W}, Pbar::TanMat{W}, sw, mod, acc, w::Float64,
     t::Int) where {W}
@@ -901,7 +903,6 @@ function _tan_reverse_cat_row!(xbar::TanVec{W}, Pbar::TanMat{W}, sw, mod, acc, w
     for j in rec.nobs:-1:1
         _tan_reverse_cat_obs!(xbar, Pbar, rec.obs[j], rec, cs, mod, acc, w)
     end
-    _tan_lincomb!(xbar, true, xbar, true, rec.priorbar)
     return nothing
 end
 
