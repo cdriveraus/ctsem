@@ -14343,11 +14343,15 @@ matrices, units by parameters, the evaluated units' scores at the two points
 are written to their rows. `solved` where both points solved (`fail.ok`,
 `_laplace_point_failure`): every evaluated unit at its mode, and the value, the
 gradient and those units' terms and scores finite.
+
+With `atonce`, for a coreset of a few units, the two points are evaluated at
+once (`_laplace_column_points_atonce`).
 """
 function _laplace_column_points(laplace::CTSEMLaplaceObjective, x::Vector{Float64},
     js::AbstractVector{Int}, hs::AbstractVector{Float64}, budget::Integer,
     retries::Integer, base, coreset::Union{Nothing,CTSEMCoreset},
-    splus::Union{Nothing,Matrix{Float64}}, sminus::Union{Nothing,Matrix{Float64}})
+    splus::Union{Nothing,Matrix{Float64}}, sminus::Union{Nothing,Matrix{Float64}};
+    atonce::Bool=false)
     plus = copy(x)
     minus = copy(x)
     for i in eachindex(js)
@@ -14356,10 +14360,45 @@ function _laplace_column_points(laplace::CTSEMLaplaceObjective, x::Vector{Float6
     end
     splus === nothing || fill!(splus, 0.0)
     sminus === nothing || fill!(sminus, 0.0)
+    mode = (atonce && coreset !== nothing) ? _ctsem_batch_mode(laplace, 2) : :serial
+    mode === :serial || return _laplace_column_points_atonce(laplace, plus, minus, budget,
+        retries, base, coreset, splus, sminus, mode)
     pp = _laplace_hessian_point(laplace, plus, budget, retries; from=base,
         scores=splus, coreset=coreset)
     pm = _laplace_hessian_point(laplace, minus, budget, retries; from=base,
         scores=sminus, coreset=coreset)
+    return (plus=pp, minus=pm, solved=pp.fail.ok && pm.fail.ok)
+end
+
+"""
+    _laplace_column_points_atonce(laplace, plus, minus, budget, retries, base,
+        coreset, splus, sminus, mode)
+
+`_laplace_column_points`' two points evaluated at once over `coreset`'s units,
+each on a worker's copy of those units' state (`_each_point!`,
+`_laplace_draw_copy`), as a coreset batch's draws are. A copy starts from
+`base` as the objective does (`_laplace_hessian_point`) and holds the
+curvatures the objective holds while a Hessian's points run
+(`_laplace_mode_curvatures`, kept as an anchor's are, which a copy shares), so
+each point is the evaluation it is one after the other. The objective's own
+modes and flags are left as they were.
+
+Why. The units a smaller step takes again (`_laplace_bent_redone`) are a few,
+and the slow ones among them: on the affect pilot (1,321 persons of 46
+effects, dev1, 10 threads) one point over one such person took 1 to 7 s on one
+thread while nine waited, and the next point began when it ended.
+"""
+function _laplace_column_points_atonce(laplace::CTSEMLaplaceObjective,
+    plus::Vector{Float64}, minus::Vector{Float64}, budget::Integer, retries::Integer,
+    base, coreset::CTSEMCoreset, splus::Union{Nothing,Matrix{Float64}},
+    sminus::Union{Nothing,Matrix{Float64}}, mode::Symbol)
+    points = Vector{Any}(nothing, 2)
+    _each_point!(laplace, 2, mode; coreset=coreset) do i, L, _
+        points[i] = _laplace_hessian_point(L, i == 1 ? plus : minus, budget, retries;
+            from=base, scores=(i == 1 ? splus : sminus), coreset=coreset)
+    end
+    pp = points[1]
+    pm = points[2]
     return (plus=pp, minus=pm, solved=pp.fail.ok && pm.fail.ok)
 end
 
@@ -14738,7 +14777,7 @@ function _laplace_bent_redone(laplace::CTSEMLaplaceObjective, x::Vector{Float64}
             [_laplace_unit_weight(laplace, U) for U in members])
         steps = hs .* share
         q = _laplace_column_points(laplace, x, js, steps, budget, retries, base, core,
-            splus, sminus)
+            splus, sminus; atonce=true)
         cost += 2 * length(members)
         fp = _laplace_failed_mask(q.plus, NU, members)
         fm = _laplace_failed_mask(q.minus, NU, members)

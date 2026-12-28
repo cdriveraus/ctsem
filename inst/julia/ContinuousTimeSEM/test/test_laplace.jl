@@ -1767,6 +1767,17 @@ end
     @test maximum(abs, plain .- reference) > 0.1 * scale
     H = @test_logs min_level=Base.CoreLogging.Debug (:debug, r"Laplace Hessian: .* differenced at a smaller step, where the unit's term bends within a column's step") match_mode=:any L._laplace_hessian_columns(laplace, values, 1:k)
     @test maximum(abs, H .- reference) < 1e-4 * scale
+    # A smaller step's two points are evaluated at once where there are
+    # threads, each on a copy of its units' state
+    # (`_laplace_column_points_atonce`), and each is the evaluation it is one
+    # after the other.
+    L.ctsem_set_coreset_draw_parallel!(false)
+    H1 = try
+        L._laplace_hessian_columns(laplace, values, 1:k)
+    finally
+        L.ctsem_set_coreset_draw_parallel!(true)
+    end
+    @test all(isapprox.(H, H1; rtol=1e-8, atol=1e-8 * scale))
     # Said to whoever asks, with the units whose second derivative jumps
     # within a step: the unit beside the blend's end alone, the correlation's
     # column left out, whose transform has a jump of its own within the step
