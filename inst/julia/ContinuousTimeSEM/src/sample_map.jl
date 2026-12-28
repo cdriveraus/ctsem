@@ -1926,7 +1926,14 @@ joint density's gradient `gj` at the point the forward pass `f`
 placements (`_jmap_theta_adjoint!`, `_jmap_placed_theta!`), the members'
 summaries at theta (`_jmap_at_pullback!`), the units' scale
 (`_jmap_scale_reverse!`) and theta's map (`_jmap_theta_pullback`). False,
-with `g` not written, where a placed unit's dependence on theta is not finite.
+with `g` not written, where a placed unit's dependence on theta is not finite,
+and where a level's population covariance does not factor for its root's
+derivatives. Under `'z'` a covariance rounds to singular far out in a
+correlation's raw value, and one that factored for the forward pass can fail
+here, where it is factored at a dual type whose arithmetic rounds apart from
+LAPACK's. Such a point is outside the support (`_laplace_draw_popchols`), as
+where the forward pass stops: a leapfrog that reached one stopped the run on
+the exception.
 """
 function _jmap_reverse!(g::AbstractVector{Float64}, m::CTSEMJointMap, xt::AbstractVector,
     f, gj::AbstractVector{Float64})
@@ -1935,8 +1942,13 @@ function _jmap_reverse!(g::AbstractVector{Float64}, m::CTSEMJointMap, xt::Abstra
     gus = [gj[_sample_urange(sampler, U)] for U in 1:sampler.nunits]
     gtheta = gj[1:npar]
     bar = _jmap_summary_bar(m)
-    _jmap_theta_adjoint!(gtheta, f.mt, f.theta, f.zt, gus, f.us, f.Fs; placed=f.pls,
-        bar=bar)
+    try
+        _jmap_theta_adjoint!(gtheta, f.mt, f.theta, f.zt, gus, f.us, f.Fs; placed=f.pls,
+            bar=bar)
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        return false
+    end
     (f.mt.placed && !_jmap_placed_theta!(gtheta, f.mt, f.theta, f.zt, gus, f.pls)) &&
         return false
     f.at === nothing || _jmap_at_pullback!(gtheta, m, f.theta, f.at, bar::_JMapSummaryBar)

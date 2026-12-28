@@ -852,15 +852,31 @@ struct _SMCMarginal{O,G}
     P0::Matrix{Float64}
 end
 
+"""The prior's precision on a marginal target's parameters
+(`_ctsem_prior_precision`): none for a target that is not one of the engine's
+objectives."""
+_smc_prior_precision(objective::CTSEMObjective, n::Integer) =
+    _ctsem_prior_precision(objective, n)
+_smc_prior_precision(objective::CTSEMLaplaceObjective, n::Integer) =
+    _ctsem_prior_precision(objective.objective, n)
+_smc_prior_precision(objective, n::Integer) = zeros(n)
+
 """The marginal target from `values`, its start the normal whose covariance
-is the bounded inverse of `-hessian` (the exact Hessian at `values` where none
-is given) widened `widen` times."""
+is the inverse of `-hessian` (the exact Hessian at `values` where none is
+given) widened `widen` times. Where the likelihood curves upward at `values`
+the prior bounds the variance (`_prior_bounded_covariance`), as it does for
+the joint target's start (`_smc_joint_target`) and the map's whitening, and a
+direction with no prior is floored (`_bounded_inverse`). The floor alone gave a
+Hessian with a direction curved upward a start of several hundred raw units,
+where few of a cloud's points can be evaluated: under `'z'` a covariance rounds
+to singular past a raw correlation of about 19."""
 function _smc_marginal_target(objective, values::AbstractVector, hessian, widen::Real,
     gradient_method)
     m0 = collect(Float64, values)
     H = hessian === nothing ? ctsem_hessian(objective, m0) : Matrix(hessian)
     information = Symmetric((-(H .+ transpose(H))) ./ 2)
-    S0 = _bounded_inverse(information) .* Float64(widen)^2
+    S0 = _prior_bounded_covariance(information,
+        _smc_prior_precision(objective, length(m0))) .* Float64(widen)^2
     S0 = (S0 .+ transpose(S0)) ./ 2
     F0 = cholesky(Symmetric(S0))
     return _SMCMarginal(objective, gradient_method, m0, S0, F0,

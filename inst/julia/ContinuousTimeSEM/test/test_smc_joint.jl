@@ -17,8 +17,11 @@ isdefined(@__MODULE__, :_joint_linear) || include("joint_linear_fixture.jl")
 
 @testset "the joint target's start density is the start map's pushforward" begin
     P = ContinuousTimeSEM
+    # The two levels carry the prior as the one level does. Without one their
+    # start is thousands of raw units wide in two directions, and a latent
+    # draw maps to a raw correlation where a `'z'` covariance does not factor.
     for (laplace, x0, label) in ((_joint_linear(10)..., "one level"),
-                                 (_fresh_twolevel()..., "two levels"))
+                                 (_joint_twolevel()..., "two levels"))
         t = P._smc_joint_target(laplace, x0, nothing, 2.0, length(x0), true, true, 50,
             nothing, false)
         D = t.sampler.ndim
