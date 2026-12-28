@@ -392,6 +392,10 @@ column vectors, one entry per model-matrix cell.
     probability runs between, or `0` for the plain two parameter logistic.
   * `continuous_time` — `false` for a discrete-time model, whose DRIFT, CINT and
     DIFFUSION are already the one-step quantities.
+  * `covmatcode` — the construction of the model's covariance matrices: `2`,
+    the default (`_CTSEM_COVMATCODE`), for `covmattransform = 'z'`, `0` for
+    `'rawcorr'`, the 3.x construction, `1` for `'cholesky'`.
+    `population_covmatcode` — the population block's, where it differs.
   * `stationary` — `true` to start the latent processes from the distribution
     DRIFT, CINT and DIFFUSION settle into, in place of T0MEANS and T0VAR. See
     `_ctsem_stationary!` for what it requires of the model.
@@ -432,7 +436,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     diffusion_state_indices=Int[], continuous_time::Bool=true,
     manifesttype=Int[], ncategories=Int[], asymptoterow=Int[],
     censormin=Float64[],
-    censormax=Float64[], covmatcode::Int=0, population_indices=Int[],
+    censormax=Float64[], covmatcode::Int=_CTSEM_COVMATCODE, population_indices=Int[],
     population_covmatcode::Union{Nothing,Integer}=nothing,
     population_scale=Float64[], affine_dim::Int=0, stationary::Bool=false,
     ti_fixed_value=Float64[], ti_tail_offset::Integer=0, n_tipreds::Integer=0,

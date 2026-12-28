@@ -639,6 +639,22 @@ CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[],
     CTSEMDrawn(), Int[], Int[], Float64[], Float64[])
 
 """
+The covariance construction a model takes where none is named: 2,
+`covmattransform = 'z'`, `ctModel()`'s default. It is the default of every
+constructor that takes a construction (`EKFParameters`, `ekf_from_columns`,
+`CTSEMLaplaceLevel`, `CTSEMLaplaceSpec`), so a model built in Julia, as the
+engine's test fixtures are, is built as a fit from R builds its model. R
+names the construction on every call (`.ctJuliaObjectiveInputs()`).
+
+It was 0, `'rawcorr'`, the 3.x construction, until 2026-12-28: fits ran on
+`'z'` and the engine's own tests on `'rawcorr'`, whose transform has a kink
+beside a raw correlation of zero that `'z'` does not have (CT-SEM
+review/LAPLACE-hessian-differenced-across-soft-blend-end-2026-12-27.md). A
+test of the 3.x construction names it, `covmatcode=0`.
+"""
+const _CTSEM_COVMATCODE = 2
+
+"""
 A covariance construction code with the matrix's solved zero cells, which
 `sdcovsqrt2cov!` and its pullback take wherever they take the code alone.
 """
@@ -701,8 +717,10 @@ struct EKFParameters{RG,PT,UT,TT,AX,FV}
     censormax::Vector{Float64}
     # Which covariance construction the model asked for, the same code the stan
     # path reads from `standata$choleskymats`: 0 for the unconstrained
-    # correlation square root, 2 for covmattransform='z'. Declared last and
-    # supplied last, for the reason the `manifesttype` comment above gives.
+    # correlation square root, 2 for covmattransform='z', which is what a
+    # constructor takes where none is named (`_CTSEM_COVMATCODE`). Declared
+    # last and supplied last, for the reason the `manifesttype` comment above
+    # gives.
     covmatcode::Int
     # Which augmented states the population covariance occupies, in the order
     # of the RAWPOPVAR matrix rows: `population_indices[j]` is the state that
@@ -820,7 +838,7 @@ struct EKFParameters{RG,PT,UT,TT,AX,FV}
         asymptoterow=Int[],
         censormin=Float64[],
         censormax=Float64[],
-        covmatcode::Int=0,
+        covmatcode::Int=_CTSEM_COVMATCODE,
         population_indices=Int[],
         population_range::UnitRange{Int}=0:-1,
         population_covmatcode::Union{Nothing,Integer}=nothing,

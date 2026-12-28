@@ -60,19 +60,14 @@ end
 
 # The covariance a scalar standard deviation becomes.
 #
-# Not `sd^2`: `sdcovsqrt2cov` regularises the correlation it builds with an
-# epsilon of 1e-5, so a variance of 0.25 arrives as 0.2500025. That is a
-# property of the parameterisation, tested on its own in
-# `test_constrain_cor_sqrt.jl`, and taking it as given here is what keeps this
-# file about the transition and the density rather than about that transform.
-# Squaring by hand instead put a relative error of 1e-5 into every expected
-# value below, which is far too small to look like a bug and far too large for
-# an equality.
-function _sdcov(sd)
-    buffer = ContinuousTimeSEM._make_square_buffer(Float64, 1)
-    ContinuousTimeSEM.sdcovsqrt2cov!(buffer, [sd;;], 0, 1)
-    return buffer.out[1, 1]
-end
+# `sd^2`, exactly: the models here are on covmattransform 'z', the
+# constructors' default (`_CTSEM_COVMATCODE`), whose diagonal is the sd
+# squared. The 'rawcorr' construction, code 0, regularises the correlation it
+# builds with an epsilon of 1e-5, so a variance of 0.25 arrives there as
+# 0.2500025 (`test_constrain_cor_sqrt.jl`): a model built with `covmatcode=0`
+# needs that in every expected value below, a relative 1e-5, far too small to
+# look like a bug and far too large for an equality.
+_sdcov(sd) = sd^2
 
 # The discrete-time quantities for the scalar model, from the closed forms
 # rather than from the engine: a test that discretised through the same code it

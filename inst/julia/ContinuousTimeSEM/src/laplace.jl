@@ -78,7 +78,7 @@ export CTSEMLaplaceSpec, CTSEMLaplaceObjective, ctsem_laplace_objective,
 
 """
     CTSEMLaplaceLevel(re_index, sd_index, cor_index, sd_scale, group, ngroups;
-                      covmatcode = 0)
+                      covmatcode = 2)
 
 One level of the hierarchy: which raw parameters vary at it, which raw
 parameters say how much, and which group each subject belongs to.
@@ -105,8 +105,9 @@ no packing anywhere.
   * `group[i]`: which group at this level subject `i` belongs to.
   * `covmatcode`: which covariance construction this level's population matrix
     uses, in `sdcovsqrt2cov`'s own encoding -- 0 the row-normalised correlation
-    square root, 1 a factor, 2 Fisher z inside a matrix exponential. Per level
-    because each level's population covariance is its own matrix.
+    square root, 1 a factor, 2 Fisher z inside a matrix exponential, the
+    default (`_CTSEM_COVMATCODE`). Per level because each level's population
+    covariance is its own matrix.
   * `rank`: how many dimensions this level's population covariance spans.
     Equal to `k` for the ordinary full-rank level, in which case `sd_index` and
     `cor_index` describe it as above and `load_index` is empty. Below `k` it is
@@ -161,7 +162,7 @@ struct CTSEMLaplaceLevel
     load_col::Vector{Int}
 
     function CTSEMLaplaceLevel(re_index, sd_index, cor_index, sd_scale, group,
-        ngroups::Integer; covmatcode::Integer=0, rank::Integer=-1,
+        ngroups::Integer; covmatcode::Integer=_CTSEM_COVMATCODE, rank::Integer=-1,
         load_index=Int[], sd_fixed=Float64[], cor_fixed=Float64[],
         unique_index=Int[], hybrid=Bool[], load_row=Int[], load_col=Int[])
         re = Vector{Int}(collect(re_index))
@@ -486,7 +487,7 @@ CTSEMLaplaceSpec(levels::Vector{CTSEMLaplaceLevel}) =
 
 """Single-level convenience form: subject-level effects, one group per subject."""
 function CTSEMLaplaceSpec(re_index, sd_index, cor_index, sd_scale,
-    nsubjects::Integer=0; covmatcode::Integer=0)
+    nsubjects::Integer=0; covmatcode::Integer=_CTSEM_COVMATCODE)
     group = collect(1:Int(nsubjects))
     return CTSEMLaplaceSpec([CTSEMLaplaceLevel(re_index, sd_index, cor_index,
         sd_scale, group, Int(nsubjects); covmatcode=covmatcode)])
