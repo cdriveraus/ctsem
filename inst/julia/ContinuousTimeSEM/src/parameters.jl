@@ -623,7 +623,8 @@ mutable struct CTSEMMeasurementRule
     drawn::CTSEMDrawn
     # The order a row's categorical items are applied in, as manifest indices,
     # or empty for the manifests' own order. The items are applied one at a
-    # time with a Gaussian projection between (`_ekf_categorical_rows!`), so
+    # time after the row's Gaussian items, with a Gaussian projection between
+    # (`_ekf_categorical_rows!`), so
     # their order changes the likelihood a little; R sends the manifests in the
     # order of their names, so the order a model lists them in does not matter.
     # Every loop over a row's categorical items takes it: the filter's

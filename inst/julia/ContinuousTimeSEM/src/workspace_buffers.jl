@@ -320,10 +320,11 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     # thresholds, a binary one's asymptotes, a censored one's limits and sd, a
     # count's dispersion. Long enough for the widest of them in the model.
     thresholds::Vector{T}
-    # The row's prior state, where a categorical observation's measurement is
-    # linearised (`_ekf_categorical_offset`): the state moves as the row's
-    # categorical observations are applied one at a time, and each must be
-    # linearised where the Gaussian update linearises the row. Empty for a
+    # Where a categorical observation's measurement is linearised
+    # (`_ekf_categorical_offset`): the point the update group was evaluated at,
+    # the row's prior or an iterated Gaussian update's last iterate. The state
+    # moves as the row's Gaussian items and then its categorical ones are
+    # applied, and each categorical item is linearised there. Empty for a
     # model with no categorical indicator.
     catprior::Vector{T}
     # Scratch for the population construction, sized to the population block

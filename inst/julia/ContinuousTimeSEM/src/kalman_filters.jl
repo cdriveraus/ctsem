@@ -453,30 +453,60 @@ end
     _ekf_update_kinds!(ws, pars, data, obs_col, observed, log2π_const, trace,
         generate, context, relinsteps, learn)
 
-One row's update over its observed items `observed`: categorical items in
-sequence, then the Gaussian ones together (iterated where the measurement is
-nonlinear). `_ekf_update_observed!`'s body, and a mixture component's update
-(`_ekf_mixture_update!`).
+One row's update over its observed items `observed`: the Gaussian ones together
+(iterated where the measurement is nonlinear), then the categorical ones in
+sequence from there. `_ekf_update_observed!`'s body, and a mixture component's
+update (`_ekf_mixture_update!`).
+
+The order matters because each categorical update is projected to a Gaussian.
+Gaussian items first are conditioned on exactly, so a row with one categorical
+item is exact; categorical first, the Gaussian items update a state already
+projected. Rows of one latent with two Gaussian items and one binary item erred
+by 0.04 nats at a predictor sd of 2 and 0.10 at 4 with categorical first, by
+1e-15 with Gaussian first; four binary items, 0.17 against 0.003 at 4
+(`review/CATEGORICAL-row-update-item-order-against-exact-2026-12-28.md`).
+
+A categorical item's intercept is linearised where the update group was last
+evaluated (`_ekf_categorical_offset`): the row's prior, or an iterated
+update's last iterate. `ws.catprior` holds that point, and its cotangent
+reaches it once the Gaussian update is reversed (`:catprior`,
+`_record_catprior!`).
 """
 function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
     obs_col::Int, observed, log2π_const, trace, generate, context, relinsteps::Int, learn)
-    # Binary rows first, on the predicted covariance, then the Gaussian ones
-    # from there. The two groups are conditionally independent given the state,
-    # so the order is statistically irrelevant, and taking binary first means
-    # the Gaussian block still reads its prior from `P_predict` exactly as it
-    # always has -- no change at all to a model without binary indicators.
-    #
-    # It also means the update record, taken *after* the binary block, holds
-    # exactly what the Gaussian block saw, so `_reverse_update!` needed no
-    # changes at all. The binary chain gets its own record, from the true prior.
     binary_rows = _ekf_binary_subset(ws, observed)
+    gaussian = _ekf_gaussian_subset(ws, observed)
+    categorical = !isempty(binary_rows)
+    gaussian_loglik = _ekf_gaussian_rows!(ws, pars, data, obs_col, gaussian,
+        log2π_const, trace, generate, context, relinsteps, learn, categorical)
+    (gaussian_loglik === nothing || !categorical) && return gaussian_loglik
+    # The categorical items update `P_predict` in place (`_ekf_binary_update!`),
+    # from the Gaussian posterior, and `P_update` is what the next predict step
+    # reads. The Gaussian block's record copied the prior it read.
+    copyto!(ws.P_predict.data, ws.P_update.data)
     record = _record_binary!(trace, ws, pars, data, obs_col, binary_rows,
         ws.state_dim)
     binary_loglik = _ekf_binary_rows!(ws, pars, data, obs_col, observed, generate,
         record)
     binary_loglik === nothing && return nothing
-    gaussian = _ekf_gaussian_subset(ws, observed)
+    copyto!(ws.P_update.data, ws.P_predict.data)
+    return gaussian_loglik + binary_loglik
+end
 
+"""
+    _ekf_gaussian_rows!(ws, pars, data, obs_col, gaussian, log2π_const, trace,
+        generate, context, relinsteps, learn, categorical)
+
+A row's Gaussian items `gaussian` from the row's prior (`ws.state`,
+`ws.P_predict`) into `ws.state` and `ws.P_update`; their log likelihood, or
+`nothing` where the update is invalid. With none, `P_update` is the prior's.
+Where the row has categorical items too, `ws.catprior` is left holding the
+point the measurement was linearised at.
+"""
+function _ekf_gaussian_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
+    obs_col::Int, gaussian, log2π_const, trace, generate, context, relinsteps::Int,
+    learn, categorical::Bool)
+    T = eltype(ws.state)
     # A measurement nonlinear in the state is linearised at the row's posterior
     # mode rather than its prior mean. Not while generating: the row's draw is
     # taken from the prior's linearisation, before there is an observation to
@@ -484,26 +514,31 @@ function _ekf_update_kinds!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatr
     # linear (`CTSEMHybrid`): the steps do not carry their columns.
     ws.relinearise && _CTSEM_RELINEARISE[] && generate === nothing &&
         context !== nothing && !isempty(gaussian) && !(ws.hyb.active && ws.hyb.q > 0) &&
-        return _ekf_iterated_rows!(ws, pars, data, obs_col, gaussian, binary_loglik,
+        return _ekf_iterated_rows!(ws, pars, data, obs_col, gaussian, categorical,
             log2π_const, trace, context, relinsteps, learn)
+    if categorical
+        copyto!(ws.catprior, ws.state)
+        # Just before the update's record, so that the reverse adds the
+        # intercepts' cotangent once the update is undone, to the prior's.
+        _record_catprior!(trace, ws)
+    end
 
-    # Recorded after the binary block and before the Gaussian one:
-    # `_ekf_masked_update_step!` overwrites ws.state in place, and the reverse
-    # pass needs the mean it started from.
+    # Recorded before the update: `_ekf_masked_update_step!` overwrites
+    # ws.state in place, and the reverse pass needs the mean it started from.
     _record_update!(trace, ws, pars, data, obs_col, gaussian,
         ws.state, ws.P_predict.data, ws.state_dim)
 
     if isempty(gaussian)
-        # Every observed row was binary: nothing for the Kalman update to do,
-        # but `P_update` is what the next predict step reads.
+        # Nothing for the Kalman update to do, but `P_update` is what the next
+        # predict step reads.
         copyto!(ws.P_update.data, ws.P_predict.data)
-        return binary_loglik
+        return zero(T)
     end
 
     steps = _update_steps(trace, ws)
     _ekf_masked_update_step!(ws, steps, pars, data, obs_col, gaussian, generate,
         Val(false)) || return nothing
-    return binary_loglik + steps.ll - length(gaussian) * log2π_const / 2
+    return steps.ll - length(gaussian) * log2π_const / 2
 end
 
 """Whether manifest variable `i` is integrated rather than filtered linearly."""
@@ -606,10 +641,9 @@ function _ekf_categorical_items!(ws::ContinuousEKFWorkspace, pars,
     types = ws.sp.manifesttype
     n = ws.state_dim
     total = zero(T)
+    # The point the update group was evaluated at, which the Gaussian block
+    # left (`_ekf_gaussian_rows!`).
     prior = ws.catprior
-    @inbounds for j in 1:n
-        prior[j] = ws.state[j]
-    end
     @inbounds for i in items
         _ekf_is_categorical(types, i) || continue
         check && !(i in observed) && continue
@@ -1452,7 +1486,7 @@ function _ekf_midpoint_substep!(ws::ContinuousEKFWorkspace{T}, pars, sp, all_par
 end
 
 """
-    _ekf_iterated_rows!(ws, pars, data, obs_col, gaussian, binary_loglik,
+    _ekf_iterated_rows!(ws, pars, data, obs_col, gaussian, categorical,
         log2π_const, trace, context)
 
 A row's Gaussian update with the measurement linearised at the row's posterior
@@ -1494,10 +1528,16 @@ evaluated it, so the iterates climb one posterior.
 Each iterate is taped (`_record_relin!`, then its update group) and the final
 update as a relinearised one; their reverse carries the prior mean's cotangent
 beside the iterate's (`_reverse_relin!`, `_reverse_update!`).
+
+Where the row has categorical items (`categorical`), the last iterate is left
+in `ws.catprior`: the update group was evaluated there, so those items,
+applied after, linearise their intercepts there (`_ekf_categorical_offset`).
+The tape's `:catprior` entry, just before the final update's, adds their
+cotangent to the iterate's once that update is undone.
 """
 function _ekf_iterated_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
-    obs_col::Int, gaussian, binary_loglik, log2π_const, trace, context, steps::Int=-1,
-    learn=nothing)
+    obs_col::Int, gaussian, categorical::Bool, log2π_const, trace, context,
+    steps::Int=-1, learn=nothing)
     n = ws.state_dim
     m = length(gaussian)
     all_params = getdata(pars)
@@ -1553,6 +1593,10 @@ function _ekf_iterated_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMat
             (learn[obs_col] = settled && α == 1.0 ? _ekf_relin_need(ws, taken, n) : -1)
     end
     _ekf_relin_offset!(ws, pars, gaussian, n)
+    if categorical
+        copyto!(ws.catprior, state)
+        _record_catprior!(trace, ws)
+    end
     _record_update!(trace, ws, pars, data, obs_col, gaussian, xp, ws.P_predict.data, n,
         first ? 1 : 2)
     @inbounds for j in 1:n
@@ -1561,7 +1605,7 @@ function _ekf_iterated_rows!(ws::ContinuousEKFWorkspace, pars, data::AbstractMat
     st = _update_steps(trace, ws)
     _ekf_masked_update_step!(ws, st, pars, data, obs_col, gaussian, nothing,
         Val(true)) || return nothing
-    return binary_loglik + st.ll - m * log2π_const / 2
+    return st.ll - m * log2π_const / 2
 end
 
 """The measurement's intercept linearised at the current state over the

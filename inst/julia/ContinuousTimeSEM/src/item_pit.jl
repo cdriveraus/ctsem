@@ -7,8 +7,8 @@
 # What is: the item's predictive distribution function at what was observed,
 # F(y), which is uniform under the model when it is evaluated given everything
 # the filter has conditioned on before it -- the subject's earlier rows and,
-# within the row, the items the filter has already applied (the categorical
-# items one at a time, in item order, and then the Gaussian block). That is the
+# within the row, the items the filter has already applied (the Gaussian
+# block, and then the categorical items one at a time, in item order). That is the
 # Rosenblatt transform, so every row's values are independent of each other
 # and of every earlier row. A choice-RT item gives two: its choice, and its
 # response time given the choice (`_wiener_item_cdf`). Where y has probability mass -- a category, a
