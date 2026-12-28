@@ -1719,6 +1719,14 @@ end
     @test isempty(L._laplace_bent_units(laplace, merge(ok, (scores=nothing,)), up, down,
         1:NU))
     @test isempty(L._laplace_bent_units(laplace, nothing, up, down, 1:NU))
+    # What a smaller step showed, for a unit whose sides were 2e-3 apart over
+    # a step of 1e-4, half of which is 10 in the central difference: a move
+    # of 10 is a jump the smaller step left outside, and a move of 0.1 a
+    # smooth term. A move under a hundredth of the unit's larger side is no
+    # jump, whatever share of its sides' difference it is.
+    @test L._laplace_bent_jump(2e-3, 2e-3, 1e-4, 10.0)
+    @test !L._laplace_bent_jump(2e-3, 2e-3, 1e-4, 0.1)
+    @test !L._laplace_bent_jump(1e-5, 2e-3, 1e-4, 0.05)
 
     # The soft-direction rule's weight is a smoothstep, whose second
     # derivative jumps at the two ends of its blend. A blend whose low end is
@@ -1759,6 +1767,18 @@ end
     @test maximum(abs, plain .- reference) > 0.1 * scale
     H = @test_logs min_level=Base.CoreLogging.Debug (:debug, r"Laplace Hessian: .* differenced at a smaller step, where the unit's term bends within a column's step") match_mode=:any L._laplace_hessian_columns(laplace, values, 1:k)
     @test maximum(abs, H .- reference) < 1e-4 * scale
+    # Said to whoever asks, with the units whose second derivative jumps
+    # within a step: the unit beside the blend's end alone, the correlation's
+    # column left out, whose transform has a jump of its own within the step
+    # for every unit (below).
+    logs, _ = Test.collect_test_logs(min_level=Base.CoreLogging.Debug) do
+        L._laplace_hessian_columns(laplace, values, 1:6)
+    end
+    said = [string(l.message) for l in logs if l.level == Base.CoreLogging.Debug &&
+            occursin("differenced at a smaller step", string(l.message))]
+    @test length(said) == 1
+    @test occursin(Regex("its second derivative jumping there in 1 unit \\($soft\\)"),
+        only(said))
     # With the unit's eigenvalue on the end itself no step is inside the jump:
     # the unit keeps its smallest step's difference and is named.
     ctsem_set_soft_directions!(laplace, :quadrature; lo=lowest[soft], hi=lowest[soft] + 0.01)

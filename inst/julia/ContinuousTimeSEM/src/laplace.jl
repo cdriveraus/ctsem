@@ -14025,10 +14025,11 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
     rescued = Dict{Int,Any}()
     # The columns in which a unit's share was differenced again at a smaller
     # step, parameter => (units, still) from `_laplace_bent_redone`, and the
-    # units a smaller step has served in a column so far, which are taken at
-    # one in every later column.
+    # units a column has shown to have a jump of their term's second
+    # derivative within its step, which every later column looks at again.
     redone = Dict{Int,Any}()
     bent = fill(false, NU)
+    bentseconds = 0.0
     # Progress, in gradients' worth of unit evaluations: two a column
     # differenced over every unit, and two a colour over its units' share of
     # them. Counted as two a column whatever it was differenced over, the
@@ -14088,6 +14089,7 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
                 fix === nothing && continue
                 done += fix.cost / NU
                 total += fix.cost / NU
+                bentseconds += fix.seconds
                 (isempty(fix.units[1]) && isempty(fix.still[1])) ||
                     (redone[j] = (units=fix.units[1], still=fix.still[1]))
                 for U in fix.units[1]
@@ -14175,6 +14177,7 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
             fix === nothing && continue
             done += fix.cost / NU
             total += fix.cost / NU
+            bentseconds += fix.seconds
             for i in eachindex(group)
                 c, j = cs[i], js[i]
                 (isempty(fix.units[i]) && isempty(fix.still[i])) ||
@@ -14204,7 +14207,7 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
     isempty(escalated) || @info string("Laplace inner budget raised above ",
         budget, " for ", length(escalated), " of ", k, " Hessian columns.")
     _laplace_hessian_report(laplace, rescued, centre, budget * 4^retries, base)
-    _laplace_bent_report(redone)
+    _laplace_bent_report(redone, bent, bentseconds)
     return n == nin ? H : H[1:nin, :]
 end
 
@@ -14554,11 +14557,16 @@ An estimate sits beside such a place whenever the term falls steeply past it.
 Six of that fit's 1,321 units had sides over a tenth apart in some column,
 and 32 over a hundredth.
 
-A unit in `known`, which a smaller step has served in another column, is
-taken wherever its difference is over the floor: a jump in its term reaches
-every column in proportion to the parameter's part in it, and in a column
-where the rest of the unit's share is large that is a small share and still
-a large error (2,700 in the Hessian's units under a hundredth apart, there).
+A unit in `known`, whose second derivative another column has shown to jump
+within its step (`_laplace_bent_jump`), is taken wherever its difference is
+over the floor: a jump in its term reaches every column in proportion to the
+parameter's part in it, and in a column where the rest of the unit's share is
+large that is a small share and still a large error (2,700 in the Hessian's
+units under a hundredth apart, there). A smooth unit is not: its central
+difference is right wherever its sides are under the share apart. Taken in
+every later column once a smaller step had served them in one, 177 of that
+fit's units were differenced again in 575 of its 819 columns and the Hessian
+took 4 h 14 m where it had taken 2 h 42 m.
 Units that failed at the centre are left out, as are all where the centre
 kept no scores. `rows` are units both points evaluated.
 """
@@ -14578,6 +14586,27 @@ function _laplace_bent_units(laplace::CTSEMLaplaceObjective, centre,
     end
     return bent
 end
+
+"""
+    _laplace_bent_jump(second, larger, before, moved)
+
+Whether a smaller step showed a jump of a unit's second derivative within the
+step before it, `before`. Half of what the unit's two sides were apart by
+over that step (`second`, of the scores) is the most its central difference
+there can be from the derivative on either side. A jump the smaller step has
+left outside moves the central difference by that half, and one still inside
+it, 1/29 of the step from the point or further, by a quarter of the half or
+more. A smooth term moves it by its fourth derivative's part, a small share
+of the half, which is its third's: on the pilot's fit 0.2% to 2.4% of it in
+units 1% to 20% apart, against 68% to 122% in the unit beside the blend's
+end. So a jump is a move (`moved`, the largest entry's) of over a quarter of
+the half, and of over `_LAPLACE_BENT_SHARE` of the unit's larger side
+(`larger`), under which no unit is taken again in the first place. A jump
+nearer the point is found at the next smaller step, or is among the units
+still apart at the smallest (`_laplace_bent_redone`).
+"""
+_laplace_bent_jump(second::Real, larger::Real, before::Real, moved::Real) =
+    moved > second / (8 * before) && moved > _LAPLACE_BENT_SHARE * larger / before
 
 """
     _laplace_bent_redone(laplace, x, js, hs, reads, budget, retries, base,
@@ -14604,8 +14633,9 @@ steps' scratch afterwards. Returns `nothing` where no unit bends, and
 otherwise `change`, for each unit that keeps a smaller step its central
 difference there less the one the column holds, `units`, per column those
 units, `still`, per column the units whose sides were apart at the smallest
-step taken too, and `cost`, the unit evaluations spent. The units that keep a
-smaller step are marked in `known`.
+step taken too, `cost`, the unit evaluations spent, and `seconds`, the time
+they took. The units a smaller step showed a jump in (`_laplace_bent_jump`),
+and those still apart at the smallest, are marked in `known`.
 """
 function _laplace_bent_redone(laplace::CTSEMLaplaceObjective, x::Vector{Float64},
     js::AbstractVector{Int}, hs::AbstractVector{Float64}, reads, budget::Integer,
@@ -14614,6 +14644,7 @@ function _laplace_bent_redone(laplace::CTSEMLaplaceObjective, x::Vector{Float64}
     left = Vector{Int}[_laplace_bent_units(laplace, centre, splus, sminus, reads[i], known)
                        for i in eachindex(js)]
     all(isempty, left) && return nothing
+    started = time_ns()
     S0 = centre.scores
     NU, n = size(splus)
     floor = _laplace_bent_floor(laplace)
@@ -14621,9 +14652,10 @@ function _laplace_bent_redone(laplace::CTSEMLaplaceObjective, x::Vector{Float64}
     # difference of its score at the step it has.
     held = Dict{Int,Vector{Float64}}()
     second = Dict{Int,Float64}()
+    span = Dict{Int,Float64}()
     for i in eachindex(js), U in left[i]
         held[U] = Float64[(splus[U, m] - sminus[U, m]) / (2 * hs[i]) for m in 1:n]
-        second[U] = _laplace_sides_apart(S0, splus, sminus, U)[1]
+        second[U], span[U] = _laplace_sides_apart(S0, splus, sminus, U)
     end
     kept = Dict{Int,Vector{Float64}}()
     units = Vector{Int}[Int[] for _ in eachindex(js)]
@@ -14647,32 +14679,48 @@ function _laplace_bent_redone(laplace::CTSEMLaplaceObjective, x::Vector{Float64}
                 (fp[U] || fm[U]) && continue
                 a, larger = _laplace_sides_apart(S0, splus, sminus, U)
                 a <= second[U] / 4 || continue
+                was = haskey(kept, U) ? kept[U] : held[U]
+                now = Float64[(splus[U, m] - sminus[U, m]) / (2 * steps[i]) for m in 1:n]
+                moved = 0.0
+                @inbounds for m in 1:n
+                    moved = max(moved, abs(now[m] - was[m]))
+                end
+                _laplace_bent_jump(second[U], span[U], 8 * steps[i], moved) &&
+                    (known[U] = true)
                 second[U] = a
+                span[U] = larger
                 haskey(kept, U) || push!(units[i], U)
-                kept[U] = Float64[(splus[U, m] - sminus[U, m]) / (2 * steps[i])
-                                  for m in 1:n]
-                known[U] = true
+                kept[U] = now
                 (a > floor && a > _LAPLACE_BENT_SHARE * larger) && push!(on, U)
             end
             left[i] = on
         end
     end
+    # Still apart at the smallest step: on a jump, or within 1/512 of the
+    # column's step of one.
+    for i in eachindex(js), U in left[i]
+        known[U] = true
+    end
     change = Dict{Int,Vector{Float64}}(U => kept[U] .- held[U] for U in keys(kept))
-    return (change=change, units=units, still=left, cost=cost)
+    return (change=change, units=units, still=left, cost=cost,
+        seconds=(time_ns() - started) / 1e9)
 end
 
 """
-    _laplace_bent_report(redone)
+    _laplace_bent_report(redone, known, seconds)
 
 Says how many units' shares of how many Hessian columns were differenced at a
 smaller step because the unit's term bends within a column's step
-(`_laplace_bent_redone`), and which units: for whoever asks
+(`_laplace_bent_redone`), which units, which of them a smaller step showed a
+jump of the second derivative in (`known`), and the time it all took
+(`seconds`): for whoever asks
 (`JULIA_DEBUG=ContinuousTimeSEM`), since a unit with a third derivative of
 some size is ordinary. Said to everyone where a unit's two sides were apart
 at the smallest step too: it sits on a jump of its term's second derivative,
 and the Hessian holds the mean of the two sides there.
 """
-function _laplace_bent_report(redone::Dict)
+function _laplace_bent_report(redone::Dict, known::Vector{Bool}=Bool[],
+    seconds::Real=NaN)
     isempty(redone) && return nothing
     columns = sort!(collect(keys(redone)))
     units = sort!(unique(reduce(vcat, (redone[j].units for j in columns); init=Int[])))
@@ -14682,6 +14730,11 @@ function _laplace_bent_report(redone::Dict)
             "columns"), " differenced at a smaller step, where the unit's term bends ",
         "within a column's step (unit", length(units) == 1 ? " " : "s ",
         _laplace_listed(units), ")")
+    jumps = findall(known)
+    isempty(jumps) || (said = string(said, ", its second derivative jumping there in ",
+        _laplace_count_words(length(jumps), "unit", "units"), " (",
+        _laplace_listed(jumps), ")"))
+    isfinite(seconds) && (said = string(said, ", in ", round(seconds; sigdigits=3), " s"))
     if isempty(still)
         @debug string(said, ".")
     else
