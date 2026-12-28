@@ -91,12 +91,22 @@
     @test block("T0MEANS") ≈ reshape(values[1:2], 2, 1)
 
     # Derived matrices, against their defining equations rather than against a
-    # second call to the code that produced them.
+    # second call to the code that produced them. The model is on
+    # covmattransform 'z', the constructors' default: a matrix's diagonal holds
+    # the sds, and the correlations are the matrix exponential of the hollow
+    # symmetric matrix of its lower cells, scaled to a unit diagonal.
+    @test sp.covmatcode == 2
+    zcov(M) = begin
+        sd = diag(M)
+        Y = exp(Matrix(Symmetric(M - Diagonal(sd), :L)))
+        (sd .* (Y ./ sqrt.(diag(Y) .* diag(Y)'))) .* sd'
+    end
     DIFFUSIONcov = block("DIFFUSIONcov")
-    @test DIFFUSIONcov ≈ Matrix(ContinuousTimeSEM.sdcovsqrt2cov(block("DIFFUSION"), 0))
+    @test DIFFUSIONcov ≈ zcov(block("DIFFUSION"))
+    @test DIFFUSIONcov ≈ Matrix(ContinuousTimeSEM.sdcovsqrt2cov(block("DIFFUSION"), 2))
     @test issymmetric(round.(DIFFUSIONcov, digits=12))
-    @test block("T0cov") ≈ Matrix(ContinuousTimeSEM.sdcovsqrt2cov(block("T0VAR"), 0))
-    @test block("MANIFESTcov") ≈ Matrix(ContinuousTimeSEM.sdcovsqrt2cov(block("MANIFESTVAR"), 0))
+    @test block("T0cov") ≈ zcov(block("T0VAR"))
+    @test block("MANIFESTcov") ≈ zcov(block("MANIFESTVAR"))
 
     asym = block("asymDIFFUSIONcov")
     @test maximum(abs, DRIFT * asym + asym * DRIFT' + DIFFUSIONcov) < 1e-10
