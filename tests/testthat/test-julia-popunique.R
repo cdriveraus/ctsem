@@ -1811,8 +1811,10 @@ test_that("a fold's predictions from earlier rows integrate the starts as its te
   # and asked for, it stopped ctKalman on such a fit ("the hand-coded second
   # order does not take integrated deviations beside categorical indicators").
   # The importance-sampled predictive integrates the starts in the filter at
-  # each draw of the coordinates: the reference.
+  # each draw of the coordinates: the reference. Every third row leaves the
+  # Gaussian item out, so that its binary item is the row's first.
   d <- .pu_fold_data()
+  d$Y1[seq(2, nrow(d), by = 3)] <- NA
   old <- options(ctsem.laplace.hybrid = TRUE)
   on.exit(options(old), add = TRUE)
   handle <- function(s) structure(s, class = c("ctJuliaModel", "ctFitModel"))
@@ -1837,10 +1839,12 @@ test_that("a fold's predictions from earlier rows integrate the starts as its te
     expect_true(all(y[, 2] > 0 & y[, 2] < 1))
     # The Gaussian item's predicted mean, and the binary item's probability of
     # the answer given: the reference's from its distribution function bounds,
-    # the binary item coming first in the row.
+    # on rows where the binary item is the only one answered. Beside a Gaussian
+    # item it comes second, and its bounds condition on that item.
     expect_lt(max(abs(y[, 1] - matrix(mx$y1, ncol = 2)[, 1])), tol_y)
     obs <- matrix(t(spec$manifest_data), ncol = 2)
-    ob <- which(is.finite(obs[, 2]))
+    ob <- which(is.finite(obs[, 2]) & !is.finite(obs[, 1]))
+    expect_gt(length(ob), 50)
     pm <- (matrix(mx$pitupper, ncol = 2) - matrix(mx$pitlower, ncol = 2))[ob, 2]
     pl <- ifelse(obs[ob, 2] > 0.5, y[ob, 2], 1 - y[ob, 2])
     expect_lt(max(abs(pl - pm)), tol_p)
