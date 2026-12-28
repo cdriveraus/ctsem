@@ -544,6 +544,71 @@ _fresh_placed_sign() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE, [1], [2],
     @test isempty(laplace.anchors) || isempty(laplace.anchors[U])
 end
 
+@testset "a Hessian's points take no start their centre did not" begin
+    # The sign fixture: each unit has a maximum either side. Under a fit's
+    # held modes the objective is the held maxima's term, and its Hessian
+    # that term's: the held gradient differenced. A unit's known mode is a
+    # start for a search, which a hold does not make, and a Hessian's points
+    # start from the centre's modes and follow them
+    # (`_laplace_solve_unit_mode!`). Run from the known modes as well, as
+    # they were, each point's solve reached the other maximum and preferred
+    # it, and the Hessian was the other maxima's.
+    C = ContinuousTimeSEM
+    values = [1.2, 0.3]
+    laplace = _fresh_placed_sign()
+    theta = C._laplace_extend(laplace, values)
+    Ls = C._laplace_popchols(theta, laplace.spec)
+    aws = C._laplace_workspace!(laplace, Float64, length(theta))
+    NU = length(laplace.units.members)
+    near = Vector{Float64}[]
+    far = Vector{Float64}[]
+    for U in 1:NU
+        C._laplace_solve_unit_mode!(laplace, U, theta, Ls, aws)
+        push!(near, copy(laplace.modes[U]))
+        r = C._laplace_newton_unit_mode(laplace, U, theta, Ls, aws, [-4.5])
+        @test r.converged && r.u[1] < near[U][1] - 1.0
+        push!(far, collect(Float64, r.u))
+    end
+    function held(modes, known)
+        lap = _fresh_placed_sign()
+        for U in 1:NU, m in known[U]
+            push!(lap.known[U], copy(m))
+        end
+        @test ctsem_laplace_hold_modes!(lap, values, collect(1:NU),
+            reduce(hcat, modes)) == NU
+        try
+            H = ctsem_laplace_hessian(lap, values)
+            at = deepcopy(lap.modes)
+            others = sum(length, lap.alt_modes)
+            # The held term's gradient at each column's two points.
+            D = zeros(2, 2)
+            for j in 1:2
+                h = 1e-4 * max(1.0, abs(values[j]))
+                up = copy(values); up[j] += h
+                down = copy(values); down[j] -= h
+                D[:, j] = (ctsem_laplace_evaluate(lap, up; gradient=true).gradient .-
+                    ctsem_laplace_evaluate(lap, down; gradient=true).gradient) ./ (2h)
+            end
+            return (H=H, D=(D .+ D') ./ 2, modes=at, others=others)
+        finally
+            ctsem_laplace_release_modes!(lap)
+        end
+    end
+    none = [Vector{Float64}[] for _ in 1:NU]
+    alone = held(far, none)
+    known = held(far, [[near[U]] for U in 1:NU])
+    other = held(near, none)
+    scale = maximum(abs, alone.D)
+    # The two sides' terms curve differently, so taking the other shows.
+    @test maximum(abs, alone.D .- other.D) > 0.1 * scale
+    for r in (alone, known, other)
+        @test maximum(abs, r.H .- r.D) <= 1e-6 * scale
+        @test r.others == 0
+    end
+    @test maximum(abs, known.H .- alone.H) <= 1e-9 * scale
+    @test all(U -> abs(known.modes[U][1] - far[U][1]) < 1e-6, 1:NU)
+end
+
 @testset "a unit's maxima share its term by rank" begin
     C = ContinuousTimeSEM
     # The best at full weight takes the whole term, whatever lies below it.
