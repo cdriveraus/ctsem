@@ -4512,14 +4512,25 @@ left a loading model of six effects per person, at the default start's
 loading means of zero, at each person's stationary origin between two maxima
 -- its objective 4800 below the true, its gradient off tenfold (dev1).
 
-A solve that `ctsem_set_warm_start!` started from a retained mode is not
-probed. Those warm starts are the differencing schemes' (the Hessian's
-columns): their base point was solved from the
-origin and probed, and every differenced point belongs in the basin the base
-chose, since the derivative there is that mode's. A probe can only cost time
-or, switching basin between a column's two points, difference across the
-jump. On the Fisher example's final model (11 effects a person) the probes
-made each gradient 1.6 times slower.
+A solve that `ctsem_set_warm_start!` started from a retained mode takes no
+other start: no probe, no known mode (`_laplace_known_modes`) and no search
+past a fold (`_laplace_partner_modes!`, `_laplace_block_partners!`). It
+follows the other maxima the unit held. Those warm starts are the
+differencing schemes' (a Hessian's columns, its products with vectors, the
+local curvature's): their base point was solved from the origin and searched,
+or from a run's anchors or a fit's held modes, and every differenced point
+belongs to the maxima the base holds, since the derivative there is their
+term's. Another start can only cost time or, joining at a point a maximum the
+base does not hold, difference across the jump. On the Fisher example's final
+model (11 effects a person) the probes made each gradient 1.6 times slower.
+The known modes and the search past a fold were run at every point until
+2026-12-28. A unit held at one of its two maxima, the other a known mode
+(test_placed.jl's sign fixture), had its points take the other and the
+Hessian was that maximum's, -13 where the held term's was -474. On the affect
+pilot (1,321 persons of 46 effects) the search past a fold was half of a
+point's time for a person with other maxima near a fold, 7 s for one, which
+the other threads waited for (CT-SEM
+review/LAPLACE-hessian-points-took-starts-centre-did-not-2026-12-28.md).
 
 `g_U` is a log likelihood minus a quadratic, so its curvature is negative
 definite near the mode and Newton is the right method; away from the mode, and
@@ -4715,18 +4726,22 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
             end
         end
     end
+    # A differencing point's solve that ended from the mode it was handed
+    # holds its centre's maxima, followed above, and takes no other start: a
+    # maximum joined here is one the centre does not hold.
+    following = fromwarm && _LAPLACE_WARM_START[]
     if _LAPLACE_MODE_PROBES[] && !_laplace_unit_quadratic(laplace, U) && best.converged && 0 < d &&
-            !(fromwarm && _LAPLACE_WARM_START[])
+            !following
         best = _laplace_probe_modes(laplace, U, values, Ls, aws, best; set=set,
             blockset=blockset)
     end
     # And from the modes the fit saw where this unit's term jumped.
-    (best.converged && !isempty(laplace.known[U])) &&
+    (best.converged && !following && !isempty(laplace.known[U])) &&
         (best = _laplace_known_modes(laplace, U, values, Ls, aws, best; set=set,
             blockset=blockset))
     # And past a maximum near its fold, the one it hands over to: for a nested
     # unit, past a block's configuration near its fold, given the rest.
-    if set !== nothing && best.converged
+    if set !== nothing && best.converged && !following
         blockset === nothing ? _laplace_partner_modes!(set, laplace, U, values, Ls, aws) :
             _laplace_block_partners!(blockset, laplace, U, values, Ls, aws, copy(best.u);
                 curvature=best.final)
@@ -4767,7 +4782,8 @@ repaired curvature.
 
 Formed again at every maximum for the search past a fold
 (`_laplace_partner_modes!`, `_laplace_block_partners!`), it was one in three of
-the exact curvatures of a Hessian's points, where every unit's solve searches:
+the exact curvatures of a Hessian's points while their solves searched there
+too (`_laplace_solve_unit_mode!`):
 on the affect pilot (1,321 persons of 46 effects, dev1, 10 threads) 15% of the
 time of a column's two points (CT-SEM
 scripts/gpu-laplace-units-assessment-2026-12/hessian_point_pair_whole_objective_profile.R).
