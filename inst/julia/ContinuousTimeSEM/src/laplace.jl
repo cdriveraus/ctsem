@@ -1097,6 +1097,39 @@ function _laplace_keep_final!(laplace::CTSEMLaplaceObjective, U::Integer, final)
 end
 
 """
+    _laplace_mode_curvatures(laplace)
+
+Per unit, the exact curvature its last solve ended on, copied and kept as an
+anchor's is (`CTSEMUnitCurvature`): for solves that start from that solve's
+modes at parameters a differencing step away, the points of a Hessian's
+columns (`_laplace_hessian_columns`) and of its products with vectors
+(`CTSEMLaplaceHVP`), which put these in the objective's place while they run.
+Such a solve steps first on the matrix kept at its start and forms the exact
+one where its steps end, as an anchored solve does
+(`_laplace_newton_unit_mode`'s `warm`), where it formed one at its start as
+well. Empty for a unit whose solve kept none (`_laplace_keep_final!`): one
+with other maxima, or whose solve ended on a repaired curvature.
+
+Why. On the affect pilot (1,321 persons of 46 effects, dev1, 10 threads) the
+two points of a Hessian column spent 54% of their time in exact curvatures,
+three a unit at each point: at the start of its solve, where it ended, and
+for the search past a fold (`_laplace_mode_curvature`). The term reads the
+second.
+"""
+function _laplace_mode_curvatures(laplace::CTSEMLaplaceObjective)
+    out = Vector{CTSEMUnitCurvature}(undef, length(laplace.curvatures))
+    for U in eachindex(out)
+        c = laplace.curvatures[U]
+        out[U] = (_LAPLACE_WARM_CURVATURE[] && !isempty(c.last_at) &&
+                c.last_at == laplace.modes[U]) ?
+            CTSEMUnitCurvature(copy(c.last), copy(c.last_at),
+                Matrix{Float64}(undef, 0, 0), Float64[], copy(c.last_elems), Float64[]) :
+            CTSEMUnitCurvature()
+    end
+    return out
+end
+
+"""
 Each unit's curvature at its anchor, after the anchors moved to the modes the
 last evaluation left (`_ctsem_anchor_here!`, `_ctsem_anchor_start!`): the
 curvature that evaluation's solve ended on where the anchor is its mode, and
@@ -4565,7 +4598,12 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
     origin = _laplace_scratch_vector!(laplace, Float64, d, :mode_origin)
     retained = retain ? laplace.modes[U] : fill!(origin, 0.0)
     started_warm = any(!iszero, retained)
-    warm = _laplace_newton_unit_mode(laplace, U, values, Ls, aws, retained)
+    # From a retained mode the solve steps first on the curvature kept at it,
+    # where there is one, as an anchored solve does on its anchor's: a
+    # Hessian's points keep the curvatures at their centre's modes
+    # (`_laplace_mode_curvatures`).
+    warm = _laplace_newton_unit_mode(laplace, U, values, Ls, aws, retained;
+        warm=started_warm)
     best = warm
     fromwarm = started_warm
     # A search's start is the origin, and that is not a detail of the
@@ -4690,7 +4728,8 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
     # unit, past a block's configuration near its fold, given the rest.
     if set !== nothing && best.converged
         blockset === nothing ? _laplace_partner_modes!(set, laplace, U, values, Ls, aws) :
-            _laplace_block_partners!(blockset, laplace, U, values, Ls, aws, copy(best.u))
+            _laplace_block_partners!(blockset, laplace, U, values, Ls, aws, copy(best.u);
+                curvature=best.final)
     end
     # And each block at its best configuration given the others, as they move
     # one another through the unit's shared effects.
@@ -4718,6 +4757,30 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
 end
 
 """
+    _laplace_mode_curvature(laplace, U, values, Ls, m)
+
+Unit `U`'s exact curvature at the maximum `m`, a Newton result
+(`_laplace_newton_unit_mode`): the one its solve ended on (`final`), which the
+term reads too (`_laplace_unit_primal`'s `given`), so to read and never to
+write; formed here only where the solve kept none, as one that ended on a
+repaired curvature.
+
+Formed again at every maximum for the search past a fold
+(`_laplace_partner_modes!`, `_laplace_block_partners!`), it was one in three of
+the exact curvatures of a Hessian's points, where every unit's solve searches:
+on the affect pilot (1,321 persons of 46 effects, dev1, 10 threads) 15% of the
+time of a column's two points (CT-SEM
+scripts/gpu-laplace-units-assessment-2026-12/hessian_point_pair_whole_objective_profile.R).
+"""
+function _laplace_mode_curvature(laplace::CTSEMLaplaceObjective, U::Integer,
+    values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}}, m)
+    final = m.final
+    final isa CTSEMBlockMatrix{Float64} && return final
+    return _laplace_unit_curvature(laplace, U, values, Ls,
+        collect(Float64, m.u))::CTSEMBlockMatrix{Float64}
+end
+
+"""
     _laplace_partner_modes!(set, laplace, U, values, Ls, aws)
 
 For each maximum in `set` near its fold -- its curvature's smallest eigenvalue
@@ -4741,7 +4804,7 @@ function _laplace_partner_modes!(set, laplace::CTSEMLaplaceObjective, U::Integer
         # The softest direction from the curvature's own blocks
         # (`_laplace_block_lowest`): a nested unit made dense was its width
         # cubed, hours at each maximum for a study of thousands.
-        M = _laplace_unit_curvature(laplace, U, values, Ls, u)
+        M = _laplace_mode_curvature(laplace, U, values, Ls, set[i])
         low = _laplace_block_lowest(M, blocks, _LAPLACE_MODE_FADE)
         if low === nothing
             Md = _laplace_block_dense(M, blocks, d)
@@ -14015,6 +14078,11 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
     differenced = [c for c in eachindex(work) if !(c <= k && haskey(derived, c))]
     targetscores = Dict{Int,Matrix{Float64}}()
     previous = ctsem_set_warm_start!(warm)
+    # Each unit's curvature at the centre's modes, which the points' solves
+    # step on first (`_laplace_mode_curvatures`); the objective's own are put
+    # back at the end.
+    own_curvatures = laplace.curvatures
+    warm && (laplace.curvatures = _laplace_mode_curvatures(laplace))
     escalated = Int[]
     # What happened to each column that the central difference did not give:
     # parameter => (how, ...) from `_laplace_column_rescue`.
@@ -14157,6 +14225,7 @@ function _laplace_hessian_columns(laplace::CTSEMLaplaceObjective,
         # evaluation of it; the warm-start switch is global, and the same.
         laplace.inner_maxiter = budget
         ctsem_set_warm_start!(previous)
+        laplace.curvatures = own_curvatures
         # Where the caller's objective's modes were left: at `x`, as the full
         # objective's last column would have left them near it.
         _laplace_restore_modes!(laplace, base)
@@ -14745,7 +14814,8 @@ Products of the Laplace objective's Hessian with vectors at one point, `x`, by
 forward differences of its exact gradient, as `ctsem_laplace_hessian`
 differences it by coordinate: the modes at `x` solved from the origin, every
 differencing point started from them (warm, which is sound for the reason given
-there: every point starts from the same base), the inner budget escalated where
+there: every point starts from the same base) and stepping first on the
+curvatures kept at them (`_laplace_mode_curvatures`), the inner budget escalated where
 a point does not converge (`_laplace_hessian_point`), and no coordinate moved by
 more than `step` times `max(1, |x_j|)`, the most a Hessian column moves it. One
 gradient a product, where a column costs two. `g0` is the gradient at `x` from
@@ -14758,6 +14828,7 @@ mutable struct CTSEMLaplaceHVP
     x::Vector{Float64}
     g0::Vector{Float64}
     base::_LaplaceModeSnapshot
+    curvatures::Vector{CTSEMUnitCurvature}
     budget::Int
     retries::Int
     step::Float64
@@ -14797,7 +14868,8 @@ function _ctsem_hvp_setup(laplace::CTSEMLaplaceObjective, x::AbstractVector;
     (out.converged && all(isfinite, out.gradient)) || return nothing
     (S === nothing || all(isfinite, S)) || (S = nothing)
     ctx = CTSEMLaplaceHVP(laplace, xv, collect(Float64, out.gradient),
-        _laplace_mode_snapshot(laplace), budget, Int(retries), Float64(step), 0)
+        _laplace_mode_snapshot(laplace), _laplace_mode_curvatures(laplace), budget,
+        Int(retries), Float64(step), 0)
     return (context=ctx, gradient=ctx.g0, scores=S)
 end
 
@@ -14819,9 +14891,12 @@ function _ctsem_hvp!(c::CTSEMLaplaceHVP, v::AbstractVector)
     h > 0 || return zeros(length(c.x))
     xp = c.x .+ h .* v
     previous = ctsem_set_warm_start!(true)
+    own_curvatures = c.laplace.curvatures
+    c.laplace.curvatures = c.curvatures
     p = try
         _laplace_hessian_point(c.laplace, xp, c.budget, c.retries; from=c.base)
     finally
+        c.laplace.curvatures = own_curvatures
         ctsem_set_warm_start!(previous)
         _laplace_restore_modes!(c.laplace, c.base)
     end
