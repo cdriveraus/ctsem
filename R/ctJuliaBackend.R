@@ -5513,10 +5513,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   # that is the whole defect this argument exists to fix.
   affine_dim <- suppressWarnings(as.integer(spec$nlatent)[1L])
   if (!is.na(affine_dim) && affine_dim > 0L) arguments$affine_dim <- affine_dim
-  # Omitted when zero: the engine defaults to it, and this keeps a spec built
-  # before the setting existed working unchanged.
-  covmatcode <- if (is.null(spec$covmatcode)) 0L else as.integer(spec$covmatcode)
-  if (covmatcode != 0L) arguments$covmatcode <- covmatcode
+  # Always stated, never left to the engine's default, which is 'z'
+  # (`_CTSEM_COVMATCODE`): left out for 'rawcorr', as it was while the engine
+  # defaulted to that, a 'rawcorr' model would be built as 'z'. A spec built
+  # before the setting existed has none and is 'rawcorr'.
+  arguments$covmatcode <- if (is.null(spec$covmatcode)) 0L else
+    as.integer(spec$covmatcode)
   # Which state each population row describes. Sent only when the table
   # actually carries a RAWPOPVAR matrix, so a spec built before it existed
   # still reaches an engine that treats an absent block as "T0VAR is the whole

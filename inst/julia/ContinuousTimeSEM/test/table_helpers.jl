@@ -20,7 +20,11 @@ _tbl_string(column) = [ismissing(v) ? "" : String(v) for v in column]
                         continuous_time=true, stationary=false)
 
 Test-only wrapper around `ContinuousTimeSEM.ekf_from_columns`, preserving the
-call shape the tests were written against.
+call shape the tests were written against. The model's covariances are built
+as a fit's are by default, `covmattransform = 'z'`
+(`ContinuousTimeSEM._CTSEM_COVMATCODE`); a test of the 3.x construction, or
+one whose reference numbers are a `'rawcorr'` model's, names it,
+`covmatcode=0`.
 """
 function ekf_from_data_frame(df::DataFrame,
     ti_effects::DataFrame=DataFrame(parameter=Int[], predictor=Int[], coefficient=Int[]),
@@ -28,7 +32,8 @@ function ekf_from_data_frame(df::DataFrame,
     stationary::Bool=false, manifesttype=Int[], ncategories=Int[], affine_dim::Int=0,
     population_indices=Int[], population_scale=Float64[], stationary_mean=Int[],
     stationary_block=Int[], stationary_closure=Int[], asymptoterow=Int[],
-    censormin=Float64[], censormax=Float64[])
+    censormin=Float64[], censormax=Float64[],
+    covmatcode::Int=ContinuousTimeSEM._CTSEM_COVMATCODE)
     return ContinuousTimeSEM.ekf_from_columns(
         df.matrix, df.row, df.col,
         _tbl_int(_tbl_column(df, :parnumber, missing)),
@@ -46,7 +51,8 @@ function ekf_from_data_frame(df::DataFrame,
         continuous_time=continuous_time, stationary=stationary,
         manifesttype=Int.(manifesttype), ncategories=Int.(ncategories),
         asymptoterow=Int.(asymptoterow), censormin=Float64.(censormin),
-        censormax=Float64.(censormax), affine_dim=affine_dim, population_indices=Int.(population_indices),
+        censormax=Float64.(censormax), covmatcode=covmatcode, affine_dim=affine_dim,
+        population_indices=Int.(population_indices),
         population_scale=Float64.(population_scale), stationary_mean=Int.(stationary_mean),
         stationary_block=Int.(stationary_block), stationary_closure=Int.(stationary_closure))
 end
