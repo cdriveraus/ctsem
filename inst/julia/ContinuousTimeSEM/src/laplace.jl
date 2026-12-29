@@ -1006,6 +1006,13 @@ mutable struct CTSEMLaplaceObjective{O} <: CTSEMOptimisable
     # Per unit, the exact curvature at its anchor, which its anchored solves
     # step on first (`CTSEMUnitCurvature`).
     curvatures::Vector{CTSEMUnitCurvature}
+    # How many random starts each unit's search also takes at the evaluation
+    # under way, and the stream they are drawn from, the point's own
+    # (`_laplace_random_starts`): set by a run's search where it stops
+    # (`_ctsem_anchor_compare`) and 0 otherwise, so a value outside one is a
+    # function of theta that no draw enters.
+    random_starts::Int
+    random_stream::UInt64
 end
 
 # `soft_blend_lo = 0.2` and `soft_blend_hi = 0.7` are measured, not derived: see the
@@ -1040,7 +1047,7 @@ function CTSEMLaplaceObjective(objective::CTSEMObjective, spec::CTSEMLaplaceSpec
         Vector{Vector{Float64}}[], [CTSEMBlockMode[] for _ in 1:nunits],
         Vector{CTSEMBlockMode}[], [Float64[] for _ in 1:nunits], Vector{Float64}[],
         [CTSEMUnitColumns() for _ in 1:nunits],
-        [CTSEMUnitCurvature() for _ in 1:nunits])
+        [CTSEMUnitCurvature() for _ in 1:nunits], 0, UInt64(0))
 end
 
 """
@@ -3965,6 +3972,75 @@ end
 
 export ctsem_set_mode_probes!
 
+"""
+How many random starts a unit's search also takes where an anchored run
+stops and where it ends (`_laplace_random_starts`, `_ctsem_anchor_compare`).
+Each is a Newton solve of the unit; 0 takes none
+(`ctsem_set_random_starts!`).
+
+Why. Newton from the origin, the probes along the found mode's soft
+directions and its reflection reach a unit's higher maximum only where it
+lies that way. On the affect pilot (1,321 persons of 48 coordinates, rank-6
+and rank-3 loadings) two whole fits from one start each ended holding the
+lower of two maxima for one person, 3.95 and 2.48 nats under the higher, a
+different person in each, and their estimates lay a standard error apart in a
+cross-effect. Neither the run nor a search from the origin at the estimate
+reached the higher one. Newton from standard normal draws, and from the mode
+plus one, did: 4 of 12 starts for one person and 1 of 12 for the other, at
+19 s for a start of every unit against 31 s for a search (dev1, 10 threads;
+`CT-SEM/review/LAPLACE-two-pilot-fits-apart-in-flat-valley-units-maxima-not-found-2026-12-29.md`).
+A start reaches a given maximum by chance, so the draws change with the
+point and a fit's searches add up: what one misses another may find, and a
+maximum found stays with the run and the fit (`_ctsem_merge_modes!`).
+"""
+const _LAPLACE_RANDOM_STARTS = Ref(4)
+
+# What a point's stream of random starts is hashed with (`_ctsem_anchor_compare`).
+const _LAPLACE_RANDOM_STREAM = UInt(0x72616e646f6d7374)
+
+"""
+    ctsem_set_random_starts!(n)
+
+How many random starts a unit's search takes where an anchored run stops
+(`_LAPLACE_RANDOM_STARTS`). Returns the previous number. 0 is the search as it
+was, which a measurement of the random starts is made against.
+"""
+function ctsem_set_random_starts!(n::Integer)
+    n >= 0 || throw(ArgumentError("the number of random starts is 0 or more"))
+    previous = _LAPLACE_RANDOM_STARTS[]
+    _LAPLACE_RANDOM_STARTS[] = Int(n)
+    return previous
+end
+
+export ctsem_set_random_starts!
+
+"""
+    _laplace_random_starts(laplace, U, mode)
+
+The random starts of unit `U`'s search at the evaluation under way
+(`random_starts` of them): standard normal draws in the unit's coordinates,
+whose prior that is, the odd ones added to `mode`, the mode the search has so
+far. Each start has a stream of its own, of the point's stream
+(`random_stream`), the unit and the start's number, so a search at a point
+takes the same starts whatever was evaluated before it and in whatever order
+the units are solved.
+"""
+function _laplace_random_starts(laplace::CTSEMLaplaceObjective, U::Integer,
+    mode::AbstractVector{Float64})
+    d = length(mode)
+    starts = Vector{Vector{Float64}}(undef, laplace.random_starts)
+    for k in eachindex(starts)
+        z = randn(Random.Xoshiro(hash((laplace.random_stream, Int(U), k))), d)
+        if isodd(k)
+            @inbounds for i in 1:d
+                z[i] += mode[i]
+            end
+        end
+        starts[k] = z
+    end
+    return starts
+end
+
 """Unit size at or above which the blocked curvature beats the dense one."""
 const _LAPLACE_BLOCK_THRESHOLD = Ref(14)
 
@@ -4740,6 +4816,15 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
     (best.converged && !following && !isempty(laplace.known[U])) &&
         (best = _laplace_known_modes(laplace, U, values, Ls, aws, best; set=set,
             blockset=blockset))
+    # And, in a run's search where it stops, from random starts
+    # (`_LAPLACE_RANDOM_STARTS`), each taken as a known mode is: Newton on the
+    # whole unit, and for a nested unit what its blocks take of the maximum it
+    # reaches as their own (`_laplace_block_project!`). Not where the unit is
+    # a concave quadratic, which has one maximum.
+    (best.converged && !following && laplace.random_starts > 0 &&
+        !_laplace_unit_quadratic(laplace, U)) &&
+        (best = _laplace_known_modes(laplace, U, values, Ls, aws, best; set=set,
+            blockset=blockset, starts=_laplace_random_starts(laplace, U, best.u)))
     # And past a maximum near its fold, the one it hands over to: for a nested
     # unit, past a block's configuration near its fold, given the rest.
     if set !== nothing && best.converged && !following
@@ -6347,7 +6432,9 @@ end
     _laplace_known_modes(laplace, U, values, Ls, aws, found)
 
 Unit `U`'s mode once Newton has also run from each of its known modes (the
-field `known`), chosen as the probes choose (`_laplace_prefer_mode`).
+field `known`), chosen as the probes choose (`_laplace_prefer_mode`). `starts`
+are other points to run it from in their place, as a run's search does from
+random ones where it stops (`_laplace_random_starts`).
 
 Why. Where a probe's Newton reaches a unit's better mode only at isolated
 points, each such point sits above its neighbourhood by that mode's gain and
@@ -6364,7 +6451,8 @@ a step of 0.3.
 """
 function _laplace_known_modes(laplace::CTSEMLaplaceObjective, U::Integer,
     values::AbstractVector{Float64}, Ls::Vector{Matrix{Float64}}, aws, found;
-    set=nothing, blockset=nothing)
+    set=nothing, blockset=nothing,
+    starts::Vector{Vector{Float64}}=laplace.known[U])
     best = found
     bestterm = NaN
     d = length(found.u)
@@ -6374,7 +6462,7 @@ function _laplace_known_modes(laplace::CTSEMLaplaceObjective, U::Integer,
     # study units a search took most of them back to the same maximum, a
     # Newton on the whole unit each (24 s for one start of unit 16).
     seen = Vector{Float64}[collect(Float64, found.u)]
-    for start in laplace.known[U]
+    for start in starts
         length(start) == d || continue
         (_laplace_maxabsdiff(start, best.u) < _LAPLACE_KNOWN_NEAR ||
             any(v -> _laplace_maxabsdiff(start, v) < _LAPLACE_KNOWN_NEAR, seen)) && continue
@@ -7190,7 +7278,7 @@ _ctsem_anchor_finish!(::CTSEMOptimisable, x) = nothing
 function _ctsem_anchor_finish!(laplace::CTSEMLaplaceObjective, x::AbstractVector)
     isempty(laplace.anchors) && return nothing
     xv = collect(Float64, x)
-    c = _ctsem_anchor_compare(laplace, xv)
+    c = _ctsem_anchor_compare(laplace, xv; random=true)
     c === nothing && return nothing
     hu, hm, ha, su, sm, sa = c.hu, c.hm, c.ha, c.su, c.sm, c.sa
     # Under the sum over a unit's maxima (`_laplace_mode_sum`), its two sets of
@@ -7291,8 +7379,13 @@ An anchored run's evaluation at `x` beside a search there, the anchors
 cleared between them: the anchored value (`held`) and each unit's term
 (`hu`), mode (`hm`) and other maxima (`ha`), and the search's (`su`, `sm`,
 `sa`). `nothing` where either evaluation fails, the anchors left cleared.
+Under `random` each unit's search also takes random starts
+(`_LAPLACE_RANDOM_STARTS`), drawn from the point's own stream, a hash of `x`:
+the search where a run stops and where it ends, never a jump's, which is
+there to make the named units' terms continuous.
 """
-function _ctsem_anchor_compare(laplace::CTSEMLaplaceObjective, xv::Vector{Float64})
+function _ctsem_anchor_compare(laplace::CTSEMLaplaceObjective, xv::Vector{Float64};
+    random::Bool=false)
     held = try
         ctsem_laplace_evaluate(laplace, xv; gradient=false)
     catch err
@@ -7305,11 +7398,17 @@ function _ctsem_anchor_compare(laplace::CTSEMLaplaceObjective, xv::Vector{Float6
     ha = [Vector{Float64}[copy(m) for m in a] for a in laplace.alt_modes]
     hb = [copy(a) for a in laplace.block_modes]
     ctsem_laplace_clear_anchors!(laplace)
+    if random
+        laplace.random_starts = _LAPLACE_RANDOM_STARTS[]
+        laplace.random_stream = UInt64(hash(xv, _LAPLACE_RANDOM_STREAM))
+    end
     searched = try
         ctsem_laplace_evaluate(laplace, xv; gradient=false)
     catch err
         _ctsem_must_propagate(err) && rethrow()
         return nothing
+    finally
+        laplace.random_starts = 0
     end
     return (held=Float64(held.value), hu=hu, hm=hm, ha=ha, hb=hb,
         su=collect(Float64, searched.unit_loglik), sm=[copy(m) for m in laplace.modes],
@@ -7367,17 +7466,17 @@ change this makes to the objective at `x`, the units whose maxima differ
 between the two, and of those the units the run now holds a maximum for that
 it did not (`joined`): where the search only misses one the run holds, the run
 goes on with the maxima it had. `NaN` and 0, the anchors as they were, where
-the two agree or an evaluation fails.
+the two agree or an evaluation fails. `random` is `_ctsem_anchor_compare`'s.
 """
 function _ctsem_merge_modes!(laplace::CTSEMLaplaceObjective, xv::Vector{Float64},
-    found::CTSEMFoundModes)
+    found::CTSEMFoundModes; random::Bool=false)
     saved = laplace.anchors
     saved_alt = laplace.alt_anchors
     saved_blocks = laplace.block_anchors
     saved_values = laplace.anchor_values
     restore!() = (laplace.anchors = saved; laplace.alt_anchors = saved_alt;
         laplace.block_anchors = saved_blocks; laplace.anchor_values = saved_values)
-    c = _ctsem_anchor_compare(laplace, xv)
+    c = _ctsem_anchor_compare(laplace, xv; random=random)
     if c === nothing
         restore!()
         return (change=NaN, units=0, joined=0)
@@ -7492,14 +7591,14 @@ on from `x` where it moved by more than `_CTSEM_MODE_RESUME_TOL` rather than
 finish on what it held. A run follows the maxima it started with and cannot
 see one born on its way, or a better one past a valley, so the search is
 where it learns of them; at the end of the run, after the finish's Hessian,
-it cost the affect pilot nine hours a time. `NaN` and 0 on a route without
-anchors.
+it cost the affect pilot nine hours a time. The search takes random starts
+too (`_LAPLACE_RANDOM_STARTS`). `NaN` and 0 on a route without anchors.
 """
 _ctsem_take_search_modes!(::Any, x, found) = (change=NaN, units=0, joined=0)
 function _ctsem_take_search_modes!(laplace::CTSEMLaplaceObjective, x::AbstractVector,
     found::CTSEMFoundModes)
     isempty(laplace.anchors) && return (change=NaN, units=0, joined=0)
-    return _ctsem_merge_modes!(laplace, collect(Float64, x), found)
+    return _ctsem_merge_modes!(laplace, collect(Float64, x), found; random=true)
 end
 
 """
