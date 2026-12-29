@@ -5564,6 +5564,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (length(spec$categorical_order)) {
     arguments$categorical_order <- V(as.integer(spec$categorical_order))
   }
+  # A row's categorical items conditioned on together, at this grid level
+  # (R/ctCategoricalCheck.R); sent only when asked, so every other
+  # specification builds and is cached as before.
+  if (isTRUE(spec$categorical_joint > 0L)) {
+    arguments$categorical_joint <- as.integer(spec$categorical_joint)
+  }
   # Sent only where there is something to integrate, so every other model
   # builds exactly as it did.
   if (!is.null(spec$measurement)) {
@@ -8094,6 +8100,13 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "random effects.", call. = FALSE)
     model_spec$laplace$variational <- list(family = "auto", rule = "auto")
   }
+  # The refined fit of a model without random effects refines its rows of
+  # categorical items, and needs some.
+  if (identical(correctlaplace, "quadrature") && is.null(model_spec$laplace) &&
+      !.ctCategoricalJointRows(model_spec)) {
+    stop("intoverpop = 'quadrature' needs random effects, or two or more ",
+      "categorical indicators observed in the same row.", call. = FALSE)
+  }
   # Sampling weights, one per subject in the specification's order and
   # normalised (R/ctWeights.R); every objective built from the spec takes them.
   model_spec$subject_weights <- .ctResolveSubjectWeights(model_spec, weights, datalong)
@@ -8241,6 +8254,45 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # it starts from one, for `settle()` below.
   cachebefore <- .ctJuliaCacheKeys()
   startfit <- if (inherits(inits, "ctFit")) inits
+  # The refined fit's rows (`intoverpop = 'quadrature'`): this fit again with
+  # each row's categorical items conditioned on together
+  # (R/ctCategoricalCheck.R), on `spec`, from `from`, a fit whose estimate
+  # and curvature start it. That fit makes its own uncertainty and refines
+  # its own random effects, and is the fit returned. A checkpoint of it is
+  # kept beside this fit's.
+  rowsfit <- function(from, spec) {
+    started <- proc.time()[["elapsed"]]
+    joint <- spec
+    joint$categorical_joint <- .ctCategoricalJointLevel
+    control <- optimcontrol[setdiff(names(optimcontrol), "saem")]
+    if (!is.null(control[["checkpoint"]]))
+      control$checkpoint <- paste0(control[["checkpoint"]], ".rows")
+    sink <- .ctBackendProgressSink(verbose)
+    if (!is.null(sink)) sink(paste0("Fitting again with the categorical items ",
+      "of each row updated together"), "done")
+    refined <- .ctJuliaOptimiseFit(model_spec = joint, datalong = datalong,
+      model = model, prepared_data = prepared_data, inits = from, cores = cores,
+      optimcontrol = control, verbose = verbose, priors = priors,
+      priorscope = priorscope, intoverpop = intoverpop,
+      intoverstates = intoverstates, gradient = gradient,
+      correctlaplace = correctlaplace)
+    # The fit it started from, whose objective nothing reads again.
+    if (!identical(from, inits)) .ctJuliaForgetObjective(from$model_spec)
+    refined$categorical <- list(method = "refined",
+      level = .ctCategoricalJointLevel, rows = .ctCategoricalJointRows(joint),
+      start = list(estimate = as.numeric(from$estimate$raw),
+        loglik = .ctFitOptimisedLoglik(from)),
+      seconds = proc.time()[["elapsed"]] - started)
+    refined
+  }
+  # Started from a fit of the rows one item at a time, with its curvature,
+  # the refined fit goes on from it at once.
+  if (identical(correctlaplace, "quadrature") && .ctFitIsJulia(startfit) &&
+      is.null(startfit$sample) &&
+      .ctCategoricalRefines(model_spec, intoverstates, optimcontrol) &&
+      !is.null(.ctBackendStoredHessian(startfit, as.numeric(startfit$estimate$raw)))) {
+    return(rowsfit(startfit, model_spec))
+  }
   .ctJuliaVariationalReset(model_spec)
   # A checkpoint from an earlier run of this fit is its start, and its modes
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
@@ -9857,6 +9909,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     out
   })
   nouncertainty <- "without standard errors, and ctFitUncertainty(fit) tries again"
+  # The refined fit's rows (`rowsfit()` above) start from this estimate and
+  # the curvature here, which is all that is measured on it.
+  if (uncertain && identical(correctlaplace, "quadrature") &&
+      .ctCategoricalRefines(out$model_spec, intoverstates, optimcontrol)) {
+    restore <- .ctStreamKeep()
+    out <- holdrepair(keep(measure(out, "hessian",
+      uncertaintycontrol[setdiff(names(uncertaintycontrol), "check")]),
+      "The uncertainty", nouncertainty))
+    restore()
+    return(rowsfit(out, out$model_spec))
+  }
   # A run that ended on a jump has no Laplace answer: the objective is not
   # continuous there, so it has no maximum. Its uncertainty is the curvature's
   # at that point all the same, and the stage below warns whatever
@@ -9935,6 +9998,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (continuing && !jumped && !identical(out$laplace$correction$draws, "redrawn")) {
     out <- holdrepair(keep(.ctLaplaceUncertaintyAtOptimum(out,
       function(fit) measure(fit, uncertainty)), "The uncertainty", nouncertainty))
+  }
+  # The categorical check, at the estimate the fit reports, after the
+  # random-effects check, whose log likelihood it adds to
+  # (R/ctCategoricalCheck.R). Not on a variational fit, whose log likelihood
+  # is that check's integral.
+  if (uncertain && !.ctBackendVariational(out$model_spec) &&
+      "categorical" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))) {
+    out <- holdrepair(keep(.ctCategoricalCheck(out, cores = cores, verbose = verbose),
+      "The categorical check", "unchecked"))
   }
   # What the check beside the curvature found, said once.
   checknote <- if (uncertain) .ctUncertaintyCheckNote(out) else NULL
@@ -10054,6 +10126,7 @@ print.ctJuliaFit <- function(x, ...) {
       "; variational bound ", format(x$estimate$loglik_lowerbound), ")") else
     if (identical(x$estimate$loglik_method, "variational_bound"))
       "(variational lower bound)", "\n")
+  if (!sampled) cat(.ctCategoricalCheckText(x))
   if (!is.null(x$estimate$loglik_weighted)) cat("  weighted log likelihood:",
     format(x$estimate$loglik_weighted), "(sampling weights)\n")
   if (!sampled) cat("  converged:", x$optim$converged, " iterations:",

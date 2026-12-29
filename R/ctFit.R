@@ -887,7 +887,10 @@ T0VARredundancies <- function(ctm) {
 #' the estimates is set by \code{optimcontrol$uncertaintyControl$quadratureTolerance},
 #' in standard errors (0.5 by default; see \code{\link{ctFitUncertainty}}).
 #' \code{ctFitUncertainty(fit, intoverpop = 'quadrature')} does the same after
-#' a fit.
+#' a fit. If two or more categorical indicators are observed in the same row
+#' of data, the fit is first repeated with the indicators of each row updated
+#' together, which can take several times as long as the first fit. Models
+#' without random effects can use \code{'quadrature'} for this alone.
 #'
 #' \code{'variational'} (\code{backend='julia'}, optimizing, experimental)
 #' integrates the random effects of each subject (or group) with an
@@ -1546,6 +1549,12 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   if(any(ctstanmodel$manifesttype %in% 5)) {
     ctstanmodel <- .ctMixtureFillMaxrt(ctstanmodel, datalong)
     .ctMixtureCheckMaxrt(ctstanmodel)
+  }
+  # Without random effects, 'quadrature' refines rows of categorical items
+  # alone, on the route such a model takes (R/ctCategoricalCheck.R).
+  if(quadrature && !.ctAnyVarying(ctstanmodel)) {
+    intoverpop <- 'auto'
+    optimcontrol$.refit <- 'rows'
   }
   setup <- .ctFitModelSetup(ctstanmodel, backend = backend,
     intoverpop = intoverpop, intoverstates = intoverstates, sample = sample,

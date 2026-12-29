@@ -2470,7 +2470,9 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
 .ctLaplaceCheckedGap <- function(fit) {
   e <- fit$estimate
   if (!identical(e$loglik_method, "checked") || is.null(e$loglik_laplace)) return(NULL)
-  gap <- as.numeric(e$loglik) - as.numeric(e$loglik_laplace)
+  # Without the categorical check's gap (`.ctCategoricalCheckedLoglik()`).
+  gap <- as.numeric(e$loglik) - as.numeric(e$loglik_laplace) -
+    as.numeric(.ctJuliaOr(e$loglik_categorical, 0))
   if (length(gap) != 1L || !is.finite(gap)) return(NULL)
   num <- function(x) {
     x <- suppressWarnings(as.numeric(x))

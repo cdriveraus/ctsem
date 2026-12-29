@@ -97,4 +97,4 @@ SystemRequirements: GNU make; Julia (>= 1.11), optional, for backend =
     'julia' (ctJuliaInstall() can install it)
 NeedsCompilation: yes
 Biarch: true
-Config/roxygen2/version: 8.1.0
+Config/roxygen2/version: 8.1.2
