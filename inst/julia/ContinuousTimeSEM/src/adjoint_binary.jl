@@ -83,6 +83,11 @@ mutable struct CTSEMBinaryRecord{T}
     # Where the intercepts are linearised (`ws.catprior`): the point the update
     # group was evaluated at.
     prior::Vector{T}
+    # Whether the row's items were conditioned on together
+    # (`_ekf_joint_row!`), and what that kept for its reverse; the fields
+    # from `applied` to `cbar` are then unused.
+    joint::Bool
+    jstore::CTSEMJointRowStore{T}
 end
 
 """
@@ -207,7 +212,7 @@ function _record_binary_rows!(tape, ws, pars, data, obs_col, rows, n)
         push!(tape.binaries, CTSEMBinaryRecord{T}(Int[], zeros(T, 0, n),
             zeros(T, 0, n), T[], T[], Vector{T}[], Int[], Int[], 0, Vector{T}[],
             Matrix{T}[], Vector{T}[], Tuple{T,T}[], Tuple{T,T,Matrix{T}}[], T[],
-            T[], T[]))
+            T[], T[], false, CTSEMJointRowStore{T}()))
     end
     # Refilled in place, as the tape's other records are (`_tape_fill!`): the
     # arrays of the last pass at this index already have the row's shape.
@@ -234,6 +239,7 @@ function _record_binary_rows!(tape, ws, pars, data, obs_col, rows, n)
     end
     _tape_fill!(record.prior, ws.catprior)
     record.applied = 0
+    record.joint = false
     push!(tape.program, (:binary, index))
     return record
 end
@@ -304,6 +310,7 @@ function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     # one that stopped on an observation it could not score was invalid.
     record.applied == k || error("binary record: the forward pass applied ",
         record.applied, " of ", k, " observations")
+    record.joint && return _reverse_joint_row!(x̄, P̄, θ̄ca, record, n, llbar)
     cbar = record.cbar
     length(cbar) == n || resize!(cbar, n)
     prior = record.prior

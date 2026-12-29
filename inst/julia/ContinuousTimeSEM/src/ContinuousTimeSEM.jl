@@ -95,6 +95,7 @@ include("mixture_types.jl")
 # The buffers and record of a row run once per drawn value, likewise
 # (drawn_update.jl).
 include("drawn_types.jl")
+include("categorical_joint_types.jl")
 include("sequential_update.jl")
 include("workspace_buffers.jl")
 include("kalman_filters.jl")
@@ -159,6 +160,7 @@ include("binary_measurement.jl")
 include("wiener_measurement.jl")
 # A manifest's mixture components, over the kinds those two define.
 include("component_mixture.jl")
+include("categorical_joint_row.jl")
 # After binary_measurement.jl and kalman_trace.jl: the predictive distribution
 # function of a non-Gaussian observation, taken in the update for the trace.
 include("item_pit.jl")

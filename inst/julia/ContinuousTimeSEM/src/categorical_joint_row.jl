@@ -1,0 +1,951 @@
+"""
+A row's categorical items conditioned on together.
+
+A row with one categorical item is conditioned on exactly by the scalar update
+(`_ekf_binary_update!`). With several, applying them one at a time projects the
+state to a Gaussian after each, and the projections compound: on the affect
+pilot's rows of up to fourteen censored items on two to five directions the
+one pass erred by 0.01 nats a row on average and up to 2 in a row, and on
+simulated rows of binary, ordinal and censored items at a predictor sd of 4 by
+0.03 to 0.14 (`review/CATEGORICAL-row-update-item-order-against-exact-2026-12-28.md`).
+So a row of two or more is integrated as one:
+
+    x̃ = x - x̄ ~ N(0, P),  η = η̄ + Λ x̃ (+ a dispersion term per item),
+    Z = ∫ N(z; 0, I) ∏ p(y_i | η_i(z)) dz,   η(z) = η̄ + G z,
+
+in coordinates `z` of the states the row's items load, `Q`, whitened by the
+factor `L` of their covariance (`G = Λ[:, Q] L`), with a coordinate more for
+each count's dispersion and Wiener item's drift variability, which the scalar
+update adds to the predictor's variance (`_count_dispersion`). The integral is
+a sparse grid (Smolyak's, on Gauss-Hermite rules) placed at the one pass's
+posterior in those coordinates and scaled by its covariance's factor; no mode
+search, so the rule is an explicit smooth function of the row and its
+derivatives are plain. The state is then updated from the coordinates'
+posterior moments: `x = x̄ + B m_z`, `P = P - B (I - V_z) B'`, with `B` the
+state's covariance with the coordinates.
+
+The forward (`_jr_forward!`) and its reverse (`_jr_reverse!`) are written once,
+generic in the number type: the filter runs them at `Float64`, the second-order
+sweep at its jets (`_tan_joint_row!`), so there is no transcription with
+tangents to keep in step. The pointwise likelihoods and their partials are the
+engine's own (`_category_loglikelihood`, `_category_floor_partials!`), and so
+are the one pass's moments and their Jacobian (`_binary_moments`,
+`_binary_moment_jacobian`), so every measurement kind is covered as the scalar
+update covers it.
+
+The grid's level is 3 (exact to total degree 7: 7 nodes on one coordinate,
+105 on three, 341 on five), or the largest below it whose nodes fit a budget
+of 400 (`ctsem_set_joint_row_rule!`). Measured on 1183 of the affect pilot's
+rows against Genz's box probability, level 3 on five coordinates erred 2.5e-4
+nats a row on average and at most 0.024, level 2 1.3e-3; the one pass 0.014
+and at most 1.0 (`scripts/categorical-joint-row-update-all-kinds-2026-12/`).
+`ctsem_set_joint_row!(false)` restores the one pass.
+"""
+
+# Whether a row of two or more categorical items is integrated as one.
+const _CTSEM_JOINT_ROW = Ref(true)
+
+"""
+    ctsem_set_joint_row!(on)
+
+Whether a row's categorical items are conditioned on together (`true`, the
+default: `categorical_joint_row.jl`) or one at a time with a Gaussian
+projection between (`false`), the oracle for comparing the two. Read at every
+row, so it holds from the next evaluation.
+"""
+function ctsem_set_joint_row!(on::Bool)
+    _CTSEM_JOINT_ROW[] = on
+    return on
+end
+
+# A jointly integrated row's grid: its level, and the most nodes it may take.
+const _CTSEM_JOINT_ROW_LEVEL = Ref(3)
+const _CTSEM_JOINT_ROW_NODES = Ref(400)
+
+"""
+    ctsem_set_joint_row_rule!(; level = 3, nodes = 400)
+
+The sparse grid a jointly integrated row takes: `level`, or the largest level
+below it whose nodes fit `nodes`, at least 1. Clears the grids built so far.
+"""
+function ctsem_set_joint_row_rule!(; level::Integer=3, nodes::Integer=400)
+    level >= 1 || throw(ArgumentError("a grid's level is at least 1"))
+    lock(_JOINT_GRID_LOCK) do
+        _CTSEM_JOINT_ROW_LEVEL[] = Int(level)
+        _CTSEM_JOINT_ROW_NODES[] = Int(nodes)
+        _JOINT_GRIDS[] = Union{Nothing,_JointGrid}[]
+    end
+    return (level, nodes)
+end
+
+"""A row's sparse grid on `r` coordinates: nodes `U` (`r x N`), weights `w`
+against the standard normal, and `|u|^2 / 2` at each node."""
+struct _JointGrid
+    U::Matrix{Float64}
+    w::Vector{Float64}
+    uu::Vector{Float64}
+end
+
+# By the number of coordinates. Read without the lock: a miss builds a new
+# table and replaces the old one whole, so a reader holds one or the other.
+const _JOINT_GRIDS = Ref(Union{Nothing,_JointGrid}[])
+const _JOINT_GRID_LOCK = ReentrantLock()
+
+"""
+Smolyak's sparse grid of level `ell` on `d` coordinates, on probabilists'
+Gauss-Hermite rules of 1, 3, 5, ... nodes by the combination technique, nodes
+merged: exact for polynomials of total degree `2 ell + 1` against the standard
+normal. Some weights are negative.
+"""
+function _jr_smolyak(d::Int, ell::Int)
+    q = d + ell
+    acc = Dict{Vector{Float64},Float64}()
+    rules = map(1:(ell + 1)) do i
+        t, w = _gauss_hermite(2i - 1)
+        (sqrt(2.0) .* t, w ./ sqrt(pi))
+    end
+    for idx in Iterators.product(ntuple(_ -> 1:(ell + 1), d)...)
+        s = sum(idx)
+        (q - d + 1 <= s <= q) || continue
+        c = (-1)^(q - s) * binomial(d - 1, q - s)
+        for nidx in Iterators.product((1:length(rules[i][1]) for i in idx)...)
+            x = [rules[idx[j]][1][nidx[j]] for j in 1:d]
+            wt = c * prod(rules[idx[j]][2][nidx[j]] for j in 1:d)
+            # Plus zero, so a node at -0.0 merges with one at 0.0.
+            key = round.(x; digits=12) .+ 0.0
+            acc[key] = get(acc, key, 0.0) + wt
+        end
+    end
+    keys_ = sort!(collect(keys(acc)))
+    keep = [k for k in keys_ if abs(acc[k]) > 1e-15]
+    U = Matrix{Float64}(undef, d, length(keep))
+    w = Vector{Float64}(undef, length(keep))
+    for (j, k) in enumerate(keep)
+        U[:, j] = k
+        w[j] = acc[k]
+    end
+    return U, w
+end
+
+"""The grid a row on `r` coordinates takes (`_JointGrid`), built once."""
+@inline function _joint_grid(r::Int)
+    table = _JOINT_GRIDS[]
+    if r <= length(table)
+        g = @inbounds table[r]
+        g === nothing || return g
+    end
+    return _joint_grid_build(r)
+end
+
+@noinline function _joint_grid_build(r::Int)
+    lock(_JOINT_GRID_LOCK) do
+        table = _JOINT_GRIDS[]
+        if r <= length(table)
+            g = table[r]
+            g === nothing || return g
+        end
+        budget = _CTSEM_JOINT_ROW_NODES[]
+        U, w = _jr_smolyak(r, 1)
+        for ell in 2:_CTSEM_JOINT_ROW_LEVEL[]
+            U2, w2 = _jr_smolyak(r, ell)
+            length(w2) <= budget || break
+            U, w = U2, w2
+        end
+        uu = [sum(abs2, view(U, :, j)) / 2 for j in axes(U, 2)]
+        g = _JointGrid(U, w, uu)
+        new = Vector{Union{Nothing,_JointGrid}}(nothing, max(r, length(table)))
+        copyto!(new, table)
+        new[r] = g
+        _JOINT_GRIDS[] = new
+        return g
+    end
+end
+
+"""
+`(reach, dispersed)`: per manifest, the states its measurement Jacobian's row
+can be nonzero on, and whether it carries a dispersion coordinate (a count or
+Wiener item whose MANIFESTVAR cell can be nonzero, which the scalar update adds
+to the predictor's variance). Read off the specification with every free cell
+and every cell a transform writes at a nonzero probe, and the fixed ones at
+their values: a state outside an item's reach is one no evaluation loads.
+"""
+function _ctsem_measurement_reach(sp, n::Int)
+    m = length(sp.manifesttype)
+    probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
+    map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
+    for written in (sp.transform_indices, sp.predict_transforms_indices,
+        sp.update_transforms_indices, sp.td_transforms_indices)
+        for k in 1:min(length(written), length(probe))
+            written[k] && (probe[k] = 0.29 + 0.007 * k)
+        end
+    end
+    pars = CTSEMPars(probe, sp.parameter_axis)
+    Jy = pars.Jy
+    reach = [Int[j for j in 1:n if !iszero(Jy[i, j])] for i in 1:m]
+    dispersed = fill(false, m)
+    for i in 1:m
+        kind = _item_kind(sp, i)
+        dispersed[i] = (kind == CTSEM_OBS_COUNT || kind == CTSEM_OBS_WIENER) &&
+            hasproperty(pars, :MANIFESTVAR) && !iszero(pars.MANIFESTVAR[i, i])
+    end
+    return (reach, dispersed)
+end
+
+"""Grow `st` to hold `k` items, `n` states, `r` coordinates and `N` nodes."""
+function _jr_capacity!(st::CTSEMJointRowStore{T}, k::Int, n::Int, r::Int,
+    N::Int) where {T}
+    if k > st.ck || n > st.cn || r > st.cr
+        ck, cn, cr = max(k, st.ck), max(n, st.cn), max(r, st.cr)
+        st.ck, st.cn, st.cr = ck, cn, cr
+        resize!(st.kinds, ck)
+        resize!(st.ys, ck)
+        while length(st.taus) < ck
+            push!(st.taus, T[])
+            push!(st.taubar, T[])
+            push!(st.pJ, zeros(T, 0, 0))
+            push!(st.Jf, zeros(T, 0, 0))
+        end
+        st.lam = zeros(T, ck, cn)
+        st.mu = zeros(T, ck)
+        st.dcol = zeros(Int, ck)
+        st.sig = zeros(T, ck)
+        st.x0 = zeros(T, cn)
+        st.P0 = zeros(T, cn, cn)
+        st.eta = zeros(T, ck)
+        st.G = zeros(T, ck, cr)
+        st.L = zeros(T, cn, cn)
+        st.B = zeros(T, cn, cr)
+        st.m = zeros(T, cr)
+        st.V = zeros(T, cr, cr)
+        st.C = zeros(T, cr, cr)
+        st.mz = zeros(T, cr)
+        st.Vz = zeros(T, cr, cr)
+        st.pm = zeros(T, cr, ck)
+        st.pV = zeros(T, cr, cr, ck)
+        st.pc = zeros(T, cr, ck)
+        st.pa = zeros(T, ck)
+        st.pb = zeros(T, ck)
+        st.poff = zeros(T, ck)
+        st.pv = zeros(T, ck)
+        st.pfloor = fill(true, ck)
+        st.etabar = zeros(T, ck)
+        st.Gbar = zeros(T, ck, cr)
+        st.lambar = zeros(T, ck, cn)
+        st.mubar = zeros(T, ck)
+        st.sigbar = zeros(T, ck)
+        st.v1, st.v2, st.v3, st.v4, st.v5 =
+            zeros(T, cr), zeros(T, cr), zeros(T, cr), zeros(T, cr), zeros(T, cr)
+        st.R1, st.R2, st.R3, st.R4 =
+            zeros(T, cr, cr), zeros(T, cr, cr), zeros(T, cr, cr), zeros(T, cr, cr)
+        st.N1, st.N2, st.N3 = zeros(T, cn, cr), zeros(T, cn, cr), zeros(T, cn, cr)
+        st.cN = 0
+    end
+    if N > st.cN || size(st.Z, 1) < st.cr
+        st.cN = max(N, st.cN)
+        st.Z = zeros(T, st.cr, st.cN)
+        st.lg = zeros(T, st.cN)
+    end
+    return st
+end
+
+"""
+Set `st` up for a row of the categorical manifests `items`, in the order they
+are applied, on `n` states: the states they load, `Q`, and each item's
+dispersion coordinate; their count `r` with `Q`'s.
+"""
+function _jr_prepare!(st::CTSEMJointRowStore{T}, items, n::Int, reach,
+    dispersed) where {T}
+    k = length(items)
+    Q = st.Q
+    empty!(Q)
+    nd = 0
+    @inbounds for i in items
+        for j in reach[i]
+            j in Q || push!(Q, j)
+        end
+        dispersed[i] && (nd += 1)
+    end
+    sort!(Q)
+    q = length(Q)
+    r = q + nd
+    N = r == 0 ? 0 : length(_joint_grid(r).w)
+    _jr_capacity!(st, k, n, r, N)
+    st.k, st.n, st.q, st.r, st.N = k, n, q, r, N
+    d = q
+    @inbounds for (j, i) in enumerate(items)
+        st.dcol[j] = dispersed[i] ? (d += 1) : 0
+    end
+    return st
+end
+
+"""
+`L L' = A[idx, idx]` (`idx === nothing`: `A[1:p, 1:p]`), lower, by columns; a
+pivot at or under `rel` times its diagonal element, or the variance floor,
+leaves its column zero, a direction with no variance.
+"""
+function _jr_chol!(L::AbstractMatrix{T}, A::AbstractMatrix{T}, idx, p::Int,
+    rel::Float64) where {T}
+    ix(a) = idx === nothing ? a : @inbounds(idx[a])
+    @inbounds for j in 1:p
+        ajj = A[ix(j), ix(j)]
+        s = ajj
+        for c in 1:(j - 1)
+            s -= L[j, c] * L[j, c]
+        end
+        for i in 1:(j - 1)
+            L[i, j] = zero(T)
+        end
+        if _primal(s) > max(rel * _primal(ajj), _CTSEM_MIN_VARIANCE[])
+            d = sqrt(s)
+            L[j, j] = d
+            for i in (j + 1):p
+                t = A[ix(i), ix(j)]
+                for c in 1:(j - 1)
+                    t -= L[i, c] * L[j, c]
+                end
+                L[i, j] = t / d
+            end
+        else
+            for i in j:p
+                L[i, j] = zero(T)
+            end
+        end
+    end
+    return L
+end
+
+"""
+`Abar`, `p x p` and symmetric, the cotangent of `A` in `L = chol(A)` given
+`Lbar`'s lower triangle: `sym(L^{-T} Φ(L' Lbar) L^{-1})`, Φ the lower
+triangle with its diagonal halved. A dead pivot's row and column of `L^{-1}`
+are taken as zero. `W1`, `W2` scratch, `p x p` at least.
+"""
+function _jr_chol_reverse!(Abar::AbstractMatrix{T}, L::AbstractMatrix{T},
+    Lbar::AbstractMatrix{T}, p::Int, W1::AbstractMatrix{T},
+    W2::AbstractMatrix{T}) where {T}
+    @inbounds begin
+        # W1 = Φ(L' Lbar).
+        for b in 1:p, a in 1:p
+            if a < b
+                W1[a, b] = zero(T)
+                continue
+            end
+            t = zero(T)
+            for c in a:p
+                t += L[c, a] * Lbar[c, b]
+            end
+            W1[a, b] = a == b ? t / 2 : t
+        end
+        # W2 = L^{-T} W1: L' W2 = W1, by back substitution down each column.
+        for b in 1:p
+            for a in p:-1:1
+                t = W1[a, b]
+                for c in (a + 1):p
+                    t -= L[c, a] * W2[c, b]
+                end
+                d = L[a, a]
+                W2[a, b] = iszero(_primal(d)) ? zero(T) : t / d
+            end
+        end
+        # W1 = W2 L^{-1}: W1 L = W2, along each row.
+        for a in 1:p
+            for b in p:-1:1
+                t = W2[a, b]
+                for c in (b + 1):p
+                    t -= W1[a, c] * L[c, b]
+                end
+                d = L[b, b]
+                W1[a, b] = iszero(_primal(d)) ? zero(T) : t / d
+            end
+        end
+        for b in 1:p, a in 1:p
+            Abar[a, b] = (W1[a, b] + W1[b, a]) / 2
+        end
+    end
+    return Abar
+end
+
+"""
+The row's integral in its coordinates (the file's docstring): the one pass's
+posterior `(m, V)` from the standard normal, the grid at `m + C u`, `C C' =
+V`; the log likelihood, and the coordinates' posterior mean and covariance in
+`st.mz`, `st.Vz`. `-Inf` where the row has no support. With `trace`, the one
+pass's steps and its moments' Jacobians are kept for the reverse.
+"""
+function _jr_integrate!(st::CTSEMJointRowStore{T}, trace::Bool) where {T}
+    k, r = st.k, st.r
+    G, eta = st.G, st.eta
+    m, V, C, mz, Vz = st.m, st.V, st.C, st.mz, st.Vz
+    nodes, weights = _binary_rule()
+    if r == 0
+        # The items load nothing that varies: the likelihood at the means.
+        ll = zero(T)
+        @inbounds for i in 1:k
+            ll += _category_loglikelihood(eta[i], st.ys[i], st.taus[i], st.kinds[i])
+        end
+        return ll
+    end
+    @inbounds for a in 1:r
+        m[a] = zero(T)
+        for b in 1:r
+            V[a, b] = a == b ? one(T) : zero(T)
+        end
+    end
+    c = st.v1
+    @inbounds for j in 1:k
+        a = eta[j]
+        for p in 1:r
+            a += G[j, p] * m[p]
+        end
+        b = zero(T)
+        for p in 1:r
+            acc = zero(T)
+            for s in 1:r
+                acc += V[p, s] * G[j, s]
+            end
+            c[p] = acc
+            b += G[j, p] * acc
+        end
+        if trace
+            for p in 1:r
+                st.pm[p, j] = m[p]
+                st.pc[p, j] = c[p]
+                for s in 1:r
+                    st.pV[p, s, j] = V[p, s]
+                end
+            end
+            st.pa[j] = a
+            st.pb[j] = b
+        end
+        st.pfloor[j] = true
+        _primal(b) > _CTSEM_MIN_VARIANCE[] || continue
+        if trace
+            lz, off, v, J = _binary_moment_jacobian(a, b, st.ys[j], nodes, weights,
+                st.taus[j], st.kinds[j], st.pJ[j])
+            st.pJ[j] = J
+        else
+            lz, off, v = _binary_moments(a, sqrt(b), st.ys[j], nodes, weights,
+                st.taus[j], st.kinds[j])
+        end
+        isfinite(_primal(lz)) || continue
+        st.pfloor[j] = false
+        if trace
+            st.poff[j] = off
+            st.pv[j] = v
+        end
+        shift = off / b
+        shrink = (one(T) - v / b) / b
+        for p in 1:r
+            m[p] += c[p] * shift
+        end
+        for s in 1:r, p in s:r
+            V[p, s] -= shrink * c[p] * c[s]
+        end
+        for s in 1:r, p in 1:(s - 1)
+            V[p, s] = V[s, p]
+        end
+    end
+    _jr_chol!(C, V, nothing, r, 0.0)
+    grid = _joint_grid(r)
+    U, w, uu = grid.U, grid.w, grid.uu
+    N = st.N
+    Z, lg = st.Z, st.lg
+    Mx = -Inf
+    @inbounds for jn in 1:N
+        zz = zero(T)
+        for a in 1:r
+            za = m[a]
+            for b in 1:a
+                za += C[a, b] * U[b, jn]
+            end
+            Z[a, jn] = za
+            zz += za * za
+        end
+        l = uu[jn] - zz / 2
+        for i in 1:k
+            η = eta[i]
+            for a in 1:r
+                η += G[i, a] * Z[a, jn]
+            end
+            l += _category_loglikelihood(η, st.ys[i], st.taus[i], st.kinds[i])
+        end
+        lg[jn] = l
+        pl = Float64(_primal(l))
+        (isfinite(pl) && pl > Mx) && (Mx = pl)
+    end
+    isfinite(Mx) || return T(-Inf)
+    S = zero(T)
+    @inbounds for a in 1:r
+        mz[a] = zero(T)
+    end
+    @inbounds for jn in 1:N
+        isfinite(_primal(lg[jn])) || continue
+        e = w[jn] * exp(lg[jn] - Mx)
+        S += e
+        for a in 1:r
+            mz[a] += e * Z[a, jn]
+        end
+    end
+    _primal(S) > 0 || return T(-Inf)
+    @inbounds for a in 1:r
+        mz[a] /= S
+        for b in 1:r
+            Vz[a, b] = zero(T)
+        end
+    end
+    @inbounds for jn in 1:N
+        isfinite(_primal(lg[jn])) || continue
+        e = w[jn] * exp(lg[jn] - Mx) / S
+        for b in 1:r
+            db = Z[b, jn] - mz[b]
+            for a in b:r
+                Vz[a, b] += e * (Z[a, jn] - mz[a]) * db
+            end
+        end
+    end
+    @inbounds for b in 1:r, a in 1:(b - 1)
+        Vz[a, b] = Vz[b, a]
+    end
+    st.Mx = Mx
+    st.S = S
+    logZ = Mx + log(S)
+    @inbounds for a in 1:r
+        logZ += log(C[a, a])
+    end
+    return logZ
+end
+
+"""
+The row's update (the file's docstring) from the state `x` and covariance
+`P`, both overwritten, with `st` holding the row (`_jr_prepare!` and its
+items' Jacobian rows, intercepts, extras, kinds and values); its log
+likelihood, `-Inf` where it has none and nothing moved. Generic in `T`.
+"""
+function _jr_forward!(st::CTSEMJointRowStore{T}, x::AbstractVector{T},
+    P::AbstractMatrix{T}, trace::Bool) where {T}
+    k, n, q, r = st.k, st.n, st.q, st.r
+    Q, dcol = st.Q, st.dcol
+    x0, P0, L, G, B = st.x0, st.P0, st.L, st.G, st.B
+    @inbounds for s in 1:n
+        x0[s] = x[s]
+        for t in 1:n
+            P0[t, s] = P[t, s]
+        end
+    end
+    @inbounds for j in 1:k
+        e = st.mu[j]
+        for s in 1:n
+            e += st.lam[j, s] * x0[s]
+        end
+        st.eta[j] = e
+    end
+    _jr_chol!(L, P0, Q, q, 1e-12)
+    @inbounds for j in 1:k
+        for a in 1:r
+            g = zero(T)
+            if a <= q
+                for b in a:q
+                    g += st.lam[j, Q[b]] * L[b, a]
+                end
+            end
+            G[j, a] = g
+        end
+        dcol[j] > 0 && (G[j, dcol[j]] = st.sig[j])
+    end
+    # B = P0[:, Q] L^{-T}: L B' = P0[Q, :], one state at a time.
+    @inbounds for s in 1:n
+        for a in 1:q
+            t = P0[Q[a], s]
+            for b in 1:(a - 1)
+                t -= L[a, b] * B[s, b]
+            end
+            d = L[a, a]
+            B[s, a] = iszero(_primal(d)) ? zero(T) : t / d
+        end
+        for a in (q + 1):r
+            B[s, a] = zero(T)
+        end
+    end
+    logZ = _jr_integrate!(st, trace)
+    st.logZ = logZ
+    (r == 0 || !isfinite(_primal(logZ))) && return logZ
+    mz, Vz = st.mz, st.Vz
+    BM = st.N1
+    # x = x0 + B m_z; P = P0 - B (I - V_z) B', on the lower triangle and mirrored.
+    @inbounds for s in 1:n
+        acc = x0[s]
+        for a in 1:r
+            acc += B[s, a] * mz[a]
+            t = B[s, a]
+            for b in 1:r
+                t -= B[s, b] * Vz[b, a]
+            end
+            BM[s, a] = t
+        end
+        x[s] = acc
+    end
+    @inbounds for s in 1:n, t in s:n
+        acc = P0[t, s]
+        for a in 1:r
+            acc -= BM[t, a] * B[s, a]
+        end
+        P[t, s] = acc
+    end
+    @inbounds for s in 1:n, t in 1:(s - 1)
+        P[t, s] = P[s, t]
+    end
+    return logZ
+end
+
+"""
+The integral's reverse: from the cotangents of the log likelihood `lbar`, of
+the coordinates' posterior mean `mzbar` and covariance `Vzbar`, the
+cotangents of the predictors' means and loadings into `st.etabar`, `st.Gbar`,
+and of each item's extras into `st.taubar`. Every node's pointwise partials
+are taken again (`_category_floor_partials!`); the one pass is reversed from
+its kept steps.
+"""
+function _jr_integrate_reverse!(st::CTSEMJointRowStore{T}, lbar::T,
+    mzbar::AbstractVector{T}, Vzbar::AbstractMatrix{T}) where {T}
+    k, r, N = st.k, st.r, st.N
+    G, eta, Z, lg = st.G, st.eta, st.Z, st.lg
+    m, C, mz, Vz = st.m, st.C, st.mz, st.Vz
+    etabar, Gbar = st.etabar, st.Gbar
+    @inbounds for i in 1:k
+        etabar[i] = zero(T)
+        for a in 1:r
+            Gbar[i, a] = zero(T)
+        end
+        tb = st.taubar[i]
+        resize!(tb, length(st.taus[i]))
+        fill!(tb, zero(T))
+        e = length(st.taus[i])
+        Jf = st.Jf[i]
+        size(Jf) == (3, 2 + e) || (st.Jf[i] = zeros(T, 3, 2 + e))
+    end
+    if r == 0
+        @inbounds for i in 1:k
+            Jf = st.Jf[i]
+            fill!(Jf, zero(T))
+            _category_floor_partials!(Jf, eta[i], st.ys[i], st.taus[i], st.kinds[i])
+            etabar[i] += lbar * Jf[1, 1]
+            tb = st.taubar[i]
+            for t in eachindex(tb)
+                tb[t] += lbar * Jf[1, 2 + t]
+            end
+        end
+        return nothing
+    end
+    grid = _joint_grid(r)
+    U, w = grid.U, grid.w
+    mbar, zbar, d = st.v3, st.v4, st.v5
+    Cbar, Vs, Vbar = st.R2, st.R3, st.R4
+    tv = zero(T)
+    @inbounds for b in 1:r
+        mbar[b] = zero(T)
+        for a in 1:r
+            Cbar[a, b] = zero(T)
+            Vs[a, b] = Vzbar[a, b] + Vzbar[b, a]
+            tv += Vzbar[a, b] * Vz[a, b]
+        end
+    end
+    S, Mx = st.S, st.Mx
+    @inbounds for jn in 1:N
+        isfinite(_primal(lg[jn])) || continue
+        p = w[jn] * exp(lg[jn] - Mx) / S
+        q1 = zero(T)
+        for a in 1:r
+            d[a] = Z[a, jn] - mz[a]
+            q1 += mzbar[a] * d[a]
+        end
+        q2 = zero(T)
+        for b in 1:r, a in 1:r
+            q2 += d[a] * Vzbar[a, b] * d[b]
+        end
+        lgbar = p * (lbar + q1 + q2 - tv)
+        for a in 1:r
+            t = mzbar[a]
+            for b in 1:r
+                t += Vs[a, b] * d[b]
+            end
+            zbar[a] = p * t - lgbar * Z[a, jn]
+        end
+        for i in 1:k
+            η = eta[i]
+            for a in 1:r
+                η += G[i, a] * Z[a, jn]
+            end
+            Jf = st.Jf[i]
+            fill!(Jf, zero(T))
+            _category_floor_partials!(Jf, η, st.ys[i], st.taus[i], st.kinds[i])
+            ls = lgbar * Jf[1, 1]
+            etabar[i] += ls
+            for a in 1:r
+                Gbar[i, a] += ls * Z[a, jn]
+                zbar[a] += ls * G[i, a]
+            end
+            tb = st.taubar[i]
+            for t in eachindex(tb)
+                tb[t] += lgbar * Jf[1, 2 + t]
+            end
+        end
+        for a in 1:r
+            mbar[a] += zbar[a]
+            for b in 1:a
+                Cbar[a, b] += zbar[a] * U[b, jn]
+            end
+        end
+    end
+    @inbounds for a in 1:r
+        iszero(_primal(C[a, a])) || (Cbar[a, a] += lbar / C[a, a])
+    end
+    _jr_chol_reverse!(Vbar, C, Cbar, r, st.R1, Vs)
+    # The one pass, last item first.
+    cbar = st.v1
+    @inbounds for j in k:-1:1
+        st.pfloor[j] && continue
+        b = st.pb[j]
+        off, v = st.poff[j], st.pv[j]
+        J = st.pJ[j]
+        shift = off / b
+        shrink = (one(T) - v / b) / b
+        shiftbar = zero(T)
+        shrinkbar = zero(T)
+        for p in 1:r
+            shiftbar += mbar[p] * st.pc[p, j]
+        end
+        for p in 1:r
+            t = zero(T)
+            for s in 1:r
+                t += (Vbar[p, s] + Vbar[s, p]) * st.pc[s, j]
+                shrinkbar -= st.pc[p, j] * Vbar[p, s] * st.pc[s, j]
+            end
+            cbar[p] = mbar[p] * shift - shrink * t
+        end
+        bb = b * b
+        offbar = shiftbar / b
+        bbar = -shiftbar * off / bb + shrinkbar * (-one(T) / bb + 2 * v / (bb * b))
+        vbar = -shrinkbar / bb
+        abar = offbar * J[2, 1] + vbar * J[3, 1]
+        bbar += offbar * J[2, 2] + vbar * J[3, 2]
+        if size(J, 2) > 2
+            tb = st.taubar[j]
+            for t in eachindex(tb)
+                tb[t] += offbar * J[2, 2 + t] + vbar * J[3, 2 + t]
+            end
+        end
+        # a = η̄_j + g'm; b = g'V g, directly; c = V g.
+        etabar[j] += abar
+        for p in 1:r
+            g = G[j, p]
+            Gbar[j, p] += abar * st.pm[p, j] + 2 * bbar * st.pc[p, j]
+            mbar[p] += abar * g
+            t = zero(T)
+            for s in 1:r
+                t += st.pV[p, s, j] * cbar[s]
+            end
+            Gbar[j, p] += t
+        end
+        for s in 1:r, p in 1:r
+            Vbar[p, s] += bbar * G[j, p] * G[j, s] + cbar[p] * G[j, s]
+        end
+    end
+    return nothing
+end
+
+"""
+The row update's reverse at what `st` kept from its forward: `xbar`, `Pbar`,
+the cotangents of the updated state and covariance, become those of the state
+and covariance it was applied to; the log likelihood's is `llbar`. The items'
+Jacobian rows', intercepts', extras' and dispersions' cotangents into
+`st.lambar`, `st.mubar`, `st.taubar` and `st.sigbar`. Generic in `T`.
+"""
+function _jr_reverse!(st::CTSEMJointRowStore{T}, xbar::AbstractVector{T},
+    Pbar::AbstractMatrix{T}, llbar::T) where {T}
+    k, n, q, r = st.k, st.n, st.q, st.r
+    Q, dcol = st.Q, st.dcol
+    x0, L, G, B = st.x0, st.L, st.G, st.B
+    mz, Vz = st.mz, st.Vz
+    mzbar, Vzbar = st.v2, st.R1
+    Bbar, BM, PB = st.N1, st.N2, st.N3
+    if r > 0
+        @inbounds for a in 1:r
+            t = zero(T)
+            for s in 1:n
+                t += B[s, a] * xbar[s]
+            end
+            mzbar[a] = t
+        end
+        @inbounds for a in 1:r, s in 1:n
+            t = B[s, a]
+            for b in 1:r
+                t -= B[s, b] * Vz[b, a]
+            end
+            BM[s, a] = t
+            Bbar[s, a] = xbar[s] * mz[a]
+        end
+        # P = P0 - B M B', M = I - V_z: Bbar -= (Pbar + Pbar') B M, and
+        # V_z's cotangent is B' Pbar B.
+        @inbounds for a in 1:r, s in 1:n
+            t = zero(T)
+            u = zero(T)
+            for v in 1:n
+                t += (Pbar[s, v] + Pbar[v, s]) * BM[v, a]
+                u += Pbar[s, v] * B[v, a]
+            end
+            Bbar[s, a] -= t
+            PB[s, a] = u
+        end
+        @inbounds for b in 1:r, a in 1:r
+            t = zero(T)
+            for s in 1:n
+                t += B[s, a] * PB[s, b]
+            end
+            Vzbar[a, b] = t
+        end
+    end
+    # The integral's reverse takes R1 to R4 as scratch once it has read Vzbar.
+    _jr_integrate_reverse!(st, llbar, mzbar, Vzbar)
+    etabar, Gbar = st.etabar, st.Gbar
+    # η̄_j = μ_j + λ_j'x0.
+    @inbounds for j in 1:k
+        st.mubar[j] = etabar[j]
+        for s in 1:n
+            st.lambar[j, s] = etabar[j] * x0[s]
+            xbar[s] += st.lam[j, s] * etabar[j]
+        end
+        st.sigbar[j] = dcol[j] > 0 ? Gbar[j, dcol[j]] : zero(T)
+    end
+    q == 0 && return nothing
+    # G[:, 1:q] = λ[:, Q] L.
+    Lbar = st.R2
+    W = st.N2
+    @inbounds for a in 1:q, b in 1:q
+        Lbar[b, a] = zero(T)
+    end
+    @inbounds for j in 1:k, a in 1:q
+        gb = Gbar[j, a]
+        for b in a:q
+            st.lambar[j, Q[b]] += gb * L[b, a]
+            Lbar[b, a] += st.lam[j, Q[b]] * gb
+        end
+    end
+    # B[:, 1:q] = P0[:, Q] L^{-T}: W = Bbar L^{-1}, onto the cells read, and
+    # Lbar -= W'B.
+    @inbounds for s in 1:n
+        for a in q:-1:1
+            t = Bbar[s, a]
+            for c in (a + 1):q
+                t -= W[s, c] * L[c, a]
+            end
+            d = L[a, a]
+            W[s, a] = iszero(_primal(d)) ? zero(T) : t / d
+        end
+        for a in 1:q
+            Pbar[Q[a], s] += W[s, a]
+        end
+    end
+    @inbounds for b in 1:q, a in b:q
+        t = zero(T)
+        for s in 1:n
+            t += W[s, a] * B[s, b]
+        end
+        Lbar[a, b] -= t
+    end
+    # L = chol(P0[Q, Q]).
+    Abar = st.R3
+    _jr_chol_reverse!(Abar, L, Lbar, q, st.R4, st.R1)
+    @inbounds for b in 1:q, a in 1:q
+        Pbar[Q[a], Q[b]] += Abar[a, b]
+    end
+    return nothing
+end
+
+"""
+    _ekf_joint_row!(ws, pars, data, obs_col, items, record)
+
+The filter's update for a row's categorical manifests `items` (two or more, in
+the order they are applied) together, from `ws.state` and `ws.P_predict`
+(the row's Gaussian items' posterior); their log likelihood, or `nothing`
+where the row has no support. A traced pass keeps the row in its record's
+store for `_reverse_joint_row!`.
+"""
+function _ekf_joint_row!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
+    obs_col::Int, items, record)
+    T = eltype(ws.state)
+    n = ws.state_dim
+    sp = ws.sp
+    st = record === nothing ? ws.jointrow : record.jstore
+    _jr_prepare!(st, items, n, ws.catreach, ws.catdispersed)
+    prior = ws.catprior
+    @inbounds for (j, i) in enumerate(items)
+        for s in 1:n
+            st.lam[j, s] = pars.Jy[i, s]
+        end
+        st.mu[j] = _ekf_categorical_offset(pars, i, prior, n)
+        τ = _ordinal_thresholds!(ws, pars, i)
+        kind = _item_kind(sp, i)
+        _jr_item!(st, j, τ, kind, Float64(data[i, obs_col]))
+    end
+    logZ = _jr_forward!(st, ws.state, ws.P_predict.data, record !== nothing)
+    if record !== nothing
+        record.joint = true
+        record.applied = length(items)
+    end
+    return isfinite(_primal(logZ)) ? logZ : nothing
+end
+
+"""
+Item `j` of the row in `st`: its extras `τ` (copied), kind and value, and its
+dispersion where it has a coordinate for one, a count's or a Wiener item's
+first extra (`_count_dispersion`). A Wiener item's drift variability is then
+its coordinate's, and its pointwise likelihood takes none.
+"""
+function _jr_item!(st::CTSEMJointRowStore{T}, j::Int, τ, kind::Int, y::Float64) where {T}
+    tj = st.taus[j]
+    resize!(tj, length(τ))
+    @inbounds for t in eachindex(τ)
+        tj[t] = τ[t]
+    end
+    st.kinds[j] = kind
+    st.ys[j] = y
+    if st.dcol[j] > 0
+        st.sig[j] = _count_dispersion(tj, T)
+        kind == CTSEM_OBS_WIENER && !isempty(tj) && (tj[1] = zero(T))
+    else
+        st.sig[j] = zero(T)
+    end
+    return st
+end
+
+"""
+    _reverse_joint_row!(x̄, P̄, θ̄ca, record, n, llbar)
+
+`_ekf_joint_row!`'s reverse, at the row its record's store kept: the
+cotangents of the state and covariance after the row, `x̄` and `P̄`, become
+those before it, and the items' cells take theirs, as `_reverse_binary!`
+hands them on.
+"""
+function _reverse_joint_row!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
+    record::CTSEMBinaryRecord{T}, n::Int, llbar::T) where {T}
+    st = record.jstore
+    _jr_reverse!(st, x̄, P̄, llbar)
+    priorbar = record.priorbar
+    prior = record.prior
+    θ̄Jy = θ̄ca.Jy
+    @inbounds for j in 1:st.k
+        row = record.rows[j]
+        for s in 1:n
+            θ̄Jy[row, s] += st.lambar[j, s]
+        end
+        _intercept_cotangent!(θ̄ca, priorbar, record, j, row, prior, st.mubar[j], n)
+        kind = record.kinds[j]
+        τ = record.thresholds[j]
+        tb = st.taubar[j]
+        if !isempty(τ) && kind != CTSEM_OBS_COUNT
+            _extras_cotangent!(θ̄ca, row, record.asymptoterows[j], τ, kind, t -> tb[t])
+        end
+        st.dcol[j] > 0 && (θ̄ca.MANIFESTVAR[row, row] += st.sigbar[j])
+    end
+    return nothing
+end
