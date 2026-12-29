@@ -1562,6 +1562,14 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # nearly one (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md, part
 # 20). A model with parameters the fit lacks takes none: what its new
 # coordinates' entries should be is not measured.
+#
+# A Hessian that curves the wrong way along some direction, as one differenced
+# across a jump in a unit's term does
+# (review/LAPLACE-hessian-differenced-across-soft-blend-end-2026-12-27.md),
+# has no covariance. Its absolute value, each curvature floored at the
+# smallest that curves the right way, still gives every direction its scale,
+# and L-BFGS holds its steps from the second where the first's full length
+# was refused. Without it the affect pilot's refined fit started cold.
 .ctJuliaInverseFromFit <- function(old, spec, npar, start) {
   raw <- as.numeric(.ctFitRawEstimate(old))
   if (length(raw) != npar || length(start) != npar) return(NULL)
@@ -1575,7 +1583,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     return(NULL)
   hessian <- .ctBackendStoredHessian(old, raw)
   if (is.null(hessian)) return(NULL)
-  .ctBackendResumeInverse(list(hessian = hessian[index, index, drop = FALSE]))
+  hessian <- hessian[index, index, drop = FALSE]
+  inverse <- .ctBackendResumeInverse(list(hessian = hessian))
+  if (!is.null(inverse)) return(inverse)
+  split <- .ctBackendInformationSplit(hessian)
+  if (is.null(split) || !any(split$values > 0)) return(NULL)
+  values <- pmax(abs(split$values), min(split$values[split$values > 0]))
+  split$vectors %*% (t(split$vectors) / values)
 }
 
 .ctJuliaUnsupported <- function(model, priors, intoverpop, gendata,

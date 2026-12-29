@@ -347,7 +347,7 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
   # The inverse the fit's curvature gives, which the next test checks against
   # a Hessian at the estimate. The shared fit keeps a Hessian taken up to
   # `hessianreuse` standard errors away, which on one CI runner did not
-  # factor, and then no inverse is handed.
+  # factor, and then the inverse of its absolute value is handed.
   raw <- as.numeric(fit$estimate$raw)
   expect_equal(seen[[1L]]$inverse,
     ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, length(raw), raw))
@@ -394,6 +394,16 @@ test_that("a julia fit started from another takes its curvature as the first met
   away <- fit
   away$uncertainty$evaluated_at <- raw + 10 * sqrt(diag(expected))
   expect_null(ctsem:::.ctJuliaInverseFromFit(away, fit$model_spec, npar, raw))
+  # A Hessian curved the wrong way along a direction gives the inverse of its
+  # absolute value, each curvature floored at the smallest right-way one.
+  e <- eigen(-(H + t(H)) / 2, symmetric = TRUE)
+  values <- e$values
+  values[npar] <- -0.5 * values[npar]
+  bent <- fit
+  bent$uncertainty$hessian <- -e$vectors %*% (values * t(e$vectors))
+  floored <- pmax(abs(values), values[npar - 1L])
+  expect_equal(ctsem:::.ctJuliaInverseFromFit(bent, fit$model_spec, npar, raw),
+    e$vectors %*% (t(e$vectors) / floored))
   wider <- .update_model()
   wider$pars$indvarying[match(TRUE, wider$pars$matrix == "T0MEANS")] <- TRUE
   spec <- .quietly(ctFit(.update_data(), wider, backend = "julia",
