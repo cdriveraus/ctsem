@@ -1524,6 +1524,17 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   raw <- as.numeric(.ctFitRawEstimate(old))
   oldnames <- .ctBackendRawParameterNames(old, length(raw))
   newnames <- .ctBackendRawParameterNames(list(model_spec = spec), npar)
+  # The same parameters on the same triangles, led by the same effects: the
+  # fit's values as they are, so that its curvature is this start's
+  # (`.ctJuliaInverseFromFit()`). Carried through each level's factor, the
+  # loadings differ in their last bits, and the curvature is not handed on.
+  if (identical(newnames, oldnames) &&
+      identical(.ctJuliaLoadingBlocks(spec), .ctJuliaLoadingBlocks(old$model_spec)) &&
+      identical(.ctLoadingLeadersKept(spec), .ctLoadingLeadersKept(old$model_spec))) {
+    message("Starting values from the fit for ", npar, " of ", npar,
+      " parameters; the rest start at or near zero.")
+    return(raw)
+  }
   values <- raw[match(newnames, oldnames)]
   spread <- function(names) sort(names[grepl("^popsd_", names)])
   if (!identical(spread(oldnames), spread(newnames))) {
@@ -6975,6 +6986,32 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     max_timestep = model_spec$max_timestep, relinsteps = model_spec$relinsteps)
 }
 
+# A state (`.ctJuliaCheckpointState()`) written on a specification: its
+# smoothing parameters where the specification has as many, and the effects
+# that lead its loading triangles where `blocks` (`.ctJuliaLoadingBlocks()`
+# of the specification the state is from) are the specification's own, or
+# are not given. A resume takes its checkpoint's; the refined fit's rows take
+# the fit's they start from.
+.ctJuliaStateTake <- function(model_spec, state, blocks = NULL) {
+  if (is.null(blocks) || identical(blocks, .ctJuliaLoadingBlocks(model_spec)))
+    model_spec <- .ctLoadingLeadersSet(model_spec, state$leaders)
+  lambda <- as.numeric(state$lambda)
+  if (!is.null(model_spec$penalty) && length(lambda) &&
+      length(lambda) == nrow(model_spec$penalty) && all(is.finite(lambda)) &&
+      all(lambda > 0)) {
+    model_spec$penalty$lambda <- lambda
+  }
+  model_spec
+}
+
+# Each level's effects and its blocks' effects and ranks: what a level's raw
+# loadings are, beside the effects that lead them.
+.ctJuliaLoadingBlocks <- function(spec) {
+  lapply(spec$laplace$levels, function(lv) list(as.character(lv$name),
+    as.character(lv$param), lapply(.ctLoadingBlockList(lv), function(b)
+      list(as.character(b$param), as.integer(b$rank)))))
+}
+
 # The file a checkpoint keeps its exact Hessian in, beside it: written once a
 # Hessian, where the checkpoint itself is written every minute and on the
 # affect pilot a 903 x 903 Hessian is 6.5 MB.
@@ -8276,7 +8313,11 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # kept beside this fit's.
   rowsfit <- function(from, spec) {
     started <- proc.time()[["elapsed"]]
-    joint <- spec
+    # The fit's leading effects and smoothing parameters, as a resume takes a
+    # checkpoint's, so that its raw estimate is the start as it is and its
+    # curvature that start's (`.ctJuliaInverseFromFit()`).
+    joint <- .ctJuliaStateTake(spec, .ctJuliaCheckpointState(from$model_spec),
+      .ctJuliaLoadingBlocks(from$model_spec))
     joint$categorical_joint <- .ctCategoricalJointLevel
     control <- optimcontrol[setdiff(names(optimcontrol), "saem")]
     if (!is.null(control[["checkpoint"]]))
@@ -8312,18 +8353,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
   checkpoint <- .ctJuliaCheckpoint(optimcontrol, model_spec, npar, intoverstates)
   if (!is.null(checkpoint$start)) inits <- checkpoint$start
-  # Its loadings are on the triangles the run had written by then.
-  model_spec <- .ctLoadingLeadersSet(model_spec, checkpoint$state$leaders)
-  # The smoothing parameters the checkpoint's point was optimised at, which the
+  # Its loadings are on the triangles the run had written by then. The
+  # smoothing parameters the checkpoint's point was optimised at, which the
   # fit goes on from rather than estimating them again from their start, and
   # the exact Hessian it kept, for the first stage's finish to walk on where
   # the objective is the one it was formed on.
-  lambda <- as.numeric(checkpoint$state$lambda)
-  if (!is.null(model_spec$penalty) && length(lambda) &&
-      length(lambda) == nrow(model_spec$penalty) && all(is.finite(lambda)) &&
-      all(lambda > 0)) {
-    model_spec$penalty$lambda <- lambda
-  }
+  model_spec <- .ctJuliaStateTake(model_spec, checkpoint$state)
   if (!is.null(checkpoint$hessian) &&
       !identical(.ctJuliaCheckpointState(model_spec), checkpoint$state)) {
     checkpoint$hessian <- checkpoint$hessian_at <- checkpoint$hessian_id <- NULL
