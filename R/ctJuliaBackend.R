@@ -1531,8 +1531,7 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (identical(newnames, oldnames) &&
       identical(.ctJuliaLoadingBlocks(spec), .ctJuliaLoadingBlocks(old$model_spec)) &&
       identical(.ctLoadingLeadersKept(spec), .ctLoadingLeadersKept(old$model_spec))) {
-    message("Starting values from the fit for ", npar, " of ", npar,
-      " parameters; the rest start at or near zero.")
+    message("Starting values from the fit for all ", npar, " parameters.")
     return(raw)
   }
   values <- raw[match(newnames, oldnames)]
@@ -1559,8 +1558,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     }
   }
   values[is.na(values)] <- 0
-  message("Starting values from the fit for ", sum(carried), " of ", npar,
-    " parameters; the rest start at or near zero.")
+  message(if (all(carried)) paste0("Starting values from the fit for all ",
+    npar, " parameters.") else paste0("Starting values from the fit for ",
+    sum(carried), " of ", npar, " parameters; the rest start at or near zero."))
   values
 }
 
