@@ -713,7 +713,7 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
     npoints, ncols, ndvals = _ctsem_moment_sizes(moment_classes)
     mixS, mixitems, mixgroups, mixmembers = _ctsem_mixture_states(sp, update_param_indices, n, m)
     catreach, catdispersed = isempty(manifesttype) ? (Vector{Int}[], Bool[]) :
-        _ctsem_measurement_reach(sp, n)
+        _ctsem_measurement_reach(sp)
     nm = moment ? n : 0
 
     return ContinuousEKFWorkspace(

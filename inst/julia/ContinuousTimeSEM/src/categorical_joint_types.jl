@@ -106,3 +106,18 @@ function CTSEMJointRowStore{T}() where {T}
         T[], T[], T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
         zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0))
 end
+
+"""
+A jointly integrated row in a tangent sweep, for one group of `K` of its lanes
+(`_tan_joint_row!`): the row as its forward kept it, the state and covariance
+it carries at those lanes, and its extras' scratch.
+"""
+mutable struct CTSEMJointRowLanes{K}
+    st::CTSEMJointRowStore{CTSEMTraceJet{K}}
+    x::Vector{CTSEMTraceJet{K}}
+    P::Matrix{CTSEMTraceJet{K}}
+    tau::Vector{CTSEMTraceJet{K}}
+end
+CTSEMJointRowLanes{K}(n::Int) where {K} = CTSEMJointRowLanes{K}(
+    CTSEMJointRowStore{CTSEMTraceJet{K}}(), zeros(CTSEMTraceJet{K}, n),
+    zeros(CTSEMTraceJet{K}, n, n), CTSEMTraceJet{K}[])

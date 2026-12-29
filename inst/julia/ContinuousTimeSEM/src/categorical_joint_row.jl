@@ -169,7 +169,7 @@ to the predictor's variance). Read off the specification with every free cell
 and every cell a transform writes at a nonzero probe, and the fixed ones at
 their values: a state outside an item's reach is one no evaluation loads.
 """
-function _ctsem_measurement_reach(sp, n::Int)
+function _ctsem_measurement_reach(sp)
     m = length(sp.manifesttype)
     probe = collect(range(0.31, step=0.013, length=length(sp.mutables)))
     map_fixed_values!(probe, sp.fixed_indices, sp.fixed_values)
@@ -181,6 +181,7 @@ function _ctsem_measurement_reach(sp, n::Int)
     end
     pars = CTSEMPars(probe, sp.parameter_axis)
     Jy = pars.Jy
+    n = size(Jy, 2)
     reach = [Int[j for j in 1:n if !iszero(Jy[i, j])] for i in 1:m]
     dispersed = fill(false, m)
     for i in 1:m
@@ -946,6 +947,190 @@ function _reverse_joint_row!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             _extras_cotangent!(θ̄ca, row, record.asymptoterows[j], τ, kind, t -> tb[t])
         end
         st.dcol[j] > 0 && (θ̄ca.MANIFESTVAR[row, row] += st.sigbar[j])
+    end
+    return nothing
+end
+
+################################################################################
+# In the second-order sweep (tangent_categorical.jl)
+################################################################################
+
+"""
+The lane width a sweep of `W` lanes takes a joint row at: a jet sweep's own
+(2 or 8), whose second parts sum over all its lanes, and otherwise 8 lanes a
+group, 2 where the sweep has at most 2. The forward and reverse above run at
+`CTSEMTraceJet` of that width, so their tangents are the sweep's along its
+lanes and a jet's second parts its own: two widths, the jet sweeps' own, so a
+row compiles at no other type.
+"""
+@inline _tan_joint_width(W::Int) = W <= 2 ? 2 : 8
+
+_tan_joint_lanes(rec, ::Val{8}) = rec.lanes8
+_tan_joint_lanes(rec, ::Val{2}) = rec.lanes2
+
+"""`t` as a jet along lanes `g0 + 1:g0 + K` of its `W`."""
+@inline function _tan_jet(::Val{K}, t::TanS{W}, g0::Int) where {K,W}
+    return CTSEMTraceJet{K}(t.v,
+        ntuple(k -> (w = g0 + k; w <= W ? @inbounds(t.d[w]) : 0.0), Val(K)), t.s)
+end
+
+"""A `TanS{W}` from its lane groups' jets, `f(g)` group `g`'s: the value and
+second part the first's, each lane its group's."""
+@inline function _tan_from_jets(::Val{W}, ::Val{K}, f::F) where {W,K,F}
+    j1 = f(1)
+    d = ntuple(Val(W)) do w
+        g = (w - 1) ÷ K + 1
+        kk = w - (g - 1) * K
+        g == 1 ? @inbounds(j1.d[kk]) : @inbounds(f(g).d[kk])
+    end
+    return TanS{W}(j1.v, d, j1.s)
+end
+
+"""
+The sweep's update for row `rec.items`, two or more categorical manifests in
+the order they are applied, together (`_ekf_joint_row!`): `x` and `P` updated
+with their tangents, the log likelihood's share into `ll`. A status code.
+"""
+function _tan_joint_row!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
+    cs::TanCatScratch{W}, mod, y::AbstractVector{Float64}, ll::Vector{Float64}) where {W}
+    K = _tan_joint_width(W)
+    x.jet && K != W && error("a jet sweep of $W lanes")
+    return K == 8 ?
+        _ctsem_barrier(_tan_joint_forward!, x, P, rec, cs, mod, y, ll, Val(8))::Int :
+        _ctsem_barrier(_tan_joint_forward!, x, P, rec, cs, mod, y, ll, Val(2))::Int
+end
+
+function _tan_joint_forward!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
+    cs::TanCatScratch{W}, mod, y::AbstractVector{Float64}, ll::Vector{Float64},
+    ::Val{K}) where {W,K}
+    plan = mod.cat::TanCatPlan
+    n = length(x.v)
+    items = rec.items
+    ng = cld(W, K)
+    rec.ngroups = ng
+    lanes = _tan_joint_lanes(rec, Val(K))
+    while length(lanes) < ng
+        push!(lanes, CTSEMJointRowLanes{K}(n))
+    end
+    for g in 1:ng
+        g0 = (g - 1) * K
+        L = lanes[g]
+        length(L.x) == n || (L = lanes[g] = CTSEMJointRowLanes{K}(n))
+        st = L.st
+        _jr_prepare!(st, items, n, plan.reach, plan.dispersed)
+        @inbounds for (j, i) in enumerate(items)
+            for s in 1:n
+                st.lam[j, s] = _tan_jet(Val(K), _ts_get(mod.Jy, i, s), g0)
+            end
+            # The intercept, MANIFESTMEANS[i] + (LAMBDA[i, :] - Jy[i, :])' prior
+            # (`_ekf_categorical_offset`).
+            mu = _tan_jet(Val(K), _ts_get(mod.MM, i), g0)
+            for s in 1:n
+                mu += (_tan_jet(Val(K), _ts_get(mod.LAMBDA, i, s), g0) - st.lam[j, s]) *
+                    _tan_jet(Val(K), _ts_get(rec.prior, s), g0)
+            end
+            st.mu[j] = mu
+            e = _tan_cat_tau!(cs.tau, mod.XC, plan, i)
+            resize!(L.tau, e)
+            for t in 1:e
+                L.tau[t] = _tan_jet(Val(K), _ts_get(cs.tau, t), g0)
+            end
+            _jr_item!(st, j, L.tau, plan.kind[i], y[i])
+        end
+        @inbounds for s in 1:n
+            L.x[s] = _tan_jet(Val(K), _ts_get(x, s), g0)
+            for t in 1:n
+                L.P[t, s] = _tan_jet(Val(K), _ts_get(P, t, s), g0)
+            end
+        end
+        logZ = _jr_forward!(st, L.x, L.P, true)
+        isfinite(logZ.v) || return _TAN_INVALID
+        if g == 1
+            ll[1] += logZ.v
+            x.jet && (ll[2 + W] += logZ.s)
+        end
+        @inbounds for k in 1:K
+            w = g0 + k
+            w <= W && (ll[1 + w] += logZ.d[k])
+        end
+    end
+    @inbounds for s in 1:n
+        _ts_set!(x, s, _tan_from_jets(Val(W), Val(K), g -> lanes[g].x[s]))
+        for t in 1:n
+            _ts_set!(P, t, s, _tan_from_jets(Val(W), Val(K), g -> lanes[g].P[t, s]))
+        end
+    end
+    return _TAN_OK
+end
+
+"""
+`_tan_joint_row!`'s reverse (`_reverse_joint_row!`): `xbar`, `Pbar` carried
+back, the measurement's and the extras' cotangents into `acc` times `w`, the
+intercepts' share of the prior's into `rec.priorbar`.
+"""
+function _tan_reverse_joint_row!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanCatRec{W},
+    cs::TanCatScratch{W}, mod, acc, w::Float64) where {W}
+    K = _tan_joint_width(W)
+    K == 8 ?
+        _ctsem_barrier(_tan_joint_reverse!, xbar, Pbar, rec, cs, mod, acc, w, Val(8)) :
+        _ctsem_barrier(_tan_joint_reverse!, xbar, Pbar, rec, cs, mod, acc, w, Val(2))
+    return nothing
+end
+
+function _tan_joint_reverse!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanCatRec{W},
+    cs::TanCatScratch{W}, mod, acc, w::Float64, ::Val{K}) where {W,K}
+    J = CTSEMTraceJet{K}
+    plan = mod.cat::TanCatPlan
+    n = length(xbar.v)
+    items = rec.items
+    lanes = _tan_joint_lanes(rec, Val(K))
+    for g in 1:rec.ngroups
+        g0 = (g - 1) * K
+        L = lanes[g]
+        @inbounds for s in 1:n
+            L.x[s] = _tan_jet(Val(K), _ts_get(xbar, s), g0)
+            for t in 1:n
+                L.P[t, s] = _tan_jet(Val(K), _ts_get(Pbar, t, s), g0)
+            end
+        end
+        _jr_reverse!(L.st, L.x, L.P, one(J))
+    end
+    @inbounds for s in 1:n
+        _ts_set!(xbar, s, _tan_from_jets(Val(W), Val(K), g -> lanes[g].x[s]))
+        for t in 1:n
+            _ts_set!(Pbar, t, s, _tan_from_jets(Val(W), Val(K), g -> lanes[g].P[t, s]))
+        end
+    end
+    lamb = cs.v1
+    tb = cs.taub
+    st1 = lanes[1].st
+    @inbounds for (j, i) in enumerate(items)
+        # The Jacobian row, then the intercept's cells and prior
+        # (`_intercept_cotangent!`).
+        _tan_cat_loading!(cs, mod, i)
+        for s in 1:n
+            _ts_set!(lamb, s, _tan_from_jets(Val(W), Val(K), g -> lanes[g].st.lambar[j, s]))
+        end
+        _ts_rowadd!(acc.Jy, i, w, lamb)
+        mubar = _tan_from_jets(Val(W), Val(K), g -> lanes[g].st.mubar[j])
+        _ts_addat!(acc.MM, i, _ts_scale(mubar, w))
+        _ts_rowaxpy!(acc.LAMBDA, i, w, mubar, rec.prior)
+        _ts_rowaxpy!(acc.Jy, i, -w, mubar, rec.prior)
+        _ts_vaxpy!(rec.priorbar, mubar, cs.dl)
+        # The extras, but a count's, which rides its dispersion; a Wiener item's
+        # drift variability rides its coordinate too.
+        e = length(st1.taus[j])
+        if plan.kind[i] != CTSEM_OBS_COUNT && e > 0
+            for t in 1:e
+                tb[t] = _tan_from_jets(Val(W), Val(K), g -> lanes[g].st.taubar[j][t])
+            end
+            st1.dcol[j] > 0 && (tb[1] = TanS{W}(0.0))
+            _tan_cat_extras_bar!(acc.XC, plan, i, tb, e, w)
+        end
+        if st1.dcol[j] > 0
+            sig = _tan_from_jets(Val(W), Val(K), g -> lanes[g].st.sigbar[j])
+            _ts_addat!(acc.XC, plan.first[i] + 1, _ts_scale(sig, w))
+        end
     end
     return nothing
 end
