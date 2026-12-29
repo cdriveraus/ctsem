@@ -628,9 +628,10 @@ function _ekf_categorical_rows!(ws::ContinuousEKFWorkspace, pars,
     # the record. Two methods rather than one loop over either, so the loop
     # is over one concrete type.
     order = ws.sp.measurement.order
-    # Two or more conditioned on together (categorical_joint_row.jl), except
-    # while generating, which draws each item given those before it.
-    if generate === nothing && _CTSEM_JOINT_ROW[]
+    # Two or more conditioned on together where the measurement rule says so
+    # (`CTSEMMeasurementRule.joint`, categorical_joint_row.jl), except while
+    # generating, which draws each item given those before it.
+    if generate === nothing && ws.sp.measurement.joint > 0
         items = _ekf_binary_subset(ws, observed)
         length(items) >= 2 &&
             return _ekf_joint_row!(ws, pars, data, obs_col, items, record)

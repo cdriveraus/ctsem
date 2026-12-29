@@ -76,6 +76,23 @@ mutable struct CTSEMJointRowStore{T}
     taubar::Vector{Vector{T}}
     sigbar::Vector{T}
     Jf::Vector{Matrix{T}}
+    # The grid's level (`CTSEMMeasurementRule.joint`).
+    level::Int
+    # A censored item's interval on the latent response, the same at every
+    # node (`_jr_censored_prepare!`): its form, 0 for an item the node loop
+    # takes through the general functions, 1 an interval, 2 a value inside
+    # the limits; the interval's ends, each with whether it is open, or the
+    # value on the latent response; the item's sd; a value's density
+    # constant; and the reverse's three sums over the nodes, per item
+    # (`_jr_node_partial!`).
+    cform::Vector{Int}
+    clo::Vector{T}
+    chi::Vector{T}
+    clopen::Vector{Bool}
+    chopen::Vector{Bool}
+    csd::Vector{T}
+    cconst::Vector{T}
+    csum::Matrix{T}
     # Scratch: vectors of the coordinates, matrices of the coordinates by
     # the coordinates and of the states by the coordinates.
     v1::Vector{T}
@@ -103,6 +120,7 @@ function CTSEMJointRowStore{T}() where {T}
         zeros(T, 0, 0), zeros(T, 0, 0, 0), zeros(T, 0, 0), T[], T[], T[], T[],
         Matrix{T}[], Bool[],
         T[], zeros(T, 0, 0), zeros(T, 0, 0), T[], Vector{T}[], T[], Matrix{T}[],
+        0, Int[], T[], T[], Bool[], Bool[], T[], T[], zeros(T, 0, 0),
         T[], T[], T[], T[], T[], zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0),
         zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0), zeros(T, 0, 0))
 end

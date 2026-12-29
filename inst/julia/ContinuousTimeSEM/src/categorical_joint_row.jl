@@ -33,50 +33,26 @@ are the one pass's moments and their Jacobian (`_binary_moments`,
 `_binary_moment_jacobian`), so every measurement kind is covered as the scalar
 update covers it.
 
-The grid's level is 3 (exact to total degree 7: 7 nodes on one coordinate,
-105 on three, 341 on five), or the largest below it whose nodes fit a budget
-of 400 (`ctsem_set_joint_row_rule!`). Measured on 1183 of the affect pilot's
-rows against Genz's box probability, level 3 on five coordinates erred 2.5e-4
-nats a row on average and at most 0.024, level 2 1.3e-3; the one pass 0.014
-and at most 1.0 (`scripts/categorical-joint-row-update-all-kinds-2026-12/`).
-`ctsem_set_joint_row!(false)` restores the one pass.
+The model's measurement rule says whether a row is integrated so, and on what
+grid (`CTSEMMeasurementRule.joint`): 0, the default, applies the items one at
+a time; a level of 1 or more integrates the row on that level's grid, or on
+the largest level below it whose nodes fit a budget of 400. Level 3 is exact
+to total degree 7: 7 nodes on one coordinate, 105 on three, 341 on five.
+Measured on 1183 of the affect pilot's rows against Genz's box probability,
+level 3 on five coordinates erred 2.5e-4 nats a row on average and at most
+0.024, level 2 1.3e-3; the one pass 0.014 and at most 1.0
+(`scripts/categorical-joint-row-update-all-kinds-2026-12/`). R sets it for the
+refined fit and the categorical check (`categorical_joint`).
+
+A censored item's interval on the latent response is the same at every node,
+so it is placed once per row (`_jr_censored_prepare!`) and the node loop
+reads it (`_jr_node_loglik`, `_jr_node_partial!`); its extras' cotangents are
+summed over the nodes and mapped once (`_jr_censored_extras!`). Every other
+kind takes the engine's pointwise functions at each node.
 """
 
-# Whether a row of two or more categorical items is integrated as one.
-const _CTSEM_JOINT_ROW = Ref(true)
-
-"""
-    ctsem_set_joint_row!(on)
-
-Whether a row's categorical items are conditioned on together (`true`, the
-default: `categorical_joint_row.jl`) or one at a time with a Gaussian
-projection between (`false`), the oracle for comparing the two. Read at every
-row, so it holds from the next evaluation.
-"""
-function ctsem_set_joint_row!(on::Bool)
-    _CTSEM_JOINT_ROW[] = on
-    return on
-end
-
-# A jointly integrated row's grid: its level, and the most nodes it may take.
-const _CTSEM_JOINT_ROW_LEVEL = Ref(3)
-const _CTSEM_JOINT_ROW_NODES = Ref(400)
-
-"""
-    ctsem_set_joint_row_rule!(; level = 3, nodes = 400)
-
-The sparse grid a jointly integrated row takes: `level`, or the largest level
-below it whose nodes fit `nodes`, at least 1. Clears the grids built so far.
-"""
-function ctsem_set_joint_row_rule!(; level::Integer=3, nodes::Integer=400)
-    level >= 1 || throw(ArgumentError("a grid's level is at least 1"))
-    lock(_JOINT_GRID_LOCK) do
-        _CTSEM_JOINT_ROW_LEVEL[] = Int(level)
-        _CTSEM_JOINT_ROW_NODES[] = Int(nodes)
-        _JOINT_GRIDS[] = Union{Nothing,_JointGrid}[]
-    end
-    return (level, nodes)
-end
+# The most nodes a row's grid may take: its level is lowered until it fits.
+const _CTSEM_JOINT_ROW_NODES = 400
 
 """A row's sparse grid on `r` coordinates: nodes `U` (`r x N`), weights `w`
 against the standard normal, and `|u|^2 / 2` at each node."""
@@ -86,9 +62,10 @@ struct _JointGrid
     uu::Vector{Float64}
 end
 
-# By the number of coordinates. Read without the lock: a miss builds a new
-# table and replaces the old one whole, so a reader holds one or the other.
-const _JOINT_GRIDS = Ref(Union{Nothing,_JointGrid}[])
+# By the level asked for and the number of coordinates. Read without the
+# lock: a miss builds a new table and replaces the old one whole, so a reader
+# holds one or the other.
+const _JOINT_GRIDS = Ref(Matrix{Union{Nothing,_JointGrid}}(nothing, 0, 0))
 const _JOINT_GRID_LOCK = ReentrantLock()
 
 """
@@ -127,35 +104,39 @@ function _jr_smolyak(d::Int, ell::Int)
     return U, w
 end
 
-"""The grid a row on `r` coordinates takes (`_JointGrid`), built once."""
-@inline function _joint_grid(r::Int)
+"""The grid a row on `r` coordinates takes at `level` (`_JointGrid`): that
+level's, or the largest below it within the node budget; built once."""
+@inline function _joint_grid(r::Int, level::Int)
     table = _JOINT_GRIDS[]
-    if r <= length(table)
-        g = @inbounds table[r]
+    if level <= size(table, 1) && r <= size(table, 2)
+        g = @inbounds table[level, r]
         g === nothing || return g
     end
-    return _joint_grid_build(r)
+    return _joint_grid_build(r, level)
 end
 
-@noinline function _joint_grid_build(r::Int)
+@noinline function _joint_grid_build(r::Int, level::Int)
+    level >= 1 || throw(ArgumentError("a joint row's grid level is at least 1"))
     lock(_JOINT_GRID_LOCK) do
         table = _JOINT_GRIDS[]
-        if r <= length(table)
-            g = table[r]
+        if level <= size(table, 1) && r <= size(table, 2)
+            g = table[level, r]
             g === nothing || return g
         end
-        budget = _CTSEM_JOINT_ROW_NODES[]
         U, w = _jr_smolyak(r, 1)
-        for ell in 2:_CTSEM_JOINT_ROW_LEVEL[]
+        for ell in 2:level
             U2, w2 = _jr_smolyak(r, ell)
-            length(w2) <= budget || break
+            length(w2) <= _CTSEM_JOINT_ROW_NODES || break
             U, w = U2, w2
         end
         uu = [sum(abs2, view(U, :, j)) / 2 for j in axes(U, 2)]
         g = _JointGrid(U, w, uu)
-        new = Vector{Union{Nothing,_JointGrid}}(nothing, max(r, length(table)))
-        copyto!(new, table)
-        new[r] = g
+        new = Matrix{Union{Nothing,_JointGrid}}(nothing, max(level, size(table, 1)),
+            max(r, size(table, 2)))
+        for c in axes(table, 2), l in axes(table, 1)
+            new[l, c] = table[l, c]
+        end
+        new[level, r] = g
         _JOINT_GRIDS[] = new
         return g
     end
@@ -229,6 +210,11 @@ function _jr_capacity!(st::CTSEMJointRowStore{T}, k::Int, n::Int, r::Int,
         st.poff = zeros(T, ck)
         st.pv = zeros(T, ck)
         st.pfloor = fill(true, ck)
+        st.cform = zeros(Int, ck)
+        st.clo, st.chi, st.csd, st.cconst = zeros(T, ck), zeros(T, ck), zeros(T, ck),
+            zeros(T, ck)
+        st.clopen, st.chopen = fill(false, ck), fill(false, ck)
+        st.csum = zeros(T, 3, ck)
         st.etabar = zeros(T, ck)
         st.Gbar = zeros(T, ck, cr)
         st.lambar = zeros(T, ck, cn)
@@ -251,11 +237,11 @@ end
 
 """
 Set `st` up for a row of the categorical manifests `items`, in the order they
-are applied, on `n` states: the states they load, `Q`, and each item's
-dispersion coordinate; their count `r` with `Q`'s.
+are applied, on `n` states, integrated on a grid of `level`: the states they
+load, `Q`, and each item's dispersion coordinate; their count `r` with `Q`'s.
 """
 function _jr_prepare!(st::CTSEMJointRowStore{T}, items, n::Int, reach,
-    dispersed) where {T}
+    dispersed, level::Int) where {T}
     k = length(items)
     Q = st.Q
     empty!(Q)
@@ -269,9 +255,10 @@ function _jr_prepare!(st::CTSEMJointRowStore{T}, items, n::Int, reach,
     sort!(Q)
     q = length(Q)
     r = q + nd
-    N = r == 0 ? 0 : length(_joint_grid(r).w)
+    N = r == 0 ? 0 : length(_joint_grid(r, level).w)
     _jr_capacity!(st, k, n, r, N)
     st.k, st.n, st.q, st.r, st.N = k, n, q, r, N
+    st.level = level
     d = q
     @inbounds for (j, i) in enumerate(items)
         st.dcol[j] = dispersed[i] ? (d += 1) : 0
@@ -447,7 +434,7 @@ function _jr_integrate!(st::CTSEMJointRowStore{T}, trace::Bool) where {T}
         end
     end
     _jr_chol!(C, V, nothing, r, 0.0)
-    grid = _joint_grid(r)
+    grid = _joint_grid(r, st.level)
     U, w, uu = grid.U, grid.w, grid.uu
     N = st.N
     Z, lg = st.Z, st.lg
@@ -468,7 +455,7 @@ function _jr_integrate!(st::CTSEMJointRowStore{T}, trace::Bool) where {T}
             for a in 1:r
                 η += G[i, a] * Z[a, jn]
             end
-            l += _category_loglikelihood(η, st.ys[i], st.taus[i], st.kinds[i])
+            l += _jr_node_loglik(st, i, η)
         end
         lg[jn] = l
         pl = Float64(_primal(l))
@@ -637,9 +624,12 @@ function _jr_integrate_reverse!(st::CTSEMJointRowStore{T}, lbar::T,
         end
         return nothing
     end
-    grid = _joint_grid(r)
+    grid = _joint_grid(r, st.level)
     U, w = grid.U, grid.w
     mbar, zbar, d = st.v3, st.v4, st.v5
+    @inbounds for i in 1:k, c in 1:3
+        st.csum[c, i] = zero(T)
+    end
     Cbar, Vs, Vbar = st.R2, st.R3, st.R4
     tv = zero(T)
     @inbounds for b in 1:r
@@ -676,18 +666,11 @@ function _jr_integrate_reverse!(st::CTSEMJointRowStore{T}, lbar::T,
             for a in 1:r
                 η += G[i, a] * Z[a, jn]
             end
-            Jf = st.Jf[i]
-            fill!(Jf, zero(T))
-            _category_floor_partials!(Jf, η, st.ys[i], st.taus[i], st.kinds[i])
-            ls = lgbar * Jf[1, 1]
+            ls = lgbar * _jr_node_partial!(st, i, η, lgbar)
             etabar[i] += ls
             for a in 1:r
                 Gbar[i, a] += ls * Z[a, jn]
                 zbar[a] += ls * G[i, a]
-            end
-            tb = st.taubar[i]
-            for t in eachindex(tb)
-                tb[t] += lgbar * Jf[1, 2 + t]
             end
         end
         for a in 1:r
@@ -696,6 +679,9 @@ function _jr_integrate_reverse!(st::CTSEMJointRowStore{T}, lbar::T,
                 Cbar[a, b] += zbar[a] * U[b, jn]
             end
         end
+    end
+    for i in 1:k
+        _jr_censored_extras!(st, i)
     end
     @inbounds for a in 1:r
         iszero(_primal(C[a, a])) || (Cbar[a, a] += lbar / C[a, a])
@@ -877,7 +863,7 @@ function _ekf_joint_row!(ws::ContinuousEKFWorkspace, pars, data::AbstractMatrix,
     n = ws.state_dim
     sp = ws.sp
     st = record === nothing ? ws.jointrow : record.jstore
-    _jr_prepare!(st, items, n, ws.catreach, ws.catdispersed)
+    _jr_prepare!(st, items, n, ws.catreach, ws.catdispersed, sp.measurement.joint)
     prior = ws.catprior
     @inbounds for (j, i) in enumerate(items)
         for s in 1:n
@@ -916,7 +902,173 @@ function _jr_item!(st::CTSEMJointRowStore{T}, j::Int, τ, kind::Int, y::Float64)
     else
         st.sig[j] = zero(T)
     end
+    _jr_censored_prepare!(st, j)
     return st
+end
+
+"""
+Item `j`'s interval on the latent response where it is a censored item, as
+`_category_loglikelihood` places it: the same at every node of the row, so
+the node loop reads it rather than transforming the response again at each.
+A value inside the limits keeps its transformed value and its density's
+constant instead.
+"""
+function _jr_censored_prepare!(st::CTSEMJointRowStore{T}, j::Int) where {T}
+    @inbounds st.cform[j] = 0
+    @inbounds st.kinds[j] == CTSEM_OBS_CENSORED || return nothing
+    τ = @inbounds st.taus[j]
+    y = @inbounds st.ys[j]
+    lower, upper, sd = _censor_limits(τ, T)
+    half, power = _censor_response(τ, T)
+    atlower = _censored_at(y, lower, false)
+    atupper = _censored_at(y, upper, true)
+    @inbounds st.csd[j] = sd
+    if !atlower && !atupper && !(_primal(half) > 0)
+        origin = _response_origin(lower)
+        @inbounds st.clo[j] = _response_transform(T(y), origin, power)
+        @inbounds st.cconst[j] = -log(sd) - log(sqrt(2 * T(pi))) +
+            _response_logslope(T(y), origin, power)
+        @inbounds st.cform[j] = 2
+        return nothing
+    end
+    lo, hi = _response_interval(y, lower, upper, half, power, atlower, atupper)
+    @inbounds begin
+        st.clopen[j] = lo === nothing
+        st.chopen[j] = hi === nothing
+        st.clo[j] = lo === nothing ? zero(T) : lo
+        st.chi[j] = hi === nothing ? zero(T) : hi
+        st.cform[j] = 1
+    end
+    return nothing
+end
+
+"""Item `i`'s log likelihood at predictor `η`, a node of the row."""
+@inline function _jr_node_loglik(st::CTSEMJointRowStore{T}, i::Int, η::T) where {T}
+    f = @inbounds st.cform[i]
+    f == 0 && return @inbounds _category_loglikelihood(η, st.ys[i], st.taus[i],
+        st.kinds[i])
+    @inbounds sd = st.csd[i]
+    if f == 2
+        z = (@inbounds(st.clo[i]) - η) / sd
+        return -z * z / 2 + @inbounds(st.cconst[i])
+    end
+    @inbounds logZ, _, _ = _interval_moments(
+        st.clopen[i] ? nothing : (st.clo[i] - η) / sd,
+        st.chopen[i] ? nothing : (st.chi[i] - η) / sd)
+    return logZ
+end
+
+"""
+Item `i`'s log likelihood's partial in `η` at a node of the row, whose log
+integrand's cotangent is `lgbar`; its extras' cotangents are added to
+`st.taubar[i]`, or for a censored item summed over the nodes in `st.csum`
+(`_jr_censored_extras!` maps them): an interval's `-ra`, `rb` and
+`ra α - rb β`, a value's 1, its deviation and `z^2 - 1`, each times `lgbar`,
+which `_censored_partials!`'s partials at no prior variance are linear in.
+"""
+@inline function _jr_node_partial!(st::CTSEMJointRowStore{T}, i::Int, η::T,
+    lgbar::T) where {T}
+    f = @inbounds st.cform[i]
+    if f == 0
+        Jf = @inbounds st.Jf[i]
+        fill!(Jf, zero(T))
+        @inbounds _category_floor_partials!(Jf, η, st.ys[i], st.taus[i], st.kinds[i])
+        tb = @inbounds st.taubar[i]
+        @inbounds for t in eachindex(tb)
+            tb[t] += lgbar * Jf[1, 2 + t]
+        end
+        return @inbounds Jf[1, 1]
+    end
+    @inbounds sd = st.csd[i]
+    if f == 2
+        dev = @inbounds(st.clo[i]) - η
+        z = dev / sd
+        @inbounds begin
+            st.csum[1, i] += lgbar
+            st.csum[2, i] += lgbar * dev
+            st.csum[3, i] += lgbar * (z * z - 1)
+        end
+        return dev / (sd * sd)
+    end
+    lopen, hopen = @inbounds st.clopen[i], st.chopen[i]
+    α = lopen ? zero(T) : (@inbounds(st.clo[i]) - η) / sd
+    β = hopen ? zero(T) : (@inbounds(st.chi[i]) - η) / sd
+    _, _, _, ra, rb = _interval_terms(lopen ? nothing : α, hopen ? nothing : β)
+    @inbounds begin
+        st.csum[1, i] -= lgbar * ra
+        st.csum[2, i] += lgbar * rb
+        st.csum[3, i] += lgbar * (ra * α - rb * β)
+    end
+    return (ra - rb) / sd
+end
+
+"""
+A censored item's extras' cotangents from its sums over the nodes
+(`_jr_node_partial!`), into `st.taubar[i]`: `_censored_partials!`'s first row
+at no prior variance, with each node's ratios replaced by their sums.
+"""
+function _jr_censored_extras!(st::CTSEMJointRowStore{T}, i::Int) where {T}
+    f = @inbounds st.cform[i]
+    f == 0 && return nothing
+    τ = @inbounds st.taus[i]
+    y = @inbounds st.ys[i]
+    n = length(τ)
+    lower, upper, sd = _censor_limits(τ, T)
+    half, power = _censor_response(τ, T)
+    response = n >= 5
+    V = sd * sd
+    S1, S2, S3 = @inbounds st.csum[1, i], st.csum[2, i], st.csum[3, i]
+    origin = _response_origin(lower)
+    J = @inbounds st.Jf[i]
+    fill!(J, zero(T))
+    if f == 2
+        # A value: `J[1, 5] = 2 sd (z^2 - 1) / (2 V)`, the power's
+        # `-dev gκ / V` and the log slope's, the knots' likewise.
+        n >= 3 && (J[1, 5] = sd * S3 / V)
+        u = response ? log1p(y - origin) : zero(T)
+        if response
+            _, _, gκ = _response_partials(y, origin, power, response)
+            J[1, 7] = -S2 / V * gκ + S1 * _censored_logslope_power(power, u)
+        end
+        if power isa _ResponseSpline
+            # The log slope's own partials, each node's weighted by its `lgbar`,
+            # first, then the transformed value's.
+            _rs_knot_partials!(J, 7, zero(T), zero(T), zero(T), power, u, true)
+            @inbounds for c in 8:size(J, 2)
+                J[1, c] *= S1
+            end
+            _rs_knot_partials!(J, 7, -S2 / V, zero(T), zero(T), power, u, false)
+        end
+    else
+        atlower = @inbounds st.clopen[i]
+        atupper = @inbounds st.chopen[i]
+        # `J[1, 5] = 2 sd (ra α - rb β) / (2 V)`; the half-width's and the
+        # power's through the ends, `-ra` and `rb` times each end's partial.
+        n >= 3 && (J[1, 5] = sd * S3 / V)
+        rlo = atupper ? upper - half : y - half > lower ? y - half : lower
+        rhi = atlower ? lower + half : y + half < upper ? y + half : upper
+        _, lo_h, lo_κ = atlower ? (zero(T), zero(T), zero(T)) :
+            _censored_end(rlo, atupper || y - half > lower ? -1 : 0, origin, power,
+                response, T)
+        _, hi_h, hi_κ = atupper ? (zero(T), zero(T), zero(T)) :
+            _censored_end(rhi, atlower || y + half < upper ? 1 : 0, origin, power,
+                response, T)
+        if response
+            J[1, 6] = (S1 * lo_h + S2 * hi_h) / sd
+            J[1, 7] = (S1 * lo_κ + S2 * hi_κ) / sd
+        end
+        if power isa _ResponseSpline
+            atlower || _rs_knot_partials!(J, 7, S1 / sd, zero(T), zero(T), power,
+                log1p(rlo - origin), false)
+            atupper || _rs_knot_partials!(J, 7, S2 / sd, zero(T), zero(T), power,
+                log1p(rhi - origin), false)
+        end
+    end
+    tb = @inbounds st.taubar[i]
+    @inbounds for t in eachindex(tb)
+        tb[t] += J[1, 2 + t]
+    end
+    return nothing
 end
 
 """
@@ -1022,7 +1174,7 @@ function _tan_joint_forward!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
         L = lanes[g]
         length(L.x) == n || (L = lanes[g] = CTSEMJointRowLanes{K}(n))
         st = L.st
-        _jr_prepare!(st, items, n, plan.reach, plan.dispersed)
+        _jr_prepare!(st, items, n, plan.reach, plan.dispersed, plan.joint)
         @inbounds for (j, i) in enumerate(items)
             for s in 1:n
                 st.lam[j, s] = _tan_jet(Val(K), _ts_get(mod.Jy, i, s), g0)

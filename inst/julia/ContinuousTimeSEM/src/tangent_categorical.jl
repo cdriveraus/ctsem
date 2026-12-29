@@ -265,13 +265,15 @@ struct TanCatPlan
     rstep::Vector{Float64}
     # Per manifest, the states it can load and whether it carries a
     # dispersion coordinate (`_ctsem_measurement_reach`), for a row's items
-    # conditioned on together (`_tan_joint_row!`).
+    # conditioned on together (`_tan_joint_row!`), and the grid's level where
+    # they are (`CTSEMMeasurementRule.joint`), 0 where they are not.
     reach::Vector{Vector{Int}}
     dispersed::Vector{Bool}
+    joint::Int
 end
 TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1,
     Int[], Int[], Int[], CTSEMItemMixture[], Int[], Float64[], Float64[],
-    Vector{Int}[], Bool[])
+    Vector{Int}[], Bool[], 0)
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
@@ -321,7 +323,7 @@ function _tan_cat_plan(sp, m::Int)
     reach, dispersed = _ctsem_measurement_reach(sp)
     return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
         sp.measurement.nodes, base, nbase, mixfirst, mix, order, rstart, rstep,
-        reach, dispersed)
+        reach, dispersed, sp.measurement.joint)
 end
 
 """
@@ -818,7 +820,7 @@ function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, prior::TanVec{W}, sw, mod,
     cs = _tan_cat_scratch!(sw.cat::TanCatScratch{W}, plan.emax)
     _tan_copy!(rec.prior, prior)
     # Two or more conditioned on together (`_ekf_categorical_rows!`).
-    if _CTSEM_JOINT_ROW[]
+    if plan.joint > 0
         items = rec.items
         empty!(items)
         for k in plan.order
