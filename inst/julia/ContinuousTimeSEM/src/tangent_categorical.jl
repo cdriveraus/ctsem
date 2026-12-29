@@ -519,16 +519,19 @@ mutable struct TanCatRec{W}
     prior::TanVec{W}
     priorbar::TanVec{W}
     # Whether the row's items were conditioned on together
-    # (`_tan_joint_row!`), which, and in how many groups of lanes, each
-    # group's record at its width.
+    # (`_tan_joint_row!`), which, at how many lanes a group and in how many
+    # groups, each group's record at its width.
     joint::Bool
     items::Vector{Int}
+    width::Int
     ngroups::Int
     lanes8::Vector{CTSEMJointRowLanes{8}}
+    lanes4::Vector{CTSEMJointRowLanes{4}}
     lanes2::Vector{CTSEMJointRowLanes{2}}
 end
 TanCatRec(n::Int, ::Val{W}) where {W} = TanCatRec{W}(0, TanCatObs{W}[], TanVec{W}(n),
-    TanVec{W}(n), false, Int[], 0, CTSEMJointRowLanes{8}[], CTSEMJointRowLanes{2}[])
+    TanVec{W}(n), false, Int[], 0, 0, CTSEMJointRowLanes{8}[], CTSEMJointRowLanes{4}[],
+    CTSEMJointRowLanes{2}[])
 
 """The dual of a pass along at most two lanes (`_tan_cat_lane_pass!`), the
 most a unit's coordinate or two carry."""

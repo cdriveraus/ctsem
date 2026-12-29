@@ -957,15 +957,16 @@ end
 
 """
 The lane width a sweep of `W` lanes takes a joint row at: a jet sweep's own
-(2 or 8), whose second parts sum over all its lanes, and otherwise 8 lanes a
-group, 2 where the sweep has at most 2. The forward and reverse above run at
-`CTSEMTraceJet` of that width, so their tangents are the sweep's along its
-lanes and a jet's second parts its own: two widths, the jet sweeps' own, so a
-row compiles at no other type.
+(2 or 8), whose second parts sum over all its lanes, and otherwise 4 lanes a
+group (the curvature sweeps' width; a Hessian's 12 in three groups), 2 where
+the sweep has at most 2. The forward and reverse above run at `CTSEMTraceJet`
+of that width, so their tangents are the sweep's along its lanes and a jet's
+second parts its own.
 """
-@inline _tan_joint_width(W::Int) = W <= 2 ? 2 : 8
+@inline _tan_joint_width(W::Int, jet::Bool) = jet ? W : W <= 2 ? 2 : 4
 
 _tan_joint_lanes(rec, ::Val{8}) = rec.lanes8
+_tan_joint_lanes(rec, ::Val{4}) = rec.lanes4
 _tan_joint_lanes(rec, ::Val{2}) = rec.lanes2
 
 """`t` as a jet along lanes `g0 + 1:g0 + K` of its `W`."""
@@ -993,11 +994,15 @@ with their tangents, the log likelihood's share into `ll`. A status code.
 """
 function _tan_joint_row!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
     cs::TanCatScratch{W}, mod, y::AbstractVector{Float64}, ll::Vector{Float64}) where {W}
-    K = _tan_joint_width(W)
-    x.jet && K != W && error("a jet sweep of $W lanes")
-    return K == 8 ?
+    K = _tan_joint_width(W, x.jet)
+    rec.width = K
+    return K == 4 ?
+        _ctsem_barrier(_tan_joint_forward!, x, P, rec, cs, mod, y, ll, Val(4))::Int :
+        K == 8 ?
         _ctsem_barrier(_tan_joint_forward!, x, P, rec, cs, mod, y, ll, Val(8))::Int :
-        _ctsem_barrier(_tan_joint_forward!, x, P, rec, cs, mod, y, ll, Val(2))::Int
+        K == 2 ?
+        _ctsem_barrier(_tan_joint_forward!, x, P, rec, cs, mod, y, ll, Val(2))::Int :
+        error("a jet sweep of $W lanes")
 end
 
 function _tan_joint_forward!(x::TanVec{W}, P::TanMat{W}, rec::TanCatRec{W},
@@ -1070,8 +1075,10 @@ intercepts' share of the prior's into `rec.priorbar`.
 """
 function _tan_reverse_joint_row!(xbar::TanVec{W}, Pbar::TanMat{W}, rec::TanCatRec{W},
     cs::TanCatScratch{W}, mod, acc, w::Float64) where {W}
-    K = _tan_joint_width(W)
-    K == 8 ?
+    K = rec.width
+    K == 4 ?
+        _ctsem_barrier(_tan_joint_reverse!, xbar, Pbar, rec, cs, mod, acc, w, Val(4)) :
+        K == 8 ?
         _ctsem_barrier(_tan_joint_reverse!, xbar, Pbar, rec, cs, mod, acc, w, Val(8)) :
         _ctsem_barrier(_tan_joint_reverse!, xbar, Pbar, rec, cs, mod, acc, w, Val(2))
     return nothing
