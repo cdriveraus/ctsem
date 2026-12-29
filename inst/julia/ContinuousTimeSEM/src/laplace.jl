@@ -4821,19 +4821,22 @@ function _laplace_solve_unit_mode!(laplace::CTSEMLaplaceObjective, U::Integer,
         best = _laplace_probe_modes(laplace, U, values, Ls, aws, best; set=set,
             blockset=blockset)
     end
-    # And from the modes the fit saw where this unit's term jumped.
-    (best.converged && !following && !isempty(laplace.known[U])) &&
-        (best = _laplace_known_modes(laplace, U, values, Ls, aws, best; set=set,
-            blockset=blockset))
-    # And, in a run's search where it stops, from random starts
-    # (`_LAPLACE_RANDOM_STARTS`), each taken as a known mode is: Newton on the
-    # whole unit, and for a nested unit what its blocks take of the maximum it
-    # reaches as their own (`_laplace_block_project!`). Not where the unit is
-    # a concave quadratic, which has one maximum.
+    # And, in a run's search where it stops, from random starts about the
+    # maximum found so far (`_LAPLACE_RANDOM_STARTS`), each taken as a known
+    # mode is: Newton on the whole unit, and for a nested unit what its blocks
+    # take of the maximum it reaches as their own (`_laplace_block_project!`).
+    # Not where the unit is a concave quadratic, which has one maximum. Before
+    # the known modes, so that the starts are about what the parameters alone
+    # give and a search repeated at a point takes the same ones: after them,
+    # a maximum the first search found would move the second's starts.
     (best.converged && !following && laplace.random_starts > 0 &&
         !_laplace_unit_quadratic(laplace, U)) &&
         (best = _laplace_known_modes(laplace, U, values, Ls, aws, best; set=set,
             blockset=blockset, starts=_laplace_random_starts(laplace, U, best.u)))
+    # And from the modes the fit saw where this unit's term jumped.
+    (best.converged && !following && !isempty(laplace.known[U])) &&
+        (best = _laplace_known_modes(laplace, U, values, Ls, aws, best; set=set,
+            blockset=blockset))
     # And past a maximum near its fold, the one it hands over to: for a nested
     # unit, past a block's configuration near its fold, given the rest.
     if set !== nothing && best.converged && !following

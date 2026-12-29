@@ -481,11 +481,11 @@ end
 # depends on lambda^2 and its integrand in the loading's effect has a maximum
 # either side of minus the population mean over its sd. Raw layout: 1 the
 # loading's mean, 2 its population scale.
-function _build_placed_sign_objective(; nsubjects=6)
+function _build_placed_sign_objective(; nsubjects=6, t0mean=0.0)
     df = _laplace_test_dataframe(
         drift=[-0.5;;], jax=[-0.5;;], cint=[0.0;;], diffusion=[0.8;;],
         lambda=[0.0;;], jy=[0.0;;], manifestmeans=[0.0;;], manifestvar=[0.3;;],
-        t0var=[1.0;;], t0means=[0.0;;],
+        t0var=[1.0;;], t0means=[t0mean;;],
         free=Dict((:LAMBDA, 1, 1) => (1, "param[1]"), (:Jy, 1, 1) => (1, "param[1]")))
     sp = ekf_from_data_frame(df)
     subject_starts, times, data = _laplace_test_data(nsubjects, 1; seed=7)
@@ -542,6 +542,164 @@ _fresh_placed_sign() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE, [1], [2],
         ctsem_laplace_release_modes!(laplace)
     end
     @test isempty(laplace.anchors) || isempty(laplace.anchors[U])
+end
+
+# The sign fixture with the process starting at a mean of 1.5: the first
+# observations then favour one sign of each subject's loading, and Newton from
+# the origin reaches the other side's maximum for half of them. The probes
+# find the better one. With them off (`ctsem_set_mode_probes!`) no start a
+# search takes does, which is the case a run's random starts are for
+# (`_LAPLACE_RANDOM_STARTS`). The same data two subjects to a study: without
+# a study effect each study is two root blocks, and with one on the loading it
+# is a nested unit, each subject's other maximum its block's.
+const _PLACED_SIGN_SHIFTED_OBJECTIVE = _build_placed_sign_objective(; t0mean=1.5)
+_fresh_placed_sign_shifted() = ctsem_laplace_objective(_PLACED_SIGN_SHIFTED_OBJECTIVE,
+    [1], [2], Int[], [1.0])
+_fresh_placed_sign_shifted_roots() = ctsem_laplace_objective(
+    _PLACED_SIGN_SHIFTED_OBJECTIVE; re_index=[1], sd_index=[2], cor_index=Int[],
+    sd_scale=[1.0], level_nre=[1, 0], group=vcat(1:6, [1, 1, 2, 2, 3, 3]),
+    level_ngroups=[6, 3])
+_fresh_placed_sign_shifted_nested() = ctsem_laplace_objective(
+    _PLACED_SIGN_SHIFTED_OBJECTIVE; re_index=[1, 1], sd_index=[2, 3], cor_index=Int[],
+    sd_scale=[1.0, 1.0], level_nre=[1, 1], group=vcat(1:6, [1, 1, 2, 2, 3, 3]),
+    level_ngroups=[6, 3])
+
+# A run anchored at `x` and its search where it stops, with `starts` random
+# starts a unit: the value the run held, what the search did, the value after
+# it, and the objective, its anchors still the run's.
+function _placed_sign_run_search(make, x; starts::Int)
+    C = ContinuousTimeSEM
+    previous = ctsem_set_random_starts!(starts)
+    try
+        laplace = make()
+        C._ctsem_anchor_start!(laplace, x)
+        held = ctsem_laplace_evaluate(laplace, x; gradient=false).value
+        found = C.CTSEMFoundModes()
+        taken = C._ctsem_take_search_modes!(laplace, x, found)
+        after = ctsem_laplace_evaluate(laplace, x; gradient=false).value
+        return (laplace=laplace, held=held, taken=taken, after=after, found=found)
+    finally
+        ctsem_set_random_starts!(previous)
+    end
+end
+
+@testset "a run's search where it stops starts each unit from random points about its mode" begin
+    C = ContinuousTimeSEM
+    x = [0.1, 1.0]
+    # With the probes, every unit's two maxima.
+    full = ctsem_laplace_evaluate(_fresh_placed_sign_shifted(), x; gradient=false).value
+    probes = ctsem_set_mode_probes!(false)
+    try
+        # Without them, and without random starts, the search is the run's own
+        # opening search again and joins nothing: the units Newton from the
+        # origin leaves on their lower maximum stay there.
+        none = _placed_sign_run_search(_fresh_placed_sign_shifted, x; starts=0)
+        @test none.held < full - 1.0
+        @test none.taken.units == 0 && isempty(none.found.units)
+        @test none.after ≈ none.held atol=1e-10
+        # With them every unit's other maximum is joined, and the run holds
+        # what the probes find. Many starts, so that the test does not rest on
+        # which draws a Julia version's `hash` gives.
+        r = _placed_sign_run_search(_fresh_placed_sign_shifted, x; starts=256)
+        @test r.held ≈ none.held atol=1e-10
+        @test r.taken.units == 6 && r.taken.joined == 6
+        @test r.after ≈ full atol=1e-8
+        @test r.taken.change ≈ full - r.held atol=1e-8
+        @test all(a -> length(a) == 1, r.laplace.alt_anchors)
+        @test sort(r.found.units) == 1:6
+        @test all(U -> length(r.laplace.known[U]) == 1, 1:6)
+        # The starts are the search's alone: none is left for the evaluations
+        # after it, and the same search at the point adds nothing.
+        @test r.laplace.random_starts == 0
+        previous = ctsem_set_random_starts!(256)
+        again = try
+            C._ctsem_take_search_modes!(r.laplace, x, C.CTSEMFoundModes())
+        finally
+            ctsem_set_random_starts!(previous)
+        end
+        @test again.units == 0
+        # The number set is a search's; a plain evaluation and a run's opening
+        # search take none.
+        previous = ctsem_set_random_starts!(256)
+        try
+            plain = _fresh_placed_sign_shifted()
+            @test ctsem_laplace_evaluate(plain, x; gradient=false).value ≈ none.held atol=1e-10
+            C._ctsem_anchor_start!(plain, x)
+            @test all(isempty, plain.alt_anchors)
+            # Nor does a jump's search, which is there to make its named
+            # units' terms continuous: a jump at a unit's own mode, off it in
+            # its last digits, joins nothing.
+            jump = (units=[1], point_units=[1],
+                point_values=reshape(plain.anchors[1] .+ 1e-6, :, 1))
+            @test !C._ctsem_take_jump_modes!(plain, x, jump, C.CTSEMFoundModes())
+            @test all(isempty, plain.alt_anchors)
+            C.ctsem_laplace_clear_anchors!(plain)
+        finally
+            ctsem_set_random_starts!(previous)
+        end
+        # A search's starts are a function of its point, the unit and the
+        # start's number: the same search finds the same maxima, whatever was
+        # evaluated before it.
+        twice = _placed_sign_run_search(_fresh_placed_sign_shifted, x; starts=3)
+        thrice = _placed_sign_run_search(_fresh_placed_sign_shifted, x; starts=3)
+        @test twice.found.units == thrice.found.units
+        @test twice.found.modes == thrice.found.modes
+        @test twice.laplace.random_stream == thrice.laplace.random_stream != 0
+        other = _placed_sign_run_search(_fresh_placed_sign_shifted, x .+ 1e-9; starts=3)
+        @test other.laplace.random_stream != twice.laplace.random_stream
+        laplace = twice.laplace
+        laplace.random_starts = 3
+        s = C._laplace_random_starts(laplace, 2, [0.5])
+        @test length(s) == 3 && s == C._laplace_random_starts(laplace, 2, [0.5])
+        @test s != C._laplace_random_starts(laplace, 3, [0.5])
+        # About the unit's mode: another mode moves every start with it.
+        @test C._laplace_random_starts(laplace, 2, [1.5]) ≈ [v .+ 1.0 for v in s]
+        laplace.random_stream += 1
+        @test s != C._laplace_random_starts(laplace, 2, [0.5])
+        laplace.random_starts = 0
+        @test isempty(C._laplace_random_starts(laplace, 2, [0.5]))
+    finally
+        ctsem_set_mode_probes!(probes)
+    end
+    @test_throws ArgumentError ctsem_set_random_starts!(-1)
+end
+
+@testset "a run's random starts reach the maxima of a unit's blocks" begin
+    C = ContinuousTimeSEM
+    probes = ctsem_set_mode_probes!(true)
+    full_roots = ctsem_laplace_evaluate(_fresh_placed_sign_shifted_roots(), [0.1, 1.0];
+        gradient=false).value
+    full_nested = ctsem_laplace_evaluate(_fresh_placed_sign_shifted_nested(),
+        [0.1, 2.0, 0.3]; gradient=false).value
+    ctsem_set_mode_probes!(false)
+    try
+        # Two root blocks to a unit: a start moves both subjects at once, and
+        # the unit's maxima are the combinations it reaches.
+        none = _placed_sign_run_search(_fresh_placed_sign_shifted_roots, [0.1, 1.0];
+            starts=0)
+        @test none.taken.units == 0 && none.held < full_roots - 1.0
+        r = _placed_sign_run_search(_fresh_placed_sign_shifted_roots, [0.1, 1.0];
+            starts=256)
+        @test r.taken.units == 3
+        @test r.after ≈ full_roots atol=1e-8
+        @test r.taken.change ≈ full_roots - r.held atol=1e-8
+        # A nested unit, a study's effect above its two subjects': the maximum
+        # a start reaches is handed to the blocks it differs in as their own
+        # (`_laplace_block_project!`), each subject's other maximum given the
+        # rest, as the probes find them a block at a time.
+        none = _placed_sign_run_search(_fresh_placed_sign_shifted_nested,
+            [0.1, 2.0, 0.3]; starts=0)
+        @test none.taken.units == 0 && none.held < full_nested - 1.0
+        @test all(isempty, none.laplace.block_anchors)
+        r = _placed_sign_run_search(_fresh_placed_sign_shifted_nested, [0.1, 2.0, 0.3];
+            starts=256)
+        @test r.taken.units == 3
+        @test all(a -> length(a) == 2, r.laplace.block_anchors)
+        @test r.after ≈ full_nested atol=1e-6
+        @test r.taken.change ≈ r.after - r.held atol=1e-8
+    finally
+        ctsem_set_mode_probes!(probes)
+    end
 end
 
 @testset "a Hessian's points take no start their centre did not" begin
