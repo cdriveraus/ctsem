@@ -913,7 +913,7 @@ function _tan_sweep!(acc::TanAcc{W}, Hb::Matrix{Float64}, sw::TanSweep{W},
                 length(upd.o), upd.relin == 1)
             # The row's categorical intercepts read that point
             # (`_tan_reverse_cat_row!`, walked back just before).
-            if cat && sw.cats[idx].nobs > 0
+            if cat && (sw.cats[idx].nobs > 0 || sw.cats[idx].joint)
                 _tan_lincomb!(xbar, true, xbar, true, sw.cats[idx].priorbar)
             end
         elseif kind == 3
