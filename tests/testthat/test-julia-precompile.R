@@ -312,6 +312,44 @@ test_that("a fresh session's first fit of a nonlinear model compiles almost noth
   }
 })
 
+# Not captured either: three ordinal items with free loadings. A default fit of
+# a model with several categorical items a row checks the one-pass update
+# against the joint row update afterwards, so its first fit reaches the joint
+# row's code; on the Laplace route that compiled 26 s in the first fit on dev2
+# before the generator recorded the check (2026-12-29).
+.ordinal_model <- function() {
+  m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
+    n.manifest = 3, manifestNames = c("o1", "o2", "o3"), latentNames = "eta1",
+    LAMBDA = matrix(c(1, "l2", "l3"), 3, 1), CINT = matrix("cint"),
+    T0MEANS = matrix(0), MANIFESTVAR = diag(0, 3), manifesttype = rep(2L, 3),
+    ncategories = rep(4L, 3))))
+  m$pars$indvarying <- m$pars$param %in% "cint"
+  m
+}
+.ordinal_data <- function(nsub = 30L, nobs = 8L) {
+  set.seed(4)
+  do.call(rbind, lapply(seq_len(nsub), function(i) {
+    eta <- cumsum(stats::rnorm(nobs, 0, 0.5)) + stats::rnorm(1)
+    cats <- function(loading) as.integer(cut(loading * eta + stats::rlogis(nobs),
+      c(-Inf, -1, 0.4, 1.9, Inf)))
+    data.frame(id = i, time = seq_len(nobs) - 1, o1 = cats(1), o2 = cats(1.2),
+      o3 = cats(0.8))
+  }))
+}
+
+test_that("a fresh session's first fit of several ordinal items a row compiles almost nothing", {
+  skip_without_julia()
+  .skip_without_workload()
+  res <- .first_fit_compiles(.ordinal_model, .ordinal_data, "laplace")
+  .expect_compiles_little(res,
+    "three ordinal items on the Laplace route, the categorical check included")
+  # Seconds as well as methods: the check's code compiled as a few top-level
+  # methods, under the methods' bound, in most of a minute.
+  if (isTRUE(res$finished)) expect_lt(res$seconds, 10, label = sprintf(paste(
+    "seconds of compile in the first fit of three ordinal items on the Laplace",
+    "route (%d engine methods)"), res$engine))
+})
+
 test_that("a fresh session's first follow-ups of a fit compile almost nothing", {
   skip_without_julia()
   .skip_without_workload()
