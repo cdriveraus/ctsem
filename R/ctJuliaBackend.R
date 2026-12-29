@@ -1524,6 +1524,16 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   raw <- as.numeric(.ctFitRawEstimate(old))
   oldnames <- .ctBackendRawParameterNames(old, length(raw))
   newnames <- .ctBackendRawParameterNames(list(model_spec = spec), npar)
+  # The same parameters on the same triangles, led by the same effects: the
+  # fit's values as they are, so that its curvature is this start's
+  # (`.ctJuliaInverseFromFit()`). Carried through each level's factor, the
+  # loadings differ in their last bits, and the curvature is not handed on.
+  if (identical(newnames, oldnames) &&
+      identical(.ctJuliaLoadingBlocks(spec), .ctJuliaLoadingBlocks(old$model_spec)) &&
+      identical(.ctLoadingLeadersKept(spec), .ctLoadingLeadersKept(old$model_spec))) {
+    message("Starting values from the fit for all ", npar, " parameters.")
+    return(raw)
+  }
   values <- raw[match(newnames, oldnames)]
   spread <- function(names) sort(names[grepl("^popsd_", names)])
   if (!identical(spread(oldnames), spread(newnames))) {
@@ -1548,8 +1558,9 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     }
   }
   values[is.na(values)] <- 0
-  message("Starting values from the fit for ", sum(carried), " of ", npar,
-    " parameters; the rest start at or near zero.")
+  message(if (all(carried)) paste0("Starting values from the fit for all ",
+    npar, " parameters.") else paste0("Starting values from the fit for ",
+    sum(carried), " of ", npar, " parameters; the rest start at or near zero."))
   values
 }
 
@@ -1562,6 +1573,14 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # nearly one (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md, part
 # 20). A model with parameters the fit lacks takes none: what its new
 # coordinates' entries should be is not measured.
+#
+# A Hessian that curves the wrong way along some direction, as one differenced
+# across a jump in a unit's term does
+# (review/LAPLACE-hessian-differenced-across-soft-blend-end-2026-12-27.md),
+# has no covariance. Its absolute value, each curvature floored at the
+# smallest that curves the right way, still gives every direction its scale,
+# and L-BFGS holds its steps from the second where the first's full length
+# was refused. Without it the affect pilot's refined fit started cold.
 .ctJuliaInverseFromFit <- function(old, spec, npar, start) {
   raw <- as.numeric(.ctFitRawEstimate(old))
   if (length(raw) != npar || length(start) != npar) return(NULL)
@@ -1575,7 +1594,13 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
     return(NULL)
   hessian <- .ctBackendStoredHessian(old, raw)
   if (is.null(hessian)) return(NULL)
-  .ctBackendResumeInverse(list(hessian = hessian[index, index, drop = FALSE]))
+  hessian <- hessian[index, index, drop = FALSE]
+  inverse <- .ctBackendResumeInverse(list(hessian = hessian))
+  if (!is.null(inverse)) return(inverse)
+  split <- .ctBackendInformationSplit(hessian)
+  if (is.null(split) || !any(split$values > 0)) return(NULL)
+  values <- pmax(abs(split$values), min(split$values[split$values > 0]))
+  split$vectors %*% (t(split$vectors) / values)
 }
 
 .ctJuliaUnsupported <- function(model, priors, intoverpop, gendata,
@@ -5564,6 +5589,12 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
   if (length(spec$categorical_order)) {
     arguments$categorical_order <- V(as.integer(spec$categorical_order))
   }
+  # A row's categorical items conditioned on together, at this grid level
+  # (R/ctCategoricalCheck.R); sent only when asked, so every other
+  # specification builds and is cached as before.
+  if (isTRUE(spec$categorical_joint > 0L)) {
+    arguments$categorical_joint <- as.integer(spec$categorical_joint)
+  }
   # Sent only where there is something to integrate, so every other model
   # builds exactly as it did.
   if (!is.null(spec$measurement)) {
@@ -6955,6 +6986,32 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     max_timestep = model_spec$max_timestep, relinsteps = model_spec$relinsteps)
 }
 
+# A state (`.ctJuliaCheckpointState()`) written on a specification: its
+# smoothing parameters where the specification has as many, and the effects
+# that lead its loading triangles where `blocks` (`.ctJuliaLoadingBlocks()`
+# of the specification the state is from) are the specification's own, or
+# are not given. A resume takes its checkpoint's; the refined fit's rows take
+# the fit's they start from.
+.ctJuliaStateTake <- function(model_spec, state, blocks = NULL) {
+  if (is.null(blocks) || identical(blocks, .ctJuliaLoadingBlocks(model_spec)))
+    model_spec <- .ctLoadingLeadersSet(model_spec, state$leaders)
+  lambda <- as.numeric(state$lambda)
+  if (!is.null(model_spec$penalty) && length(lambda) &&
+      length(lambda) == nrow(model_spec$penalty) && all(is.finite(lambda)) &&
+      all(lambda > 0)) {
+    model_spec$penalty$lambda <- lambda
+  }
+  model_spec
+}
+
+# Each level's effects and its blocks' effects and ranks: what a level's raw
+# loadings are, beside the effects that lead them.
+.ctJuliaLoadingBlocks <- function(spec) {
+  lapply(spec$laplace$levels, function(lv) list(as.character(lv$name),
+    as.character(lv$param), lapply(.ctLoadingBlockList(lv), function(b)
+      list(as.character(b$param), as.integer(b$rank)))))
+}
+
 # The file a checkpoint keeps its exact Hessian in, beside it: written once a
 # Hessian, where the checkpoint itself is written every minute and on the
 # affect pilot a 903 x 903 Hessian is 6.5 MB.
@@ -8094,6 +8151,13 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "random effects.", call. = FALSE)
     model_spec$laplace$variational <- list(family = "auto", rule = "auto")
   }
+  # The refined fit of a model without random effects refines its rows of
+  # categorical items, and needs some.
+  if (identical(correctlaplace, "quadrature") && is.null(model_spec$laplace) &&
+      !.ctCategoricalJointRows(model_spec)) {
+    stop("intoverpop = 'quadrature' needs random effects, or two or more ",
+      "categorical indicators observed in the same row.", call. = FALSE)
+  }
   # Sampling weights, one per subject in the specification's order and
   # normalised (R/ctWeights.R); every objective built from the spec takes them.
   model_spec$subject_weights <- .ctResolveSubjectWeights(model_spec, weights, datalong)
@@ -8241,23 +8305,60 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # it starts from one, for `settle()` below.
   cachebefore <- .ctJuliaCacheKeys()
   startfit <- if (inherits(inits, "ctFit")) inits
+  # The refined fit's rows (`intoverpop = 'quadrature'`): this fit again with
+  # each row's categorical items conditioned on together
+  # (R/ctCategoricalCheck.R), on `spec`, from `from`, a fit whose estimate
+  # and curvature start it. That fit makes its own uncertainty and refines
+  # its own random effects, and is the fit returned. A checkpoint of it is
+  # kept beside this fit's.
+  rowsfit <- function(from, spec) {
+    started <- proc.time()[["elapsed"]]
+    # The fit's leading effects and smoothing parameters, as a resume takes a
+    # checkpoint's, so that its raw estimate is the start as it is and its
+    # curvature that start's (`.ctJuliaInverseFromFit()`).
+    joint <- .ctJuliaStateTake(spec, .ctJuliaCheckpointState(from$model_spec),
+      .ctJuliaLoadingBlocks(from$model_spec))
+    joint$categorical_joint <- .ctCategoricalJointLevel
+    control <- optimcontrol[setdiff(names(optimcontrol), "saem")]
+    if (!is.null(control[["checkpoint"]]))
+      control$checkpoint <- paste0(control[["checkpoint"]], ".rows")
+    sink <- .ctBackendProgressSink(verbose)
+    if (!is.null(sink)) sink(paste0("Fitting again with the categorical items ",
+      "of each row updated together"), "done")
+    refined <- .ctJuliaOptimiseFit(model_spec = joint, datalong = datalong,
+      model = model, prepared_data = prepared_data, inits = from, cores = cores,
+      optimcontrol = control, verbose = verbose, priors = priors,
+      priorscope = priorscope, intoverpop = intoverpop,
+      intoverstates = intoverstates, gradient = gradient,
+      correctlaplace = correctlaplace)
+    # The fit it started from, whose objective nothing reads again.
+    if (!identical(from, inits)) .ctJuliaForgetObjective(from$model_spec)
+    refined$categorical <- list(method = "refined",
+      level = .ctCategoricalJointLevel, rows = .ctCategoricalJointRows(joint),
+      start = list(estimate = as.numeric(from$estimate$raw),
+        loglik = .ctFitOptimisedLoglik(from)),
+      seconds = proc.time()[["elapsed"]] - started)
+    refined
+  }
+  # Started from a fit of the rows one item at a time, with its curvature,
+  # the refined fit goes on from it at once.
+  if (identical(correctlaplace, "quadrature") && .ctFitIsJulia(startfit) &&
+      is.null(startfit$sample) &&
+      .ctCategoricalRefines(model_spec, intoverstates, optimcontrol) &&
+      !is.null(.ctBackendStoredHessian(startfit, as.numeric(startfit$estimate$raw)))) {
+    return(rowsfit(startfit, model_spec))
+  }
   .ctJuliaVariationalReset(model_spec)
   # A checkpoint from an earlier run of this fit is its start, and its modes
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
   checkpoint <- .ctJuliaCheckpoint(optimcontrol, model_spec, npar, intoverstates)
   if (!is.null(checkpoint$start)) inits <- checkpoint$start
-  # Its loadings are on the triangles the run had written by then.
-  model_spec <- .ctLoadingLeadersSet(model_spec, checkpoint$state$leaders)
-  # The smoothing parameters the checkpoint's point was optimised at, which the
+  # Its loadings are on the triangles the run had written by then. The
+  # smoothing parameters the checkpoint's point was optimised at, which the
   # fit goes on from rather than estimating them again from their start, and
   # the exact Hessian it kept, for the first stage's finish to walk on where
   # the objective is the one it was formed on.
-  lambda <- as.numeric(checkpoint$state$lambda)
-  if (!is.null(model_spec$penalty) && length(lambda) &&
-      length(lambda) == nrow(model_spec$penalty) && all(is.finite(lambda)) &&
-      all(lambda > 0)) {
-    model_spec$penalty$lambda <- lambda
-  }
+  model_spec <- .ctJuliaStateTake(model_spec, checkpoint$state)
   if (!is.null(checkpoint$hessian) &&
       !identical(.ctJuliaCheckpointState(model_spec), checkpoint$state)) {
     checkpoint$hessian <- checkpoint$hessian_at <- checkpoint$hessian_id <- NULL
@@ -9857,6 +9958,17 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     out
   })
   nouncertainty <- "without standard errors, and ctFitUncertainty(fit) tries again"
+  # The refined fit's rows (`rowsfit()` above) start from this estimate and
+  # the curvature here, which is all that is measured on it.
+  if (uncertain && identical(correctlaplace, "quadrature") &&
+      .ctCategoricalRefines(out$model_spec, intoverstates, optimcontrol)) {
+    restore <- .ctStreamKeep()
+    out <- holdrepair(keep(measure(out, "hessian",
+      uncertaintycontrol[setdiff(names(uncertaintycontrol), "check")]),
+      "The uncertainty", nouncertainty))
+    restore()
+    return(rowsfit(out, out$model_spec))
+  }
   # A run that ended on a jump has no Laplace answer: the objective is not
   # continuous there, so it has no maximum. Its uncertainty is the curvature's
   # at that point all the same, and the stage below warns whatever
@@ -9935,6 +10047,15 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   if (continuing && !jumped && !identical(out$laplace$correction$draws, "redrawn")) {
     out <- holdrepair(keep(.ctLaplaceUncertaintyAtOptimum(out,
       function(fit) measure(fit, uncertainty)), "The uncertainty", nouncertainty))
+  }
+  # The categorical check, at the estimate the fit reports, after the
+  # random-effects check, whose log likelihood it adds to
+  # (R/ctCategoricalCheck.R). Not on a variational fit, whose log likelihood
+  # is that check's integral.
+  if (uncertain && !.ctBackendVariational(out$model_spec) &&
+      "categorical" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))) {
+    out <- holdrepair(keep(.ctCategoricalCheck(out, cores = cores, verbose = verbose),
+      "The categorical check", "unchecked"))
   }
   # What the check beside the curvature found, said once.
   checknote <- if (uncertain) .ctUncertaintyCheckNote(out) else NULL
@@ -10054,6 +10175,7 @@ print.ctJuliaFit <- function(x, ...) {
       "; variational bound ", format(x$estimate$loglik_lowerbound), ")") else
     if (identical(x$estimate$loglik_method, "variational_bound"))
       "(variational lower bound)", "\n")
+  if (!sampled) cat(.ctCategoricalCheckText(x))
   if (!is.null(x$estimate$loglik_weighted)) cat("  weighted log likelihood:",
     format(x$estimate$loglik_weighted), "(sampling weights)\n")
   if (!sampled) cat("  converged:", x$optim$converged, " iterations:",

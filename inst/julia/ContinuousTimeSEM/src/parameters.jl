@@ -631,13 +631,18 @@ mutable struct CTSEMMeasurementRule
     # (`_ekf_binary_subset`, whose list the reverse pass and the item PIT
     # replay) and the tangent sweep's (`TanCatPlan.order`).
     order::Vector{Int}
+    # Where positive, a row's two or more categorical items are conditioned on
+    # together (categorical_joint_row.jl) on a sparse grid of this level; 0,
+    # the default, applies them one at a time as above. R sets it for the
+    # refined fit and the categorical check (`categorical_joint`).
+    joint::Int
     # Shaped response transforms, per manifest (the docstring above).
     responseknots::Vector{Int}
     responsestart::Vector{Float64}
     responsestep::Vector{Float64}
 end
 CTSEMMeasurementRule() = CTSEMMeasurementRule(1, 0, Bool[], CTSEMItemMixture[],
-    CTSEMDrawn(), Int[], Int[], Float64[], Float64[])
+    CTSEMDrawn(), Int[], 0, Int[], Float64[], Float64[])
 
 """
 The covariance construction a model takes where none is named: 2,

@@ -347,7 +347,7 @@ test_that("a julia refit starts from the estimate and keeps the estimator", {
   # The inverse the fit's curvature gives, which the next test checks against
   # a Hessian at the estimate. The shared fit keeps a Hessian taken up to
   # `hessianreuse` standard errors away, which on one CI runner did not
-  # factor, and then no inverse is handed.
+  # factor, and then the inverse of its absolute value is handed.
   raw <- as.numeric(fit$estimate$raw)
   expect_equal(seen[[1L]]$inverse,
     ctsem:::.ctJuliaInverseFromFit(fit, fit$model_spec, length(raw), raw))
@@ -394,6 +394,16 @@ test_that("a julia fit started from another takes its curvature as the first met
   away <- fit
   away$uncertainty$evaluated_at <- raw + 10 * sqrt(diag(expected))
   expect_null(ctsem:::.ctJuliaInverseFromFit(away, fit$model_spec, npar, raw))
+  # A Hessian curved the wrong way along a direction gives the inverse of its
+  # absolute value, each curvature floored at the smallest right-way one.
+  e <- eigen(-(H + t(H)) / 2, symmetric = TRUE)
+  values <- e$values
+  values[npar] <- -0.5 * values[npar]
+  bent <- fit
+  bent$uncertainty$hessian <- -e$vectors %*% (values * t(e$vectors))
+  floored <- pmax(abs(values), values[npar - 1L])
+  expect_equal(ctsem:::.ctJuliaInverseFromFit(bent, fit$model_spec, npar, raw),
+    e$vectors %*% (t(e$vectors) / floored))
   wider <- .update_model()
   wider$pars$indvarying[match(TRUE, wider$pars$matrix == "T0MEANS")] <- TRUE
   spec <- .quietly(ctFit(.update_data(), wider, backend = "julia",
@@ -415,6 +425,43 @@ test_that("a julia fit started from another takes its curvature as the first met
   expect_true(refit$optim$converged)
   expect_lt(ctsem:::.ctBackendHessianDistance(fit$uncertainty$hessian,
     fit$estimate$raw, refit$estimate$raw), 2 * ctsem:::.ctBackendGapSe)
+})
+
+test_that("a fit of the same model on the same triangles is a start as it is", {
+  skip_without_julia()
+  # Two drift and two intercept effects at rank 2. Carried through the level's
+  # factor onto other leading effects, the raw loadings change, and a refit
+  # that takes the fit's leaders (as the refined fit's rows do) starts at the
+  # fit's raw values bit for bit, which its curvature needs.
+  nl <- 2L
+  drift <- matrix(0, nl, nl)
+  diag(drift) <- paste0("dr", 1:nl)
+  m <- suppressMessages(ctModel(type = "ct", n.latent = nl, n.manifest = nl,
+    LAMBDA = diag(nl), manifestNames = paste0("Y", 1:nl),
+    latentNames = paste0("eta", 1:nl), DRIFT = drift,
+    DIFFUSION = diag(0.5, nl), MANIFESTVAR = diag(0.3, nl),
+    CINT = matrix(paste0("cint", 1:nl), nl, 1), MANIFESTMEANS = matrix(0, nl, 1),
+    T0MEANS = matrix(0, nl, 1), T0VAR = diag(1, nl)))
+  m$pars$indvarying <- m$pars$matrix %in% c("DRIFT", "CINT") & !is.na(m$pars$param)
+  set.seed(1)
+  dat <- data.frame(id = rep(1:12, each = 5), time = rep(0:4, 12),
+    Y1 = rnorm(60), Y2 = rnorm(60))
+  spec <- .quietly(ctFit(dat, m, backend = "julia", fit = FALSE,
+    intoverpop = "laplace", poprank = 2, cores = 1L))
+  npar <- ctsem:::.ctBackendNpar(spec)
+  level <- spec$laplace$levels[[1]]
+  expect_true(ctsem:::.ctLoadingLed(spec))
+  led <- ctsem:::.ctLoadingLeadersSet(spec,
+    list(list(rev(as.character(level$param))[1:2])))
+  raw <- stats::rnorm(npar, 0, 0.3)
+  fit <- structure(list(model_spec = led, estimate = list(raw = raw)),
+    class = c("ctJuliaFit", "ctFit"))
+  start <- function(s) suppressMessages(ctsem:::.ctJuliaInitsFromFit(fit, s, npar))
+  expect_identical(start(led), raw)
+  expect_false(isTRUE(all.equal(start(spec), raw)))
+  taken <- ctsem:::.ctJuliaStateTake(spec, ctsem:::.ctJuliaCheckpointState(led),
+    ctsem:::.ctJuliaLoadingBlocks(led))
+  expect_identical(start(taken), raw)
 })
 
 test_that("a sampled julia fit is updated rather than refitted", {

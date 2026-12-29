@@ -1105,11 +1105,20 @@
 # whichever draws are taken, on their density.
 .ctBackendUncertaintyQuadrature <- function(fit, uncertainty, finishsamples,
   cores, control, verbose, shared) {
+  # Rows with several categorical items updated one at a time are fitted
+  # again updated together, from this fit, which also refines its random
+  # effects (R/ctCategoricalCheck.R).
+  if (!identical(control$correctEstimate, FALSE) &&
+      .ctCategoricalRefines(fit$model_spec, TRUE, list())) {
+    return(.ctCategoricalRefit(fit, uncertainty, finishsamples, cores,
+      control, verbose))
+  }
   if (is.null(fit$model_spec$laplace)) {
     stop("intoverpop = 'quadrature' applies to fits made with ",
-      "intoverpop = 'laplace'. The augmented route carries the random effects ",
-      "in the state and has no separate integral to take by quadrature; ",
-      "filter = 'particle' is its exact reference.", call. = FALSE)
+      "intoverpop = 'laplace', and to fits with two or more categorical ",
+      "indicators observed in the same row. The augmented route carries the ",
+      "random effects in the state and has no separate integral to take by ",
+      "quadrature; filter = 'particle' is its exact reference.", call. = FALSE)
   }
   # A variational fit is refined from its estimate on the Laplace objective
   # its bound is built on, with the units the check names there flagged.

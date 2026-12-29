@@ -2614,6 +2614,11 @@ ctBackendParMatrices <- function(fit, raw = NULL, tipreds = NULL, state = NULL,
     out$loglikNote <- paste0("The log likelihood is integrated by quadrature: ",
       "within ", format(quaderror$nats, digits = 2), ".")
   }
+  # The categorical check's gap, or the refined fit's rows
+  # (R/ctCategoricalCheck.R), after whatever was said about the random effects.
+  rowsnote <- if (!sampled) .ctCategoricalLoglikNote(object)
+  if (!is.null(rowsnote)) out$loglikNote <- paste(c(out$loglikNote, rowsnote),
+    collapse = " ")
   if (weighted) {
     w <- .ctBackendSpec(object)$subject_weights
     out$weights <- sprintf("%d subjects, relative weights %s to %s (mean 1)",

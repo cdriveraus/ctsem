@@ -449,7 +449,7 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
     mixture_value=Float64[], mixture_proportion=Int[], mixture_cell=Int[],
     mixture_replace=Int[], mixture_source=Int[], drawn_kind=Int[], drawn_slot=Int[],
     drawn_mark::Integer=0, categorical_order=Int[], response_knots=Int[],
-    response_start=Float64[], response_step=Float64[])
+    response_start=Float64[], response_step=Float64[], categorical_joint::Integer=0)
 
     n = length(matrix)
     length(row) == n && length(col) == n ||
@@ -622,6 +622,9 @@ function ekf_from_columns(matrix, row, col, parnumber, value, transform,
             "categorical_order is an order of the $(length(sp.manifesttype)) manifests"))
         sp.measurement.order = order
     end
+    categorical_joint >= 0 || throw(ArgumentError("categorical_joint is a grid " *
+        "level, or 0 to apply a row's categorical items one at a time"))
+    sp.measurement.joint = Int(categorical_joint)
     return sp
 end
 
