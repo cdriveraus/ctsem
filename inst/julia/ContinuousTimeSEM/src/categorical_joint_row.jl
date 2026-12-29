@@ -522,7 +522,7 @@ The row's update (the file's docstring) from the state `x` and covariance
 items' Jacobian rows, intercepts, extras, kinds and values); its log
 likelihood, `-Inf` where it has none and nothing moved. Generic in `T`.
 """
-function _jr_forward!(st::CTSEMJointRowStore{T}, x::AbstractVector{T},
+function _jr_forward!(st::CTSEMJointRowStore{T}, x::AbstractVecOrMat{T},
     P::AbstractMatrix{T}, trace::Bool) where {T}
     k, n, q, r = st.k, st.n, st.q, st.r
     Q, dcol = st.Q, st.dcol
@@ -761,7 +761,7 @@ and covariance it was applied to; the log likelihood's is `llbar`. The items'
 Jacobian rows', intercepts', extras' and dispersions' cotangents into
 `st.lambar`, `st.mubar`, `st.taubar` and `st.sigbar`. Generic in `T`.
 """
-function _jr_reverse!(st::CTSEMJointRowStore{T}, xbar::AbstractVector{T},
+function _jr_reverse!(st::CTSEMJointRowStore{T}, xbar::AbstractVecOrMat{T},
     Pbar::AbstractMatrix{T}, llbar::T) where {T}
     k, n, q, r = st.k, st.n, st.q, st.r
     Q, dcol = st.Q, st.dcol
