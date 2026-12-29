@@ -3985,9 +3985,9 @@ and rank-3 loadings) two whole fits from one start each ended holding the
 lower of two maxima for one person, 3.95 and 2.48 nats under the higher, a
 different person in each, and their estimates lay a standard error apart in a
 cross-effect. Neither the run nor a search from the origin at the estimate
-reached the higher one. Newton from standard normal draws, and from the mode
-plus one, did: 4 of 12 starts for one person and 1 of 12 for the other, at
-19 s for a start of every unit against 31 s for a search (dev1, 10 threads;
+reached the higher one. Newton from the mode plus a standard normal draw did
+(`_laplace_random_starts`), at 20 s for a start of every unit against 31 s
+for a search (dev1, 10 threads;
 `CT-SEM/review/LAPLACE-two-pilot-fits-apart-in-flat-valley-units-maxima-not-found-2026-12-29.md`).
 A start reaches a given maximum by chance, so the draws change with the
 point and a fit's searches add up: what one misses another may find, and a
@@ -4018,12 +4018,22 @@ export ctsem_set_random_starts!
     _laplace_random_starts(laplace, U, mode)
 
 The random starts of unit `U`'s search at the evaluation under way
-(`random_starts` of them): standard normal draws in the unit's coordinates,
-whose prior that is, the odd ones added to `mode`, the mode the search has so
-far. Each start has a stream of its own, of the point's stream
-(`random_stream`), the unit and the start's number, so a search at a point
-takes the same starts whatever was evaluated before it and in whatever order
-the units are solved.
+(`random_starts` of them): `mode`, the mode the search has so far, plus a
+standard normal draw in the unit's coordinates, whose prior that is, the even
+ones' draws doubled. Each start has a stream of its own, of the point's
+stream (`random_stream`), the unit and the start's number, so a search at a
+point takes the same starts whatever was evaluated before it and in whatever
+order the units are solved.
+
+Why the mode, and that far from it. Six starts of each of seven kinds for
+every person at the affect pilot's two estimates, counted by how many reached
+the three higher maxima a fit lacked (of 18): the mode plus a doubled draw 6,
+plus a draw 5, plus the difference between two other persons' modes 3,
+another person's mode plus a draw 3, a draw alone 2, another person's mode 0,
+and the mode plus half a draw 0. Other units' modes lie near the population
+mean in most coordinates, where the search's own start from the origin has
+been. A doubled draw's Newton takes 1.3 times a draw's
+(`CT-SEM/scripts/gpu-laplace-units-assessment-2026-12/pilot_fit_units_maxima_by_kind_of_start.R`).
 """
 function _laplace_random_starts(laplace::CTSEMLaplaceObjective, U::Integer,
     mode::AbstractVector{Float64})
@@ -4031,10 +4041,9 @@ function _laplace_random_starts(laplace::CTSEMLaplaceObjective, U::Integer,
     starts = Vector{Vector{Float64}}(undef, laplace.random_starts)
     for k in eachindex(starts)
         z = randn(Random.Xoshiro(hash((laplace.random_stream, Int(U), k))), d)
-        if isodd(k)
-            @inbounds for i in 1:d
-                z[i] += mode[i]
-            end
+        scale = isodd(k) ? 1.0 : 2.0
+        @inbounds for i in 1:d
+            z[i] = mode[i] + scale * z[i]
         end
         starts[k] = z
     end
