@@ -166,3 +166,119 @@ end
     @test value(x) ≈ f(x)
     @test [s(x) for s in slopes] ≈ ForwardDiff.gradient(f, x)
 end
+
+# A fit writes a reduced-rank triangle again on other leading effects between
+# its stages, the same covariance, and its units' maxima go with it
+# (`ctsem_laplace_turn_modes`): the modes found on one triangle, turned as the
+# loadings were, are the modes the other triangle's own search finds.
+@testset "units' modes turn with a level's shared dimensions" begin
+    padded(o) = (m = fill(NaN, maximum(length, o.modes), length(o.modes));
+        for U in eachindex(o.modes)
+            m[1:length(o.modes[U]), U] .= o.modes[U]
+        end;
+        m)
+    # `raw` loadings on the triangle the effects `lead` lead, as a pattern
+    # with every effect on the first dimension and all but the first leader
+    # on the second: the pattern, the loadings in its order and the rotation,
+    # the second dimension's sign changed too, so that it is not its own
+    # transpose as a reflection of two dimensions is.
+    function releading(raw::Matrix{Float64}, lead::Vector{Int})
+        Q = Matrix(qr(permutedims(raw[lead, :])).Q) * [1.0 0.0; 0.0 -1.0]
+        turnedraw = raw * Q
+        rest = setdiff(axes(raw, 1), lead)
+        rows = vcat(lead[1], lead[2], rest, lead[2], rest)
+        cols = vcat(fill(1, size(raw, 1)), fill(2, size(raw, 1) - 1))
+        return rows, cols, [turnedraw[rows[t], cols[t]] for t in eachindex(rows)], Q
+    end
+
+    @testset "one level, own variances beside the dimensions" begin
+        base = (re_index=[1, 2, 5, 3, 4], sd_scale=[1.0, 0.7, 1.3, 0.5, 0.6],
+            level_nre=[5], group=collect(1:6), level_ngroups=[6], level_rank=[2],
+            load_index=collect(6:14), unique_index=[15, 16, 17, 18, 0])
+        a = ctsem_laplace_objective(_build_laplace_linear_objective(); base...)
+        x = vcat(_LAPLACE_LINEAR_VALUES[1:5], 0.4 .* cos.(1:9), fill(-0.4, 4))
+        raw = zeros(5, 2)
+        rows, cols = _LC._laplace_loading_entries(a.spec.levels[1])
+        for t in eachindex(rows)
+            raw[rows[t], cols[t]] = x[5 + t]
+        end
+        prow, pcol, loadings, Q = releading(raw, [4, 2])
+        b = ctsem_laplace_objective(_build_laplace_linear_objective(); base...,
+            level_nload=[9], load_row=prow, load_col=pcol)
+        y = copy(x)
+        y[6:14] .= loadings
+        @test _LC.ctsem_laplace_popcov(b, y) ≈ _LC.ctsem_laplace_popcov(a, x) rtol = 1e-10
+        ra = ctsem_laplace_evaluate(a, x; gradient=false)
+        rb = ctsem_laplace_evaluate(b, y; gradient=false)
+        @test ra.value ≈ rb.value rtol = 1e-10
+        ma, mb = padded(a), padded(b)
+        @test size(ma) == (6, 6)
+        @test maximum(abs, ma .- mb) > 0.01
+        turned = ctsem_laplace_turn_modes(a, collect(1:6), ma, 1, permutedims(Q))
+        @test turned ≈ mb atol = 1e-6
+        # The own variances' coordinates are what they were.
+        @test turned[3:6, :] == ma[3:6, :]
+        # The other way round is another matrix: a turn is not its transpose.
+        @test maximum(abs, ctsem_laplace_turn_modes(a, collect(1:6), ma, 1, Q) .- mb) > 0.01
+        # A column that is no mode of its unit here stays as it is, beside one
+        # that is: another layout's length, or a unit the objective lacks.
+        mixed = fill(NaN, 8, 3)
+        mixed[1:6, 1] .= ma[:, 2]
+        mixed[1:5, 2] .= ma[1:5, 3]
+        mixed[1:6, 3] .= ma[:, 4]
+        part = ctsem_laplace_turn_modes(a, [2, 3, 9], mixed, 1, permutedims(Q))
+        @test part[1:6, 1] ≈ mb[:, 2] atol = 1e-6
+        @test all(isnan, part[7:8, 1])
+        @test isequal(part[:, 2:3], mixed[:, 2:3])
+        @test_throws DimensionMismatch ctsem_laplace_turn_modes(a, collect(1:6), ma, 1,
+            ones(3, 3))
+        @test_throws DimensionMismatch ctsem_laplace_turn_modes(a, collect(1:5), ma, 1,
+            permutedims(Q))
+        @test_throws ArgumentError ctsem_laplace_turn_modes(a, collect(1:6), ma, 2,
+            permutedims(Q))
+        @test ctsem_laplace_turn_modes(a.objective, collect(1:6), ma, 1, permutedims(Q)) ===
+            nothing
+    end
+
+    @testset "subjects' dimensions within studies" begin
+        # Three effects of each subject at rank two, one effect of each study:
+        # a unit is a study, its own block and its two subjects'.
+        base = (re_index=[1, 2, 3, 5], sd_index=[11], sd_scale=ones(4), level_nre=[3, 1],
+            group=vcat(1:6, _TWOLEVEL_GROUP), level_ngroups=[6, 3], level_rank=[2, 1],
+            load_index=collect(6:10))
+        a = ctsem_laplace_objective(_build_laplace_linear_objective(); base...)
+        x = vcat(_LAPLACE_LINEAR_VALUES[1:5], [0.5, 0.35, -0.25, 0.3, 0.2], [-0.25])
+        raw = zeros(3, 2)
+        rows, cols = _LC._laplace_loading_entries(a.spec.levels[1])
+        for t in eachindex(rows)
+            raw[rows[t], cols[t]] = x[5 + t]
+        end
+        prow, pcol, loadings, Q = releading(raw, [3, 1])
+        b = ctsem_laplace_objective(_build_laplace_linear_objective(); base...,
+            level_nload=[5, 0], load_row=prow, load_col=pcol)
+        y = copy(x)
+        y[6:10] .= loadings
+        ra = ctsem_laplace_evaluate(a, x; gradient=false)
+        rb = ctsem_laplace_evaluate(b, y; gradient=false)
+        @test ra.value ≈ rb.value rtol = 1e-10
+        ma, mb = padded(a), padded(b)
+        @test size(ma) == (5, 3)
+        @test maximum(abs, ma .- mb) > 0.01
+        turned = ctsem_laplace_turn_modes(a, collect(1:3), ma, 1, permutedims(Q))
+        @test turned ≈ mb atol = 1e-6
+        # The studies' own coordinates stay, and a turn of their level, whose
+        # root is its covariance's factor, changes nothing.
+        for U in 1:3, block in a.units.blocks[U]
+            block.level == 2 || continue
+            @test turned[block.offset + 1, U] == ma[block.offset + 1, U]
+        end
+        @test ctsem_laplace_turn_modes(a, collect(1:3), ma, 2, fill(-1.0, 1, 1)) == ma
+    end
+
+    @testset "loadings that set correlations leave the coordinates" begin
+        joined, x, _, _, _ = _lc_objectives(; hybrid=false)
+        ctsem_laplace_evaluate(joined, x; gradient=false)
+        m = padded(joined)
+        @test ctsem_laplace_turn_modes(joined, collect(1:6), m, 1, [0.0 1.0; -1.0 0.0]) == m
+    end
+end
