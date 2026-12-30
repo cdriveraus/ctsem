@@ -70,12 +70,11 @@
 }
 
 # `L`'s columns rotated so that the rows `lead` lead a triangle: `L Q`, `Q`
-# from the LQ decomposition of those rows, so `L[lead, ] Q` is lower
-# triangular. The same `L L'`.
-.ctLoadingRotate <- function(L, lead) {
-  Q <- qr.Q(qr(t(L[lead, , drop = FALSE])))
-  L %*% Q
-}
+# (`.ctLoadingTurn()`) from the LQ decomposition of those rows, so
+# `L[lead, ] Q` is lower triangular. The same `L L'`.
+.ctLoadingTurn <- function(L, lead) qr.Q(qr(t(L[lead, , drop = FALSE])))
+
+.ctLoadingRotate <- function(L, lead) L %*% .ctLoadingTurn(L, lead)
 
 # The loading blocks draws of a prior are made by (`.ctLoadingBlocks()`,
 # `.ctPriorRawDraws()`), each with its level's place among the levels, written
@@ -152,12 +151,20 @@
 # may be: `Inf` anchors every block of two or more dimensions. A level without blocks becomes one block
 # naming every effect, the triangle it was, with anchors. `values` holds at
 # least the free parameters.
+#
+# `turns` is what the rewriting does to a unit's coordinates, by level: the
+# level's shared dimensions `u`, its blocks' one after another, become
+# `turns[[l]] %*% u`, the same deviation under the new loadings; NULL for a
+# level left as it was. The specification comes back without known modes,
+# which are the old triangle's: `.ctLoadingModesTurned()` writes a fit's for
+# the new one.
 .ctLoadingAnchorsChoose <- function(spec, values, bar = .ctLoadingAnchorBar) {
   levels <- spec$laplace$levels
   if (!length(levels)) return(NULL)
   values <- as.numeric(values)
   out <- values
   changed <- FALSE
+  turns <- vector("list", length(levels))
   for (l in seq_along(levels)) {
     level <- levels[[l]]
     if (!length(level$load_index)) next
@@ -177,15 +184,27 @@
       if (is.finite(bar) && !any(current < bar * best$pivots)) next
       lead <- best$rows
       blocks[[b]]$anchors <- names[lb[[b]]$rows[lead]]
-      L <- .ctLoadingRotate(L, lead)
-      L <- L %*% diag(ifelse(diag(L[lead, , drop = FALSE]) < 0, -1, 1), r)
-      rotated[[b]] <- list(L = L, rows = lb[[b]]$rows)
+      Q <- .ctLoadingTurn(L, lead)
+      L <- L %*% Q
+      flip <- ifelse(diag(L[lead, , drop = FALSE]) < 0, -1, 1)
+      L <- L %*% diag(flip, r)
+      # The loadings are `L Q diag(flip)`, so a coordinate `u` on the block's
+      # dimensions is `diag(flip) Q' u` on the new ones.
+      rotated[[b]] <- list(L = L, rows = lb[[b]]$rows, turn = flip * t(Q))
       moved[b] <- TRUE
     }
     if (!any(moved)) next
     level <- .ctLoadingRelead(level, blocks)
     if (is.null(level)) next
     lb2 <- .ctLoadingBlocks(level)
+    # The level's dimensions are its blocks' in turn (`.ctLoadingBlocks()`).
+    ranks <- vapply(blocks, function(b) as.integer(b$rank), integer(1))
+    turn <- diag(sum(ranks))
+    for (b in which(moved)) {
+      cols <- sum(ranks[seq_len(b - 1L)]) + seq_len(ranks[b])
+      turn[cols, cols] <- rotated[[b]]$turn
+    }
+    turns[[l]] <- turn
     for (b in which(moved)) {
       M <- lb2[[b]]$index
       Lb <- rotated[[b]]$L[match(lb2[[b]]$rows, rotated[[b]]$rows), , drop = FALSE]
@@ -201,7 +220,32 @@
   # Each unit's coordinates turn with its level's dimensions, so the modes a
   # run kept as further starts are another layout's.
   spec$laplace$known <- NULL
-  list(spec = .ctLoadingPriorRefresh(spec), values = out)
+  list(spec = .ctLoadingPriorRefresh(spec), values = out, turns = turns)
+}
+
+# Units' modes (`modes`: `units`, one per column of the NaN-padded `values`)
+# found on `objective`, written for the specification
+# `.ctLoadingAnchorsChoose()` gave with `turns`: every level's shared
+# dimensions turned in each of a unit's blocks, by the engine, which lays the
+# units out (`ctsem_laplace_turn_modes`). A maximum is the same deviation
+# under either triangle, so a fit's known modes and those its last stage ended
+# on stay maxima it holds. NULL where there are none, or the objective is not
+# one whose units the engine lays out.
+.ctLoadingModesTurned <- function(objective, turns, modes) {
+  if (is.null(modes) || !length(modes$units) || !length(modes$values)) return(NULL)
+  values <- as.matrix(modes$values)
+  storage.mode(values) <- "double"
+  units <- as.integer(modes$units)
+  if (length(units) != ncol(values)) return(NULL)
+  for (l in seq_along(turns)) {
+    if (is.null(turns[[l]])) next
+    turned <- .ctJuliaCall("ContinuousTimeSEM.ctsem_laplace_turn_modes", objective,
+      .ctJuliaVector(units), values, as.integer(l), turns[[l]])
+    if (is.null(turned) || length(turned) != length(values)) return(NULL)
+    values <- matrix(as.numeric(turned), nrow(values), ncol(values))
+  }
+  modes$values <- values
+  modes
 }
 
 # `spec` with each block of two or more dimensions led by its first effects by
