@@ -199,15 +199,15 @@
 # direction, so a message can name the parameters it runs through. A gain of
 # 5.5e-05 at a quarter of a unit, found by a probe that looked no further than
 # four, says something different from a ridge, and the verdict alone could not
-# tell them apart.
+# tell them apart. `engine` gives the module and the objective probed, as a
+# density's `'engine'` attribute does.
 #' @keywords internal
-.ctBackendFlatProbe <- function(x, at, direction) {
+.ctBackendFlatProbe <- function(engine, at, direction) {
   direction <- as.numeric(direction)
   size <- sqrt(sum(direction^2))
   if (!is.finite(size) || size <= 0) return(NULL)
-  module <- .ctJuliaModule(.ctBackendSpec(x)$project)
-  out <- try(.ctJuliaGet(module$ctsem_flat_probe(
-    .ctJuliaObjective(x), .ctJuliaNumericVector(as.numeric(at)),
+  out <- try(.ctJuliaGet(engine()$module$ctsem_flat_probe(
+    engine()$objective, .ctJuliaNumericVector(as.numeric(at)),
     .ctJuliaNumericVector(direction))), silent = TRUE)
   if (inherits(out, "try-error")) return(NULL)
   .ctBackendProbeFields(out, length(direction))
@@ -867,28 +867,43 @@
 # from the gap: their gradient is stepped along and the objective measured,
 # rather than a norm being compared to a threshold that would carry the units
 # this whole approach exists to remove.
+#
+# `engine` is the objective the Hessian is of, as a density's `'engine'`
+# attribute gives it, where that is not the fit's own: the refined fit's
+# placed objective (`.ctLaplacePlacedRefine()`, `.ctBackendUncertainty()`).
+# Its gradient at the estimate is `gradient` where the caller holds it, else
+# evaluated there, and the probes walk that objective. The fit's optimiser
+# record is the other objective's, so it says nothing of an overshoot.
 #' @keywords internal
-.ctBackendCertification <- function(fit, hessian, tolerance = 0.01) {
-  gradient <- as.numeric(fit$optim$gradient)
+.ctBackendCertification <- function(fit, hessian, tolerance = 0.01,
+  engine = NULL, gradient = NULL) {
+  est <- as.numeric(fit$estimate$raw)
+  own <- is.null(engine)
+  if (own) engine <- function() list(module = .ctJuliaModule(.ctBackendSpec(fit)$project),
+    objective = .ctJuliaObjective(fit))
+  if (is.null(gradient)) gradient <- if (own) fit$optim$gradient else
+    .ctBackendEngineBatches(engine)$gradbatch(matrix(est, nrow = 1L))$gradient
+  gradient <- as.numeric(gradient)
   gap <- .ctBackendOptimGap(hessian, gradient)
+  # Probed only where a direction is left out: with none the residual is the
+  # projection's roundoff, as the engine's finish reads it
+  # (`_ctsem_flat_residual`'s caller).
   probe <- NULL
-  if (isTRUE(gap$ok) && isTRUE(gap$residual_norm > 0)) {
-    probe <- .ctBackendFlatProbe(fit, as.numeric(fit$estimate$raw),
-      gap$residual)
+  if (isTRUE(gap$ok) && isTRUE(gap$nflat > 0L || gap$nnegative > 0L) &&
+      isTRUE(gap$residual_norm > 0)) {
+    probe <- .ctBackendFlatProbe(engine, est, gap$residual)
   }
   parnames <- try(.ctBackendRawParameterNames(fit, length(gradient)),
     silent = TRUE)
   if (inherits(parnames, "try-error")) parnames <- NULL
   saddle <- NULL
   if (isTRUE(gap$nnegative > 0L)) {
-    spec <- .ctBackendSpec(fit)
-    saddle <- .ctBackendSaddleProbe(.ctJuliaModule(spec$project),
-      .ctJuliaObjective(fit), fit$estimate$raw, hessian,
-      ascent = gradient)
+    saddle <- .ctBackendSaddleProbe(engine()$module, engine()$objective, est,
+      hessian, ascent = gradient)
   }
   .ctBackendCertificationRecord(gap, probe, tolerance = tolerance,
     saturated = isTRUE(fit$optim$saturated),
-    overshot = isTRUE(fit$optim$overshot), parnames = parnames,
+    overshot = own && isTRUE(fit$optim$overshot), parnames = parnames,
     saddle = saddle)
 }
 

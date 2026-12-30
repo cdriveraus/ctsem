@@ -51,6 +51,9 @@
   since <- function(from) proc.time()[["elapsed"]] - from
   stages <- c()
   placed <- module$ctsem_laplace_placed(cont)
+  # The placed objective as a density's `'engine'` attribute gives it, for
+  # what certifies its curvature (`.ctBackendCertification()`).
+  engine <- function() list(module = module, objective = placed)
   start <- get(module$ctsem_laplace_placed_evaluate(placed, num(est), gradient = FALSE))
   # What a fit reports at a point: every unit by quadrature, the flagged units
   # by their rules and the rest by the rule the screen would place for each
@@ -199,24 +202,8 @@
   certification <- NULL
   if (usable) {
     certification_started <- proc.time()[["elapsed"]]
-    gradient <- as.numeric(final$gradient)
-    gap <- .ctBackendOptimGap(hc, gradient)
-    saddle <- NULL
-    if (isTRUE(gap$ok) && isTRUE(gap$nnegative > 0L)) {
-      saddle <- .ctBackendSaddleProbe(module, placed, x, hc, ascent = gradient)
-    }
-    probe <- NULL
-    if (isTRUE(gap$ok) && isTRUE(gap$nflat > 0L || gap$nnegative > 0L) &&
-        isTRUE(gap$residual_norm > 0)) {
-      out <- try(get(module$ctsem_flat_probe(placed, num(x), num(gap$residual))),
-        silent = TRUE)
-      if (!inherits(out, "try-error")) probe <- .ctBackendProbeFields(out, npar)
-    }
-    parnames <- try(.ctBackendRawParameterNames(fit, npar), silent = TRUE)
-    if (inherits(parnames, "try-error")) parnames <- NULL
-    certification <- .ctBackendCertificationRecord(gap, probe, tolerance = tol,
-      saturated = isTRUE(fit$optim$saturated), overshot = FALSE,
-      parnames = parnames, saddle = saddle)
+    certification <- .ctBackendCertification(fit, hc, tolerance = tol,
+      engine = engine, gradient = final$gradient)
     record$certification <- certification
     record$hessian <- hc
     stages["certification"] <- since(certification_started)

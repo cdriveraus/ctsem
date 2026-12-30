@@ -327,6 +327,12 @@
   # reachable -- it is the only way to compare the two on a real model.
   needsHessian <- uncertainty %in% c("checked", "hessian", "sandwich",
     "bootstrap", "is")
+  # The objective the curvature is of: the fit's, or the one a caller brings
+  # with its density (the refined fit's placed objective), on which a Hessian
+  # is then formed and certified. Formed on the fit's objective and measured
+  # with the density's gradients, a matrix was of two objectives.
+  objectivelpg <- lpg(fit)
+  engine <- if (!identical(lpg, .ctBackendLpgFunc)) attr(objectivelpg, "engine")
   # What the fit already knows about its curvature, kept before
   # `fit$uncertainty` is replaced below: the Hessian the certification decided
   # on, where it was evaluated, and that certification.
@@ -336,7 +342,7 @@
   # fell back to the Hessian's normal, which on a shell is the answer the check
   # had just found wrong.
   hessian <- if (needsHessian && !identical(control$analyticHessian, FALSE)) {
-    .ctBackendHessian(fit, est, verbose = verbose)
+    .ctBackendHessian(fit, est, verbose = verbose, engine = engine)
   } else NULL
   control$analyticHessian <- NULL
   # The matrix the fit keeps, and the one its intervals and identifiability
@@ -350,13 +356,13 @@
     .ctOptimHessianMeasured(formed,
       at = if (identical(formed, stored$hessian) && length(stored$evaluated_at))
         as.numeric(stored$evaluated_at) else est,
-      est = est, gradbatch = attr(lpg(fit), "gradbatch"),
+      est = est, gradbatch = attr(objectivelpg, "gradbatch"),
       form = function() {
         message("The Hessian kept from before the last steps does not hold ",
           "at the estimate.")
         unkept <- fit
         unkept$uncertainty$hessian <- NULL
-        .ctBackendHessian(unkept, est, verbose = verbose)
+        .ctBackendHessian(unkept, est, verbose = verbose, engine = engine)
       })
   if (!is.null(measured)) formed <- hessian <- measured$formed
   atmaximum <- measured$atmaximum
@@ -376,7 +382,7 @@
   # finish where the Hessian is its own, else a walk now
   # (`.ctBackendFlatScreen()`), on the objective the Hessian is of.
   flatscreen <- .ctBackendFlatScreen(stored, objectivehessian, hessian, est,
-    lpg(fit), cores)
+    objectivelpg, cores)
   uncertaintyfit <- ctOptimComputeUncertainty(est = est, standata = shape,
     sm = NULL, lpgFunc = lpgFunc, uncertainty = uncertainty,
     finishsamples = finishsamples, cores = cores, matsetup = NA,
@@ -506,7 +512,7 @@
     .ctBackendCertification(fit, uncertaintyfit$hessian,
       tolerance = .ctBackendResolvedTolerance(
         list(converge_floor = fit$optim$convergence_floor),
-        .ctBackendGapTolerance(fit)))
+        .ctBackendGapTolerance(fit)), engine = engine)
   }
   # And the identifiability report, for the same reason: it is a statement
   # about the curvature this call just used. A fit made with `estonly = TRUE`
@@ -823,7 +829,12 @@
 # Returns NULL rather than erroring if anything goes wrong, so the caller falls
 # back to the finite-difference Hessian: a worse covariance is a better outcome
 # than no fit at all, and the two are interchangeable at this seam.
-.ctBackendHessian <- function(fit, est, verbose = 0, gradient = "adjoint") {
+#
+# `engine` is the objective to form it on, as a density's `'engine'` attribute
+# gives it (`.ctLaplacePlacedLpg()`), where that is not the fit's own; NULL is
+# the fit's objective.
+.ctBackendHessian <- function(fit, est, verbose = 0, gradient = "adjoint",
+  engine = NULL) {
   # A fit at the joint mode of its parameters and states maximised a different
   # object, so its curvature is a different object too. See
   # `.ctBackendJointHessian`.
@@ -852,7 +863,10 @@
       "falling back to the finite-difference Hessian.", call. = FALSE)
     return(NULL)
   }
-  module <- .ctJuliaModule(.ctBackendSpec(fit)$project)
+  module <- if (is.null(engine)) .ctJuliaModule(.ctBackendSpec(fit)$project) else
+    engine()$module
+  objective <- function() if (is.null(engine)) .ctJuliaObjective(fit) else
+    engine()$objective
   # `gradient='forward'` selects `ctsem_hessian_forward` instead of
   # `ctsem_hessian`, whichever the caller asked `optimcontrol$gradient` for
   # (default 'adjoint'; see `.ctFitJuliaBackendImpl`). A sampled (missing) TI
@@ -899,13 +913,13 @@
     error = function(e) FALSE))
   result <- try(.ctBackendJuliaValue(
     if (reporting_available) {
-      module$ctsem_hessian_progress(.ctJuliaObjective(fit),
+      module$ctsem_hessian_progress(objective(),
         .ctJuliaVector(as.numeric(est)),
         forward = identical(hessian_fn_name, "ctsem_hessian_forward"),
         progress = !is.null(sink), progress_sink = sink,
         progress_overwrite = .ctProgressOverwrite(verbose), progress_label = "hessian")
     } else {
-      module[[hessian_fn_name]](.ctJuliaObjective(fit),
+      module[[hessian_fn_name]](objective(),
         .ctJuliaVector(as.numeric(est)))
     }), silent = TRUE)
   # Ends the in-place line, if the loop ran long enough for one to be open,
@@ -920,7 +934,7 @@
   hessian <- matrix(as.numeric(result), nrow = length(est), ncol = length(est))
   if (any(!is.finite(hessian))) {
     completed <- .ctBackendHessianComplete(fit, est, hessian,
-      labels = names(fit$estimate$se))
+      labels = names(fit$estimate$se), engine = engine)
     if (is.null(completed)) {
       warning("The exact Hessian was not finite at the estimate; ",
         "falling back to the finite-difference Hessian.", call. = FALSE)
@@ -940,17 +954,22 @@
 # failed column cost the whole matrix and four hours of differencing all 600
 # parameters on the SWB timescales fits. NULL where every column failed, or a
 # point here could not be evaluated, for the full finite-difference Hessian.
+# `engine`, where the Hessian is of another objective than `object`'s
+# (`.ctBackendHessian()`), is the one differenced.
 .ctBackendHessianComplete <- function(object, est, hessian, labels = NULL,
-  step = 1e-3) {
+  step = 1e-3, engine = NULL) {
   est <- as.numeric(est)
   bad <- which(colSums(!is.finite(hessian)) > 0)
   if (!length(bad) || length(bad) == length(est)) return(NULL)
   if (!inherits(object, c("ctJuliaFit", "ctJuliaModel")))
     object <- structure(object, class = c("ctJuliaModel", "ctFitModel"))
+  batches <- if (!is.null(engine)) .ctBackendEngineBatches(engine)
   gradient <- function(at) {
-    out <- try(suppressMessages(suppressWarnings(.ctJuliaEvaluate(object, at,
-      gradient = TRUE, cores = NA))), silent = TRUE)
-    if (inherits(out, "try-error") || !isTRUE(is.finite(as.numeric(out$value)[1L])))
+    out <- try(suppressMessages(suppressWarnings(if (is.null(batches))
+      .ctJuliaEvaluate(object, at, gradient = TRUE, cores = NA) else
+      batches$gradbatch(matrix(at, nrow = 1L)))), silent = TRUE)
+    if (inherits(out, "try-error") || !isTRUE(is.finite(as.numeric(out$value)[1L])) ||
+        isTRUE(as.numeric(out$value)[1L] <= -1e100))
       return(NULL)
     g <- as.numeric(out$gradient)
     if (length(g) != length(est) || !all(is.finite(g))) return(NULL)
