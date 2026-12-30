@@ -1076,6 +1076,118 @@ test_that("a kept Hessian the measurement leaves a saddle's is formed at the est
   expect_identical(out$formed, hessian(est))
 })
 
+test_that("a Hessian formed again at the estimate is the density's, not the fit's", {
+  # The density brought by the caller (the refined fit's placed objective)
+  # curves as the test above's; the fit's own objective (Laplace) curves
+  # otherwise everywhere. The kept matrix, of another point, measures as a
+  # saddle's, so it is formed again at the estimate: on the density's
+  # objective, and certified there.
+  curvature <- c(2e4, 100, 1)
+  maximum <- c(1, .5, -.3)
+  along <- c(0, cos(.01), sin(.01))
+  height <- 1e4
+  width <- 1e-3
+  gradient <- function(x) {
+    d <- x - maximum
+    -curvature * d - height * width * tanh(sum(along * d) / width) * along
+  }
+  hessian <- function(x) -diag(curvature) -
+    height / cosh(sum(along * (x - maximum)) / width)^2 * tcrossprod(along)
+  est <- maximum + c(1e-4, 0, 0)
+  at <- maximum + c(0, 5e-3, 0)
+  placed <- list(hessian = hessian, gradient = gradient)
+  laplace <- list(hessian = function(x) -diag(c(7, 7, 7)),
+    gradient = function(x) rep(3, 3))
+  module <- list(
+    ctsem_hessian_progress = function(objective, x, ...) objective$hessian(x),
+    ctsem_hessian = function(objective, x) objective$hessian(x),
+    ctsem_evaluate_batch_gradient = function(objective, X)
+      apply(X, 2, function(x) c(0, objective$gradient(x))))
+  lpg <- function(fit, gradient = TRUE) {
+    engine <- function() list(module = module, objective = placed)
+    fn <- function(parm) 0
+    attr(fn, "engine") <- engine
+    attr(fn, "gradbatch") <- ctsem:::.ctBackendEngineBatches(engine)$gradbatch
+    fn
+  }
+  fit <- structure(list(estimate = list(raw = est),
+    uncertainty = list(hessian = hessian(at), evaluated_at = at),
+    model_spec = list(project = "fake"), optim = list(gradient = rep(3, 3))),
+    class = c("ctJuliaFit", "ctFitModel"))
+  captured <- NULL
+  local_mocked_bindings(
+    .ctJuliaModule = function(...) module,
+    .ctJuliaObjective = function(...) laplace,
+    .ctJuliaPut = function(x) unlist(x),
+    .ctBackendHessianFunction = function(...) "ctsem_hessian",
+    .ctJuliaHoldModes = function(...) NULL,
+    .ctJuliaFitModes = function(...) NULL,
+    .ctBackendSetMaxChunks = function(...) 1L,
+    .ctBackendRestoreMaxChunks = function(...) NULL,
+    .ctBackendDataShape = function(...) list(nsubjects = 1L, ndatapoints = 1L,
+      subject = 1L),
+    .ctBackendFlatScreen = function(stored, objectivehessian, ...) {
+      captured <<- objectivehessian
+      stop("captured")
+    })
+  expect_error(suppressMessages(ctsem:::.ctBackendUncertainty(fit,
+    uncertainty = "hessian", draws = "normal", finishsamples = 10L, cores = 1L,
+    control = list(), verbose = 0, lpg = lpg)), "captured")
+  # Measured at the maximum from the density's own matrix there, the weak
+  # direction keeps the density's curvature, not the fit's 7.
+  least <- function(H) min(eigen(-H, symmetric = TRUE, only.values = TRUE)$values)
+  expect_equal(least(captured), least(hessian(est)), tolerance = 1e-3)
+  expect_equal(captured[1, 1], hessian(est)[1, 1])
+})
+
+test_that("a curvature of another objective than the fit's is certified on that objective", {
+  # The second direction has no curvature, so the gradient's part along it is
+  # probed. The fit's optimiser gradient is the other objective's, which a
+  # certification on the objective brought must not read.
+  hessian <- -diag(c(4, 0))
+  gradient <- c(0, .5)
+  probed <- NULL
+  module <- list(
+    ctsem_evaluate_batch_gradient = function(objective, X)
+      apply(X, 2, function(x) c(0, objective$gradient)),
+    ctsem_flat_probe = function(objective, at, direction) {
+      probed <<- objective$name
+      list(probe_ran = TRUE, probe_gain = 0, probe_length = 1,
+        probe_longest = 4, probe_direction = direction)
+    })
+  placed <- list(name = "placed", gradient = gradient)
+  laplace <- list(name = "laplace", gradient = c(10, .3))
+  fit <- structure(list(estimate = list(raw = c(1, 2)),
+    optim = list(gradient = laplace$gradient, overshot = TRUE)),
+    class = c("ctJuliaFit", "ctFitModel"))
+  local_mocked_bindings(
+    .ctJuliaModule = function(...) module,
+    .ctJuliaObjective = function(...) laplace,
+    .ctJuliaGet = function(x) x,
+    .ctJuliaNumericVector = function(x) as.numeric(x))
+  engine <- function() list(module = module, objective = placed)
+
+  # Evaluated there, or the gradient the caller holds.
+  for (held in list(NULL, gradient)) {
+    probed <- NULL
+    out <- ctsem:::.ctBackendCertification(fit, hessian, engine = engine,
+      gradient = held)
+    expect_equal(out$gap, 0)
+    expect_identical(probed, "placed")
+    expect_equal(out$nflat, 1L)
+  }
+  # The fit's own: its optimiser's gradient, its objective probed.
+  probed <- NULL
+  own <- ctsem:::.ctBackendCertification(fit, hessian)
+  expect_equal(own$gap, 10^2 / (2 * 4))
+  expect_identical(probed, "laplace")
+
+  # Every direction trusted: the residual is roundoff, and nothing is probed.
+  probed <- NULL
+  ctsem:::.ctBackendCertification(fit, -diag(c(4, 1)), engine = engine)
+  expect_null(probed)
+})
+
 # A ridge that is flat but curved in raw coordinates, which is what the
 # stan-julia parity fixture's ten correlations lie on. A straight slice leaves a
 # curved ridge, and how fast depends on where along it the optimiser stopped --
