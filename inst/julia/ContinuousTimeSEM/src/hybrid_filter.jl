@@ -968,7 +968,11 @@ end
 """
 The reverse's per-item arrays sized and its accumulators zeroed: `psibar`,
 `lpbar`, and the scratch the closing's and the rows' reverse use. Before
-either reverse (`_reverse_hybrid_marginal!`, `_reverse_hybrid_fold!`).
+either reverse (`_reverse_hybrid_marginal!`, `_reverse_hybrid_fold!`), so
+before every row's: the columns' cotangent `Xbar` and its partner `Xt` are
+sized together, and `dX` with them, since a subject's reverse can meet a
+prediction (`_hybrid_reverse_predict!`) before its first update
+(`_hybrid_reverse_steps!`), where the last rows observe nothing.
 """
 function _reverse_hybrid_begin!(rec::CTSEMHybridTape{T}, n::Int, nh::Int,
     h::CTSEMHybrid) where {T}
@@ -981,6 +985,8 @@ function _reverse_hybrid_begin!(rec::CTSEMHybridTape{T}, n::Int, nh::Int,
         rec.Sbar = zeros(T, nh, nh)
         rec.sbar = zeros(T, nh)
         rec.Xbar = zeros(T, n, nh)
+        rec.Xt = zeros(T, n, nh)
+        rec.dX = zeros(T, n, nh)
         rec.Mw = zeros(T, nh, nh)
         rec.C = zeros(T, nh, nh)
         rec.wv = zeros(T, nh)
@@ -1267,10 +1273,7 @@ function _hybrid_reverse_steps!(rec::CTSEMHybridTape{T}, b::CTSEMUpdateBars{T},
     q = rec.q
     cap = size(rec.Xbar, 2)
     size(rec.wbar) == (cap, length(st.d)) || (rec.wbar = zeros(T, cap, length(st.d)))
-    if size(rec.Xt) != size(rec.Xbar)
-        rec.Xt = zeros(T, n, cap)
-        rec.dX = zeros(T, n, cap)
-    end
+    # `Xt` and `dX` as `_reverse_hybrid_begin!` sized them.
     Xb, dX, wbar, Sw, Sbar, sbar = rec.Xt, rec.dX, rec.wbar, rec.wv, rec.Sbar, rec.sbar
     h, k, w = st.h, st.k, st.w
     @inbounds for c in 1:q, r in 1:n
@@ -1381,7 +1384,6 @@ function _hybrid_reverse_predict!(Abar, JAx_bar, A, JAx, factors, rec::CTSEMHybr
             end
         end
     end
-    size(rec.Xt) == size(Xbar) || (rec.Xt = zeros(T, size(Xbar)...))
     Xt = rec.Xt
     _ctsem_mulNT!(view(Abar, 1:n, 1:n), _rs(Xbar, n, q), _rs(Xh, n, q), true, true)
     _ctsem_mulTN!(_rs(Xt, n, q), view(A, 1:n, 1:n), _rs(Xbar, n, q))

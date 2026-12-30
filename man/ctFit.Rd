@@ -127,7 +127,10 @@ minutes, longer with nested levels. How far the integration's error may move
 the estimates is set by \code{optimcontrol$uncertaintyControl$quadratureTolerance},
 in standard errors (0.5 by default; see \code{\link{ctFitUncertainty}}).
 \code{ctFitUncertainty(fit, intoverpop = 'quadrature')} does the same after
-a fit.
+a fit. If two or more categorical indicators are observed in the same row
+of data, the fit is first repeated with the indicators of each row updated
+together, which can take several times as long as the first fit. Models
+without random effects can use \code{'quadrature'} for this alone.
 
 \code{'variational'} (\code{backend='julia'}, optimizing, experimental)
 integrates the random effects of each subject (or group) with an

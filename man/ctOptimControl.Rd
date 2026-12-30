@@ -261,8 +261,8 @@ is a misspelled name. Settings left unset take the backend's default.
  \item{\code{checks}}{Julia. Default \code{TRUE}, which runs the checks
  below, as the \code{checks} argument of \code{\link{ctFitUncertainty}}
  does. \code{FALSE} runs none, and any of \code{'randomeffects'},
- \code{'intervals'} and \code{'maximum'} runs those named. The first two
- do not run with \code{estonly}. The
+ \code{'categorical'}, \code{'intervals'} and \code{'maximum'} runs those
+ named. The first three do not run with \code{estonly}. The
  random-effects check (with \code{intoverpop = 'laplace'}) scores the
  Laplace approximation for every subject at draws of its random effects,
  and warns if integrating them exactly would move an estimate by 0.1
@@ -278,7 +278,8 @@ is a misspelled name. Settings left unset take the backend's default.
  approximation for some subjects jumps, the fit warns instead and names
  them. \code{fit$laplace$correction} records the check, and
  \code{fit$laplace$correction$check$shift} the move of each parameter in
- standard errors. With
+ standard errors. The categorical check is described in
+ \code{\link{ctFitUncertainty}}. With
  \code{sample = TRUE}, sampling the joint posterior, the check is made
  on the fit that places the chains, and where it finds a move of a
  standard error or more the model is fitted again with

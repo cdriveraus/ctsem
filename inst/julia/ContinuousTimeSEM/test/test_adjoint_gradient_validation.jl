@@ -233,7 +233,7 @@ end
     tdpreds = reshape([0.0, 1.0, 0.0, 0.0, 0.5, 0.0], 1, :)
     tipreds = reshape([0.4, -0.7], 2, 1)
     times = [0.0, 0.5, 1.2, 0.0, 0.6, 1.4]
-    aws(sp) = CT.CTSEMAdjointWorkspace(Float64, sp, 3, 1)
+    aws(sp) = CT.CTSEMAdjointWorkspace(Float64, sp, 3)
     @test aws(_ADJOINT_SP_TD_TI).defer_frechet
     @test !aws(_ADJOINT_SP_TD_TI).group_keyed
     df = _adjoint_test_dataframe(
@@ -279,7 +279,7 @@ end
         ),
     )
     ondiffusion = ekf_from_data_frame(dfd, DataFrame(parameter=[3], predictor=[1], coefficient=[4]))
-    w = CT.CTSEMAdjointWorkspace(Float64, ondiffusion, 4, 1)
+    w = CT.CTSEMAdjointWorkspace(Float64, ondiffusion, 4)
     @test w.defer_frechet && w.chunk_dvar && w.group_keyed
     keyed = CT.ctsem_objective(ondiffusion, collect(1:3:(3ns)),
         repeat([0.0, 0.5, 1.2], ns) .+ repeat(0.1 .* (1:ns), inner=3),

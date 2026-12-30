@@ -320,12 +320,20 @@ struct ContinuousEKFWorkspace{T, PARS, BQ, BTHETA, DCA, EBUF, LBUF, DIFBUF, DBUF
     # thresholds, a binary one's asymptotes, a censored one's limits and sd, a
     # count's dispersion. Long enough for the widest of them in the model.
     thresholds::Vector{T}
-    # The row's prior state, where a categorical observation's measurement is
-    # linearised (`_ekf_categorical_offset`): the state moves as the row's
-    # categorical observations are applied one at a time, and each must be
-    # linearised where the Gaussian update linearises the row. Empty for a
+    # Where a categorical observation's measurement is linearised
+    # (`_ekf_categorical_offset`): the point the update group was evaluated at,
+    # the row's prior or an iterated Gaussian update's last iterate. The state
+    # moves as the row's Gaussian items and then its categorical ones are
+    # applied, and each categorical item is linearised there. Empty for a
     # model with no categorical indicator.
     catprior::Vector{T}
+    # A row's categorical items conditioned on together, on an untraced
+    # pass (categorical_joint_row.jl).
+    jointrow::CTSEMJointRowStore{T}
+    # Per manifest, the states its measurement Jacobian's row can be nonzero
+    # on and whether it carries a dispersion (`_ctsem_measurement_reach`).
+    catreach::Vector{Vector{Int}}
+    catdispersed::Vector{Bool}
     # Scratch for the population construction, sized to the population block
     # and not to the state dimension. Those are not the same number -- the
     # block is as wide as the number of random effects, and every population
@@ -704,6 +712,8 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         CTSEMMomentClass[]
     npoints, ncols, ndvals = _ctsem_moment_sizes(moment_classes)
     mixS, mixitems, mixgroups, mixmembers = _ctsem_mixture_states(sp, update_param_indices, n, m)
+    catreach, catdispersed = isempty(manifesttype) ? (Vector{Int}[], Bool[]) :
+        _ctsem_measurement_reach(sp)
     nm = moment ? n : 0
 
     return ContinuousEKFWorkspace(
@@ -733,6 +743,9 @@ function _init_continuous_ekf_workspace(::Type{T}, sp::EKFParameters) where {T}
         P_predict,
         thresholds,
         zeros(T, isempty(manifesttype) ? 0 : n),
+        CTSEMJointRowStore{T}(),
+        catreach,
+        catdispersed,
         population_buffer,
         affine_buffer,
         Vector{Int}(undef, m),

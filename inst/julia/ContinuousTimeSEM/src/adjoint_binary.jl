@@ -11,11 +11,12 @@ observation as an exact scalar conditioning:
     P ← P - c c' (1 - v/b)/b
 
 so the reverse is the differential of that, with the moment function's own
-partials supplied by `_binary_moment_jacobian`. `x₀` is the row's prior, where
-the measurement is linearised (`_ekf_categorical_offset`), so the cotangent of
-`μ` reaches `LAMBDA`, `Jy`, `MANIFESTMEANS` and the prior state, and the
-direction's reaches `Jy`. Where the measurement is linear in the state `Jy`
-holds the same cells as `LAMBDA`, and the two routes agree.
+partials supplied by `_binary_moment_jacobian`. `x₀` is where the measurement
+is linearised (`_ekf_categorical_offset`): the point the update group was
+evaluated at, the row's prior or an iterated Gaussian update's last iterate. So
+the cotangent of `μ` reaches `LAMBDA`, `Jy`, `MANIFESTMEANS` and that point,
+and the direction's reaches `Jy`. Where the measurement is linear in the state
+`Jy` holds the same cells as `LAMBDA`, and the two routes agree.
 
 # Why the record holds what the forward saw, not only the prior
 
@@ -32,13 +33,14 @@ cheaper on ord4 (local), and the rule's Jacobian is now taken at exactly the
 point the forward used rather than at a replayed one that could differ from it
 in the last bit. An untraced pass evaluates the plain rule, as before.
 
-# Why the Gaussian block needed no changes
+# The row's Gaussian items come first
 
-The forward applies binary observations *before* the Gaussian ones, so if the
-update record is taken after the binary block, its `state_in`/`P_in` are exactly
-the Gaussian block's own inputs and its existing reverse is untouched. The
-binary chain then reverses after it, from the true prior. Ordering the other way
-would have meant teaching `_reverse_update!` about a preceding step.
+The forward applies a row's Gaussian items first and its categorical ones from
+their posterior (`_ekf_update_kinds!`), so the chain here reverses before the
+Gaussian update does. Its intercepts read `x₀`, which comes before that update:
+their cotangent is gathered apart (`priorbar`) and added by the tape's
+`:catprior` entry, which the forward pushed just before the update's record,
+so it runs once the update is undone and the cotangent is `x₀`'s.
 """
 
 """One row's binary observations, and what the forward pass saw at each."""
@@ -65,7 +67,8 @@ mutable struct CTSEMBinaryRecord{T}
     # state and covariance it was applied to, `c = P λ`, the predictor's mean
     # `a` and variance `b` (a count's dispersion included), and the moments'
     # offset, variance and Jacobian there. `states[1]` and `covs[1]` are the
-    # row's prior. Sized on first use and reused by every later pass.
+    # Gaussian items' posterior. Sized on first use and reused by every later
+    # pass.
     applied::Int
     states::Vector{Vector{T}}
     covs::Vector{Matrix{T}}
@@ -74,9 +77,17 @@ mutable struct CTSEMBinaryRecord{T}
     moments::Vector{Tuple{T,T,Matrix{T}}}
     # The reverse pass's cotangent of `c`, one observation at a time.
     cbar::Vector{T}
-    # The cotangent of the row's prior state through the observations'
-    # intercepts, gathered apart from the chain's and added once it is done.
+    # The cotangent of `prior` through the observations' intercepts, gathered
+    # apart from the chain's and added where the tape's `:catprior` entry is.
     priorbar::Vector{T}
+    # Where the intercepts are linearised (`ws.catprior`): the point the update
+    # group was evaluated at.
+    prior::Vector{T}
+    # Whether the row's items were conditioned on together
+    # (`_ekf_joint_row!`), and what that kept for its reverse; the fields
+    # from `applied` to `cbar` are then unused.
+    joint::Bool
+    jstore::CTSEMJointRowStore{T}
 end
 
 """
@@ -201,7 +212,7 @@ function _record_binary_rows!(tape, ws, pars, data, obs_col, rows, n)
         push!(tape.binaries, CTSEMBinaryRecord{T}(Int[], zeros(T, 0, n),
             zeros(T, 0, n), T[], T[], Vector{T}[], Int[], Int[], 0, Vector{T}[],
             Matrix{T}[], Vector{T}[], Tuple{T,T}[], Tuple{T,T,Matrix{T}}[], T[],
-            T[]))
+            T[], T[], false, CTSEMJointRowStore{T}()))
     end
     # Refilled in place, as the tape's other records are (`_tape_fill!`): the
     # arrays of the last pass at this index already have the row's shape.
@@ -226,7 +237,9 @@ function _record_binary_rows!(tape, ws, pars, data, obs_col, rows, n)
             record.thresholds[k] = collect(T, τ)
         end
     end
+    _tape_fill!(record.prior, ws.catprior)
     record.applied = 0
+    record.joint = false
     push!(tape.program, (:binary, index))
     return record
 end
@@ -288,17 +301,19 @@ the state, covariance and moments the forward pass kept for each
 function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
     record::CTSEMBinaryRecord{T}, n::Int, llbar::T=one(T)) where {T}
     k = length(record.rows)
+    # Zeroed first: the tape's `:catprior` entry adds it whatever the row held.
+    priorbar = record.priorbar
+    length(priorbar) == n || resize!(priorbar, n)
+    fill!(priorbar, zero(T))
     k == 0 && return nothing
     # A reverse pass exists only for a forward pass that applied the whole row:
     # one that stopped on an observation it could not score was invalid.
     record.applied == k || error("binary record: the forward pass applied ",
         record.applied, " of ", k, " observations")
+    record.joint && return _reverse_joint_row!(x̄, P̄, θ̄ca, record, n, llbar)
     cbar = record.cbar
     length(cbar) == n || resize!(cbar, n)
-    priorbar = record.priorbar
-    length(priorbar) == n || resize!(priorbar, n)
-    fill!(priorbar, zero(T))
-    prior = record.states[1]
+    prior = record.prior
 
     for j in k:-1:1
         λ = view(record.Jac, j, :)
@@ -439,11 +454,8 @@ function _reverse_binary!(x̄::Vector{T}, P̄::Matrix{T}, θ̄ca,
             θ̄Jy[row, i] += acc
         end
     end
-    # The intercepts read the prior, which is the state this cotangent now
-    # belongs to: the chain has been walked back to the start of the row.
-    @inbounds for i in 1:n
-        x̄[i] += priorbar[i]
-    end
+    # The intercepts read `record.prior`, which comes before the row's Gaussian
+    # update: `priorbar` waits for the tape's `:catprior` entry.
     return nothing
 end
 

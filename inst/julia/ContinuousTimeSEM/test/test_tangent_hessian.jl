@@ -328,6 +328,32 @@ end
     end
 end
 
+# Each row's categorical items conditioned on together
+# (`CTSEMMeasurementRule.joint`, categorical_joint_row.jl): its adjoint
+# against forward mode, and its hand-coded Hessian against the dual's. Its
+# value against a dense integral of each kind of row is checked by
+# CT-SEM/scripts/categorical-joint-row-update-all-kinds-2026-12/.
+@testset "rows conditioned on together: the adjoint and the hand-coded Hessian" begin
+    for (opts, hessian) in (((cat=true,), true), ((cat=true, count=true, asym=true), false),
+        ((cat=true, censor=true, response=true, rows=true), true))
+        oneby, values = _tangent_test_model(; opts...)
+        objective, _ = _tangent_test_model(; opts...)
+        objective.params.measurement.joint = 3
+        v = objective(values)
+        @test isfinite(v)
+        @test v != oneby(values)
+        adj = ContinuousTimeSEM.ctsem_adjoint_gradient(objective, values)
+        @test adj.value ≈ v rtol = 1e-12
+        @test adj.gradient ≈ ForwardDiff.gradient(objective, values) rtol = 1e-8
+        hessian || continue
+        n = length(values)
+        H = zeros(n, n)
+        @test ContinuousTimeSEM._tan_hessian_columns!(H, objective, values, collect(1:n),
+            nothing)
+        @test (H .+ H') ./ 2 ≈ _tangent_dual_hessian(objective, values) rtol = 1e-10
+    end
+end
+
 # The augmented route's shape: two latents and a third state carrying a
 # random intercept on the first's drift, static, with no diffusion and its
 # population variance a block of its own (`RAWPOPVAR`, `_place_population_block!`);

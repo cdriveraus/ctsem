@@ -30,11 +30,14 @@
   intoverstates) {
   # A variational fit has no Laplace term.
   if (isTRUE(optimcontrol$.variational)) return(FALSE)
-  refit <- isTRUE(optimcontrol$.refit)
+  # 'rows' where the model has no random effects: the refined fit refines
+  # rows of categorical items alone (`.ctJuliaOptimiseFit()`, ctFit()).
+  rows <- identical(optimcontrol$.refit, "rows")
+  refit <- rows || isTRUE(optimcontrol$.refit)
   check <- "randomeffects" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
   if (!refit && !check) return(FALSE)
   method <- if (refit) "quadrature" else "check"
-  why <- if (!identical(as.character(intoverpop)[1L], "laplace")) {
+  why <- if (!rows && !identical(as.character(intoverpop)[1L], "laplace")) {
     paste0("applies to intoverpop='laplace' only; with intoverpop='",
       intoverpop, "' there is no Laplace term")
   } else if (isTRUE(sample)) {
@@ -530,8 +533,11 @@
 .ctLaplaceCheckedLoglik <- function(fit, check) {
   gap <- as.numeric(check$gap)
   if (length(gap) != 1L || !is.finite(gap) || gap == 0) return(fit)
-  fit$estimate$loglik_laplace <- as.numeric(fit$estimate$loglik)
-  fit$estimate$loglik <- fit$estimate$loglik_laplace + gap
+  # What the optimiser maximised, without a categorical check's gap, which
+  # the reported value keeps (`.ctCategoricalCheckedLoglik()`).
+  fit$estimate$loglik_laplace <- .ctFitOptimisedLoglik(fit)
+  fit$estimate$loglik <- fit$estimate$loglik_laplace + gap +
+    as.numeric(.ctJuliaOr(fit$estimate$loglik_categorical, 0))
   if (!is.null(fit$estimate$logposterior)) {
     fit$estimate$logposterior <- as.numeric(fit$estimate$logposterior) + gap
   }
@@ -561,7 +567,9 @@
 }
 
 # The log likelihood the optimiser maximised: Laplace's on a fit that reports
-# the check's integral (`.ctLaplaceCheckedLoglik()`), else the one reported.
+# the check's integral (`.ctLaplaceCheckedLoglik()`), the bound on a
+# variational fit, else the one reported, less the categorical check's gap
+# (`.ctCategoricalCheckedLoglik()`).
 .ctFitOptimisedLoglik <- function(fit) {
   if (identical(fit$estimate$loglik_method, "checked") &&
       !is.null(fit$estimate$loglik_laplace)) {
@@ -571,7 +579,8 @@
       !is.null(fit$estimate$loglik_lowerbound)) {
     return(as.numeric(fit$estimate$loglik_lowerbound))
   }
-  as.numeric(fit$estimate$loglik)
+  as.numeric(fit$estimate$loglik) -
+    as.numeric(.ctJuliaOr(fit$estimate$loglik_categorical, 0))
 }
 
 # What a fit the check flagged and nothing corrected says, in its message and
@@ -913,7 +922,9 @@
     if (length(subjects) == length(fit$estimate$subject_loglik) &&
         all(is.finite(subjects))) fit$estimate$subject_loglik <- subjects
     fit$estimate$loglik_method <- "quadrature"
-    fit
+    # With the categorical check's gap, where the fit has one.
+    .ctCategoricalCheckedLoglik(fit, fit$estimate$loglik_categorical,
+      fit$categorical$units)
   }
   # The rules placed at every evaluation and one objective climbed from the
   # estimate (`.ctLaplacePlacedRefine()`); asked to stay (`stay = TRUE`: a fit

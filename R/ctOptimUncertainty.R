@@ -4100,11 +4100,11 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' sections.
 #' @param intoverpop How the random effects are integrated, with the values
 #' of \code{\link{ctFit}}'s argument. \code{NULL} (the default) keeps the
-#' fit's own. \code{'quadrature'}, for a Laplace or variational fit, refines
-#' the fit by
-#' integrating numerically the subjects or groups the random-effects check
-#' flags, and describes the posterior there, as
-#' \code{ctFit(intoverpop = 'quadrature')} does. It works with
+#' fit's own. \code{'quadrature'} refines the fit by integrating numerically
+#' the subjects or groups the random-effects check flags (Laplace and
+#' variational fits), and by fitting again with the categorical indicators of
+#' each row updated together (see \code{checks}). It describes the posterior
+#' there, as \code{ctFit(intoverpop = 'quadrature')} does. It works with
 #' \code{'hessian'}, \code{'checked'} and \code{'is'}. With
 #' \code{method = 'sample'}, \code{'none'} samples the random effects
 #' together with the parameters (see Sampling).
@@ -4115,7 +4115,8 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' Laplace (see Methods).
 #' @param checks Which checks to run, where the method does not replace them
 #' itself: \code{TRUE} (the default) for all, \code{FALSE} for none, or any of
-#' \code{'randomeffects'}, \code{'intervals'} and \code{'maximum'}. The
+#' \code{'randomeffects'}, \code{'categorical'}, \code{'intervals'} and
+#' \code{'maximum'}. The
 #' random-effects check (julia, \code{intoverpop = 'laplace'}) scores the
 #' Laplace approximation for each subject or group, and gives a message
 #' suggesting a fit with \code{intoverpop = 'variational'} where integrating
@@ -4133,7 +4134,15 @@ ctOptimFitLpgFunc <- function(fit, cores=1){
 #' \code{method = 'sample'}. Both checks usually take seconds. With
 #' \code{intoverpop = 'quadrature'} the interval check runs on the refined
 #' fit, and on nested models can take longer than sampling.
-#' \code{checks = 'randomeffects'} leaves it out. The maximum check (julia,
+#' \code{checks = 'randomeffects'} leaves it out. The categorical check
+#' (julia) is for data with two or more categorical indicators observed in
+#' the same row. The fit updates on these one at a time. The check updates on
+#' them together at the estimate, and adds the difference to the log
+#' likelihood, which is kept in \code{loglik_categorical}. It gives a message
+#' if this would move an estimate by 0.1 standard errors or more, or a warning
+#' from one standard error, and suggests \code{intoverpop = 'quadrature'}.
+#' \code{fit$categorical} records the check. With many such rows it can take
+#' a minute or more. The maximum check (julia,
 #' \code{method = 'sample'} on the joint posterior) looks at where the
 #' sampler's first draws are centred. If that is far from the estimate, it
 #' optimises from there, and gives a warning if this reaches a higher log
@@ -4373,6 +4382,13 @@ ctFitUncertainty <- function(fit,
       .ctLaplaceCheckMissing(out)) {
     out <- .ctLaplaceContinue(out, cores=cores, verbose=verbose, correct=FALSE)
   }
+  # The categorical check, on a fit that has none on record and kept its
+  # estimate, after the random-effects check, as ctFit() makes them.
+  if('categorical' %in% checks && julia && is.null(out$sample) &&
+      identical(filter, 'kalman') && !identical(control$likelihood, 'quadrature') &&
+      !.ctBackendVariational(out$model_spec) && .ctCategoricalCheckMissing(out)) {
+    out <- .ctCategoricalCheck(out, cores=cores, verbose=verbose)
+  }
   out
 }
 
@@ -4380,13 +4396,13 @@ ctFitUncertainty <- function(fit,
 # FALSE for none, or the ones named. 'maximum' is the sampler's
 # (R/ctBackendMaximumCheck.R).
 .ctUncertaintyChecks <- function(checks) {
-  all3 <- c('randomeffects', 'intervals', 'maximum')
-  if(isTRUE(checks)) return(all3)
+  all4 <- c('randomeffects', 'categorical', 'intervals', 'maximum')
+  if(isTRUE(checks)) return(all4)
   if(isFALSE(checks)) return(character())
   if(is.character(checks) && length(checks) &&
-      all(checks %in% all3)) return(unique(checks))
-  stop("checks must be TRUE, FALSE, or any of 'randomeffects', 'intervals' ",
-    "and 'maximum'.", call.=FALSE)
+      all(checks %in% all4)) return(unique(checks))
+  stop("checks must be TRUE, FALSE, or any of 'randomeffects', 'categorical', ",
+    "'intervals' and 'maximum'.", call.=FALSE)
 }
 
 # Whether a Laplace fit has no random-effects check on record: none made, or

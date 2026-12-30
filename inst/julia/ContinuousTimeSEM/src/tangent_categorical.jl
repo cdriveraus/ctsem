@@ -263,9 +263,17 @@ struct TanCatPlan
     # after its cells, constants; a step of zero where it has none.
     rstart::Vector{Float64}
     rstep::Vector{Float64}
+    # Per manifest, the states it can load and whether it carries a
+    # dispersion coordinate (`_ctsem_measurement_reach`), for a row's items
+    # conditioned on together (`_tan_joint_row!`), and the grid's level where
+    # they are (`CTSEMMeasurementRule.joint`), 0 where they are not.
+    reach::Vector{Vector{Int}}
+    dispersed::Vector{Bool}
+    joint::Int
 end
 TanCatPlan() = TanCatPlan(Int[], Int[], Int[], Int[], Float64[], Float64[], 0, 0, 1,
-    Int[], Int[], Int[], CTSEMItemMixture[], Int[], Float64[], Float64[])
+    Int[], Int[], Int[], CTSEMItemMixture[], Int[], Float64[], Float64[],
+    Vector{Int}[], Bool[], 0)
 
 function _tan_cat_plan(sp, m::Int)
     types = sp.manifesttype
@@ -312,8 +320,10 @@ function _tan_cat_plan(sp, m::Int)
         ne[i] = isempty(mix[i].body) ? nbase[i] : _mixture_extras_count(mix[i], nbase[i])
     end
     order = isempty(sp.measurement.order) ? collect(1:m) : copy(sp.measurement.order)
+    reach, dispersed = _ctsem_measurement_reach(sp)
     return TanCatPlan(kind, first, ncell, ne, lo, hi, nxc, maximum(ne; init=0),
-        sp.measurement.nodes, base, nbase, mixfirst, mix, order, rstart, rstep)
+        sp.measurement.nodes, base, nbase, mixfirst, mix, order, rstart, rstep,
+        reach, dispersed, sp.measurement.joint)
 end
 
 """
@@ -510,9 +520,20 @@ mutable struct TanCatRec{W}
     obs::Vector{TanCatObs{W}}
     prior::TanVec{W}
     priorbar::TanVec{W}
+    # Whether the row's items were conditioned on together
+    # (`_tan_joint_row!`), which, at how many lanes a group and in how many
+    # groups, each group's record at its width.
+    joint::Bool
+    items::Vector{Int}
+    width::Int
+    ngroups::Int
+    lanes8::Vector{CTSEMJointRowLanes{8}}
+    lanes4::Vector{CTSEMJointRowLanes{4}}
+    lanes2::Vector{CTSEMJointRowLanes{2}}
 end
 TanCatRec(n::Int, ::Val{W}) where {W} = TanCatRec{W}(0, TanCatObs{W}[], TanVec{W}(n),
-    TanVec{W}(n))
+    TanVec{W}(n), false, Int[], 0, 0, CTSEMJointRowLanes{8}[], CTSEMJointRowLanes{4}[],
+    CTSEMJointRowLanes{2}[])
 
 """The dual of a pass along at most two lanes (`_tan_cat_lane_pass!`), the
 most a unit's coordinate or two carry."""
@@ -782,20 +803,34 @@ end
 
 """
 Row `t`'s categorical observations, in the order the filter applies them,
-from the state `x` and covariance `P` (`sw.x`, `sw.P`), recorded in
-`sw.cats[t]`; their log likelihood's share into `sw.ll`. A status code
+from the state `x` and covariance `P` (`sw.x`, `sw.P`) its Gaussian ones left,
+their intercepts linearised at `prior` (`_ekf_categorical_offset`), recorded
+in `sw.cats[t]`; their log likelihood's share into `sw.ll`. A status code
 (`_tan_cat_moments!`'s).
 """
-function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, sw, mod, y::AbstractVector{Float64},
-    t::Int) where {W}
+function _tan_cat_row!(x::TanVec{W}, P::TanMat{W}, prior::TanVec{W}, sw, mod,
+    y::AbstractVector{Float64}, t::Int) where {W}
     plan = mod.cat::TanCatPlan
     t > length(sw.cats) && push!(sw.cats, TanCatRec(length(x.v), Val(W)))
     rec = sw.cats[t]::TanCatRec{W}
     rec.nobs = 0
+    rec.joint = false
     kind = plan.kind
     any(k -> isfinite(y[k]) && kind[k] > 0, eachindex(y)) || return _TAN_OK
     cs = _tan_cat_scratch!(sw.cat::TanCatScratch{W}, plan.emax)
-    _tan_copy!(rec.prior, x)
+    _tan_copy!(rec.prior, prior)
+    # Two or more conditioned on together (`_ekf_categorical_rows!`).
+    if plan.joint > 0
+        items = rec.items
+        empty!(items)
+        for k in plan.order
+            (isfinite(y[k]) && kind[k] > 0) && push!(items, k)
+        end
+        if length(items) >= 2
+            rec.joint = true
+            return _tan_joint_row!(x, P, rec, cs, mod, y, sw.ll)
+        end
+    end
     for k in plan.order
         (isfinite(y[k]) && kind[k] > 0) || continue
         st = _tan_cat_obs!(x, P, rec, cs, mod, k, y[k], sw.ll)
@@ -889,19 +924,24 @@ end
 """
 Undo row `t`'s categorical observations (`_reverse_binary!`), last first:
 `xbar`, `Pbar` carried back, the measurement's and the extras' cotangents
-into `acc` times `w`; the intercepts' share of the prior's cotangent joins
-`xbar` once the row is walked back.
+into `acc` times `w`; the intercepts' share of their linearisation point's
+cotangent kept in `rec.priorbar`, which the row's Gaussian update's reverse
+adds once it is undone.
 """
 function _tan_reverse_cat_row!(xbar::TanVec{W}, Pbar::TanMat{W}, sw, mod, acc, w::Float64,
     t::Int) where {W}
     rec = sw.cats[t]::TanCatRec{W}
+    if rec.joint
+        _tan_zero!(rec.priorbar)
+        _tan_reverse_joint_row!(xbar, Pbar, rec, sw.cat::TanCatScratch{W}, mod, acc, w)
+        return nothing
+    end
     rec.nobs == 0 && return nothing
     cs = sw.cat::TanCatScratch{W}
     _tan_zero!(rec.priorbar)
     for j in rec.nobs:-1:1
         _tan_reverse_cat_obs!(xbar, Pbar, rec.obs[j], rec, cs, mod, acc, w)
     end
-    _tan_lincomb!(xbar, true, xbar, true, rec.priorbar)
     return nothing
 end
 

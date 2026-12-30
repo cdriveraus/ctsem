@@ -14,6 +14,7 @@
 "test-julia-wiener.R","categorical","core"
 "test-julia-tdrandom.R","categorical","core"
 "test-julia-ordinal.R","categorical","core"
+"test-julia-categorical-rows.R","categorical","core"
 "test-binary-binary-mix.R","categorical","release"
 "test-binary-path.R","categorical","extended"
 "test-ctRaschExampleTest.R","categorical","extended"

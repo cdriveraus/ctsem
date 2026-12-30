@@ -212,8 +212,11 @@ test_that("the Laplace correction handles more than one random effect", {
     expect_null(default$estimate$loglik_method)
   } else {
     expect_identical(default$estimate$loglik_method, "checked")
+    # The items are categorical, several to a row, so the categorical
+    # check's gap is in the reported value too.
     expect_equal(default$estimate$loglik,
-      default$estimate$loglik_laplace + corr$check$gap)
+      default$estimate$loglik_laplace + corr$check$gap +
+        ctsem:::.ctJuliaOr(default$estimate$loglik_categorical, 0))
   }
   expect_lt(max(abs(delta), na.rm = TRUE), 0.1)
 })

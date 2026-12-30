@@ -132,8 +132,13 @@ test_that("the number of two-implementation forks does not grow", {
   # ctModelLatexT0DisplayCov (.ctCovForward), each one value computed once.
   # 41 since the deprecated ctFitAddSamples() takes a julia fit (2026-12-20),
   # by ctFitUncertainty(fit, 'redraw'); its stan body stays as it was so that a
-  # seed still gives the same draws.
-  expect_lte(nforks, 41L)
+  # seed still gives the same draws. 42 since the refined fit takes rows of
+  # categorical items (2026-12-29): ctFitUncertainty(fit, intoverpop =
+  # 'quadrature') on a fit with such rows fits it again from itself
+  # (.ctCategoricalRefit), as ctFit(intoverpop = 'quadrature') does, where a
+  # fit without them has its random effects refined in place; that refit
+  # refines them too, so the two answer different cases.
+  expect_lte(nforks, 42L)
 })
 
 test_that("the duplication detectors are present and runnable", {

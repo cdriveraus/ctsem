@@ -169,6 +169,9 @@ anova.ctStanFit <- function(object, ...) {
       ": log likelihood is the variational lower bound."), ''),
     vapply(which(method == 'quadrature'), function(i) paste0(names[i],
       ": log likelihood integrated by the refined fit's quadrature."), ''),
+    vapply(which(vapply(fits, function(f) .ctFitIsJulia(f) &&
+        !is.null(f$categorical), NA)), function(i) paste0(names[i], ": ",
+      .ctCategoricalLoglikNote(fits[[i]])), ''),
     vapply(which(vapply(fits, .ctFitHasPriors, NA)), function(i)
       paste0(names[i], ": fitted with priors, so its log likelihood is at the ",
         "posterior mode, not at the likelihood's maximum."), ''))
