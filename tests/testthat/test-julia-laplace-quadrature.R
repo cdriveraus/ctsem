@@ -765,7 +765,8 @@ test_that("a refined fit keeps the maxima its climb found as known modes", {
   })
   held <- function(fit) {
     known <- fit$model_spec$laplace$known
-    any(as.integer(known$units) == 2L & abs(as.matrix(known$values)[1L, ] - 3.5) < 1e-12)
+    !is.null(known) && any(as.integer(known$units) == 2L &
+      abs(as.matrix(known$values)[1L, ] - 3.5) < 1e-12)
   }
   expect_false(held(off))
   taken <- suppressWarnings(suppressMessages(.ctLaplaceContinue(off)))
