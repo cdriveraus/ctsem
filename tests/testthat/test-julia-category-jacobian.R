@@ -114,12 +114,17 @@ test_that("a two-state categorical model's gradient and Hessian are forward mode
     gradient_method = "forward")$gradient)
   expect_equal(adjoint, forward, tolerance = 1e-9)
   # Forward over reverse differentiates the hand-written partials once more;
-  # forward over forward never meets them.
+  # forward over forward never meets them. One direction a sweep (`chunk`):
+  # at ForwardDiff's own width, the nine parameters, the filter is compiled
+  # at a dual of duals of 100 numbers, which held Julia in LLVM for over
+  # 25 minutes at 13 GB and was killed on a 16 GB CI runner. At one it
+  # compiles and runs in 50 s at 2.4 GB, to the same numbers (dev2,
+  # 2026-12-30).
   objective <- ctsem:::.ctJuliaObjective(spec)
   over_reverse <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian",
     objective, ctsem:::.ctJuliaNumericVector(at))
   over_forward <- ctsem:::.ctJuliaCall("ContinuousTimeSEM.ctsem_hessian_forward",
-    objective, ctsem:::.ctJuliaNumericVector(at))
+    objective, ctsem:::.ctJuliaNumericVector(at), chunk = 1L)
   expect_equal(as.numeric(over_reverse), as.numeric(over_forward),
     tolerance = 1e-8)
 })
