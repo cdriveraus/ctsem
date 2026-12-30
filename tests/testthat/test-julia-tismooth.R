@@ -543,7 +543,7 @@ test_that("a fit given as inits starts a changed model where it stopped", {
   spec <- suppressMessages(ctFit(dat, plain, backend = "julia", fit = FALSE))
   npar <- ctsem:::.ctBackendNpar(spec)
   start <- expect_message(ctsem:::.ctJuliaInitsFromFit(fit, spec, npar),
-    paste0("for ", npar, " of ", npar))
+    paste0("for all ", npar, " parameters"), fixed = TRUE)
   names <- ctsem:::.ctBackendRawParameterNames(list(model_spec = spec), npar)
   old <- ctsem:::.ctBackendRawParameterNames(fit, length(fit$estimate$raw))
   expect_equal(start, as.numeric(fit$estimate$raw)[match(names, old)])
