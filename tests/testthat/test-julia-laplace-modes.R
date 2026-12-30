@@ -292,9 +292,12 @@ test_that("a search where an anchored run stops joins the maxima it missed", {
   x <- c(0.0301148912, 4.5210688928, -1.1069526929, 0.0234851509, -0.0632376482,
     -0.0056830083, 2.0234889501, -1.0443493528, -0.0565364719)
   ctsem:::.ctJuliaEval(paste(
-    "function _ctsem_test_take(o, x)",
+    "function _ctsem_test_take(o, x, starts)",
     "  C = ContinuousTimeSEM",
     "  value(o) = C.ctsem_laplace_evaluate(o, x; gradient = false).value",
+    "  known = [copy(k) for k in o.known]",
+    "  previous = C.ctsem_set_random_starts!(Int(starts))",
+    "  try",
     "  C._ctsem_anchor_start!(o, x)",
     "  full = value(o)",
     "  several = count(!isempty, o.alt_anchors)",
@@ -316,11 +319,21 @@ test_that("a search where an anchored run stops joins the maxima it missed", {
     "  C.ctsem_laplace_clear_anchors!(o)",
     "  [full, held, t.change, t.units, after, again.units, several,",
     "    nfound, known1 - known0, jumped, near, nearfound]",
+    "  finally",
+    "    C.ctsem_set_random_starts!(previous)",
+    "    o.known = known",
+    "  end",
     "end", sep = "\n"))
-  r <- as.numeric(ctsem:::.ctJuliaCall("Main._ctsem_test_take", objective,
-    ctsem:::.ctJuliaNumericVector(x)))
-  names(r) <- c("full", "held", "change", "units", "after", "again", "several",
-    "found", "known", "jumped", "near", "nearfound")
+  take <- function(starts) {
+    r <- as.numeric(ctsem:::.ctJuliaCall("Main._ctsem_test_take", objective,
+      ctsem:::.ctJuliaNumericVector(x), as.integer(starts)))
+    names(r) <- c("full", "held", "change", "units", "after", "again", "several",
+      "found", "known", "jumped", "near", "nearfound")
+    r
+  }
+  # Without the search's random starts, it finds what the run's opening search
+  # found, so the two can be compared maximum for maximum.
+  r <- take(0L)
   # Held to one maximum each -- the one of largest weight, which is not always
   # of largest term -- the units with several score otherwise.
   expect_gte(r[["several"]], 3)
@@ -340,6 +353,16 @@ test_that("a search where an anchored run stops joins the maxima it missed", {
   # on it, and the search at the point finds the maxima the run holds.
   expect_equal(r[["nearfound"]], 1)
   expect_equal(r[["near"]], 0)
+  # With them (the default) it finds those and may find others, here for two
+  # more units, whose terms then count a maximum the opening search held as
+  # the shoulder it is. The change it reports is still what it moved, and the
+  # same search again adds nothing.
+  d <- take(4L)
+  expect_equal(d[["held"]], r[["held"]], tolerance = 1e-8)
+  expect_gte(d[["units"]], d[["several"]])
+  expect_equal(d[["change"]], d[["after"]] - d[["held"]], tolerance = 1e-8)
+  expect_equal(d[["known"]], d[["found"]])
+  expect_equal(d[["again"]], 0)
 })
 
 # The sign fixture made wide: six loadings, each random by person, so each unit

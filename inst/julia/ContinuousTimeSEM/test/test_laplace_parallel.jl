@@ -30,7 +30,8 @@ const _LAPLACE_COPY_OWN = [:modes, :alt_modes, :block_modes, :mode_values,
 const _LAPLACE_COPY_SHARED = [:objective, :spec, :units, :inner_maxiter,
     :inner_tol, :workspaces, :soft_directions, :soft_blend_lo, :soft_blend_hi,
     :soft_pair_lo, :soft_pair_hi, :quadratic, :hybrid_term, :affine, :inert,
-    :known, :anchors, :alt_anchors, :block_anchors, :anchor_values]
+    :known, :anchors, :alt_anchors, :block_anchors, :anchor_values,
+    :random_starts, :random_stream]
 const _VF_COPY_OWN = [:laplace, :lam, :shares, :lam_trial, :shares_trial,
     :unit_value, :theta_trial, :converged, :fallbacks, :last, :accepted,
     :has_trial, :running, :evaluations, :gradient_passes, :curvature_passes,
