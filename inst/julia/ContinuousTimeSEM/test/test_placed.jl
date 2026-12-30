@@ -476,23 +476,8 @@ end
     @test maximum(maximum(abs, P.anchors[U] .- home[U]) for U in P.placed) < 1e-8
 end
 
-# A loading whose sign the data cannot fix (test-julia-laplace-modes.R's
-# fixture): y = lambda eta with eta centred, so each subject's likelihood
-# depends on lambda^2 and its integrand in the loading's effect has a maximum
-# either side of minus the population mean over its sd. Raw layout: 1 the
-# loading's mean, 2 its population scale.
-function _build_placed_sign_objective(; nsubjects=6, t0mean=0.0, prior=0.0)
-    df = _laplace_test_dataframe(
-        drift=[-0.5;;], jax=[-0.5;;], cint=[0.0;;], diffusion=[0.8;;],
-        lambda=[0.0;;], jy=[0.0;;], manifestmeans=[0.0;;], manifestvar=[0.3;;],
-        t0var=[1.0;;], t0means=[t0mean;;],
-        free=Dict((:LAMBDA, 1, 1) => (1, "param[1]"), (:Jy, 1, 1) => (1, "param[1]")))
-    sp = ekf_from_data_frame(df)
-    subject_starts, times, data = _laplace_test_data(nsubjects, 1; seed=7)
-    prior > 0 || return ctsem_objective(sp, subject_starts, times, 4 .* data)
-    return ctsem_objective(sp, subject_starts, times, 4 .* data; prior_index=[1, 2],
-        prior_scale=[prior, prior])
-end
+# A loading whose sign the data cannot fix (`_build_placed_sign_objective`,
+# laplace_fixtures.jl).
 const _PLACED_SIGN_OBJECTIVE = _build_placed_sign_objective()
 _fresh_placed_sign() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE, [1], [2], Int[],
     [1.0])
