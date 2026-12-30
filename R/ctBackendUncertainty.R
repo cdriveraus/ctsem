@@ -342,13 +342,24 @@
   # The matrix the fit keeps, and the one its intervals and identifiability
   # report are read from: the same, unless the curvature along a direction
   # could be the gradient left where it was formed, when that direction is
-  # measured at the maximum (`.ctOptimHessianAtMaximum()`).
+  # measured at the maximum (`.ctOptimHessianAtMaximum()`). A Hessian kept
+  # from another point that the measurement leaves a saddle's is formed at the
+  # estimate first (`.ctOptimHessianMeasured()`).
   formed <- hessian
-  atmaximum <- if (!is.null(formed) && !.ctFitAtJointMode(fit))
-    .ctOptimHessianAtMaximum(formed,
+  measured <- if (!is.null(formed) && !.ctFitAtJointMode(fit))
+    .ctOptimHessianMeasured(formed,
       at = if (identical(formed, stored$hessian) && length(stored$evaluated_at))
         as.numeric(stored$evaluated_at) else est,
-      est = est, gradbatch = attr(lpg(fit), "gradbatch"))
+      est = est, gradbatch = attr(lpg(fit), "gradbatch"),
+      form = function() {
+        message("The Hessian kept from before the last steps does not hold ",
+          "at the estimate.")
+        unkept <- fit
+        unkept$uncertainty$hessian <- NULL
+        .ctBackendHessian(unkept, est, verbose = verbose)
+      })
+  if (!is.null(measured)) formed <- hessian <- measured$formed
+  atmaximum <- measured$atmaximum
   if (!is.null(atmaximum)) hessian <- atmaximum$hessian
   # The density's own terms' curvature, which is separable: its diagonal. For
   # this call's check and sampling only: the fit keeps its objective's own
@@ -461,6 +472,8 @@
   }
   # The directions left out are of the matrix measured at the maximum, so the
   # record of them carries it for the identifiability report.
+  if (isTRUE(measured$formedagain) && !is.null(uncertaintyfit$details$hessian))
+    uncertaintyfit$details$hessian$formedagain <- TRUE
   if (!is.null(atmaximum)) {
     uncertaintyfit$details$hessian$atmaximum <-
       atmaximum[c("directions", "gradients")]

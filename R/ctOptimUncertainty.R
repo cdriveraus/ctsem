@@ -1422,6 +1422,54 @@ ctOptimSafeCov <- function(cov, ridge=1e-8){
   list(hessian = out, directions = k, gradients = gradients)
 }
 
+# The Hessian a fit keeps and the measurement of its flattest directions at
+# the maximum (`.ctOptimHessianAtMaximum()`), where the Hessian may have been
+# formed at another point, `at`.
+#
+# The measurement is the Hessian's products along the directions asked about,
+# taken at the estimate and written into the matrix. Everything else in the
+# matrix stays as it was formed, and is taken to hold at the estimate too,
+# which is what keeping a Hessian over `hessianreuse` assumes. Where it does
+# not, the matrix is of two points and can curve upward where neither point's
+# Hessian does: a direction's product at the estimate reaches into the other
+# directions by more than their curvature at the other point allows a maximum.
+# On the affect pilot one person's term had a rise 0.002 wide at the estimate,
+# with four times its curvature 0.08 away where the Hessian was formed. Three
+# passes took a Hessian with no upward direction to one curving upward by
+# 61,289, where gradients along that direction gave -154,600, and the fit said
+# its estimate was no maximum
+# (review/LAPLACE-two-pilot-fits-apart-in-flat-valley-units-maxima-not-found-2026-12-29.md).
+#
+# A matrix curved upward past a flat direction describes its own point only
+# (`.ctBackendSaddleCurvature()`, the engine's `_ctsem_hessian_kept`), and one
+# measured at two has none. So where the measurement leaves a Hessian of
+# another point a saddle's, the Hessian is formed at the estimate (`form`, a
+# function returning it or NULL) and measured there, where its upward
+# directions are the objective's.
+#
+# Returns the Hessian as formed (`formed`) and where (`at`), the measurement
+# (`atmaximum`, NULL where there was nothing to ask, with the gradients of a
+# measurement set aside counted in), and whether the Hessian was formed again
+# (`formedagain`). Where it could not be, the kept one stands unmeasured.
+.ctOptimHessianMeasured <- function(formed, at, est, gradbatch, form) {
+  measured <- .ctOptimHessianAtMaximum(formed, at = at, est = est,
+    gradbatch = gradbatch)
+  out <- list(formed = formed, at = at, atmaximum = measured, formedagain = FALSE)
+  elsewhere <- !isTRUE(all.equal(as.numeric(at), as.numeric(est), tolerance = 0))
+  if (is.null(measured) || !elsewhere ||
+      !.ctBackendSaddleCurvature(measured$hessian)) return(out)
+  out$atmaximum <- NULL
+  again <- form()
+  if (!is.matrix(again) || !identical(dim(again), dim(formed)) ||
+      !all(is.finite(again))) return(out)
+  remeasured <- .ctOptimHessianAtMaximum(again, at = est, est = est,
+    gradbatch = gradbatch)
+  if (!is.null(remeasured))
+    remeasured$gradients <- remeasured$gradients + measured$gradients
+  list(formed = again, at = as.numeric(est), atmaximum = remeasured,
+    formedagain = TRUE)
+}
+
 # A width, for sampling, along each direction a covariance gives none: the
 # routes that draw (`'checked'`, `'is'`) pass this to `ctOptimCovFromHessian()`
 # as `widen`, and the covariance they draw from is the projected one with these

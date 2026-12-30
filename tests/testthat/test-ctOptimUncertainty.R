@@ -991,6 +991,12 @@ test_that("an unidentified direction's curvature is measured at the maximum", {
     expect_equal(attr(cov(out$hessian), "ctOptimCovFromHessian")$nullDirections, 1L)
     expect_equal(out$gradients, taken)
     expect_lt(taken, 30)
+    # Neither is left a saddle's, so the Hessian is not formed again.
+    whole <- ctsem:::.ctOptimHessianMeasured(hessian(at), at, near, gradbatch,
+      form = function() stop("formed again"))
+    expect_false(whole$formedagain)
+    expect_identical(whole$formed, hessian(at))
+    expect_equal(whole$atmaximum$hessian, out$hessian)
   }
 
   # A direction past the cap keeps the curvature it had: here the ridge, whose
@@ -1007,6 +1013,67 @@ test_that("an unidentified direction's curvature is measured at the maximum", {
   # A gradient that cannot be taken leaves the Hessian as it is.
   broken <- function(X) list(gradient = matrix(NaN, nrow(X), ncol(X)))
   expect_null(ctsem:::.ctOptimHessianAtMaximum(hessian(near), near, near, broken))
+})
+
+# A Hessian kept from another point takes the measurement only if the
+# curvature of the directions not asked about is the same at both points. Here
+# one direction's curvature is a rise 0.001 wide at the maximum, a hundred
+# times what it is where the Hessian was formed, and a weakly determined
+# parameter shares a little of it. Neither point's Hessian curves upward.
+test_that("a kept Hessian the measurement leaves a saddle's is formed at the estimate", {
+  curvature <- c(2e4, 100, 1)
+  maximum <- c(1, .5, -.3)
+  along <- c(0, cos(.01), sin(.01))
+  height <- 1e4
+  width <- 1e-3
+  gradient <- function(x) {
+    d <- x - maximum
+    -curvature * d - height * width * tanh(sum(along * d) / width) * along
+  }
+  hessian <- function(x) -diag(curvature) -
+    height / cosh(sum(along * (x - maximum)) / width)^2 * tcrossprod(along)
+  gradbatch <- function(X) list(gradient = t(apply(X, 1, gradient)))
+  saddle <- ctsem:::.ctBackendSaddleCurvature
+  least <- function(H) min(eigen(-H, symmetric = TRUE, only.values = TRUE)$values)
+  est <- maximum + c(1e-4, 0, 0)
+  at <- maximum + c(0, 5e-3, 0)
+  expect_equal(least(hessian(at)), 1, tolerance = .01)
+  expect_equal(least(hessian(est)), 1, tolerance = .01)
+
+  # Written into the kept Hessian, the parameter's product at the maximum
+  # meets the rise's curvature from the other point.
+  plain <- ctsem:::.ctOptimHessianAtMaximum(hessian(at), at, est, gradbatch)
+  expect_lt(least(plain$hessian), -100)
+  expect_true(saddle(plain$hessian))
+
+  formed <- 0L
+  out <- ctsem:::.ctOptimHessianMeasured(hessian(at), at, est, gradbatch,
+    form = function() {
+      formed <<- formed + 1L
+      hessian(est)
+    })
+  expect_equal(formed, 1L)
+  expect_true(out$formedagain)
+  expect_identical(out$formed, hessian(est))
+  expect_equal(out$at, est)
+  # Measured there, the weak parameter keeps its curvature, and the gradients
+  # of the measurement set aside are counted.
+  expect_false(saddle(out$atmaximum$hessian))
+  expect_equal(least(out$atmaximum$hessian), least(hessian(est)), tolerance = 1e-3)
+  expect_gt(out$atmaximum$gradients, plain$gradients)
+
+  # A Hessian that cannot be formed there leaves the kept one, unmeasured.
+  out <- ctsem:::.ctOptimHessianMeasured(hessian(at), at, est, gradbatch,
+    form = function() NULL)
+  expect_false(out$formedagain)
+  expect_identical(out$formed, hessian(at))
+  expect_null(out$atmaximum)
+
+  # A Hessian of the estimate is measured as it is, whatever comes of it.
+  out <- ctsem:::.ctOptimHessianMeasured(hessian(est), est, est, gradbatch,
+    form = function() stop("formed again"))
+  expect_false(out$formedagain)
+  expect_identical(out$formed, hessian(est))
 })
 
 # A ridge that is flat but curved in raw coordinates, which is what the
