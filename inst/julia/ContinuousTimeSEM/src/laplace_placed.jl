@@ -212,8 +212,9 @@ end
     _placed_search!(P, theta; join=true)
 
 A search at `theta` for each placed unit's maxima (`_laplace_solve_unit_mode!`:
-Newton from the origin, the probes, the known modes, and past a maximum near
-its fold the one it hands over to), each unit anchored on every maximum it
+Newton from the origin, the probes, the known modes, past a maximum near its
+fold the one it hands over to, and the random starts where the caller sets
+them), each unit anchored on every maximum it
 finds and, with `join`, on every one its anchors held (followed to `theta`
 by Newton) that the search missed: what a run's start and its stops take
 (`_ctsem_anchor_start!`, `_ctsem_take_search_modes!`), as the Laplace route's
@@ -2922,6 +2923,9 @@ and w6 restarted eight times. The result is the last run's, with
 `restarts` the count, `raised` the units raised, `multimodal` the units
 whose term took more than one maximum's share at the end, and `slope_sd` the slope
 check's last sd (`NaN` where none ran or it did not read every flagged unit).
+`found_mode_units` and `found_mode_values` are every run's, the maxima its
+searches put in the known modes, for the fit to keep
+(`.ctLaplacePlacedRefine()`), as a Laplace fit keeps its runs'.
 """
 function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVector;
     restarts::Integer=8, hessian=nothing, slope_bar::Real=_PLACED_SLOPE_BAR,
@@ -2933,6 +2937,7 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
     pairs = get(kwargs, :lbfgs_pairs, nothing)
     rest = Dict{Symbol,Any}(k => v for (k, v) in kwargs if k !== :lbfgs_pairs)
     slope = NaN
+    found = CTSEMFoundModes()
     if hessian !== nothing
         chosen = _placed_rules!(P, x, Matrix{Float64}(hessian), bar, kwargs)
         raised += chosen.raised
@@ -2944,6 +2949,12 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
             res = ctsem_optimize(P, x; rest..., lbfgs_pairs=pairs,
                 stop=last ? nothing : _PlacedStop(P))
             x = collect(Float64, res.minimizer)
+            for (j, U) in enumerate(res.found_mode_units)
+                U > 0 || continue
+                v = res.found_mode_values[:, j]
+                push!(found.units, U)
+                push!(found.modes, v[1:something(findfirst(isnan, v), length(v) + 1) - 1])
+            end
             # The last evaluation need not have been at the point returned.
             ctsem_laplace_placed_evaluate(P, x; gradient=false)
             rough = _placed_rough(P, _PLACED_ROUGH)
@@ -2961,8 +2972,10 @@ function ctsem_laplace_placed_optimize(P::CTSEMLaplacePlaced, start::AbstractVec
                     _placed_finer(P.cont.unit_rules[U]) !== nothing]
             end
             if last || !(!isempty(rough) || !isempty(steep) || stopped)
+                units, values = _ctsem_found_columns(found)
                 return merge(res, (restarts=count, raised=raised,
-                    multimodal=Base.count(U -> P.live[U] > 1, P.placed), slope_sd=slope))
+                    multimodal=Base.count(U -> P.live[U] > 1, P.placed), slope_sd=slope,
+                    found_mode_units=units, found_mode_values=values))
             end
             isempty(rough) || (raised += _placed_raise!(P, x, rough))
             isempty(steep) || (raised += _placed_raise!(P, x, steep; times=doublings))
@@ -3174,8 +3187,11 @@ end
 Where an anchored run on the placed objective stopped by its own rule at `x`:
 the Laplace part's units joined with a search there as on the Laplace route
 (`_ctsem_take_search_modes!`), and each placed unit's maxima with its own
-(`_placed_search!`), so that a maximum born on the run's way, or one past a
-fold, joins the ones the unit combines (`_placed_mode_sum!`). Returns the
+(`_placed_search!`), random starts included as there
+(`_laplace_with_random_starts`), so that a maximum born on the run's way, or
+one past a fold, joins the ones the unit combines (`_placed_mode_sum!`). The
+placed units are the ones furthest from Gaussian, where a second maximum is
+likeliest; the run's opening search takes no random starts. Returns the
 change this makes to the objective at `x` and how many units' maxima changed,
 `NaN` and 0 where none did or the joined objective cannot be evaluated there;
 the run carries on from `x` where the change passes `_CTSEM_MODE_RESUME_TOL`.
@@ -3194,7 +3210,9 @@ function _ctsem_take_search_modes!(P::CTSEMLaplacePlaced, x::AbstractVector,
         push!(found.modes, m)
     end
     held = (deepcopy(P.anchors), deepcopy(P.alt_anchors), copy(P.anchor_values))
-    n = _placed_search!(P, _laplace_extend(o.laplace, xv); found=found)
+    n = _laplace_with_random_starts(o.laplace, xv) do
+        _placed_search!(P, _laplace_extend(o.laplace, xv); found=found)
+    end
     units = n + (isfinite(r.change) ? r.units : 0)
     units == 0 && return (change=NaN, units=0)
     P.cache = nothing
