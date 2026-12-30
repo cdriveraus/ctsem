@@ -531,9 +531,14 @@ test_that("NUTS through the learnt map maps the effects the filter cannot integr
   # gives, here the parameters whitened by the Hessian and each subject's
   # drift non-centred by its summary at the estimate. `warmup` is then the
   # chains' own, and the maximum check, which reads the first learning
-  # window, is not made.
+  # window, is not made. Four chains of 1,500, the length NUTS with nothing
+  # learnt needs here (`.fixed_nuts_reference()`): two of 300 ended
+  # unconverged at 19 of 22 seeds, with a person's effect mean up to 0.34 sd
+  # from the reference's, and 0.56 at the test's seed on some of CI's
+  # runners. Four of 1,500 stopped converged at 0.10 to 0.22, in 32 to 80 s
+  # (dev1 and dev2, 2026-12-30, three seeds each).
   fixed <- suppressWarnings(suppressMessages(ctFitUncertainty(fit, method = "sample",
-    intoverpop = "none", cores = 1, control = list(chains = 2, draws = 300L,
+    intoverpop = "none", cores = 1, control = list(chains = 4, draws = 1500L,
       warmup = 150L, processes = FALSE, map = FALSE, saveEffects = TRUE))))
   fx <- fixed$sample
   expect_identical(fx$sampler, "nuts")
