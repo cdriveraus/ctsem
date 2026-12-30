@@ -8961,13 +8961,23 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # A reduced-rank level's triangle led by effects that barely vary there is
     # written again with the effects that vary most leading: the same
     # covariance, so the fit goes on from the same point. Rewritten loadings
-    # are other coordinates, so no curvature goes with them.
+    # are other coordinates, so no curvature goes with them. The units' maxima
+    # do, turned as their coordinates are (`.ctLoadingModesTurned()`): the
+    # known modes and those the last stage ended on. Dropped, the next stage
+    # opened with a search from the origin, which on the affect pilot lacked
+    # maxima the fit had found on its way and started 9 to 18 nats under
+    # where the last stage ended.
     anchored <- .ctLoadingAnchorsChoose(model_spec, point)
     if (!is.null(anchored)) {
+      before <- heldobjective(model_spec)
+      known <- .ctLoadingModesTurned(before, anchored$turns, model_spec$laplace$known)
+      pointmodes <- .ctLoadingModesTurned(before, anchored$turns, pointmodes)
+      if (!is.null(pointmodes$at)) pointmodes$at <-
+        as.numeric(anchored$values)[seq_along(pointmodes$at)]
       model_spec <- anchored$spec
+      model_spec$laplace$known <- known
       point <- anchored$values[seq_len(npar)]
       reanchored <- TRUE
-      pointmodes <- NULL
       .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
     }
     # The stages' objectives are done with: the levels tried, and the

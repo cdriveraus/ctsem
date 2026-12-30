@@ -1575,6 +1575,74 @@ function _laplace_known_column(values::AbstractMatrix, j::Integer)
     return collect(Float64, view(values, 1:n, j))
 end
 
+"""
+    ctsem_laplace_turn_modes(laplace, units, values, level, turn)
+
+Units' modes (column `j` of the NaN-padded `values` a mode of unit `units[j]`,
+`_laplace_known_column`) as they are once level `level`'s shared dimensions
+are turned: where its loadings `L` become `L * turn'`, `turn` orthogonal, the
+coordinates of each of the level's blocks on those dimensions become
+`turn * u`, the same deviation `L * u`. What else a block holds stays: an own
+variance's coordinate, and the missing predictor values after a subject
+block's. A level whose root is its covariance's factor (`_laplace_full_root`)
+has that covariance's coordinates, which no rotation of its loadings changes.
+A column that is not a mode of its unit here (another layout's length) is
+returned as it is. `nothing` for an objective whose units this does not lay
+out.
+
+Why. A fit writes a reduced-rank triangle again on the effects that vary
+most, between its stages (R's `.ctLoadingAnchorsChoose()`): the same
+covariance, so the same point, but each unit's coordinates turn with the
+dimensions. The maxima the fit held, its known modes and those the stage
+ended on, were dropped there as another layout's, and the next stage opened
+with a search from the origin. On the affect pilot (1,321 persons, rank-6 and
+rank-3 loadings) that search lacked maxima the fit had found on its way, and
+four whole fits started their second stage 9 to 18 nats under where the first
+had ended
+(`CT-SEM/review/LAPLACE-two-pilot-fits-apart-in-flat-valley-units-maxima-not-found-2026-12-29.md`).
+A maximum is the same deviation under either triangle, so it is turned and
+kept.
+"""
+ctsem_laplace_turn_modes(::Any, units, values, level, turn) = nothing
+function ctsem_laplace_turn_modes(laplace::CTSEMLaplaceObjective, units, values,
+    level::Integer, turn)
+    l = Int(level)
+    1 <= l <= length(laplace.spec.levels) || throw(ArgumentError(
+        "level " * string(l) * " is not one of the objective's"))
+    lv = laplace.spec.levels[l]
+    out = Matrix{Float64}(reshape(values, size(values, 1), :))
+    us = Int[Int(U) for U in units]
+    length(us) == size(out, 2) || throw(DimensionMismatch(
+        "one unit for each column of modes is required"))
+    (isreducedrank(lv) && !_laplace_full_root(lv)) || return out
+    r = lv.rank
+    length(turn) == r * r || throw(DimensionMismatch(
+        "the turn of a level's shared dimensions is square in its rank"))
+    T = Matrix{Float64}(reshape(turn, r, r))
+    u = Vector{Float64}(undef, r)
+    for (j, U) in enumerate(us)
+        1 <= U <= length(laplace.units.dims) || continue
+        n = something(findfirst(isnan, view(out, :, j)), size(out, 1) + 1) - 1
+        n == laplace.units.dims[U] || continue
+        for block in laplace.units.blocks[U]
+            block.level == l || continue
+            for q in 1:r
+                u[q] = out[block.offset + q, j]
+            end
+            for q in 1:r
+                acc = 0.0
+                for t in 1:r
+                    acc += T[q, t] * u[t]
+                end
+                out[block.offset + q, j] = acc
+            end
+        end
+    end
+    return out
+end
+
+export ctsem_laplace_turn_modes
+
 """Positional convenience form, for single-level calls written in Julia."""
 ctsem_laplace_objective(objective::CTSEMObjective, re_index, sd_index, cor_index,
     sd_scale; kwargs...) =

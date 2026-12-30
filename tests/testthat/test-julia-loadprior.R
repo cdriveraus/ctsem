@@ -298,6 +298,34 @@ test_that("a weakly led triangle is written again on the effects that vary most"
   expect_equal(S2, S1, tolerance = 1e-10)
   expect_equal(ctFitObjective(chosen$spec, chosen$values, cores = 2)$value,
     ctFitObjective(p, theta, cores = 2)$value, tolerance = 1e-8)
+  # A unit's maximum is the same deviation under either triangle: the modes
+  # the model has at the point, turned with its dimensions, are the modes the
+  # model written again has there, found by its own search.
+  module <- ctsem:::.ctJuliaModule(p$project)
+  modesat <- function(s, x) as.matrix(ctsem:::.ctBackendJuliaValue(
+    module$ctsem_laplace_modes(ctsem:::.ctJuliaObjective(s),
+      ctsem:::.ctJuliaNumericVector(x), 1L))$z)
+  z1 <- modesat(p, theta)
+  z2 <- modesat(chosen$spec, chosen$values)
+  expect_gt(max(abs(z2 - z1)), 0.05)
+  expect_length(chosen$turns, 1L)
+  expect_equal(crossprod(chosen$turns[[1]]), diag(ncol(M)), tolerance = 1e-12)
+  held <- list(units = seq_len(nrow(z1)), values = t(z1), at = theta)
+  turned <- ctsem:::.ctLoadingModesTurned(ctsem:::.ctJuliaObjective(p), chosen$turns, held)
+  expect_equal(t(turned$values), z2, tolerance = 1e-6)
+  expect_identical(turned[c("units", "at")], held[c("units", "at")])
+  # A column that is not a mode of its unit there, another layout's length,
+  # stays as it is beside one that is.
+  mixed <- cbind(c(z1[1L, ], NaN), c(z1[2L, -1L], NaN, NaN))
+  part <- ctsem:::.ctLoadingModesTurned(ctsem:::.ctJuliaObjective(p), chosen$turns,
+    list(units = 1:2, values = mixed))$values
+  expect_equal(part[seq_len(ncol(z1)), 1L], z2[1L, ], tolerance = 1e-6)
+  expect_identical(part[, 2L], mixed[, 2L])
+  expect_true(is.nan(part[ncol(z1) + 1L, 1L]))
+  # Nothing held, nothing turned; and the specification written again has no
+  # known modes of the old triangle.
+  expect_null(ctsem:::.ctLoadingModesTurned(ctsem:::.ctJuliaObjective(p), chosen$turns, NULL))
+  expect_null(chosen$spec$laplace$known)
   # A triangle its pivots already lead stays as it is.
   expect_null(ctsem:::.ctLoadingAnchorsChoose(chosen$spec, chosen$values))
   # What a checkpoint keeps of the choice writes the same triangle again.
