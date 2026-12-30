@@ -156,6 +156,15 @@ coreset_refit <- function(route) list(coreset = function(fit, dat, model)
   ctFit(dat, model, backend = "julia", intoverpop = route, cores = 1L,
     optimcontrol = list(coreset = TRUE)))
 
+# The categorical models are recorded without the categorical check a default
+# fit makes afterwards (Charles, 2026-12-30). Recorded, it raised the image
+# build's peak from 13.7 to 14.9 GB on dev2 at four image threads, against a
+# CI runner's 16 GB, for 63 s more build and 41 MB more image. Left out, a
+# session's first check of a model with random effects compiles before it
+# runs; review/CATEGORICAL-rows-check-and-refined-fit-2026-12-29.md has the
+# numbers.
+nocategoricalcheck <- list(checks = c("randomeffects", "intervals", "maximum"))
+
 shapes <- list(
   # One latent, two Gaussian indicators, a random intercept, on each route:
   # `image_model()` in tests/testthat/helper-julia.R, which tests fit so that a
@@ -207,13 +216,16 @@ shapes <- list(
     followups = list(refined = correction_refined)),
   # A model with a categorical indicator is a different filter workspace type
   # -- the categorical update is gated on it, so Gaussian fits do not carry
-  # that code -- so each route needs one. Binary and ordinal share it.
+  # that code -- so each route needs one. Binary and ordinal share it. None
+  # records the categorical check (`nocategoricalcheck`, above).
   binary_augmented = list(route = "augmented",
     model = function() categorical_model(c("b1", "b2"), 1L),
-    data = function() categorical(sim_latent(8, 6), c("b1", "b2"), 1L)),
+    data = function() categorical(sim_latent(8, 6), c("b1", "b2"), 1L),
+    optimcontrol = nocategoricalcheck),
   ordinal_laplace = list(route = "laplace",
     model = function() categorical_model(c("o1", "o2"), 2L),
-    data = function() categorical(sim_latent(10, 6), c("o1", "o2"), 2L)),
+    data = function() categorical(sim_latent(10, 6), c("o1", "o2"), 2L),
+    optimcontrol = nocategoricalcheck),
   # A guessing asymptote on one binary item, on enough subjects that the
   # refined fit climbs and forms its Hessian at the categorical workspace
   # type, which without it a session's first such
@@ -227,6 +239,7 @@ shapes <- list(
       asymptotes = c("guess", NA)),
     data = function() categorical(sim_latent(40, 12, cints = stats::rnorm(40, 0, 1)),
       c("b1", "b2"), 1L),
+    optimcontrol = nocategoricalcheck,
     followups = list(refined = correction_refined))
 )
 only <- Sys.getenv("CTSEM_PRECOMPILE_SHAPES", "")
