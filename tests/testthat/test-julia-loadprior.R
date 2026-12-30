@@ -363,7 +363,8 @@ test_that("a fit led by an effect that barely varies is written again where it i
     result <- optimise(model_spec, start, ...)
     stages[[length(stages) + 1L]] <<- list(
       leaders = ctsem:::.ctLoadingLeadersKept(model_spec),
-      hessians = as.integer(result$newton_hessians))
+      hessians = as.integer(result$newton_hessians),
+      handed = list(...)$resume, spec = model_spec, start = as.numeric(start))
     result
   })
   fitto <- function() suppressWarnings(ctFit(data, m, backend = "julia",
@@ -387,6 +388,20 @@ test_that("a fit led by an effect that barely varies is written again where it i
   expect_true(any(!chosen) && any(chosen))
   expect_equal(sum(hessians[!chosen]), 0)
   expect_gt(sum(hessians[chosen]), 0)
+  # The stage on the chosen triangle is handed every person's maximum from the
+  # stage before, turned with the dimensions: the maxima the model written
+  # again has where that stage starts.
+  onchosen <- stages[[which(chosen)[1L]]]
+  expect_identical(sort(as.integer(onchosen$handed$units)), seq_len(60L))
+  module <- ctsem:::.ctJuliaModule(onchosen$spec$project)
+  z <- as.matrix(ctsem:::.ctBackendJuliaValue(module$ctsem_laplace_modes(
+    ctsem:::.ctJuliaObjective(structure(onchosen$spec,
+      class = c("ctJuliaModel", "ctFitModel"))),
+    ctsem:::.ctJuliaNumericVector(onchosen$start), 1L))$z)
+  handed <- t(as.matrix(onchosen$handed$values))[order(as.integer(onchosen$handed$units)), ,
+    drop = FALSE]
+  expect_gt(max(abs(z)), 0.05)
+  expect_equal(unname(handed[, seq_len(ncol(z)), drop = FALSE]), unname(z), tolerance = 1e-5)
   level <- fit$model_spec$laplace$levels[[1]]
   anchors <- level$blocks[[1]]$anchors
   expect_length(anchors, 2L)
