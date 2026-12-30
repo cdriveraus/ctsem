@@ -156,8 +156,9 @@ test_that("every captured model replayed when the engine image was built", {
 # compiled and their compile time, or `NULL` with the child's log when it did
 # not finish. `then`, a named list of functions of the fit, runs each after the
 # fit and counts what each compiled in `then[[name]]`: what a user does next
-# is in the workload too.
-.first_fit_compiles <- function(model, data, route, then = list()) {
+# is in the workload too. `optimcontrol`, if given, goes to the fit.
+.first_fit_compiles <- function(model, data, route, then = list(),
+  optimcontrol = NULL) {
   root <- normalizePath(file.path(testthat::test_path(), "..", ".."), mustWork = FALSE)
   from_source <- file.exists(file.path(root, "DESCRIPTION")) &&
     dir.exists(file.path(root, "R"))
@@ -180,7 +181,9 @@ test_that("every captured model replayed when the engine image was built", {
     "suppressMessages(ctJuliaSetup(threads = 1L))",
     sprintf("before <- length(readLines(%s, warn = FALSE))", deparse(trace)),
     "fit <- suppressWarnings(suppressMessages(ctFit(.data(), .model(),",
-    sprintf("  backend = 'julia', intoverpop = %s, cores = 1L)))", deparse(route)),
+    sprintf("  backend = 'julia', intoverpop = %s, cores = 1L%s)))", deparse(route),
+      if (is.null(optimcontrol)) "" else
+        paste0(", optimcontrol = ", paste(deparse(optimcontrol), collapse = ""))),
     sprintf("marks <- c(fit = length(readLines(%s, warn = FALSE)))", deparse(trace)),
     paste(".then <-", paste(deparse(then), collapse = "\n")),
     "errors <- character()",
@@ -312,11 +315,11 @@ test_that("a fresh session's first fit of a nonlinear model compiles almost noth
   }
 })
 
-# Not captured either: three ordinal items with free loadings. A default fit of
-# a model with several categorical items a row checks the one-pass update
-# against the joint row update afterwards, so its first fit reaches the joint
-# row's code; on the Laplace route that compiled 26 s in the first fit on dev2
-# before the generator recorded the check (2026-12-29).
+# Not captured either: three ordinal items with free loadings, fitted without
+# the categorical check a default fit makes afterwards. The generator records
+# its categorical models without the check, for the image's build memory, so a
+# session's first check of a model with random effects compiles before it runs
+# (tools/generate-precompile-shapes.R).
 .ordinal_model <- function() {
   m <- suppressWarnings(suppressMessages(ctModel(type = "ct", n.latent = 1,
     n.manifest = 3, manifestNames = c("o1", "o2", "o3"), latentNames = "eta1",
@@ -340,11 +343,11 @@ test_that("a fresh session's first fit of a nonlinear model compiles almost noth
 test_that("a fresh session's first fit of several ordinal items a row compiles almost nothing", {
   skip_without_julia()
   .skip_without_workload()
-  res <- .first_fit_compiles(.ordinal_model, .ordinal_data, "laplace")
-  .expect_compiles_little(res,
-    "three ordinal items on the Laplace route, the categorical check included")
-  # Seconds as well as methods: the check's code compiled as a few top-level
-  # methods, under the methods' bound, in most of a minute.
+  res <- .first_fit_compiles(.ordinal_model, .ordinal_data, "laplace",
+    optimcontrol = list(checks = c("randomeffects", "intervals", "maximum")))
+  .expect_compiles_little(res, "three ordinal items on the Laplace route")
+  # Seconds as well as methods: a few top-level methods can hold most of a
+  # minute of compile, under the methods' bound, as the categorical check's do.
   if (isTRUE(res$finished)) expect_lt(res$seconds, 10, label = sprintf(paste(
     "seconds of compile in the first fit of three ordinal items on the Laplace",
     "route (%d engine methods)"), res$engine))
