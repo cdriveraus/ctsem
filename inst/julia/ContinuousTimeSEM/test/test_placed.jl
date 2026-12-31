@@ -422,7 +422,7 @@ ContinuousTimeSEM._ctsem_hvp!(c::_PlacedTestHVP, v::AbstractVector) = c.A * v
     @test C._ctsem_krylov_matrix(k2) ≈ A rtol=1e-8
 end
 
-@testset "the curvature is Laplace's Hessian corrected by placed products" begin
+@testset "the curvature is the Laplace part's Hessian and the placed terms' products" begin
     C = ContinuousTimeSEM
     laplace, values = _fresh_placed_nested()
     theta = collect(Float64, values)
@@ -430,8 +430,9 @@ end
     n = length(theta)
     H = ctsem_laplace_placed_hessian(P, theta; step=1e-4)
     home = deepcopy(P.anchors)
-    # A product a parameter spans every direction: the Hessian of forward
-    # differences of the placed gradient.
+    # A product a parameter spans every direction: the Laplace part's Hessian
+    # (here the prior's alone, every unit placed) and the forward differences
+    # of the placed terms' gradients.
     K = ctsem_laplace_placed_curvature(P, theta; products=n)
     @test K == transpose(K)
     @test maximum(abs, K .- H) <= 1e-3 * maximum(abs, H)
@@ -447,6 +448,39 @@ end
         se(B) = sqrt.(diag(inv(B)))
         @test maximum(abs.(log.(se(-D) ./ se(-H)))) < 0.05
     end
+end
+
+@testset "the curvature's products difference no Laplace term" begin
+    C = ContinuousTimeSEM
+    # Half the units on rules and the rest on Laplace, the soft blend's upper
+    # end 2e-5 under a Laplace unit's smallest curvature eigenvalue: a step of
+    # 1e-4 takes that unit's term across the jump in its second derivative,
+    # where products of the whole placed gradient were off by 21.8 in the
+    # metric of the full Hessian's absolute value.
+    theta = [0.1, -2.0, -0.2, 0.05, -0.25, 2.0, 0.0]
+    make() = ctsem_laplace_objective(_LAPLACE_NONLINEAR_OBJECTIVE, [1, 2], [5, 6], [7],
+        [1.0, 1.0])
+    laplace = make()
+    ctsem_laplace_evaluate(laplace, theta; gradient=false)
+    th = C._laplace_extend(laplace, theta)
+    Ls = C._laplace_popchols(th, laplace.spec)
+    U = 4
+    u = Vector{Float64}(laplace.modes[U])
+    M = C._laplace_unit_curvature(laplace, U, th, Ls, u)
+    lam = minimum(eigvals(Symmetric(Matrix(C._laplace_block_dense(M,
+        laplace.units.blocks[U], length(u))))))
+    hi = lam * (1 - 2e-5)
+    laplace = make()
+    ctsem_set_soft_directions!(laplace, :quadrature; lo=hi - 0.15, hi=hi)
+    P = ctsem_laplace_placed(ctsem_laplace_continuation(laplace, theta; tolerance=1e9,
+        draws_se=1e9, force=[1, 3, 5]))
+    @test P.placed == [1, 3, 5]
+    n = length(theta)
+    H = ctsem_laplace_placed_hessian(P, theta; step=1e-4)
+    K = ctsem_laplace_placed_curvature(P, theta; products=n)
+    F = eigen(Symmetric(H))
+    W = F.vectors * Diagonal(1 ./ sqrt.(abs.(F.values))) * F.vectors'
+    @test opnorm(Symmetric(W * (K .- H) * W)) < 0.05
 end
 
 @testset "within an optimisation the anchors move only at accepted points" begin
