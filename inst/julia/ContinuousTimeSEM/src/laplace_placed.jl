@@ -2067,6 +2067,27 @@ _placed_term!(row::Vector{Float64}, P::CTSEMLaplacePlaced, i::Int,
     _placed_unit!(row, P, P.placed[i], theta, Ls, dL, positions, true).ok
 
 """
+    _placed_term_rows(P, theta, positions)
+
+Every placed unit's unweighted gradient at `theta` (extended), each from its
+anchor (`_placed_term!`), or `nothing` where one did not solve: what the full
+placed Hessian (`ctsem_laplace_placed_hessian`) and the curvature's products
+(`CTSEMPlacedTermsHVP`) difference. `positions` are each level's positions in
+`theta` (`_laplace_level_positions`).
+"""
+function _placed_term_rows(P::CTSEMLaplacePlaced, theta::Vector{Float64}, positions)
+    laplace = P.cont.laplace
+    spec = laplace.spec
+    Ls = _laplace_popchols(theta, spec)
+    dL = _laplace_level_chol_derivatives(theta, spec)
+    rows = [zeros(length(theta)) for _ in eachindex(P.placed)]
+    ok = _laplace_parallel(laplace, eachindex(P.placed)) do i
+        _placed_term!(rows[i], P, i, theta, Ls, dL, positions)
+    end
+    return ok ? rows : nothing
+end
+
+"""
     ctsem_subject_gradients(P::CTSEMLaplacePlaced, values; prior=true)
 
 Each unit's score on the placed objective (`nunits x npar`): a placed unit's
@@ -2126,24 +2147,14 @@ function ctsem_laplace_placed_hessian(P::CTSEMLaplacePlaced, values::AbstractVec
     nt = length(units)
     np = length(P.placed)
     weights = [_laplace_unit_weight(laplace, U) for U in units]
-    rows_at = function (th)
-        local Ls, dL, rows, ok
-        Ls = _laplace_popchols(th, spec)
-        dL = _laplace_level_chol_derivatives(th, spec)
-        rows = [zeros(npar) for _ in 1:nt]
-        ok = _laplace_parallel(laplace, 1:nt) do i
-            _placed_term!(rows[i], P, i, th, Ls, dL, positions)
-        end
-        return ok ? rows : nothing
-    end
-    base = rows_at(theta)
+    base = _placed_term_rows(P, theta, positions)
     base === nothing && return fill(NaN, n, n)
     moved = copy(theta)
     for j in 1:n
         h = step * max(1.0, abs(x[j])) * (1 + mod(j * 0.6180339887498949, 1.0))
         moved[j] += isodd(j) ? h : -h
     end
-    shifted = rows_at(moved)
+    shifted = _placed_term_rows(P, moved, positions)
     reads = [Int[i for i in 1:nt if base[i][t] != 0 ||
         (shifted !== nothing && shifted[i][t] != 0)] for t in 1:n]
     for colour in _ctsem_local_colours(reads, nt)
@@ -2271,18 +2282,87 @@ function _ctsem_hvp!(c::CTSEMPlacedHVP, v::AbstractVector)
 end
 
 """
+    CTSEMPlacedTermsHVP
+
+Products of the placed objective's Hessian with vectors at `x`, as its
+curvature takes them (`ctsem_laplace_placed_curvature`): the Laplace part's
+and the prior's Hessian there, `rest`, times the vector, plus the forward
+difference of the placed units' exact gradients alone along it
+(`_placed_term_rows`), each unit's from its anchor at `x`, no coordinate moved
+by more than `step` times `max(1, |x_j|)` (`_ctsem_hvp_length`). `rows` are
+those gradients at `x`, `weights` the units' weights and `positions` each
+level's positions in the parameters. A product is `nothing` where a unit did
+not solve. Used by `_ctsem_hvp!`.
+"""
+mutable struct CTSEMPlacedTermsHVP{T}
+    placed::T
+    x::Vector{Float64}
+    rest::Matrix{Float64}
+    rows::Vector{Vector{Float64}}
+    weights::Vector{Float64}
+    positions::Vector{Vector{Int}}
+    step::Float64
+    products::Int
+end
+
+"""`H v` for the placed objective at the context's point (`CTSEMPlacedTermsHVP`),
+of the maximised objective; `nothing` where a placed unit did not solve."""
+function _ctsem_hvp!(c::CTSEMPlacedTermsHVP, v::AbstractVector)
+    n = length(c.x)
+    h = _ctsem_hvp_length(c.x, v, c.step)
+    h > 0 || return zeros(n)
+    P = c.placed
+    rows = _placed_term_rows(P, _laplace_extend(P.cont.laplace, c.x .+ h .* v),
+        c.positions)
+    c.products += 1
+    rows === nothing && return nothing
+    Hv = c.rest * collect(Float64, v)
+    for i in eachindex(rows)
+        w = c.weights[i] / h
+        @inbounds for s in 1:n
+            Hv[s] += w * (rows[i][s] - c.rows[i][s])
+        end
+    end
+    return all(isfinite, Hv) ? Hv : nothing
+end
+
+"""
+    _placed_laplace_part(P, x; step=1e-4)
+
+The placed units' Laplace terms' Hessian at `x`, without the prior: the
+Laplace objective over those units alone (`_ctsem_subset_objective`), which
+carries the prior as `P.cont.rest` does, less the prior's columns
+(`_laplace_prior_column`). The base the curvature's model of the placed
+terms starts from (`ctsem_laplace_placed_curvature`).
+"""
+function _placed_laplace_part(P::CTSEMLaplacePlaced, x::Vector{Float64};
+    step::Real=1e-4)
+    laplace = P.cont.laplace
+    n = length(x)
+    H = Matrix{Float64}(ctsem_laplace_hessian(_ctsem_subset_objective(laplace, P.placed),
+        x; step=step))
+    theta = _laplace_extend(laplace, x)
+    for j in 1:n
+        H[:, j] .-= view(_laplace_prior_column(laplace.objective, theta, j,
+            step * max(1.0, abs(x[j]))), 1:n)
+    end
+    return (H .+ transpose(H)) ./ 2
+end
+
+"""
     ctsem_laplace_placed_curvature(P, values; rtol=0.01, products=0, progress=nothing)
 
 The placed objective's Hessian at `values` (maximised), as the finish and the
-standard errors read it: the Laplace objective's Hessian there
-(`ctsem_laplace_hessian` on `P.cont.laplace`, every unit by Laplace),
-corrected by products of the placed objective's Hessian (`CTSEMPlacedHVP`)
-in a Krylov model on it (`CTSEMKrylov`), the run started from the two
+standard errors read it: the Laplace part's and the prior's as the full
+placed Hessian takes it (`ctsem_laplace_hessian` on `P.cont.rest`), plus a
+Krylov model (`CTSEMKrylov`) of the placed units' terms, based on their
+Laplace terms' Hessian (`_placed_laplace_part`) and extended by products of
+the placed terms alone (`CTSEMPlacedTermsHVP`), the run started from the two
 objectives' gradient difference there, until the model's standard errors
 settle (`_KrylovSettled`, `rtol`) or after `products` products (by default
 one a parameter, where the model is the Hessian of forward differences).
-Where the Laplace Hessian cannot be factored, the full placed Hessian
-(`ctsem_laplace_placed_hessian`).
+Where the model's base cannot be factored, the full placed Hessian
+(`ctsem_laplace_placed_hessian`); with no unit placed, the Laplace Hessian.
 
 The full Hessian costs two gradients a parameter: on the dance model (110
 parameters, every unit reading every one) a placed gradient took 21 minutes
@@ -2296,7 +2376,16 @@ stand-in of the dance model 0.26 a parameter, the worst standard error within
 6.5% and the median within 0.5%, where the full Hessian's own worst moved by
 22% with its rules' lattice shift (review/PLACED-hessian-2026-12-12.md).
 
-`progress(done, total)` reports the Laplace Hessian's gradients and then the
+No product differences a Laplace term. A Laplace term's second derivative
+jumps at a soft blend's end, and a forward difference of the whole placed
+gradient taken across one, with a Laplace unit 2e-5 from the end, was off by
+up to twice the largest entry; the Laplace part's columns compare each unit's
+two sides instead (`_laplace_bent_units`), and the placed units' rules have
+no such jump
+(CT-SEM/review/WORKLIST-units-maxima-search-and-hessian-changes-on-variational-and-refined-fits-2026-12-30.md,
+item 7).
+
+`progress(done, total)` reports the Laplace part's gradients and then the
 products, against their sum with the cap.
 """
 function ctsem_laplace_placed_curvature(P::CTSEMLaplacePlaced, values::AbstractVector;
@@ -2304,29 +2393,44 @@ function ctsem_laplace_placed_curvature(P::CTSEMLaplacePlaced, values::AbstractV
     started = time_ns()
     x = collect(Float64, values)
     n = length(x)
-    laplace = P.cont.laplace
-    setup = _ctsem_hvp_setup(P, x)
-    setup === nothing && return fill(NaN, n, n)
-    ctx = setup.context
+    o = P.cont
+    laplace = o.laplace
+    r = ctsem_laplace_placed_evaluate(P, x; gradient=true)
+    (r.converged && all(isfinite, r.gradient)) || return fill(NaN, n, n)
+    g0 = collect(Float64, r.gradient)
+    base = _placed_mode_snapshot(P)
+    cache = P.cache
+    value_cache = P.value_cache
     # The Laplace objective over every unit holds the rest's units and the
-    # flagged units' Laplace maxima; both are put back.
-    held = laplace === P.cont.rest ? nothing : _laplace_mode_snapshot(laplace)
+    # placed units' Laplace maxima; both are put back.
+    held = laplace === o.rest ? nothing : _laplace_mode_snapshot(laplace)
     cap = products > 0 ? min(Int(products), n) : n
     ahead = Ref(0)
-    tell_laplace = progress === nothing ? nothing :
+    tell_rest = progress === nothing ? nothing :
         ((d, t) -> (ahead[] = t; progress(d, t + cap)))
-    local HL, gL
+    spec = laplace.spec
+    positions = [_laplace_level_positions(spec, l) for l in eachindex(spec.levels)]
+    theta = _laplace_extend(laplace, x)
+    local H, B, gL, rows
     try
-        HL = ctsem_laplace_hessian(laplace, x; progress=tell_laplace)
-        gL = collect(Float64, ctsem_laplace_evaluate(laplace, _laplace_extend(laplace, x);
+        H = Matrix{Float64}(ctsem_laplace_hessian(o.rest, x; progress=tell_rest))
+        if isempty(P.placed)
+            P.seconds_hessian += (time_ns() - started) / 1e9
+            return H
+        end
+        B = _placed_laplace_part(P, x)
+        gL = collect(Float64, ctsem_laplace_evaluate(laplace, theta;
             gradient=true).gradient)[1:n]
+        _placed_restore_modes!(P, base)
+        rows = _placed_term_rows(P, theta, positions)
     finally
         held === nothing || _laplace_restore_modes!(laplace, held)
-        _placed_restore_modes!(P, ctx.base)
-        P.cache = ctx.cache
-        P.value_cache = ctx.value_cache
+        _placed_restore_modes!(P, base)
+        P.cache = cache
+        P.value_cache = value_cache
     end
-    km = all(isfinite, HL) ? _ctsem_krylov_model(-HL) : nothing
+    rows === nothing && return fill(NaN, n, n)
+    km = all(isfinite, H) && all(isfinite, B) ? _ctsem_krylov_model(-(H .+ B)) : nothing
     if km === nothing
         P.seconds_hessian += (time_ns() - started) / 1e9
         return ctsem_laplace_placed_hessian(P, x; progress=progress)
@@ -2336,13 +2440,21 @@ function ctsem_laplace_placed_curvature(P::CTSEMLaplacePlaced, values::AbstractV
     # of a random start, and five products brought the Newton step from `x`
     # within 10% of the full Hessian's. Where the two gradients agree, from a
     # fixed vector with no zero and no pattern.
-    G = gL .- ctx.g0
+    G = gL .- g0
     if !(all(isfinite, G) && any(!iszero, G))
         G = [2 * mod(j * 0.6180339887498949, 1.0) - 1 for j in 1:n]
     end
+    ctx = CTSEMPlacedTermsHVP(P, x, H, rows,
+        Float64[_laplace_unit_weight(laplace, U) for U in P.placed], positions, 1e-4, 0)
     tell = progress === nothing ? nothing : (a -> progress(ahead[] + a, ahead[] + cap))
-    _ctsem_krylov_extend!(km, ctx, G; maxadd=cap, progress=tell,
-        stop=_KrylovSettled(km, rtol))
+    try
+        _ctsem_krylov_extend!(km, ctx, G; maxadd=cap, progress=tell,
+            stop=_KrylovSettled(km, rtol))
+    finally
+        _placed_restore_modes!(P, base)
+        P.cache = cache
+        P.value_cache = value_cache
+    end
     P.seconds_hessian += (time_ns() - started) / 1e9
     return -_ctsem_krylov_matrix(km)
 end
@@ -3147,7 +3259,7 @@ _ctsem_lbfgs_hold!(P::CTSEMLaplacePlaced, memory::CTSEMLBFGSMemory) =
 ctsem_hessian(P::CTSEMLaplacePlaced, values::AbstractVector; chunk::Integer=0,
     progress=nothing) = ctsem_laplace_placed_curvature(P, values; progress=progress)
 ctsem_hessian_source(::CTSEMLaplacePlaced) =
-    "the Laplace objective's Hessian, central differences of its exact gradient, corrected by products of the refined objective's"
+    "the Laplace part's Hessian by central differences of its exact gradient, with the rules' terms modelled by products of their exact gradients"
 _ctsem_params(P::CTSEMLaplacePlaced) = _ctsem_params(P.cont.laplace)
 _ctsem_saturated_for(P::CTSEMLaplacePlaced, minimizer) =
     _laplace_saturated_parameters(P.cont.laplace, minimizer)
