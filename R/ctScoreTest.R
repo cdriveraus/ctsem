@@ -2731,8 +2731,9 @@ ctScoreTest <- function(fit, covariates = NULL,
 # objective, `ctsem_laplace_placed`, every unit forced onto a rule): the
 # gradient at the fitted values with the new terms at zero, each unit's score
 # there, and the curvature the refined fit's standard errors read
-# (`ctsem_laplace_placed_curvature`: Laplace's Hessian corrected by products of
-# the placed one until the standard errors settle). At zero the extension is
+# (`ctsem_laplace_placed_curvature`: the rules' Laplace terms' Hessian
+# corrected by products of the rules' gradients until the standard errors
+# settle). At zero the extension is
 # the fitted model, so these carry no Laplace error; the fit's estimate is the
 # Laplace one, which the projection allows for to first order.
 .ctScorePlaced <- function(ext, cores) {

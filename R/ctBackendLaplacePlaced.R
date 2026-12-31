@@ -1,8 +1,9 @@
 # The refined fit with its flagged units' rules placed at every evaluation
 # (`laplace_placed.jl`): `ctsem_laplace_placed_optimize` climbs the placed
 # objective from the Laplace estimate, L-BFGS and then the Newton finish on
-# the Laplace Hessian corrected by products of the placed objective's Hessian
-# (`ctsem_laplace_placed_curvature`), and the uncertainty is drawn on that same
+# the Laplace part's Hessian and a model of the flagged units' rules' from
+# their gradients' products (`ctsem_laplace_placed_curvature`), and the
+# uncertainty is drawn on that same
 # objective, whose gradient is its value's. Option B of
 # review/SURVEY-quadrature-2026-10-30.md, which replaced the rounds
 # (review/PLACED-rules-race-2026-10-30.md).
