@@ -746,6 +746,40 @@ test_that("the guard reverts a continuation that moves the objective too far", {
   expect_identical(out$estimate$loglik_method, "quadrature")
 })
 
+test_that("a refined fit keeps the maxima its climb found as known modes", {
+  skip_without_julia()
+  # Every objective built for the refined fit later reaches them, as a Laplace
+  # fit keeps its runs': kept where the climb is taken and where the guard
+  # reverts it alike. The climb is handed one more maximum of unit 2 to report.
+  fits <- .lc_fits("nonlinear")
+  off <- fits$off
+  climb <- .ctLaplacePlacedClimb
+  local_mocked_bindings(.ctLaplacePlacedClimb = function(...) {
+    res <- climb(...)
+    units <- as.integer(res$found_mode_units)
+    values <- as.matrix(res$found_mode_values)
+    keep <- units > 0L
+    res$found_mode_units <- c(units[keep], 2L)
+    res$found_mode_values <- cbind(values[, keep, drop = FALSE], 3.5)
+    res
+  })
+  held <- function(fit) {
+    known <- fit$model_spec$laplace$known
+    !is.null(known) && any(as.integer(known$units) == 2L &
+      abs(as.matrix(known$values)[1L, ] - 3.5) < 1e-12)
+  }
+  expect_false(held(off))
+  taken <- suppressWarnings(suppressMessages(.ctLaplaceContinue(off)))
+  expect_identical(taken$laplace$correction$status, "continued")
+  expect_true(held(taken))
+  control <- .ctLaplaceContinueDefaults
+  control$guard <- 1e-6
+  control$guard_per_subject <- 0
+  reverted <- suppressWarnings(.ctLaplaceContinue(off, control = control))
+  expect_identical(reverted$laplace$correction$status, "reverted")
+  expect_true(held(reverted))
+})
+
 test_that("every unit is scored whatever its width, and Laplace is exact on a Gaussian integrand", {
   skip_without_julia()
   # No width past which a unit keeps its Laplace term unscored: the refined

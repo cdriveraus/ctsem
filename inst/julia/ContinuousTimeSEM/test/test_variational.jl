@@ -178,6 +178,70 @@ _vf_threelevel_gauss() = (ctsem_laplace_objective(_LAPLACE_LINEAR_OBJECTIVE;
         @test !any(V3.pending)
     end
 
+    @testset "where a run stops a unit takes another maximum's approximation where it bounds higher" begin
+        # The sign fixture with the process starting at a mean of 1.5: each
+        # subject's loading effect has a maximum either side, and with the
+        # probes off Newton from the origin reaches the lower one for half of
+        # them, where a unit's first approximation is then the Laplace
+        # approximation. The search where a run stops finds the other with
+        # its random starts, and the approximation solved from it bounds
+        # higher. One unit a subject, two root blocks a unit, and a study's
+        # effect above its subjects'.
+        shifted = _build_placed_sign_objective(; t0mean=1.5)
+        group = vcat(1:6, [1, 1, 2, 2, 3, 3])
+        cases = (
+            ("one level", () -> ctsem_laplace_objective(shifted, [1], [2], Int[], [1.0]),
+                [0.1, 1.0]),
+            ("two root blocks", () -> ctsem_laplace_objective(shifted; re_index=[1],
+                sd_index=[2], cor_index=Int[], sd_scale=[1.0], level_nre=[1, 0],
+                group=group, level_ngroups=[6, 3]), [0.1, 1.0]),
+            ("nested", () -> ctsem_laplace_objective(shifted; re_index=[1, 1],
+                sd_index=[2, 3], cor_index=Int[], sd_scale=[1.0, 1.0], level_nre=[1, 1],
+                group=group, level_ngroups=[6, 3]), [0.1, 2.0, 0.3]))
+        # With the probes each unit starts at its best maximum.
+        probes = ctsem_set_mode_probes!(true)
+        best = Dict(label => _VF.ctsem_variational_evaluate(ctsem_variational(make()), x;
+            gradient=false).value for (label, make, x) in cases)
+        ctsem_set_mode_probes!(false)
+        # Many starts, so that the test does not rest on which draws a Julia
+        # version's `hash` gives.
+        previous = ctsem_set_random_starts!(256)
+        try
+            for (label, make, x) in cases
+                V = ctsem_variational(make())
+                before = _VF.ctsem_variational_evaluate(V, x; gradient=false).value
+                @test (label, before < best[label] - 1.0) == (label, true)
+                found = _VF.CTSEMFoundModes()
+                c = _VF._ctsem_take_search_modes!(V, x, found)
+                after = _VF.ctsem_variational_evaluate(V, x; gradient=false).value
+                @test (label, c.maxima > 0, c.units >= c.maxima) == (label, true, true)
+                @test (label, isapprox(after, before + c.change; atol=1e-5)) == (label, true)
+                @test (label, isapprox(after, best[label]; atol=1e-5)) == (label, true)
+                # Every maximum of a unit with more than one is kept as a known
+                # mode, for the random-effects check and later objectives.
+                @test (label, !isempty(found.units),
+                    length(found.units) == sum(length, V.laplace.known)) ==
+                    (label, true, true)
+                # The starts are the search's alone, and the search again
+                # takes nothing.
+                @test (label, V.laplace.random_starts) == (label, 0)
+                again = _VF._ctsem_take_search_modes!(V, x, _VF.CTSEMFoundModes())
+                @test (label, again.maxima) == (label, 0)
+                # Whatever was evaluated before it, the search ends at the
+                # same bound.
+                W = ctsem_variational(make())
+                _VF.ctsem_variational_evaluate(W, x .+ 0.2; gradient=false)
+                _VF.ctsem_variational_evaluate(W, x; gradient=false)
+                _VF._ctsem_take_search_modes!(W, x, _VF.CTSEMFoundModes())
+                @test (label, isapprox(_VF.ctsem_variational_evaluate(W, x;
+                    gradient=false).value, after; atol=1e-5)) == (label, true)
+            end
+        finally
+            ctsem_set_random_starts!(previous)
+            ctsem_set_mode_probes!(probes)
+        end
+    end
+
     @testset "the Hessian is the solved bound's" begin
         # The implicit Hessian against differences of gradients solved to the
         # last bit, where no unit's approximation stays fixed at the points; at

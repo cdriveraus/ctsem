@@ -91,6 +91,11 @@
   }
   x <- est
   hc <- NULL
+  # The maxima the climb's searches found (every run's), kept as known modes
+  # once the stages that read the fit's objective are done, so that every
+  # objective built for the refined fit later reaches them, a stored one's in
+  # a new session too, as a Laplace fit keeps its runs'.
+  known <- NULL
   # Where the Hessian was formed: the finish's own point, within the reuse
   # distance of the estimate, or the estimate.
   hessian_at <- est
@@ -122,6 +127,8 @@
       multimodal = as.integer(.ctJuliaOr(res$multimodal, 0L)),
       slope_sd = as.numeric(.ctJuliaOr(res$slope_sd, NA_real_)))
     record$continuation <- if (isTRUE(res$converged)) "converged" else "stopped"
+    known <- .ctJuliaKnownAdd(fit$model_spec$laplace$known,
+      res[["found_mode_units"]], res[["found_mode_values"]])
   }
   # The start read again on the rules the climb ended with: its choice at the
   # start and its raises change them, by up to two nats on gA14, and the start
@@ -158,6 +165,7 @@
     record$gap_reported <- q$quadrature - as.numeric(after$laplace)
     fit <- report(fit, q)
     fit$laplace$correction <- accounted(record)
+    if (!is.null(known)) fit$model_spec$laplace$known <- known
     return(fit)
   }
   if (is.null(hc)) {
@@ -240,6 +248,7 @@
     record$draws <- "recentred"
   }
   fit$laplace$correction <- accounted(record)
+  if (!is.null(known)) fit$model_spec$laplace$known <- known
   fit
 }
 

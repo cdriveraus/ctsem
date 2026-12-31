@@ -70,8 +70,11 @@ The Hessian differentiates each unit's approximation through its optimum
 (`ctsem_hessian`): `B_tt + B_tl M^-1 B_lt` from passes at the approximation
 held, no inner solve at the difference points. A unit's bound may have more
 than one optimum in its approximation (a likelihood not log-concave in the
-effects, or the shaped family's own non-concavity); nothing looks for another,
-and a unit follows whichever its start leads to.
+effects, or the shaped family's own non-concavity). A unit follows whichever
+its start leads to between a run's stops; where a run stops, a search of the
+Laplace objective underneath finds each unit's maxima, and a unit takes the
+approximation solved from another maximum where its bound is higher
+(`_vf_take_other_maxima!`).
 
 The log likelihood a fit reports is not this file's: R takes the
 random-effects check's integral at the estimate (`ctsem_laplace_check` on the
@@ -1405,23 +1408,36 @@ function _vf_laplace_start(V, U::Int, ctx::_VCtx)
     lay = V.layouts[U]
     laplace = V.laplace
     (lay.p == 0 || laplace.units.dims[U] == 0) && return nothing
-    found = try
+    u = try
         m = _laplace_solve_unit_mode!(laplace, U, ctx.theta, ctx.Ls; retain=false)
-        if m.converged && all(isfinite, m.u)
-            u = Vector{Float64}(m.u)
-            M = _laplace_unit_curvature(laplace, U, ctx.theta, ctx.Ls, u)
-            ok = all(all(isfinite, B) for B in M.diag) &&
-                all(all(isfinite, c) for row in M.coupling for c in row)
-            ok ? (u, _vf_tree_root(laplace.units.blocks[U], M)) : nothing
-        else
-            nothing
-        end
+        m.converged && all(isfinite, m.u) ? Vector{Float64}(m.u) : nothing
     catch err
         err isa InterruptException && rethrow()
         nothing
     end
-    found === nothing && return nothing
-    lam = _vf_root_parameters(lay, laplace.units.blocks[U], found...)
+    u === nothing && return nothing
+    return _vf_laplace_approximation(V, U, ctx, u)
+end
+
+"""Unit `U`'s Laplace approximation at its maximum `u` as the family's
+parameters (`_vf_root_parameters`), halved until every node of the unit's
+rule can be evaluated, as `_vf_laplace_start` takes it at the search's mode
+and `_vf_take_other_maxima!` at another maximum. `nothing` where the
+curvature there is not finite or no halving gives a finite bound."""
+function _vf_laplace_approximation(V, U::Int, ctx::_VCtx, u::Vector{Float64})
+    lay = V.layouts[U]
+    laplace = V.laplace
+    R = try
+        M = _laplace_unit_curvature(laplace, U, ctx.theta, ctx.Ls, u)
+        ok = all(all(isfinite, B) for B in M.diag) &&
+            all(all(isfinite, c) for row in M.coupling for c in row)
+        ok ? _vf_tree_root(laplace.units.blocks[U], M) : nothing
+    catch err
+        err isa InterruptException && rethrow()
+        nothing
+    end
+    R === nothing && return nothing
+    lam = _vf_root_parameters(lay, laplace.units.blocks[U], u, R)
     gp = 0
     for h in 0:12
         h > 0 && _vf_halve_scale!(lam, lay)
@@ -1682,7 +1698,132 @@ end
 """
     _ctsem_take_search_modes!(V::CTSEMVariational, x, found)
 
-Where a run stops by its own rule at `x`: each unit whose family is chosen by
+Where a run stops by its own rule at `x`: a unit with another maximum takes
+the approximation solved from it where its bound is higher
+(`_vf_take_other_maxima!`), and then the family choice
+(`_vf_take_families!`). The change to the objective at `x` sends the run on
+from there with its curvature pairs, as the Laplace route's search for other
+maxima does, up to the run's mode rounds. `NaN` where neither has anything to
+try.
+"""
+function _ctsem_take_search_modes!(V::CTSEMVariational, x::AbstractVector, found)
+    V.last = nothing
+    a = _vf_take_other_maxima!(V, x, found)
+    b = _vf_take_families!(V, x)
+    units = a.units + b.units
+    change = (isnan(a.change) ? 0.0 : a.change) + (isnan(b.change) ? 0.0 : b.change)
+    units == 0 && (change = isnan(a.change) && isnan(b.change) ? NaN : 0.0)
+    return (change=change, units=units, joined=units, maxima=a.units, families=b.units)
+end
+
+"""
+    _vf_take_other_maxima!(V, x, found)
+
+Where a run stops at `x`: a search of the Laplace objective underneath for
+each unit's maxima, random starts included (`_laplace_with_random_starts`),
+and for a unit with more than one, its bound solved from the Laplace
+approximation at each maximum other than the one its approximation's mean is
+nearest (`_vf_laplace_approximation`). A bound is under the unit's integral
+whatever the approximation, so the higher one is the better approximation:
+taken largest gain first, until what the rest would gain together is under
+`V.need` nats, as the family choice takes its units. Every maximum of such a
+unit goes into the known modes (`found`), so that the random-effects check
+and every later objective built for the fit reach it. A unit's first
+approximation is the Laplace approximation at the one maximum a plain search
+returns, and its solve follows wherever that leads: on the affect pilot at
+one Laplace fit's estimate two of the eight persons known to have several
+maxima had a higher bound from another maximum's approximation, by 1.12 and
+0.03 nats, and at another fit's estimate none did; the search took 31 s and
+a start of every unit 20 s there (dev1, 10 threads;
+`CT-SEM/scripts/variational-refined-units-maxima-search-2026-12/`).
+Returns the change to the objective at `x` and the units that took one,
+`NaN` and 0 where the search could not be made.
+"""
+function _vf_take_other_maxima!(V::CTSEMVariational, x::AbstractVector, found)
+    laplace = V.laplace
+    n = length(V.layouts)
+    n == 0 && return (change=NaN, units=0)
+    xv = collect(Float64, x)
+    searched = try
+        _laplace_with_random_starts(laplace, xv) do
+            ctsem_laplace_evaluate(laplace, xv; gradient=false)
+        end
+    catch err
+        _ctsem_must_propagate(err) && rethrow()
+        nothing
+    end
+    searched === nothing && return (change=NaN, units=0)
+    maxima = Vector{Vector{Vector{Float64}}}(undef, n)
+    for U in 1:n
+        list = Vector{Float64}[]
+        if !isempty(laplace.modes[U])
+            push!(list, copy(laplace.modes[U]))
+            append!(list, Vector{Float64}[copy(m) for m in laplace.alt_modes[U]])
+            # A nested unit's blocks' other maxima, as maxima of the whole
+            # unit at its mode (`_laplace_block_expand`).
+            isempty(laplace.block_modes) || append!(list, Vector{Float64}[
+                _laplace_block_expand(laplace.units.blocks[U], laplace.modes[U], e)
+                for e in laplace.block_modes[U]])
+        end
+        maxima[U] = list
+    end
+    several = Int[U for U in 1:n if length(maxima[U]) > 1 && V.layouts[U].p > 0]
+    isempty(several) && return (change=0.0, units=0)
+    if found !== nothing
+        for U in several, m in maxima[U]
+            _ctsem_known_add!(laplace, U, m, found)
+        end
+    end
+    ctx = _vf_ctx(laplace, xv)
+    gains = fill(-Inf, n)
+    cand = Vector{Any}(undef, n)
+    _laplace_parallel(laplace, several) do U
+        local lay, base, mean, near, best, top
+        lay = V.layouts[U]
+        base = isempty(V.shares[U]) ? _vf_solve(V, U, ctx, V.lam[U]) :
+            _vf_solve_held(V, U, ctx, V.lam[U], V.shares[U])
+        isfinite(base.e.B) || return true
+        mean = _vf_unit_moments(lay, V.lam[U])[1]
+        near = argmin([_laplace_maxabsdiff(m, mean) for m in maxima[U]])
+        best = nothing
+        top = base.e.B
+        for (k, m) in enumerate(maxima[U])
+            k == near && continue
+            st = _vf_laplace_approximation(V, U, ctx, m)
+            st === nothing && continue
+            s = _vf_solve_formed(V, U, ctx, st.lam)
+            (s.converged && isfinite(s.e.B) && s.e.B > top) || continue
+            best = s
+            top = s.e.B
+        end
+        best === nothing && return true
+        gains[U] = top - base.e.B
+        cand[U] = best
+        return true
+    end
+    todo = Int[U for U in several if gains[U] > 0]
+    change = 0.0
+    units = 0
+    left = sum(gains[U] for U in todo; init=0.0)
+    for U in sort(todo; by=U -> -gains[U])
+        left > V.need || break
+        left -= gains[U]
+        c = cand[U]
+        V.lam[U] = copy(c.lam)
+        V.shares[U] = c.shares
+        V.lam_trial[U] = copy(c.lam)
+        V.shares_trial[U] = c.shares
+        change += _laplace_unit_weight(laplace, U) * gains[U]
+        units += 1
+    end
+    units > 0 && (V.dlam = nothing)
+    return (change=change, units=units)
+end
+
+"""
+    _vf_take_families!(V, x)
+
+Where a run stops at `x`: each unit whose family is chosen by
 need and still Gaussian fits the bending family there from its Gaussian
 approximation (whose parameters are the bending family's first ones, so the
 bound starts where the Gaussian's is). Units take it largest gain first,
@@ -1693,12 +1834,12 @@ rounds. A unit that does not take it stays a candidate at the run's later
 stops: tried once only, gD3's units were tried where L-BFGS first stopped,
 far from the optimum, and 25 of 60 that bend at the optimum stayed Gaussian
 (0.94 nats). On gD3 every unit gained at the optimum (median 0.05 nats); on
-gD1 none gained more than 0.005, 0.07 in all.
+gD1 none gained more than 0.005, 0.07 in all. Returns the change and the units
+that took it, `NaN` and 0 where no unit is a candidate.
 """
-function _ctsem_take_search_modes!(V::CTSEMVariational, x::AbstractVector, found)
-    V.last = nothing
+function _vf_take_families!(V::CTSEMVariational, x::AbstractVector)
     todo = findall(V.pending)
-    isempty(todo) && return (change=NaN, units=0, joined=0)
+    isempty(todo) && return (change=NaN, units=0)
     laplace = V.laplace
     ctx = _vf_ctx(laplace, x)
     gains = fill(-Inf, length(V.layouts))
@@ -1738,14 +1879,14 @@ function _ctsem_take_search_modes!(V::CTSEMVariational, x::AbstractVector, found
         change += _laplace_unit_weight(laplace, U) * gains[U]
         units += 1
     end
-    units == 0 && return (change=0.0, units=0, joined=0)
+    units == 0 && return (change=0.0, units=0)
     V.dlam = nothing
-    return (change=change, units=units, joined=units)
+    return (change=change, units=units)
 end
 
 _ctsem_search_note(::CTSEMVariational, taken) = @sprintf(
-    "%d unit(s) took the bending family where the run stopped, moving the objective by %+.3g; the run goes on",
-    taken.units, taken.change)
+    "where the run stopped %d unit(s) took an approximation from another of their maxima and %d the bending family, moving the objective by %+.3g; the run goes on",
+    taken.maxima, taken.families, taken.change)
 
 # A view of the objective with one unit's layout replaced, for solving a
 # candidate family without touching the unit's own (`_vf_unit_terms` and the
@@ -1842,8 +1983,9 @@ end
 """
     ctsem_variational_choose!(V, values)
 
-The family choice a run makes where it stops (`_ctsem_take_search_modes!`),
-made at `values`; for a caller outside an optimisation.
+What a run takes where it stops (`_ctsem_take_search_modes!`): other maxima's
+approximations and the family choice, made at `values`; for a caller outside
+an optimisation.
 """
 ctsem_variational_choose!(V::CTSEMVariational, values::AbstractVector) =
     _ctsem_take_search_modes!(V, collect(Float64, values), nothing)

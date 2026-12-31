@@ -4116,6 +4116,28 @@ function _laplace_random_starts(laplace::CTSEMLaplaceObjective, U::Integer,
     return starts
 end
 
+"""
+    _laplace_with_random_starts(f, laplace, x)
+
+`f()` with each unit's search taking random starts
+(`_LAPLACE_RANDOM_STARTS`, `_laplace_random_starts`) drawn from the stream of
+point `x`, a hash of it, so that a search at given parameters takes the same
+starts whatever was evaluated before it, and none left for what runs after.
+The search where a run stops and where it ends, on the Laplace route
+(`_ctsem_anchor_compare`) and for the refined fit's placed units
+(`_ctsem_take_search_modes!(::CTSEMLaplacePlaced, ...)`).
+"""
+function _laplace_with_random_starts(f, laplace::CTSEMLaplaceObjective,
+    x::Vector{Float64})
+    laplace.random_starts = _LAPLACE_RANDOM_STARTS[]
+    laplace.random_stream = UInt64(hash(x, _LAPLACE_RANDOM_STREAM))
+    try
+        return f()
+    finally
+        laplace.random_starts = 0
+    end
+end
+
 """Unit size at or above which the blocked curvature beats the dense one."""
 const _LAPLACE_BLOCK_THRESHOLD = Ref(14)
 
@@ -7458,9 +7480,9 @@ cleared between them: the anchored value (`held`) and each unit's term
 (`hu`), mode (`hm`) and other maxima (`ha`), and the search's (`su`, `sm`,
 `sa`). `nothing` where either evaluation fails, the anchors left cleared.
 Under `random` each unit's search also takes random starts
-(`_LAPLACE_RANDOM_STARTS`), drawn from the point's own stream, a hash of `x`:
-the search where a run stops and where it ends, never a jump's, which is
-there to make the named units' terms continuous.
+(`_laplace_with_random_starts`): the search where a run stops and where it
+ends, never a jump's, which is there to make the named units' terms
+continuous.
 """
 function _ctsem_anchor_compare(laplace::CTSEMLaplaceObjective, xv::Vector{Float64};
     random::Bool=false)
@@ -7476,17 +7498,12 @@ function _ctsem_anchor_compare(laplace::CTSEMLaplaceObjective, xv::Vector{Float6
     ha = [Vector{Float64}[copy(m) for m in a] for a in laplace.alt_modes]
     hb = [copy(a) for a in laplace.block_modes]
     ctsem_laplace_clear_anchors!(laplace)
-    if random
-        laplace.random_starts = _LAPLACE_RANDOM_STARTS[]
-        laplace.random_stream = UInt64(hash(xv, _LAPLACE_RANDOM_STREAM))
-    end
+    search() = ctsem_laplace_evaluate(laplace, xv; gradient=false)
     searched = try
-        ctsem_laplace_evaluate(laplace, xv; gradient=false)
+        random ? _laplace_with_random_starts(search, laplace, xv) : search()
     catch err
         _ctsem_must_propagate(err) && rethrow()
         return nothing
-    finally
-        laplace.random_starts = 0
     end
     return (held=Float64(held.value), hu=hu, hm=hm, ha=ha, hb=hb,
         su=collect(Float64, searched.unit_loglik), sm=[copy(m) for m in laplace.modes],

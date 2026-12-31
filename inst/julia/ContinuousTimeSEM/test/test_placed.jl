@@ -476,21 +476,8 @@ end
     @test maximum(maximum(abs, P.anchors[U] .- home[U]) for U in P.placed) < 1e-8
 end
 
-# A loading whose sign the data cannot fix (test-julia-laplace-modes.R's
-# fixture): y = lambda eta with eta centred, so each subject's likelihood
-# depends on lambda^2 and its integrand in the loading's effect has a maximum
-# either side of minus the population mean over its sd. Raw layout: 1 the
-# loading's mean, 2 its population scale.
-function _build_placed_sign_objective(; nsubjects=6, t0mean=0.0)
-    df = _laplace_test_dataframe(
-        drift=[-0.5;;], jax=[-0.5;;], cint=[0.0;;], diffusion=[0.8;;],
-        lambda=[0.0;;], jy=[0.0;;], manifestmeans=[0.0;;], manifestvar=[0.3;;],
-        t0var=[1.0;;], t0means=[t0mean;;],
-        free=Dict((:LAMBDA, 1, 1) => (1, "param[1]"), (:Jy, 1, 1) => (1, "param[1]")))
-    sp = ekf_from_data_frame(df)
-    subject_starts, times, data = _laplace_test_data(nsubjects, 1; seed=7)
-    return ctsem_objective(sp, subject_starts, times, 4 .* data)
-end
+# A loading whose sign the data cannot fix (`_build_placed_sign_objective`,
+# laplace_fixtures.jl).
 const _PLACED_SIGN_OBJECTIVE = _build_placed_sign_objective()
 _fresh_placed_sign() = ctsem_laplace_objective(_PLACED_SIGN_OBJECTIVE, [1], [2], Int[],
     [1.0])
@@ -870,6 +857,136 @@ function _placed_dense_unit(laplace, values, U; lo=-25.0, hi=25.0, n=50001)
         total += peak + log(sum(exp.(t .- peak)) * step(xs)) - log(2 * pi) / 2
     end
     return total
+end
+
+# A refined run on the shifted sign fixture, every unit on a rule, anchored at
+# `x`, and its search where it stops with `starts` random starts a unit, after
+# evaluations at the points `before`: the value the run held, what the search
+# did, the value after it, and the objective.
+function _placed_sign_refined_search(make, x; starts::Int, before=Vector{Float64}[])
+    C = ContinuousTimeSEM
+    previous = ctsem_set_random_starts!(starts)
+    try
+        laplace = make()
+        P = _placed_from(laplace, C._laplace_extend(laplace, x))
+        C._ctsem_anchor_start!(P, x)
+        for b in before
+            ctsem_laplace_placed_evaluate(P, b; gradient=false)
+        end
+        held = ctsem_laplace_placed_evaluate(P, x; gradient=false).value
+        found = C.CTSEMFoundModes()
+        taken = C._ctsem_take_search_modes!(P, x, found)
+        after = ctsem_laplace_placed_evaluate(P, x; gradient=false).value
+        return (P=P, held=held, taken=taken, after=after, found=found)
+    finally
+        ctsem_set_random_starts!(previous)
+    end
+end
+
+@testset "a refined run's search where it stops starts its placed units from random points" begin
+    # The flagged units are the ones furthest from Gaussian, where a second
+    # maximum is likeliest; the placed objective's search where a run stops
+    # takes the Laplace route's random starts for them
+    # (`_laplace_with_random_starts`). With the probes off no other start
+    # reaches a unit's other maximum. One unit a subject, two root blocks a
+    # unit, and a study's effect above its subjects'.
+    C = ContinuousTimeSEM
+    cases = (("one level", _fresh_placed_sign_shifted, [0.1, 1.0]),
+             ("two root blocks", _fresh_placed_sign_shifted_roots, [0.1, 1.0]),
+             ("nested", _fresh_placed_sign_shifted_nested, [0.1, 2.0, 0.3]))
+    probes = ctsem_set_mode_probes!(false)
+    try
+        for (label, make, x) in cases
+            none = _placed_sign_refined_search(make, x; starts=0)
+            @test (label, none.taken.units) == (label, 0)
+            # Many starts, so that the test does not rest on which draws a
+            # Julia version's `hash` gives.
+            r = _placed_sign_refined_search(make, x; starts=256)
+            placed = r.P.placed
+            @test (label, isapprox(r.held, none.held; atol=1e-10)) == (label, true)
+            @test (label, r.taken.units) == (label, length(placed))
+            @test (label, r.after > none.held + 2.0) == (label, true)
+            @test (label, isapprox(r.taken.change, r.after - r.held; atol=1e-8)) ==
+                (label, true)
+            # With the maxima found, a unit's rules hold its integral, as a
+            # dense grid gives it: within the screened rules' own error, where
+            # the run without them is nats short. A nested unit's leaves are
+            # placed about one conditional mode given the root's node, so the
+            # subjects' other maxima are not all reached there, and the grid
+            # (`_placed_dense_unit`) takes root blocks only.
+            if label != "nested"
+                dense = sum(_placed_dense_unit(make(), x, U) for U in placed)
+                @test (label, none.held < dense - 1.0, abs(r.after - dense) < 0.1) ==
+                    (label, true, true)
+            end
+            # What the search found is kept as known modes, for every later
+            # objective built for the fit.
+            @test (label, !isempty(r.found.units),
+                all(U -> !isempty(r.P.cont.laplace.known[U]), placed)) ==
+                (label, true, true)
+            # The starts are the search's alone: none is left for the
+            # evaluations after it, and the same search there adds nothing.
+            @test (label, r.P.cont.laplace.random_starts) == (label, 0)
+            previous = ctsem_set_random_starts!(256)
+            again = try
+                C._ctsem_take_search_modes!(r.P, x, C.CTSEMFoundModes())
+            finally
+                ctsem_set_random_starts!(previous)
+            end
+            @test (label, again.units) == (label, 0)
+            # The run's opening search takes none.
+            previous = ctsem_set_random_starts!(256)
+            opened = try
+                laplace = make()
+                P = _placed_from(laplace, C._laplace_extend(laplace, x))
+                C._ctsem_anchor_start!(P, x)
+                v = ctsem_laplace_placed_evaluate(P, x; gradient=false).value
+                C.ctsem_laplace_clear_anchors!(P)
+                v
+            finally
+                ctsem_set_random_starts!(previous)
+            end
+            @test (label, isapprox(opened, none.held; atol=1e-10)) == (label, true)
+            # A search's starts are a function of its point, the unit and the
+            # start's number: at a few starts, the same search finds the same
+            # maxima whatever was evaluated before it.
+            once = _placed_sign_refined_search(make, x; starts=3)
+            other = _placed_sign_refined_search(make, x; starts=3,
+                before=[x .+ 0.3, x .- 0.2])
+            @test (label, once.found.units, once.found.modes) ==
+                (label, other.found.units, other.found.modes)
+            @test (label, isapprox(once.after, other.after; atol=1e-10)) == (label, true)
+        end
+    finally
+        ctsem_set_mode_probes!(probes)
+    end
+end
+
+@testset "a refined climb returns the maxima every one of its runs found" begin
+    # What the searches put in the known modes comes back to the fit, which
+    # keeps it (`.ctLaplacePlacedRefine()`): every run's, not the last's. The
+    # sign fixture with a prior: without one the climb takes the loading's
+    # spread to zero, where no unit has a second maximum to find; from here it
+    # ends where each unit has two.
+    C = ContinuousTimeSEM
+    probes = ctsem_set_mode_probes!(false)
+    previous = ctsem_set_random_starts!(256)
+    try
+        laplace = ctsem_laplace_objective(_build_placed_sign_objective(; prior=1.0),
+            [1], [2], Int[], [1.0])
+        x = [0.1, 1.0]
+        P = _placed_from(laplace, C._laplace_extend(laplace, x))
+        @test all(isempty, laplace.known)
+        res = ctsem_laplace_placed_optimize(P, x)
+        units = res.found_mode_units
+        @test !isempty(units) && all(U -> U in P.placed, units)
+        @test length(units) == sum(length, laplace.known) == size(res.found_mode_values, 2)
+        @test all(j -> any(m -> m == res.found_mode_values[1:length(m), j],
+            laplace.known[units[j]]), eachindex(units))
+    finally
+        ctsem_set_random_starts!(previous)
+        ctsem_set_mode_probes!(probes)
+    end
 end
 
 @testset "a unit with two maxima shares its integrand between their rules" begin
