@@ -9026,7 +9026,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         cores = cores,
         verbose = verbose, callback = optimcontrol$callback,
         objective = jointobjective, checkpoint = checkpoint,
-        walked = if (walkfirst) "dear" else FALSE, pairs = smoothing), first))
+        walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
+        # And on the modes it ended with, as the smoothing passes below.
+        resume = .ctJuliaResultModes(first)), first))
     }
   }
   # What the curvature says about the point the optimiser stopped at, and a
@@ -9175,7 +9177,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     settledcheckpoint <- if (is.null(checkpoint)) NULL else
       utils::modifyList(checkpoint, list(settled = TRUE))
     certified_stage <- function(from, hessian = NULL, hessian_at = NULL,
-      probed = !is.null(hessian)) {
+      probed = !is.null(hessian), modes = NULL) {
       stage <- keepknown(.ctJuliaOptimise(model_spec, from,
         optimcontrol = stagecontrol, gradient = gradient, cores = cores,
         verbose = verbose, callback = optimcontrol$callback,
@@ -9183,7 +9185,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         checkpoint = settledcheckpoint,
         # A stage handed the last certified stage's Hessian starts beside
         # where that stage probed for an overshoot.
-        probed = probed, pairs = TRUE, resumed = TRUE))
+        probed = probed, pairs = TRUE, resumed = TRUE, resume = modes))
       correct(.ctJuliaAddRunCounts(stage, result))
     }
     curvature <- NULL
@@ -9280,8 +9282,18 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     if (!is.null(curvature)) {
       repeat {
         theta <- as.numeric(result$minimizer)
+        # The modes the last run ended with, which every reading of the
+        # objective at its point or beside it holds and each stage after it
+        # starts from (R/ctJuliaFitModes.R). A run whose last search was at
+        # its end point keeps none of them in the known modes, so a stage
+        # handed none searches from the origin: on the affect pilot the
+        # certified stage opened 7.8 nats below where the pass ended and took
+        # 3 h 24 m to climb back, and the smooths' columns were differenced on
+        # maxima 9.7 nats lower (CT-SEM
+        # review/CATEGORICAL-rows-check-and-refined-fit-2026-12-29.md).
+        runmodes <- .ctJuliaResultModes(result)
         if (modelled && !certified && is.null(exact)) curvature <-
-          .ctTIsmoothExactColumns(model_spec, curvature, theta, cores)
+          .ctTIsmoothExactColumns(model_spec, curvature, theta, cores, runmodes)
         # On a model the step only tightens (`loosen`).
         gfs <- .ctTIsmoothLambda(model_spec$penalty, curvature, theta,
           gradient = as.numeric(result$gradient),
@@ -9341,9 +9353,12 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
           # what L-BFGS made an hour once it had built one, 41 minutes.
           before <- model_spec
           model_spec$penalty$lambda <- gfs$lambda
-          from <- .ctTIsmoothStart(theta, gfs$point, function(x)
-            .ctJuliaEvaluate(structure(model_spec, class = c("ctJuliaModel",
-              "ctFitModel")), x, gradient = FALSE, cores = cores)$value)
+          from <- (function() {
+            .ctJuliaHoldModes(model_spec, runmodes)
+            .ctTIsmoothStart(theta, gfs$point, function(x)
+              .ctJuliaEvaluate(structure(model_spec, class = c("ctJuliaModel",
+                "ctFitModel")), x, gradient = FALSE, cores = cores)$value)
+          })()
           step <- from - theta
           .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_carry!",
             heldobjective(model_spec), heldobjective(before),
@@ -9384,7 +9399,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
             # (`held`) leaves a Hessian with almost no curvature along a term:
             # every pass is near by its standard errors, and the next steps on
             # it went nowhere.
-            keep = !any(gfs$held))
+            keep = !any(gfs$held), modes = runmodes)
           result <- pass$result
           if (!is.null(pass$curvature)) {
             curvature <- pass$curvature
@@ -9401,7 +9416,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
         correction <- certified_stage(as.numeric(result$minimizer),
           hessian = if (own) curvature else held$hessian,
           hessian_at = if (own) formedat else held$at,
-          probed = !own && !is.null(held$hessian))
+          probed = !own && !is.null(held$hessian),
+          modes = .ctJuliaResultModes(result))
         exact <- NULL
         formedat <- NULL
         result <- correction$result

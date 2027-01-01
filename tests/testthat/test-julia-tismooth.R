@@ -378,8 +378,8 @@ test_that("a smooth fit on the Krylov finish forms no exact Hessian before its s
   testthat::local_mocked_bindings(.ctBackendEndgameAt = function(...) {
     own <<- own + 1L
     endgame(...)
-  }, .ctTIsmoothExactColumns = function(spec, hessian, theta, cores) {
-    out <- exact(spec, hessian, theta, cores)
+  }, .ctTIsmoothExactColumns = function(spec, hessian, theta, cores, modes = NULL) {
+    out <- exact(spec, hessian, theta, cores, modes)
     cols <- ctsem:::.ctTIsmoothOwnParameters(spec, length(theta))
     moved <<- c(moved, max(abs(out - hessian)[, cols]))
     out
@@ -387,7 +387,8 @@ test_that("a smooth fit on the Krylov finish forms no exact Hessian before its s
     asked <- list(...)
     if (isTRUE(asked[["pairs"]])) stages[[length(stages) + 1L]] <<- list(
       certified = identical(asked[["walked"]], FALSE) || is.null(asked[["walked"]]),
-      resumed = isTRUE(asked[["resumed"]]))
+      resumed = isTRUE(asked[["resumed"]]),
+      modes = length(asked[["resume"]]$units) > 0L)
     optimise(...)
   }, .package = "ctsem")
   set.seed(1)
@@ -407,6 +408,9 @@ test_that("a smooth fit on the Krylov finish forms no exact Hessian before its s
   expect_false(certified[1L])
   expect_gte(sum(certified), 1L)
   expect_identical(resumed, certified)
+  # Each stage after the first starts from the modes the last one ended with.
+  expect_false(is.null(ctsem:::.ctJuliaFitModes(fit)))
+  expect_true(all(vapply(stages[-1L], function(s) s$modes, NA)))
   again <- ctsem:::.ctTIsmoothLambda(penalty, fit$uncertainty$hessian,
     as.numeric(fit$estimate$raw), as.numeric(fit$optim$gradient))
   expect_true(ctsem:::.ctTIsmoothSettled(again))
@@ -849,12 +853,17 @@ test_that("a curvature model takes the smooths' own columns exactly", {
   truth <- -(crossprod(matrix(sin(1:49), 7, 7)) + diag(7))
   model <- -(crossprod(matrix(cos(1:49), 7, 7)) + diag(7))
   asked <- NULL
+  held <- NULL
   testthat::local_mocked_bindings(.ctBackendHessianColumns = function(spec, est, columns) {
     asked <<- columns
     truth[, columns, drop = FALSE]
-  }, .ctBackendWithMaxChunks = function(chunks, expr) expr, .package = "ctsem")
-  out <- ctsem:::.ctTIsmoothExactColumns(spec, model, numeric(7))
+  }, .ctBackendWithMaxChunks = function(chunks, expr) expr,
+  .ctJuliaHoldModes = function(spec, modes, ...) held <<- modes, .package = "ctsem")
+  # The run's modes held for the columns, as for the rest of the curvature.
+  runmodes <- list(units = 1L, values = matrix(0.5), at = numeric(7))
+  out <- ctsem:::.ctTIsmoothExactColumns(spec, model, numeric(7), modes = runmodes)
   expect_identical(asked, own)
+  expect_identical(held, runmodes)
   # The own columns are the exact ones, the matrix symmetric and a maximum's,
   # and the rest keeps the covariance the model gave it.
   expect_equal(out[, own], truth[, own])

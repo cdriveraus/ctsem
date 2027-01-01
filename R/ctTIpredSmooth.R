@@ -770,9 +770,13 @@
 # differences weighted by the predictor (`_laplace_ti_derivable`), so two
 # gradients a target. `hessian` comes back unchanged where the columns cannot
 # be had or their own block is not a maximum's.
-.ctTIsmoothExactColumns <- function(spec, hessian, theta, cores = NA_integer_) {
+.ctTIsmoothExactColumns <- function(spec, hessian, theta, cores = NA_integer_,
+  modes = NULL) {
   cols <- .ctTIsmoothOwnParameters(spec, length(theta))
   if (!length(cols)) return(hessian)
+  # On the modes of the run that ended at `theta` (`.ctJuliaResultModes()`),
+  # as the rest of the curvature is read.
+  .ctJuliaHoldModes(spec, modes)
   exact <- try(.ctBackendWithMaxChunks(cores,
     .ctBackendHessianColumns(spec, theta, cols)), silent = TRUE)
   if (inherits(exact, "try-error") || !is.matrix(exact) ||
