@@ -100,6 +100,7 @@
     state$checkpoint$hessian_id <- NULL
     state$checkpoint$settled <- NULL
   }
+  .ctFitStageCheck(state)
   if (settle) .ctFitSettle(state)
   state
 }
@@ -149,6 +150,34 @@
     gradients = as.integer(counts[["g_calls"]]),
     hessians = as.integer(counts[["newton_hessians"]]),
     seconds = seconds, stringsAsFactors = FALSE)
+}
+
+# The runs of `stages` that opened more than `tolerance` below where the run they
+# went on from ended, on the same objective (rewritten loadings are the same
+# one in other coordinates). On a changed objective the two values are not
+# each other's.
+.ctFitStageDrops <- function(stages, tolerance) {
+  from <- replace(stages$from, stages$from < 1L, NA)
+  drop <- stages$ended[from] - stages$opened
+  stages[which(stages$change %in% c("", "loadings") & drop > tolerance), , drop = FALSE]
+}
+
+# Stops the fit where its last run opened so, under
+# `options(ctsem.stagedrops = "stop")`, which the tests set: nothing a fit does
+# between two runs moves it down, so something the earlier run ended with was
+# not handed on. On the affect pilot such a run opened 7.8 nats low and took
+# three hours to climb back. Nothing else says so: the fit ends well.
+.ctFitStageCheck <- function(state) {
+  if (!identical(getOption("ctsem.stagedrops"), "stop")) return(invisible(NULL))
+  stages <- state$stages
+  dropped <- .ctFitStageDrops(stages, .ctBackendResolvedTolerance(state$result,
+    .ctBackendConvergeTol(state$control)))
+  dropped <- dropped[rownames(dropped) %in% rownames(stages)[state$run], , drop = FALSE]
+  if (nrow(dropped)) stop("Internal error: the fit's run ", state$run, " (",
+    dropped$stage, ") opened ", signif(stages$ended[dropped$from] - dropped$opened, 2),
+    " below where run ", dropped$from, " (", stages$stage[dropped$from], ") ended, ",
+    "on the same objective.", call. = FALSE)
+  invisible(NULL)
 }
 
 # The fit's result as it reports it: the last kept run's, counting every run

@@ -9079,21 +9079,19 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # the same matrix at the same point, and the certification with it so a
     # fit made with `estonly` can still be told from one that was checked.
     out$optim$corrections <- correction$corrections
-    # Totals over every stage the fit ran, which is what these names should
-    # always have meant. `stage_iterations` keeps the last stage's own count
+    # `iterations` and the calls are every run's since the warm-up
+    # (`.ctFitResult()`). `stage_iterations` keeps the last stage's own count
     # for anyone reading a trace against it -- the kept run's, when a stall
     # escape replaced the run before it (`.ctJuliaOptimise()`).
     out$optim$stage_iterations <- as.integer(.ctJuliaOr(result$stage_iterations,
       out$optim$iterations))[1L]
-    out$optim$iterations <- as.integer(correction$totals[["iterations"]])
-    out$optim$f_calls <- as.integer(correction$totals[["f_calls"]])
-    out$optim$g_calls <- as.integer(correction$totals[["g_calls"]])
     # A count of Hessians computed, which used to sit on `$estimate` as
     # `hessians` -- an integer one letter away from the matrix beside it. Named
-    # for what it counts, and on `$optim` because it counts work the run did:
-    # the ones the engine's finish formed over every stage, and any the
+    # for what it counts, and on `$optim` because it counts work the fit did:
+    # the ones the engine's finish formed over every run, and any the last
     # certification had to ask for where no finish ran.
-    out$optim$hessian_evaluations <- correction$hessians
+    out$optim$hessian_evaluations <- as.integer(out$optim$newton_hessians +
+      correction$hessians - correction$totals[["newton_hessians"]])
     # How far the reported estimate is from where that Hessian was evaluated,
     # in the standard errors it implies: 0 when it is exactly there, and at
     # most `.ctBackendHessianReuse()` when the finish kept the Hessian it took

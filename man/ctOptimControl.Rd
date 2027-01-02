@@ -323,7 +323,8 @@ is a misspelled name. Settings left unset take the backend's default.
  the first four arguments is called with four. It is called at regular time
  intervals and once at the end, for example to show progress in a front
  end. An error inside it disables it, with a warning.
- \code{fit$optim$trace} holds every iteration after the fit, and
+ \code{fit$optim$stages} has a row for each optimiser run of the fit.
+ \code{fit$optim$trace} holds every iteration of the last one, and
  \code{plot(fit, types = 'trace')} plots it. To save a checkpoint to resume from,
  use \code{checkpoint}.}
  \item{\code{checkpoint}}{A file path. While the fit optimises, its current
