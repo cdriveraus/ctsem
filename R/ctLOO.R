@@ -818,7 +818,14 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
   # data's score, or a Laplace fit's training modes.
   trainingfit <- NULL
   trainingFit <- function() {
-    if (is.null(trainingfit)) trainingfit <<- .ctFitReplaceData(fit, training)
+    if (is.null(trainingfit)) {
+      trainingfit <<- .ctFitReplaceData(fit, training)
+      # The maxima the fit's own terms are searched from, so that a unit's term
+      # on the training data and on all of it, whose difference scores it, are
+      # searched alike. A fold keeps every subject, so the units are the fit's.
+      if (!is.null(fit$model_spec$laplace$known))
+        trainingfit$model_spec$laplace$known <<- fit$model_spec$laplace$known
+    }
     trainingfit
   }
   # No later call sees this fold's training data, so its objectives leave the
@@ -896,7 +903,7 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
           c(if (!is.null(tol)) list(tol = tol),
             list(certify = FALSE, saem = FALSE, stochastic = FALSE,
               innergaptol = .ctLOOFoldGain, newton = FALSE))),
-        cores = cores, inverse = covariance),
+        cores = cores, inverse = covariance, resume = .ctJuliaFitModes(fit)),
         silent = TRUE)
       if (inherits(result, "try-error")) return(NULL)
       pars <- as.numeric(result$minimizer)

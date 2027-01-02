@@ -248,4 +248,28 @@ test_that("each run of a fit starts from the maxima its last ended on", {
   # Every run of the fit counted, the warm-up's aside.
   expect_equal(fit$optim$iterations, sum(stages$iterations[-1L]))
   expect_equal(fit$optim$g_calls, sum(stages$gradients[-1L]))
+
+  # A fit started from this one, and a fold of its cross-validation, are runs
+  # from its estimate too, and take its maxima.
+  held <- ctsem:::.ctJuliaFitModes(fit)
+  expect_gte(length(held$units), n)
+  runs <- list()
+  again <- suppressWarnings(suppressMessages(ctFit(data, model, backend = "julia",
+    intoverpop = "laplace", cores = 1L, inits = fit,
+    optimcontrol = list(checks = FALSE))))
+  expect_identical(runs[[1L]]$resume, held)
+  # Not where the units are others, nor from another start.
+  spec <- fit$model_spec
+  npar <- length(fit$estimate$raw)
+  from <- function(spec, start = fit$estimate$raw)
+    ctsem:::.ctJuliaModesFromFit(fit, spec, npar, start)
+  expect_identical(from(spec), held)
+  expect_null(from(spec, fit$estimate$raw + 1e-3))
+  spec$laplace$levels[[1L]]$group <- rev(spec$laplace$levels[[1L]]$group)
+  expect_null(from(spec))
+  runs <- list()
+  set.seed(1)
+  suppressWarnings(suppressMessages(ctLOO(fit, folds = 2, cores = 1)))
+  expect_length(runs, 2L)
+  for (r in runs) expect_identical(r$resume, held)
 })

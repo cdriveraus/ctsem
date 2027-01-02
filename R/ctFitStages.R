@@ -354,9 +354,13 @@
     start <- c(start, numeric(state$nstate))
   }
   # Started at another julia fit's estimate, the first stage takes that fit's
-  # curvature as L-BFGS's first metric.
-  if (is.null(state$joint) && inherits(inits, "ctFit") && .ctFitIsJulia(inits))
+  # curvature as L-BFGS's first metric, and its units' maxima as a stage takes
+  # the last one's.
+  if (is.null(state$joint) && inherits(inits, "ctFit") && .ctFitIsJulia(inits)) {
     state$inverse <- .ctJuliaInverseFromFit(inits, state$spec, npar, start)
+    if (is.null(state$modes))
+      state$modes <- .ctJuliaModesFromFit(inits, state$spec, npar, start)
+  }
   # The start before the warm-up moves it, where a run-off escape restarts the
   # parameters it does not hold (`.ctBackendStallEscape()`): the warm-up's end
   # is already in the basin the escape is leaving. So is a start the caller

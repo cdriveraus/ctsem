@@ -7839,7 +7839,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     }
     rounds <- rounds + 1L
     result <- .ctJuliaAddRunCounts(optimise_once(as.numeric(result$minimizer),
-      resumed = TRUE), result)
+      resumed = TRUE, modes = .ctJuliaResultModes(result)), result)
   }
   # A run still ended on a jump stops there, at no maximum of anything
   # continuous, so it is not certified; the fit warns and leaves integrating
