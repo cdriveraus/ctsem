@@ -499,19 +499,24 @@
   modes <- attr(from, "modes")
   from <- as.numeric(from)
   change <- if (identical(purpose, "resumed")) "" else "point"
-  if (!(hold || runoff) || !length(coordinates)) return(.ctOptimRun(run, purpose,
-    from, after, change, resumed = TRUE, endgame = endgame, modes = modes))
-  inside <- coordinates >= 1L & coordinates <= length(from)
-  coordinates <- coordinates[inside]
-  # Merged with the call's pin rather than replacing it: a profile point's
-  # fixed coordinate must stay fixed through an escape too.
-  pin <- list(index = c(if (length(run$pin$index)) as.integer(run$pin$index), coordinates),
-    value = c(if (length(run$pin$index)) as.numeric(run$pin$value), from[coordinates]))
-  staged <- .ctOptimRun(run, paste0(purpose, ", held"), from, after, change,
-    pin = pin, resumed = TRUE, finish = !runoff, modes = modes)
-  .ctJuliaAddRunCounts(.ctOptimRun(run, purpose, as.numeric(staged$minimizer),
-    after = staged$runrow, resumed = TRUE, endgame = endgame,
-    modes = .ctJuliaResultModes(staged)), staged)
+  held <- NULL
+  if ((hold || runoff) && length(coordinates)) {
+    inside <- coordinates >= 1L & coordinates <= length(from)
+    coordinates <- coordinates[inside]
+    # Merged with the call's pin rather than replacing it: a profile point's
+    # fixed coordinate must stay fixed through an escape too.
+    pin <- list(index = c(if (length(run$pin$index)) as.integer(run$pin$index), coordinates),
+      value = c(if (length(run$pin$index)) as.numeric(run$pin$value), from[coordinates]))
+    held <- .ctOptimRun(run, paste0(purpose, ", held"), from, after, change,
+      pin = pin, resumed = TRUE, finish = !runoff, modes = modes)
+    from <- as.numeric(held$minimizer)
+    after <- held$runrow
+    change <- ""
+    modes <- .ctJuliaResultModes(held)
+  }
+  result <- .ctOptimRun(run, purpose, from, after, change, resumed = TRUE,
+    endgame = endgame, modes = modes)
+  if (is.null(held)) result else .ctJuliaAddRunCounts(result, held)
 }
 
 # What the settings say to the engine: `first`, and `curvature`, L-BFGS's own.
