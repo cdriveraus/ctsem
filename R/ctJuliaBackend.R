@@ -8374,6 +8374,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   state <- .ctFitSaemGuard(state)
   state <- .ctFitSmoothing(state)
   state <- .ctFitLevelErrors(state)
+  .ctFitStageCheck(state)
   out <- .ctJuliaFitObject(state, model, priors, intoverpop)
 
   # The covariance-repair warnings raised while the uncertainty is built are
@@ -9090,8 +9091,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # for what it counts, and on `$optim` because it counts work the fit did:
     # the ones the engine's finish formed over every run, and any the last
     # certification had to ask for where no finish ran.
+    # A last run that stopped on a jump has no certification's record.
     out$optim$hessian_evaluations <- as.integer(out$optim$newton_hessians +
-      correction$hessians - correction$totals[["newton_hessians"]])
+      if (is.null(correction$hessians)) 0L else
+        correction$hessians - correction$totals[["newton_hessians"]])
     # How far the reported estimate is from where that Hessian was evaluated,
     # in the standard errors it implies: 0 when it is exactly there, and at
     # most `.ctBackendHessianReuse()` when the finish kept the Hessian it took

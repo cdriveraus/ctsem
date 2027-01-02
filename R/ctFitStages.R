@@ -15,8 +15,9 @@
 #
 # - `.ctFitRun()` is the one caller of `.ctJuliaOptimise()` in a fit. It starts
 #   the run from everything the state holds and writes back where it ended.
-# - `.ctFitMove()` is the one place the fit changes its objective. It carries
-#   everything the state holds to the new one.
+# - `.ctFitMove()` is the one place the fit changes its objective between two
+#   runs. It carries everything the state holds to the new one. (A run takes the
+#   units' other maxima it finds into its own, `.ctFitTake()`.)
 # - A run that may not be kept (a finer mesh level, the run without SAEM) runs
 #   on a copy. The state before it is the one to go back to, charged with what
 #   the trial cost (`.ctFitCharge()`).
@@ -100,7 +101,6 @@
     state$checkpoint$hessian_id <- NULL
     state$checkpoint$settled <- NULL
   }
-  .ctFitStageCheck(state)
   if (settle) .ctFitSettle(state)
   state
 }
@@ -125,6 +125,15 @@
   state$spent <- trial$spent
   state$stages <- trial$stages
   state
+}
+
+# `state` with the other maxima of units that `other` knows, which are the
+# model's whichever mesh they were found on.
+.ctFitKnown <- function(state, other) {
+  if (is.null(other$spec$laplace$known)) return(state)
+  spec <- state$spec
+  spec$laplace$known <- other$spec$laplace$known
+  .ctFitMove(state, spec, character())
 }
 
 # `state` where the run that left `other` ended, on `state`'s own objective.
@@ -162,20 +171,20 @@
   stages[which(stages$change %in% c("", "loadings") & drop > tolerance), , drop = FALSE]
 }
 
-# Stops the fit where its last run opened so, under
+# Stops a fit any of whose runs opened so, under
 # `options(ctsem.stagedrops = "stop")`, which the tests set: nothing a fit does
 # between two runs moves it down, so something the earlier run ended with was
 # not handed on. On the affect pilot such a run opened 7.8 nats low and took
-# three hours to climb back. Nothing else says so: the fit ends well.
+# three hours to climb back. Nothing else says so: the fit ends well. Asked once
+# the runs are done, since a stage that tries a run catches its errors.
 .ctFitStageCheck <- function(state) {
   if (!identical(getOption("ctsem.stagedrops"), "stop")) return(invisible(NULL))
   stages <- state$stages
   dropped <- .ctFitStageDrops(stages, .ctBackendResolvedTolerance(state$result,
-    .ctBackendConvergeTol(state$control)))
-  dropped <- dropped[rownames(dropped) %in% rownames(stages)[state$run], , drop = FALSE]
-  if (nrow(dropped)) stop("Internal error: the fit's run ", state$run, " (",
+    .ctBackendConvergeTol(state$control)))[1L, ]
+  if (!is.na(dropped$from)) stop("Internal error: a run of the fit (",
     dropped$stage, ") opened ", signif(stages$ended[dropped$from] - dropped$opened, 2),
-    " below where run ", dropped$from, " (", stages$stage[dropped$from], ") ended, ",
+    " below where the run it went on from (", stages$stage[dropped$from], ") ended, ",
     "on the same objective.", call. = FALSE)
   invisible(NULL)
 }
@@ -815,14 +824,7 @@
         top[[mesh]] <- levels$at[[mesh]]
         next
       }
-      # Other maxima of units the trial found are the model's whichever mesh
-      # found them.
-      state <- .ctFitCharge(state, trial)
-      if (!is.null(trial$spec$laplace$known)) {
-        known <- state$spec
-        known$laplace$known <- trial$spec$laplace$known
-        state <- .ctFitMove(state, known, character())
-      }
+      state <- .ctFitKnown(.ctFitCharge(state, trial), trial)
       # The coarser level's error, from the move to the next: both levels'
       # gradients and the curvature on the modes the finer stage ended
       # with, so the move is the levels' and not a unit's change of maximum.
@@ -846,7 +848,7 @@
       levels$at[[mesh]] <- levels$at[[mesh]] + 1L
       levels$shift[[mesh]] <- levels$shift[[mesh]] / 2
     }
-    last <- .ctFitCharge(raised[[length(raised)]], state)
+    last <- .ctFitKnown(.ctFitCharge(raised[[length(raised)]], state), state)
     now <- if (length(raised) == 1L) last else
       .ctFitToMesh(.ctFitAt(state, last), levels$at, before)
     if (is.null(now)) {
@@ -894,7 +896,7 @@
   if (is.null(restarts$best)) return(state)
   state$run <- NULL
   state <- .ctFitTake(state, "random restart", restarts$best)
-  state$spent <- .ctJuliaRunCounts(restarts$best)
+  state$spent <- state$spent + .ctJuliaRunCounts(restarts$best)
   state$correction <- as.list(restarts$best$retry)
   .ctFitSettle(state)
   state

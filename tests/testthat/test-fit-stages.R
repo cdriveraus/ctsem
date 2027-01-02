@@ -121,6 +121,24 @@ test_that("a trial that is not kept moves nothing, and its cost is counted", {
   expect_equal(ctsem:::.ctFitResult(after)$iterations, 40)
 })
 
+test_that("a restart that wins is the fit's run, and the runs before it are counted", {
+  local_mocked_bindings(
+    .ctBackendRestartsWanted = function(...) 2L,
+    .ctBackendRestarts = function(spec, start, npar, n, ...) list(best = list(
+      minimizer = c(5, 6), maximum_loglik = -3, opened = -50, iterations = 20,
+      retry = list(hessian = -diag(2)))),
+    .ctJuliaResultModes = function(result) NULL,
+    .ctJuliaCacheTrim = function(...) NULL)
+  after <- ctsem:::.ctFitRestarts(.stage_state(joint = NULL, intoverstates = TRUE,
+    given = FALSE, seconds = 1))
+  expect_equal(after$point, c(5, 6))
+  expect_null(after$modes)
+  expect_equal(after$correction$hessian, -diag(2))
+  # It goes on from no run, so it opens where it likes.
+  expect_equal(after$stages$from, c(0L, 0L))
+  expect_equal(ctsem:::.ctFitResult(after)$iterations, 25)
+})
+
 test_that("a change of objective carries what the fit has learnt, as the change allows", {
   calls <- list()
   local_mocked_bindings(
@@ -167,9 +185,18 @@ test_that("a change of objective carries what the fit has learnt, as the change 
   expect_equal(after$modes$at, c(8, 8))
   expect_equal(after$spec$laplace$known$values, matrix(-2))
 
+  # Another maximum of a unit, found on another mesh, is this objective's too.
+  other <- state
+  other$spec$laplace$known <- list(units = 1:2, values = matrix(c(2, 4), 1))
+  other$point <- c(9, 9)
+  after <- ctsem:::.ctFitKnown(state, other)
+  expect_equal(after$spec$laplace$known$units, 1:2)
+  expect_identical(after$point, state$point)
+  expect_identical(calls[[4L]][[1L]], "ctsem_curvature_move!")
+
   # No change is no move.
   after <- ctsem:::.ctFitMove(state, state$spec, "mesh")
-  expect_length(calls, 3L)
+  expect_length(calls, 4L)
   expect_identical(after$moved, character())
 })
 
@@ -189,7 +216,6 @@ test_that("a run that opens below where the last ended, on its objective, is nam
   expect_equal(nrow(ctsem:::.ctFitStageDrops(stages, 0.01)), 0L)
 
   state <- .stage_state()
-  state$run <- 2L
   state$stages <- rbind(state$stages, state$stages)
   state$stages$from <- 0:1
   state$stages$opened[2L] <- -17.8
