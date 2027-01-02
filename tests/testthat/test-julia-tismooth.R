@@ -324,8 +324,7 @@ test_that("a fit leaves no objective in the cache but its own", {
   # parameters among it, so each pass builds an objective, and so does every
   # other specification a fit replaces (the measurement update's plan, a mesh
   # level, loadings anchored again, a unit's other maxima kept). The fit drops
-  # what it has gained but its own between stages (`settle()` in
-  # `.ctJuliaOptimiseFit()`). Until 2026-12-26 the cache kept them all: the
+  # what it has gained but its own between stages (`.ctFitSettle()`). Until 2026-12-26 the cache kept them all: the
   # fixture's seven passes left eight objectives that were not the fit's own,
   # and with the passes' alone dropped, the one before the plan. Other people
   # than the cached fixture's, so that every objective this fit builds is new

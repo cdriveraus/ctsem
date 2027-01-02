@@ -21,7 +21,7 @@
 # are chosen where a fit's own start puts the loadings
 # (`.ctLoadingGradientStart()`), so that nothing in the fit follows the model's
 # order of parameters, and again, if they are weak there, where the first stage
-# ended and before the finish forms its Hessian (`.ctJuliaOptimiseFit()`):
+# ended and before the finish forms its Hessian (`.ctFitFromRoughStages()`):
 # a rotation, which leaves the point where it is.
 #
 # The leaders are the greedy pivots of the block's covariance in raw loadings,

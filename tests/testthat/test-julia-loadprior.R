@@ -375,7 +375,7 @@ test_that("a fit led by an effect that barely varies is written again where it i
   fit <- suppressMessages(fitto())
   expect_true(isTRUE(fit$optim$reanchored))
   # The objective on the triangle the fit left does not stay in the cache
-  # (`settle()` in `.ctJuliaOptimiseFit()`): what the cache gained is the
+  # (`.ctFitSettle()`): what the cache gained is the
   # fit's own.
   gained <- setdiff(ls(cache, all.names = TRUE), cachedbefore)
   expect_gt(length(gained), 0L)

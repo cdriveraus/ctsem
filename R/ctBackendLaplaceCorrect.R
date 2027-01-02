@@ -648,7 +648,7 @@
 # its own screen (`ctsem_laplace_continuation`): quadrature for every unit,
 # plus the prior. `NA` when the quadrature cannot be evaluated. Used to compare two
 # maxima of one Laplace objective on the objective the fit reports
-# (`.ctJuliaOptimiseFit()`'s guard on `saem = TRUE`).
+# (`.ctFitSaemGuard()`).
 #' @keywords internal
 .ctLaplaceCorrectedValue <- function(model_spec, values,
   control = .ctLaplaceContinueDefaults) {

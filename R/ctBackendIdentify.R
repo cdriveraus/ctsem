@@ -905,7 +905,7 @@
   identify <- fit$identifiability
   intervals <- fit$uncertainty$intervalcheck
   verdict <- .ctBackendCertifyVerdict(fit)
-  # The parameters the run-off check named (`.ctJuliaOptimiseFit()`), said in
+  # The parameters the run-off check named (`.ctJuliaFitObject()`), said in
   # a message pointing to `ctFitFlatRetry()` unless the identifiability
   # warning names it for them; said twice, one was skipped.
   retry <- as.character(fit$optim$flatretry_parameters)

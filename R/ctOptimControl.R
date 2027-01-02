@@ -4,7 +4,7 @@
 # the measurements behind each default, which made one setting hard to find.
 # The page below says what each name does, on which backend, and its default.
 # Why each default is what it is lives beside the code that reads it: the
-# carefulfit studies at `.ctJuliaOptimiseFit()`, the datastart measurements in
+# carefulfit studies at `.ctFitWarmup()`, the datastart measurements in
 # R/ctDataStart.R, the Laplace correction at
 # `.ctLaplaceContinue()`, the soft-direction rule at `.ctJuliaSoftDirectionsDefault`, SAEM in
 # `saem.jl` and review/SAEM-*.md. The vocabulary itself -- which names are
@@ -319,7 +319,8 @@
 #'  the first four arguments is called with four. It is called at regular time
 #'  intervals and once at the end, for example to show progress in a front
 #'  end. An error inside it disables it, with a warning.
-#'  \code{fit$optim$trace} holds every iteration after the fit, and
+#'  \code{fit$optim$stages} has a row for each optimiser run of the fit.
+#'  \code{fit$optim$trace} holds every iteration of the last one, and
 #'  \code{plot(fit, types = 'trace')} plots it. To save a checkpoint to resume from,
 #'  use \code{checkpoint}.}
 #'  \item{\code{checkpoint}}{A file path. While the fit optimises, its current

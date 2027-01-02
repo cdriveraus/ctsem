@@ -36,7 +36,7 @@ ctFitFlatRetry <- function(fit, cores = NULL, ...) {
   dots <- list(...)
   # The fit's own call with the escape on, from its estimate (`ctFitUpdate()`):
   # the stage there ends at once, and its certification loop runs the escape
-  # from the start the fit takes without `inits` (`.ctJuliaOptimiseFit()`).
+  # from the start the fit takes without `inits` (`.ctFitState()`).
   oc <- .ctJuliaOr(.ctFitReplayArgs(fit)$optimcontrol, list())
   if (!is.null(dots$optimcontrol)) oc <- utils::modifyList(oc, dots$optimcontrol)
   oc$flatretry <- TRUE

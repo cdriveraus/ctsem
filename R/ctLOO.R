@@ -557,9 +557,9 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
 
   # One Newton step from the estimate by the held-out data's score
   # (`.ctLOOFoldScore()`): a fold's answer under casewiseApproximation, below
-  # its influence bar, and otherwise a refit's start. The score rows are the
-  # units -- subjects on the filter's route, outermost groups under the
-  # Laplace layer -- and carry no prior, which a refit keeps.
+  # its influence bar. The score rows are the units -- subjects on the
+  # filter's route, outermost groups under the Laplace layer -- and carry no
+  # prior, which a refit keeps.
   casewiseBar <- .ctLOOCasewiseBar(casewiseApproximation)
   stepping <- casewiseBar > 0 && isTRUE(refit)
   if (stepping && !is.null(fit$sample)) {
@@ -818,7 +818,14 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
   # data's score, or a Laplace fit's training modes.
   trainingfit <- NULL
   trainingFit <- function() {
-    if (is.null(trainingfit)) trainingfit <<- .ctFitReplaceData(fit, training)
+    if (is.null(trainingfit)) {
+      trainingfit <<- .ctFitReplaceData(fit, training)
+      # The maxima the fit's own terms are searched from, so that a unit's term
+      # on the training data and on all of it, whose difference scores it, are
+      # searched alike. A fold keeps every subject, so the units are the fit's.
+      if (!is.null(fit$model_spec$laplace$known))
+        trainingfit$model_spec$laplace$known <<- fit$model_spec$laplace$known
+    }
     trainingfit
   }
   # No later call sees this fold's training data, so its objectives leave the
@@ -835,18 +842,16 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
     iterations = NA_integer_, gradients = NA_integer_, converged = NA,
     gain = NA_real_, seconds = NA_real_)
   if (isTRUE(refit)) {
-    start <- est
     removed <- .ctLOOFoldScore(ctx, heldout,
       training = if (isTRUE(ctx$stepping)) trainingFit else NULL)
     if (!is.null(removed)) {
       step <- as.numeric(covariance %*% removed)
-      start <- est - step
       influence <- sum(removed * step)
     }
     stepped <- isTRUE(ctx$stepping) && is.finite(influence) &&
       influence < ctx$casewiseBar
     if (stepped) {
-      pars <- start
+      pars <- est - step
       optim$method <- "step"
     } else {
       # `tol` means the same thing here as it does on the stan branch above
@@ -877,6 +882,12 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
       # phases for a stage that starts away from the optimum, and a fold
       # starts at the full fit's estimate.
       #
+      # It starts there and not at the Newton step above, which L-BFGS takes
+      # first itself, its first metric being the covariance, and shortens where
+      # it falls. Started at the step, folds of 15 of 60 persons with binary
+      # items opened up to 5 million below the estimate's value, and two of
+      # four stopped 16 and 19 below the maximum the estimate leads to.
+      #
       # The fold's curvature is the fit's: L-BFGS starts from the fit's
       # covariance as its inverse Hessian (`inverse`), and the Newton finish,
       # which would form a Hessian of the fold's own, is off. Removing a fold
@@ -890,13 +901,13 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
       # without a covariance (`estonly`) has no curvature to lend, and its
       # folds learn theirs from the pairs alone.
       began <- proc.time()[["elapsed"]]
-      result <- try(.ctJuliaOptimise(trainingFit()$model_spec, start,
+      result <- try(.ctJuliaOptimise(trainingFit()$model_spec, est,
         optimcontrol = utils::modifyList(
           as.list(fit$args$resolved$optimcontrol),
           c(if (!is.null(tol)) list(tol = tol),
             list(certify = FALSE, saem = FALSE, stochastic = FALSE,
               innergaptol = .ctLOOFoldGain, newton = FALSE))),
-        cores = cores, inverse = covariance),
+        cores = cores, inverse = covariance, resume = .ctJuliaFitModes(fit)),
         silent = TRUE)
       if (inherits(result, "try-error")) return(NULL)
       pars <- as.numeric(result$minimizer)

@@ -22,6 +22,7 @@
 "test-julia-count.R","categorical","extended"
 "test-backend-discretetime.R","filter","core"
 "test-datastart.R","filter","core"
+"test-fit-stages.R","optimiser","core"
 "test-julia-start-fallback.R","optimiser","core"
 "test-dtVct.R","filter","core"
 "test-julia-emptyrows.R","filter","core"

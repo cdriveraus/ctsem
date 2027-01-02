@@ -67,6 +67,27 @@
   fit$laplace[["modes"]]
 }
 
+# The modes of another julia fit, for a run on `spec` that starts at `start`:
+# where that is the fit's estimate, on the same raw parameters in the same
+# order, of the same persons and groups on the same route; else NULL. The run's
+# opening search takes them as further starts and chooses among all it finds,
+# so a fit started from one of other data under the same ids loses nothing by
+# them.
+.ctJuliaModesFromFit <- function(old, spec, npar, start) {
+  modes <- .ctJuliaFitModes(old)
+  from <- old$model_spec
+  if (is.null(modes) || is.null(spec$laplace) ||
+      !identical(.ctBackendVariational(from), .ctBackendVariational(spec)))
+    return(NULL)
+  raw <- as.numeric(.ctFitRawEstimate(old))
+  persons <- function(s) lapply(s$laplace$levels, function(lv) list(lv$name,
+    lv$param, lv$group, lv$labels))
+  if (!identical(as.numeric(start), raw) || !identical(persons(from), persons(spec)) ||
+      !identical(.ctBackendRawParameterNames(old, npar),
+        .ctBackendRawParameterNames(list(model_spec = spec), npar))) return(NULL)
+  modes
+}
+
 # Holds `modes` (`.ctJuliaResultModes()`) on the objective built from `spec`
 # (the fit's, or the layer with `layer = TRUE`, whose units take only modes
 # of their own length) until the function that called this returns. A hold

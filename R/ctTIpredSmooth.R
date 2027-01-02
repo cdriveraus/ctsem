@@ -32,7 +32,7 @@
 #   (`.ctTIsmoothLambda()`). At its fixed point the effective degrees of
 #   freedom `m - lambda tr(V_bb)` equal `lambda |b|^2`. The update is iterated
 #   on the fit's quadratic model, and the fit re-optimised at the new lambdas
-#   until they settle (`.ctJuliaOptimiseFit()`).
+#   until they settle (`.ctFitSmoothing()`).
 #
 # A per-term lambda rather than one per covariate: the targets are on
 # different raw scales, and a shared one would have to scale each by
@@ -439,7 +439,7 @@
 # penalty alone holds the model up, and below the parameter that does, the
 # model says nothing. A term so stopped is `held`: the model has almost no
 # curvature left along it, so a Hessian kept at these parameters measures no
-# distance along it (`runpass()` in `.ctJuliaOptimiseFit()`). Unchecked, the
+# distance along it (`.ctFitSmoothPass()`). Unchecked, the
 # fixed point of a monotone curve in a drift went from 0.1 to the floor of
 # 1e-8, and the next passes started from there. On the recorded optima of five
 # models, each with one term and the fixed point on the data's own information

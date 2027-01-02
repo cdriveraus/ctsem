@@ -29,6 +29,12 @@
 # An example cannot call any of these. It asks the same question through public
 # API instead: wrap the body in `if (isTRUE(ctJuliaStatus()$available))`.
 
+# A run of a fit that opens below where the run before it ended, on the same
+# objective, was not handed something that run had, and nothing else shows it:
+# the fit climbs back and ends well. Every julia fit of the suite stops there
+# (`.ctFitStageCheck()`, R/ctFitStages.R).
+options(ctsem.stagedrops = "stop")
+
 #' The release tier: a check too expensive for every push.
 #'
 #' `CTSEM_SLOW_TESTS=true` runs it. `julia-tests.yaml` sets that on its
