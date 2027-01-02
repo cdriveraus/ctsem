@@ -4,7 +4,7 @@
 # the measurements behind each default, which made one setting hard to find.
 # The page below says what each name does, on which backend, and its default.
 # Why each default is what it is lives beside the code that reads it: the
-# carefulfit studies at `.ctJuliaOptimiseFit()`, the datastart measurements in
+# carefulfit studies at `.ctFitWarmup()`, the datastart measurements in
 # R/ctDataStart.R, the Laplace correction at
 # `.ctLaplaceContinue()`, the soft-direction rule at `.ctJuliaSoftDirectionsDefault`, SAEM in
 # `saem.jl` and review/SAEM-*.md. The vocabulary itself -- which names are

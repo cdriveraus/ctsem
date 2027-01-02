@@ -6622,7 +6622,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # linearisation error over its state's predicted sd) adds steps where an
 # interval needs them; the fit doubles a floor of substeps on every interval
 # until a level's fit moves the estimates by less than the target
-# (`.ctTimeMeshLevel()`, `.ctJuliaOptimiseFit()`). The indicator alone cannot
+# (`.ctTimeMeshLevel()`, `.ctFitChooseLevels()`). The indicator alone cannot
 # hold the estimates to any accuracy: the bias a systematic per-row error
 # puts on an estimate, in standard errors, grows with the square root of the
 # rows. On a cubic drift with 150 subjects x 30 rows, 0.01 (the default until
@@ -6632,7 +6632,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 .ctSubstepMinTol <- 1e-4
 
 # `spec` with its time mesh at level `level` (the filter mesh loop in
-# `.ctJuliaOptimiseFit()`): a floor of 2^level substeps on every interval
+# `.ctFitChooseLevels()`): a floor of 2^level substeps on every interval
 # (`uniform`, at most `maxsubsteps`), beside the indicator's mesh at `tol`, by
 # default `.ctSubstepStartTol`, which adds steps where an interval's
 # linearisation alone needs them. The floor carries the refinement because the
@@ -6958,7 +6958,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # (`.ctJuliaCheckpointHessian()`); version 1 records have neither.
   out$state <- saved$state
   # Whether the stage that wrote it was the certified one, begun once the
-  # smoothing parameters had settled (`.ctJuliaOptimiseFit()`'s `checked`).
+  # smoothing parameters had settled (`.ctFitSmoothing()`'s `checked`).
   out$settled <- isTRUE(saved$settled)
   kept <- .ctJuliaCheckpointHessianRead(out$path, saved, npar)
   if (!is.null(kept)) {
@@ -7580,7 +7580,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   }
   # A stage resumed after a certification found the point short of a maximum
   # (`.ctBackendCorrectResult()`), or certified after a fit's uncertified
-  # stages (`.ctJuliaOptimiseFit()`'s smoothing passes), may stop on progress
+  # stages (`.ctFitSmoothing()`), may stop on progress
   # alone, once a window gains nothing the certification could use. Every
   # other rule is the first stage's. See `CTSEMStallWatch` in the engine.
   if (isTRUE(resumed)) common$stall_alone <- TRUE
@@ -7625,7 +7625,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     common$newton_hessian_at <- .ctJuliaVector(as.numeric(hessian_at))
   }
   # `walked`: a stage on an objective the caller is about to change again (the
-  # smoothing passes in `.ctJuliaOptimiseFit()`) ends where its finish's walk
+  # smoothing passes, `.ctFitSmoothPass()`) ends where its finish's walk
   # ends, with the matrix the walk stepped on as `newton_walked`, and is not
   # certified: the exact Hessian and the certification are for the stage
   # after the changes settle. `walked = 'dear'` does so only where the walk
@@ -7639,7 +7639,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # leaves this run's there (the engine's `lbfgs_pairs =
   # :objective`), for a fit whose stages are runs on one objective, or on
   # objectives that differ by a known quadratic term: the smoothing passes
-  # (`.ctJuliaOptimiseFit()`, `ctsem_lbfgs_carry!`). Sent only when asked.
+  # (`.ctFitMove()`, `ctsem_lbfgs_carry!`). Sent only when asked.
   if (isTRUE(pairs)) common$lbfgs_pairs <- "objective"
   # `probed`: the caller's last stage probed for an overshoot where `hessian`
   # was taken and found none, so this one does not probe again where it ends
@@ -7751,6 +7751,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     start <- changed
     result <- optimise_once(start)
   }
+  # The objective where the run opened, for the fit's record of its runs
+  # (`.ctFitStageRow()`): the first value of the first stage's trace, which a
+  # resume's replaces.
+  opened <- .ctBackendTrace(result$trace)$objective[1L]
   # The two early phases belong to the first stage, which is the one that
   # starts away from the optimum. An escape below resumes from a pulled-back
   # point beside it, so neither runs again there -- and SAEM's record is the
@@ -7954,6 +7958,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   # fit in a later session) is then the one this run optimised.
   result$laplace_known <- model_spec$laplace$known
   result$start_fallback <- changed
+  result$opened <- opened
   if (!is.null(failure)) {
     warning("The progress callback failed and was disabled after the first ",
       "error; the fit itself is unaffected. The error was: ", failure,
@@ -8269,7 +8274,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
 # The most iterations the prior warm-up (`optimcontrol$carefulfit`) takes by
 # default; it stops by L-BFGS's own rule before that on most models (median 30
 # on the bench, at most 115 on the ctsem book's trend models). Why it runs to
-# convergence is beside `careful` in `.ctJuliaOptimiseFit()`.
+# convergence is at `.ctFitWarmup()`.
 .ctJuliaWarmCap <- 200L
 
 # The optimising route's whole pipeline, from the starting values through the
@@ -8301,8 +8306,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       "Free a parameter, or use fit = FALSE to prepare the model without ",
       "fitting it.", call. = FALSE)
   }
-  # What the caches hold as the fit begins, and the fit it starts from where
-  # it starts from one, for `settle()` below.
+  # What the caches hold as the fit begins, which its stages leave there
+  # (`.ctFitSettle()`).
   cachebefore <- .ctJuliaCacheKeys()
   startfit <- if (inherits(inits, "ctFit")) inits
   # The refined fit's rows (`intoverpop = 'quadrature'`): this fit again with
@@ -8348,1122 +8353,341 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
       !is.null(.ctBackendStoredHessian(startfit, as.numeric(startfit$estimate$raw)))) {
     return(rowsfit(startfit, model_spec))
   }
-  .ctJuliaVariationalReset(model_spec)
-  # A checkpoint from an earlier run of this fit is its start, and its modes
-  # the opening search's further starts (`.ctJuliaCheckpoint()`).
-  checkpoint <- .ctJuliaCheckpoint(optimcontrol, model_spec, npar, intoverstates)
-  if (!is.null(checkpoint$start)) inits <- checkpoint$start
-  # Its loadings are on the triangles the run had written by then. The
-  # smoothing parameters the checkpoint's point was optimised at, which the
-  # fit goes on from rather than estimating them again from their start, and
-  # the exact Hessian it kept, for the first stage's finish to walk on where
-  # the objective is the one it was formed on.
-  model_spec <- .ctJuliaStateTake(model_spec, checkpoint$state)
-  if (!is.null(checkpoint$hessian) &&
-      !identical(.ctJuliaCheckpointState(model_spec), checkpoint$state)) {
-    checkpoint$hessian <- checkpoint$hessian_at <- checkpoint$hessian_id <- NULL
-  }
-  # A resume that holds the Hessian of the certified stage a fit ends on:
-  # its first stage is that stage gone on, and the smoothing parameters'
-  # check on its Hessian is taken as the run that formed it would have
-  # taken it (`checked`, below).
-  resumedsettled <- isTRUE(checkpoint$settled) && !is.null(checkpoint$hessian)
-  if (!is.null(checkpoint) && !resumedsettled) checkpoint$settled <- NULL
-  start <- .ctJuliaInitialValues(npar, inits,
-    initsd = .ctJuliaOr(optimcontrol$initsd, .01), spec = model_spec)
-  # Starting values read off the data, for the diagonals whose defaults are
-  # guesses about the data's scale. See R/ctDataStart.R for what is derived and
-  # why; `optimcontrol$datastart = FALSE` restores the fixed start. Supplied
-  # `inits` are never overridden -- a starting value the caller chose is the
-  # one thing here that is not a guess.
-  # `say` for the fit's own start, not for the run-off escape's (below).
-  withdata <- function(base, say = TRUE) .ctWithDataStart(base, datalong, model,
-    model_spec, optimcontrol, say = say && verbose > 0)
-  if (is.null(inits)) start <- withdata(start)
-  # A start of ctsem's own may be moved where the engine refuses it
-  # (`.ctStartFallback()`), one the caller supplied never is.
-  ownstart <- is.null(inits) || identical(inits, "random")
-  # Its loadings along the gradient there, and the effects that lead them
-  # (R/ctLoadingAnchors.R).
-  if (ownstart && isTRUE(intoverstates)) {
-    led <- .ctLoadingGradientStart(model_spec, start, gradient, cores)
-    if (!is.null(led)) {
-      if (!identical(led$spec, model_spec)) .ctJuliaForgetObjective(model_spec)
-      model_spec <- led$spec
-      start <- led$values
-      .ctJuliaVariationalReset(model_spec)
-    }
-  }
-  # The state-explicit target, when asked for: the same optimiser over a longer
-  # vector. The innovations start at zero, which is both their prior mode and
-  # the trajectory the parameters alone imply -- there is nothing better to
-  # start them at and nothing arbitrary about it.
-  jointobjective <- NULL
-  nstate <- 0L
-  if (!isTRUE(intoverstates)) {
-    jointobjective <- .ctJuliaJointObjective(model_spec, npar)
-    nstate <- .ctJuliaStateDimension(model_spec)
-    start <- c(start, numeric(nstate))
-  }
-  # The prior-warmed spec, or NULL when priors cannot be mapped onto this
-  # model's raw layout. `.ctBackendLaplacePriorSpec` refuses shapes it cannot
-  # map rather than mis-assigning priors across levels, so this is allowed to
-  # fail and simply leave the fit unwarmed.
-  #
-  # The warm-up has its own prior scope, N(0,1) on every raw coordinate -- the
-  # spec `priors = TRUE` builds -- whatever the fit's own priors are. It used
-  # to borrow the fit's: it ran only when `priors` was FALSE, which was right
-  # while the scopes were all or none, and while `priors = 'randomCorr'` was
-  # the julia default (4b2dbf05, 2026-09-22, to 2026-10-19) resolved to TRUE on
-  # every default fit, so the stage was skipped there while `$optim$carefulfit`
-  # reported that it ran. A prior on the random-effect correlations alone does
-  # nothing to place the rest of the vector, which is what this stage is for.
-  warmspec <- function() {
-    spec <- model_spec
-    spec$priors <- try(.ctJuliaFullPriorSpec(model_spec, prepared_data, npar),
-      silent = TRUE)
-    if (inherits(spec$priors, "try-error") || !length(spec$priors$index))
-      return(NULL)
-    spec
-  }
-  # `carefulfit`, the same argument `stanoptimis` takes and with the same
-  # meaning: a first pass with the priors on, to get starting values, when
-  # priors are otherwise off. It runs on every model by default, to the prior
-  # objective's own convergence, capped at `.ctJuliaWarmCap` (200)
-  # iterations; a number sets the cap, FALSE turns it off.
-  #
-  # What it buys is where the fit lands: the prior holds every coordinate near
-  # the middle of its transform while the rest of the vector finds its place,
-  # so the likelihood starts from a point no boundary has captured -- a
-  # correlation at one, an sd at zero, a drift at white noise. Its history:
-  #
-  # - Until 2026-11-08 the cap was 10 and the warm-up ran only where an
-  #   indicator was not Gaussian (Charles, 2026-09-27). Ten was set when the
-  #   first step was a full unit alpha and the transform metric was on, on a
-  #   simulation study where a cap of 20 left a mixed-indicator model at a
-  #   random-effect sd of 8 (truth 0.5) that 10 removed. That study at today's
-  #   optimiser (dev/simstudies/simstudy-carefulfit.R with caps 0, 10 and 200:
-  #   one latent, random CINT, 60 subjects x 10 occasions, four indicator
-  #   kinds, both routes, 720 fits, dev4 2026-11-08) no longer shows it: 200
-  #   was never below no warm-up, and above it twice (13.4 and 1.9 nats, fits
-  #   that did not converge without); against 10 it rescued three fits that 10
-  #   left unconverged 2.3-10.2 nats short, and lost 0.34-0.45 nats on one
-  #   ordinal data set, on both routes, where 10 reached a second maximum at
-  #   sd 0. The warm-up's own iterations there were at most 38.
-  # - The ctsem book's full-rank quadratic trend model reached 1787.6-1824.5
-  #   (-2LL) from eight seeds with no warm-up and 1785.13 from all eight with
-  #   it run to convergence (70-115 iterations); its FE-DPM with the transform
-  #   metric reached the best maximum from 6 of 6 seeds only so.
-  # - On the bench's 70 default cells (review/bench/2026-11-08-warmup.md) the
-  #   objective each fit maximises was higher in four cells (AnomAuth S1 and
-  #   S2 by 25.2 and 24.3, gB8 by 0.2 and 0.02) and lower in one (gA14 s3,
-  #   0.36); every cell converged and certified either way. The exact log
-  #   likelihood moved the other way on AnomAuth, 4.7 and 4.8 nats down: the
-  #   point the warmed fit reaches is where Laplace over-credits a random
-  #   drift's sd, and the fit's random-effects check reports the gap there.
-  #   The warm-up was 61% of the warmed cells' gradients, the fit after it
-  #   needed 0.80 of the cold fit's, 1.49 times the gradients in all.
-  #
-  # Neither the transform metric (off by default since 2026-11-07) nor the
-  # short first step replaces it: conditioning and basin selection are
-  # different problems.
-  # The start before the warm-up moves it, where a run-off escape restarts the
-  # parameters it does not hold (`.ctBackendStallEscape()`): the warm-up's end
-  # is already in the basin the escape is leaving. So is a start the caller
-  # chose where it is an earlier fit's estimate, as `ctFitFlatRetry()` hands
-  # it, so with `inits` the escape restarts from the start the fit takes
-  # without them.
-  coldstart <- start
-  if (!is.null(inits) && isTRUE(optimcontrol$flatretry) && isTRUE(intoverstates))
-    coldstart <- withdata(.ctJuliaInitialValues(npar, NULL,
-      initsd = .ctJuliaOr(optimcontrol$initsd, .01), spec = model_spec), say = FALSE)
-  careful <- optimcontrol$carefulfit
-  if (is.null(careful)) careful <- TRUE
-  warmiter <- if (isTRUE(careful)) .ctJuliaWarmCap else
-    if (is.numeric(careful) && length(careful) == 1L && careful >= 1)
-      as.integer(careful) else 0L
-  # What the warm-up did, recorded from what executed rather than from what was
-  # asked for: a stage whose builder returned NULL looks exactly like one that
-  # ran unless the fit says which. `warmskip` is why not, NA when it ran and
-  # its point became the start; `warmran` iterations it took.
-  warmskip <- NA_character_
-  warmran <- 0L
-  # The fit's own prior scope, as `.ctJuliaPrepare()` read it: a NULL scope is
-  # the logical `priors` alone.
-  fitscope <- if (identical(priorscope, "randomCorr")) "randomCorr" else
-    if (isTRUE(priors)) "all" else "none"
-  if (warmiter < 1L) {
-    warmskip <- "switched off by optimcontrol$carefulfit"
-  } else if (!is.null(inits) && !identical(inits, "random")) {
-    # `stanoptimis` turns `carefulfit` off when starting values were supplied,
-    # since the point of the pass is to produce some. Overriding a starting
-    # value the caller chose would be worse than surprising.
-    warmskip <- "starting values were supplied"
-  } else if (!isTRUE(intoverstates)) {
-    # And not at all on the state-explicit target. The warm-up exists to place
-    # the *population* parameters from the priors; the innovations already
-    # start at their own prior mode, and running a second optimisation over
-    # the whole extended vector to rediscover that would cost as much as the
-    # fit it is warming.
-    warmskip <- "intoverstates=FALSE"
-  } else if (identical(fitscope, "all")) {
-    # The fit is the posterior under exactly these priors, so a warm-up under
-    # them would be the first ten iterations of the fit itself.
-    warmskip <- "priors=TRUE: the fit already has these priors"
-  } else if (is.null(prepared_data)) {
-    warmskip <- "no prepared data to build the priors from"
-  } else {
-    spec <- warmspec()
-    if (is.null(spec)) warmskip <- "the priors do not map onto this model's layout"
-    if (!is.null(spec)) .ctJuliaVariationalReset(spec)
-    if (!is.null(spec)) {
-      # No callback here, deliberately. This stage is a starting-value device,
-      # not the fit: it optimises a *different* objective (the posterior rather
-      # than the likelihood) and its result is used only as `start` below.
-      #
-      # Passing the user's callback through gave it two runs of iteration
-      # numbers -- 1..10 from here, then 1..N from the fit -- so a front end
-      # drawing a live trace saw the counter restart, and
-      # `max(seen$iterations)` reported this stage's cap rather than the fit's
-      # iteration count. That broke the contract the callback shares with
-      # `fit$optim$trace` and `fit$optim$iterations`, both of which describe the
-      # fit alone. Reported as test-julia-trace.R expecting 8 and seeing 10,
-      # which is exactly `warmiter`.
-      warmed <- try(.ctJuliaOptimise(spec,  start,
-        # No overshoot probe either, and for the same reason as the callback:
-        # this stage is a starting-value device and its convergence verdict is
-        # discarded -- only `minimizer` is read. The probe costs up to
-        # `4 * npar` value-only evaluations, which on a 50-subject laplace fit
-        # is about a fifth of a stage, so paying it for a verdict nobody reads
-        # doubled what the probe costs a default fit.
-        #
-        # Nor the Newton finish, nor batching: L-BFGS over all the data, to its
-        # own stopping rule, which is the stage every measurement above ran,
-        # with its gap rule at the certification's bar rather than a hundredth
-        # of it (the fit's own): its point is only a start for another
-        # objective. On the optimiser bench's 71 default cells that took a
-        # tenth of the warm-up's gradients and changed no end point for the
-        # worse; at 0.005 nats, the bar of other stages whose objective
-        # changes next, AnomAuth's creeping warm-ups halved their fits but six
-        # fits changed basin, four for the worse
-        # (CT-SEM/review/bench/2026-12-warmtol.md).
-        # The finish would polish the prior mode with Hessians -- 18 Newton
-        # steps after 6 L-BFGS iterations on the ten-subject fixture in
-        # test-backend-controlsurface.R -- precision a starting value has no
-        # use for. A batch would make the pass a warm start from a subset of
-        # the subjects, which measured worse than no warm-up at all (116 of 120
-        # converged against 117, and a random-effect sd of 2.3 for a truth of
-        # 0.5).
-        optimcontrol = utils::modifyList(optimcontrol,
-          c(list(overshoot = "off", newton = FALSE, batch = FALSE),
-            if (is.null(optimcontrol$innergaptol))
-              list(innergaptol = .ctBackendConvergeTol(optimcontrol)))),
-        maxiter = as.integer(warmiter),
-        gradient = gradient, cores = cores, verbose = verbose,
-        callback = NULL, progress_label = "prior warm-up", fallback = ownstart,
-        # A stage with a budget: its counter keeps the cap as denominator, and
-        # no sgd or SAEM phase runs in it.
-        progress_budget = TRUE), silent = TRUE)
-      # A warm start is only a starting value: if it produced numbers the fit
-      # can use, use them, and otherwise start where we would have anyway.
-      if (inherits(warmed, "try-error")) {
-        warmskip <- "the warm-up failed"
-      } else {
-        warmran <- as.integer(.ctJuliaOr(warmed$iterations, 0L))[1L]
-        if (!is.null(warmed$start_fallback)) coldstart <- warmed$start_fallback
-        values <- as.numeric(warmed$minimizer)
-        if (length(values) == npar && all(is.finite(values))) {
-          start <- values
-          # The warm-up's modes go with its point, where none came with the
-          # start: further starts for the opening search of the fit's first
-          # stage, a run on another objective, as each level's stage takes
-          # the modes of the stage before it. Without them one of six seeded
-          # fits of a choice and response time model with contaminant trials
-          # stopped at that search, a person's inner mode not found from the
-          # origin where the warm-up had held it (CT-SEM
-          # review/FILTER-mesh-loop-three-forms-2026-12-14.md).
-          if (is.null(resume)) resume <- .ctJuliaResultModes(warmed)
-        } else warmskip <- "the warm-up returned no usable point"
-      }
-    }
-  }
-  # Automatic substeps: a mesh chosen at the starting values, to start on.
-  # Frozen within each stage so the objective stays smooth; see
-  # substep_mesh.jl. Where the fit's objective is the filter's, stages
-  # without a finish go to near the optimum on ever finer meshes until a
-  # finer one no longer moves the estimates by more than the target, and the
-  # fit finishes on the last mesh that did not need refining (`targeted`,
-  # below); with smoothing parameters to estimate, those stages follow the
-  # smoothing passes. Chosen at the start alone, the mesh was chosen for
-  # dynamics the fit then left. Otherwise -- the state-explicit
-  # target, which has one innovation per substep, so its objective and start
-  # vector are rebuilt whenever the mesh changes, or a resume holding a
-  # Hessian -- the mesh is chosen again at the optimum and the fit redone
-  # once from there if it moved.
-  substeps <- NULL
-  remesh <- function(values) {
-    chosen <- .ctJuliaAutoSubsteps(model_spec, values, cores = cores)
-    model_spec <<- chosen$spec
-    if (!is.null(jointobjective)) {
-      jointobjective <<- .ctJuliaJointObjective(model_spec, npar)
-      nstate <<- .ctJuliaStateDimension(model_spec)
-    }
-    chosen$summary
-  }
-  if (!is.null(model_spec$substeps)) {
-    substeps <- remesh(start[seq_len(npar)])
-    # A mesh that could not be chosen at a start of ctsem's own is one sign
-    # that the engine refuses it, and a mesh chosen there would serve nothing.
-    if (ownstart && is.null(jointobjective) &&
-        (!isTRUE(substeps$finite) || isTRUE(substeps$stopped > 0L))) {
-      changed <- .ctStartFallback(model_spec, start[seq_len(npar)], gradient,
-        cores, warmed = !identical(coldstart, start))
-      if (!is.null(changed)) {
-        start <- coldstart <- changed
-        substeps <- remesh(start)
-      }
-    }
-    if (!is.null(jointobjective)) start <- c(start[seq_len(npar)], numeric(nstate))
-    # Subjects whose finer substeps the filter could not evaluate here: the
-    # moments blow up within an interval near the starting values, which a
-    # model parameterised so that raw values near zero are workable does not
-    # do (a cubic drift whose coefficient was free in sign failed from 4 of 6
-    # starts, review/SUBSTEP-midpoint-step-2026-12-04.md).
-    if (isTRUE(substeps$stopped > 0L)) warning("At the starting values, finer ",
-      "integration steps could not be evaluated for ", substeps$stopped, " of ",
-      substeps$subjects, " subjects: the dynamics may be explosive there. ",
-      "Parameterise the model so that raw parameter values near zero give ",
-      "stable dynamics, or supply inits.", call. = FALSE)
-  }
-  # The iterated measurement update's steps a row, chosen as the mesh is: at
-  # the start, again at the optimum, one refit if they moved
-  # (`.ctJuliaRelinPlan()`). Not on the state-explicit target, which has no
-  # measurement update.
-  replan <- is.null(jointobjective)
-  if (replan) model_spec <- .ctJuliaRelinPlan(model_spec, start[seq_len(npar)],
-    cores = cores)
+  # The fit, a chain of optimiser runs, each a function of the one state
+  # (R/ctFitStages.R).
+  state <- .ctFitState(model_spec, npar, datalong = datalong, model = model,
+    inits = inits, cores = cores, optimcontrol = optimcontrol, verbose = verbose,
+    intoverstates = intoverstates, gradient = gradient, resume = resume,
+    cachebefore = cachebefore)
+  state <- .ctFitWarmup(state, prepared_data, priors, priorscope)
+  state <- .ctFitPlaceMesh(state)
   # The engine loaded first, so a first fit's install and compile -- minutes,
   # once per machine -- is not counted as this fit's own time, which says how
   # slow work repeating the fit would be (`.ctWorkerFitSeconds`). Counted, it
   # made a profile on a fresh CI runner start worker sessions for a fit of
   # seconds.
   invisible(.ctJuliaModule(model_spec$project))
-  optimise_started <- proc.time()[["elapsed"]]
-  # The modes a kept run held as starts where its terms jumped
-  # (`.ctJuliaOptimise()`'s `laplace_known`) belong to the objective from then
-  # on: every stage and evaluation below, and the fit, build it from
-  # `model_spec`.
+  began <- proc.time()[["elapsed"]]
+  state <- .ctFitFirstStages(state)
+  state$seconds <- proc.time()[["elapsed"]] - began
+  state <- .ctFitRestarts(state)
+  state <- .ctFitSaemGuard(state)
+  state <- .ctFitSmoothing(state)
+  state <- .ctFitLevelErrors(state)
+  out <- .ctJuliaFitObject(state, model, priors, intoverpop)
+
+  # The covariance-repair warnings raised while the uncertainty is built are
+  # held for the closing summary, which says the same finding once, beside the
+  # verdict (`.ctBackendFitWarnings()`).
+  repairs <- character(0)
+  holdrepair <- function(expr) withCallingHandlers(expr,
+    ctsemCovarianceRepair = function(w) {
+      repairs <<- c(repairs, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+
+  # Uncertainty is part of fitting, not a separate step the user has to know to
+  # take -- `stanoptimis()` finishes every optimized Stan fit the same way, and
+  # a `summary()` that silently reported point estimates only, purely because of
+  # the backend chosen, is the difference this exists to remove. The control
+  # names are `stanoptimis()`'s, so `optimcontrol` means the same thing to both
+  # backends; `optimcontrol$estonly` skips it, as it does there.
+  # Not for an optimised state-explicit fit. The only curvature available
+  # there is the profile's, and with about as many innovations as
+  # observations the profile is nearly flat: the states re-optimise to
+  # absorb almost any change in the parameters, which is what profiling
+  # does and is why it is not an observed information. The term that
+  # identifies the parameters -- the log determinant the Laplace marginal
+  # carries -- is exactly the one profiling drops. Measured on fifteen
+  # subjects of six Gaussian rows with four free parameters, the largest
+  # eigenvalue of the profiled curvature was 0.05.
   #
-  # An objective is cached under everything it is built from, those modes
-  # among it. So each specification the fit replaces leaves its objective in
-  # the cache for the rest of the session, with the workspaces it grew for
-  # every subject: the warm-up's, the one before the measurement update's
-  # plan, each mesh level tried, the loadings before they were anchored again,
-  # and the objective a run started on whenever it kept another maximum of a
-  # unit, which on a large Laplace model is every run. `settle()` drops what
-  # the fit has gained but the objectives of the specification in force (and
-  # of a fit it started from): between stages, where nothing else is read
-  # again. A mesh level's stage (`runstage()`) is compared with the level
-  # below it and keeps both. On the affect pilot's tied fit (1,321 units, 80
-  # random effects, 12 threads) Julia held 3 GB more after each of three
-  # runs, and 8 GB more with the units' passes on a GPU (workstation,
-  # 2026-12-26; CT-SEM review/REVIEW-gpu-laplace-units-report-2026-12-24.md,
-  # section 9).
-  settle <- function() invisible(.ctJuliaCacheTrim(cachebefore,
-    list(model_spec, startfit)))
-  keepknown <- function(r, settled = TRUE) {
-    if (!is.null(r$laplace_known)) model_spec$laplace$known <<- r$laplace_known
-    if (settled) settle()
-    invisible(r)
+  # Reporting intervals from that would be numbers that look like standard
+  # errors and are not, which is worse than saying so. The matrix is kept
+  # on the fit for anyone who wants to look, and an explicit
+  # ctOptimUncertainty(fit) still computes from it.
+  if (!isTRUE(intoverstates)) {
+    profiled <- try(.ctBackendJointHessian(out, out$estimate$raw),
+      silent = TRUE)
+    # On `$optim`, not `$uncertainty`. A state-explicit fit deliberately has
+    # no `$uncertainty` at all -- that NULL is how a caller tells "nothing was
+    # computed" from "computed and here it is" -- and the whole point of the
+    # message below is that this matrix is *not* an uncertainty: intervals from
+    # a profile the states flatten would be numbers that look like standard
+    # errors and are not. It is curvature the run reached, so it goes with the
+    # run.
+    if (!inherits(profiled, "try-error")) out$optim$hessian_profile <- profiled
+    message("No standard errors: an optimised intoverstates=FALSE fit has ",
+      "only the profile curvature, which the states flatten. Use ",
+      "sample=TRUE to sample them, or intoverstates=TRUE.")
   }
-  settle()
-  # Where smoothing parameters are to be estimated, the first stage ends on its
-  # walk too, as the smoothing passes do (below), where that walk is on the
-  # Krylov model (`walked = 'dear'`): its exact Hessian would be formed for
-  # the starting smoothing parameters, which the first pass usually moves, and
-  # on the affect pilot that Hessian was 8.2 hours. Where the walk starts on an
-  # exact Hessian it certifies as before. Nor where a checkpoint brings the
-  # exact Hessian at this point, which certifies there at no cost.
-  walkfirst <- isTRUE(intoverstates) && !isTRUE(optimcontrol$estonly) &&
-    !identical(optimcontrol$certify, FALSE) && !is.null(model_spec$penalty) &&
-    NROW(model_spec$penalty) > 0L && is.null(checkpoint$hessian)
-  # A fit with smoothing parameters is several runs on objectives that differ
-  # by the penalty alone, so each starts from the curvature the last ended
-  # with (`pairs`, carried across a change of them below); the first starts
-  # cold, whatever an earlier fit left on an objective R had cached.
-  smoothing <- is.null(jointobjective) && !is.null(model_spec$penalty) &&
-    NROW(model_spec$penalty) > 0L
-  heldobjective <- function(spec) .ctJuliaObjective(structure(spec,
-    class = c("ctJuliaModel", "ctFitModel")))
-  if (smoothing) .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!",
-    heldobjective(model_spec))
-  # Started at another julia fit's estimate, the first stage takes that fit's
-  # curvature as L-BFGS's first metric.
-  handed <- if (is.null(jointobjective) && inherits(inits, "ctFit") &&
-    .ctFitIsJulia(inits)) .ctJuliaInverseFromFit(inits, model_spec, npar, start)
-  # Its modes and Hessian were the first run's; later runs start from their
-  # own (`laplace_known`), and form their own.
-  forgetcheckpoint <- function() {
-    if (!is.null(checkpoint)) {
-      checkpoint$resume <<- NULL
-      checkpoint$hessian <<- checkpoint$hessian_at <<- checkpoint$hessian_id <<- NULL
-      checkpoint$settled <<- NULL
-    }
+  # A fit's default is for building a model: the curvature's normal, on the
+  # density the fit ends on, with the normal check made and recorded beside
+  # it (`control$check`), and one message where the posterior departs from
+  # that normal. To report, sample (`ctFitUncertainty(fit, 'sample')`).
+  # 'checked', the default before, cost 2.3 times as much on the race's
+  # hierarchical fixtures for the same median coverage, and its narrow
+  # intervals were no better announced (review/REVIEW-fit-uncertainty-2026-10-25.md,
+  # section 5). With sampling weights the sandwich, unless asked otherwise:
+  # the Hessian alone is the pseudo-likelihood's curvature, not the
+  # estimate's spread. `[[`: `$` falls back to the one field the name begins,
+  # so an `uncertaintyControl` given alone was read as the method and stopped
+  # the fit in `match.arg()`.
+  weighted <- length(out$model_spec$subject_weights) > 0L
+  uncertainty <- .ctJuliaOr(optimcontrol[["uncertainty"]],
+    if (weighted) "sandwich" else "hessian")
+  uncertaintycontrol <- .ctJuliaOr(optimcontrol$uncertaintyControl, list())
+  # The interval check beside 'hessian' (`optimcontrol$checks`).
+  uncertaintycontrol$check <- identical(uncertainty, "hessian") &&
+    "intervals" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
+  uncertain <- isTRUE(intoverstates) && !isTRUE(optimcontrol$estonly)
+  # One way to sample: `ctFit(sample = TRUE)`, which places the sampler
+  # through this same pipeline before ever reaching this stage (see
+  # `.ctJuliaSampleFit()`, R/ctBackendSample.R). Asking for
+  # `uncertainty = 'sample'` here would mean sampling immediately after an
+  # ML/MAP optimisation that never wanted a metric built for it, on a fit
+  # the caller did not ask to sample -- refused by name rather than left to
+  # run two optimisations for one fit.
+  if (uncertain && identical(uncertainty, "sample")) {
+    stop("optimcontrol$uncertainty = 'sample' is refused here: sampling ",
+      "needs its own placement, which an optimised fit does not run. Use ",
+      "ctFit(sample = TRUE) to fit and sample together, or ",
+      "ctFitUncertainty(fit, 'sample') on this fit once it is made.",
+      call. = FALSE)
   }
-  # The measurement's nodes have levels of their own (`.ctNodeMeshLevel()`).
-  nodelevels <- isTRUE(model_spec$measurement$auto)
-  if (nodelevels && is.null(substeps)) substeps <- list(finite = TRUE)
-  if (!is.null(model_spec$measurement)) {
-    substeps$nodes <- as.integer(model_spec$measurement$nodes)
-    substeps$points <- as.integer(.ctJuliaOr(model_spec$measurement$points, 0L))
+  measure <- function(fit, method, control = uncertaintycontrol) .ctFitUncertaintyImpl(
+    fit = fit, uncertainty = method,
+    draws = .ctJuliaOr(optimcontrol$uncertaintyDraws, "auto"),
+    finishsamples = .ctJuliaOr(optimcontrol$finishsamples, 1000L),
+    cores = cores, control = control, verbose = verbose)
+  # A stage below that fails leaves the fit as it was before that stage, with a
+  # warning, rather than losing the optimisation: the GESIS random-diffusion
+  # fit (3,461 persons) was lost after 17.5 hours when no covariance could be
+  # formed from a finite-difference Hessian with missing entries. `out` is read
+  # when a stage fails, before the assignment that stage was for.
+  keep <- function(expr, what, without) tryCatch(expr, error = function(e) {
+    warning(what, " failed (", conditionMessage(e), "); the fit is returned ",
+      without, ".", call. = FALSE)
+    out
+  })
+  nouncertainty <- "without standard errors, and ctFitUncertainty(fit) tries again"
+  # The refined fit's rows (`rowsfit()` above) start from this estimate and
+  # the curvature here, which is all that is measured on it.
+  if (uncertain && identical(correctlaplace, "quadrature") &&
+      .ctCategoricalRefines(out$model_spec, intoverstates, optimcontrol)) {
+    restore <- .ctStreamKeep()
+    out <- holdrepair(keep(measure(out, "hessian",
+      uncertaintycontrol[setdiff(names(uncertaintycontrol), "check")]),
+      "The uncertainty", nouncertainty))
+    restore()
+    return(rowsfit(out, out$model_spec))
   }
-  targeted <- !is.null(substeps) && isTRUE(substeps$finite) &&
-    (!is.null(model_spec$substeps) || nodelevels) &&
-    is.null(jointobjective) && is.null(checkpoint$hessian)
-  # Whether effects lead a reduced-rank level's loading triangle
-  # (R/ctLoadingAnchors.R), to be chosen again if they are weak there.
-  leading <- is.null(jointobjective) && is.null(checkpoint$hessian) &&
-    .ctLoadingLed(model_spec)
-  reanchored <- FALSE
-  # Each mesh's spec a level finer than the one kept, at given values, where
-  # the mesh stopped on a comparison (`finerat`, set below), for its error in
-  # the log likelihood once the fit has ended; and which meshes did.
-  finerat <- NULL
-  metat <- c(time = FALSE, nodes = FALSE)
-  chooselevels <- NULL
-  if (targeted || leading) {
-    # L-BFGS stages with no finish, which place the choices a fit makes near
-    # its optimum -- the filter's meshes (`targeted`) and the effects that lead
-    # a loading triangle (`leading`) -- and then the fit from where they ended,
-    # which forms its Hessian once. With no mesh to choose there is one stage,
-    # and the fit goes on from it with its pairs.
-    #
-    # The filter mesh loop. The filter has two meshes, each with levels of its
-    # own: the time mesh, the substeps the prediction takes within each
-    # observation interval (`.ctTimeMeshLevel()`: a level doubles the floor of
-    # substeps on every interval), and the node mesh, the nodes of the
-    # measurement update's quadrature rules (`.ctNodeMeshLevel()`: two more
-    # nodes a level). A model has either, both or neither. L-BFGS stages with
-    # no finish, each from where the last ended, judge each mesh apart: a
-    # stage with that mesh one level finer and the other as it is, from the
-    # same point, and the move from the coarser level's optimum to the finer
-    # one's. A mesh whose move is within its target (`substeptol`,
-    # `nodetol`) stays where it is; one whose move is over goes a
-    # level up, and the other does not go with it. The fit then finishes on
-    # the levels kept, from where the last stage ended, and forms its Hessian
-    # there once. Each stage's L-BFGS pairs go to the next
-    # (`ctsem_curvature_move!`): a finer mesh's objective is the same one
-    # integrated more closely.
-    #
-    # Judged by a fit on the finer level, not at a point: a mesh adequate
-    # where the fit on it ended can be far from adequate where a finer mesh
-    # puts the optimum. On a cubic drift (review/SMOOTH-of-a-state-cost-
-    # 2026-12-04.md) a mesh of 3.1 substeps a row moved the gradient at its own
-    # optimum by 0.42 se against a fixed fine step, and a fit 16 times finer
-    # ended 2.6-3.2 se away: the coarse mesh damped the cubic, which where
-    # weaker needed fewer steps. The levels carry a floor of substeps on every
-    # interval because the step's error in the moments accumulates over every
-    # interval: with the single step, first order, 8 substeps an interval left
-    # 0.40 se, where the indicator's mesh left 1.25 se at 13 a row. The
-    # midpoint step (`_ekf_midpoint_substep!`) is second order, 0.20 se at 2
-    # and 0.054 at 4 (review/SUBSTEP-midpoint-step-2026-12-04.md). The
-    # coarser level's error is taken as twice the move to the next, read at
-    # the finer stage's end (`.ctJuliaSubstepMove()`). Where a level halves
-    # every step that carries the error the midpoint step's falls fourfold and
-    # twice the move overstates it by half, but at the first levels the floor
-    # leaves the intervals the indicator refined as they were: from level 0 to
-    # 1 the error fell at most 1.3-fold on three models of four, and was
-    # 3.7-6.9 times the move (review/SUBSTEP-levels-read-2026-12-07.md).
-    .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
-    roughcontrol <- function(first) utils::modifyList(if (first) optimcontrol else
-      utils::modifyList(optimcontrol, list(saem = FALSE, stochastic = FALSE,
-        batch = FALSE)), list(newton = FALSE, overshoot = "off", certify = FALSE,
-          innergaptol = .ctSubstepRoughGap))
-    rough <- NULL
-    # A stage starts where the last ended, each unit's modes included: `modes`,
-    # those the stage that ended at `from` ended with (`lastmodes`), are
-    # further starts for this stage's opening search, as a checkpoint's are for
-    # a resume. A search from the origin alone does not find them all again.
-    # On a choice and response time model with contaminant trials, at three
-    # fits' estimates, it put one or two of 20 persons on a maximum 245 to
-    # 1209 below the one the fit held, at either node count; with the fit's
-    # modes as starts it reached the fit's value in five cases of six (CT-SEM
-    # scripts/ddm-eval-cost-2026-12/stage_modes_probe.R). A stage so started
-    # was optimised around those persons' lower maxima.
-    lastmodes <- NULL
-    runstage <- function(spec, from, first = FALSE, modes = NULL) {
-      stage <- keepknown(.ctJuliaOptimise(spec, from, optimcontrol = roughcontrol(first),
-        gradient = gradient, cores = cores, verbose = verbose,
-        callback = optimcontrol$callback, checkpoint = checkpoint, pairs = TRUE,
-        coldstart = coldstart, resume = if (first) resume else modes,
-        fallback = first && ownstart,
-        inverse = if (first) handed,
-        progress_label = if (targeted) "choosing substeps"), settled = FALSE)
-      rough <<- if (is.null(rough)) stage else .ctJuliaAddRunCounts(stage, rough)
-      lastmodes <<- .ctJuliaResultModes(stage)
-      forgetcheckpoint()
-      as.numeric(stage$minimizer)[seq_len(npar)]
+  # A run that ended on a jump has no Laplace answer: the objective is not
+  # continuous there, so it has no maximum. Its uncertainty is the curvature's
+  # at that point all the same, and the stage below warns whatever
+  # `checks` says; only the refined fit integrates the units
+  # it named, from there. That was once forced on every such fit, and on the
+  # affect pilot it gained 29 nats in nine hours.
+  jumped <- !is.null(out$laplace$jump)
+  continuing <- uncertain && !is.null(out$laplace) &&
+    identical(correctlaplace, "quadrature")
+  # Where the continuation runs it draws the uncertainty itself, by the method
+  # asked for, on the hybrid it ends on (`.ctLaplaceContinue()`), so the pass
+  # before it computes only what it starts from: the curvature's normal and
+  # the flat directions, without the interval check, which is made by the
+  # call that draws the intervals, on their density and at their point. The
+  # pass ran the sampling methods on the Laplace objective too, and threw the
+  # draws away: 134 s of anomS1's 205 s fit
+  # (review/REVIEW-fit-uncertainty-2026-10-25.md, section 3). Its draws are
+  # always replaced, so it leaves R's random stream where it found it: where
+  # the continuation leaves the fit alone, the method asked for then draws
+  # exactly what it draws on the uncorrected fit. A check made here, on the
+  # Laplace objective at its optimum, was once kept for a refined fit, whose
+  # intervals it did not describe.
+  plaincontrol <- uncertaintycontrol[setdiff(names(uncertaintycontrol), "check")]
+  if (uncertain && !(jumped && continuing)) {
+    if (continuing) {
+      restore <- .ctStreamKeep()
+      out <- holdrepair(keep(measure(out, "hessian", plaincontrol),
+        "The uncertainty", nouncertainty))
+      restore()
+    } else out <- holdrepair(keep(measure(out, uncertainty), "The uncertainty",
+      nouncertainty))
+  }
+
+  # The random-effects check, or the refined fit, after the certification has
+  # converged the Laplace objective and the uncertainty stage has built the
+  # Hessian it steps against, which it reuses rather than computing another.
+  # Before the constrained draws below, so that they are built once. See
+  # `.ctLaplaceContinue()`: the refined fit (`intoverpop = 'quadrature'`) replaces the
+  # covariance and draws with its own wherever its Hessian serves; the check,
+  # the default, only checks and warns.
+  # A variational fit has no Laplace term to check: its log likelihood is
+  # the random-effects check's integral at the estimate
+  # (`.ctVariationalLoglik()`), and without that check its bound.
+  if (.ctBackendVariational(out$model_spec)) {
+    if ("randomeffects" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks,
+      TRUE))) {
+      out <- holdrepair(keep(.ctVariationalLoglik(out, cores),
+        "The variational fit's log likelihood", "with its bound as the log likelihood"))
+    } else {
+      out$estimate$loglik_lowerbound <- out$estimate$loglik
+      out$estimate$loglik_method <- "variational_bound"
     }
-    # `spec` with its meshes at `levels` (`c(time = , nodes = )`), and the
-    # measurement update's plan with it, where the fit is at `at`; NULL where
-    # neither mesh would change. The time mesh is chosen again at `at` only
-    # where its level changes from `from` (or `from` is NULL), so a node
-    # level's comparison changes the nodes alone.
-    meshat <- function(spec, at, levels, from) {
-      out <- .ctNodeMeshLevel(.ctTimeMeshLevel(spec, levels[["time"]]), levels[["nodes"]])
-      summary <- substeps
-      if (!is.null(spec$substeps) && (is.null(from) ||
-          levels[["time"]] != from[["time"]])) {
-        chosen <- .ctJuliaAutoSubsteps(out, at, cores = cores)
-        if (!isTRUE(chosen$summary$finite)) return(NULL)
-        out <- chosen$spec
-        summary <- chosen$summary
-      }
-      if (identical(out$max_timestep, spec$max_timestep) &&
-          identical(out$measurement$nodes, spec$measurement$nodes) &&
-          identical(out$measurement$points, spec$measurement$points)) return(NULL)
-      if (!is.null(out$measurement)) {
-        summary$nodes <- as.integer(out$measurement$nodes)
-        summary$points <- as.integer(.ctJuliaOr(out$measurement$points, 0L))
-      }
-      if (replan && length(out$relinsteps))
-        out <- .ctJuliaRelinPlan(out, at, cores = cores)
-      list(spec = out, summary = summary)
-    }
-    # And with the curvature `spec`'s objective holds carried to it.
-    remeshat <- function(spec, at, levels, from) {
-      out <- meshat(spec, at, levels, from)
-      if (!is.null(out)) .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
-        heldobjective(out$spec), heldobjective(spec))
-      out
-    }
-    targets <- c(time = as.numeric(.ctJuliaOr(model_spec$substeps$target, NA_real_)),
-      nodes = as.numeric(.ctJuliaOr(model_spec$measurement$target, NA_real_)))
-    levels <- c(time = 0L, nodes = 0L)
-    shifts <- c(time = NA_real_, nodes = NA_real_)
-    compared <- c(time = FALSE, nodes = FALSE)
-    point <- runstage(model_spec, start, first = TRUE)
-    pointmodes <- lastmodes
-    # The mesh at the levels in force chosen again where the fit is (`point`),
-    # and the levels themselves where they have not been: one whose stage met
-    # its target is not judged again. Changes the fit's `model_spec`,
-    # `substeps` and `point`, and returns whether the objective changed.
-    chooselevels <- function() {
-      top <- c(time = .ctTimeMeshLevels(model_spec), nodes = .ctNodeMeshLevels(model_spec))
-      # Dynamics the filter integrates exactly need no time mesh levels: the
-      # indicator, identically zero there, refines nothing even at the finest
-      # tolerance.
-      if (top[["time"]] > 0L && isTRUE(.ctJuliaAutoSubsteps(.ctTimeMeshLevel(model_spec,
-          0L, tol = .ctSubstepMinTol), point, cores = cores)$summary$refined == 0L))
-        top[["time"]] <- 0L
-      # The mesh was chosen for dynamics the fit has left: chosen again where
-      # the fit is, before any level is judged.
-      placed <- remeshat(model_spec, point, levels, NULL)
-      changed <- !is.null(placed)
-      if (changed) {
-        model_spec <<- placed$spec
-        substeps <<- placed$summary
-        point <<- runstage(model_spec, point, modes = pointmodes)
-        pointmodes <<- lastmodes
-      }
-      repeat {
-        raised <- list()
-        for (mesh in names(levels)) {
-          if (metat[[mesh]] || levels[[mesh]] >= top[[mesh]]) next
-          up <- levels
-          up[[mesh]] <- up[[mesh]] + 1L
-          finer <- remeshat(model_spec, point, up, levels)
-          # A level whose objective cannot be evaluated from here verifies
-          # nothing: the mesh stays on the level it has.
-          moved <- if (!is.null(finer)) tryCatch(runstage(finer$spec, point,
-            modes = pointmodes), error = function(e) NULL)
-          if (is.null(moved)) {
-            top[[mesh]] <- levels[[mesh]]
-            next
-          }
-          movedmodes <- lastmodes
-          # The coarser level's error, from the move to the next: both levels'
-          # gradients and the curvature on the modes the finer stage ended
-          # with, so the move is the levels' and not a unit's change of maximum.
-          curvature <- .ctJuliaSubstepCurvature(finer$spec, moved, cores, modes = movedmodes)
-          shift <- 2 * .ctJuliaSubstepMove(model_spec, finer$spec, point, moved,
-            curvature, cores, modes = movedmodes)
-          shifts[[mesh]] <<- shift
-          compared[[mesh]] <<- TRUE
-          if (is.finite(shift) && shift <= targets[[mesh]]) {
-            metat[[mesh]] <<- TRUE
-            next
-          }
-          raised[[mesh]] <- list(finer = finer, moved = moved, modes = movedmodes)
-        }
-        if (!length(raised)) break
-        # The meshes over their targets go a level up; where both do, the next
-        # round starts on both from where the last of their stages ended.
-        before <- levels
-        for (mesh in names(raised)) {
-          levels[[mesh]] <<- levels[[mesh]] + 1L
-          shifts[[mesh]] <<- shifts[[mesh]] / 2
-        }
-        last <- raised[[length(raised)]]
-        now <- if (length(raised) == 1L) last$finer else
-          remeshat(model_spec, last$moved, levels, before)
-        if (is.null(now)) {
-          levels <<- before
-          break
-        }
-        model_spec <<- now$spec
-        substeps <<- now$summary
-        point <<- last$moved
-        pointmodes <<- last$modes
-        changed <- TRUE
-      }
-      if (!is.null(model_spec$substeps)) {
-        substeps$level <<- levels[["time"]]
-        substeps$target <<- targets[["time"]]
-        if (compared[["time"]]) substeps$shift <<- shifts[["time"]]
-      }
-      if (nodelevels) {
-        substeps$nodelevel <<- levels[["nodes"]]
-        substeps$nodetarget <<- targets[["nodes"]]
-        if (compared[["nodes"]]) substeps$nodeshift <<- shifts[["nodes"]]
-      }
-      changed
-    }
-    # Smoothing parameters to estimate shape the dynamics the levels are judged
-    # on, so the levels wait until those have settled (below), and only the
-    # level the fit starts on is placed here. Judged at the starting
-    # parameters, a monotone curve still its line needed no substeps, and the
-    # fit kept none: on a cubic drift it ended up to 1.9 standard errors from
-    # its own refit, which started at the curve (CT-SEM
-    # scripts/smooth-refit-settles-2026-12/).
-    if (targeted && !walkfirst) chooselevels() else if (targeted) {
-      placed <- remeshat(model_spec, point, levels, NULL)
-      if (!is.null(placed)) {
-        model_spec <- placed$spec
-        substeps <- placed$summary
-      }
-    }
-    finerat <- function(at, mesh) {
-      up <- levels
-      up[[mesh]] <- up[[mesh]] + 1L
-      meshat(model_spec, at, up, levels)
-    }
-    # The measurement update's plan where the fit is, which a level above
-    # brings with it.
-    if (!targeted && replan && length(model_spec$relinsteps)) {
-      planned <- .ctJuliaRelinPlan(model_spec, point, cores = cores)
-      if (!identical(planned$relinsteps, model_spec$relinsteps)) {
-        .ctJuliaCall("ContinuousTimeSEM.ctsem_curvature_move!",
-          heldobjective(planned), heldobjective(model_spec))
-        model_spec <- planned
-      }
-    }
-    # A reduced-rank level's triangle led by effects that barely vary there is
-    # written again with the effects that vary most leading: the same
-    # covariance, so the fit goes on from the same point. Rewritten loadings
-    # are other coordinates, so no curvature goes with them. The units' maxima
-    # do, turned as their coordinates are (`.ctLoadingModesTurned()`): the
-    # known modes and those the last stage ended on. Dropped, the next stage
-    # opened with a search from the origin, which on the affect pilot lacked
-    # maxima the fit had found on its way and started 9 to 18 nats under
-    # where the last stage ended.
-    anchored <- .ctLoadingAnchorsChoose(model_spec, point)
-    if (!is.null(anchored)) {
-      before <- heldobjective(model_spec)
-      known <- .ctLoadingModesTurned(before, anchored$turns, model_spec$laplace$known)
-      pointmodes <- .ctLoadingModesTurned(before, anchored$turns, pointmodes)
-      if (!is.null(pointmodes$at)) pointmodes$at <-
-        as.numeric(anchored$values)[seq_along(pointmodes$at)]
-      model_spec <- anchored$spec
-      model_spec$laplace$known <- known
-      point <- anchored$values[seq_len(npar)]
-      reanchored <- TRUE
-      .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_forget!", heldobjective(model_spec))
-    }
-    # The stages' objectives are done with: the levels tried, and the
-    # specification before its loadings were anchored again.
-    settle()
-    result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec, point,
-      optimcontrol = utils::modifyList(optimcontrol,
-        list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
-      cores = cores, verbose = verbose, callback = optimcontrol$callback,
-      checkpoint = checkpoint, walked = if (walkfirst) "dear" else FALSE,
-      pairs = TRUE, resumed = TRUE, coldstart = coldstart, resume = pointmodes), rough))
-  } else {
-    result <- keepknown(.ctJuliaOptimise(model_spec, start,
-      optimcontrol = optimcontrol, gradient = gradient, cores = cores,
-      verbose = verbose, callback = optimcontrol$callback,
-      objective = jointobjective, checkpoint = checkpoint,
-      hessian = checkpoint$hessian, hessian_at = checkpoint$hessian_at,
-      walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
-      coldstart = coldstart, resume = resume, inverse = handed,
-      fallback = ownstart))
-    optimum <- as.numeric(result$minimizer)[seq_len(npar)]
-    forgetcheckpoint()
-    moved <- FALSE
-    if (!is.null(model_spec$substeps) && isTRUE(substeps$finite)) {
-      before <- model_spec$max_timestep
-      substeps <- remesh(optimum)
-      if (!identical(model_spec$max_timestep, before)) {
-        substeps$refit <- TRUE
-        moved <- TRUE
-      }
-    }
-    if (replan && length(model_spec$relinsteps)) {
-      before <- model_spec$relinsteps
-      model_spec <- .ctJuliaRelinPlan(model_spec, optimum, cores = cores)
-      moved <- moved || !identical(model_spec$relinsteps, before)
-    }
-    if (moved) {
-      restart <- if (is.null(jointobjective)) optimum else c(optimum, numeric(nstate))
-      first <- result
-      # From the earlier mesh's or plan's optimum, so without the early phases,
-      # which are for a stage that starts away from one.
-      result <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(
-        model_spec, restart,
-        optimcontrol = utils::modifyList(optimcontrol,
-          list(saem = FALSE, stochastic = FALSE, batch = FALSE)), gradient = gradient,
-        cores = cores,
-        verbose = verbose, callback = optimcontrol$callback,
-        objective = jointobjective, checkpoint = checkpoint,
-        walked = if (walkfirst) "dear" else FALSE, pairs = smoothing,
-        # And on the modes it ended with, as the smoothing passes below.
-        resume = .ctJuliaResultModes(first)), first))
+  } else if (!is.null(out$laplace) && isTRUE(intoverstates)) {
+    if (continuing) {
+      out <- holdrepair(keep(.ctLaplaceContinue(out, cores = cores,
+        verbose = verbose, control = .ctLaplaceRefineSettings(uncertaintycontrol),
+        method = uncertainty, uncertaintycontrol = uncertaintycontrol), "The refined fit",
+        "at the Laplace estimate"))
+    } else if (jumped || identical(correctlaplace, "check")) {
+      out <- holdrepair(keep(.ctLaplaceContinue(out, cores = cores,
+        verbose = verbose, correct = FALSE), "The random-effects check",
+        "unchecked"))
+    } else {
+      out$laplace$correction <- list(status = if (isTRUE(optimcontrol$estonly) &&
+        "randomeffects" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks,
+          TRUE))) "estonly" else "off",
+        applied = FALSE)
     }
   }
-  # What the curvature says about the point the optimiser stopped at, and a
-  # corrected one when it says the optimum is materially further on. Here
-  # rather than after the fit is built, because everything below this line is
-  # derived from `result` and a correction applied later would leave all of it
-  # describing a different point. See R/ctBackendOptimGap.R.
+  # The method asked for where the refined fit did not draw it: on the
+  # Laplace objective, which the fit's estimate maximises unless the refined
+  # fit moved it with no Hessian of its own to draw on, when the draws are
+  # taken at the Laplace optimum and moved with the estimate, as the refined
+  # fit moves the normal's (`.ctLaplaceUncertaintyAtOptimum()`), and the
+  # interval check with them.
+  if (continuing && !jumped && !identical(out$laplace$correction$draws, "redrawn")) {
+    out <- holdrepair(keep(.ctLaplaceUncertaintyAtOptimum(out,
+      function(fit) measure(fit, uncertainty)), "The uncertainty", nouncertainty))
+  }
+  # The categorical check, at the estimate the fit reports, after the
+  # random-effects check, whose log likelihood it adds to
+  # (R/ctCategoricalCheck.R). Not on a variational fit, whose log likelihood
+  # is that check's integral.
+  if (uncertain && !.ctBackendVariational(out$model_spec) &&
+      "categorical" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))) {
+    out <- holdrepair(keep(.ctCategoricalCheck(out, cores = cores, verbose = verbose),
+      "The categorical check", "unchecked"))
+  }
+  # What the check beside the curvature found, said once.
+  checknote <- if (uncertain) .ctUncertaintyCheckNote(out) else NULL
+  if (!is.null(checknote)) message(checknote)
+  # An accuracy asked for (`optimcontrol$accuracy`, in posterior sds): the
+  # method's own account of its error read against it, and a brief
+  # sampling run where it falls short (`.ctUncertaintyEscalate()`).
+  if (uncertain && !is.null(optimcontrol[["accuracy"]]) && !is.null(out$uncertainty$settings)) {
+    out <- holdrepair(keep(.ctUncertaintyEscalate(out, optimcontrol[["accuracy"]],
+      cores = cores, verbose = verbose,
+      control = .ctJuliaOr(optimcontrol$sampleControl, list())),
+      "Sampling to the accuracy asked for", "with the uncertainty it had"))
+  }
+
+  # The draws pushed through the model's transforms, once, exactly as the Stan
+  # path stores `stanfit$transformedpars` at fit time. Every summary, extract
+  # and system-matrix collapse reads this rather than asking the engine again,
+  # the estimate's matrices with it, so a stored fit reports without Julia.
   #
-  # Not on the state-explicit route: its curvature is the profile's, which the
-  # states flatten, so there is nothing to certify against -- the same reason
-  # that route reports no standard errors.
-  # Nor a run that ended on a jump: its point is on no continuous objective
-  # (a refined fit certifies where its rounds end).
-  correction <- NULL
-  certifying <- isTRUE(intoverstates) && !isTRUE(optimcontrol$estonly) &&
-    !identical(optimcontrol$certify, FALSE) && is.null(result[["jumprecord"]])
-  # The certification, and the stages that resumed the fit on its verdict or
-  # on a measured better point, are `.ctJuliaOptimise()`'s
-  # (`.ctBackendCorrectResult()`), and ride on its result.
-  correct <- function(r) c(list(result = r), r$retry)
-  if (certifying) {
-    correction <- correct(result)
-    result <- correction$result
-  }
-  # Random restarts, when asked for, only for a fit still not converged -- see
-  # R/ctBackendRestarts.R for when they run and when they deliberately do not
-  # (supplied inits or a set maxiter: the fit asked for). Not the prior retry
-  # an earlier version had, which carefulfit made redundant; this is for a
-  # likelihood with more than one basin, where the start decides.
-  restarts <- NULL
-  fitseconds <- proc.time()[["elapsed"]] - optimise_started
-  nrestarts <- if (is.null(jointobjective)) .ctBackendRestartsWanted(result,
-    if (is.null(correction)) NULL else correction$certification, optimcontrol,
-    inits, intoverstates) else 0L
-  if (nrestarts > 0L) {
-    reporting <- .ctBackendReporting(verbose)
-    if (reporting) message("Not converged; trying ", nrestarts,
-      " random restarts. Esc or Ctrl-C stops them and keeps this fit.")
-    restarts <- .ctBackendRestarts(model_spec, start[seq_len(npar)], npar,
-      nrestarts, optimcontrol, gradient,
-      # Workers only when each restart is a very slow fit; see
-      # `.ctWorkerFitSeconds`.
-      cores = if (fitseconds > .ctWorkerFitSeconds) cores else 1L,
-      current = as.numeric(result$maximum_loglik)[1L], report = reporting)
-    if (!is.null(restarts$best)) {
-      result <- keepknown(restarts$best)
-      if (certifying) {
-        correction <- correct(result)
-        result <- correction$result
-      }
-    }
-  }
-  # `saem = TRUE`: SAEM's averaged point carries Monte Carlo error, and where
-  # the posterior itself has several maxima that error decides which one the
-  # finish reaches -- on the ?ctFit example with a drift random effect, three
-  # certified maxima 2.3 apart, quadrature agreeing at each, the default fit
-  # reaching the best from every seed and saem one of the three by seed
-  # (review/SAEM-fell-short-2026-10-05.md). So the fit also finishes from its
-  # own start without SAEM and keeps whichever maximum is higher on the
-  # corrected log posterior, by the correction's own screen. Compared there
-  # rather than on the Laplace objective, so that a maximum the approximation
-  # over-credits -- SAEM's reason to exist -- still loses. Ties keep SAEM's.
-  saemguard <- NULL
-  if (.ctJuliaSaemIterations(optimcontrol) > 0L && !is.null(model_spec$laplace) &&
-      is.null(jointobjective) && isTRUE(intoverstates)) {
-    saemrun <- result
-    plain <- try(.ctJuliaOptimise(model_spec, start, optimcontrol =
-      utils::modifyList(optimcontrol, list(saem = FALSE)), gradient = gradient,
-      cores = cores, verbose = verbose, callback = optimcontrol$callback,
-      progress_label = "without SAEM"), silent = TRUE)
-    plaincorrection <- NULL
-    if (!inherits(plain, "try-error") && certifying) {
-      plaincorrection <- correct(plain)
-      plain <- plaincorrection$result
-    }
-    if (!inherits(plain, "try-error")) {
-      # At the fit's cores: between stages the ceiling is the session's default.
-      withsaem <- .ctBackendWithMaxChunks(cores,
-        .ctLaplaceCorrectedValue(model_spec, as.numeric(saemrun$minimizer)))
-      without <- .ctBackendWithMaxChunks(cores,
-        .ctLaplaceCorrectedValue(model_spec, as.numeric(plain$minimizer)))
-      chosen <- if (all(is.finite(c(withsaem[["corrected"]], without[["corrected"]]))) &&
-          without[["corrected"]] > withsaem[["corrected"]] + 1e-3) "without" else "saem"
-      # Both runs counted, whichever is kept (`.ctJuliaAddRunCounts()`).
-      if (identical(chosen, "saem")) result <- .ctJuliaAddRunCounts(saemrun, plain)
-      saemguard <- list(chosen = chosen,
-        logpost_saem = withsaem[["corrected"]],
-        logpost_without = without[["corrected"]],
-        laplace_saem = withsaem[["laplace"]], laplace_without = without[["laplace"]])
-      if (identical(chosen, "without")) {
-        # The kept run is the plain one, but the SAEM phase that ran stays
-        # recorded, beside the comparison that set it aside.
-        for (nm in grep("^saem_", names(saemrun), value = TRUE)) {
-          plain[nm] <- list(saemrun[[nm]])
-        }
-        result <- keepknown(.ctJuliaAddRunCounts(plain, saemrun))
-        correction <- plaincorrection
-        message(sprintf(paste0("SAEM reached a maximum with log posterior %.2f; ",
-          "finishing without it reached %.2f, which the fit keeps. See ",
-          "fit$optim$saem_guard."), withsaem[["corrected"]],
-          without[["corrected"]]))
-      }
-    }
-  }
-  # Smoothing parameters (R/ctTIpredSmooth.R): the generalised Fellner-Schall
-  # fixed point on the quadratic model the curvature gives, and the fit
-  # re-optimised at it, until a step gains less than a tenth of a standard
-  # error (`.ctTIsmoothSettled()`). A pass starts where that
-  # quadratic model puts the optimum, or back toward the last one where the
-  # objective is lower there (`.ctTIsmoothStart()`), with its Hessian, so it is
-  # mostly a finish. Without a certification (`estonly`) the smoothing
-  # parameters stay where they started.
+  # Reused where it describes these draws: `ctOptimUncertainty()`
+  # has already done exactly this work for exactly these draws a few lines
+  # above, and calling the uncached form here repeated it in full. That was
+  # 4.5 s of a 16.7 s fit -- 27% of it -- computed twice and thrown away once,
+  # and it is the single largest reason a julia fit was slower end to end than
+  # the Stan path whose numerics it beats. The cached form recomputes only when
+  # the draws differ, which is what happens when uncertainty was skipped and
+  # `out$transformedpars` is still NULL. Where building it fails the fit is
+  # returned without it, as where a stage above fails.
+  out$transformedpars <- .ctBackendStoredReport(.ctBackendConstrainCache(out),
+    "Computing the transformed parameters")
+
+  # The filter output at the estimate, cached as the Stan path caches
+  # `stanfit$kalman`: summary()'s standardised residual covariance reads it, and
+  # recomputing it per summary call would repeat a whole filter pass.
   #
-  # Each pass changes the objective, so the stages before the parameters
-  # settle are not certified: each ends where its finish's walk ends. What
-  # curvature the next step reads there depends on what it costs (`modelled`,
-  # below). Where the exact Hessian is dear the first stage ends on its walk
-  # too (`walkfirst`), and the steps read the matrix the walk stepped on
-  # (`walked`, `.ctJuliaWalkedHessian()`); once the parameters settle on that
-  # curvature, one certified stage forms the exact Hessian, and the fixed
-  # point is checked on it. Certified after every pass, each formed its own:
-  # on a large Laplace model 11-16 hours a pass (the affect pilot,
-  # review/PILOT-curvature-coresets-2026-10-25.md); certified after the first
-  # stage alone, the pilot formed one there for starting parameters its first
-  # pass moved (8.2 hours, review/HANDOFF-pilot-fit-2026-11-04.md).
+  # Only the prior prediction errors, not the whole filter pass. Every summary
+  # that reads a cached filter reads exactly `errprior`; the other seventeen
+  # arrays were transferred and stored so that one could be. See
+  # `.ctBackendPriorErrors`.
+  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out, cores),
+    "Computing the prediction errors")
+
+  # What the fit can honestly say about its own credibility. Not a verdict on
+  # whether the answer is sensible -- that is a judgement about the model and
+  # the data -- but a statement of which directions the data does not determine,
+  # and therefore which reported intervals do not mean what they appear to.
+  rawnames <- .ctBackendRawParameterNames(out, length(out$estimate$raw))
+  # First, how well the data determine each random effect's population sd,
+  # and how much of each subject's effect its own data determine, at the
+  # estimate the fit reports -- after the quadrature correction, when
+  # that moved it. Put where `.ctBackendIdentifiability()` below finds it
+  # (`fit = out`), which carries it into the report, as every later rebuild
+  # of the report does. Not at the start, which was the plan, and not where
+  # the optimiser stopped: at the first the population sds are starting
+  # values, and the second is the Laplace optimum before the correction, which
+  # can sit where the approximation is least trustworthy; both are measured
+  # in R/ctBackendEffectInformation.R. Not on the state-explicit route, whose
+  # estimate is the joint optimum.
   #
-  # The filter's levels are chosen once the parameters have settled
-  # (`chooselevels()`), and a fit whose parameters have not settled in
-  # `.ctTIsmoothMaxPasses` passes is certified where it is, with a warning.
-  if (!is.null(model_spec$penalty) && nrow(model_spec$penalty)) {
-    smoothpasses <- 0L
-    stagecontrol <- utils::modifyList(optimcontrol, list(batch = FALSE,
-      saem = FALSE, stochastic = FALSE))
-    # The certified stage goes on from a stage that stopped by its own rule,
-    # on that stage's objective or one a smoothing step moved a little, with
-    # its curvature pairs: a resumed stage (`resumed`), whose L-BFGS gives way
-    # to the finish once a window of it gains under a tenth of a standard
-    # error. Held to a step's predicted gain alone, a hundredth of the
-    # certification's tolerance, L-BFGS on the affect pilot's tied fit gained
-    # 0.10 nats in the stage's first hour and under 0.01 in the next, two
-    # minutes an iteration, with 360 iterations to go before it could hand
-    # over to the finish, whose Hessian is either point's. (Where that finish
-    # walks the Krylov model, as on that fit, the engine also holds the
-    # stage's L-BFGS to the exact Hessian's reach: `ctsem_optimize`.)
-    # Its checkpoints say which stage it is (`settled`), for a resume.
-    settledcheckpoint <- if (is.null(checkpoint)) NULL else
-      utils::modifyList(checkpoint, list(settled = TRUE))
-    certified_stage <- function(from, hessian = NULL, hessian_at = NULL,
-      probed = !is.null(hessian), modes = NULL) {
-      stage <- keepknown(.ctJuliaOptimise(model_spec, from,
-        optimcontrol = stagecontrol, gradient = gradient, cores = cores,
-        verbose = verbose, callback = optimcontrol$callback,
-        hessian = hessian, hessian_at = hessian_at,
-        checkpoint = settledcheckpoint,
-        # A stage handed the last certified stage's Hessian starts beside
-        # where that stage probed for an overshoot.
-        probed = probed, pairs = TRUE, resumed = TRUE, resume = modes))
-      correct(.ctJuliaAddRunCounts(stage, result))
-    }
-    curvature <- NULL
-    certified <- TRUE
-    # The exact Hessian a check has moved the parameters on, where it was
-    # taken and at which precisions (below), and that Hessian at the
-    # precisions in force now.
-    exact <- NULL
-    exactnow <- function() {
-      if (is.null(exact)) return(list(hessian = NULL, at = NULL))
-      index <- as.integer(unlist(model_spec$penalty$index))
-      moved <- rep(model_spec$penalty$lambda - exact$lambda,
-        lengths(model_spec$penalty$index))
-      hessian <- exact$hessian
-      hessian[cbind(index, index)] <- hessian[cbind(index, index)] - moved
-      list(hessian = hessian, at = exact$at)
-    }
-    # Whether the exact Hessian in hand is this loop's own, formed once the
-    # parameters had settled on walked curvature (below), or the one a
-    # resume brought from the certified stage of the run it resumes. Read
-    # as a first stage's, that Hessian's check, where it moved a term, sent
-    # the resume through a walked pass and a second exact Hessian, 8 hours
-    # on the affect pilot's tied fit, where the run that formed it takes a
-    # stage seeded with it.
-    checked <- resumedsettled
-    if (certifying) {
-      # The first stage's walk where it ended on one (`walkfirst`), else its
-      # certification's Hessian.
-      curvature <- if (walkfirst) .ctJuliaWalkedHessian(result)
-      certified <- is.null(curvature)
-      if (certified) curvature <- correction$hessian
-    }
-    # The first stage ended on the Krylov model's walk, so every curvature
-    # before the certified stage is that model: each smoothing step then takes
-    # the smooths' own columns exactly (`.ctTIsmoothExactColumns()`). Where the
-    # exact Hessian is cheap the first stage formed one, and the steps go on
-    # from exact ones: the Hessian a pass started on where the pass ended within
-    # the distance one is kept over (`hessianreuse`), which the last passes do,
-    # else one formed where it ended. The matrix a pass's walk stepped on was
-    # formed where the pass started, however far that is, and a smooth's degrees
-    # of freedom on it were up to 1.8 from the exact ones: the passes settled on
-    # it, left again on the certified stage's and met the limit. The smooths'
-    # own columns alone, in the Hessian the pass started on, are too few after a
-    # long pass: the rest of it is the curvature of where the pass began, and
-    # the passes crept to the limit, on a covariate's smooth with a random drift
-    # as on a state's (CT-SEM scripts/smooth-refit-settles-2026-12/).
-    modelled <- !certified
-    # A pass from `from` on the objective in force: its walk, and the curvature
-    # the next step reads where it ended. Handed no Hessian, it starts on one
-    # formed at `from`, which the walk would form anyway and not hand back.
-    runpass <- function(from, spent, hessian = NULL, hessian_at = NULL,
-      keep = TRUE, modes = NULL) {
-      formed <- 0
-      if (is.null(hessian) && !modelled) {
-        hessian <- .ctJuliaExactHessian(model_spec, from, cores, modes)
-        hessian_at <- if (!is.null(hessian)) from
-        formed <- 1
-      }
-      walk <- keepknown(.ctJuliaAddRunCounts(.ctJuliaOptimise(model_spec,
-        from, optimcontrol = stagecontrol, gradient = gradient,
-        cores = cores, verbose = verbose, callback = optimcontrol$callback,
-        hessian = hessian, hessian_at = hessian_at, walked = TRUE,
-        checkpoint = checkpoint, pairs = TRUE, resume = modes), spent))
-      at <- as.numeric(walk$minimizer)
-      if (modelled) return(list(result = walk,
-        curvature = .ctJuliaWalkedHessian(walk), at = at))
-      spenthessians <- as.numeric(.ctJuliaOr(walk$newton_hessians, 0))[1L] + formed
-      walk$newton_hessians <- spenthessians
-      if (keep && !is.null(hessian) && !.ctBackendSaddleCurvature(hessian) &&
-          isTRUE(.ctBackendHessianDistance(hessian, hessian_at, at) <=
-            .ctBackendHessianReuse(optimcontrol)))
-        return(list(result = walk, curvature = hessian, at = hessian_at))
-      walk$newton_hessians <- spenthessians + 1
-      list(result = walk, curvature = .ctJuliaExactHessian(model_spec, at, cores,
-        .ctJuliaResultModes(walk)), at = at)
-    }
-    # Where the curvature in hand was formed.
-    formedat <- NULL
-    # The smoothing parameters the filter's levels were last looked at, and
-    # whether the mesh in force is still the one the levels would place here: to
-    # within what the levels themselves are held to (`substeptol`), by the move
-    # in the estimates from one to the other. Chosen again after every move of
-    # the smoothing parameters instead, the mesh moved a smooth by about 0.1
-    # effective degrees of freedom each time, and the passes met their limit.
-    levelsat <- NULL
-    meshholds <- function(at, hessian, modes) {
-      if (is.null(levelsat)) return(FALSE)
-      placed <- meshat(model_spec, at, levels, NULL)
-      if (is.null(placed)) return(TRUE)
-      isTRUE(2 * .ctJuliaSubstepMove(model_spec, placed$spec, at, at, hessian,
-        cores, modes = modes) <= targets[["time"]])
-    }
-    unsettled <- NULL
-    if (!is.null(curvature)) {
-      repeat {
-        theta <- as.numeric(result$minimizer)
-        # The modes the last run ended with, which every reading of the
-        # objective at its point or beside it holds and each stage after it
-        # starts from (R/ctJuliaFitModes.R). A run whose last search was at
-        # its end point keeps none of them in the known modes, so a stage
-        # handed none searches from the origin: on the affect pilot the
-        # certified stage opened 7.8 nats below where the pass ended and took
-        # 3 h 24 m to climb back, and the smooths' columns were differenced on
-        # maxima 9.7 nats lower (CT-SEM
-        # review/CATEGORICAL-rows-check-and-refined-fit-2026-12-29.md).
-        runmodes <- .ctJuliaResultModes(result)
-        if (modelled && !certified && is.null(exact)) curvature <-
-          .ctTIsmoothExactColumns(model_spec, curvature, theta, cores, runmodes)
-        # On a model the step only tightens (`loosen`).
-        gfs <- .ctTIsmoothLambda(model_spec$penalty, curvature, theta,
-          gradient = as.numeric(result$gradient),
-          loosen = !(modelled && !certified && is.null(exact)))
-        model_spec$penalty$edf <- gfs$edf
-        settled <- .ctTIsmoothSettled(gfs)
-        # Out of passes: certified where it is, and said.
-        unsettled <- if (!settled && smoothpasses >= .ctTIsmoothMaxPasses) gfs
-        if (!is.null(unsettled)) settled <- TRUE
-        # The filter's levels, at parameters that have settled; the passes go
-        # on from there, on the new mesh's objective, and the levels are chosen
-        # again where those passes left the mesh behind (`meshholds()`). Once
-        # the certified stage has run, what is left to move is less. A fit out of
-        # passes chooses them once, where it is.
-        if (settled && !checked && targeted && (is.null(levelsat) ||
-            (is.null(unsettled) && !identical(levelsat, model_spec$penalty$lambda)))) {
-          pointmodes <- .ctJuliaResultModes(result)
-          held <- meshholds(theta, curvature, pointmodes)
-          levelsat <- model_spec$penalty$lambda
-          point <- theta
-          rough <- NULL
-          if (!held) metat[] <- FALSE
-          changed <- !held && chooselevels()
-          # The levels' stages count as the fit's, wherever they ended.
-          if (!is.null(rough)) result <- .ctJuliaAddRunCounts(result, rough)
-          if (changed) {
-            pass <- runpass(point, result, modes = pointmodes)
-            result <- pass$result
-            curvature <- pass$curvature
-            formedat <- pass$at
-            certified <- FALSE
-            if (!is.null(curvature)) next
-          }
-        }
-        if (settled && certified) break
-        if (!settled) {
-          # The objective at the new parameters is the old one with more or
-          # less precision on the penalised coefficients, so L-BFGS's
-          # curvature goes with it, each pair changed by exactly that
-          # (`ctsem_lbfgs_carry!`): a pass that started cold learnt again
-          # what the stage before it ended with. Only where the pass starts
-          # within a standard error of where that curvature was learnt, the
-          # distance over which a curvature is taken as constant: the first
-          # pass often starts far off, where the model puts the optimum for
-          # parameters that moved a hundredfold, and pairs from elsewhere
-          # then give one long step. On test-julia-tismooth.R's fixture that
-          # step took a scale's raw value from -0.9 to -65, where the
-          # objective is flat and 0.09 lower, and the fit stayed there.
-          #
-          # The local curvature (`lbfgs_local`) goes with the objective
-          # however far the pass starts, the precisions' change added to
-          # its diagonal (the same call): a run keeps its own from
-          # one build to the next wherever it goes, and without it a pass
-          # that starts without pairs has nothing behind its steps. On the
-          # affect pilot's tied fit such a stage gave way to its finish
-          # after two iterations and the finish's walk made a seventh of
-          # what L-BFGS made an hour once it had built one, 41 minutes.
-          before <- model_spec
-          model_spec$penalty$lambda <- gfs$lambda
-          from <- (function() {
-            .ctJuliaHoldModes(model_spec, runmodes)
-            .ctTIsmoothStart(theta, gfs$point, function(x)
-              .ctJuliaEvaluate(structure(model_spec, class = c("ctJuliaModel",
-                "ctFitModel")), x, gradient = FALSE, cores = cores)$value)
-          })()
-          step <- from - theta
-          .ctJuliaCall("ContinuousTimeSEM.ctsem_lbfgs_carry!",
-            heldobjective(model_spec), heldobjective(before),
-            .ctJuliaVector(as.integer(unlist(model_spec$penalty$index))),
-            .ctJuliaVector(as.numeric(rep(model_spec$penalty$lambda -
-              before$penalty$lambda, lengths(model_spec$penalty$index)))),
-            isTRUE(-sum(step * (gfs$hessian %*% step)) <= 1))
-          # The last pass's objective is done with once its curvature has
-          # gone to this pass's (`settle()`): an objective's cache key takes
-          # the smoothing parameters. On the affect pilot's tied fit (1,321
-          # units, 80 random effects) each holds 0.7 GB after one value and
-          # gradient at three threads, and that fit's Julia held 27 GB five
-          # passes in (dev1, 2026-12-26, CT-SEM
-          # scripts/gpu-laplace-units-assessment-2026-12/
-          # objective_memory_per_smoothing_pass.R).
-          settle()
-          smoothpasses <- smoothpasses + 1L
-          # The exact Hessian the settled parameters were checked on moved
-          # them a little further. The penalty is quadratic, so that Hessian
-          # with the new precisions (`gfs$hessian`) is the new objective's
-          # exact one at the same point. It is kept (`exact`), the passes
-          # below walk on it until the parameters settle again, as they did
-          # before it, and the certified stage that follows is handed it at
-          # the settled precisions and keeps it where the estimate ended
-          # within `hessianreuse` of where it was taken. A certified stage
-          # for each move of the parameters instead cost the affect pilot's
-          # tied fit a flat ladder and a pullback check each time, four
-          # hours, and its second check moved one term by 0.02 degrees of
-          # freedom (2026-11-17, dev3).
-          if (certified && checked && modelled) exact <- list(hessian =
-            gfs$hessian, at = theta, lambda = model_spec$penalty$lambda)
-          # Checkpointed as every stage is: the record carries the smoothing
-          # parameters (`.ctJuliaCheckpointState()`), so a resume goes on from
-          # this pass rather than from the first stage's.
-          pass <- runpass(from, result, gfs$hessian,
-            if (is.null(formedat)) theta else formedat,
-            # A step stopped at the last parameters its model has a maximum at
-            # (`held`) leaves a Hessian with almost no curvature along a term:
-            # every pass is near by its standard errors, and the next steps on
-            # it went nowhere.
-            keep = !any(gfs$held), modes = runmodes)
-          result <- pass$result
-          if (!is.null(pass$curvature)) {
-            curvature <- pass$curvature
-            formedat <- pass$at
-            certified <- FALSE
-            next
-          }
-        }
-        # Settled, or a pass that left no curvature to read: certified here, on
-        # the exact Hessian in hand where there is one, at the precisions the
-        # parameters settled on.
-        held <- exactnow()
-        own <- settled && !modelled && !certified && !is.null(curvature)
-        correction <- certified_stage(as.numeric(result$minimizer),
-          hessian = if (own) curvature else held$hessian,
-          hessian_at = if (own) formedat else held$at,
-          probed = !own && !is.null(held$hessian),
-          modes = .ctJuliaResultModes(result))
-        exact <- NULL
-        formedat <- NULL
-        result <- correction$result
-        curvature <- correction$hessian
-        certified <- TRUE
-        checked <- TRUE
-        if (is.null(curvature) || !is.null(unsettled)) break
-      }
-      if (!is.null(unsettled)) warning(.ctTIsmoothUnsettledText(
-        model_spec$penalty, unsettled, smoothpasses), call. = FALSE)
-    } else message("Smoothing parameters held at their starting values: ",
-      "estimating them needs the certified Hessian, which this fit does not ",
-      "form (estonly, certify = FALSE or intoverstates = FALSE).")
-    model_spec$penalty$passes <- smoothpasses
-    model_spec$penalty$settled <- if (certifying) is.null(unsettled) else NA
+  # Under the fit's `cores` ceiling, as the optimiser and the uncertainty phase
+  # are. Outside it, a `cores = 1` fit spread its check over every thread the
+  # session had, and left the worker pool at full width behind it.
+  # The fit's modes held on the layer the passes evaluate, for the units
+  # whose layout is the hybrid's (R/ctJuliaFitModes.R).
+  .ctJuliaHoldModes(out$model_spec, out$laplace[["modes"]], layer = TRUE)
+  effectcheck <- if (isTRUE(intoverstates)) .ctBackendWithMaxChunks(cores,
+    .ctEffectInformation(out$model_spec, out$estimate$raw,
+      point = "at the estimate", alone = !isTRUE(optimcontrol$estonly),
+      progress = .ctBackendProgressSink(verbose))) else NULL
+  if (!is.null(effectcheck)) {
+    # Each group's posterior from the same pass, stored once for every
+    # person-level report (R/ctRandomEffects.R).
+    out$randomeffects <- .ctRandomEffectsStore(out, effectcheck$posterior)
+    effectcheck$posterior <- NULL
+    out$identifiability <- list(effects = effectcheck)
   }
-  # Each kept level's error in the log likelihood: twice the next level's
-  # value at the estimate less its own, as the move in the estimates is twice
-  # the move to the next, for each mesh that stopped on a comparison. Read at
-  # a rough stage's end it was 2 nats on a DDM where at the estimate it was
-  # 0.013 (scripts/mixture-update-2026-12/21_llshift_check.R). Rewritten
-  # loadings are other coordinates than the next level's.
-  if (!is.null(finerat) && any(metat) && !reanchored) {
-    at <- as.numeric(result$minimizer)[seq_len(npar)]
-    # Both levels on the modes the fit ended with, as every reader of a fit
-    # holds them (R/ctJuliaFitModes.R): searched afresh, a unit that lands on
-    # another maximum at one level reads as that level's error.
-    endmodes <- .ctJuliaResultModes(result)
-    value <- function(spec) {
-      .ctJuliaHoldModes(spec, endmodes)
-      tryCatch(as.numeric(.ctJuliaEvaluate(structure(spec,
-        class = c("ctJuliaModel", "ctFitModel")), at, gradient = FALSE,
-        cores = cores)$value)[1L], error = function(e) NA_real_)
-    }
-    here <- value(model_spec)
-    for (mesh in names(metat)[metat]) {
-      finer <- finerat(at, mesh)
-      shift <- if (is.null(finer)) NA_real_ else 2 * abs(value(finer$spec) - here)
-      if (mesh == "time") substeps$llshift <- shift else substeps$nodellshift <- shift
-    }
-    settle()
-  }
+  .ctEffectMessage(effectcheck)
+  # `fit`/`at` let it tell a random-effect block trading its scale off against
+  # its correlations -- where the covariances are determined, and fixing a
+  # value throws them away -- from a direction the data says nothing about.
+  # `at` is where that curvature was evaluated, which after the Laplace
+  # correction is the Laplace optimum and not the reported estimate. `screen`
+  # is the likelihood's verdict along that curvature's flat directions, from
+  # the same point; see `.ctBackendIdentifiability()`.
+  out$identifiability <- .ctBackendIdentifiability(out$uncertainty$hessian,
+    rawnames, fit = out,
+    at = .ctJuliaOr(out$uncertainty$evaluated_at, out$estimate$raw),
+    screen = out$uncertainty$details$flatdirections,
+    certification = out$uncertainty$certification)
+  # `$uncertainty$intervalcheck` is attached by `.ctBackendUncertainty()`, so
+  # it describes whichever method ran; it is only warned about here. A separate
+  # question from identifiability: a direction can be flat enough to ruin every
+  # interval that touches it without being flat enough to be called
+  # unidentified, and that case reaches the user as a plausible fit with
+  # suspiciously wide intervals.
+  out$collapsedScales <- .ctBackendCollapsedScales(out)
+  # The convergence verdict and the standard-error findings together, once,
+  # now that both exist (see `.ctBackendFitWarnings()`).
+  .ctBackendFitWarnings(out, repairs = unique(repairs))
+  out
+}
+
+# The fit object at the end of its stages (`state`, R/ctFitStages.R): the
+# estimate and the run, with what the last certification found, before any
+# uncertainty.
+#' @keywords internal
+.ctJuliaFitObject <- function(state, model, priors, intoverpop) {
+  model_spec <- state$spec
+  npar <- state$npar
+  cores <- state$cores
+  optimcontrol <- state$control
+  intoverstates <- state$intoverstates
+  substeps <- state$substeps
+  result <- .ctFitResult(state)
+  correction <- if (state$certifying) state$correction
   # The widest group of states on the lattice, which the message names.
   if (isTRUE(substeps$points > 0L))
     substeps$lattice <- as.integer(.ctJuliaCall("ContinuousTimeSEM.ctsem_mixture_lattice",
-      heldobjective(model_spec)))
+      .ctFitObjective(model_spec)))
   if (!is.null(substeps)) message(.ctJuliaSubstepMessage(substeps))
   # The engine maximises the log posterior, so its `maximum_loglik` is the log
   # posterior and the per-subject objectives (which carry no prior term) sum to
@@ -9482,8 +8706,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   states <- NULL
   innovations <- NULL
   if (!isTRUE(intoverstates)) {
-    innovations <- minimizer[npar + seq_len(nstate)]
-    states <- .ctJuliaJointStates(model_spec, jointobjective, minimizer)
+    innovations <- minimizer[npar + seq_len(state$nstate)]
+    states <- .ctJuliaJointStates(model_spec, state$joint, minimizer)
     minimizer <- minimizer[seq_len(npar)]
     gradientvec <- gradientvec[seq_len(npar)]
   }
@@ -9529,7 +8753,7 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # Whether a reduced-rank level's triangle was written again on other
     # leading effects at the first optimum and the fit redone from there
     # (R/ctLoadingAnchors.R).
-    reanchored = reanchored,
+    reanchored = state$reanchored,
     # The parameters run off where the likelihood is flat in them, which
     # `ctFitFlatRetry()` refits from the other end of their range.
     flatretry_parameters = flatretry_parameters,
@@ -9607,8 +8831,9 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     # iterations it ran, and why not when it did not -- all from what
     # executed. It used to be `warmiter >= 1`, what was asked for, and so
     # reported TRUE on every default fit while the stage was being skipped.
-    carefulfit = is.na(warmskip), carefulfit_iterations = warmran,
-    carefulfit_skipped = warmskip,
+    carefulfit = is.na(state$warmup$skipped),
+    carefulfit_iterations = state$warmup$iterations,
+    carefulfit_skipped = state$warmup$skipped,
     # Which line search produced the answer. "hagerzhang+backtracking" means
     # Hager-Zhang stopped short and the fit was finished by the fallback.
     linesearch = if (is.null(result$linesearch)) NA_character_ else
@@ -9830,7 +9055,10 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
   .ctCorBoundWarn(out$corbound)
   # How long the optimisation took before any restarts, which says how slow
   # work repeating it would be (`.ctWorkerFitSeconds`).
-  out$optim$seconds <- fitseconds
+  out$optim$seconds <- state$seconds
+  # Every run the fit made, in order (`.ctFitStageRow()`).
+  out$optim$stages <- state$stages
+  restarts <- state$restarts
   if (!is.null(restarts)) {
     # One row per random start: its log posterior, whether it converged, and
     # which (if any) replaced the first fit.
@@ -9838,8 +9066,8 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     out$optim$restarts_cancelled <- isTRUE(restarts$cancelled)
   }
   # Which of SAEM's maximum and the one reached without it the fit kept, and
-  # both corrected log posteriors (see the guard in `.ctJuliaOptimiseFit()`).
-  if (!is.null(saemguard)) out$optim$saem_guard <- saemguard
+  # both corrected log posteriors (`.ctFitSaemGuard()`).
+  if (!is.null(state$saemguard)) out$optim$saem_guard <- state$saemguard
   # The kept run's own count, when the fit also ran one it did not keep -- a
   # stall escape, a substep refit (`.ctJuliaAddRunCounts()`): `iterations`
   # counts both, and the trace is the kept run's.
@@ -9888,299 +9116,6 @@ ctSummaryMatrices.ctJuliaFit <- function(fit, calcfunc = quantile,
     out <- .ctBackendCertifiedVerdict(out)
   }
   class(out) <- c("ctJuliaFit", "ctFit")
-
-  # The covariance-repair warnings raised while the uncertainty is built are
-  # held for the closing summary, which says the same finding once, beside the
-  # verdict (`.ctBackendFitWarnings()`).
-  repairs <- character(0)
-  holdrepair <- function(expr) withCallingHandlers(expr,
-    ctsemCovarianceRepair = function(w) {
-      repairs <<- c(repairs, conditionMessage(w))
-      invokeRestart("muffleWarning")
-    })
-
-  # Uncertainty is part of fitting, not a separate step the user has to know to
-  # take -- `stanoptimis()` finishes every optimized Stan fit the same way, and
-  # a `summary()` that silently reported point estimates only, purely because of
-  # the backend chosen, is the difference this exists to remove. The control
-  # names are `stanoptimis()`'s, so `optimcontrol` means the same thing to both
-  # backends; `optimcontrol$estonly` skips it, as it does there.
-  # Not for an optimised state-explicit fit. The only curvature available
-  # there is the profile's, and with about as many innovations as
-  # observations the profile is nearly flat: the states re-optimise to
-  # absorb almost any change in the parameters, which is what profiling
-  # does and is why it is not an observed information. The term that
-  # identifies the parameters -- the log determinant the Laplace marginal
-  # carries -- is exactly the one profiling drops. Measured on fifteen
-  # subjects of six Gaussian rows with four free parameters, the largest
-  # eigenvalue of the profiled curvature was 0.05.
-  #
-  # Reporting intervals from that would be numbers that look like standard
-  # errors and are not, which is worse than saying so. The matrix is kept
-  # on the fit for anyone who wants to look, and an explicit
-  # ctOptimUncertainty(fit) still computes from it.
-  if (!isTRUE(intoverstates)) {
-    profiled <- try(.ctBackendJointHessian(out, out$estimate$raw),
-      silent = TRUE)
-    # On `$optim`, not `$uncertainty`. A state-explicit fit deliberately has
-    # no `$uncertainty` at all -- that NULL is how a caller tells "nothing was
-    # computed" from "computed and here it is" -- and the whole point of the
-    # message below is that this matrix is *not* an uncertainty: intervals from
-    # a profile the states flatten would be numbers that look like standard
-    # errors and are not. It is curvature the run reached, so it goes with the
-    # run.
-    if (!inherits(profiled, "try-error")) out$optim$hessian_profile <- profiled
-    message("No standard errors: an optimised intoverstates=FALSE fit has ",
-      "only the profile curvature, which the states flatten. Use ",
-      "sample=TRUE to sample them, or intoverstates=TRUE.")
-  }
-  # A fit's default is for building a model: the curvature's normal, on the
-  # density the fit ends on, with the normal check made and recorded beside
-  # it (`control$check`), and one message where the posterior departs from
-  # that normal. To report, sample (`ctFitUncertainty(fit, 'sample')`).
-  # 'checked', the default before, cost 2.3 times as much on the race's
-  # hierarchical fixtures for the same median coverage, and its narrow
-  # intervals were no better announced (review/REVIEW-fit-uncertainty-2026-10-25.md,
-  # section 5). With sampling weights the sandwich, unless asked otherwise:
-  # the Hessian alone is the pseudo-likelihood's curvature, not the
-  # estimate's spread. `[[`: `$` falls back to the one field the name begins,
-  # so an `uncertaintyControl` given alone was read as the method and stopped
-  # the fit in `match.arg()`.
-  weighted <- length(out$model_spec$subject_weights) > 0L
-  uncertainty <- .ctJuliaOr(optimcontrol[["uncertainty"]],
-    if (weighted) "sandwich" else "hessian")
-  uncertaintycontrol <- .ctJuliaOr(optimcontrol$uncertaintyControl, list())
-  # The interval check beside 'hessian' (`optimcontrol$checks`).
-  uncertaintycontrol$check <- identical(uncertainty, "hessian") &&
-    "intervals" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))
-  uncertain <- isTRUE(intoverstates) && !isTRUE(optimcontrol$estonly)
-  # One way to sample: `ctFit(sample = TRUE)`, which places the sampler
-  # through this same pipeline before ever reaching this stage (see
-  # `.ctJuliaSampleFit()`, R/ctBackendSample.R). Asking for
-  # `uncertainty = 'sample'` here would mean sampling immediately after an
-  # ML/MAP optimisation that never wanted a metric built for it, on a fit
-  # the caller did not ask to sample -- refused by name rather than left to
-  # run two optimisations for one fit.
-  if (uncertain && identical(uncertainty, "sample")) {
-    stop("optimcontrol$uncertainty = 'sample' is refused here: sampling ",
-      "needs its own placement, which an optimised fit does not run. Use ",
-      "ctFit(sample = TRUE) to fit and sample together, or ",
-      "ctFitUncertainty(fit, 'sample') on this fit once it is made.",
-      call. = FALSE)
-  }
-  measure <- function(fit, method, control = uncertaintycontrol) .ctFitUncertaintyImpl(
-    fit = fit, uncertainty = method,
-    draws = .ctJuliaOr(optimcontrol$uncertaintyDraws, "auto"),
-    finishsamples = .ctJuliaOr(optimcontrol$finishsamples, 1000L),
-    cores = cores, control = control, verbose = verbose)
-  # A stage below that fails leaves the fit as it was before that stage, with a
-  # warning, rather than losing the optimisation: the GESIS random-diffusion
-  # fit (3,461 persons) was lost after 17.5 hours when no covariance could be
-  # formed from a finite-difference Hessian with missing entries. `out` is read
-  # when a stage fails, before the assignment that stage was for.
-  keep <- function(expr, what, without) tryCatch(expr, error = function(e) {
-    warning(what, " failed (", conditionMessage(e), "); the fit is returned ",
-      without, ".", call. = FALSE)
-    out
-  })
-  nouncertainty <- "without standard errors, and ctFitUncertainty(fit) tries again"
-  # The refined fit's rows (`rowsfit()` above) start from this estimate and
-  # the curvature here, which is all that is measured on it.
-  if (uncertain && identical(correctlaplace, "quadrature") &&
-      .ctCategoricalRefines(out$model_spec, intoverstates, optimcontrol)) {
-    restore <- .ctStreamKeep()
-    out <- holdrepair(keep(measure(out, "hessian",
-      uncertaintycontrol[setdiff(names(uncertaintycontrol), "check")]),
-      "The uncertainty", nouncertainty))
-    restore()
-    return(rowsfit(out, out$model_spec))
-  }
-  # A run that ended on a jump has no Laplace answer: the objective is not
-  # continuous there, so it has no maximum. Its uncertainty is the curvature's
-  # at that point all the same, and the stage below warns whatever
-  # `checks` says; only the refined fit integrates the units
-  # it named, from there. That was once forced on every such fit, and on the
-  # affect pilot it gained 29 nats in nine hours.
-  jumped <- !is.null(out$laplace$jump)
-  continuing <- uncertain && !is.null(out$laplace) &&
-    identical(correctlaplace, "quadrature")
-  # Where the continuation runs it draws the uncertainty itself, by the method
-  # asked for, on the hybrid it ends on (`.ctLaplaceContinue()`), so the pass
-  # before it computes only what it starts from: the curvature's normal and
-  # the flat directions, without the interval check, which is made by the
-  # call that draws the intervals, on their density and at their point. The
-  # pass ran the sampling methods on the Laplace objective too, and threw the
-  # draws away: 134 s of anomS1's 205 s fit
-  # (review/REVIEW-fit-uncertainty-2026-10-25.md, section 3). Its draws are
-  # always replaced, so it leaves R's random stream where it found it: where
-  # the continuation leaves the fit alone, the method asked for then draws
-  # exactly what it draws on the uncorrected fit. A check made here, on the
-  # Laplace objective at its optimum, was once kept for a refined fit, whose
-  # intervals it did not describe.
-  plaincontrol <- uncertaintycontrol[setdiff(names(uncertaintycontrol), "check")]
-  if (uncertain && !(jumped && continuing)) {
-    if (continuing) {
-      restore <- .ctStreamKeep()
-      out <- holdrepair(keep(measure(out, "hessian", plaincontrol),
-        "The uncertainty", nouncertainty))
-      restore()
-    } else out <- holdrepair(keep(measure(out, uncertainty), "The uncertainty",
-      nouncertainty))
-  }
-
-  # The random-effects check, or the refined fit, after the certification has
-  # converged the Laplace objective and the uncertainty stage has built the
-  # Hessian it steps against, which it reuses rather than computing another.
-  # Before the constrained draws below, so that they are built once. See
-  # `.ctLaplaceContinue()`: the refined fit (`intoverpop = 'quadrature'`) replaces the
-  # covariance and draws with its own wherever its Hessian serves; the check,
-  # the default, only checks and warns.
-  # A variational fit has no Laplace term to check: its log likelihood is
-  # the random-effects check's integral at the estimate
-  # (`.ctVariationalLoglik()`), and without that check its bound.
-  if (.ctBackendVariational(model_spec)) {
-    if ("randomeffects" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks,
-      TRUE))) {
-      out <- holdrepair(keep(.ctVariationalLoglik(out, cores),
-        "The variational fit's log likelihood", "with its bound as the log likelihood"))
-    } else {
-      out$estimate$loglik_lowerbound <- out$estimate$loglik
-      out$estimate$loglik_method <- "variational_bound"
-    }
-  } else if (!is.null(out$laplace) && isTRUE(intoverstates)) {
-    if (continuing) {
-      out <- holdrepair(keep(.ctLaplaceContinue(out, cores = cores,
-        verbose = verbose, control = .ctLaplaceRefineSettings(uncertaintycontrol),
-        method = uncertainty, uncertaintycontrol = uncertaintycontrol), "The refined fit",
-        "at the Laplace estimate"))
-    } else if (jumped || identical(correctlaplace, "check")) {
-      out <- holdrepair(keep(.ctLaplaceContinue(out, cores = cores,
-        verbose = verbose, correct = FALSE), "The random-effects check",
-        "unchecked"))
-    } else {
-      out$laplace$correction <- list(status = if (isTRUE(optimcontrol$estonly) &&
-        "randomeffects" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks,
-          TRUE))) "estonly" else "off",
-        applied = FALSE)
-    }
-  }
-  # The method asked for where the refined fit did not draw it: on the
-  # Laplace objective, which the fit's estimate maximises unless the refined
-  # fit moved it with no Hessian of its own to draw on, when the draws are
-  # taken at the Laplace optimum and moved with the estimate, as the refined
-  # fit moves the normal's (`.ctLaplaceUncertaintyAtOptimum()`), and the
-  # interval check with them.
-  if (continuing && !jumped && !identical(out$laplace$correction$draws, "redrawn")) {
-    out <- holdrepair(keep(.ctLaplaceUncertaintyAtOptimum(out,
-      function(fit) measure(fit, uncertainty)), "The uncertainty", nouncertainty))
-  }
-  # The categorical check, at the estimate the fit reports, after the
-  # random-effects check, whose log likelihood it adds to
-  # (R/ctCategoricalCheck.R). Not on a variational fit, whose log likelihood
-  # is that check's integral.
-  if (uncertain && !.ctBackendVariational(out$model_spec) &&
-      "categorical" %in% .ctUncertaintyChecks(.ctJuliaOr(optimcontrol$checks, TRUE))) {
-    out <- holdrepair(keep(.ctCategoricalCheck(out, cores = cores, verbose = verbose),
-      "The categorical check", "unchecked"))
-  }
-  # What the check beside the curvature found, said once.
-  checknote <- if (uncertain) .ctUncertaintyCheckNote(out) else NULL
-  if (!is.null(checknote)) message(checknote)
-  # An accuracy asked for (`optimcontrol$accuracy`, in posterior sds): the
-  # method's own account of its error read against it, and a brief
-  # sampling run where it falls short (`.ctUncertaintyEscalate()`).
-  if (uncertain && !is.null(optimcontrol[["accuracy"]]) && !is.null(out$uncertainty$settings)) {
-    out <- holdrepair(keep(.ctUncertaintyEscalate(out, optimcontrol[["accuracy"]],
-      cores = cores, verbose = verbose,
-      control = .ctJuliaOr(optimcontrol$sampleControl, list())),
-      "Sampling to the accuracy asked for", "with the uncertainty it had"))
-  }
-
-  # The draws pushed through the model's transforms, once, exactly as the Stan
-  # path stores `stanfit$transformedpars` at fit time. Every summary, extract
-  # and system-matrix collapse reads this rather than asking the engine again,
-  # the estimate's matrices with it, so a stored fit reports without Julia.
-  #
-  # Reused where it describes these draws: `ctOptimUncertainty()`
-  # has already done exactly this work for exactly these draws a few lines
-  # above, and calling the uncached form here repeated it in full. That was
-  # 4.5 s of a 16.7 s fit -- 27% of it -- computed twice and thrown away once,
-  # and it is the single largest reason a julia fit was slower end to end than
-  # the Stan path whose numerics it beats. The cached form recomputes only when
-  # the draws differ, which is what happens when uncertainty was skipped and
-  # `out$transformedpars` is still NULL. Where building it fails the fit is
-  # returned without it, as where a stage above fails.
-  out$transformedpars <- .ctBackendStoredReport(.ctBackendConstrainCache(out),
-    "Computing the transformed parameters")
-
-  # The filter output at the estimate, cached as the Stan path caches
-  # `stanfit$kalman`: summary()'s standardised residual covariance reads it, and
-  # recomputing it per summary call would repeat a whole filter pass.
-  #
-  # Only the prior prediction errors, not the whole filter pass. Every summary
-  # that reads a cached filter reads exactly `errprior`; the other seventeen
-  # arrays were transferred and stored so that one could be. See
-  # `.ctBackendPriorErrors`.
-  out$priorerrors <- .ctBackendStoredReport(.ctBackendPriorErrors(out, cores),
-    "Computing the prediction errors")
-
-  # What the fit can honestly say about its own credibility. Not a verdict on
-  # whether the answer is sensible -- that is a judgement about the model and
-  # the data -- but a statement of which directions the data does not determine,
-  # and therefore which reported intervals do not mean what they appear to.
-  rawnames <- .ctBackendRawParameterNames(out, length(out$estimate$raw))
-  # First, how well the data determine each random effect's population sd,
-  # and how much of each subject's effect its own data determine, at the
-  # estimate the fit reports -- after the quadrature correction, when
-  # that moved it. Put where `.ctBackendIdentifiability()` below finds it
-  # (`fit = out`), which carries it into the report, as every later rebuild
-  # of the report does. Not at the start, which was the plan, and not where
-  # the optimiser stopped: at the first the population sds are starting
-  # values, and the second is the Laplace optimum before the correction, which
-  # can sit where the approximation is least trustworthy; both are measured
-  # in R/ctBackendEffectInformation.R. Not on the state-explicit route, whose
-  # estimate is the joint optimum.
-  #
-  # Under the fit's `cores` ceiling, as the optimiser and the uncertainty phase
-  # are. Outside it, a `cores = 1` fit spread its check over every thread the
-  # session had, and left the worker pool at full width behind it.
-  # The fit's modes held on the layer the passes evaluate, for the units
-  # whose layout is the hybrid's (R/ctJuliaFitModes.R).
-  .ctJuliaHoldModes(out$model_spec, out$laplace[["modes"]], layer = TRUE)
-  effectcheck <- if (isTRUE(intoverstates)) .ctBackendWithMaxChunks(cores,
-    .ctEffectInformation(out$model_spec, out$estimate$raw,
-      point = "at the estimate", alone = !isTRUE(optimcontrol$estonly),
-      progress = .ctBackendProgressSink(verbose))) else NULL
-  if (!is.null(effectcheck)) {
-    # Each group's posterior from the same pass, stored once for every
-    # person-level report (R/ctRandomEffects.R).
-    out$randomeffects <- .ctRandomEffectsStore(out, effectcheck$posterior)
-    effectcheck$posterior <- NULL
-    out$identifiability <- list(effects = effectcheck)
-  }
-  .ctEffectMessage(effectcheck)
-  # `fit`/`at` let it tell a random-effect block trading its scale off against
-  # its correlations -- where the covariances are determined, and fixing a
-  # value throws them away -- from a direction the data says nothing about.
-  # `at` is where that curvature was evaluated, which after the Laplace
-  # correction is the Laplace optimum and not the reported estimate. `screen`
-  # is the likelihood's verdict along that curvature's flat directions, from
-  # the same point; see `.ctBackendIdentifiability()`.
-  out$identifiability <- .ctBackendIdentifiability(out$uncertainty$hessian,
-    rawnames, fit = out,
-    at = .ctJuliaOr(out$uncertainty$evaluated_at, out$estimate$raw),
-    screen = out$uncertainty$details$flatdirections,
-    certification = out$uncertainty$certification)
-  # `$uncertainty$intervalcheck` is attached by `.ctBackendUncertainty()`, so
-  # it describes whichever method ran; it is only warned about here. A separate
-  # question from identifiability: a direction can be flat enough to ruin every
-  # interval that touches it without being flat enough to be called
-  # unidentified, and that case reaches the user as a plausible fit with
-  # suspiciously wide intervals.
-  out$collapsedScales <- .ctBackendCollapsedScales(out)
-  # The convergence verdict and the standard-error findings together, once,
-  # now that both exist (see `.ctBackendFitWarnings()`).
-  .ctBackendFitWarnings(out, repairs = unique(repairs))
   out
 }
 
