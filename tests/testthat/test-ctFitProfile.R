@@ -64,7 +64,40 @@ test_that("the verdict is what the walk did, and a limit is where it crossed", {
   # still worth reading.
   expect_equal(s$upper, 1 + (bar - 0.5) / 2)
 
+  # A side that ended on a point that could not be computed says nothing about
+  # a limit, whether or not a point before it was; a flat other side still does.
+  for (drops in list(c(0.5, NA), c(NA, NA))) {
+    stopped <- rbind(walk(-1, c(-1, -2), drops), walk(1, c(1, 2), c(0.5, 2.5)))
+    s <- ctsem:::.ctFitProfileSummary(stopped, "p", 1L, 0, bar)
+    expect_equal(s$verdict, "undetermined")
+    expect_equal(s$flat, "")
+    expect_equal(s$upper, 1 + (bar - 0.5) / 2)
+  }
+  stopped <- rbind(walk(-1, c(-1, -2), c(0.5, NA)), walk(1, c(1, 2), c(0, 0)))
+  expect_equal(ctsem:::.ctFitProfileSummary(stopped, "p", 1L, 0, bar)$verdict,
+    "structurally non-identifiable")
+
   expect_equal(nrow(ctsem:::.ctFitProfileSummary(both[0, ], "p", 1L, 0, bar)), 0L)
+})
+
+test_that("a walk takes each point's maxima to the next, and keeps what stopped it", {
+  handed <- list()
+  local_mocked_bindings(.ctJuliaFitModes = function(fit) "the fit's",
+    .ctFitProfilePoint = function(fit, spec, optimcontrol, gradient, cores, start,
+        index, value, maxiter, modes = NULL) {
+      handed[[length(handed) + 1L]] <<- modes
+      if (length(handed) == 3L) return(list(value = NA_real_, par = start,
+        iterations = NA_integer_, error = "the engine's reason"))
+      list(value = -0.1 * length(handed), par = start, iterations = 1L,
+        modes = paste("point", length(handed)))
+    })
+  walked <- ctsem:::.ctFitProfileWalk(list(k = 1L, side = 1, context = list(
+    estimate = 0, steps = 1, points = 8L, growth = 1, bar = 2, base = 0,
+    maxiter = 10L, verbose = 0, names = "p")))
+  expect_identical(handed, list("the fit's", "point 1", "point 2"))
+  expect_length(walked$rows, 3L)
+  expect_identical(walked$failed$parameter, "p")
+  expect_identical(walked$failed$error, "the engine's reason")
 })
 
 test_that("'flagged' profiles what the fit already doubts, from every detector", {

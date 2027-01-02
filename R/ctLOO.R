@@ -77,7 +77,9 @@
 #' \strong{\code{casewiseApproximation}.} Each fold's refit is replaced by one
 #' Newton step from the full data estimate, \code{est - V \%*\% s}, where
 #' \code{s} is the score of the held-out data at the estimate and \code{V} the
-#' inverse of the negative Hessian there. This is the
+#' inverse of the negative Hessian there. On a julia fit one is first added to
+#' the diagonal of the negative Hessian, which keeps the step short in
+#' directions the data say little about. This is the
 #' one-step (infinitesimal jackknife) approximation to the refit, and its
 #' error grows faster than the step. A fold's influence,
 #' \code{t(s) \%*\% V \%*\% s}, is the squared length of the step in
@@ -883,13 +885,12 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
       # starts at the full fit's estimate.
       #
       # It starts there and not at the Newton step above, which L-BFGS takes
-      # first itself, its first metric being the covariance, and shortens where
-      # it falls. Started at the step, folds of 15 of 60 persons with binary
-      # items opened up to 5 million below the estimate's value, and two of
-      # four stopped 16 and 19 below the maximum the estimate leads to.
+      # first itself, `covariance` being its first metric, and shortens where
+      # it falls.
       #
       # The fold's curvature is the fit's: L-BFGS starts from the fit's
-      # covariance as its inverse Hessian (`inverse`), and the Newton finish,
+      # covariance as its inverse Hessian (`inverse`, bounded:
+      # `.ctLOOCurvature()`), and the Newton finish,
       # which would form a Hessian of the fold's own, is off. Removing a fold
       # changes the curvature by about its share of the data, and the pairs
       # correct that. Without it each fold paid for curvature twice over: on
@@ -1124,17 +1125,29 @@ ctLOO <- function(fit, folds = 10, cores = getOption("mc.cores", 2L), parallelFo
 # test-julia-loo-approx.R's nested fit the stepped folds then captured 12 nats
 # of a 6-nat penalty. Built from the Hessian the fit kept, as its normal is;
 # the reported covariance where there is none (a stan fit, `estonly`).
+#
+# One unit of information is added in every raw direction, what a parameter's
+# default prior holds. Where the data say little about a direction the fit's
+# own inverse allows steps of tens or hundreds of raw units, and the objective
+# is quadratic over about one. Folds started at such a step opened up to 5
+# million below the estimate's value. Folds started at the estimate on such a
+# metric had their first step cut to nearly nothing, whose small gain then read
+# as convergence up to 4 nats short of the maximum: on ctsemtestdat, ten folds,
+# the held-out log likelihood came out at -1082.2 for -1100.3, which a stan fit
+# gives too (CT-SEM scripts/refit-starts-outside-fit-2027-01/).
 .ctLOOCurvature <- function(fit) {
   hessian <- fit$uncertainty$hessian
+  cov <- fit$estimate$cov
   if (!is.null(hessian) && all(is.finite(hessian))) {
-    cov <- try(ctOptimCovFromHessian(as.matrix(hessian), warn = FALSE),
+    own <- try(ctOptimCovFromHessian(as.matrix(hessian), warn = FALSE),
       silent = TRUE)
-    if (!inherits(cov, "try-error") && !is.null(cov) && all(is.finite(cov)) &&
-        nrow(cov) == length(fit$estimate$raw)) {
-      return(matrix(as.numeric(cov), nrow(cov)))
-    }
+    if (!inherits(own, "try-error") && !is.null(own) && all(is.finite(own)) &&
+        nrow(own) == length(fit$estimate$raw)) cov <- own
   }
-  fit$estimate$cov
+  if (is.null(cov) || !all(is.finite(cov))) return(cov)
+  # The inverse of (the inverse of `cov`, plus the identity).
+  bounded <- solve(diag(nrow(cov)) + cov, cov)
+  matrix(as.numeric(bounded + t(bounded)) / 2, nrow(cov))
 }
 
 # Normal draws around `centre` with covariance `scale^2 covariance`, and their

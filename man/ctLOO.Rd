@@ -136,7 +136,9 @@ at the full data modes for row folds.
 \strong{\code{casewiseApproximation}.} Each fold's refit is replaced by one
 Newton step from the full data estimate, \code{est - V \%*\% s}, where
 \code{s} is the score of the held-out data at the estimate and \code{V} the
-inverse of the negative Hessian there. This is the
+inverse of the negative Hessian there. On a julia fit one is first added to
+the diagonal of the negative Hessian, which keeps the step short in
+directions the data say little about. This is the
 one-step (infinitesimal jackknife) approximation to the refit, and its
 error grows faster than the step. A fold's influence,
 \code{t(s) \%*\% V \%*\% s}, is the squared length of the step in

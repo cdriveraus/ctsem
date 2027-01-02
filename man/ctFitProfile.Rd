@@ -58,6 +58,9 @@ An object of class \code{ctFitProfile}, with \code{print} and
   raw value, transformed value where there is one, the objective in column
   \code{loglik}, and its drop from the estimate). \code{$summary} has one
   row per parameter (verdict, limits, and how far each side was walked).
+  The verdict is \code{"undetermined"} where a side stopped at a point that
+  could not be computed, and \code{$failed} lists those points with the
+  error.
   \code{$objective} names the objective profiled. \code{$better} is
   \code{NULL} unless a constrained fit beat the estimate, in which case it
   holds that point and the run stopped there.

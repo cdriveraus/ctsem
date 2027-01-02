@@ -104,6 +104,9 @@
 #'   raw value, transformed value where there is one, the objective in column
 #'   \code{loglik}, and its drop from the estimate). \code{$summary} has one
 #'   row per parameter (verdict, limits, and how far each side was walked).
+#'   The verdict is \code{"undetermined"} where a side stopped at a point that
+#'   could not be computed, and \code{$failed} lists those points with the
+#'   error.
 #'   \code{$objective} names the objective profiled. \code{$better} is
 #'   \code{NULL} unless a constrained fit beat the estimate, in which case it
 #'   holds that point and the run stopped there.
@@ -231,6 +234,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   rows <- list()
   points_raw <- list()
   better <- NULL
+  failed <- do.call(rbind, lapply(walked, `[[`, "failed"))
   for (w in walked) {
     rows <- c(rows, w$rows)
     points_raw <- c(points_raw, w$points_raw)
@@ -249,7 +253,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   out <- list(profile = profile,
     summary = .ctFitProfileSummary(profile, names, index, estimate, bar),
     bar = bar, level = level, base = base$value, better = better,
-    objective = .ctFitProfileObjective(fit),
+    failed = failed, objective = .ctFitProfileObjective(fit),
     estimate = stats::setNames(estimate, names), call = match.call(),
     processes = usedprocesses)
   class(out) <- "ctFitProfile"
@@ -258,6 +262,12 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
       signif(better$gain, 3), " while profiling ", better$parameter,
       ", so this fit was not at a maximum and the profile stopped. Refit from ",
       "$better$point.", call. = FALSE)
+  }
+  if (!is.null(failed)) {
+    warning("ctFitProfile(): ", nrow(failed), " of ", nrow(profile),
+      " points could not be computed, and the profile of ",
+      .ctNameList(unique(failed$parameter), 6L), " stops there. See ",
+      "$failed. The first error was: ", failed$error[1L], call. = FALSE)
   }
   out
 }
@@ -280,8 +290,8 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
 
 # One side of one parameter's profile: points stepped out from the estimate,
 # each a constrained optimisation started from the last, until the drop crosses
-# the bar, the objective is not finite, `points` are used, or a point beats the
-# estimate (`better`). Reads nothing but `job` -- the parameter `k`, the
+# the bar, a point cannot be computed (`failed`), `points` are used, or a point
+# beats the estimate (`better`). Reads nothing but `job` -- the parameter `k`, the
 # `side`, and the shared `context` built in `ctFitProfile()` -- so it runs in a
 # worker process as well as here.
 #' @keywords internal
@@ -297,10 +307,13 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   rows <- list()
   points_raw <- list()
   better <- NULL
-  # Continuation: each point starts from the last one's estimate, so a
+  failed <- NULL
+  # Continuation: each point starts from the last one's estimate, and its
+  # units' maxima from the last one's (`modes`), so a
   # step is a short move rather than a fresh optimisation. The first step
   # of each side starts from the fit.
   from <- estimate
+  modes <- .ctJuliaFitModes(fit)
   at <- estimate[k]
   size <- steps[k]
   for (point in seq_len(as.integer(points))) {
@@ -308,7 +321,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
     start <- from
     start[k] <- at
     got <- .ctFitProfilePoint(fit, spec, optimcontrol, gradient, cores,
-      start, k, at, maxiter)
+      start, k, at, maxiter, modes = modes)
     drop <- base$value - got$value
     rows[[length(rows) + 1L]] <- data.frame(
       parameter = names[k], index = k, side = side, value = at,
@@ -319,7 +332,12 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
       message(sprintf("%s = %+.4f  loglik %.5f  drop %.5f", names[k], at,
         got$value, drop))
     }
-    if (!is.finite(got$value)) break
+    if (!is.finite(got$value)) {
+      failed <- data.frame(parameter = names[k], value = at,
+        error = .ctJuliaOr(got$error, "the objective is not finite there."),
+        stringsAsFactors = FALSE)
+      break
+    }
     # A constrained maximum above the unconstrained one. The fit was not at
     # a maximum, so this profile describes the wrong point and the only
     # honest thing to do is stop and say where the better one is.
@@ -329,6 +347,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
       break
     }
     from <- got$par
+    modes <- got$modes
     # Grow the step while the likelihood is barely moving, so a flat
     # direction is walked out rather than crawled along. The target is a
     # fraction of the bar per point, which is what makes the ladder adapt
@@ -350,7 +369,7 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
     }
     if (drop >= bar) break
   }
-  list(rows = rows, points_raw = points_raw, better = better)
+  list(rows = rows, points_raw = points_raw, better = better, failed = failed)
 }
 
 # Each profiled point on the scale a reader reports, where the coordinate has
@@ -513,8 +532,10 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
 # estimate is the one failure a profile can still catch.
 #' @keywords internal
 .ctFitProfilePoint <- function(fit, spec, optimcontrol, gradient, cores,
-  start, index, value, maxiter) {
+  start, index, value, maxiter, modes = NULL) {
   if (!length(index)) {
+    # The fit's objective, on the maxima it ended with.
+    .ctJuliaHoldModes(spec, .ctJuliaFitModes(fit))
     out <- try(ctFitObjective(fit, pars = as.numeric(start), gradient = FALSE,
       gradient_method = gradient, cores = cores), silent = TRUE)
     if (inherits(out, "try-error") || !length(out$value)) {
@@ -525,11 +546,12 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   }
   out <- try(.ctJuliaOptimise(spec, as.numeric(start),
     optimcontrol = optimcontrol, gradient = gradient, cores = cores,
-    maxiter = as.integer(maxiter), verbose = 0L,
+    maxiter = as.integer(maxiter), verbose = 0L, resume = modes,
     pin = list(index = as.integer(index), value = as.numeric(value))),
     silent = TRUE)
   if (inherits(out, "try-error")) {
-    return(list(value = NA_real_, par = start, iterations = NA_integer_))
+    return(list(value = NA_real_, par = start, iterations = NA_integer_,
+      error = conditionMessage(attr(out, "condition"))))
   }
   par <- as.numeric(out$minimizer)
   # Restored rather than trusted, as `.ctJuliaOptimise()`'s own pin path
@@ -537,7 +559,8 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   # to rely on the pinned coordinate reading back exactly.
   par[index] <- as.numeric(value)
   list(value = as.numeric(out$maximum_loglik)[1L], par = par,
-    iterations = as.integer(.ctJuliaOr(out$iterations, NA_integer_)))
+    iterations = as.integer(.ctJuliaOr(out$iterations, NA_integer_)),
+    modes = .ctJuliaResultModes(out))
 }
 
 # The verdict per parameter, and the limits where there are any.
@@ -560,6 +583,10 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
 # A limit of `NA` means the walk did not find one, which is not the same as
 # there being none: `lower_walked` and `upper_walked` say how far it looked, so
 # a reader can tell "unbounded as far as raw -44" from "we took two steps".
+#
+# A side that stopped at a point that could not be computed shows neither a
+# limit nor the lack of one, so it decides nothing (`undetermined`), unless the
+# other side is flat.
 #' @keywords internal
 .ctFitProfileSummary <- function(profile, names, index, estimate, bar) {
   empty <- data.frame(parameter = character(), index = integer(),
@@ -572,12 +599,15 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
     if (!nrow(mine)) return(NULL)
     limit <- function(side) {
       part <- mine[mine$side == side, , drop = FALSE]
+      failed <- any(!is.finite(part$drop))
       part <- part[is.finite(part$drop), , drop = FALSE]
-      if (!nrow(part)) return(list(at = NA_real_, crossed = FALSE, moved = FALSE))
+      if (!nrow(part)) return(list(at = NA_real_, crossed = FALSE, moved = failed,
+        failed = failed))
       crossed <- which(part$drop >= bar)
       moved <- max(part$drop) > .ctFitProfileTolerance()
       if (!length(crossed)) {
-        return(list(at = NA_real_, crossed = FALSE, moved = moved))
+        return(list(at = NA_real_, crossed = FALSE, moved = moved || failed,
+          failed = failed))
       }
       first <- crossed[1L]
       # The point before the crossing, or the estimate itself when the very
@@ -588,12 +618,13 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
       at <- if (!is.finite(span) || span <= 0) part$value[first] else
         previous$value + (part$value[first] - previous$value) *
           (bar - previous$drop) / span
-      list(at = at, crossed = TRUE, moved = TRUE)
+      list(at = at, crossed = TRUE, moved = TRUE, failed = FALSE)
     }
     low <- limit(-1)
     high <- limit(1)
     verdict <- if (low$crossed && high$crossed) "identifiable" else
       if (!low$moved || !high$moved) "structurally non-identifiable" else
+      if (low$failed || high$failed) "undetermined" else
         "practically non-identifiable"
     walked <- function(side) {
       part <- mine[mine$side == side & is.finite(mine$drop), , drop = FALSE]
@@ -674,6 +705,9 @@ print.ctFitProfile <- function(x, digits = 3, ...) {
   if (any(is.na(x$summary$lower) | is.na(x$summary$upper))) {
     cat("\n`<value` means the profile was walked to there without crossing",
       "\nthe bar, so the limit is beyond it and may be unbounded.")
+  }
+  if (any(x$summary$verdict == "undetermined")) {
+    cat("\n`undetermined` means a point could not be computed: see $failed.")
   }
   cat("\n")
   invisible(x)

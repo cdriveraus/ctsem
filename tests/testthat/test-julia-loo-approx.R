@@ -207,6 +207,26 @@ test_that("casewise steps follow refits on row and subject folds, and a bar refi
   expect_lt(max(error[influence < 0.1]), 0.02)
 })
 
+# Its covariance allows steps of 50 raw units along some directions. Refits on
+# that metric stopped up to 2 nats short, each calling its first tiny step
+# convergence, and the held-out log likelihood came out at -1082.2; refits
+# started at the Newton step gave -1121.2, and a stan fit's folds -1100.2.
+test_that("folds of a model with weakly informed directions reach their maxima", {
+  skip_without_julia()
+  model <- suppressWarnings(suppressMessages(ctModel(type = "ct",
+    manifestNames = c("Y1", "Y2"), latentNames = c("eta1", "eta2"),
+    LAMBDA = diag(2))))
+  set.seed(5)
+  fit <- suppressWarnings(suppressMessages(ctFit(ctsemtestdat, model,
+    backend = "julia", cores = 1L, optimcontrol = list(checks = FALSE))))
+  information <- -as.matrix(fit$uncertainty$hessian)
+  expect_gt(1 / min(eigen(information, symmetric = TRUE)$values), 100)
+  expect_lte(max(eigen(.ctLOOCurvature(fit), symmetric = TRUE)$values), 1)
+  set.seed(1)
+  loo <- suppressWarnings(suppressMessages(ctLOO(fit, folds = 10, cores = 1)))
+  expect_lt(abs(loo$outsampleLogLik + 1100.2), 4)
+})
+
 # Subjects in studies: a subject fold leaves its study partly observed, so the
 # step needs the training data's score for that study.
 .lapx_nested_model <- function() {
