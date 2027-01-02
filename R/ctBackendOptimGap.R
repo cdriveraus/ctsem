@@ -692,7 +692,7 @@
   # (`.ctBackendRunOff()`): held at the other side of its range, as far out as
   # the data start goes, with every other coordinate started again from
   # `restart`, the fit's start before its warm-up, by the stage that resumes
-  # (`stage()` in `.ctJuliaOptimise()`), which then frees it. Moved and let go
+  # (`.ctOptimResume()`), which then frees it. Moved and let go
   # at once, it slides back to the basin it came from; held with the rest left
   # where that basin put them, the rest may make no sense beside it (held slow
   # beside the intercept that went with a fast drift, the dis model's trend rose
@@ -1640,12 +1640,14 @@
         signif(gap$gap, 3), "); resuming the optimiser")
     }
     # The modes the run ended with, as further starts for the resumed stage's
-    # opening search, as a checkpoint's are (`.ctJuliaOptimise()`'s `stage`).
+    # opening search, as a checkpoint's are (`.ctOptimResume()`).
     # The probe that measured an escape's gain evaluated its point from them;
     # searched afresh, the GESIS random-diffusion fit's resume from a pullback
     # worth 111 found a unit it could not solve at its first point, and the fit
     # went on to certify the point it had just found was no maximum.
     attr(from, "modes") <- .ctJuliaResultModes(result)
+    # And which run that was, for the record of the call's runs.
+    attr(from, "runrow") <- result[["runrow"]]
     kept <- .ctJuliaVariationalSnapshot(spec)
     resumed <- try(optimise(from, stage_endgame), silent = TRUE)
     ok <- !inherits(resumed, "try-error") &&

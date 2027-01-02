@@ -1511,6 +1511,8 @@ ctFit<-function(datalong, model, priors='auto', optimize=TRUE, sample=!optimize,
   # A fit given as starting values is not kept in the new fit's call: its
   # estimates matched this model's parameters once, and a replay starts afresh.
   if(inherits(args$inits, 'ctFit')) args['inits'] <- list(NULL)
+  # Nor is the one that values name as theirs (`.ctImproveRefit()`).
+  if(!is.null(attr(args$inits, 'startfit'))) attr(args$inits, 'startfit') <- NULL
   args$datalong <- NULL
   args$model <- NULL
   args$ctstanmodel <- NULL

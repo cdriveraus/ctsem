@@ -28,12 +28,26 @@ test_that("one function runs a fit's optimiser, and one changes its objective", 
   # stage goes through `.ctFitRun()`, which hands it everything the fit holds.
   expect_setequal(.stage_users(".ctJuliaOptimise"), c(".ctFitRun",
     ".ctBackendRestartOne", ".ctFitProfilePoint", ".ctBackendLOOFold"))
-  # And a new change of objective through `.ctFitMove()`. `.ctJuliaOptimise()`
-  # moves its own run to an objective with the units' maxima it found.
+  # And a new change of objective through `.ctFitMove()`. A call of the
+  # optimiser moves its own run to an objective with the units' maxima it found.
   moves <- paste0("ContinuousTimeSEM.", c("ctsem_lbfgs_carry!", "ctsem_curvature_move!"))
   expect_setequal(.stage_users(moves[1L]), ".ctFitMove")
-  expect_setequal(.stage_users(moves[2L]), c(".ctFitMove", ".ctJuliaOptimise"))
+  expect_setequal(.stage_users(moves[2L]), c(".ctFitMove", ".ctOptimNewMaxima"))
 })
+
+test_that("one function makes an engine run", {
+  # So that each has its row in the fit's record, and a setting added for one is
+  # not missing from another.
+  for (entry in c("ctsem_optimize", "ctsem_laplace_optimize"))
+    expect_identical(.stage_users(entry), ".ctOptimRun")
+})
+
+# An optimiser call's record of its engine runs (`.ctOptimRecord()`), for a
+# result made here.
+.run_record <- function(opened, ended, iterations, run = "first", from = 0L,
+  change = "", kept = TRUE) data.frame(run = run, from = from, change = change,
+  opened = opened, ended = ended, iterations = iterations, gradients = iterations,
+  hessians = 0L, seconds = 1, kept = kept)
 
 # A state between two runs, with something in every field a run may hand on.
 .stage_state <- function(...) {
@@ -42,8 +56,9 @@ test_that("one function runs a fit's optimiser, and one changes its objective", 
     kept = list(hessian = -diag(2), at = c(1, 2)), inverse = NULL, pairs = TRUE,
     result = list(maximum_loglik = -10), run = 1L,
     spent = ctsem:::.ctJuliaRunCounts(list(iterations = 5)), moved = character(),
-    stages = data.frame(stage = "fit", from = 0L, change = "", opened = -20,
-      ended = -10, iterations = 5L, gradients = 6L, hessians = 0L, seconds = 1),
+    stages = data.frame(stage = "fit", run = "first", from = 0L, change = "",
+      opened = -20, ended = -10, iterations = 5L, gradients = 6L, hessians = 0L,
+      seconds = 1),
     correction = list(certification = list(certified = TRUE)),
     start = c(0, 0), coldstart = c(0, 0), ownstart = TRUE, control = list(saem = 50,
       tol = 1e-9), gradient = "adjoint", cores = 1L, verbose = 0,
@@ -56,7 +71,11 @@ test_that("a run starts on everything the fit holds, and its end is the fit's", 
   local_mocked_bindings(
     .ctJuliaOptimise = function(model_spec, start, ...) {
       asked <<- c(list(spec = model_spec, start = start), list(...))
-      list(minimizer = c(3, 4), maximum_loglik = -9, opened = -10, iterations = 7,
+      # Two engine runs, the second resumed where a certification found the first
+      # short, and not kept.
+      list(minimizer = c(3, 4), maximum_loglik = -9, iterations = 7,
+        runrecord = .run_record(c(-10, -9), c(-9, -9.5), c(4L, 3L),
+          c("first", "resumed"), 0:1, kept = c(TRUE, FALSE)),
         newton_hessians = 1, retry = list(certification = list(certified = FALSE)),
         laplace_known = list(units = 2L, values = matrix(0.1)), end = "modes")
     },
@@ -86,8 +105,11 @@ test_that("a run starts on everything the fit holds, and its end is the fit's", 
   expect_null(after$kept)
   expect_null(after$checkpoint$hessian_id)
   expect_null(after$checkpoint$settled)
-  expect_equal(after$stages$from, c(0L, 1L))
-  expect_equal(after$stages$opened[2L], -10)
+  # A row for each engine run, and the fit is at the kept one's end.
+  expect_equal(after$stages$stage, c("fit", "certified", "certified"))
+  expect_equal(after$stages$run, c("first", "first", "resumed"))
+  expect_equal(after$stages$from, 0:2)
+  expect_equal(after$stages$opened, c(-20, -10, -9))
   expect_equal(after$run, 2L)
 
   # A run that ends on its walk certifies nothing: the last one's stands.
@@ -125,8 +147,8 @@ test_that("a restart that wins is the fit's run, and the runs before it are coun
   local_mocked_bindings(
     .ctBackendRestartsWanted = function(...) 2L,
     .ctBackendRestarts = function(spec, start, npar, n, ...) list(best = list(
-      minimizer = c(5, 6), maximum_loglik = -3, opened = -50, iterations = 20,
-      retry = list(hessian = -diag(2)))),
+      minimizer = c(5, 6), maximum_loglik = -3, iterations = 20,
+      runrecord = .run_record(-50, -3, 20L), retry = list(hessian = -diag(2)))),
     .ctJuliaResultModes = function(result) NULL,
     .ctJuliaCacheTrim = function(...) NULL)
   after <- ctsem:::.ctFitRestarts(.stage_state(joint = NULL, intoverstates = TRUE,
@@ -261,19 +283,22 @@ test_that("each run of a fit starts from the maxima its last ended on", {
     backend = "julia", intoverpop = "laplace", cores = 1L,
     optimcontrol = list(checks = FALSE)))))
   stages <- fit$optim$stages
-  expect_equal(nrow(stages), length(runs))
+  # Each call of the optimiser starts on its first engine run.
+  calls <- which(stages$run == "first")
+  expect_length(calls, length(runs))
   expect_true(all(c("prior warm-up", "fit", "smoothing pass", "certified") %in% stages$stage))
   expect_true(all(vapply(runs, function(r) length(r$modes$units) >= n, NA)))
-  for (i in which(stages$from > 0L)) expect_identical(runs[[i]]$resume,
-    runs[[stages$from[i]]]$modes)
+  for (i in which(stages$from[calls] > 0L)) expect_identical(runs[[i]]$resume,
+    runs[[findInterval(stages$from[calls[i]], calls)]]$modes)
   # Where nothing has changed between two runs, the second opens where the first
   # ended, which the fit's record shows.
   same <- which(stages$from > 0L & stages$change == "")
   expect_gte(length(same), 1L)
   expect_lt(max(abs(stages$ended[stages$from[same]] - stages$opened[same])), 0.01)
   # Every run of the fit counted, the warm-up's aside.
-  expect_equal(fit$optim$iterations, sum(stages$iterations[-1L]))
-  expect_equal(fit$optim$g_calls, sum(stages$gradients[-1L]))
+  fitted <- stages$stage != "prior warm-up"
+  expect_equal(fit$optim$iterations, sum(stages$iterations[fitted]))
+  expect_equal(fit$optim$g_calls, sum(stages$gradients[fitted]))
 
   # A fit started from this one, and a fold of its cross-validation, are runs
   # from its estimate too, and take its maxima.
@@ -284,15 +309,23 @@ test_that("each run of a fit starts from the maxima its last ended on", {
     intoverpop = "laplace", cores = 1L, inits = fit,
     optimcontrol = list(checks = FALSE))))
   expect_identical(runs[[1L]]$resume, held)
-  # Not where the units are others, nor from another start.
+  # As does a refit of ctModelImprove's, whose start is values, here of a model
+  # with the measurement error fixed.
+  runs <- list()
+  smaller <- model
+  error <- smaller$pars$param %in% "merr"
+  smaller$pars$param[error] <- NA
+  smaller$pars$value[error] <- 0.3
+  refit <- suppressWarnings(suppressMessages(ctsem:::.ctImproveRefit(fit, smaller,
+    data, 1L)))
+  expect_lt(length(refit$estimate$raw), length(fit$estimate$raw))
+  expect_identical(runs[[1L]]$resume, held)
+  expect_null(attributes(refit$args$input$inits))
+  # Not where the units are others.
   spec <- fit$model_spec
-  npar <- length(fit$estimate$raw)
-  from <- function(spec, start = fit$estimate$raw)
-    ctsem:::.ctJuliaModesFromFit(fit, spec, npar, start)
-  expect_identical(from(spec), held)
-  expect_null(from(spec, fit$estimate$raw + 1e-3))
+  expect_identical(ctsem:::.ctJuliaModesFromFit(fit, spec), held)
   spec$laplace$levels[[1L]]$group <- rev(spec$laplace$levels[[1L]]$group)
-  expect_null(from(spec))
+  expect_null(ctsem:::.ctJuliaModesFromFit(fit, spec))
   runs <- list()
   set.seed(1)
   suppressWarnings(suppressMessages(ctLOO(fit, folds = 2, cores = 1)))
