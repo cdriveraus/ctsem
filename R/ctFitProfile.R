@@ -266,8 +266,8 @@ ctFitProfile <- function(fit, parameters = NULL, points = 8L, step = NULL,
   if (!is.null(failed)) {
     warning("ctFitProfile(): ", nrow(failed), " of ", nrow(profile),
       " points could not be computed, and the profile of ",
-      .ctNameList(unique(failed$parameter), 6L), " stops there. The first ",
-      "error was: ", failed$error[1L], " See $failed.", call. = FALSE)
+      .ctNameList(unique(failed$parameter), 6L), " stops there. See ",
+      "$failed. The first error was: ", failed$error[1L], call. = FALSE)
   }
   out
 }
