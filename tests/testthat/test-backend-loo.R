@@ -131,7 +131,8 @@ test_that("a fold's refit takes the fit's covariance as its curvature", {
   expect_length(seen, 2L)
   for (x in seen) {
     expect_false(x$newton)
-    expect_equal(x$inverse, diag(0.5, npar))
+    # With one unit of information added: the inverse of 2 + 1.
+    expect_equal(x$inverse, diag(1 / 3, npar))
     # At the estimate, not the Newton step from it, which can land anywhere:
     # L-BFGS takes that step first itself, and shortens it where it falls.
     expect_equal(x$start, as.numeric(fit$estimate$raw))
