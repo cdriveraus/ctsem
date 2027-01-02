@@ -2219,7 +2219,9 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
 
 # Refit with an edited model, prepared as the current fit was but on `cores`,
 # and warm started from its estimates, matched by name; new parameters start at
-# zero, or where the proposal says (`start`, by raw name). A worker's refit gets
+# zero, or where the proposal says (`start`, by raw name). The start names the
+# fit it is from, so that the refit takes its curvature and its units' maxima as
+# well, as one given the fit itself as `inits` does (`.ctFitState()`). A worker's refit gets
 # its share of the cores; replaying the fit's own `cores` gave each worker all
 # of them. A warm start can still fail -- a
 # new random effect at an arbitrary scale can leave a Laplace unit's inner mode
@@ -2252,7 +2254,7 @@ print.ctModelImproveProposals <- function(x, digits = 3, ...) {
   start <- start[names(start) %in% names2]
   init[names(start)] <- start
   args$fit <- TRUE
-  args$inits <- unname(init)
+  args$inits <- structure(unname(init), startfit = current)
   out <- try(suppressMessages(suppressWarnings(do.call(ctFit, args))), silent = TRUE)
   if (inherits(out, 'try-error')) {
     args$inits <- NULL

@@ -1565,14 +1565,19 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 }
 
 # L-BFGS's first metric from another julia fit: the covariance its Hessian
-# implies (`.ctBackendResumeInverse()`), where `start` is that fit's estimate
-# on the same raw parameters, matched by name, and the Hessian is the
-# estimate's (`.ctBackendStoredHessian()`); else NULL. Started without it, a
+# implies (`.ctBackendResumeInverse()`), where `start` is that fit's estimate,
+# its raw parameters matched by name, and the Hessian is the estimate's
+# (`.ctBackendStoredHessian()`); else NULL. Started without it, a
 # variational fit from a Laplace fit's estimate took 427 iterations to learn
 # the metric that fit's Hessian gives, the two objectives' Hessians being
 # nearly one (review/VARIATIONAL-hessian-and-posterior-2026-11-27.md, part
-# 20). A model with parameters the fit lacks takes none: what its new
-# coordinates' entries should be is not measured.
+# 20).
+#
+# A model that differs in some parameters, or starts elsewhere in some, takes
+# the fit's information about the others, and one unit more in every raw
+# direction: what a parameter's default prior holds, and all that is known of
+# the ones that are new (`.ctLOOCurvature()` says what goes wrong where a
+# direction is left to the data alone).
 #
 # A Hessian that curves the wrong way along some direction, as one differenced
 # across a jump in a unit's term does
@@ -1583,17 +1588,23 @@ ctJuliaStatus <- function(project = NULL, julia_bin = NULL) {
 # was refused. Without it the affect pilot's refined fit started cold.
 .ctJuliaInverseFromFit <- function(old, spec, npar, start) {
   raw <- as.numeric(.ctFitRawEstimate(old))
-  if (length(raw) != npar || length(start) != npar) return(NULL)
-  oldnames <- .ctBackendRawParameterNames(old, npar)
+  if (length(start) != npar) return(NULL)
+  oldnames <- .ctBackendRawParameterNames(old, length(raw))
   newnames <- .ctBackendRawParameterNames(list(model_spec = spec), npar)
   index <- match(newnames, oldnames)
-  if (anyNA(index) || anyDuplicated(index)) return(NULL)
+  if (anyDuplicated(index[!is.na(index)])) return(NULL)
   # A loading carried block by block, or a coordinate left at zero, is not the
   # fit's estimate, and its curvature not this start's.
-  if (!isTRUE(all.equal(as.numeric(start), raw[index], tolerance = 0)))
-    return(NULL)
-  hessian <- .ctBackendStoredHessian(old, raw)
+  kept <- which(!is.na(index))
+  kept <- kept[as.numeric(start)[kept] == raw[index[kept]]]
+  hessian <- if (length(kept)) .ctBackendStoredHessian(old, raw)
   if (is.null(hessian)) return(NULL)
+  if (length(kept) < npar || length(raw) != npar) {
+    information <- diag(npar)
+    information[kept, kept] <- information[kept, kept] -
+      (hessian + t(hessian))[index[kept], index[kept]] / 2
+    return(.ctBackendResumeInverse(list(hessian = -information)))
+  }
   hessian <- hessian[index, index, drop = FALSE]
   inverse <- .ctBackendResumeInverse(list(hessian = hessian))
   if (!is.null(inverse)) return(inverse)

@@ -298,7 +298,9 @@
     nstate = 0L, reanchored = FALSE, control = optimcontrol, gradient = gradient,
     cores = cores, verbose = verbose, callback = optimcontrol$callback,
     intoverstates = isTRUE(intoverstates), cachebefore = cachebefore)
-  if (inherits(inits, "ctFit")) state$fromfit <- inits
+  # The fit the start is taken from: `inits` itself, or the one values made from
+  # it name (ctModelImprove's refits, `.ctImproveRefit()`).
+  state$fromfit <- if (inherits(inits, "ctFit")) inits else attr(inits, "startfit")
   # A checkpoint from an earlier run of this fit is its start, and its modes
   # the opening search's further starts (`.ctJuliaCheckpoint()`).
   checkpoint <- .ctJuliaCheckpoint(optimcontrol, model_spec, npar, intoverstates)
@@ -363,10 +365,10 @@
   # Started at another julia fit's estimate, the first stage takes that fit's
   # curvature as L-BFGS's first metric, and its units' maxima as a stage takes
   # the last one's.
-  if (is.null(state$joint) && inherits(inits, "ctFit") && .ctFitIsJulia(inits)) {
-    state$inverse <- .ctJuliaInverseFromFit(inits, state$spec, npar, start)
+  if (is.null(state$joint) && .ctFitIsJulia(state$fromfit)) {
+    state$inverse <- .ctJuliaInverseFromFit(state$fromfit, state$spec, npar, start)
     if (is.null(state$modes))
-      state$modes <- .ctJuliaModesFromFit(inits, state$spec, npar, start)
+      state$modes <- .ctJuliaModesFromFit(state$fromfit, state$spec)
   }
   # The start before the warm-up moves it, where a run-off escape restarts the
   # parameters it does not hold (`.ctBackendStallEscape()`): the warm-up's end

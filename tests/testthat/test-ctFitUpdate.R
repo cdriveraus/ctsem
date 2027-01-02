@@ -411,6 +411,17 @@ test_that("a julia fit started from another takes its curvature as the first met
   n2 <- ctsem:::.ctBackendNpar(spec)
   expect_gt(n2, npar)
   expect_null(ctsem:::.ctJuliaInverseFromFit(fit, spec, n2, numeric(n2)))
+  # A model with other parameters as well takes the information of those it
+  # shares, where they start at the estimate, and one unit in every direction.
+  new <- match(ctsem:::.ctBackendRawParameterNames(list(model_spec = spec), n2),
+    ctsem:::.ctBackendRawParameterNames(fit, npar))
+  from <- ifelse(is.na(new), 0, raw[new])
+  from[1L] <- from[1L] + 0.1
+  shared <- setdiff(which(!is.na(new)), 1L)
+  information <- diag(n2)
+  information[shared, shared] <- information[shared, shared] -
+    ((H + t(H)) / 2)[new[shared], new[shared]]
+  expect_equal(ctsem:::.ctJuliaInverseFromFit(fit, spec, n2, from), solve(information))
   # What the first stage is handed; the refit itself runs as usual.
   seen <- list()
   optimise <- ctsem:::.ctJuliaOptimise

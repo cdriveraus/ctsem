@@ -309,15 +309,23 @@ test_that("each run of a fit starts from the maxima its last ended on", {
     intoverpop = "laplace", cores = 1L, inits = fit,
     optimcontrol = list(checks = FALSE))))
   expect_identical(runs[[1L]]$resume, held)
-  # Not where the units are others, nor from another start.
+  # As does a refit of ctModelImprove's, whose start is values, here of a model
+  # with the measurement error fixed.
+  runs <- list()
+  smaller <- model
+  error <- smaller$pars$param %in% "merr"
+  smaller$pars$param[error] <- NA
+  smaller$pars$value[error] <- 0.3
+  refit <- suppressWarnings(suppressMessages(ctsem:::.ctImproveRefit(fit, smaller,
+    data, 1L)))
+  expect_lt(length(refit$estimate$raw), length(fit$estimate$raw))
+  expect_identical(runs[[1L]]$resume, held)
+  expect_null(attributes(refit$args$input$inits))
+  # Not where the units are others.
   spec <- fit$model_spec
-  npar <- length(fit$estimate$raw)
-  from <- function(spec, start = fit$estimate$raw)
-    ctsem:::.ctJuliaModesFromFit(fit, spec, npar, start)
-  expect_identical(from(spec), held)
-  expect_null(from(spec, fit$estimate$raw + 1e-3))
+  expect_identical(ctsem:::.ctJuliaModesFromFit(fit, spec), held)
   spec$laplace$levels[[1L]]$group <- rev(spec$laplace$levels[[1L]]$group)
-  expect_null(from(spec))
+  expect_null(ctsem:::.ctJuliaModesFromFit(fit, spec))
   runs <- list()
   set.seed(1)
   suppressWarnings(suppressMessages(ctLOO(fit, folds = 2, cores = 1)))
