@@ -520,7 +520,8 @@
 # comparison run -- would otherwise start one and rebuild the objective that
 # had just exhausted the machine. A 17,687-subject fit was killed at 82 GB on
 # a shared box three times over that way, taking memory from whatever else ran
-# there each time. A task callback clears the record when the top-level call
+# there each time. What it printed on its way out says which of the two it was
+# (`.ctJuliaLastOutput()`). A task callback clears the record when the top-level call
 # ends, so running it again starts afresh. A session found dead before a call
 # is sent (`.ctJuliaCheckAlive()`, in `.ctJuliaCall()`) is not recorded:
 # nothing was running in it.
@@ -537,9 +538,38 @@
     }, name = "ctsem-julia-lost")
   }
   .ct_julia_cache$lost <- name
+  output <- .ctJuliaLastOutput()
   stop("The Julia session ended while running ", name, ": its process was ",
-    "killed or crashed, often for lack of memory. No new session starts ",
-    "until this call returns; run it again to start one.", call. = FALSE)
+    "killed or crashed", if (is.null(output)) ", often for lack of memory. " else
+      paste0(". Its last output is in ", output$file, ":\n",
+        paste(output$lines, collapse = "\n"), "\n"),
+    "No new session starts until this call returns; run it again to start one.",
+    call. = FALSE)
+}
+
+# What a session that has ended printed on its way out: a crash names its signal
+# and the stack it was in, and one the system killed for memory prints nothing,
+# for which this is NULL, as for a session JuliaConnectoR started itself. The
+# whole of it is kept beside the sessions' records, the last crash's alone,
+# since the temporary file goes with an R session that ends on the error; the
+# first lines are for the message, which R cuts at `warning.length`.
+.ctJuliaLastOutput <- function(lines = 5L, width = 110L) {
+  from <- .ct_julia_cache$output
+  .ct_julia_cache$output <- NULL
+  if (is.null(from)) return(NULL)
+  on.exit(unlink(from), add = TRUE)
+  text <- tryCatch(readLines(from, n = 5000L, warn = FALSE), error = function(e) character())
+  text <- iconv(text, to = "ASCII", sub = "?")
+  text <- text[nzchar(trimws(text)) & !startsWith(text, "Julia is listening on port")]
+  if (!length(text)) return(NULL)
+  file <- file.path(.ctJuliaRegistryDir(), "last-crash.txt")
+  kept <- tryCatch({
+    dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
+    writeLines(text, file)
+    TRUE
+  }, error = function(e) FALSE, warning = function(w) FALSE)
+  if (!kept) return(NULL)
+  list(file = file, lines = substr(utils::head(text, lines), 1L, width))
 }
 
 # Julia ends when R does -- JuliaConnectoR's own exit finalizer closes the
@@ -622,7 +652,10 @@
   }
   identity <- if (external) NULL else tryCatch(as.integer(strsplit(as.character(
     .ctJuliaExchange(wire, "RConnector.mainevalcmd",
-      list("string(getpid(), \" \", Threads.nthreads())"))), " ")[[1L]]),
+      # And a crash's output to the file ctsem keeps for it (`serve.jl`).
+      list(paste0("isdefined(Main, :CTSEM_OUTPUT) && ",
+        "Base.dup(Main.CTSEM_OUTPUT, RawFD(2)); ",
+        "string(getpid(), \" \", Threads.nthreads())")))), " ")[[1L]]),
     error = function(e) NULL)
   .ct_julia_cache$pid <- if (length(identity) == 2L) identity[[1L]] else NULL
   .ct_julia_cache$pid_session <- .ctJuliaSessionStamp()

@@ -855,6 +855,15 @@ test_that("a session killed mid-call is not replaced until the call returns", {
     "no new one starts until the call returns")
   expect_null(bridge$con)
 
+  # A Julia that crashes says so on its way out, which is kept and quoted. The
+  # kill above said nothing.
+  cache$lost <- NULL
+  withr::local_options(ctsem.julia.registry = withr::local_tempdir())
+  expect_error(ctsem:::.ctJuliaEval("ccall(:abort, Cvoid, ())"),
+    "last output is in .*last-crash.txt:\\n.*signal")
+  expect_match(readLines(file.path(getOption("ctsem.julia.registry"),
+    "last-crash.txt")), "abort", all = FALSE)
+
   # What the task callback does when the call returns.
   cache$lost <- NULL
   expect_equal(as.numeric(suppressMessages(

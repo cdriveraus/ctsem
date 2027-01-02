@@ -293,8 +293,13 @@
   exe <- tryCatch(internals$exe(), error = function(e) NULL)
   if (is.null(exe)) return(FALSE)
   portfile <- tempfile(paste0("juliaPort", Sys.getpid()))
-  output <- tempfile("startupOutput")
-  on.exit(unlink(c(portfile, output)), add = TRUE)
+  # Kept while the session runs: a crash is written there
+  # (`.ctJuliaLastOutput()`). The last session's goes.
+  output <- tempfile("juliaOutput")
+  connected <- FALSE
+  on.exit(unlink(c(portfile, if (!connected) output)), add = TRUE)
+  unlink(.ct_julia_cache$output)
+  .ct_julia_cache$output <- NULL
   opts <- Sys.getenv("JULIACONNECTOR_JULIAOPTS")
   args <- c(shQuote(paste0("--project=", file.path(dir, "env"))),
     if (nzchar(opts)) opts, "--", shQuote(file.path(dir, "serve.jl")), "11980",
@@ -348,6 +353,7 @@
         silent = TRUE)
     }
   }
+  if (connected) .ct_julia_cache$output <- output
   connected
 }
 
