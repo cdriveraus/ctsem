@@ -39,7 +39,7 @@
 #   result      the last kept run's engine result, with its own counts
 #   spent       the counts of every run since the warm-up
 #   correction  the last certification's record (`.ctBackendCorrectResult()`)
-#   stages      a row for each run (`.ctFitStageRow()`), and `run`, the row of
+#   stages      a row for each run (`.ctFitStageRows()`), and `run`, the row of
 #               the run that ended where the fit is
 #   moved       what has changed in the objective since that run
 #   start, coldstart   where the first run started, and the start before the
@@ -71,7 +71,6 @@
   first <- is.null(state$result)
   checkpoint <- state$checkpoint
   if (settled && !is.null(checkpoint)) checkpoint$settled <- TRUE
-  began <- proc.time()[["elapsed"]]
   result <- .ctJuliaOptimise(state$spec, state$point,
     optimcontrol = utils::modifyList(if (first) state$control else
       utils::modifyList(state$control, .ctFitLaterControl), control),
@@ -90,7 +89,7 @@
     state$start <- moved
   }
   state$spent <- state$spent + .ctJuliaRunCounts(result)
-  state <- .ctFitTake(state, stage, result, proc.time()[["elapsed"]] - began)
+  state <- .ctFitTake(state, stage, result)
   # A run that ends on its walk certifies nothing, so the last certification
   # stands until the next run that makes one.
   if (!isTRUE(walked)) state$correction <- as.list(result$retry)
@@ -106,9 +105,10 @@
 }
 
 # Where a run ended, taken into the state.
-.ctFitTake <- function(state, stage, result, seconds = NA_real_) {
-  state$stages <- rbind(state$stages, .ctFitStageRow(state, stage, result, seconds))
-  state$run <- nrow(state$stages)
+.ctFitTake <- function(state, stage, result) {
+  before <- NROW(state$stages)
+  state$stages <- rbind(state$stages, .ctFitStageRows(state, stage, result))
+  state$run <- before + which(result$runrecord$kept)
   # Maxima of units a run kept as starts belong to the objective from then on:
   # every stage and evaluation after it, and the fit, build it from `spec`.
   if (!is.null(result$laplace_known)) state$spec$laplace$known <- result$laplace_known
@@ -143,22 +143,20 @@
   state
 }
 
-# A row of `fit$optim$stages` for a run of `state`: which stage it was, the row
-# of the run it went on from (0 for none), what had changed in the objective
-# since (`""` for nothing), the log posterior where it opened and ended, and
-# what it cost. A run that opens well below where the run before it ended, on
-# the same objective, was not handed something that run had
-# (`.ctFitStageDrops()`).
-.ctFitStageRow <- function(state, stage, result, seconds) {
-  counts <- .ctJuliaRunCounts(result)
-  data.frame(stage = stage, from = .ctJuliaOr(state$run, 0L),
-    change = paste(unique(state$moved), collapse = ", "),
-    opened = .ctJuliaOr(as.numeric(result[["opened"]]), NA_real_)[1L],
-    ended = as.numeric(result$maximum_loglik)[1L],
-    iterations = as.integer(counts[["iterations"]]),
-    gradients = as.integer(counts[["g_calls"]]),
-    hessians = as.integer(counts[["newton_hessians"]]),
-    seconds = seconds, stringsAsFactors = FALSE)
+# The rows of `fit$optim$stages` for a stage of `state`, one for each engine run
+# it made (`.ctOptimRecord()`): which stage it was, what the run was for, the
+# row of the run it went on from (0 for none), what had changed since (`""` for
+# nothing), the log posterior where it opened and ended, and what it cost. The
+# stage's first run goes on from the last stage's, with what the fit has changed
+# in the objective between the two. A run that opens well below where the run
+# before it ended, from the same point on the same objective, was not handed
+# something that run had (`.ctFitStageDrops()`).
+.ctFitStageRows <- function(state, stage, result) {
+  rows <- result$runrecord
+  first <- rows$from == 0L
+  rows$from <- ifelse(first, .ctJuliaOr(state$run, 0L), rows$from + NROW(state$stages))
+  rows$change[first] <- paste(unique(state$moved), collapse = ", ")
+  cbind(stage = stage, rows[setdiff(names(rows), "kept")])
 }
 
 # The runs of `stages` that opened more than `tolerance` below where the run they
@@ -183,7 +181,7 @@
   dropped <- .ctFitStageDrops(stages, .ctBackendResolvedTolerance(state$result,
     .ctBackendConvergeTol(state$control)))[1L, ]
   if (!is.na(dropped$from)) stop("Internal error: a run of the fit (",
-    dropped$stage, ") opened ", signif(stages$ended[dropped$from] - dropped$opened, 2),
+    dropped$stage, ", ", dropped$run, ") opened ", signif(stages$ended[dropped$from] - dropped$opened, 2),
     " below where the run it went on from (", stages$stage[dropped$from], ") ended, ",
     "on the same objective.", call. = FALSE)
   invisible(NULL)
